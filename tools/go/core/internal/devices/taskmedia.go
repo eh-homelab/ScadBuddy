@@ -66,8 +66,8 @@ func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 		return nil, err
 	}
 	if r.Header.Get("Idempotency-Key") == "" {
-		// The same photo of the same task again is the same attachment.
-		sum := sha256.Sum256(append([]byte(t.ID+"\n"), body...))
+		// The same photo of the same task from the same device again is the same attachment.
+		sum := sha256.Sum256(append([]byte(d.ID+"\n"+t.ID+"\n"), body...))
 		r.Header.Set("Idempotency-Key", "device-photo-"+hex.EncodeToString(sum[:16]))
 	}
 	reply, err := s.python(r, d, t.ID, RoutePhoto, http.MethodPost,
