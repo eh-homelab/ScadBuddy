@@ -216,9 +216,45 @@ describe('device tools', () => {
     const timedOut = await runTool(tool('device_call'), { device_id: DEVICE, method: 'code.scan', timeout_s: 1 }, ctx())
     expect(timedOut.isError).toBe(true)
     expect(text(timedOut)).toContain('HTTP 504, timeout')
+    expect(text(timedOut)).toContain(`Its call_id is ${CALL}`)
     const denied = await runTool(tool('device_call_confirm'), { call_id: CALL }, ctx())
     expect(denied.isError).toBe(true)
     expect(text(denied)).toContain('HTTP 409, approval_denied')
+  })
+
+  it('device_call follows a call core answered at once, and names a read it could not get', async () => {
+    let reads = 0
+    server.use(
+      http.post(`${BACKEND}/api/v1/devices/${DEVICE}/calls`, () => HttpResponse.json({ call_id: CALL }, { status: 202 })),
+      http.get(`${BACKEND}/api/v1/devices/calls/${CALL}`, () => {
+        reads += 1
+        return HttpResponse.json({
+          call: call({ outcome: reads < 2 ? null : 'done' }),
+          events: [],
+          result: reads < 2 ? null : { read_id: READ },
+        })
+      }),
+      http.get(`${BACKEND}/api/v1/devices/reads/${READ}`, () =>
+        HttpResponse.json({ status: 404, detail: 'That read is not there.', reason: 'read_not_found' }, { status: 404 }),
+      ),
+    )
+    const got = firstText(await runTool(tool('device_call'), { device_id: DEVICE, method: 'camera.capture' }, ctx())) as Record<string, unknown>
+    expect(reads).toBe(2)
+    expect(got).toMatchObject({ call_id: CALL, outcome: 'done', result: { read_id: READ } })
+    expect(got.read).toBeUndefined()
+    expect(got.read_error).toContain('HTTP 404')
+  })
+
+  it('device_call_confirm answers pending even when the call cannot be read', async () => {
+    server.use(
+      http.post(`${BACKEND}/api/v1/devices/calls/${CALL}/confirm`, () =>
+        HttpResponse.json({ status: 409, detail: 'No person has approved the call yet.', reason: 'approval_pending' }, { status: 409 }),
+      ),
+      http.get(`${BACKEND}/api/v1/devices/calls/${CALL}`, () => HttpResponse.json({ detail: 'down' }, { status: 503 })),
+    )
+    const got = await runTool(tool('device_call_confirm'), { call_id: CALL }, ctx())
+    expect(got.isError).toBeFalsy()
+    expect(firstText(got)).toMatchObject({ status: 'pending_approval', call_id: CALL })
   })
 
   it('device_call refuses an nfc.write from a caller without the outward tier, and calls nothing', async () => {

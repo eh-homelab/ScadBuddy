@@ -75,6 +75,8 @@ function onBehalfOf(ctx: ToolContext): string {
   throw new ToolError("the device tools act for a person: only a person's own session, or a flow run a person started, reaches their devices")
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 type Answer<T> = { data?: T; error?: unknown; response: Response }
 
 /**
@@ -94,7 +96,9 @@ async function deviceOk<T>(pending: Promise<Answer<T>>, what: string): Promise<{
     throw new ToolError(`${what} failed (HTTP 404): this server does not serve the devices area yet (core area devices)`, status)
   }
   const named = reason ? `, ${reason}` : ''
-  throw new ToolError(`${what} failed (HTTP ${status}${named}).${reason ? (HINTS[reason] ?? '') : ''}`, status, detail, reason)
+  // A 504's body names the call that ended at its deadline (core `wait`).
+  const call = typeof problem.call_id === 'string' && UUID.test(problem.call_id) ? ` Its call_id is ${problem.call_id}.` : ''
+  throw new ToolError(`${what} failed (HTTP ${status}${named}).${reason ? (HINTS[reason] ?? '') : ''}${call}`, status, detail, reason)
 }
 
 /** A call's end as the model reads it: data only, and a read's blob as a pointer, never bytes. */
@@ -288,11 +292,12 @@ export const deviceTools = [
       })
       const reason = (answer.error as DeviceProblem | undefined)?.reason
       if (answer.response.status === 409 && reason === 'approval_pending') {
-        const view = await readCall(call_id, ctx)
+        // The answer stands without the read: the pending action's id is only a convenience.
+        const view = await readCall(call_id, ctx).catch(() => undefined)
         return json(
           pendingAnswer(
             call_id,
-            view.call.pending_action_id ?? '',
+            view?.call.pending_action_id ?? '',
             'Not approved yet: nothing was written. Ask the user to approve it in the ScadBuddy UI, then call device_call_confirm again.',
           ),
         )

@@ -230,7 +230,8 @@ func (s *Store) taskFor(ctx context.Context, d Device, id, rule string) (DeviceT
 	if err := s.guardTasks(ctx, d); err != nil {
 		return DeviceTask{}, err
 	}
-	if id == "" || len(id) > 64 {
+	// A "." would break the device assertion's fields (assert.go): no prompt's call id has one.
+	if id == "" || len(id) > 64 || strings.Contains(id, ".") {
 		return DeviceTask{}, notFound("task")
 	}
 	t, err := scanTask(s.Pool.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = $3 AND `+rule,

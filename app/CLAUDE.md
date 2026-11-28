@@ -87,7 +87,7 @@ That stays until a release key signs every build (the #8376 follow-up).
   Core's side is `tools/go/core/internal/devices` and `internal/realtime` (`device.go`).
 - `Platforms/Android/DeviceLink.cs`: the phone as a paired device. The token is in
   `SecureStorage`. While the app is in front, or while `TaskService` holds it, it holds the
-  realtime socket (`/api/v1/ws`, `Authorization: Bearer sbdev_…`, subscribed to `device:<id>`,
+  realtime socket's device path (`/api/v1/devices/ws`, `Authorization: Bearer sbdev_…`, subscribed to `device:<id>`,
   then to `tasks` on a frame of its own), and posts `/api/v1/devices/heartbeat` every 30 s with
   `{"foreground": bool}` (a change of front sends one at once). It runs one
   `device.call_requested` at a time, and posts its events, uploads and result. It hands

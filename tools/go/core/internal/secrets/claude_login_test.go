@@ -506,12 +506,18 @@ func TestTheAgentStillUsesASharedRow(t *testing.T) {
 }
 
 // The store takes a cooling_down with no until (the route refuses one). On a row whose scope is
-// both, the agent's caller's cooldown still ends within the hour (#8640).
+// both, the agent's caller's cooldown gets the hour. On the agent's own row, the NULL fails
+// ai_credentials_cooldown_check (#8640).
 func TestTheAgentsCooldownOfASharedRowWithNoUntilEnds(t *testing.T) {
 	a := newAPI(t, keysOf(kek))
 	shared := a.fleet(update{kind: "anthropic_api_key", secret: text(apiKey + "n"), scope: text("both")}, "")
+	own := a.post("/credentials", obj{"kind": "anthropic_api_key", "secret": apiKey}).body["credential"].(obj)
 	s := &Store{Pool: a.pool, Keys: keysOf(kek)}
 	ctx := context.Background()
+	if _, err := s.recordEvent(ctx, own["id"].(string), 0, "cooling_down", text("429"), nil, nil, true); err == nil ||
+		!strings.Contains(err.Error(), "ai_credentials_cooldown_check") {
+		t.Fatalf("the agent's own row took a cooldown with no until: %v", err)
+	}
 	r, err := s.recordEvent(ctx, shared["id"].(string), 0, "cooling_down", text("429"), nil, nil, true)
 	if err != nil || r == nil || r.After != "cooling_down" {
 		t.Fatal(r, err)

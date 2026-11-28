@@ -50,15 +50,17 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   the secret's `updated_at`; no route calls it yet, and it imports nothing else from this
   repo, so fleetd can reuse it), `ghwebhook` (the App's webhook receiver at
   `/github/webhook`, #8014: POST only, `X-Hub-Signature-256` first, installation events
-  logged and counted) and the server binary (`/mcp`, `/healthz`, `FLEETCHAT_*` settings;
+  logged and counted) and the server binary (`/mcp`, `/api/sessions`, `/healthz`, `FLEETCHAT_*` settings;
   README there).
   `fleetd/` is the fleet's machine service (#7987), a systemd user service on each Linux
   machine: `internal/discover` (the hashed machine id, live sessions from
   `<config dir>/sessions` and `/proc`, transcript paths by name only, git facts, the
   account uuid), `internal/registry` (the client of core's `…/crud/fleet-rotator/machines`
   routes, a `fleet` PAT from `--token-file`, https only), `internal/report` (changed rows
-  only, all every 5 minutes), `internal/watch` (inotify) and `internal/update` (auto-update
-  from signed releases, #8588); README there.
+  only, all every 5 minutes), `internal/watch` (inotify), `internal/update` (auto-update
+  from signed releases, #8588) and `internal/rotator` (transcript credential events and the
+  login rotation over core's lease routes, #7988, #7989; its state in `--state-dir`, never a
+  token); README there.
 
 ## fleetd releases (#8588)
 
