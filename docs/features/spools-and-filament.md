@@ -285,6 +285,22 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   again on the next report. The
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
+- **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
+  nobody set a type for on the printer: the report has no `tray_type` and no RFID key, but the
+  presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
+  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and no colour
+  (only `tray_color` `00000000` is no colour; `000000` is black). It blocks a print as any row
+  does. The dialog shows "No material reported". The agent tool keeps `material` `""` and adds
+  `material_reported` `false`. A presence bit that says no spool still wins over a stale
+  `tray_type`. When someone sets the type on the printer later, the same row takes the material
+  and `seen_at` moves (D1). A spool that a resolve links to such a tray stays in it, because
+  capture reads the untyped tray as loaded. Its `tray_fingerprint` has no material (`|`). When
+  someone sets the type later, no fingerprint matches, so the spool placed there with a
+  no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
+  RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
+  is not asked again. A report that shows the tray empty in between unloads the spool, so a
+  swap does not hide. The print mapping and the SB tray resolution still use only trays with a
+  type (`_filled`).
 - **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`
@@ -515,7 +531,10 @@ a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record 
 or `S-142`, or a `scadbuddy:spool:<id>` text (`next` `open_code`, with `resolved` in the
 `GET /codes/{code}` shape; `backend/scadbuddy/filament/tag_codes.py`); else it offers to bind
 the tag or make a spool from what the tag says (OpenSpool or OpenTag3D). A code that names no
-row is a new tag. An OpenSpool write holds the published keys of
+row is a new tag. For a Bambu MIFARE read that no spool holds, core also answers
+`candidates` (#8633): at most 10 unarchived spools the tag may belong to, ranked, each with its
+`reasons`. The "New tag" card lists them above "Create a spool", each with a "This is spool #N"
+button that binds the tag (`bind_spool_id`). An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,

@@ -197,6 +197,11 @@ type inboxArgs struct {
 	Peek      bool   `json:"peek,omitempty" jsonschema:"Read without moving your cursor."`
 }
 
+type sessionsArgs struct {
+	SessionID string `json:"session_id" jsonschema:"Your Claude Code session id (a lower-case UUID). Your handle is its first 8 characters."`
+	Limit     int    `json:"limit,omitempty" jsonschema:"The most sessions to return (default 50, at most 200)."`
+}
+
 type rewindArgs struct {
 	SessionID string `json:"session_id" jsonschema:"Your Claude Code session id (a lower-case UUID). Your handle is its first 8 characters."`
 	Seq       int64  `json:"seq" jsonschema:"Set your cursor back to this seq; messages after it are unread again (0 for all)."`
@@ -265,6 +270,21 @@ func addTools(srv *mcp.Server, svc *Service) {
 				agents = []AgentInfo{}
 			}
 			return jsonResult(map[string]any{"agents": agents})
+		})
+	if svc.registry == nil {
+		return
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "fleet_sessions", Description: "Who runs where: each session's machines, with its path, git branch, Claude Code version, status, the credential it uses (id, name, kind and last 4 characters, never a secret), its last rate limit and reset, and when each machine last reported it (stale after 10 minutes). The most recently seen first."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in sessionsArgs) (*mcp.CallToolResult, any, error) {
+			page, err := svc.Sessions(ctx, in.SessionID, in.Limit)
+			if err != nil {
+				return nil, nil, err
+			}
+			b, err := json.Marshal(page)
+			if err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: RegistryUntrustedLine + "\n" + string(b)}}}, nil, nil
 		})
 }
 

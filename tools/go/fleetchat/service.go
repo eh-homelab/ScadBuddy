@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 )
@@ -84,9 +83,11 @@ func Handle(sessionID string) (string, error) {
 // Service validates each call, records the caller as seen, and calls the
 // Store; after a send it publishes the recipients on the Bus.
 type Service struct {
-	store Store
-	bus   Bus
-	cfg   Config
+	store    Store
+	bus      Bus
+	cfg      Config
+	registry Registry
+	now      func() time.Time
 }
 
 // NewService returns a Service. A zero field of c takes DefaultConfig's value.
@@ -104,7 +105,7 @@ func NewService(s Store, b Bus, c Config) *Service {
 	if c.PageSize > c.MaxPageSize {
 		c.PageSize = c.MaxPageSize
 	}
-	return &Service{store: s, bus: b, cfg: c}
+	return &Service{store: s, bus: b, cfg: c, now: time.Now}
 }
 
 // Config returns the limits in force.
@@ -140,18 +141,8 @@ func (s *Service) Join(ctx context.Context, sessionID, channel string) error {
 	if err := s.touch(ctx, sessionID); err != nil {
 		return err
 	}
-	if legacyOnly(channel) {
-		// Only an existing channel keeps an old-style name; a join never makes one. A
-		// ScadBuddy store refuses it too (core's channelExists); this check is for stores
-		// that do not, and it lists the channels only for such a name.
-		chans, err := s.store.Channels(ctx, sessionID)
-		if err != nil {
-			return err
-		}
-		if !slices.ContainsFunc(chans, func(c ChannelInfo) bool { return c.Name == channel }) {
-			return fmt.Errorf("%w: %q starts or ends with \"-\", which only a channel made before #8149 may", ErrBadChannel, channel)
-		}
-	}
+	// Only an existing channel keeps an old-style name; a join never makes one. The store
+	// decides that in its own join (ErrBadChannel), so no join lists the channels.
 	return s.store.Join(ctx, sessionID, channel)
 }
 
