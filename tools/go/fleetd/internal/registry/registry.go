@@ -201,3 +201,43 @@ func problemOf(res *http.Response) error {
 	}
 	return pe
 }
+
+// Call sends one request to route under the fleet-rotator routes, with body as JSON (none
+// when nil), and decodes a 2xx answer into out (when not nil). Its errors are those of the
+// registry PUTs: ErrRouteMissing, ErrUnknownMachine or a *ProblemError (#7988, #7989).
+func (c *Client) Call(ctx context.Context, method, route string, body, out any) error {
+	token, err := c.token()
+	if err != nil {
+		return err
+	}
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+route, rd)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return problemOf(res)
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
+}
