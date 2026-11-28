@@ -179,26 +179,35 @@ def pushall_command() -> dict[str, Any]:
 
 
 #: A three-way calibration on the wire (#8725): off 0, on 1, auto 2. Bambu Studio's
-#: `PrintOption::getValueInt`
-#: (https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L9261-L9272),
+#: ``PrintOption::getValueInt``
+#: (https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L9261-L9272)
 #: and Bambuddy's ``_tristate_wire``
-#: (https://github.com/maziggy/bambuddy/blob/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/bambu_mqtt.py#L6871-L6880).
+#: (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/bambu_mqtt.py#L6110-L6113).
 CALIBRATION_WIRE: dict[str, int] = {"off": 0, "on": 1, "auto": 2}
 
 
 def calibration_fields(calibrations: LanCalibrations, *, dual_nozzle: bool) -> dict[str, Any]:
     """The ``project_file`` keys of the four calibrations (#8725), as Bambuddy's
     ``start_print`` sends them
-    (https://github.com/maziggy/bambuddy/blob/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/bambu_mqtt.py#L6882-L6924;
-    the same at ``0d427510``). Bed levelling is the bool ``bed_leveling`` (true only for
-    ``on``) and the int ``auto_bed_leveling``. Flow dynamics is the bool ``flow_cali`` and
-    the int ``extrude_cali_flag``, with ``extrude_cali_manual_mode`` 0. Nozzle offset is
-    the int ``nozzle_offset_cali``, 0 on a printer with one nozzle. Vibration is the bool
-    ``vibration_cali``. Bambu Studio fills the same pairs (``set_print_config``,
-    https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L3822-L3834),
-    and Bambuddy's virtual printer reads them back from Studio's own ``project_file``
-    (https://github.com/maziggy/bambuddy/blob/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/virtual_printer/manager.py#L135-L157).
-    Not yet measured on the H2C (#8725; #4978 measures the AMS mapping the same way)."""
+    (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/bambu_mqtt.py#L6125-L6156).
+
+    - Bed levelling: the bool ``bed_leveling`` (one L; true only for ``on``) and the int
+      ``auto_bed_leveling``.
+    - Flow dynamics: the bool ``flow_cali`` (true only for ``on``) and the int
+      ``extrude_cali_flag``, with ``extrude_cali_manual_mode`` 0.
+    - Nozzle offset: the int ``nozzle_offset_cali``; 0 on a printer with one nozzle, as
+      Bambuddy sends it.
+    - Vibration: the bool ``vibration_cali``.
+
+    Bambu Studio gives its print job the same bool and int pairs (``set_print_config``,
+    https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L3822-L3834).
+    Its network plugin writes the JSON, and that plugin is not open source. Bambuddy's
+    virtual printer reads these key names from the ``project_file`` that Bambu Studio sends
+    (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/virtual_printer/manager.py#L132-L155).
+    OpenBambuAPI shows only the bools, and spells bed levelling ``bed_levelling``
+    (https://github.com/Doridian/OpenBambuAPI/blob/cc383a2c96576a9f53391c879acfb8dca5c534e4/mqtt.md#L842).
+    This sends the key that Bambu Studio sends. Not yet measured on the H2C (#8725; #4978
+    measures the AMS mapping in the same way)."""
     return {
         "bed_leveling": calibrations.bed_levelling == "on",
         "auto_bed_leveling": CALIBRATION_WIRE[calibrations.bed_levelling],

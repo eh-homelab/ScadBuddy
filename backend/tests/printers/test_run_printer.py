@@ -799,8 +799,8 @@ async def test_the_check_activity_takes_a_calibration_over_the_lan(
     reports: PrinterReportStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#8725: the run's own check refuses no calibration on a native route; the run
-    goes on to be prepared."""
+    """#8725: the run's own check refuses no calibration on a native route; it goes on
+    past the refusals to read the source (here, the client it reads with)."""
     pid = lan_linked(printers_with_kek, reports)
     settings = StoredSettings(**HOT_PATH)
     unused: Any = None
@@ -819,13 +819,13 @@ async def test_the_check_activity_takes_a_calibration_over_the_lan(
         )
     )
 
-    class PreparedError(Exception):
+    class ReachedError(Exception):
         pass
 
-    async def prepared(*args: Any, **kwargs: Any) -> Any:
-        raise PreparedError
+    def reached(*args: Any, **kwargs: Any) -> Any:
+        raise ReachedError
 
-    monkeypatch.setattr(print_activities, "prepare_run", prepared)
+    monkeypatch.setattr(print_activities, "maybe_client", reached)
     check = CheckInput(
         input=run_input().model_copy(
             update={
@@ -835,7 +835,7 @@ async def test_the_check_activity_takes_a_calibration_over_the_lan(
         ),
         started_at=datetime.now(UTC),
     )
-    with pytest.raises(PreparedError):
+    with pytest.raises(ReachedError):
         await ActivityEnvironment().run(activities.check, check)
 
 
