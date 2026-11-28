@@ -266,8 +266,10 @@ same way, `vite.config.ts`).
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read at once, every `ATTENTION_POLL_MS` (15 s), and when the tab shows again; `useUnknownTrayList`;
   `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillNetWeight`)
-  and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate or type or scan a spool
-  code, enter the net weight, "Link spool"; "Dismiss" is only for a slot that is no longer there). The tray's
+  and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
+  name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
+  with `bulk-restore` before the resolve, which always sends `spool_id`; enter the net weight, "Link spool";
+  "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
   `unknown_spool`, beside the agent requests, the flow grants and the pairings. Four places open the
   dialog through `useUnknownSpoolDialog` and `UnknownSpoolButton`: the Needs-you list (`AppShell.tsx`),
@@ -302,7 +304,7 @@ same way, `vite.config.ts`).
   (a dry box included) has a "Print label" link to the place label (`LocationTree.tsx`). The person always names the spool that goes in, through
   `components/filament/IdentifySpool.tsx` (Scan tag only where Web NFC is; a code field always, with
   "Use camera" where `window.BarcodeDetector` exists, else "Take a photo" through `api/scan.ts`, which
-  a 404 hides; Pick by hand; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  a 404 hides; Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
   an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
   the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a

@@ -233,12 +233,23 @@ describe('IdentifySpool (#7167)', () => {
     await waitFor(() => expect(within(list).getAllByRole('radio').length).toBeGreaterThan(0))
     for (const row of within(list).getAllByRole('radio')) expect(row).toHaveAttribute('aria-checked', 'false')
     expect(within(list).queryByRole('radio', { name: /S-19\b/ })).toBeNull()
+    // #8699: archived spools are offered only to a caller that sets `allowArchived`.
+    expect(screen.queryByRole('switch', { name: 'Show archived' })).toBeNull()
     await user.type(screen.getByRole('searchbox', { name: 'Find a spool' }), 'teal')
     await waitFor(() => expect(within(list).getAllByRole('radio')).toHaveLength(1))
     expect(identified(onIdentified)).toHaveLength(0)
     await user.click(within(list).getByRole('radio', { name: /S-6\b/ }))
     expect(identified(onIdentified)).toHaveLength(1)
     expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(6) })
+  })
+
+  it('lists only the spools that narrow keeps (#8699)', async () => {
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<IdentifySpool onIdentified={onIdentified} narrow={(spool) => spool.number < 4} />)
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    await waitFor(() => expect(within(list).getAllByRole('radio')).toHaveLength(3))
+    expect(within(list).getByRole('radio', { name: /^S-3\b/ })).toBeInTheDocument()
   })
 
   it('clears the named spool when the code changes, a lookup fails or the way changes (review I1)', async () => {

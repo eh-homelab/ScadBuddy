@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -9,10 +9,13 @@ import { resolvePendingOnce, resolveWritesOff, seedUnknownTray } from '../../moc
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
+import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { UnknownSpoolDialog } from './UnknownSpoolDialog'
 
 const RESOLVE = '/api/v1/filament/unknown-trays/:id/resolve'
+
+const OPENSPOOL_PLA = new TextEncoder().encode('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB","brand":"Generic","min_temp":"220","max_temp":"240"}')
 
 /** The bodies of every resolve request, read as they leave. */
 function recorded() {
@@ -42,6 +45,34 @@ async function show(change: Partial<UnknownSpoolTray> = {}) {
   const { rerender } = renderPage(ui(tray))
   const dialog = await screen.findByRole('dialog', { name: 'Unknown spool in 3DP-31B-598 AMS-A slot 2' })
   return { tray, dialog, refresh, onResolved, onOpenChange, ui, rerender }
+}
+
+/** Names the spool by its code, the "QR code" way of `IdentifySpool`, and waits until the dialog has it. */
+async function byCode(dialog: HTMLElement, code: string) {
+  await userEvent.click(within(dialog).getByRole('radio', { name: 'QR code' }))
+  await userEvent.type(within(dialog).getByLabelText('Spool code'), `${code}{Enter}`)
+  await within(dialog).findByText(/^Link spool links|is archived\. Link spool/)
+}
+
+/** Opens "Pick by hand" and gives the list of every spool once it has rows. */
+async function byHand(dialog: HTMLElement) {
+  await userEvent.click(within(dialog).getByRole('radio', { name: 'Pick by hand' }))
+  const list = await within(dialog).findByRole('radiogroup', { name: 'Spools' })
+  await waitFor(() => expect(within(list).getAllByRole('radio').length).toBeGreaterThan(0))
+  return list
+}
+
+/** The codes of the rows a list shows, in order. */
+const codes = (list: HTMLElement) =>
+  within(list)
+    .queryAllByRole('radio')
+    .map((row) => /S-\d+/.exec((row as HTMLButtonElement).labels?.[0]?.textContent ?? '')?.[0])
+
+/** The method and path of every request, as they leave. */
+function requests() {
+  const sent: string[] = []
+  server.events.on('request:start', ({ request }) => void sent.push(`${request.method} ${new URL(request.url).pathname}`))
+  return sent
 }
 
 describe('UnknownSpoolDialog (#7143)', () => {
@@ -81,27 +112,6 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(within(dialog).queryByText('The printer reports')).not.toBeInTheDocument()
   })
 
-  it('takes a scanned label URL as a code', async () => {
-    const posts = recorded()
-    const { dialog, onResolved } = await show()
-    const code = within(dialog).getByLabelText('Spool code')
-    await userEvent.type(code, 'https://x/x/S-1')
-    expect(code).toHaveValue('S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '640')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
-    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
-    expect(posts).toHaveLength(1)
-    expect(posts[0]).toMatchObject({ code: 'S-1', net_weight_g: 640 })
-  })
-
-  it('takes a pasted label URL as a code', async () => {
-    const { dialog } = await show()
-    const code = within(dialog).getByLabelText('Spool code')
-    await userEvent.click(code)
-    await userEvent.paste('https://sb.example/x/s-142')
-    expect(code).toHaveValue('S-142')
-  })
-
   it('fills the weight from the remain percent when a candidate is picked and the field is empty', async () => {
     const { dialog } = await show({ remain_pct: 50 })
     // Spool #6 has a label weight of 1000 g.
@@ -124,18 +134,19 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(refresh).toHaveBeenCalled()
   })
 
-  it('says when no spool has the code', async () => {
-    const { dialog, onResolved } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-999')
+  it('says when no spool has the code, and links nothing', async () => {
+    const { dialog } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'QR code' }))
+    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-999{Enter}')
+    expect(await within(dialog).findByText('No spool has the code S-999.')).toBeInTheDocument()
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('No spool has the code S-999.')
-    expect(onResolved).not.toHaveBeenCalled()
+    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
   })
 
-  it('says when the spool is archived (the mock answers as Go does)', async () => {
+  it('says when the server refuses an archived spool', async () => {
+    server.use(http.post(RESOLVE, () => problem(409, 'spool_archived', 'That spool is archived.')))
     const { dialog, onResolved } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-19')
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('That spool is archived. Choose a spool that is in use.')
@@ -151,7 +162,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   ])('says what a %i %s means', async (status, code, detail, text) => {
     server.use(http.post(RESOLVE, () => problem(status, code, detail)))
     const { dialog, onResolved } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(text)
@@ -161,7 +172,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('says a link that did not answer in time may still finish, and reads the list again', async () => {
     resolvePendingOnce()
     const { dialog, refresh, onResolved } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('The link did not finish in time, and it can still finish.')
@@ -172,7 +183,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('points to the slot page when the server has no Temporal for the link', async () => {
     resolveWritesOff()
     const { dialog } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('New spool from this tray'))
@@ -182,7 +193,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('says what the server answered, and where to link when it has no such route', async () => {
     server.use(http.post(RESOLVE, () => problem(409, null, 'Something else is in the way.')))
     const { dialog } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Something else is in the way.')
@@ -196,7 +207,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('needs a weight', async () => {
     const { dialog } = await show()
     const link = within(dialog).getByRole('button', { name: 'Link spool' })
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     expect(link).toBeDisabled()
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     expect(link).toBeEnabled()
@@ -226,12 +237,12 @@ describe('UnknownSpoolDialog (#7143)', () => {
 
   it('stays open when the tray is gone, says so, and only closes on Close dialog', async () => {
     const { dialog, onOpenChange, ui, rerender, tray } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     rerender(ui(tray, true))
-    expect(within(dialog).getByRole('status')).toHaveTextContent('This tray is not waiting any more.')
+    expect(within(dialog).getByText(/This tray is not waiting any more\./)).toHaveAttribute('role', 'status')
     expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
-    expect(within(dialog).getByLabelText('Spool code')).toHaveValue('S-1')
+    expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-1 to this tray.')
     expect(onOpenChange).not.toHaveBeenCalled()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Close dialog' }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
@@ -240,7 +251,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('submits with Enter from the weight field', async () => {
     const posts = recorded()
     const { dialog, onResolved } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1')
+    await byCode(dialog, 'S-1')
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '640{Enter}')
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
     expect(posts).toHaveLength(1)
@@ -250,8 +261,162 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('does not submit with Enter while the weight is missing', async () => {
     const posts = recorded()
     const { dialog, onResolved } = await show()
-    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1{Enter}')
+    await byCode(dialog, 'S-1')
+    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '{Enter}')
     expect(onResolved).not.toHaveBeenCalled()
     expect(posts).toEqual([])
+  })
+
+  describe('the spool picker (#8699)', () => {
+    it('shows the suggested candidates first, then the other ways to name a spool', async () => {
+      const { dialog } = await show()
+      const suggested = within(dialog).getByRole('radiogroup', { name: 'Suggested' })
+      const ways = within(dialog).getByRole('radiogroup', { name: 'How do you name the spool?' })
+      expect(within(suggested).getAllByRole('radio').length).toBeGreaterThan(0)
+      expect(suggested.compareDocumentPosition(ways) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(within(dialog).getByRole('heading', { name: 'Another spool' })).toBeInTheDocument()
+    })
+
+    it('links a spool named by a scanned code, and a suggested pick and a code replace each other', async () => {
+      const posts = recorded()
+      const { dialog, onResolved, tray } = await show()
+      await byCode(dialog, 'https://x/x/S-1')
+      expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-1 to this tray.')
+      await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
+      expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-9 to this tray.')
+      // The pick started the other ways afresh: no way is chosen, so the code field is gone.
+      expect(within(dialog).queryByLabelText('Spool code')).toBeNull()
+      await byCode(dialog, 'S-1')
+      expect(within(within(dialog).getByRole('radiogroup', { name: 'Suggested' })).getByRole('radio', { name: /S-9\b/ })).toHaveAttribute('aria-checked', 'false')
+      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '640')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+      await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+      expect(posts).toEqual([{ spool_id: spoolId(1), net_weight_g: 640, seen_at: tray.seen_at }])
+    })
+
+    it('narrows the list by the search box', async () => {
+      const { dialog } = await show()
+      const list = await byHand(dialog)
+      const all = codes(list).length
+      expect(all).toBeGreaterThan(1)
+      await userEvent.type(within(dialog).getByRole('searchbox', { name: 'Find a spool' }), 'teal')
+      await waitFor(() => expect(codes(list)).toEqual(['S-6']))
+      expect(within(dialog).getByText(/spools match\./)).toHaveTextContent(`1 of ${all} spools match.`)
+    })
+
+    it('narrows the list by material and by where the spool is', async () => {
+      const { dialog } = await show()
+      const list = await byHand(dialog)
+      const material = within(dialog).getByRole('group', { name: 'Material' })
+      await userEvent.click(within(material).getByRole('button', { name: 'TPU' }))
+      await waitFor(() => expect(codes(list)).toEqual(['S-10']))
+      await userEvent.click(within(material).getByRole('button', { name: 'All' }))
+      const where = await within(dialog).findByRole('group', { name: 'Where' })
+      await userEvent.click(within(where).getByRole('button', { name: 'In a tray' }))
+      await waitFor(() => expect(codes(list)).toEqual(['S-4', 'S-8']))
+      await userEvent.click(within(where).getByRole('button', { name: 'No place' }))
+      await waitFor(() => expect(codes(list)).toContain('S-6'))
+      expect(codes(list)).not.toContain('S-1')
+    })
+
+    it('opens the details of a row in the dialog', async () => {
+      const { dialog } = await show()
+      await byHand(dialog)
+      const details = within(dialog).getByRole('button', { name: 'Details of S-7' })
+      expect(details).toHaveAttribute('aria-expanded', 'false')
+      await userEvent.click(details)
+      expect(details).toHaveAttribute('aria-expanded', 'true')
+      expect(within(dialog).getByText('Pulled from Bambuddy spool 41.')).toBeInTheDocument()
+      expect(within(dialog).getByText('No type yet')).toBeInTheDocument()
+    })
+
+    it('shows the archived spools only with Show archived, and marks them', async () => {
+      const { dialog } = await show()
+      const list = await byHand(dialog)
+      expect(codes(list)).not.toContain('S-19')
+      await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
+      await waitFor(() => expect(codes(list)).toContain('S-19'))
+      expect(within(list).getByRole('radio', { name: /S-19\b.*Archived/ })).toBeInTheDocument()
+    })
+
+    it('restores an archived spool, then links it', async () => {
+      const posts = recorded()
+      const sent = requests()
+      const { dialog, onResolved, tray } = await show()
+      const list = await byHand(dialog)
+      await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
+      await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
+      expect(within(dialog).getByText(/is archived\./)).toHaveTextContent('S-19 is archived. Link spool restores it, then links it to this tray.')
+      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+      await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+      const restore = sent.indexOf('POST /api/v1/filament/spools/bulk-restore')
+      const resolve = sent.findIndex((line) => /\/unknown-trays\/[^/]+\/resolve$/.test(line))
+      expect(restore).toBeGreaterThanOrEqual(0)
+      expect(restore).toBeLessThan(resolve)
+      expect(posts).toEqual([{ spool_id: spoolId(19), net_weight_g: 500, seen_at: tray.seen_at }])
+    })
+
+    it('links nothing when the restore fails, and says why', async () => {
+      server.use(http.post('/api/v1/filament/spools/bulk-restore', () => problem(409, 'box_full', 'Dry box 2 holds S-7.')))
+      const posts = recorded()
+      const { dialog, onResolved } = await show()
+      const list = await byHand(dialog)
+      await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
+      await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
+      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('The spool could not be restored: Dry box 2 holds S-7.')
+      expect(onResolved).not.toHaveBeenCalled()
+      expect(posts).toEqual([])
+    })
+
+    it('names an archived spool by its code, and restores it before the link', async () => {
+      const sent = requests()
+      const { dialog, onResolved } = await show()
+      await byCode(dialog, 'S-19')
+      expect(within(dialog).getByText(/is archived\./)).toHaveTextContent('S-19 is archived.')
+      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+      await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+      expect(sent).toContain('POST /api/v1/filament/spools/bulk-restore')
+    })
+
+    describe('with Web NFC', () => {
+      let stub: NdefStub
+      beforeEach(() => {
+        stub = installNdefStub()
+      })
+      afterEach(() => stub.restore())
+
+      it('links the spool a tapped tag is on', async () => {
+        const posts = recorded()
+        const { dialog, onResolved, tray } = await show()
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
+        await waitFor(() => expect(stub.scanning).toBe(true))
+        stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+        expect(await within(dialog).findByText(/Link spool links/)).toHaveTextContent('Link spool links S-3 to this tray.')
+        await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '900')
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+        await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+        expect(posts).toEqual([{ spool_id: spoolId(3), net_weight_g: 900, seen_at: tray.seen_at }])
+      })
+
+      it('makes a spool from a new tag, then links it', async () => {
+        const posts = recorded()
+        const { dialog, onResolved } = await show()
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
+        await waitFor(() => expect(stub.scanning).toBe(true))
+        stub.tap({ serialNumber: '04:77:66:55:44:33:22', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+        await userEvent.click(await within(dialog).findByRole('button', { name: 'Make a spool from this tag' }))
+        await within(dialog).findByText(/Link spool links/)
+        await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '1000')
+        await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+        await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+        const sentId = (posts[0] as { spool_id: string }).spool_id
+        expect(sentId).toMatch(/^[0-9a-f-]{36}$/)
+        expect(Array.from({ length: 19 }, (_, n) => spoolId(n + 1))).not.toContain(sentId)
+      })
+    })
   })
 })
