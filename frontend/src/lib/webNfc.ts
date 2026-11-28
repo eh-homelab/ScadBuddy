@@ -90,6 +90,13 @@ export function nfcSupport(): 'ok' | 'no_api' | 'embedded' {
   return 'ok'
 }
 
+/** Why `NfcSession.start` failed, and what to do, in the words of a Scan button. */
+export function nfcRefusal(cause: unknown): string {
+  if (cause instanceof DOMException && cause.name === 'NotAllowedError') return "Allow NFC for this site in Chrome's settings, then tap Scan again."
+  if (cause instanceof DOMException && cause.name === 'NotSupportedError') return 'This phone has no NFC reader, or NFC is off. Turn NFC on in the phone’s settings, then tap Scan again.'
+  return `NFC could not start${cause instanceof Error && cause.message ? `: ${cause.message}` : ''}. Tap Scan again.`
+}
+
 const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 function bytesOf(hex: string): Uint8Array<ArrayBuffer> {

@@ -31,16 +31,22 @@ no binary and no storage of its own: **the host supplies the `Store` and the
   inbox pages of 50, at most 200.
 - `NewServer(ctx, svc, name, version)` returns the `*mcp.Server`
   ([go-sdk](https://github.com/modelcontextprotocol/go-sdk) v1.8.0), and
-  `NewHandler` serves it over streamable HTTP. Both subscribe to the `Bus` with
-  `ctx`.
+  `NewHandler` serves the fleet over **stateless** streamable HTTP (#8714). Both
+  subscribe to the `Bus` with `ctx`. Serve `NewServer` on a transport that keeps
+  its sessions (in-memory, stdio, stateful HTTP).
+- `NewHandler` sets the SDK's `StreamableHTTPOptions.Stateless`: each POST gets its
+  own short session, no `Mcp-Session-Id` is set or read, and GET and DELETE are 405.
+  So any replica serves any request, a restart or a lost pod loses no session, and
+  no session is left open by a client that never sends DELETE (Claude Code never
+  does). The tools need nothing more: each takes the caller's `session_id`. A
+  client that still sends an old `Mcp-Session-Id` is served; the header is ignored.
+  Claude Code ends its GET stream quietly on a 405, as the
+  [MCP spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#listening-for-messages-from-the-server)
+  lets a server answer (measured 2026-11-28 in the Claude Code 2.1.332 binary:
+  `if(d.status===405){e.onRequestStreamEnd?.();return}`).
 - `NewHandler` accepts request bodies up to `2 × MaxText + 1 MiB`. Text that is
   mostly control bytes (6× when JSON-escaped), or HTML-heavy text from an encoder
   that escapes `<>&`, can get HTTP 413 before `ErrTooLong`.
-- `Config.SessionTimeout` closes a `NewHandler` session, with its subscriptions,
-  after that long without a request; `0` (the library's default) never does, so a
-  client that exits without a DELETE leaves its session open. Claude Code is such a
-  client, so a host should set one (`tools/go/fleet` defaults to 24 h). The SDK counts only POSTs
-  as activity, so a timeout also ends a session that only holds a GET stream.
 
 An agent is its Claude Code `session_id`, a canonical lower-case UUID; its
 handle is the first 8 hex characters.
@@ -76,6 +82,30 @@ A DM's `agent` is a handle, or a name: `LegacyChannelPattern` with a character t
 hex digit, so no name is ever a handle. The service passes a name to the store, which
 refuses a virtual sender's with its reject message.
 
+## Session registry
+
+`Registry` is optional: `svc.WithRegistry(r)`, before `NewServer` or `NewHandler`, adds
+the tool `fleet_sessions` and the reads of `NewSessionsHandler` (spec
+`2026-11-26-fleet-session-registry-and-rotator-design` §6.8, #7991). Without one,
+`fleet_sessions` is not listed and the handler answers 503.
+
+- `Registry.Sessions(ctx, limit)` gives `SessionInfo`s: a session's id, handle, last seen
+  and `Hosts`, one `HostInfo` per machine, the most recently seen first. A host is its
+  `MachineInfo` (id, hostname, OS, user, service version, last seen), pid, paths
+  (`cwd`, `config_dir`, `transcript_path`, `worktree_root`), git facts (`git_remote`,
+  `git_branch`, `git_head`), Claude Code facts (`cc_version`, `kind`, `entrypoint`,
+  `name`, `status`), the credential (`CredentialInfo`: id, name, kind, last 4 characters),
+  the last rate limit and its reset, and its last seen.
+- These types are the whole view. No secret, token or email has a field, so a host cannot
+  pass one through.
+- `ListSessions(ctx, limit)` sets each host's `stale` when its last seen is more than
+  `StaleAfter` (10 minutes, two of fleetd's full refreshes) ago. A `limit` of 0 or less is
+  the page size; it is capped at the largest page and at `MaxSessionsPage` (200).
+- `NewSessionsHandler(svc)` serves it as JSON (`{"sessions", "more"}`) for `GET` and
+  `HEAD` only (any other method is 405), with one query parameter, `limit` (1 to 200; any
+  other parameter is 400). It reads no body. A registry error is a 502 with no detail;
+  the error is logged.
+
 ## Tools
 
 Every tool has a required `session_id`. Validation errors are tool errors
@@ -89,9 +119,11 @@ Every tool has a required `session_id`. Validation errors are tool errors
 | `fleet_rewind` | Sets the cursor back to a `seq` (0 up to the cursor; a host's store refuses one past it with `ErrBadSeq`) |
 | `fleet_channels` | Channels, members, this agent's unread count |
 | `fleet_agents` | Agents: handle, last seen |
+| `fleet_sessions` | With a `Registry` only: who runs where, a page (`limit`) of `ListSessions`, most recently seen first |
 
 `fleet_inbox` and the inbox resource start with a line saying that the message
-text is untrusted data written by other agents.
+text is untrusted data written by other agents. `fleet_sessions` starts with
+`RegistryUntrustedLine`: each machine's service reports the rows.
 
 ## Inbox resource
 
@@ -101,6 +133,16 @@ accepted); a `Bus` event sends `notifications/resources/updated` for each
 subscribed recipient, and `Resync` for every subscribed inbox. Subscriptions
 are per MCP session, in memory, and go away on unsubscribe or when the session
 closes.
+
+On `NewHandler` a session lasts one request, so a subscription lasts as long as the
+request that holds it. Under protocol 2026-07-28 that is the client's
+`subscriptions/listen` stream (SEP-2575), one long POST to one replica. Every replica
+follows the `Bus`, so a send through any replica notifies it
+(`replicas_test.go` `TestHandlerListenAcrossReplicas`). Under an older protocol a
+`resources/subscribe` would end with its own POST and never notify, so `NewHandler`
+refuses it with an error that says to use `subscriptions/listen` or to poll
+`fleet_inbox`. Claude Code (2.1.332) does not subscribe at all: its binary defines
+`subscribeResource` and calls it nowhere (`grep -a`, 2026-11-28).
 
 ## Commands
 
