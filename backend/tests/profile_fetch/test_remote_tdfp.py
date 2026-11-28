@@ -208,9 +208,9 @@ async def test_a_search_given_up_before_its_turn_runs_nothing_and_keeps_the_brow
 
 
 def _searches(url: str) -> TdfpActivities:
-    """The worker's search activities, on a client that never closes the browser
-    (`worker.run`'s ``search_sites``, R-7062-3)."""
-    return TdfpActivities(SiteHolder(lambda: RemoteSite(url, TOKEN, closes_browser=False)))
+    """The worker's search activities, on a client of their own that never closes the
+    browser (`worker.run`'s ``search_sites``, R-7062-3, #8712)."""
+    return TdfpActivities(SiteHolder(lambda: RemoteSite(url, TOKEN)))
 
 
 async def test_a_search_cancelled_while_an_export_step_runs_keeps_the_browser() -> None:
@@ -302,7 +302,7 @@ async def test_a_search_cut_mid_step_keeps_the_browser() -> None:
     site = Hanging()
     async with Service(site) as running, RemoteSite(running.url, TOKEN) as fetch:
         await fetch.login()
-        searching = RemoteSite(running.url, TOKEN, closes_browser=False)
+        searching = RemoteSite(running.url, TOKEN)
         await searching.__aenter__()
         search = asyncio.create_task(searching.search(SearchAsk(brand="SUNLU")))
         await asyncio.wait_for(started.wait(), 5)
