@@ -1,0 +1,513 @@
+package discover
+
+// Every session on the machine and every file of each (#8612): the sessions whose process has
+// ended are found by their transcripts under <config dir>/projects, and each session's files
+// are its transcript, its subagents' transcripts, its pasted uploads, the pastes its prompts
+// named, and its scratchpad and task outputs under /tmp/claude-<uid>.
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"mime"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// File is one file of a session that fleetd uploads. Path is relative to the session, as core
+// keeps it: `transcript.jsonl`, `subagents/agent-<id>.jsonl`, `uploads/…`, `paste-cache/…`,
+// `scratchpad/…` or `tasks/…`.
+type File struct {
+	SessionID  string
+	Path       string
+	Abs        string
+	Transcript bool
+	Live       bool
+	MediaType  string
+	Size       int64
+	ModTime    time.Time
+	Ino        uint64
+}
+
+// Result is a scan: the registry's rows and the files of their sessions.
+type Result struct {
+	Rows  []Row
+	Files []File
+}
+
+const (
+	// DefaultFileMax is the largest session file fleetd uploads (core's blobstore.FileMax);
+	// a larger one is skipped and logged once.
+	DefaultFileMax = 32 << 20
+	// headMax is how much of a transcript's start is read for an ended session's cwd.
+	headMax = 256 << 10
+	// tailMax is how much of a transcript's end is read for a continued-in entry.
+	tailMax = 64 << 10
+	// walkDepth bounds a scratchpad's, task dir's or upload dir's depth.
+	walkDepth = 8
+	// DefaultFullEvery is how often a scan reads every session under projects/, not only
+	// the live ones (about a second on a machine of some thousands of sessions, measured
+	// 2026-11-28).
+	DefaultFullEvery = time.Minute
+)
+
+var (
+	agentFile = regexp.MustCompile(`^agent-[A-Za-z0-9_-]{1,200}\.jsonl$`)
+	// segment is a name core keeps in a file's path (tools/go/core/internal/fleet/files.go).
+	segment   = regexp.MustCompile(`^[A-Za-z0-9._@+=,-][A-Za-z0-9._@+=, -]{0,254}$`)
+	pasteHash = regexp.MustCompile(`^[0-9a-f]{16}$`)
+	// mediaPattern is a media type core keeps: no parameters.
+	mediaPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$`)
+)
+
+// head is what a transcript's start says of its session, and its end's continued-in, kept
+// per file so a scan reads a transcript again only when it changed.
+type head struct {
+	ino, size   int64
+	cwd         string
+	version     string
+	branch      string
+	continuedIn string
+}
+
+// history is the sessions of each paste in a config dir's history.jsonl, read as it grows.
+type history struct {
+	size   int64
+	pastes map[string]string // paste hash → session id
+}
+
+// place is where a session's files are: its config dir, its transcript and its dir under
+// TmpRoot.
+type place struct {
+	dir, transcript, tmp string
+}
+
+// Scanner scans and keeps what it read of each transcript. A full scan, of every session
+// under projects/, runs at most every Options.FullEvery; the scans between read the live
+// sessions and their files only, and keep the ended sessions of the last full scan. It is
+// safe for one goroutine.
+type Scanner struct {
+	o        Options
+	mu       sync.Mutex
+	heads    map[string]head
+	hist     map[string]*history
+	skipped  map[string]bool
+	now      func() time.Time
+	lastFull time.Time
+	places   map[string]place
+	ended    map[string]Row
+	endedFs  map[string][]File
+}
+
+// NewScanner is a Scanner of o.
+func NewScanner(o Options) *Scanner {
+	if o.FileMax <= 0 {
+		o.FileMax = DefaultFileMax
+	}
+	if o.FullEvery <= 0 {
+		o.FullEvery = DefaultFullEvery
+	}
+	return &Scanner{o: o, heads: map[string]head{}, hist: map[string]*history{}, skipped: map[string]bool{},
+		now: time.Now, places: map[string]place{}, ended: map[string]Row{}, endedFs: map[string][]File{}}
+}
+
+// DefaultTmpRoot is Claude Code's per-user temporary dir, /tmp/claude-<uid>: each session's
+// scratchpad and task outputs are under <project slug>/<session id>/ there.
+func DefaultTmpRoot() string { return filepath.Join(os.TempDir(), "claude-"+strconv.Itoa(os.Getuid())) }
+
+func inode(st os.FileInfo) int64 {
+	if s, ok := st.Sys().(*syscall.Stat_t); ok {
+		return int64(s.Ino)
+	}
+	return 0
+}
+
+// skip logs once that a file is not uploaded, and why.
+func (s *Scanner) skip(path, why string) {
+	if !s.skipped[path] {
+		s.skipped[path] = true
+		slog.Info("fleetd: a session file is not uploaded", "why", why, "path", path)
+	}
+}
+
+// Scan reads every config dir's sessions, live and ended, and their files.
+func (s *Scanner) Scan(ctx context.Context) Result {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	live := Scan(ctx, s.o)
+	now := s.now()
+	if s.lastFull.IsZero() || now.Sub(s.lastFull) >= s.o.FullEvery {
+		s.full()
+		s.lastFull = now
+	}
+	rows := map[string]Row{}
+	var files []File
+	for _, r := range live {
+		if _, dup := rows[r.SessionID]; dup {
+			continue
+		}
+		r.Live = true
+		p, ok := s.places[r.SessionID]
+		if !ok || p.transcript == "" {
+			p = place{dir: r.ConfigDir, transcript: r.TranscriptPath}
+		}
+		if p.tmp == "" {
+			p.tmp = s.tmpOf(r.SessionID) // a live session's scratchpad may be new since the full scan
+		}
+		if p.transcript != "" {
+			if st, err := os.Lstat(p.transcript); err == nil && st.Mode().IsRegular() {
+				if h := s.head(p.transcript, st); h.continuedIn != "" && h.continuedIn != r.SessionID {
+					r.ContinuedIn = h.continuedIn
+				}
+			}
+		}
+		rows[r.SessionID] = r
+		files = append(files, s.files(r.SessionID, true, p)...)
+	}
+	for id, r := range s.ended {
+		if _, isLive := rows[id]; !isLive {
+			rows[id] = r
+			files = append(files, s.endedFs[id]...)
+		}
+	}
+	for _, dir := range s.o.ConfigDirs {
+		for hash, id := range s.pastes(dir) {
+			r, ok := rows[id]
+			if !ok {
+				continue
+			}
+			path := filepath.Join(dir, "paste-cache", hash+".txt")
+			if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= s.o.FileMax {
+				files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: r.Live,
+					MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+			}
+		}
+	}
+	out := Result{Files: files}
+	for _, r := range rows {
+		out.Rows = append(out.Rows, r)
+	}
+	sort.Slice(out.Rows, func(i, j int) bool {
+		if out.Rows[i].Live != out.Rows[j].Live {
+			return out.Rows[i].Live
+		}
+		return out.Rows[i].SessionID < out.Rows[j].SessionID
+	})
+	sort.SliceStable(out.Files, func(i, j int) bool {
+		a, b := out.Files[i], out.Files[j]
+		if a.SessionID != b.SessionID {
+			return a.SessionID < b.SessionID
+		}
+		return a.Path < b.Path
+	})
+	return out
+}
+
+// tmpOf is the session's dir under TmpRoot, or "".
+func (s *Scanner) tmpOf(id string) string {
+	if s.o.TmpRoot == "" {
+		return ""
+	}
+	dirs, _ := filepath.Glob(filepath.Join(s.o.TmpRoot, "*", id))
+	if len(dirs) == 0 {
+		return ""
+	}
+	return dirs[0]
+}
+
+// full reads every session under projects/ and keeps the ended ones' rows and files. A
+// session that is live now is kept too: when it ends before the next full scan, it has no
+// row until then.
+func (s *Scanner) full() {
+	places := map[string]place{}
+	ended := map[string]Row{}
+	seenHeads := map[string]bool{}
+	for _, dir := range s.o.ConfigDirs {
+		if absolute(dir) == "" {
+			continue
+		}
+		transcripts, _ := filepath.Glob(filepath.Join(dir, "projects", "*", "*.jsonl"))
+		for _, path := range transcripts {
+			id := strings.TrimSuffix(filepath.Base(path), ".jsonl")
+			if !uuidPattern.MatchString(id) {
+				continue
+			}
+			id = strings.ToLower(id)
+			if _, dup := places[id]; dup {
+				continue
+			}
+			st, err := os.Lstat(path)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
+			}
+			seenHeads[path] = true
+			h := s.head(path, st)
+			places[id] = place{dir: dir, transcript: path}
+			r := Row{SessionID: id, ConfigDir: dir, TranscriptPath: absolute(path), Cwd: h.cwd,
+				CCVersion: h.version, GitBranch: h.branch}
+			if h.continuedIn != id {
+				r.ContinuedIn = h.continuedIn
+			}
+			ended[id] = r
+		}
+	}
+	for path := range s.heads {
+		if !seenHeads[path] {
+			delete(s.heads, path)
+		}
+	}
+	if s.o.TmpRoot != "" {
+		dirs, _ := filepath.Glob(filepath.Join(s.o.TmpRoot, "*", "*"))
+		for _, d := range dirs {
+			id := strings.ToLower(filepath.Base(d))
+			if p, ok := places[id]; ok && p.tmp == "" {
+				p.tmp = d
+				places[id] = p
+			}
+		}
+	}
+	files := map[string][]File{}
+	for id, p := range places {
+		files[id] = s.files(id, false, p)
+	}
+	s.places, s.ended, s.endedFs = places, ended, files
+}
+
+// files is a session's transcript, its subagents' transcripts, its uploads, and its
+// scratchpad and task outputs.
+func (s *Scanner) files(id string, live bool, p place) []File {
+	var out []File
+	if p.transcript != "" {
+		if st, err := os.Lstat(p.transcript); err == nil && st.Mode().IsRegular() {
+			out = append(out, File{SessionID: id, Path: "transcript.jsonl", Abs: p.transcript, Transcript: true,
+				Live: live, MediaType: "application/x-ndjson", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+		}
+		subs, _ := filepath.Glob(filepath.Join(filepath.Dir(p.transcript), id, "subagents", "*.jsonl"))
+		for _, path := range subs {
+			name := filepath.Base(path)
+			if !agentFile.MatchString(name) {
+				continue
+			}
+			if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() {
+				out = append(out, File{SessionID: id, Path: "subagents/" + name, Abs: path, Transcript: true,
+					Live: live, MediaType: "application/x-ndjson", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+			}
+		}
+	}
+	if p.dir != "" {
+		out = append(out, s.walk(id, live, filepath.Join(p.dir, "uploads", id), "uploads")...)
+	}
+	if p.tmp != "" {
+		out = append(out, s.walk(id, live, filepath.Join(p.tmp, "scratchpad"), "scratchpad")...)
+		out = append(out, s.walk(id, live, filepath.Join(p.tmp, "tasks"), "tasks")...)
+	}
+	return out
+}
+
+// walk is the regular files under root, as <prefix>/<relative path>: no symlink is followed,
+// nothing outside root is read, a name core would refuse and a file past FileMax are skipped.
+func (s *Scanner) walk(id string, live bool, root, prefix string) []File {
+	var out []File
+	var visit func(dir, rel string, depth int)
+	visit = func(dir, rel string, depth int) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			name := e.Name()
+			path := filepath.Join(dir, name)
+			if !segment.MatchString(name) || strings.HasSuffix(name, " ") || name == "." || name == ".." {
+				s.skip(path, "its name has a character core does not keep")
+				continue
+			}
+			st, err := os.Lstat(path)
+			if err != nil {
+				continue
+			}
+			switch {
+			case st.Mode()&os.ModeSymlink != 0:
+				continue
+			case st.IsDir():
+				if depth < walkDepth {
+					visit(path, rel+"/"+name, depth+1)
+				}
+			case st.Mode().IsRegular():
+				if st.Size() > s.o.FileMax {
+					s.skip(path, "it is larger than the upload limit")
+					continue
+				}
+				if st.Size() == 0 {
+					continue
+				}
+				p := prefix + rel + "/" + name
+				if len(p) > 1024 {
+					s.skip(path, "its path is too long")
+					continue
+				}
+				out = append(out, File{SessionID: id, Path: p, Abs: path, Live: live, MediaType: mediaTypeOf(name),
+					Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+			}
+		}
+	}
+	visit(root, "", 0)
+	return out
+}
+
+// mediaTypeOf is a file's type by its extension, with no parameters.
+func mediaTypeOf(name string) string {
+	t := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	if i := strings.IndexByte(t, ';'); i >= 0 {
+		t = t[:i]
+	}
+	t = strings.TrimSpace(strings.ToLower(t))
+	if t == "" || !mediaPattern.MatchString(t) {
+		return "application/octet-stream"
+	}
+	return t
+}
+
+// head is the transcript's facts, read again only when its inode or size changed.
+func (s *Scanner) head(path string, st os.FileInfo) head {
+	ino, size := inode(st), st.Size()
+	if h, ok := s.heads[path]; ok && h.ino == ino && h.size == size {
+		return h
+	}
+	h, ok := s.heads[path]
+	if !ok || h.ino != ino {
+		h = head{}
+	}
+	h.ino, h.size = ino, size
+	f, err := os.Open(path)
+	if err != nil {
+		return h
+	}
+	defer f.Close()
+	if h.cwd == "" {
+		readHead(f, &h)
+	}
+	if size > 0 {
+		start := max(size-tailMax, 0)
+		if b, err := readAt(f, start, size-start); err == nil {
+			if c := continuedIn(b); c != "" {
+				h.continuedIn = c
+			}
+		}
+	}
+	s.heads[path] = h
+	return h
+}
+
+func readAt(f *os.File, off, n int64) ([]byte, error) {
+	b := make([]byte, n)
+	got, err := f.ReadAt(b, off)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	return b[:got], nil
+}
+
+// readHead takes the first cwd, version and gitBranch the transcript's start names.
+func readHead(f *os.File, h *head) {
+	sc := bufio.NewScanner(io.NewSectionReader(f, 0, headMax))
+	sc.Buffer(make([]byte, 64<<10), headMax)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if !bytes.Contains(line, []byte(`"cwd"`)) {
+			continue
+		}
+		var e struct {
+			Cwd       string `json:"cwd"`
+			Version   string `json:"version"`
+			GitBranch string `json:"gitBranch"`
+		}
+		if json.Unmarshal(line, &e) != nil || e.Cwd == "" {
+			continue
+		}
+		h.cwd = absolute(e.Cwd)
+		h.version = match(versionPattern, e.Version)
+		h.branch = plain(e.GitBranch, 255)
+		return
+	}
+}
+
+// continuedIn is the last continued-in entry's session in b, or "".
+func continuedIn(b []byte) string {
+	var last string
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		if !bytes.Contains(line, []byte(`"continued-in"`)) {
+			continue
+		}
+		var e struct {
+			Type string `json:"type"`
+			Next string `json:"continuedInSessionId"`
+		}
+		if json.Unmarshal(line, &e) == nil && e.Type == "continued-in" && uuidPattern.MatchString(e.Next) {
+			last = strings.ToLower(e.Next)
+		}
+	}
+	return last
+}
+
+// pastes is the session of each paste the config dir's history.jsonl names: its prompts'
+// pastedContents[].contentHash, the name of paste-cache/<hash>.txt. The file is read as it
+// grows, and again whole when it shrank.
+func (s *Scanner) pastes(dir string) map[string]string {
+	path := filepath.Join(dir, "history.jsonl")
+	h := s.hist[dir]
+	st, err := os.Lstat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		delete(s.hist, dir)
+		return nil
+	}
+	if h == nil || st.Size() < h.size {
+		h = &history{pastes: map[string]string{}}
+		s.hist[dir] = h
+	}
+	if st.Size() == h.size {
+		return h.pastes
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return h.pastes
+	}
+	defer f.Close()
+	r := bufio.NewReader(io.NewSectionReader(f, h.size, st.Size()-h.size))
+	read := h.size
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			break // a line not ended yet is read at the next scan
+		}
+		read += int64(len(line))
+		if !bytes.Contains(line, []byte(`"contentHash"`)) {
+			continue
+		}
+		var e struct {
+			SessionID string `json:"sessionId"`
+			Pasted    map[string]struct {
+				Hash string `json:"contentHash"`
+			} `json:"pastedContents"`
+		}
+		if json.Unmarshal(line, &e) != nil || !uuidPattern.MatchString(e.SessionID) {
+			continue
+		}
+		for _, p := range e.Pasted {
+			if pasteHash.MatchString(p.Hash) {
+				h.pastes[p.Hash] = strings.ToLower(e.SessionID)
+			}
+		}
+	}
+	h.size = read
+	return h.pastes
+}

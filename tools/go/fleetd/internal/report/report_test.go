@@ -3,6 +3,7 @@ package report
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -54,7 +55,7 @@ func rows(statuses ...string) []discover.Row {
 	ids := []string{"aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"}
 	var out []discover.Row
 	for i, s := range statuses {
-		out = append(out, discover.Row{SessionID: ids[i], PID: 100 + i, ProcStart: "1", Cwd: "/w", ConfigDir: "/c", Status: s})
+		out = append(out, discover.Row{SessionID: ids[i], Live: true, PID: 100 + i, ProcStart: "1", Cwd: "/w", ConfigDir: "/c", Status: s})
 	}
 	return out
 }
@@ -170,5 +171,69 @@ func TestRouteMissingBacksOff(t *testing.T) {
 	}
 	if got := reg.take(); len(got) != 3 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// ended is n rows of sessions whose process has ended (#8612).
+func ended(n int) []discover.Row {
+	var out []discover.Row
+	for i := 0; i < n; i++ {
+		out = append(out, discover.Row{SessionID: fmt.Sprintf("eeeeeeee-0000-4000-8000-%012d", i), ConfigDir: "/c"})
+	}
+	return out
+}
+
+// Ended sessions are sent once each, a few per scan after the live ones, and never again
+// on the refresh: their last_seen means nothing.
+func TestEndedSessionsAreSentOnceAFewAtATime(t *testing.T) {
+	reg := &fakeRegistry{}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	r.endedPerScan = 2
+	ctx := context.Background()
+	all := append(rows("busy"), ended(3)...)
+	_ = r.Report(ctx, all)
+	got := reg.take()
+	if len(got) != 4 || got[1].session != rows("x")[0].SessionID {
+		t.Fatalf("first scan: %+v", got)
+	}
+	c.t = c.t.Add(10 * time.Second)
+	_ = r.Report(ctx, all)
+	if got := reg.take(); len(got) != 1 || got[0].session != ended(3)[2].SessionID {
+		t.Fatalf("second scan: %+v", got)
+	}
+	c.t = c.t.Add(10 * time.Minute)
+	_ = r.Report(ctx, all)
+	got = reg.take()
+	if len(got) != 2 || got[0].kind != "machine" || got[1].session != rows("x")[0].SessionID {
+		t.Fatalf("refresh sends the machine and the live row only: %+v", got)
+	}
+	// One that changes (it continued in another session) is sent again.
+	changed := append(rows("busy"), ended(3)...)
+	changed[2].ContinuedIn = "ffffffff-0000-4000-8000-000000000000"
+	_ = r.Report(ctx, changed)
+	if got := reg.take(); len(got) != 1 || got[0].session != changed[2].SessionID {
+		t.Fatalf("changed: %+v", got)
+	}
+}
+
+// A failed ended row waits for the refresh interval before it is tried again, so one that
+// core refuses for good never takes every scan's turn.
+func TestAFailedEndedSessionWaits(t *testing.T) {
+	reg := &fakeRegistry{sessionErr: []error{&registry.ProblemError{Status: 409, Reason: "handle-taken"}}}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	ctx := context.Background()
+	_ = r.Report(ctx, ended(1))
+	reg.take()
+	c.t = c.t.Add(10 * time.Second)
+	_ = r.Report(ctx, ended(1))
+	if got := reg.take(); len(got) != 0 {
+		t.Fatalf("retried at once: %+v", got)
+	}
+	c.t = c.t.Add(10 * time.Minute)
+	_ = r.Report(ctx, ended(1))
+	if got := reg.take(); len(got) != 2 {
+		t.Fatalf("not retried after the refresh: %+v", got)
 	}
 }

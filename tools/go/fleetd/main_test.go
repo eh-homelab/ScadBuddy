@@ -37,6 +37,15 @@ func TestParse(t *testing.T) {
 	if err != nil || cfg.API != DefaultAPI || cfg.Interval != 10*time.Second || cfg.Refresh != 5*time.Minute {
 		t.Fatalf("run defaults: %+v %v", cfg, err)
 	}
+	if cfg.BackfillRate != 1<<20 || cfg.TmpRoot == "" {
+		t.Fatalf("upload defaults: %+v", cfg)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--backfill-rate", "0"}, &stderr); err != nil || cfg.BackfillRate != 0 {
+		t.Fatalf("no cap: %+v %v", cfg, err)
+	}
+	if _, err := parse([]string{"run", "--token-file", "/t", "--backfill-rate", "-1"}, &stderr); err == nil {
+		t.Fatal("a negative rate was accepted")
+	}
 	t.Setenv("FLEETD_API", "http://localhost:8000/api/v1")
 	t.Setenv("FLEETD_TOKEN_FILE", "/env/token")
 	cfg, err = parse([]string{"run"}, &stderr)

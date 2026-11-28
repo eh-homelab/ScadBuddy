@@ -55,9 +55,12 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   `fleetd/` is the fleet's machine service (#7987), a systemd user service on each Linux
   machine: `internal/discover` (the hashed machine id, live sessions from
   `<config dir>/sessions` and `/proc`, transcript paths by name only, git facts, the
-  account uuid), `internal/registry` (the client of core's `…/crud/fleet-rotator/machines`
-  routes, a `fleet` PAT from `--token-file`, https only), `internal/report` (changed rows
-  only, all every 5 minutes) and `internal/watch` (inotify); README there.
+  account uuid; since #8612 the ended sessions under `projects/` and each session's files),
+  `internal/registry` (the client of core's `…/crud/fleet-rotator/machines` routes and the
+  blob store's presigned PUT, a `fleet` PAT from `--token-file`, https only),
+  `internal/report` (changed rows only, the live ones all every 5 minutes),
+  `internal/upload` (transcripts in line-ended chunks past core's offset, whole files by
+  SHA-256, the backfill capped) and `internal/watch` (inotify); README there.
   `claudecreds/` is a library for Claude Code logins (#7981): `ParseEntry` and `Tail`, the
   rate-limit and credential events in transcripts (#7988), and `ResetFromText`, the reset a
   usage-limit text names, in UTC or an IANA zone, held to the agent's

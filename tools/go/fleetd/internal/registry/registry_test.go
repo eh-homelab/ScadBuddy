@@ -82,7 +82,7 @@ func TestPutMachineAndSession(t *testing.T) {
 	if err := os.WriteFile(file, []byte("sbpat_DUMMY2"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	row := discover.Row{SessionID: sessionID, PID: 100, ProcStart: "5000", Cwd: "/w", ConfigDir: "/h/.claude",
+	row := discover.Row{SessionID: sessionID, Live: true, PID: 100, ProcStart: "5000", Cwd: "/w", ConfigDir: "/h/.claude",
 		GitRemote: "https://github.com/o/r.git", Kind: "interactive"}
 	if err := c.PutSession(ctx, machineID, row); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestPutMachineAndSession(t *testing.T) {
 		t.Errorf("session: %s %s", sreq.method, sreq.path)
 	}
 	wantSession := map[string]any{"pid": float64(100), "proc_start": "5000", "cwd": "/w", "config_dir": "/h/.claude",
-		"git_remote": "https://github.com/o/r.git", "kind": "interactive"}
+		"git_remote": "https://github.com/o/r.git", "kind": "interactive", "live": true}
 	if !equal(sreq.body, wantSession) {
 		t.Errorf("session body %v", sreq.body)
 	}

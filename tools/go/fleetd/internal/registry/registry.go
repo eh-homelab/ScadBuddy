@@ -28,6 +28,9 @@ const path = "/internal/crud/fleet-rotator"
 // requestTimeout bounds each request.
 const requestTimeout = 30 * time.Second
 
+// blobTimeout bounds a PUT of up to 32 MiB to the blob store.
+const blobTimeout = 5 * time.Minute
+
 var (
 	// ErrRouteMissing is a 404 with no problem reason: the route is not there, as an older
 	// core pod answers during a rollout (measured on prod, 2026-11-26). It is transient: try
@@ -60,6 +63,8 @@ type Client struct {
 	base      string
 	tokenFile string
 	http      *http.Client
+	// blobs PUTs to the blob store's presigned URLs: no token, a longer timeout.
+	blobs *http.Client
 }
 
 type options struct {
@@ -128,6 +133,11 @@ func New(api, tokenFile string, opts ...Option) (*Client, error) {
 			Timeout:   requestTimeout,
 			Transport: rt,
 			// A redirect could take the token to another scheme or host: never follow one.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		blobs: &http.Client{
+			Timeout:       blobTimeout,
+			Transport:     rt,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}, nil

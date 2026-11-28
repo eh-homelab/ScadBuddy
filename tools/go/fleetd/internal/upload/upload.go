@@ -1,0 +1,398 @@
+// Package upload sends each session's transcripts and files to core's blob store (#8612;
+// tools/go/core/README.md "A session's files"). It reads where each upload stands from core
+// once, at its first pass, so a restart resumes from core's offsets, and sends only what core
+// lacks: a transcript's bytes past core's offset, in chunks that end on a line, and a whole
+// file when its bytes differ from core's. A transcript that shrank, or whose bytes under
+// core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
+// are not capped; the backfill of ended sessions waits for Options.Rate. Each write is
+// retried on a transient failure and is idempotent in core, so sending again is safe.
+package upload
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"sort"
+	"syscall"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+)
+
+// API is core's session files routes and the blob store's presigned PUT.
+type API interface {
+	Files(ctx context.Context, machineID string, after int64, limit int) ([]registry.FileState, bool, error)
+	BeginUpload(ctx context.Context, machineID, sessionID string, b registry.Begin) (registry.Began, error)
+	PutBytes(ctx context.Context, up registry.Upload, body []byte) error
+	CommitUpload(ctx context.Context, machineID, sessionID string, c registry.Commit) (registry.FileState, error)
+}
+
+const (
+	// DefaultChunkMax is core's largest transcript chunk (blobstore.TranscriptChunkMax).
+	DefaultChunkMax = 8 << 20
+	// DefaultRate caps the backfill of ended sessions, in bytes a second.
+	DefaultRate = 1 << 20
+	// DefaultIdle is how long an ended transcript stays unchanged before its last line is
+	// sent without a newline.
+	DefaultIdle = 10 * time.Minute
+	// DefaultBackfillTurn is how long one pass backfills ended sessions before it ends, so
+	// the next pass sends the live sessions' new bytes first.
+	DefaultBackfillTurn = time.Minute
+	// unknownWait is how long a session core has no row of is left alone: its row is sent a
+	// few at a time (report.DefaultEndedPerScan).
+	unknownWait = time.Minute
+	// attempts is how many times one write is tried on a transient failure.
+	attempts = 4
+	pageSize = 500
+)
+
+// Options tunes an Uploader.
+type Options struct {
+	// ChunkMax is the largest transcript chunk (DefaultChunkMax when 0).
+	ChunkMax int64
+	// Rate caps the ended sessions' bytes a second; 0 is no cap.
+	Rate int64
+	// Idle is DefaultIdle when 0.
+	Idle time.Duration
+	// BackfillTurn is DefaultBackfillTurn when 0.
+	BackfillTurn time.Duration
+}
+
+type stamp struct {
+	size  int64
+	mtime time.Time
+	ino   uint64
+}
+
+// Uploader keeps what core holds of each file. It is safe for one goroutine.
+type Uploader struct {
+	api     API
+	machine string
+	o       Options
+	loaded  bool
+	states  map[string]registry.FileState
+	// done is each file's stat when all of it was in core: an unchanged file is not read.
+	done map[string]stamp
+	// unknown is when core last answered unknown-session for a session.
+	unknown map[string]time.Time
+	now     func() time.Time
+	sleep   func(context.Context, time.Duration) error
+	sent    func(discover.File)
+}
+
+// New is an Uploader of machine's files to api.
+func New(api API, machine string, o Options) *Uploader {
+	if o.ChunkMax <= 0 {
+		o.ChunkMax = DefaultChunkMax
+	}
+	if o.Idle <= 0 {
+		o.Idle = DefaultIdle
+	}
+	if o.BackfillTurn <= 0 {
+		o.BackfillTurn = DefaultBackfillTurn
+	}
+	return &Uploader{api: api, machine: machine, o: o, states: map[string]registry.FileState{},
+		done: map[string]stamp{}, unknown: map[string]time.Time{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func key(session, path string) string { return session + "\x00" + path }
+
+// errAgain is a file to try at the next pass: core does not know its session yet, or its
+// state moved (the states are read again).
+var errAgain = errors.New("try again at the next pass")
+
+// Pass sends what core lacks of files, the live sessions' first. It answers the first
+// failure that is not one to try at the next pass; the other files are still tried.
+func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
+	if !u.loaded {
+		if err := u.load(ctx); err != nil {
+			return fmt.Errorf("reading core's upload states: %w", err)
+		}
+	}
+	files = append([]discover.File(nil), files...)
+	sort.SliceStable(files, func(i, j int) bool { return files[i].Live && !files[j].Live })
+	var first error
+	start := u.now()
+	for _, f := range files {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !f.Live && u.now().Sub(start) >= u.o.BackfillTurn {
+			break // the rest at the next pass, after the live sessions
+		}
+		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
+			continue
+		}
+		var err error
+		if f.Transcript {
+			err = u.transcript(ctx, f)
+		} else {
+			err = u.file(ctx, f)
+		}
+		if err != nil && !errors.Is(err, errAgain) {
+			slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+func (u *Uploader) load(ctx context.Context) error {
+	states := map[string]registry.FileState{}
+	var after int64
+	for {
+		var list []registry.FileState
+		var more bool
+		err := u.retry(ctx, func() (err error) {
+			list, more, err = u.api.Files(ctx, u.machine, after, pageSize)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for _, s := range list {
+			states[key(s.SessionID, s.Path)] = s
+			after = max(after, s.ID)
+		}
+		if !more || len(list) == 0 {
+			break
+		}
+	}
+	u.states, u.loaded = states, true
+	return nil
+}
+
+func stampOf(st os.FileInfo) stamp {
+	s := stamp{size: st.Size(), mtime: st.ModTime()}
+	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+		s.ino = uint64(sys.Ino)
+	}
+	return s
+}
+
+// open is the file and its stat, unless all of it is in core since it last changed.
+func (u *Uploader) open(f discover.File) (*os.File, stamp, bool, error) {
+	st, err := os.Lstat(f.Abs)
+	if err != nil {
+		return nil, stamp{}, false, nil // gone since the scan
+	}
+	if !st.Mode().IsRegular() {
+		return nil, stamp{}, false, nil
+	}
+	s := stampOf(st)
+	if d, ok := u.done[key(f.SessionID, f.Path)]; ok && d == s {
+		return nil, s, false, nil
+	}
+	h, err := os.Open(f.Abs)
+	if err != nil {
+		return nil, s, false, err
+	}
+	return h, s, true, nil
+}
+
+func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func readAt(h *os.File, off, n int64) ([]byte, error) {
+	b := make([]byte, n)
+	got, err := h.ReadAt(b, off)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, err
+	}
+	return b[:got], nil
+}
+
+func (u *Uploader) transcript(ctx context.Context, f discover.File) error {
+	h, st, ok, err := u.open(f)
+	if !ok || err != nil {
+		return err
+	}
+	defer h.Close()
+	k := key(f.SessionID, f.Path)
+	s, known := u.states[k]
+	gen, off := s.Generation, s.UploadedBytes
+	if known && u.rewritten(h, st.size, s) {
+		gen, off = s.Generation+1, 0
+		slog.Info("fleetd: a transcript shrank or was rewritten; sending it again as a new generation",
+			"session", f.SessionID, "path", f.Path, "generation", gen)
+	}
+	endedIdle := !f.Live && u.now().Sub(st.mtime) >= u.o.Idle
+	told := false
+	for off < st.size {
+		n := min(u.o.ChunkMax, st.size-off)
+		buf, err := readAt(h, off, n)
+		if err != nil {
+			return err
+		}
+		if int64(len(buf)) < n { // it shrank while it was read: the next pass sees it
+			return nil
+		}
+		cut := int64(lastNewline(buf) + 1)
+		switch {
+		case off+n == st.size && endedIdle:
+			cut = n
+		case cut == 0 && n == u.o.ChunkMax:
+			cut = n // one line longer than a chunk: cut it, rather than never send it
+		case cut == 0:
+			return nil // a line not ended yet, sent once it is
+		}
+		if !told {
+			u.sent(f)
+			told = true
+		}
+		next, err := u.send(ctx, f, registry.Begin{Path: f.Path, Generation: gen, Offset: off,
+			Size: cut, SHA256: sum(buf[:cut])}, buf[:cut])
+		if err != nil {
+			return err
+		}
+		u.states[k] = next
+		off += cut
+	}
+	u.done[k] = st
+	return nil
+}
+
+// rewritten is whether the file is not what core holds: shorter than core's bytes, or other
+// bytes where core's last chunk is.
+func (u *Uploader) rewritten(h *os.File, size int64, s registry.FileState) bool {
+	if size < s.UploadedBytes {
+		return true
+	}
+	if s.LastChunk == nil {
+		return false
+	}
+	b, err := readAt(h, s.LastChunk.Offset, s.LastChunk.Size)
+	return err == nil && (int64(len(b)) != s.LastChunk.Size || sum(b) != s.LastChunk.SHA256)
+}
+
+func lastNewline(b []byte) int {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] == '\n' {
+			return i
+		}
+	}
+	return -1
+}
+
+func (u *Uploader) file(ctx context.Context, f discover.File) error {
+	h, st, ok, err := u.open(f)
+	if !ok || err != nil {
+		return err
+	}
+	defer h.Close()
+	if st.size == 0 || st.size > discover.DefaultFileMax {
+		return nil
+	}
+	body, err := readAt(h, 0, st.size)
+	if err != nil {
+		return err
+	}
+	k := key(f.SessionID, f.Path)
+	digest := sum(body)
+	if s, known := u.states[k]; known && s.FileSHA256 != nil && *s.FileSHA256 == digest {
+		u.done[k] = st
+		return nil
+	}
+	u.sent(f)
+	next, err := u.send(ctx, f, registry.Begin{Path: f.Path, MediaType: f.MediaType,
+		Size: int64(len(body)), SHA256: digest}, body)
+	if err != nil {
+		return err
+	}
+	u.states[k] = next
+	u.done[k] = st
+	return nil
+}
+
+// send uploads body as b and answers the file's state: begin, PUT, commit, all tried again
+// on a transient failure. A chunk core holds already is not PUT again.
+func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, body []byte) (registry.FileState, error) {
+	if !f.Live && u.o.Rate > 0 {
+		if err := u.sleep(ctx, time.Duration(int64(len(body))*int64(time.Second)/u.o.Rate)); err != nil {
+			return registry.FileState{}, err
+		}
+	}
+	delete(u.unknown, f.SessionID)
+	var out registry.FileState
+	err := u.retry(ctx, func() error {
+		began, err := u.api.BeginUpload(ctx, u.machine, f.SessionID, b)
+		if err != nil {
+			return err
+		}
+		if began.Recorded {
+			if began.File != nil {
+				out = *began.File
+			}
+			if f.Transcript && out.UploadedBytes < b.Offset+b.Size {
+				out.Generation, out.UploadedBytes = b.Generation, b.Offset+b.Size
+			}
+			return nil
+		}
+		if err := u.api.PutBytes(ctx, *began.Upload, body); err != nil {
+			return err
+		}
+		out, err = u.api.CommitUpload(ctx, u.machine, f.SessionID, registry.Commit{Path: b.Path,
+			Generation: b.Generation, Offset: b.Offset, UploadID: began.Upload.UploadID})
+		return err
+	})
+	var p *registry.ProblemError
+	if errors.As(err, &p) {
+		switch p.Reason {
+		case "unknown-session":
+			u.unknown[f.SessionID] = u.now()
+			return out, errAgain
+		case "offset-mismatch", "chunk-differs":
+			u.loaded = false
+			return out, errAgain
+		}
+	}
+	return out, err
+}
+
+// transient is a failure worth trying again now: no answer, a 5xx, a 429 or a failed PUT.
+func transient(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, registry.ErrRouteMissing) {
+		return false
+	}
+	var p *registry.ProblemError
+	if errors.As(err, &p) {
+		return p.Status >= 500 || p.Status == 429 || p.Reason == "blob-put"
+	}
+	return true
+}
+
+func (u *Uploader) retry(ctx context.Context, do func() error) error {
+	var err error
+	for i := 0; i < attempts; i++ {
+		if err = do(); err == nil || !transient(err) {
+			return err
+		}
+		if i < attempts-1 {
+			if serr := u.sleep(ctx, time.Duration(1<<i)*time.Second); serr != nil {
+				return serr
+			}
+		}
+	}
+	return err
+}

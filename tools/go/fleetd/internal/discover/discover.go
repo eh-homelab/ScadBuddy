@@ -1,7 +1,9 @@
-// Package discover finds the live Claude Code sessions on this machine and the facts the
-// session registry keeps about each (spec 2026-11-26-fleet-session-registry-and-rotator-design
-// §6.3, §6.6). It reads session files, /proc, file names under projects/, git's answers and
-// one field of .credentials.json. It never reads a transcript's contents or a token.
+// Package discover finds the Claude Code sessions on this machine, live and ended, the facts
+// the session registry keeps about each, and the files of each that fleetd uploads (spec
+// 2026-11-26-fleet-session-registry-and-rotator-design §6.3, §6.4, §6.6; #8612). It reads
+// session files, /proc, the transcripts under projects/ (an ended session's cwd from a
+// transcript's start, a continued-in entry from its end), history.jsonl's paste hashes, git's
+// answers and one field of .credentials.json. It never reads a token.
 package discover
 
 import (
@@ -27,10 +29,12 @@ import (
 // is left out, which core reads as "none". Every field is a string or an int, so two rows
 // compare with ==.
 type Row struct {
-	SessionID      string `json:"-"`
-	PID            int    `json:"pid"`
-	ProcStart      string `json:"proc_start"`
-	Cwd            string `json:"cwd"`
+	SessionID string `json:"-"`
+	// Live is false for a session whose process has ended: it names no pid or procStart.
+	Live           bool   `json:"live"`
+	PID            int    `json:"pid,omitempty"`
+	ProcStart      string `json:"proc_start,omitempty"`
+	Cwd            string `json:"cwd,omitempty"`
 	ConfigDir      string `json:"config_dir"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
 	GitRemote      string `json:"git_remote,omitempty"`
@@ -43,6 +47,8 @@ type Row struct {
 	Name           string `json:"name,omitempty"`
 	Status         string `json:"status,omitempty"`
 	AccountUUID    string `json:"account_uuid,omitempty"`
+	// ContinuedIn is the session this one continued in: its transcript's continued-in entry.
+	ContinuedIn string `json:"continued_in_session_id,omitempty"`
 }
 
 // Options say where to look.
@@ -53,6 +59,13 @@ type Options struct {
 	ProcRoot string
 	// GitTimeout bounds each git command.
 	GitTimeout time.Duration
+	// TmpRoot is /tmp/claude-<uid> (DefaultTmpRoot): the sessions' scratchpads and task
+	// outputs. Empty reads none.
+	TmpRoot string
+	// FileMax is the largest session file to upload (DefaultFileMax when 0).
+	FileMax int64
+	// FullEvery is how often Scanner reads the ended sessions (DefaultFullEvery when 0).
+	FullEvery time.Duration
 }
 
 // The limits and forms core's registry accepts (tools/go/core/internal/fleet/registry.go).
@@ -341,6 +354,7 @@ func Scan(ctx context.Context, o Options) []Row {
 			g := GitFacts(ctx, cwd, o.GitTimeout)
 			rows = append(rows, Row{
 				SessionID:      strings.ToLower(s.SessionID),
+				Live:           true,
 				PID:            s.PID,
 				ProcStart:      start,
 				Cwd:            cwd,

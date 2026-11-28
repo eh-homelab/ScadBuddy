@@ -1,0 +1,158 @@
+package registry
+
+// The session files routes (#8612; tools/go/core/README.md "A session's files"):
+// GET …/machines/{machine_id}/files, POST …/sessions/{session_id}/files/uploads and
+// …/files/commits. The bytes go to the presigned PUT core's blob store answers, which carries
+// no token: only core's own routes see it.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+)
+
+// Chunk is a transcript chunk as core names it: no bytes.
+type Chunk struct {
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// FileState is where one file's upload stands in core.
+type FileState struct {
+	ID            int64   `json:"id"`
+	SessionID     string  `json:"session_id"`
+	Path          string  `json:"path"`
+	Kind          string  `json:"kind"`
+	Generation    int64   `json:"generation"`
+	UploadedBytes int64   `json:"uploaded_bytes"`
+	FileSHA256    *string `json:"file_sha256"`
+	LastChunk     *Chunk  `json:"last_chunk"`
+}
+
+// Upload is the blob store's presigned PUT of one upload.
+type Upload struct {
+	UploadID string            `json:"upload_id"`
+	URL      string            `json:"url"`
+	Headers  map[string]string `json:"headers"`
+}
+
+// Begin asks for an upload: a transcript chunk's Generation and Offset, or a file's
+// MediaType.
+type Begin struct {
+	Path       string `json:"path"`
+	MediaType  string `json:"media_type,omitempty"`
+	Generation int64  `json:"generation"`
+	Offset     int64  `json:"offset"`
+	Size       int64  `json:"size"`
+	SHA256     string `json:"sha256"`
+}
+
+// Began is core's answer: Recorded with the file's state when it holds those bytes there
+// already, else the Upload.
+type Began struct {
+	Recorded bool       `json:"recorded"`
+	File     *FileState `json:"file"`
+	Upload   *Upload    `json:"upload"`
+}
+
+// Commit records an upload.
+type Commit struct {
+	Path       string `json:"path"`
+	Generation int64  `json:"generation"`
+	Offset     int64  `json:"offset"`
+	UploadID   string `json:"upload_id"`
+}
+
+// Files lists where the machine's sessions' uploads stand, after the file id after.
+func (c *Client) Files(ctx context.Context, machineID string, after int64, limit int) ([]FileState, bool, error) {
+	q := url.Values{"after": {strconv.FormatInt(after, 10)}, "limit": {strconv.Itoa(limit)}}
+	var out struct {
+		Files []FileState `json:"files"`
+		More  bool        `json:"more"`
+	}
+	err := c.call(ctx, http.MethodGet, machinePath(machineID)+"/files?"+q.Encode(), nil, &out)
+	return out.Files, out.More, err
+}
+
+func sessionFiles(machineID, sessionID string) string {
+	return machinePath(machineID) + "/sessions/" + url.PathEscape(sessionID) + "/files"
+}
+
+// BeginUpload asks core for an upload of b.
+func (c *Client) BeginUpload(ctx context.Context, machineID, sessionID string, b Begin) (Began, error) {
+	var out Began
+	err := c.call(ctx, http.MethodPost, sessionFiles(machineID, sessionID)+"/uploads", b, &out)
+	if err == nil && !out.Recorded && out.Upload == nil {
+		err = fmt.Errorf("core answered no upload")
+	}
+	return out, err
+}
+
+// CommitUpload records an upload whose bytes were PUT.
+func (c *Client) CommitUpload(ctx context.Context, machineID, sessionID string, b Commit) (FileState, error) {
+	var out FileState
+	err := c.call(ctx, http.MethodPost, sessionFiles(machineID, sessionID)+"/commits", b, &out)
+	return out, err
+}
+
+// PutBytes PUTs body to the upload's presigned URL, with its signed headers and no token.
+func (c *Client) PutBytes(ctx context.Context, up Upload, body []byte) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, up.URL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.ContentLength = int64(len(body))
+	for k, v := range up.Headers {
+		req.Header.Set(k, v)
+	}
+	res, err := c.blobs.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode/100 != 2 {
+		return &ProblemError{Status: res.StatusCode, Reason: "blob-put"}
+	}
+	return nil
+}
+
+// call sends body as JSON to core's route with the token and decodes a 2xx answer into out.
+func (c *Client) call(ctx context.Context, method, route string, body, out any) error {
+	token, err := c.token()
+	if err != nil {
+		return err
+	}
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		reader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+route, reader)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return problemOf(res)
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 16<<20)).Decode(out)
+}
