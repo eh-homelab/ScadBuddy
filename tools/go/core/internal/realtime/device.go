@@ -22,7 +22,8 @@ import (
 //
 // A person's page follows device:call:<id> for a call of a device it owns, to see the
 // call's events. Device events are opaque to Python's model (no typed kind), so the topics
-// and the frame's data are the event's own fields.
+// and the frame's data are the event's own fields. A device may also follow the task topics
+// tasks and task:<id> while it may answer tasks (#8574): their task.changed frames are ids only.
 
 // DeviceTokens is the devices area as the socket uses it (devices.Store).
 type DeviceTokens interface {
@@ -34,6 +35,9 @@ type DeviceTokens interface {
 	Live(ctx context.Context, authorization string) (string, bool, error)
 	// CallVisible says whether principal may follow the call's events.
 	CallVisible(ctx context.Context, call, principal string) bool
+	// TasksVisible says whether the device may follow the task topics now (#8574): the
+	// setting device_task_answers and the device's own switch.
+	TasksVisible(ctx context.Context, device string) bool
 }
 
 const (
@@ -115,11 +119,27 @@ func (x *session) deviceLive(ctx context.Context) bool {
 	return ok && id == x.who.device
 }
 
-// topicAllowed says whether this socket may follow t: a device its own topic only; a person
+// taskTopic says whether t is one of the task topics a device may follow (#8574): the list
+// of every task, or one task. Never a place's list: a device's own places filter its reads.
+func taskTopic(t bus.Value) bool {
+	return t.Kind == 's' && (t.Str == "tasks" || strings.HasPrefix(t.Str, "task:") && ValidTopic(t))
+}
+
+// topicAllowed says whether this socket may follow t: a device its own topic and, while it
+// may answer tasks, the task topics; a person
 // the realtime topics, and the topic of a call whose device it owns or that it made.
 func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 	if x.who.device != "" {
-		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device
+		if t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device {
+			return true
+		}
+		if !taskTopic(t) {
+			return false
+		}
+		// Read at each subscribe: a setting turned off refuses the next one.
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return x.s.Devices.TasksVisible(ctx, x.who.device)
 	}
 	if t.Kind == 's' && callTopic.MatchString(t.Str) {
 		if x.s.Devices == nil {
@@ -138,7 +158,7 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 // another person's call tells nothing (devices TestCheckOfAnotherCallTellsNothing).
 func (x *session) topicShaped(t bus.Value) bool {
 	if x.who.device != "" {
-		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device
+		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device || taskTopic(t)
 	}
 	return ValidTopic(t) || t.Kind == 's' && callTopic.MatchString(t.Str)
 }

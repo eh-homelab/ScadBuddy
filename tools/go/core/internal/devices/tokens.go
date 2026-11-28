@@ -83,11 +83,12 @@ func (s *Store) Live(ctx context.Context, authorization string) (string, bool, e
 	return id, true, nil
 }
 
-// Online says whether the device made a request in the last OnlineWindow and is not revoked.
+// Online says whether the device said its app was in front in the last OnlineWindow and is
+// not revoked: whether a call may go to it.
 func (s *Store) Online(ctx context.Context, id string) (bool, error) {
 	var online bool
 	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1::uuid
-		AND revoked_at IS NULL AND last_seen_at > $2)`, id, s.now().Add(-OnlineWindow)).Scan(&online)
+		AND revoked_at IS NULL AND front_at > $2)`, id, s.now().Add(-OnlineWindow)).Scan(&online)
 	return online, err
 }
 

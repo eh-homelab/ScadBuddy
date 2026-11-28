@@ -42,6 +42,8 @@ func (tokens) Live(_ context.Context, authorization string) (string, bool, error
 
 func (tokens) CallVisible(context.Context, string, string) bool { return true }
 
+func (tokens) TasksVisible(context.Context, string) bool { return true }
+
 // A device token follows its own topic only: another device's, or any realtime topic, is
 // refused. A bad token is a 401 before the handshake, whatever the mode.
 func TestRealtimeDeviceOwnTopicOnly(t *testing.T) {
