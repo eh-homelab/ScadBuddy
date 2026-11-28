@@ -80,7 +80,12 @@ var PersonScopes = []string{"read", "write"}
 // FleetScope is fleetd's access token scope (#8041): core's rotator routes only.
 const FleetScope = "fleet"
 
-// IsFleetToken says whether c is an access token of a scope that acts as no person: fleetd's.
+// TranscriptsScope is a person's grant to read their machines' transcripts and session files
+// (#8612): core's fleet read routes only (TranscriptsClass).
+const TranscriptsScope = "transcripts"
+
+// IsFleetToken says whether c is an access token of a scope that acts as no person: fleetd's
+// `fleet`, or a reader's `transcripts`.
 func (c Caller) IsFleetToken() bool {
 	return c.Kind == KindToken && !slices.Contains(PersonScopes, c.TokenScope)
 }

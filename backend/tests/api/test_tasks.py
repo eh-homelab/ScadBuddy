@@ -28,6 +28,13 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from scadbuddy.api import tasks as tasks_api
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.auth.component import AUTH
+from scadbuddy.auth.device_assertion import (
+    DEVICE_ASSERTION_HEADER,
+    ROUTE_ANSWER,
+    ROUTE_PHOTO,
+    mint_device_assertion,
+)
 from scadbuddy.auth.service_credentials import ServiceCredentialStore
 from scadbuddy.core.settings import Settings
 from scadbuddy.tasks.store import TaskStore
@@ -571,6 +578,60 @@ def test_the_answer_route_refuses_a_service_caller(
         assert post(client, task, {"note": "x" * 17 * 1024}, **headers).status_code == 403
     assert rows.task(task)[0] == "open"
     assert harness.sends == []
+
+
+DEVICE = "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11"
+
+
+def device_header(
+    app: FastAPI, task_id: str, *, expiry: int | None = None, route: str = ROUTE_ANSWER
+) -> dict[str, str]:
+    """Core's assertion that the paired device DEVICE answers ``task_id`` as alice."""
+    key = getattr(app.state, STATE_ATTR).components.get(AUTH).device_assertion_key()
+    assert key is not None
+    expiry = int(time.time()) + 60 if expiry is None else expiry
+    value = mint_device_assertion(key, route, DEVICE, task_id, "alice", expiry)
+    return {DEVICE_ASSERTION_HEADER: value}
+
+
+def test_a_device_answer_is_the_owners_via_the_device(
+    client: TestClient, app: FastAPI, task: str, rows: Rows, harness: Harness
+) -> None:
+    response = post(client, task, GOOD, **device_header(app, task))
+    assert response.status_code == 200, response.text
+    assert rows.task(task) == ("answered", GOOD, f"alice via device {DEVICE}")
+
+
+@pytest.mark.parametrize(
+    "bad", ["another task", "another route", "expired", "wrong mac", "with a credential"]
+)
+def test_a_bad_assertion_answers_as_anonymous(
+    client: TestClient, app: FastAPI, task: str, rows: Rows, harness: Harness, bad: str
+) -> None:
+    headers = device_header(app, task)
+    if bad == "another task":
+        headers = device_header(app, str(uuid.uuid4()))
+    elif bad == "another route":
+        # A photo's assertion is no answer's.
+        headers = device_header(app, task, route=ROUTE_PHOTO)
+    elif bad == "expired":
+        headers = device_header(app, task, expiry=int(time.time()) - 1)
+    elif bad == "wrong mac":
+        value = headers[DEVICE_ASSERTION_HEADER]
+        headers = {DEVICE_ASSERTION_HEADER: value[:-4] + "0000"}
+    else:
+        store = getattr(app.state, STATE_ATTR).settings_store
+        credentials = ServiceCredentialStore(store.pool)
+        issued = credentials.issue("projects", "bootstrap", rate_limited=False)
+        headers["Authorization"] = f"Bearer {issued.token}"
+    response = post(client, task, GOOD, **headers)
+    if bad == "with a credential":
+        # A credential is the caller, whatever the header says.
+        assert response.status_code == 403, response.text
+        assert rows.task(task)[0] == "open"
+        return
+    assert response.status_code == 200, response.text
+    assert rows.task(task) == ("answered", GOOD, "browser")
 
 
 def test_an_answer_needs_an_idempotency_key(client: TestClient, task: str) -> None:

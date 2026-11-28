@@ -1,4 +1,8 @@
-package scan
+// Package codes resolves a typed label code (L-12, S-3), a spool label's payload or a place
+// label's address to the row it names, as GET /api/v1/codes/{code} does
+// (backend/scadbuddy/codes/resolve.py). It imports nothing of core's, so area scan and area
+// devices both use it (#8574).
+package codes
 
 import (
 	"context"
@@ -46,9 +50,9 @@ var (
 	placeURL = regexp.MustCompile(`^https?://[^/?#\s]+/x/([A-Za-z]-?[0-9]{1,10})/?$`)
 )
 
-// parseCode is codes/parse.py parse_code: the prefix and number of a typed code, ok false
+// ParseCode is codes/parse.py parse_code: the prefix and number of a typed code, ok false
 // for any other text.
-func parseCode(text string) (prefix string, number int, ok bool) {
+func ParseCode(text string) (prefix string, number int, ok bool) {
 	m := typedCode.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(text)))
 	if m == nil {
 		return "", 0, false
@@ -60,13 +64,14 @@ func parseCode(text string) (prefix string, number int, ok bool) {
 	return m[1], n, true
 }
 
-type querier interface {
+// Querier is what Resolve reads with: a pool, a connection or a transaction.
+type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// resolve is the thing text names, nil when it names none: a spool label's payload names
+// Resolve is the thing text names, nil when it names none: a spool label's payload names
 // the spool by id; a place label's address, or a typed code, names what its code names.
-func resolve(ctx context.Context, q querier, text string) (*Resolved, error) {
+func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	if m := spoolPayload.FindStringSubmatch(text); m != nil {
 		var r Resolved
 		var number int
@@ -85,7 +90,7 @@ func resolve(ctx context.Context, q querier, text string) (*Resolved, error) {
 	if m := placeURL.FindStringSubmatch(text); m != nil {
 		text = m[1]
 	}
-	prefix, number, ok := parseCode(text)
+	prefix, number, ok := ParseCode(text)
 	if !ok {
 		return nil, nil
 	}
