@@ -747,6 +747,17 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Payment instructions",
             "How a customer pays by hand. It is shown as plain text, never as HTML.",
         ),
+        "payment_webhook_retention_days": SettingDoc(
+            "Keep webhook deliveries for (days)",
+            "How long each payment webhook a provider sent is kept, sealed: its body and"
+            " headers, and what ScadBuddy answered. 1 to 3650. Empty is the default, 30 days.",
+        ),
+        "payment_webhook_readers": SettingDoc(
+            "Who may read webhook deliveries",
+            "People only (the default): a kept webhook's body and headers open for a person"
+            " signed in to ScadBuddy, never for the assistant or a service. People and agents:"
+            " the assistant may read them too. Only a person changes this.",
+        ),
         "storefront_slice_profile": SettingDoc(
             "Shop slice profile",
             "The printer, and a filament type per material, a storefront variant is"

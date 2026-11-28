@@ -1099,6 +1099,9 @@ export const settingsDefaults = {
   orders_deposit_policy: [],
   storefront_shipping_options: [],
   storefront_payment_instructions: null,
+  // #8675 — how long a kept payment webhook delivery stays: empty is 30 days.
+  payment_webhook_retention_days: null,
+  payment_webhook_readers: 'people',
   orders_customer_messaging: null,
   // #6153 — the shop slice profile: none, so no visitor sees a price.
   storefront_slice_profile: null,
@@ -1179,6 +1182,8 @@ const STORED_ONLY = new Set([
   'orders_deposit_policy',
   'storefront_shipping_options',
   'storefront_payment_instructions',
+  'payment_webhook_retention_days',
+  'payment_webhook_readers',
   'orders_customer_messaging',
   'storefront_slice_profile',
 ])
