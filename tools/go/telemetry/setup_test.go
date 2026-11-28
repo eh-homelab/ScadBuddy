@@ -3,6 +3,7 @@ package telemetry
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -97,7 +98,7 @@ func TestAnUnreachableCollectorDelaysNothing(t *testing.T) {
 	}
 }
 
-func TestOnlyTheFirstErrorIsLogged(t *testing.T) {
+func TestOnlyTheFirstErrorOfEachSignalIsLogged(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
@@ -105,8 +106,20 @@ func TestOnlyTheFirstErrorIsLogged(t *testing.T) {
 	h := &logOnce{}
 	h.Handle(context.DeadlineExceeded)
 	h.Handle(context.Canceled)
-	if n := strings.Count(buf.String(), "telemetry export failed"); n != 1 {
-		t.Fatalf("logged %d times: %s", n, buf.String())
+	// The exporters' own texts (otlploghttp, otlpmetrichttp, otlptrace), as #8592 saw them.
+	h.Handle(errors.New("failed to send logs to https://otlp.example/v1/logs: 404 Not Found (body: (empty))"))
+	h.Handle(errors.New(`Post "https://otlp.example/v1/logs": dial tcp: connection refused`))
+	h.Handle(errors.New("traces export: failed to send to https://otlp.example/v1/traces: 503 Service Unavailable"))
+	h.Handle(errors.New(`failed to upload metrics: Post "https://otlp.example/v1/metrics": EOF`))
+	h.Handle(errors.New(`traces export: Post "https://otlp.example/v1/traces": EOF`))
+	out := buf.String()
+	if n := strings.Count(out, "telemetry export failed"); n != 4 {
+		t.Fatalf("logged %d times, want once per signal: %s", n, out)
+	}
+	for _, signal := range []string{"other", "logs", "metrics", "traces"} {
+		if n := strings.Count(out, "signal="+signal+" "); n != 1 {
+			t.Errorf("signal %s logged %d times: %s", signal, n, out)
+		}
 	}
 }
 
