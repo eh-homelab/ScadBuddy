@@ -102,37 +102,20 @@ backends and the printer row chose it (`printers/hot_path.py`, `print_run.run_pa
 - `native`: the LAN. If the run would not go over the LAN, the check and the run refuse it
   (`print_run.LAN_PATH_REFUSAL`, 422). They never send it through Bambuddy instead.
 
-The LAN start (`printers/lan.py` `project_file_command`, line 173) has no field for
-`bed_levelling`, `nozzle_offset_cali` or `vibration_cali`, so the printer applies its own
-default. It always sends `flow_cali: false` (`lan_models.ProjectFile.flow_cali`, which
-`print_activities._command` never sets). So a native run refuses only a value the LAN
-cannot honour, with a 422 (`options.lan_calibration_refusal`, `LAN_CALIBRATIONS`):
-`flow_cali` `"on"` or `"auto"`, `bed_levelling` or `nozzle_offset_cali` `"on"` or `"off"`,
-and `vibration_cali` either way (a plain bool, with no "the printer decides"). What the
-LAN does passes: `flow_cali` `"off"`, and `"auto"` for bed levelling and nozzle offset.
-The dialog offers only those values on a native route, with a hint. Before #5352 the LAN
-start dropped them without a word. `timelapse` and `layer_inspect` are LAN fields and still pass. A remembered option
-(global, printer or model scope) is not judged: it stays a Bambuddy queue option, as
-before. The refusal is in `prepare_run`, in the dialog's check (`check_print`,
-`asked_path_refusal`) and in the run's `print_check` activity, before anything is
-recorded.
-
-The refusal's problem type is `options.LAN_CALIBRATION_PROBLEM` (#5602). Its extension
-`bambuddy_linked` says whether the row links a Bambuddy printer
-(`print_run.lan_calibration_problem`). Its text names the Settings > Printers control,
-which the dialog shows as it is. For a caller of the API or the agent, on a row that links
-a Bambuddy printer, the print route adds one sentence, `LAN_CALIBRATION_API_HINT`: send
-`path: "bambuddy"` for this one print (`api/printing.py` `_answered`). A row that links
-none refuses that path too (`_not_on_bambuddy`), so its refusal names no path. The route
-tells the two callers apart with `asked_by_api`: an agent's call names its author
-(`core/authorship.py`), and the page sends `X-ScadBuddy-Request: 1` on every request
-(`frontend/src/lib/requestHeader.ts`). An order print's routes record that as the
-operation's `api`, because the print starts later, with no request. The background slice
-keeps the plain text. When the route turns native, the dialog shows which values it
-cleared ("Flow calibration On was cleared: the LAN cannot set it."). If the user then
-picks another printer that is not native, each value comes back, unless the user set that
-option again in the meantime. The same printer that reads as not native for a moment
-puts nothing back (`frontend/src/lib/useLanCleared.ts`). A flow's
+The LAN start (`printers/lan.py` `project_file_command`) sends all four calibrations
+(#8725). Each value is the request's `options`, else the remembered choice (global,
+printer or model scope, #6219), else Bambuddy's default (`options.BAMBUDDY_DEFAULTS`):
+bed levelling, flow dynamics and nozzle offset `"auto"`, vibration on
+(`options.lan_calibrations`). `auto` lets the printer decide whether it runs a step; `on`
+runs it on every print. The keys are the ones that Bambuddy's `start_print` sends
+(`lan.calibration_fields`, which cites them): a three-way option is a bool that is true only
+for `on` plus an int (off 0, on 1, auto 2): `bed_leveling` with `auto_bed_leveling`,
+`flow_cali` with `extrude_cali_flag` (and `extrude_cali_manual_mode` 0); `nozzle_offset_cali`
+is the int alone, 0 on a printer with one nozzle; `vibration_cali` is a bool. They are not
+yet measured on the H2C. Before #8725 the LAN start sent `flow_cali: false` and no other
+calibration key, and a native run refused (422) any other value; the dialog offered only
+the LAN's values. Now no route refuses a calibration, and the dialog offers every value on
+every route. `timelapse` and `layer_inspect` are LAN fields too. A flow's
 approval line for a `path: "native"` call on a printer that prints through Bambuddy
 says "Refused" (`flows/print_binding.py` `bind_call`).
 
