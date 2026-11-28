@@ -515,7 +515,10 @@ a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record 
 or `S-142`, or a `scadbuddy:spool:<id>` text (`next` `open_code`, with `resolved` in the
 `GET /codes/{code}` shape; `backend/scadbuddy/filament/tag_codes.py`); else it offers to bind
 the tag or make a spool from what the tag says (OpenSpool or OpenTag3D). A code that names no
-row is a new tag. An OpenSpool write holds the published keys of
+row is a new tag. For a Bambu MIFARE read that no spool holds, core also answers
+`candidates` (#8633): at most 10 unarchived spools the tag may belong to, ranked, each with its
+`reasons`. The "New tag" card lists them above "Create a spool", each with a "This is spool #N"
+button that binds the tag (`bind_spool_id`). An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,

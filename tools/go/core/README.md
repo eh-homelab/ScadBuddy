@@ -488,7 +488,7 @@ trailer, decodes the tag with `internal/bambutag`, stores the dump as a `tag_dum
 transaction finds or makes the tag by tray UUID and UID (`filament_tag_uids`), folds a UID-only
 tag of the same tray into it, and appends a `filament_tag_reads` row. Then it forwards a UID-only
 read to Python, which writes the last-seen, the bind and the answer, and adds `bambu`,
-`tag_read_id`, `dump_key` and, for a tag with no spool, `draft`. Any other body goes to Python
+`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633). Any other body goes to Python
 unchanged (with `image` and `location` taken off), and an answered tag gets its history row after.
 A read of either kind writes no history row (nor, for MIFARE, a `raw_blob` or a hold) when the
 body says `tap: false` (a page's lookup of a tag it read before) or binds a spool
@@ -499,6 +499,18 @@ anything. A bound tag that gains a tray UUID (set on it, or by a fold) is queued
 A MIFARE read makes its tag `bambu_mifare` only when it decodes to a tray UUID or a filament type.
 A read's source is the caller's: an access token or a service credential is `agent`.
 `image` (a committed `scan_image` blob) and `location` are checked and stored on the row.
+`candidates` (`candidates.go`, #8633) are at most 10 unarchived spools, ranked by
+`internal/unknowntrays` `RankBy`, the unknown-trays rank with the tag's signals compared first:
+the spool was seen with the tag's tray UUID (a binding of a tag with that tray UUID, ended or
+not, which is where the Bambuddy pull's tags land too, or a printer's latest
+`printer_reports` row that shows the tray UUID in the AMS tray the spool is placed in; the
+ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool holds no tag, and,
+for a spool of the tag's material, the draft's subtype and the tag's label weight. Then come
+the rank's own tiers: unplaced, the same material, the nearest colour (CIEDE2000), the number.
+Each candidate is the unknown-trays candidate plus `reasons`, strongest first, from
+`tray_uuid_seen`, `no_tag`, `same_subtype`, `same_weight`, `unplaced`, `same_material` and
+`colour_close` (within `bambuddy/trays.py` `CLOSE_COLOUR`, 20). A failed read of them is
+logged, and the answer has no `candidates`.
 `Reads.RecordMifare(ctx, body, actor, source)` is the same write for a Go caller (#8157). With
 the area off, Python answers a MIFARE read 503 `mifare_needs_core`.
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
