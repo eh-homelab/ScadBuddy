@@ -4,8 +4,9 @@ package devices
 // (device_call, <call id>). The sweep deletes a call that ended more than the retention ago,
 // with its device_reads row (ON DELETE CASCADE) and its holds, in one transaction. The blob
 // store's sweep then collects the bytes after its grace. A consumer of a read holds the bytes
-// under its own row: a tag read as (tag_read, <id>), a code scan as (code_scan, <id>). No
-// consumer row has a foreign key to device_reads, so the read row goes with its call.
+// under its own row: a tag read as (tag_read, <id>), a code scan as (code_scan, <id>). Each
+// takes a share lock on the device_reads row before it writes its hold, so the sweep's delete of
+// the call waits for that transaction. No consumer row has a foreign key to device_reads, so the read row goes with its call.
 //
 // The sweep is one Temporal activity (RetentionActivity) in the workflow RetentionWorkflow,
 // which a Temporal Schedule core keeps (EnsureRetentionSchedule) starts every RetentionEvery.

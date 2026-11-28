@@ -745,7 +745,10 @@ A consumer of a read holds the bytes under its own row, so the read's bytes stay
 call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in
 the transaction that writes the row (a second post of the read adds no second hold; migration
 `20261128T2057Z_device_call_retention` gave the rows before it theirs), and a code scan holds its
-photo as (`code_scan`, its id). Neither has a foreign key to `device_reads`: a history row keeps
+photo as (`code_scan`, its id). Each takes a share lock on the `device_reads` row before it
+writes that hold, in the same transaction, so a sweep that deletes the call waits until the hold
+is in place. A code scan whose read the sweep took first is a 404 `read_not_found` and writes no
+row. Neither has a foreign key to `device_reads`: a history row keeps
 its `device_read_id` as a plain record.
 
 The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,

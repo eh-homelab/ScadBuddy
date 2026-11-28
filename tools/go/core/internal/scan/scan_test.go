@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/makiuchi-d/gozxing"
 	"github.com/makiuchi-d/gozxing/datamatrix"
@@ -32,6 +33,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -778,5 +780,123 @@ func TestCodeScanFromAnotherPersonsDeviceReadIsNotFound(t *testing.T) {
 	_ = h.pool.QueryRow(context.Background(), "SELECT count(*) FROM code_scans").Scan(&rows)
 	if rows != 0 {
 		t.Errorf("%d scans of another person's read", rows)
+	}
+}
+
+// heldDevicePhoto is devicePhoto with the hold its upload left: its blob held as
+// (device_call, <call id>) (#8251). It answers the read's id, its blob key and its call's id.
+func (h *harness) heldDevicePhoto(code string) (read, key, call string) {
+	h.t.Helper()
+	ctx := context.Background()
+	read = h.devicePhoto(h.who.Principal, encodePNG(h.t, qr(h.t, code, 200)))
+	if err := h.pool.QueryRow(ctx, "SELECT blob_key, call_id::text FROM device_reads WHERE id = $1::uuid",
+		read).Scan(&key, &call); err != nil {
+		h.t.Fatal(err)
+	}
+	if _, err := h.pool.Exec(ctx, "INSERT INTO blob_refs (key, holder_kind, holder_id) VALUES ($1, 'device_call', $2)",
+		key, call); err != nil {
+		h.t.Fatal(err)
+	}
+	return read, key, call
+}
+
+// A code scan from a device read takes a share lock on the read before it writes its hold, in
+// the same transaction, as a tag read does (#8251). A retention sweep that deletes the read's
+// call first makes the scan wait. When the sweep rolls back, the scan writes its hold, and the
+// sweep that runs after it leaves that hold. When the sweep commits, the read is gone, and the
+// scan is a 404 that writes no row.
+func TestACodeScanFromADeviceReadWaitsForTheRetentionSweep(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	type answer struct {
+		status int
+		body   map[string]any
+	}
+	count := func(q string, args ...any) int {
+		t.Helper()
+		var n int
+		if err := h.pool.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	// scanWhileSwept starts the sweep's delete of call in a transaction, posts a scan of read,
+	// waits until the scan waits on a lock, then ends the sweep's transaction with end.
+	scanWhileSwept := func(read, call string, end func(tx pgx.Tx) error) answer {
+		t.Helper()
+		tx, err := h.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx) //nolint:errcheck // a no-op once end ran
+		if _, err := tx.Exec(ctx, "DELETE FROM blob_refs WHERE holder_kind = 'device_call' AND holder_id = $1", call); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM device_calls WHERE id = $1::uuid", call); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan answer, 1)
+		go func() {
+			raw, _ := json.Marshal(map[string]any{"read_id": read})
+			res, err := http.Post(h.api+"/api/v1/scan/codes", "application/json", bytes.NewReader(raw))
+			if err != nil {
+				done <- answer{status: -1, body: map[string]any{"error": err.Error()}}
+				return
+			}
+			defer res.Body.Close()
+			var body map[string]any
+			_ = json.NewDecoder(res.Body).Decode(&body)
+			done <- answer{res.StatusCode, body}
+		}()
+		for deadline := time.Now().Add(20 * time.Second); ; {
+			waiting := count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+				AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%'`)
+			if waiting > 0 {
+				break
+			}
+			select {
+			case got := <-done:
+				t.Fatalf("the scan did not wait for the sweep: %d %v", got.status, got.body)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the scan never waited on the device read's lock")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if err := end(tx); err != nil {
+			t.Fatal(err)
+		}
+		return <-done
+	}
+
+	read, key, call := h.heldDevicePhoto("S-1")
+	got := scanWhileSwept(read, call, func(tx pgx.Tx) error { return tx.Rollback(ctx) })
+	if got.status != 200 {
+		t.Fatalf("after a rolled back sweep: %d %v", got.status, got.body)
+	}
+	if n := count("SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = $2 AND holder_id = $3",
+		key, Holder, got.body["id"]); n != 1 {
+		t.Fatalf("the scan holds its photo %d times", n)
+	}
+	if _, err := h.pool.Exec(ctx, "UPDATE device_calls SET ended_at = now() - interval '8 days' WHERE id = $1::uuid", call); err != nil {
+		t.Fatal(err)
+	}
+	swept, err := (&devices.CallRetention{Pool: h.pool, Keep: devices.DefaultRetention}).Sweep(ctx)
+	if err != nil || swept.Calls != 1 || swept.Reads != 1 || swept.Holds != 1 {
+		t.Fatalf("sweep: %+v %v", swept, err)
+	}
+	if n := count("SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = $2", key, Holder); n != 1 {
+		t.Errorf("after the sweep the scan holds its photo %d times", n)
+	}
+
+	read, _, call = h.heldDevicePhoto("S-2")
+	scans := count("SELECT count(*) FROM code_scans")
+	got = scanWhileSwept(read, call, func(tx pgx.Tx) error { return tx.Commit(ctx) })
+	if got.status != 404 || got.body["reason"] != "read_not_found" {
+		t.Fatalf("after a committed sweep: %d %v", got.status, got.body)
+	}
+	if n := count("SELECT count(*) FROM code_scans"); n != scans {
+		t.Errorf("%d scans, not %d", n, scans)
 	}
 }

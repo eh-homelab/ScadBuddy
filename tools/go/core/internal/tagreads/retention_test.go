@@ -1,10 +1,15 @@
 package tagreads
 
 import (
+	"context"
 	"net/http"
+	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
 
 // deviceReadHeld gives a device read the hold its upload left (#8251): its blob held as
@@ -88,5 +93,65 @@ func TestARetriedDeviceTagReadHoldsOnce(t *testing.T) {
 	}
 	if got := h.one("SELECT count(*) FROM filament_tag_reads WHERE device_read_id = $1::uuid", read); got != int64(1) {
 		t.Errorf("%v history rows", got)
+	}
+}
+
+// The migration 20261128T2057Z_device_call_retention gives a tag read written before #8251
+// from a device read the hold of that read's blob, as (tag_read, <id>). A tag read with no
+// device read gets none, and a hold already in place is kept once.
+func TestTheRetentionMigrationHoldsAnOlderDeviceTagRead(t *testing.T) {
+	pool, rest := testdb.Migrated(t, "20261128T2057Z_device_call_retention")
+	ctx := context.Background()
+	one := func(q string, args ...any) string {
+		t.Helper()
+		var v string
+		if err := pool.QueryRow(ctx, q, args...).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	tag := one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', '04A1B2C3D4E5F6') RETURNING id::text")
+	device := one(`INSERT INTO devices (owner, name, model, app_version, capabilities)
+		VALUES ('user:test#ada', 'Phone', 'Pixel', '1.0', ARRAY['nfc.read']) RETURNING id::text`)
+	deviceRead := func(key string) string {
+		t.Helper()
+		return one(`WITH c AS (INSERT INTO device_calls (device_id, caller, caller_kind, method, timeout_s, deadline, outcome, ended_at)
+			VALUES ($1::uuid, 'user:test#ada', 'person', 'nfc.read', 60, now(), 'done', now()) RETURNING id)
+		INSERT INTO device_reads (device_id, call_id, kind, uid, blob_key, media_type)
+			SELECT $1::uuid, id, 'nfc', '04A1B2C3D4E5F6', $2, 'application/json' FROM c RETURNING id::text`, device, key)
+	}
+	tagRead := func(read any) string {
+		t.Helper()
+		return one(`INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
+			VALUES ($1::uuid, 'app', '04A1B2C3D4E5F6', $2::uuid) RETURNING id::text`, tag, read)
+	}
+	older := tagRead(deviceRead("tag_dump-older"))
+	held := tagRead(deviceRead("tag_dump-held"))
+	if _, err := pool.Exec(ctx, "INSERT INTO blob_refs (key, holder_kind, holder_id) VALUES ('tag_dump-held', 'tag_read', $1)",
+		held); err != nil {
+		t.Fatal(err)
+	}
+	inline := tagRead(nil)
+	rest()
+	holds := func(id string) []string {
+		t.Helper()
+		rows, err := pool.Query(ctx, "SELECT key FROM blob_refs WHERE holder_kind = 'tag_read' AND holder_id = $1 ORDER BY key", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return keys
+	}
+	if got := holds(older); !slices.Equal(got, []string{"tag_dump-older"}) {
+		t.Errorf("the older tag read holds %v", got)
+	}
+	if got := holds(held); !slices.Equal(got, []string{"tag_dump-held"}) {
+		t.Errorf("the held tag read holds %v", got)
+	}
+	if got := holds(inline); len(got) != 0 {
+		t.Errorf("the inline tag read holds %v", got)
 	}
 }
