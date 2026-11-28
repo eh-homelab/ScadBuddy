@@ -260,14 +260,22 @@ Where the accounts live:
   2. Take Claude Code's locks: `.oauth_refresh.lock`, the legacy `<dir>.lock` and
      `.storage-write.lock`, with the proper-lockfile convention, and refresh their mtimes every
      5 s while they are held. While they are held, no session can
-     refresh or write the login (§3).
+     refresh or write the login (§3). The 5 s refresh keeps the locks from looking stale
+     (`.storage-write.lock`'s stale time is 15 s), so Claude Code does not take them over
+     however long the steps below take.
   3. Inside the locks, read the current `claudeAiOauth` back. It holds the live refresh token.
      Write it to the old row (`PUT /leases/{credential}`), with a 10 s timeout, below the 15 s
-     stale time of `.storage-write.lock`. If that write fails, release the locks, release the
+     stale time of `.storage-write.lock`. The timeout is a bound on how long the sessions
+     wait: while the locks are held, no session can refresh its token, so a slow API must not
+     hold them without end. The refresh above covers a stall of this process; the timeout
+     covers a slow API. If that write fails, release the locks, release the
      new lease (`DELETE /leases/{new}`) and stop: the file is not changed, the old lease is
      kept, and the new row is free for other machines. If that release fails too (the API is
      down), the service writes the new lease's id to a 0600 file beside its state, per config
-     dir, and on its next attempt for that dir releases that lease before it asks for another.
+     dir, and tries that release again on each 10 s scan, at its start, and on its next
+     attempt for that dir, before it asks for another lease. It removes the file once the
+     release succeeds (or the API answers that the lease is gone), so a lease is not held
+     until the next rate limit.
      This state is the service's own; the API keeps no "installed" mark.
   4. Still inside the locks, write the new `claudeAiOauth` to a 0600 temp file in the dir and
      rename it over `.credentials.json`.
@@ -288,6 +296,32 @@ Where the accounts live:
 - When no credential is usable, it records that, waits until the soonest `recovers_at`, and
   then rotates. It never loops faster than once a minute per config dir **(call)**.
 - It never logs a token, and it reads secrets only into memory.
+- As built (#7988, #7989; `tools/go/fleetd/internal/rotator`, README "Transcript events" and
+  "Login rotation"), the builder's calls:
+  - **A dir fleetd never leased.** It leases for a dir only when the dir has no login. A dir
+    with a login fleetd did not lease is left as it is (logged once): fleetd never overwrites
+    a login it cannot write back. To hand one over, a person adds its login to the pool and
+    removes `.credentials.json`. This answers §8's "session started before the service": such
+    a dir sends no events, since core takes events only for a leased login.
+  - **The credential of an event** is the lease whose login was in the dir at the entry's
+    `timestamp`. An entry within 10 s after a rotation is the login before's (a request in
+    flight during the rename).
+  - **State.** fleetd keeps each dir's lease (ids and epochs, never a login) in a 0600 file in
+    `--state-dir`, with the pending releases beside it. During a rotation it also keeps the
+    successor and the SHA-256 of its login, so a stop between steps resolves at start: the
+    file's login says which lease to release.
+  - **409 `lease-stale`** (a lease that ended): fleetd stops using that lease and leases again,
+    installing over the old login only when the dir still holds that account's login (or
+    none). 409 `another-account` on a write-back (a person's `/login`): it releases its lease
+    and leaves the login.
+  - **Renew** every hour. The default cooldown is 1 minute (the agent's
+    `DEFAULT_COOLDOWN_MS`), and `until` is held inside core's 7 days. When core names no
+    `recovers_at`, fleetd asks again after 10 minutes. It stops wanting a rotation once the
+    limit's reset has passed.
+  - **Only a rate limit rotates.** A permanent failure is sent as an event and does not
+    rotate.
+  - `--no-rotate` turns the rotation off: no lease and no write of `.credentials.json` or
+    `.claude.json`; events, and the upkeep of a lease an earlier run holds, go on.
 
 ### 6.7 Continue, and the check
 

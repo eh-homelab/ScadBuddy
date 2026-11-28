@@ -15,12 +15,13 @@ late one never reorders the ledger.
 
 A report that does not show an AMS unit says nothing of its trays, so they are left alone
 (a delta report, a printer mid-reconnect). A tray the report shows loading or
-scanning (a material and the SPOOL bit, not STEADY) is no news either. A tray the report
-shows empty, in a unit it shows, is unloaded. The AMS's ``remain`` is a reading only for
-a tray with RFID keys that sent it (`bambuddy/trays.py` `seen_trays`), and one only when it
-moved since the spool's last reading: a report arrives about once a second, and the
-ledger's ``refresh_derived`` fast path (`ledger._on_top`) keeps each one from re-walking
-the spool's history.
+scanning (the SPOOL bit, not STEADY) is no news either. A tray the report shows empty, in
+a unit it shows, is unloaded. A tray with no material whose presence bit and state say a
+spool is loaded is not empty (`bambuddy/trays.py` `untyped_trays`, #8661). The AMS's
+``remain`` is a reading only for a tray with RFID keys that sent it (`bambuddy/trays.py`
+`seen_trays`), and one only when it moved since the spool's last reading: a report
+arrives about once a second, and the ledger's ``refresh_derived`` fast path
+(`ledger._on_top`) keeps each one from re-walking the spool's history.
 
 `trays_changed` tells the write in `printers/reports.py` whether any of this can have
 changed: it compares what a tray shows, never the humidity and temperature the report
@@ -43,7 +44,13 @@ from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
 from scadbuddy.bambuddy.models import PrinterStatus
-from scadbuddy.bambuddy.trays import EXTERNAL, loading_trays, place_label, seen_trays
+from scadbuddy.bambuddy.trays import (
+    EXTERNAL,
+    loading_trays,
+    place_label,
+    seen_trays,
+    untyped_trays,
+)
 from scadbuddy.filament import ledger, prints, tags
 from scadbuddy.filament import models as m
 from scadbuddy.filament.catalog import resolve_or_add
@@ -52,6 +59,7 @@ from scadbuddy.filament.inventory import (
     _ADDED_SORT,
     FilamentInventory,
     FoundBy,
+    tray_fingerprint,
     try_tray_lock,
 )
 from scadbuddy.filament.locations import LocationStore, NoAmsKindError
@@ -170,6 +178,13 @@ def _status(row: PrinterRow, report: Mapping[str, Any], at: datetime) -> Printer
     )
 
 
+def _loaded(status: PrinterStatus) -> list[SeenTray]:
+    """The trays capture reads as loaded: `seen_trays`, and the trays with a spool that no
+    one set a type for (`untyped_trays`, #8661). A spool linked to an untyped tray stays in
+    it, and an untyped tray that no spool holds is an unknown tray."""
+    return [*seen_trays(status), *untyped_trays(status)]
+
+
 def touched(
     conn: Conn,
     printer_id: str,
@@ -193,7 +208,7 @@ def touched(
     }
     row = PrinterStore.read_on(conn, printer_id)
     if row is not None:
-        for seen in seen_trays(_status(row, report, seen_at)):
+        for seen in _loaded(_status(row, report, seen_at)):
             holder, _ = FilamentInventory.holder_on(conn, UUID(printer_id), seen)
             if holder is not None:
                 found.add(holder)
@@ -386,6 +401,22 @@ def _book_load(
     return CaptureResult(loaded=1, readings=1)
 
 
+def _refingerprint(
+    conn: Conn, spool: UUID, place: UUID, seen: SeenTray, *, actor: str, at: datetime
+) -> None:
+    """Store what ``seen`` shows as the fingerprint of ``spool``, which holds the tray by
+    a fingerprint with no material (`inventory.untyped_fingerprint`, #8661): the owner set
+    the tray's type after the spool was placed. The spool stays in ``place``."""
+    stored = conn.execute(
+        "SELECT tray_fingerprint FROM filament_spools WHERE id = %s", (spool,)
+    ).fetchone()
+    if stored is None or stored["tray_fingerprint"] is None:
+        return
+    if stored["tray_fingerprint"] == tray_fingerprint(seen.material, seen.rgba or seen.colour):
+        return
+    FilamentInventory.place_on(conn, spool, place, seen, actor=actor, at=at)
+
+
 def reconcile(
     conn: Conn, printer_id: str, report: Mapping[str, Any], seen_at: datetime, *, actor: str
 ) -> CaptureResult:
@@ -398,7 +429,7 @@ def reconcile(
         return CaptureResult()
     printer = UUID(printer_id)
     status = _status(row, report, seen_at)
-    filled = {(t.ams_id, t.tray_id): t for t in seen_trays(status)}
+    filled = {(t.ams_id, t.tray_id): t for t in _loaded(status)}
     loading = loading_trays(status)
     places, current, _ = _holders(conn, printer_id)
     LocationStore.hang_orphans_on(conn, printer)
@@ -449,6 +480,9 @@ def reconcile(
                 )
                 loaded = True
                 loaded_now.add(holder)
+        if holder is not None and seen is not None and not loaded and found_by == "link":
+            assert place is not None
+            _refingerprint(conn, holder, place, seen, actor=actor, at=seen_at)
         if (
             holder is not None
             and seen is not None
@@ -562,16 +596,18 @@ def note_unknown(
     """Record the trays the report shows loaded that no spool holds (#7143), on ``conn``'s
     transaction. A tray with an RFID key gets a spool at once (`_spool_from_tag`). An
     untagged tray gets a row in ``filament_unknown_trays`` (`note_on`) and a place; the
-    owner is asked about it. A tray that is empty, or that a spool holds, loses its row.
-    A tray the report shows loading is left alone, and so is one whose lock is busy: the
-    next report looks again. The external holders get no row. Trays of a unit the report
-    does not show are left alone, as `reconcile` leaves them."""
+    owner is asked about it. That includes a tray with no material that the report shows
+    loaded (`untyped_trays`, #8661): its row has material ``""``. A tray that is empty, or
+    that a spool holds, loses its row. A tray the report shows loading is left alone, and
+    so is one whose lock is busy: the next report looks again. The external holders get no
+    row. Trays of a unit the report does not show are left alone, as `reconcile` leaves
+    them."""
     row = PrinterStore.read_on(conn, printer_id)
     if row is None:
         return UnknownTrayResult()
     printer = UUID(printer_id)
     status = _status(row, report, seen_at)
-    filled = {(t.ams_id, t.tray_id): t for t in seen_trays(status)}
+    filled = {(t.ams_id, t.tray_id): t for t in _loaded(status)}
     loading = loading_trays(status)
     places, _, _ = _holders(conn, printer_id)
     units = {unit.id for unit in status.ams}

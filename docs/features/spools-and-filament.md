@@ -285,6 +285,22 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   again on the next report. The
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
+- **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
+  nobody set a type for on the printer: the report has no `tray_type` and no RFID key, but the
+  presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
+  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and no colour
+  (only `tray_color` `00000000` is no colour; `000000` is black). It blocks a print as any row
+  does. The dialog shows "No material reported". The agent tool keeps `material` `""` and adds
+  `material_reported` `false`. A presence bit that says no spool still wins over a stale
+  `tray_type`. When someone sets the type on the printer later, the same row takes the material
+  and `seen_at` moves (D1). A spool that a resolve links to such a tray stays in it, because
+  capture reads the untyped tray as loaded. Its `tray_fingerprint` has no material (`|`). When
+  someone sets the type later, no fingerprint matches, so the spool placed there with a
+  no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
+  RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
+  is not asked again. A report that shows the tray empty in between unloads the spool, so a
+  swap does not hide. The print mapping and the SB tray resolution still use only trays with a
+  type (`_filled`).
 - **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`
@@ -515,7 +531,10 @@ a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record 
 or `S-142`, or a `scadbuddy:spool:<id>` text (`next` `open_code`, with `resolved` in the
 `GET /codes/{code}` shape; `backend/scadbuddy/filament/tag_codes.py`); else it offers to bind
 the tag or make a spool from what the tag says (OpenSpool or OpenTag3D). A code that names no
-row is a new tag. An OpenSpool write holds the published keys of
+row is a new tag. For a Bambu MIFARE read that no spool holds, core also answers
+`candidates` (#8633): at most 10 unarchived spools the tag may belong to, ranked, each with its
+`reasons`. The "New tag" card lists them above "Create a spool", each with a "This is spool #N"
+button that binds the tag (`bind_spool_id`). An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,
@@ -530,7 +549,21 @@ the same tag as `7E7482BB00000100`, so ScadBuddy stores every 4-byte UID in the 
 2026-11-26), and a phone's scan of a Bambu spool opens it. A 4-byte tag that is not a Bambu
 tag (typed in, or another maker's) is stored and shown in that longer form too. The switch "Open what I scan at once" (remembered on the phone, localStorage
 `scadbuddy.scan.openAtOnce`) opens the thing's page on each such read, and the page then starts
-scanning by itself when it opens. "Write tag" on a spool backs the tag up first, writes the spool's
+scanning by itself when it opens. A read that names a spool or a place (a tag or a photo of a
+label) first asks `GET /tasks?code=<code>`. When an open task waits for that code, the page
+opens `/x/<code>`, which shows the task first; this does not need the switch (#8550,
+`frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
+acts as it did before.
+
+A new spool label's QR code holds the address of its code, `<label base>/x/S-<n>`, as a place
+label does, so a phone camera opens it (#8550, `labelSheet.ts` `spoolPayload`). The label base
+is the setting `filament_label_base_url`, else the https origin of `public_url`. With no label
+base, or when the settings cannot be read, the label keeps the old payload
+`scadbuddy:spool:<id>`, which holds no host. An address longer than 84 bytes also keeps the old
+payload. Every reader still takes the old payload: the scan page, the task screens, the swap
+wizard and the phone app. The address needs QR version 5 at level M (37 modules), so a module is
+0.535 mm in the 19.8 mm box, as on a place label; the old payload needs version 4 (0.6 mm). The
+labels file (`POST /filament/labels`, PDF and PNG) still writes the old payload. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
 the page can write back. An agent reads or writes a tag through an NFC job (`nfc_read`,
@@ -802,7 +835,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   and kinds with `?kinds=` (#7169). A saved spool type's page has a "Print label" link that opens
   it with that type chosen. The printer labels first make the place of each AMS unit,
   slot and external holder the printer's latest report lists; a printer with no such report is
-  named on the page. Spool labels keep `scadbuddy:spool:<id>`. A place links to its own page,
+  named on the page. A spool label from the browser's sheet
+  holds `<base>/x/S-<n>`, or `scadbuddy:spool:<id>` with no label base or a longer address (#8550).
+  Only the labels file (`POST /filament/labels`, PDF or PNG) keeps `scadbuddy:spool:<id>`
+  (eh-homelab/ScadBuddy#8648). A place links to its own page,
   `/filament/locations/<id>`. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
