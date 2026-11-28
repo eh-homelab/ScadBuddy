@@ -201,7 +201,7 @@ public sealed class DeviceLink
 	{
 		// One per link: a read of the open calls left running by a dropped socket still frees it.
 		var catchUp = new CatchUpGate();
-		// A call that ends reads the list again, so the listed calls run one after another.
+		// A call that ends while a listed call waited reads the list again, so the listed calls run one after another.
 		Action again = () => CatchUp(p, catchUp, stop);
 		lock (gate) catchUpNow = again;
 		try { await Dial(p, catchUp, stop); }
