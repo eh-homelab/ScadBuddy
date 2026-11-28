@@ -28,32 +28,33 @@ export function announcePackagesChanged(from: PackagesPanel): void {
  * Calls `onChange` for each server change on {@link PACKAGES_TOPIC} and each resync after lost
  * events. The subscription's confirmation calls it only when `stale` says the panel's last read
  * may have missed a change (#7672: a change between the mount's read and the confirmation;
- * `useAsync` `staleFor`, or `readAgain` over a `recordRead`).
+ * `useAsync` `staleFor`, or `readAgain` over a `recordRead`). Then `confirmed` is true: no change
+ * is known, only that one may have been missed.
  */
 export function usePackagesTopic(
-  onChange: (signal: RealtimeSignal) => void,
+  onChange: (signal: RealtimeSignal, confirmed: boolean) => void,
   stale: (confirmation: Confirmation) => Promise<boolean>,
 ): void {
   useSubscription(PACKAGES_TOPIC, (signal, confirmation) => {
-    if (!confirmation) return onChange(signal)
+    if (!confirmation) return onChange(signal, false)
     void stale(confirmation).then((again) => {
-      if (again) onChange(signal)
+      if (again) onChange(signal, true)
     })
   })
 }
 
 export function usePackagesChanged(
   self: PackagesPanel,
-  onChange: () => void,
+  onChange: (confirmed: boolean) => void,
   stale: (confirmation: Confirmation) => Promise<boolean>,
 ): void {
   const latest = useLatest({ onChange })
   useEffect(() => {
     const listener = (event: Event) => {
-      if ((event as CustomEvent<PackagesPanel>).detail !== self) latest.current.onChange()
+      if ((event as CustomEvent<PackagesPanel>).detail !== self) latest.current.onChange(false)
     }
     window.addEventListener(EVENT, listener)
     return () => window.removeEventListener(EVENT, listener)
   }, [self, latest])
-  usePackagesTopic(() => latest.current.onChange(), stale)
+  usePackagesTopic((_signal, confirmed) => latest.current.onChange(confirmed), stale)
 }

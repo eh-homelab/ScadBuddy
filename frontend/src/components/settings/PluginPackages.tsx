@@ -974,9 +974,23 @@ export function PluginPackagesPanel() {
   // Hosted plugins' Offer installs or re-pins a package (#6937): read them again.
   usePackagesChanged(
     'packages',
-    () => {
-      state.refresh()
-      void caps.reload()
+    (confirmed) => {
+      if (!confirmed) {
+        state.refresh()
+        void caps.reload()
+        return
+      }
+      // #8642 — only a confirmation: the agent's answers carry no cursor, so it always says the
+      // list may be stale. Every change on the topic changes the list, so the list is read again,
+      // and the tree (about 570 KB) only when that read shows a change.
+      const before = JSON.stringify(state.data)
+      state.refresh(
+        (data) => {
+          if (JSON.stringify(data) !== before) void caps.reload()
+          return true
+        },
+        () => void caps.reload(),
+      )
     },
     (confirmation) => state.staleFor(PACKAGES_TOPIC, confirmation),
   )
