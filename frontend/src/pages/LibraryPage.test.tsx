@@ -1560,6 +1560,22 @@ describe('LibraryPage file details (#1031)', () => {
     await waitFor(() => expect(upload).toHaveBeenCalledWith(expect.objectContaining({ name: 'wand.gcode.3mf' }), 1))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
+
+  it('uploads every file chosen into the open folder, not only the first', async () => {
+    const upload = vi.spyOn(api, 'uploadLibraryFile').mockResolvedValue({ id: 900, filename: 'x.stl', folder_id: 1 })
+    const { user } = renderPage(<LibraryPage />, { route: '/library/MakerWorld' })
+    await screen.findByTestId('library-file-67')
+    await user.click(screen.getByTestId('library-upload'))
+    const dialog = await screen.findByRole('dialog', { name: 'Upload into MakerWorld' })
+    const files = [new File(['a'], 'a.stl'), new File(['b'], 'b.stl'), new File(['c'], 'c.3mf')]
+    await user.upload(within(dialog).getByLabelText('Upload files'), files)
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(upload.mock.calls.map(([file, folder]) => [file.name, folder])).toEqual([
+      ['a.stl', 1],
+      ['b.stl', 1],
+      ['c.3mf', 1],
+    ])
+  })
 })
 
 function Where() {

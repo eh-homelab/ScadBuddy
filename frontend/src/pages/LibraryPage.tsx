@@ -851,8 +851,9 @@ export function LibraryPage() {
       <FileUploadDialog
         open={uploading}
         title={`Upload into ${folder ? folderLabel(tree ?? [], folder.id) : 'the top level'}`}
-        description="The file keeps its name in the library."
+        description="Each file keeps its name in the library."
         onClose={() => setUploading(false)}
+        multiple
         // Any file, as the library takes any: a 3MF or G-code prints from it.
         accept=""
         hint="Any file. A sliced 3MF or G-code can be printed from the library."

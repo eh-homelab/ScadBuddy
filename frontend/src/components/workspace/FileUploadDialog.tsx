@@ -26,6 +26,8 @@ interface Props {
   hint: string
   /** Takes the file. The dialog closes once it resolves, and shows what it throws. */
   onFile: (file: File) => Promise<void>
+  /** Takes every file dropped or chosen, one at a time; the dialog closes once all of them are taken. */
+  multiple?: boolean
   /** #4703 — the workspace picker's default list: the sessions that touched `resource` (every session when null). */
   workspace: { resource: ResourceRef | null; label: string }
 }
@@ -36,7 +38,17 @@ interface Props {
  * with the assistant). The output thumbnail and a library upload use it; a mesh import
  * uses its drop zone (`FileDropZone`) beside its other sources (#6916).
  */
-export function FileUploadDialog({ open, title, description, onClose, accept, hint, onFile, workspace }: Props) {
+export function FileUploadDialog({
+  open,
+  title,
+  description,
+  onClose,
+  accept,
+  hint,
+  onFile,
+  multiple = false,
+  workspace,
+}: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -57,12 +69,11 @@ export function FileUploadDialog({ open, title, description, onClose, accept, hi
           accept={accept}
           hint={hint}
           workspace={workspace}
+          multiple={multiple}
           onBusy={setBusy}
           onError={setError}
-          onFile={async (file) => {
-            await onFile(file)
-            onClose()
-          }}
+          onFile={onFile}
+          onDone={onClose}
         />
         {error && (
           <p role="alert" className="text-xs text-destructive">
@@ -80,23 +91,29 @@ export function FileUploadDialog({ open, title, description, onClose, accept, hi
 }
 
 /**
- * The drop zone, "Upload…" and "From a session…": one file taken by `onFile`. Its wait is
- * told to `onBusy`, and what it throws to `onError` (null when a file is taken again).
+ * The drop zone, "Upload…" and "From a session…": one file taken by `onFile` (every file
+ * dropped or chosen with `multiple`, one at a time). Its wait is told to `onBusy`, and what
+ * it throws to `onError` (null when a file is taken again). `onDone` runs once every file
+ * was taken; when one fails, the rest are still taken and the error names each failed file.
  */
 export function FileDropZone({
   accept,
   hint,
   workspace,
   onFile,
+  onDone,
   onBusy,
   onError,
+  multiple = false,
   disabled = false,
-}: Pick<Props, 'accept' | 'hint' | 'workspace' | 'onFile'> & {
+}: Pick<Props, 'accept' | 'hint' | 'workspace' | 'onFile' | 'multiple'> & {
+  onDone?: () => void
   onBusy: (busy: boolean) => void
   onError: (error: string | null) => void
   disabled?: boolean
 }) {
   const [busy, setBusy] = useState(false)
+  const [progress, setProgress] = useState<{ at: number; of: number } | null>(null)
   const [dragging, setDragging] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const off = busy || disabled
@@ -106,23 +123,31 @@ export function FileDropZone({
     onBusy(on)
   }
 
-  async function take(file: File) {
+  async function take(picked: ArrayLike<File> | null | undefined) {
+    const files = Array.from(picked ?? []).slice(0, multiple ? undefined : 1)
+    if (files.length === 0) return
     wait(true)
     onError(null)
-    try {
-      await onFile(file)
-      wait(false)
-    } catch (caught) {
-      wait(false)
-      onError(failure(caught))
+    const failed: string[] = []
+    for (const [index, file] of files.entries()) {
+      setProgress(files.length > 1 ? { at: index + 1, of: files.length } : null)
+      try {
+        await onFile(file)
+      } catch (caught) {
+        failed.push(files.length > 1 ? `${file.name}: ${failure(caught)}` : failure(caught))
+      }
     }
+    setProgress(null)
+    wait(false)
+    if (failed.length === 0) onDone?.()
+    else if (files.length === 1) onError(failed[0] ?? null)
+    else onError(`${failed.length} of ${files.length} files were not uploaded. ${failed.join('; ')}`)
   }
 
   function onDrop(event: DragEvent<HTMLDivElement>) {
     event.preventDefault()
     setDragging(false)
-    const file = event.dataTransfer.files[0]
-    if (file && !off) void take(file)
+    if (!off) void take(event.dataTransfer.files)
   }
 
   return (
@@ -140,7 +165,15 @@ export function FileDropZone({
       )}
     >
       <div className="min-w-0 flex-1 text-xs">
-        <span className="block text-foreground">{busy ? 'Uploading…' : 'Drop a file here, or choose one'}</span>
+        <span className="block text-foreground">
+          {busy
+            ? progress
+              ? `Uploading ${progress.at} of ${progress.of}…`
+              : 'Uploading…'
+            : multiple
+              ? 'Drop files here, or choose them'
+              : 'Drop a file here, or choose one'}
+        </span>
         <span className="text-muted-foreground">{hint}</span>
       </div>
       <input
@@ -148,11 +181,12 @@ export function FileDropZone({
         type="file"
         className="sr-only"
         accept={accept}
-        aria-label="Upload a file"
+        multiple={multiple}
+        aria-label={multiple ? 'Upload files' : 'Upload a file'}
         onChange={(event) => {
-          const file = event.target.files?.[0]
+          const files = Array.from(event.target.files ?? [])
           event.target.value = ''
-          if (file) void take(file)
+          void take(files)
         }}
       />
       <Button size="sm" variant="outline" disabled={off} onClick={() => input.current?.click()}>
@@ -167,6 +201,7 @@ export function FileDropZone({
         onFile={async (file) => {
           await onFile(file)
           onError(null)
+          onDone?.()
         }}
       />
     </div>
