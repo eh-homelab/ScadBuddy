@@ -16,6 +16,7 @@ from scadbuddy.bambuddy.models import (
     Printer,
     PrinterFile,
     QueueItem,
+    QueueItemCreate,
 )
 from tests.bambuddy.conftest import recording
 
@@ -119,3 +120,12 @@ def test_every_bambuddy_model_reads_a_naive_time_as_utc() -> None:
     assert row.at == AWARE and row.at.tzinfo is UTC
     assert row.maybe == AWARE
     assert Later.model_validate({"at": NAIVE}).maybe is None
+
+
+def test_a_queue_item_sends_its_time_naive_utc_as_bambuddy_stores_it() -> None:
+    """The one outbound time (#8654 review): Bambuddy's column is naive UTC, so an aware
+    time, in any zone, goes out as that instant in UTC with no offset."""
+    item = QueueItemCreate.model_validate({"scheduled_time": "2026-11-28T11:40:57.990768-05:00"})
+    body = item.model_dump(mode="json", exclude_none=True)
+    assert body["scheduled_time"] == "2026-11-28T16:40:57.990768"
+    assert "scheduled_time" not in QueueItemCreate().model_dump(mode="json", exclude_none=True)

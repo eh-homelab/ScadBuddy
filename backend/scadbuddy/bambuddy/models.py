@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     ValidationError,
     ValidatorFunctionWrapHandler,
+    field_serializer,
     field_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -952,7 +953,8 @@ class LibraryListRow(BambuddyModel):
     thumbnail_path: str | None = None
     print_count: int = 0
     sliced_for_model: str | None = None
-    #: When it was added to the library; naive, and UTC like Bambuddy's other times.
+    #: When it was added to the library. Bambuddy sends it naive UTC; the model reads it
+    #: as aware UTC (`BambuddyModel`, #8654).
     created_at: datetime | None = None
     #: Indexed from an external folder: a delete cannot be undone (#2167).
     is_external: bool = False
@@ -1662,6 +1664,7 @@ class QueueItemCreate(BambuddyModel):
     filament_overrides: list[dict[str, Any]] | None = None
     archive_id: int | None = None
     library_file_id: int | None = None
+    #: Sent naive UTC, as Bambuddy stores it (`_naive_utc_out`, #8654).
     scheduled_time: datetime | None = None
     require_previous_success: bool = False
     auto_off_after: bool = False
@@ -1692,3 +1695,8 @@ class QueueItemCreate(BambuddyModel):
     #: extruder index. Bambuddy re-checks it against the live rack at dispatch.
     nozzle_rack_choice: dict[str, int] | None = None
     cleanup_library_after_dispatch: bool = False
+
+    @field_serializer("scheduled_time")
+    def _naive_utc_out(self, value: datetime | None) -> datetime | None:
+        """Bambuddy's columns are naive UTC; an aware time goes out in that form (#8654)."""
+        return None if value is None else value.astimezone(UTC).replace(tzinfo=None)
