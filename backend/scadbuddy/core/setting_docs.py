@@ -1021,6 +1021,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " volume's blobs folder. A node-local folder, such as an emptyDir, keeps them off"
             " a shared volume. Ignored on the local store, where that folder is the store.",
         ),
+        "render_blob_uploads": SettingDoc(
+            "Render worker uploads",
+            "How a render worker stores the pieces and outputs it renders. api sends them"
+            " through core's blob uploads, and uses the store's keys only for a blob those"
+            " do not take. direct uses the store's keys for every blob, as before. Only a"
+            " render worker reads it.",
+        ),
         "storefront_public_url": SettingDoc(
             "Storefront URL",
             "The storefront edge's https origin. The links in the storefront's mails, and"
