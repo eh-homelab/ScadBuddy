@@ -39,10 +39,11 @@ from scadbuddy.api.deps import (
     HistoryDep,
     ImportPermits,
     ImportsDep,
+    LibrariesDep,
     PathsDep,
     SlugPath,
 )
-from scadbuddy.api.library_pins import require_library_names
+from scadbuddy.api.library_pins import pin_fixer, require_library_names
 from scadbuddy.api.limits import MAX_TEXT_BODY_BYTES, ClientGoneError, unless_the_client_leaves
 from scadbuddy.api.operations import (
     OPERATION_RESPONSES,
@@ -82,10 +83,12 @@ from scadbuddy.library.history import (
     GitError,
     GitUnavailableError,
 )
+from scadbuddy.library.includes import PinFixer, missing_target
 from scadbuddy.library.libraries import (
     NAME_PATTERN,
     CheckoutFetcher,
     LibraryDeclarationError,
+    LibraryStore,
     ModelLibrary,
     model_search_path,
     parse_declaration,
@@ -142,6 +145,7 @@ from scadbuddy.print_library.copies import (
     trash_copies,
 )
 from scadbuddy.print_library.filing import trash_filed
+from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.jobs import resolve_source
 from scadbuddy.render.runner import OpenSCADError, cached_schema
 from scadbuddy.render.schema import CustomizerSchema, store_cached_schema
@@ -696,6 +700,7 @@ async def _guard_source(
     force: bool,
     limit: asyncio.Semaphore,
     context: Path | None = None,
+    fixer: PinFixer | None = None,
 ) -> CheckedSource | None:
     """Parse-check the source, unless the caller insisted on saving it regardless.
 
@@ -716,8 +721,23 @@ async def _guard_source(
             if checked.check.timed_out
             else "OpenSCAD could not parse the source"
         )
-        raise _rejected(NotOpenSCADError(why, checked.check.log_tail), checked.check)
+        check = checked.check
+        if fixer is not None and check.diagnostics:
+            # A missing library file says which library to pin (#8638).
+            check = check.model_copy(
+                update={"diagnostics": await asyncio.to_thread(with_pin_fixes, check, fixer)}
+            )
+        raise _rejected(NotOpenSCADError(why, check.log_tail), check)
     return checked
+
+
+def with_pin_fixes(check: SourceCheck, fixer: PinFixer) -> list[Diagnostic]:
+    """``check``'s diagnostics, each missing library file with its pin fix (#8638).
+    Reads model.json files: off the loop."""
+    return [
+        d.model_copy(update={"fix": fixer.fix(missing_target(d.message))})
+        for d in check.diagnostics
+    ]
 
 
 @router.post(
@@ -1325,6 +1345,7 @@ async def check_model_source(
     catalogue: CatalogueDep,
     paths: PathsDep,
     fetcher: FetcherDep,
+    libraries: LibrariesDep,
 ) -> SourceCheck:
     context = paths.model_dir(body.slug) if body.slug and catalogue.exists(body.slug) else None
     if body.slug and context is not None:
@@ -1335,7 +1356,7 @@ async def check_model_source(
         )
         config = replace(config, library_path=library_path)
     try:
-        return await unless_the_client_leaves(
+        checked = await unless_the_client_leaves(
             request, check_source(body.source, config=config, limit=checks, context=context)
         )
     except ClientGoneError as error:
@@ -1343,6 +1364,11 @@ async def check_model_source(
         # longer anyone to answer. Nothing reads this body; what matters is that the
         # check was cancelled and gave its permit back.
         raise ApiError(499, str(error)) from None
+    if body.slug and context is not None and checked.diagnostics:
+        # A missing library file says which library to pin (#8638).
+        fixer = pin_fixer(body.slug, catalogue, paths, libraries)
+        checked.diagnostics = await asyncio.to_thread(with_pin_fixes, checked, fixer)
+    return checked
 
 
 @router.get("/models/{slug}", response_model=ModelRecord, summary="Model metadata")
@@ -1829,6 +1855,7 @@ async def save_source_run(
         checks=state.checks,
         events=state.events,
         fetcher=CheckoutFetcher(state.libraries, state.installs, state.checkouts),
+        libraries=state.libraries,
     )
 
 
@@ -1871,6 +1898,7 @@ async def _save_source(
     checks: asyncio.Semaphore,
     events: EventBus,
     fetcher: CheckoutFetcher,
+    libraries: LibraryStore,
 ) -> ModelRecord:
     """Parse-check ``source`` against the model's directory, write it as one revision
     and store the schema the check derived: `PUT /source` and `POST /source/patch`."""
@@ -1883,6 +1911,7 @@ async def _save_source(
         # The model's own directory, so a replacement that includes a sibling file is
         # checked — and has its schema derived — against the files it will really see.
         context=paths.model_dir(slug),
+        fixer=pin_fixer(slug, catalogue, paths, libraries),
     )
     try:
         record = await asyncio.to_thread(

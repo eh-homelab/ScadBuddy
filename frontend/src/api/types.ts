@@ -59,6 +59,7 @@ export type SourceCheck = Schemas['SourceCheck']
 /** #1290 — one `.scad` file of a model's directory, `model.scad` (`main`) first. */
 export type SourceFile = Schemas['SourceFile']
 export type Diagnostic = Schemas['Diagnostic']
+export type PinLibraryFix = Schemas['PinLibraryFix']
 
 export type PastedSource = Schemas['PastedSource']
 

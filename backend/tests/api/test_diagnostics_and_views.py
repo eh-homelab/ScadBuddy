@@ -81,6 +81,54 @@ def test_the_model_diagnostics_are_the_latest_settled_render(
     assert client.get(f"/api/v1/jobs/{'f' * 32}").json()["diagnostics"] == body["diagnostics"]
 
 
+def test_a_missing_library_in_a_render_carries_the_pin_fix(
+    app: FastAPI, client: TestClient, model: str
+) -> None:
+    """A render's "Can't find include file" for a library no pin covers says which
+    library to pin, against the model's pins of now (#8638)."""
+    _render(client, model)
+    projection = getattr(app.state, STATE_ATTR).projection
+    now = datetime.now(UTC)
+    job = Job(id="e" * 32, slug=model, created_at=now)
+    projection.accept(job, "planted", workflow_id="render-planted-include", run_id="r")
+    job.state = "done"
+    job.finished_at = now + timedelta(minutes=1)
+    job.diagnostics = [
+        Diagnostic(
+            severity="warning",
+            message="Can't find include file 'BOSL2/std.scad'.",
+            file="model.scad",
+            line=1,
+        ),
+        ERROR,
+    ]
+    assert projection.finish(job)
+
+    body = client.get(f"/api/v1/models/{model}/diagnostics").json()
+
+    fix = body["diagnostics"][0]["fix"]
+    assert (fix["kind"], fix["name"], fix["source"]) == ("pin_library", "BOSL2", "catalogue")
+    assert body["diagnostics"][1]["fix"] is None
+
+
+def test_the_check_gives_a_missing_library_its_pin_fix(client: TestClient, model: str) -> None:
+    body = client.post(
+        "/api/v1/models/check", json={"source": "// %%NOBOSL2%%\nwidth = 10;\n", "slug": model}
+    ).json()
+
+    [warning] = body["diagnostics"]
+    assert warning["message"] == "Can't find include file 'BOSL2/std.scad'."
+    assert (warning["fix"]["name"], warning["fix"]["source"]) == ("BOSL2", "catalogue")
+
+
+def test_the_check_without_a_model_offers_no_fix(client: TestClient) -> None:
+    body = client.post(
+        "/api/v1/models/check", json={"source": "// %%NOBOSL2%%\nwidth = 10;\n"}
+    ).json()
+
+    assert [d["fix"] for d in body["diagnostics"]] == [None]
+
+
 def test_a_failed_render_is_a_settled_one(client: TestClient, model: str) -> None:
     job_id = _render(client, model, FAIL_WIDTH)
 

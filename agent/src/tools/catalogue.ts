@@ -98,7 +98,8 @@ export const catalogueTools: Tool[] = [
     label: 'Check OpenSCAD source for errors',
     description:
       'Parse-check OpenSCAD source without saving it. Pass `slug` to resolve include/use against that ' +
-      "model's directory, as a render would.",
+      "model's directory, as a render would. With `slug`, a missing library file's diagnostic carries `fix` " +
+      "({kind: 'pin_library', name, url, ref}): pin it with pin_library (#8638).",
     input: z.object({ source: z.string().max(1_000_000), slug: slug.optional() }),
     risk: 'read',
     source:

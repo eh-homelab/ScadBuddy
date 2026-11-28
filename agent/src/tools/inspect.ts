@@ -28,7 +28,8 @@ export const inspectTools: Tool[] = [
       "only `slug` to check the model's saved source. With `slug` the source is opened in the model's " +
       "directory, so a leading `include` of a missing file is reported. It does not know OpenSCAD's own " +
       "errors (unknown modules, bad arguments): check_source and get_render_diagnostics do. " +
-      '`available: false` means no language server is installed.',
+      '`available: false` means no language server is installed. A `file not found!` for a library the ' +
+      "model does not pin carries `fix` ({kind: 'pin_library', name, url, ref}): pin it with pin_library (#8638).",
     input: z.object({
       slug: slug.optional(),
       source: z.string().max(1_000_000).optional(),

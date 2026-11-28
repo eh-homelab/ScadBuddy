@@ -14,8 +14,10 @@ from functools import partial
 
 from fastapi import status
 
+from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
-from scadbuddy.library.catalogue import ModelMeta
+from scadbuddy.library.catalogue import Catalogue, ModelMeta
+from scadbuddy.library.includes import Candidates, PinFixer
 from scadbuddy.library.libraries import (
     NAME_PATTERN,
     CheckoutGate,
@@ -26,6 +28,7 @@ from scadbuddy.library.libraries import (
     LibraryResolverUnavailableError,
     LibraryStore,
     ModelLibrary,
+    declared_libraries,
 )
 from scadbuddy.operations.kinds import to_thread_to_end
 
@@ -139,3 +142,15 @@ async def pinned_at_create(
             for name in wanted
         ]
         yield meta.model_copy(update={"libraries": [*meta.libraries, *pins]})
+
+
+def pin_fixer(
+    slug: str, catalogue: Catalogue, paths: DataPaths, libraries: LibraryStore
+) -> PinFixer:
+    """The fixes for ``slug``'s missing library files, against the pins it has now
+    (#8638). It reads model.json files: call it, and its ``fix``, off the loop."""
+    return PinFixer(
+        declared_libraries(paths.model_dir(slug)),
+        candidates=Candidates(catalogue=libraries.entries(), pin_index=catalogue.library_pin_index),
+        libraries_root=paths.libraries,
+    )

@@ -1444,6 +1444,28 @@ function checkOf(source: string): SourceCheck {
   }
 }
 
+/**
+ * #8638 — as the backend's check: OpenSCAD's warning for each `include`/`use` of a
+ * catalogue library the model does not pin, with the catalogue's pin as its fix.
+ */
+function missingLibraries(source: string, pins: { name: string }[]): Diagnostic[] {
+  return source.split('\n').flatMap((text, index): Diagnostic[] => {
+    const target = /\b(?:include|use)\s*<([^>]+)>/.exec(text)?.[1]?.trim()
+    const head = target?.split('/')[0]
+    const library = state.libraries.find((entry) => entry.name === head)
+    if (!target || !library || pins.some((pin) => pin.name === head)) return []
+    return [
+      {
+        severity: 'warning',
+        message: `Can't find include file '${target}'.`,
+        line: index + 1,
+        file: 'model.scad',
+        fix: { kind: 'pin_library', name: library.name, url: library.url, ref: library.ref, source: 'catalogue' },
+      },
+    ]
+  })
+}
+
 function refusal(check: SourceCheck) {
   return problem(422, 'Unprocessable Content', 'OpenSCAD could not parse the source', {
     diagnostics: check.diagnostics,
@@ -1899,7 +1921,11 @@ export const handlers = [
   http.post(`${base}/models/check`, async ({ request }) => {
     const body = (await request.json()) as { source: string; slug?: string | null }
     await delay(80)
-    return HttpResponse.json(checkOf(body.source))
+    const check = checkOf(body.source)
+    const model = body.slug ? state.models.find((m) => m.slug === body.slug) : undefined
+    // #8638 — a model's check gives each library file it does not pin the pin that fixes it.
+    const missing = model ? missingLibraries(body.source, model.libraries ?? []) : []
+    return HttpResponse.json({ ...check, diagnostics: [...missing, ...(check.diagnostics ?? [])] })
   }),
 
   http.get(`${base}/models/:slug/source`, ({ params }) => {

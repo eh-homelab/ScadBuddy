@@ -579,7 +579,8 @@ export const browserTools: Tool[] = [
     description:
       PREFIX +
       "in the source editor, OpenSCAD's parse check of the source: ok, diagnostics by line, or the log. With " +
-      'wait, waits for the check of the current text first.',
+      'wait, waits for the check of the current text first. A missing library file\'s diagnostic carries ' +
+      "`fix` ({kind: 'pin_library', name, url, ref}): pin it with pin_library (#8638).",
     input: z.object({ wait: z.boolean().default(true), timeout_ms: waitMs(60_000, 15_000) }),
     risk: 'read',
   }),

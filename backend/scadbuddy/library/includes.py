@@ -51,6 +51,7 @@ from pydantic import BaseModel, Field
 from scadbuddy.core.paths import SOURCE_NAME
 from scadbuddy.library.fonts import font_families, normalise_family
 from scadbuddy.library.libraries import CatalogueLibrary, ModelLibrary, same_repository
+from scadbuddy.render.diagnostics import PinLibraryFix
 
 #: Files of the model's own directory followed, at most. A model reads a handful; a
 #: cap keeps a pathological tree from turning a read into a walk of the volume.
@@ -525,3 +526,63 @@ def _suggest(
         has_file=has(pin.commit),
         pinned_by=slug,
     )
+
+
+# ── fixes for the diagnostics that report a missing file (#8638) ─────────────
+
+#: OpenSCAD's warnings for a missing ``include`` and ``use`` file.
+_MISSING_RE = re.compile(r"^Can't (?:find include file|open library) '(?P<target>[^']+)'\.?$")
+#: An ``include <…>`` or ``use <…>`` statement on a line, for openscad-lsp's
+#: ``file not found!``, which does not name the file.
+_STATEMENT_RE = re.compile(r"\b(?:include|use)\s*<(?P<target>[^>]+)>")
+
+
+def missing_target(message: str) -> str | None:
+    """The file an OpenSCAD "Can't find include file" or "Can't open library"
+    warning names, or None for any other message."""
+    match = _MISSING_RE.match(message.strip())
+    return match["target"] if match else None
+
+
+def statement_target(line: str) -> str | None:
+    """The target of the first ``include``/``use`` on ``line``, or None."""
+    match = _STATEMENT_RE.search(line)
+    return match["target"].strip() if match else None
+
+
+class PinFixer:
+    """The library to pin for a missing target, as the Libraries dialog suggests it.
+
+    Reads every model.json at most once (the pin index), and only when a target names a
+    library the model does not pin. Call it off the event loop."""
+
+    def __init__(
+        self, pins: Sequence[ModelLibrary], *, candidates: Candidates, libraries_root: Path
+    ) -> None:
+        self._pinned = {pin.name: pin for pin in pins}
+        self._candidates = candidates
+        self._root = libraries_root
+        self._index: Mapping[str, Sequence[tuple[str, ModelLibrary]]] | None = None
+        self._fixes: dict[str, PinLibraryFix | None] = {}
+
+    def _pins_of(self, name: str) -> Sequence[tuple[str, ModelLibrary]]:
+        if self._index is None:
+            self._index = self._candidates.pin_index()
+        return self._index.get(name, ())
+
+    def fix(self, target: str | None) -> PinLibraryFix | None:
+        if target is None or not _names_a_library(target, self._pinned):
+            return None
+        if target not in self._fixes:
+            suggestion = _suggest(target, self._candidates.catalogue, self._pins_of, self._root)
+            self._fixes[target] = (
+                None
+                if suggestion is None
+                else PinLibraryFix(
+                    name=suggestion.name,
+                    url=suggestion.url,
+                    ref=suggestion.ref,
+                    source=suggestion.source,
+                )
+            )
+        return self._fixes[target]

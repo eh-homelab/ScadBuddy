@@ -3,8 +3,9 @@ import { committed, touch, waitFor } from '../agent/highlight'
 import { AgentToolError } from '../agent/types'
 import { useAgentHandlers, useLatest } from '../agent/useAgentHandlers'
 import { ApiError, api } from '../api/client'
-import type { SourceCheck } from '../api/types'
+import type { ModelSummary, PinLibraryFix, SourceCheck } from '../api/types'
 import type { DefinitionFile } from '../lib/lsp'
+import { pinFixes, pinTitle } from '../lib/markers'
 import { refusedCheck } from '../lib/problems'
 import { useDebounced } from '../lib/useDebounced'
 import { useLeaveGuard } from '../lib/useLeaveGuard'
@@ -46,6 +47,11 @@ interface Props {
   dirty: boolean
   /** Saves, and answers where to go now that it has. */
   onSave: (force: boolean) => Promise<string>
+  /**
+   * #8638 — a library was pinned from a diagnostic's fix. A pin is a revision of the
+   * model, so a page whose save carries a `base` moves it to the record's version.
+   */
+  onPinned?: (record: ModelSummary) => void
 }
 
 /** A verdict is only ever shown for the exact text it was computed from. */
@@ -73,12 +79,18 @@ export function SourceWorkbench({
   readOnlyActions,
   dirty,
   onSave,
+  onPinned,
 }: Props) {
   const guard = useLeaveGuard(dirty)
   const [verdict, setVerdict] = useState<Verdict | undefined>(undefined)
   const [checking, setChecking] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // #8638 — the library being pinned from a fix, what the last pin did, and a count
+  // that asks OpenSCAD again once the pin has landed.
+  const [pinning, setPinning] = useState<string | null>(null)
+  const [pinned, setPinned] = useState<{ name: string; error?: string } | null>(null)
+  const [pins, setPins] = useState(0)
 
   const settled = useDebounced(source, CHECK_DEBOUNCE_MS)
 
@@ -107,7 +119,7 @@ export function SourceWorkbench({
     return () => {
       inflight.abort()
     }
-  }, [settled, slug])
+  }, [settled, slug, pins])
 
   // A verdict about older text is not a verdict about this one.
   const check = verdict?.source === source ? verdict.result : undefined
@@ -194,6 +206,28 @@ export function SourceWorkbench({
     }),
   )
 
+  const canPin = slug !== undefined && !readOnly
+  const fixes = canPin ? pinFixes(check?.diagnostics ?? []) : []
+
+  async function pin(fix: PinLibraryFix) {
+    if (!slug || pinning !== null) return
+    setPinning(fix.name)
+    setPinned(null)
+    try {
+      const record = await api.pinModelLibrary(slug, fix.name, { url: fix.url, ref: fix.ref })
+      onPinned?.(record)
+      setPinned({ name: fix.name })
+      setPins((count) => count + 1)
+    } catch (cause) {
+      setPinned({
+        name: fix.name,
+        error: cause instanceof ApiError ? cause.detail : `Could not pin ${fix.name}. Try again.`,
+      })
+    } finally {
+      setPinning(null)
+    }
+  }
+
   async function save(force: boolean) {
     setSaving(true)
     setError(null)
@@ -262,6 +296,7 @@ export function SourceWorkbench({
           onSave={() => {
             if (!saveDisabled) void save(false)
           }}
+          onPinLibrary={canPin ? (fix) => void pin(fix) : undefined}
         />
       </div>
 
@@ -271,6 +306,7 @@ export function SourceWorkbench({
             {error}
           </p>
         )}
+        <PinFixes fixes={fixes} pinning={pinning} pinned={pinned} onPin={(fix) => void pin(fix)} />
         <CheckReport check={check} checking={checking} />
       </div>
 
@@ -370,6 +406,58 @@ function CheckReport({ check, checking }: { check: SourceCheck | undefined; chec
           {(check.log_tail ?? []).join('\n')}
         </pre>
       )}
+    </div>
+  )
+}
+
+/**
+ * #8638 — the libraries the source includes and the model does not pin, each with the
+ * pin that fixes it. The same fix is the editor's quick fix on the include's line.
+ */
+function PinFixes({
+  fixes,
+  pinning,
+  pinned,
+  onPin,
+}: {
+  fixes: PinLibraryFix[]
+  pinning: string | null
+  pinned: { name: string; error?: string } | null
+  onPin: (fix: PinLibraryFix) => void
+}) {
+  if (fixes.length === 0 && !pinned) return null
+  return (
+    <div data-testid="pin-fixes" className="mb-2 space-y-1.5">
+      {fixes.map((fix) => (
+        <div key={fix.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+          <span>
+            This model does not pin <span className="sb-num">{fix.name}</span>, so OpenSCAD cannot find its
+            files.
+          </span>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => onPin(fix)}
+            disabled={pinning !== null}
+            aria-busy={pinning === fix.name}
+            title={fix.source === 'installed' ? `From ${fix.url}, as another model pins it` : fix.url}
+          >
+            {pinning === fix.name && <Spinner />}
+            {pinTitle(fix)}
+          </Button>
+        </div>
+      ))}
+      {pinned &&
+        (pinned.error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {pinned.error}
+          </p>
+        ) : (
+          <p role="status" className="text-sm text-ok">
+            Pinned {pinned.name} to this model.
+          </p>
+        ))}
     </div>
   )
 }

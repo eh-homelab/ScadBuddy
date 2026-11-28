@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from scadbuddy.editor import nonet
 from scadbuddy.library.lsp import KILL_WAIT, frame, kill, read_message, reap_later
+from scadbuddy.render.diagnostics import PinLibraryFix
 
 #: How long the whole exchange may take. openscad-lsp answers in milliseconds; this
 #: only bounds a server that has wedged.
@@ -44,6 +45,8 @@ DIAGNOSTICS_TIMEOUT = 10.0
 DOCUMENT_NAME = "model.scad"
 
 Severity = Literal["error", "warning", "information", "hint"]
+#: What openscad-lsp says for an ``include`` whose file is missing.
+FILE_NOT_FOUND = "file not found!"
 _SEVERITIES: dict[int, Severity] = {1: "error", 2: "warning", 3: "information", 4: "hint"}
 
 
@@ -57,6 +60,10 @@ class LspDiagnostic(BaseModel):
     end_column: int = Field(ge=1)
     severity: Severity
     message: str
+    fix: PinLibraryFix | None = Field(
+        default=None,
+        description="For `file not found!` on a library file: the library to pin",
+    )
 
 
 class LspDiagnosticsError(RuntimeError):

@@ -29,6 +29,24 @@ const getModel = vi.fn((uri: string | Monaco.Uri) =>
   absent.has(URI.parse(String(uri)).toString()) ? null : { dispose, getValue: () => 'cube(1);' },
 )
 const setModelMarkers = vi.fn()
+/** #8638 — Monaco's global commands and code action providers, as registered. */
+const commands = new Map<string, (accessor: unknown, ...args: unknown[]) => void>()
+const registerCommand = vi.fn((id: string, handler: (accessor: unknown, ...args: unknown[]) => void) => {
+  commands.set(id, handler)
+  return { dispose: () => commands.delete(id) }
+})
+interface ActionProvider {
+  provideCodeActions(
+    model: { uri: Monaco.Uri; getValue: () => string },
+    range: unknown,
+    context: { markers: { message: string; startLineNumber: number }[] },
+  ): { actions: { title: string; command?: { id: string; arguments?: unknown[] } }[] }
+}
+const providers: ActionProvider[] = []
+const registerCodeActionProvider = vi.fn((_language: string, provider: ActionProvider) => {
+  providers.push(provider)
+  return { dispose: () => providers.splice(providers.indexOf(provider), 1) }
+})
 const openers: Opener[] = []
 const registerEditorOpener = vi.fn((opener: Opener) => {
   openers.push(opener)
@@ -41,7 +59,8 @@ vi.mock('../lib/monaco', () => ({
   OPENSCAD_LANGUAGE_ID: 'openscad',
   setupMonaco: vi.fn(),
   monaco: {
-    editor: { getModel, setModelMarkers, registerEditorOpener },
+    editor: { getModel, setModelMarkers, registerEditorOpener, registerCommand },
+    languages: { registerCodeActionProvider },
     Uri: URI,
     KeyMod: { CtrlCmd: KEY.CtrlCmd },
     KeyCode: KEY,
@@ -310,6 +329,49 @@ describe('SourceEditor', () => {
       expect(first).not.toHaveBeenCalled()
       expect(second).toHaveBeenCalledTimes(1)
     })
+  })
+
+  it('offers a missing library file\'s pin as a quick fix (#8638)', () => {
+    const fix = {
+      kind: 'pin_library' as const,
+      name: 'BOSL2',
+      url: 'https://github.com/BelfrySCAD/BOSL2.git',
+      ref: 'v2.0.761',
+      source: 'catalogue' as const,
+    }
+    const message = "Can't find include file 'BOSL2/std.scad'."
+    const onPinLibrary = vi.fn()
+    const { unmount } = render(
+      <SourceEditor
+        {...props}
+        uri={MODEL}
+        errors={[{ severity: 'warning', message, line: 1, fix }]}
+        onPinLibrary={onPinLibrary}
+      />,
+    )
+    const provider = providers.at(-1)
+    if (!provider) throw new Error('no code action provider registered')
+    const model = { uri: URI.parse(MODEL), getValue: () => 'include <BOSL2/std.scad>\n' }
+
+    const { actions } = provider.provideCodeActions(model, null, {
+      markers: [{ message, startLineNumber: 1 }],
+    })
+    expect(actions.map((action) => action.title)).toEqual(['Pin BOSL2 v2.0.761 to this model'])
+    const command = actions[0]!.command!
+    commands.get(command.id)?.(null, ...(command.arguments ?? []))
+    expect(onPinLibrary).toHaveBeenCalledWith(fix)
+    // Another model's markers are not this editor's to fix.
+    const other = { ...model, uri: URI.parse('file:///models/b/model.scad') }
+    expect(provider.provideCodeActions(other, null, { markers: [{ message, startLineNumber: 1 }] }).actions).toEqual([])
+
+    unmount()
+    expect(providers).toHaveLength(0)
+    expect(commands.size).toBe(0)
+  })
+
+  it('offers no quick fix without a way to pin', () => {
+    render(<SourceEditor {...props} uri={MODEL} />)
+    expect(registerCodeActionProvider).not.toHaveBeenCalled()
   })
 
   it('disposes the text model it opened when it unmounts', () => {

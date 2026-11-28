@@ -404,7 +404,8 @@ export const customizerTools: Tool[] = [
     label: "Read a render's warnings and errors",
     description:
       "OpenSCAD's warnings and errors, with the file and line each names, from the model's most recently " +
-      'settled render (done or failed). Use it to fix a failing or warning-laden model.',
+      'settled render (done or failed). Use it to fix a failing or warning-laden model. A missing library ' +
+      "file's diagnostic carries `fix` ({kind: 'pin_library', name, url, ref}): pin it with pin_library (#8638).",
     input: z.object({ slug }),
     risk: 'read',
     source:

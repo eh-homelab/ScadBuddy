@@ -181,6 +181,9 @@ export function EditSourcePage() {
 
   return (
     <SourceWorkbench
+      // #8638 — a pin from a fix is a revision that leaves the source as it is:
+      // the save goes on from it rather than being refused as made against an older one.
+      onPinned={(record) => setBase(record.version ?? undefined)}
       breadcrumb={
         <>
           <Link to={modelPath(slug)} className="shrink-0 text-sm text-muted-foreground hover:text-foreground">

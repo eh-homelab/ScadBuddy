@@ -139,6 +139,45 @@ describe('EditSourcePage', () => {
     expect(await screen.findByRole('heading', { name: 'That source is not here' })).toBeInTheDocument()
   })
 
+  it('pins a library the source includes and the model does not pin (#8638)', async () => {
+    const pinLibrary = api.pinModelLibrary
+    // A pin is a revision of the model; the save then goes on from it.
+    const pin = vi
+      .spyOn(api, 'pinModelLibrary')
+      .mockImplementation(async (...args) => ({ ...(await pinLibrary(...args)), version: 'f'.repeat(40) }))
+    const replace = vi.spyOn(api, 'replaceSource')
+    const { user } = renderEdit()
+    const editor = await screen.findByLabelText('OpenSCAD source')
+    await user.clear(editor)
+    await user.click(editor)
+    await user.paste('include <BOSL2/std.scad>\ncuboid(10);\n')
+
+    await user.click(await screen.findByRole('button', { name: 'Pin BOSL2 v2.0.761 to this model' }))
+
+    expect(await screen.findByText('Pinned BOSL2 to this model.')).toBeInTheDocument()
+    expect(pin).toHaveBeenCalledWith('name-keychain', 'BOSL2', {
+      url: 'https://github.com/BelfrySCAD/BOSL2.git',
+      ref: 'v2.0.761',
+    })
+    // Checked again with the pin in place: nothing is missing now.
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^Pin BOSL2/ })).not.toBeInTheDocument(),
+    )
+    const save = screen.getByRole('button', { name: 'Save source' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+    expect(await screen.findByRole('heading', { name: 'Customizer' })).toBeInTheDocument()
+    expect(replace).toHaveBeenCalledWith(
+      'name-keychain',
+      'include <BOSL2/std.scad>\ncuboid(10);\n',
+      false,
+      undefined,
+      'f'.repeat(40),
+    )
+    pin.mockRestore()
+    replace.mockRestore()
+  })
+
   it('checks against the model, so its sibling includes resolve', async () => {
     const check = vi.spyOn(api, 'checkSource')
     const { user } = renderEdit()

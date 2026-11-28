@@ -30,12 +30,14 @@ from scadbuddy.api.deps import (
     FontsDep,
     HistoryDep,
     JobIdPath,
+    LibrariesDep,
     PathsDep,
     ReadBudgetDep,
     RenderDep,
     SlugPath,
     StateDep,
 )
+from scadbuddy.api.library_pins import pin_fixer
 from scadbuddy.api.models import require_model, require_model_exists
 from scadbuddy.api.operations import (
     RETRY_FOLLOWS,
@@ -56,6 +58,7 @@ from scadbuddy.library.history import (
     GitError,
     RevisionNotFoundError,
 )
+from scadbuddy.library.includes import missing_target
 from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.geometry import NoSuchPlateError
 from scadbuddy.render.glb import BoundingBox, read_glb
@@ -797,20 +800,32 @@ async def get_job_preview(
     ),
 )
 async def get_model_diagnostics(
-    slug: SlugPath, catalogue: CatalogueDep, render: RenderDep
+    slug: SlugPath,
+    catalogue: CatalogueDep,
+    render: RenderDep,
+    paths: PathsDep,
+    libraries: LibrariesDep,
 ) -> ModelDiagnostics:
     require_model_exists(catalogue, slug)
     # Reads every job file on the PVC; off the loop.
     job = await asyncio.to_thread(render.store.latest_finished, slug)
     if job is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no finished render of {slug!r} is on record")
+    # A missing library file says which library to pin, against the pins of now (#8638).
+    fixer = pin_fixer(slug, catalogue, paths, libraries)
+    diagnostics = await asyncio.to_thread(
+        lambda: [
+            d.model_copy(update={"fix": fixer.fix(missing_target(d.message))})
+            for d in job.diagnostics
+        ]
+    )
     return ModelDiagnostics(
         job_id=job.id,
         status=job.state,
         model_version=job.model_version,
         finished_at=job.finished_at,
         error=job.error,
-        diagnostics=job.diagnostics,
+        diagnostics=diagnostics,
         diagnostics_dropped=job.diagnostics_dropped,
     )
 

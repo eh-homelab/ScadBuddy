@@ -1074,6 +1074,7 @@ def test_pasted_source_openscad_cannot_parse_is_rejected(client: TestClient) -> 
             "message": "Parser error: syntax error",
             "line": None,
             "file": None,
+            "fix": None,
         }
     ]
     assert client.get("/api/v1/models/broken").status_code == 404
@@ -1113,6 +1114,21 @@ def test_a_nul_in_pasted_source_is_refused_even_when_forced(
         f"/api/v1/models/{model}/source", json={"source": source, "force": force}, headers=press()
     )
     assert replaced.status_code == 422
+
+
+def test_a_refused_save_gives_a_missing_library_its_pin_fix(client: TestClient, model: str) -> None:
+    """The save's refusal lists the check's diagnostics, and the missing library file
+    among them says which library to pin (#8638)."""
+    response = client.put(
+        f"/api/v1/models/{model}/source",
+        json={"source": "// %%NOBOSL2%% %%FAIL%%\n"},
+        headers=press(),
+    )
+
+    assert response.status_code == 422, response.text
+    warning, error = response.json()["diagnostics"]
+    assert (warning["fix"]["name"], warning["fix"]["source"]) == ("BOSL2", "catalogue")
+    assert error["fix"] is None
 
 
 def test_pasting_over_an_existing_slug_conflicts(client: TestClient) -> None:

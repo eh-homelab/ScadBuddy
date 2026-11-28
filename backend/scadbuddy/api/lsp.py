@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -26,6 +27,7 @@ from scadbuddy.api.deps import (
     StateDep,
 )
 from scadbuddy.api.libraries import LibraryName
+from scadbuddy.api.library_pins import pin_fixer
 from scadbuddy.api.models import (
     MAX_SOURCE_CHARS,
     MAX_THUMBNAIL_BYTES,
@@ -56,6 +58,7 @@ from scadbuddy.library.history import (
     ModelHistory,
     RevisionNotFoundError,
 )
+from scadbuddy.library.includes import statement_target
 from scadbuddy.library.libraries import (
     COMMIT_PATTERN,
     CheckoutFetcher,
@@ -66,7 +69,12 @@ from scadbuddy.library.libraries import (
     resolve_search_path,
 )
 from scadbuddy.library.lsp import serve
-from scadbuddy.library.lsp_diagnostics import LspDiagnostic, LspDiagnosticsError, lsp_diagnostics
+from scadbuddy.library.lsp_diagnostics import (
+    FILE_NOT_FOUND,
+    LspDiagnostic,
+    LspDiagnosticsError,
+    lsp_diagnostics,
+)
 from scadbuddy.library.slugs import MAX_MODEL_ID_LENGTH, MODEL_ID_PATTERN
 
 logger = logging.getLogger(__name__)
@@ -557,4 +565,15 @@ async def post_lsp_diagnostics(body: LspDiagnosticsRequest, state: StateDep) -> 
                     found = await lsp_diagnostics(binary, Path(scratch), body.source, env=env)
         except LspDiagnosticsError as error:
             raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from None
+    if body.slug is not None and any(d.message == FILE_NOT_FOUND for d in found):
+        # `file not found!` names no file: the statement on its line does (#8638).
+        fixer = pin_fixer(body.slug, state.catalogue, state.paths, state.libraries)
+        lines = body.source.splitlines()
+
+        def fixed(d: LspDiagnostic) -> LspDiagnostic:
+            if d.message != FILE_NOT_FOUND or d.line > len(lines):
+                return d
+            return d.model_copy(update={"fix": fixer.fix(statement_target(lines[d.line - 1]))})
+
+        found = await asyncio.to_thread(lambda: [fixed(d) for d in found])
     return LspDiagnostics(available=True, diagnostics=found)

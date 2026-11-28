@@ -1,4 +1,4 @@
-import type { Diagnostic } from '../api/types'
+import type { Diagnostic, PinLibraryFix } from '../api/types'
 
 /** The owner string every marker this app sets carries, so it can replace its own. */
 export const MARKER_OWNER = 'openscad-check'
@@ -43,4 +43,39 @@ export function toMarkers(diagnostics: Diagnostic[], source: string): EditorMark
       source: 'OpenSCAD',
     }
   })
+}
+
+/** The editor line a diagnostic's marker is on: its own, or line 1 (`toMarkers`). */
+function markerLine(diagnostic: Diagnostic, lines: number): number {
+  return diagnostic.line != null && diagnostic.line >= 1 && diagnostic.line <= lines ? diagnostic.line : 1
+}
+
+/**
+ * #8638 — the "pin this library" quick fixes for the markers Monaco asks about: each
+ * marker whose diagnostic (same message, same line) carries a fix.
+ */
+export function pinActions<M extends Pick<EditorMarker, 'message' | 'startLineNumber'>>(
+  markers: readonly M[],
+  diagnostics: Diagnostic[],
+  source: string,
+): { marker: M; fix: PinLibraryFix }[] {
+  const lines = source.split('\n').length
+  return markers.flatMap((marker) => {
+    const found = diagnostics.find(
+      (d) => d.fix && d.message === marker.message && markerLine(d, lines) === marker.startLineNumber,
+    )
+    return found?.fix ? [{ marker, fix: found.fix }] : []
+  })
+}
+
+/** #8638 — one fix per library, in the order the diagnostics name them. */
+export function pinFixes(diagnostics: Diagnostic[]): PinLibraryFix[] {
+  const seen = new Map<string, PinLibraryFix>()
+  for (const d of diagnostics) if (d.fix && !seen.has(d.fix.name)) seen.set(d.fix.name, d.fix)
+  return [...seen.values()]
+}
+
+/** #8638 — what the quick fix and the check report's button say. */
+export function pinTitle(fix: PinLibraryFix): string {
+  return `Pin ${fix.name} ${fix.ref} to this model`
 }
