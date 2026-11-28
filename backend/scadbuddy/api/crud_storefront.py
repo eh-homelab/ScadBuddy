@@ -126,6 +126,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.guard import crud_router
 from scadbuddy.crud.idempotency import MaybeIdempotencyKey, required_key
 from scadbuddy.orders.component import ORDERS, OrdersComponent, OrdersDep
+from scadbuddy.orders.currency import minor_exponent
 from scadbuddy.orders.estimate import StoreEstimate
 from scadbuddy.orders.models import Filament
 from scadbuddy.orders.storefront import order_page
@@ -216,6 +217,8 @@ from scadbuddy.orders.storefront.wire import (
     UploadSlots,
     UploadSlotsBody,
 )
+from scadbuddy.payments.component import PaymentsDep
+from scadbuddy.payments.models import PaymentRequestStatus
 from scadbuddy.payments.venmo import VenmoCheckout, venmo_checkout
 from scadbuddy.storefront.uploads import read_request
 from scadbuddy.storefront.wire import (
@@ -870,6 +873,57 @@ async def pay_checkout(body: PayCheckoutRead, orders: OrdersDep) -> VenmoCheckou
     if found is None:
         return Response(status_code=status.HTTP_404_NOT_FOUND)
     return found
+
+
+class PayReturnRead(BaseModel):
+    """#8676: the provider's order id the payer came back with (PayPal's ``token``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(max_length=100)
+
+
+#: A provider's order id: letters, digits, ``_`` and ``-`` (PayPal's is ``[A-Z0-9]{1,36}``,
+#: `payments/paypal.py` ``_PAYPAL_ID``); any other token reads nothing, with no lookup.
+_PROVIDER_ORDER: Final = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+
+class PayReturn(BaseModel):
+    """What the storefront's return page shows: the request as ScadBuddy now has it."""
+
+    order_number: str
+    status: PaymentRequestStatus
+    amount_minor: int
+    currency: str
+    minor_exponent: int
+
+
+@router.post(
+    "/pay/return",
+    name="crud_storefront_pay_return",
+    response_model=PayReturn,
+    responses={status.HTTP_404_NOT_FOUND: {"description": "No storefront request holds it"}},
+)
+async def pay_return(
+    body: PayReturnRead, orders: OrdersDep, payments: PaymentsDep
+) -> PayReturn | Response:
+    """#8676: the payer is back on the storefront from the provider's page. The request
+    that holds the provider's order is read at the provider and an approval captured
+    (`Payments.settle_return`); the answer is the request's status after it. 404 with no
+    body for a token no storefront order's request holds, so the edge learns no reason."""
+    if not _PROVIDER_ORDER.fullmatch(body.token):
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    found = await payments.service.settle_return(body.token)
+    order = None if found is None else await asyncio.to_thread(orders.store.order, found.order_id)
+    if found is None or order is None or order.source != "storefront" or order.number is None:
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    return PayReturn(
+        order_number=order.number,
+        status=found.status,
+        amount_minor=found.amount_minor,
+        currency=found.currency,
+        minor_exponent=minor_exponent(found.currency),
+    )
 
 
 class TurnstileSiteKey(BaseModel):

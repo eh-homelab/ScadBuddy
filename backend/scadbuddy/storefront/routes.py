@@ -67,6 +67,7 @@ from scadbuddy.storefront.wire import (
     LISTINGS_QUERY_PATTERN,
     ORDER_VIEW_FIELDS,
     PAY_CHECKOUT_FIELDS,
+    PAY_RETURN_FIELDS,
     PREVIEW_HEADERS,
     QUOTE_ID,
     REVISION_ID,
@@ -753,6 +754,20 @@ async def pay_checkout(request: Request, crud: Crud) -> Any:
             return Response(status_code=status.HTTP_404_NOT_FOUND)
         raise
     return {k: v for k, v in answer.items() if k in PAY_CHECKOUT_FIELDS}
+
+
+@visitor_router.post("/pay/return")
+async def pay_return(request: Request, crud: Crud) -> Any:
+    """#8676: the payer is back from the provider's page (`/o?token=<provider order>`). The
+    shop reads the provider's order and captures an approval it holds, then answers the
+    request's status; a token no storefront request holds is a 404 with no body."""
+    try:
+        answer = await crud.pay_return(await _body(request, "pay_body_invalid"))
+    except CrudRefusedError as error:
+        if error.status == status.HTTP_404_NOT_FOUND and not error.problem:
+            return Response(status_code=status.HTTP_404_NOT_FOUND)
+        raise
+    return {k: v for k, v in answer.items() if k in PAY_RETURN_FIELDS}
 
 
 @visitor_router.post("/order/view")

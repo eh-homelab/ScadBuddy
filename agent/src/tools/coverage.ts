@@ -273,6 +273,10 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation,
     reason: "Settings → Payments (#4957): a person connects, disconnects and chooses a provider; its credentials are never an agent's.",
   })),
+  {
+    operation: 'GET /api/v1/payments/providers/{provider}/webhook',
+    reason: 'Settings → Payments (#8676): the webhook address the provider holds, beside the one ScadBuddy expects, for the person who fixes it at the provider.',
+  },
   ...(
     [
       'GET /api/v1/storefront/mail',

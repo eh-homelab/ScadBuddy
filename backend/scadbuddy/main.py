@@ -1706,15 +1706,27 @@ async def _retry_payment_closes_logged(state: AppState) -> None:
 
 
 async def _settle_payment_captures_logged(state: AppState) -> None:
-    """#4959: settle each pending capture whose outcome was never told."""
+    """#4959: settle each pending capture whose outcome was never told. Then (#8676) read
+    the open requests' approvals, so one whose webhook never arrived is still captured;
+    the approvals are read even when the captures' pass failed, which fails the sweep."""
     payments = state.components.get(PAYMENTS)
+    failed: BaseException | None = None
     try:
         settled = await payments.service.settle_captures()
-    except Exception:
+    except Exception as error:
         logger.exception("could not settle the pending payment captures")
-        raise
+        failed, settled = error, 0
     if settled:
         logger.info("settled pending payment captures", extra={"count": settled})
+    try:
+        approved = await payments.service.read_approvals()
+    except Exception:
+        logger.exception("could not read the open payment requests' approvals")
+        raise
+    if approved:
+        logger.info("found approvals of open payment requests", extra={"count": approved})
+    if failed is not None:
+        raise failed
 
 
 async def _sync_bank_deposits_logged(state: AppState) -> None:

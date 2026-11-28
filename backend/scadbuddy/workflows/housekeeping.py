@@ -201,7 +201,9 @@ PAYMENT_CLOSES_PATCH = "housekeeping-retry-payment-closes"
 #: #4959: settle each PayPal capture whose outcome was never told
 #: (`payments.service.Payments.settle_captures`): the order is read, a capture made is
 #: recorded, an approved order with no capture is captured again while the order still
-#: takes money, and one never told after the backoff's last read is marked failed. After
+#: takes money, and one never told after the backoff's last read is marked failed. Then
+#: (#8676, `Payments.read_approvals`) the open requests' approvals are read, with a backoff
+#: per request, so an approval whose webhook never arrived is still captured. After
 #: the closes, behind its own patch; on the prune Schedule too, so it runs with the sweeps
 #: off as well.
 PAYMENT_CAPTURES_SWEEP = "housekeeping_settle_payment_captures"
@@ -425,9 +427,11 @@ PAYMENT_CLOSES_TIMEOUT = timedelta(minutes=10)
 #: Up to `payments.store.CAPTURE_SETTLE_BATCH` (4) requests, one after another. Each is up
 #: to three provider calls (a token, the read, a capture) and, for a payment that settles
 #: the deposit and the balance, two page closes of three calls each (`_close_page`): 9
-#: calls of at most 20 s (`paypal.TIMEOUT`), 3 minutes a request, 12 minutes in all, and
-#: a margin.
-PAYMENT_CAPTURES_TIMEOUT = timedelta(minutes=15)
+#: calls of at most 20 s (`paypal.TIMEOUT`), 3 minutes a request, 12 minutes in all. Then
+#: (#8676) up to `payments.store.APPROVAL_READ_BATCH` (2) open requests, each a token, the
+#: order's read, a capture, the capture's read and two page closes of three calls: 10
+#: calls, 200 s a request, under 7 minutes. 19 minutes in all, and a margin.
+PAYMENT_CAPTURES_TIMEOUT = timedelta(minutes=22)
 #: Up to `payments.deposits.MAX_PAGES` (10) pages, read up to `MAX_RESTARTS` + 1 (3) times,
 #: each call at most 20 s (`plaid.TIMEOUT`): 10 minutes, then the matches, and a margin.
 BANK_DEPOSITS_TIMEOUT = timedelta(minutes=12)

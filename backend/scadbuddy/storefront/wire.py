@@ -65,6 +65,11 @@ PAY_CHECKOUT_FIELDS: Final = frozenset(
         "minor_exponent",
     }
 )
+#: The fields of the return page's answer (`api/crud_storefront.py` `PayReturn`, #8676)
+#: the edge sends on.
+PAY_RETURN_FIELDS: Final = frozenset(
+    {"order_number", "status", "amount_minor", "currency", "minor_exponent"}
+)
 #: Every field of the customer's order view (`orders/storefront/wire.py`
 #: `CustomerOrderView`), by its dotted path from the view: the edge sends on these only
 #: (`storefront/routes.py`), so no cost, margin, internal note, shop event or staff name

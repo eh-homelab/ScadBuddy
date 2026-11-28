@@ -40,6 +40,8 @@ export type CustomerOrder = Schemas['CustomerOrderView']
 export type OrderReader = { token: string } | { order_id: string }
 /** What the pay page needs to render PayPal's buttons for one request (`/pay#<token>`). */
 export type PayCheckout = Schemas['VenmoCheckout']
+/** #8676: a request's status after the payer came back from the provider (`/o?token=`). */
+export type PayReturn = Schemas['PayReturn']
 export type CustomerItem = Schemas['CustomerItem']
 export type CustomerSource = Schemas['CustomerSource']
 export type CustomerCharge = Schemas['CustomerCharge']
@@ -245,6 +247,8 @@ export const store = {
     call<SubmittedOrder>('/draft/submit', { method: 'POST', json: input, key, turnstile }),
   turnstile: () => call<TurnstileSiteKey>('/turnstile'),
   payCheckout: (token: string) => call<PayCheckout>('/pay/checkout', { method: 'POST', json: { token } }),
+  /** #8676: the shop reads the provider's order and captures an approval it holds; the answer is the request after it. */
+  payReturn: (token: string) => call<PayReturn>('/pay/return', { method: 'POST', json: { token } }),
   orderView: (who: OrderReader) => call<CustomerOrder>('/order/view', { method: 'POST', json: { ...who } }),
   answerRevision: (
     who: OrderReader,

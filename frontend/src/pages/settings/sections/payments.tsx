@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { USER_ONLY } from '../../../agent/dom'
 import { api, ApiError } from '../../../api/client'
-import type { ProviderStatus } from '../../../api/types'
+import type { ProviderStatus, WebhookCheck } from '../../../api/types'
 import { When } from '../../../components/orders/When'
 import { BankAccount } from '../../../components/settings/BankAccount'
 import { WebhookError } from '../../../components/settings/WebhookError'
@@ -198,6 +198,7 @@ function Provider({ provider, onChanged }: { provider: ProviderStatus; onChanged
         </p>
       )}
       {provider.connected && <WebhookError error={provider.last_webhook_error} at={provider.last_webhook_error_at} />}
+      {provider.connected && <WebhookAddress provider={provider} />}
       {provider.connected && <CurrencyWarning currency={provider.currency ?? null} reported={provider.reports_currency ?? false} />}
       {form && (
         <form
@@ -253,6 +254,45 @@ function Provider({ provider, onChanged }: { provider: ProviderStatus; onChanged
         </p>
       )}
     </section>
+  )
+}
+
+/**
+ * #8676 — where the provider must send its webhooks, and, for a provider that can tell
+ * (PayPal), a warning when the address it holds for the stored webhook differs: until it
+ * is fixed, a payment is confirmed only when the payer comes back or the shop's own check
+ * reads it.
+ */
+function WebhookAddress({ provider }: { provider: ProviderStatus }) {
+  const [check, setCheck] = useState<WebhookCheck | null>(null)
+  useEffect(() => {
+    let live = true
+    api.paymentProviderWebhook(provider.id).then(
+      (found) => live && setCheck(found),
+      () => live && setCheck(null),
+    )
+    return () => {
+      live = false
+    }
+  }, [provider.id, provider.connected_at])
+  if (!check) return null
+  return (
+    <div className="flex flex-col gap-1 text-[13px]">
+      {check.expected_url ? (
+        <p>
+          <span className="text-muted-foreground">Webhook address: </span>
+          <code className="break-all select-all">{check.expected_url}</code>
+        </p>
+      ) : (
+        <p className="text-muted-foreground">Set the storefront or public URL to see the webhook address.</p>
+      )}
+      {check.matches === false && (
+        <p role="status" className="text-warn">
+          {provider.label} sends this account's webhooks to <code className="break-all">{check.registered_url}</code>. Change it at {provider.label} to the address above. Until then, a payment is confirmed only when the payer comes back to the shop or when ScadBuddy checks {provider.label}.
+        </p>
+      )}
+      {check.error && <p className="text-muted-foreground">Could not read the webhook address {provider.label} holds: {check.error}</p>}
+    </div>
   )
 }
 

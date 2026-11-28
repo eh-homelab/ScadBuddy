@@ -181,6 +181,37 @@ describe('OrderPage', () => {
     expect(sent).toEqual([])
   })
 
+  it('settles the payment PayPal sent the payer back from and says it is received (#8676)', async () => {
+    const asked: unknown[] = []
+    const answers = ['pending', 'paid']
+    server.use(
+      http.post('/api/store/v1/pay/return', async ({ request }) => {
+        asked.push(await request.json())
+        return HttpResponse.json({ order_number: '2026-26', status: answers.shift(), amount_minor: 2500, currency: 'USD', minor_exponent: 2 })
+      }),
+    )
+    const { user } = renderPage(<OrderPage />, { route: '/o?token=0WK93375U46525253&PayerID=PAYER' })
+    expect(await screen.findByRole('status')).toHaveTextContent('Your payment of $25.00 for order 2026-26 is being processed.')
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText('Thank you. Your payment of $25.00 for order 2026-26 is received.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+    expect(asked).toEqual([{ token: '0WK93375U46525253' }, { token: '0WK93375U46525253' }])
+  })
+
+  it('says the payment is not received yet, and asks for the mail\'s link for a token the shop does not know', async () => {
+    server.use(
+      http.post('/api/store/v1/pay/return', () =>
+        HttpResponse.json({ order_number: '2026-26', status: 'open', amount_minor: 2500, currency: 'USD', minor_exponent: 2 }),
+      ),
+    )
+    const first = renderPage(<OrderPage />, { route: '/o?token=A1' })
+    expect(await screen.findByRole('status')).toHaveTextContent('The shop has not received your payment of $25.00 for order 2026-26 yet.')
+    first.unmount()
+    server.use(http.post('/api/store/v1/pay/return', () => new HttpResponse(null, { status: 404 })))
+    renderPage(<OrderPage />, { route: '/o?token=B2' })
+    expect(await screen.findByText('Open your order from the link in your mail.')).toBeInTheDocument()
+  })
+
   it('says a link that opens nothing opens nothing', async () => {
     server.use(http.post('/api/store/v1/order/view', () => new HttpResponse(null, { status: 404 })))
     renderPage(<OrderPage />, { route: `/o#${TOKEN}` })

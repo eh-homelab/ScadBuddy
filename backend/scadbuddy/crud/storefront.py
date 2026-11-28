@@ -55,6 +55,7 @@ from scadbuddy.storefront.wire import (
 #: ``models`` is a customer's own models (#6133): upload slots, the request, the CSP origin.
 #: ``variants`` is the instant read of a visitor's choices and its cached preview (#6921).
 #: ``file-prices`` is the price of a visitor's colours on a file listing (#6710).
+#: ``pay-return`` is the payer's return from the provider's page (#8676).
 EDGE_AREAS: Final[frozenset[str]] = frozenset(
     {
         "listings",
@@ -68,8 +69,12 @@ EDGE_AREAS: Final[frozenset[str]] = frozenset(
         "models",
         "variants",
         "file-prices",
+        "pay-return",
     }
 )
+#: #8676: the return page's read, which waits on the provider for up to
+#: `payments.service.RETURN_BUDGET_SECONDS` (20 s), and a margin.
+PAY_RETURN_TIMEOUT: Final = 30.0
 #: The site key's read: the page's CSP waits on it, so it gives up fast and the edge
 #: keeps its last value (`storefront/turnstile.py` `SiteKey`).
 SITE_KEY_BUDGET: Final = 2.0
@@ -426,6 +431,18 @@ class StorefrontCrud:
         unread: the token is in it only, never a path. A token that reads nothing raises
         `CrudRefusedError` 404 with no problem."""
         response = await self._crud.request("POST", f"{BASE}/pay/checkout", content=body)
+        return response.json()
+
+    async def pay_return(self, body: bytes) -> Any:
+        """``POST …/storefront/pay/return`` (#8676): the payer is back from the provider's
+        page; the body names the provider's order (PayPal's ``token``). The body goes on as
+        it came. A token no storefront request holds raises `CrudRefusedError` 404 with no
+        problem. The CRUD side calls the provider for up to its own budget
+        (`payments.service.RETURN_BUDGET_SECONDS`), so this waits `PAY_RETURN_TIMEOUT`. A
+        call sent again reads the provider no more often (the request's cool-down)."""
+        response = await self._crud.request(
+            "POST", f"{BASE}/pay/return", content=body, timeout=PAY_RETURN_TIMEOUT
+        )
         return response.json()
 
     async def turnstile_site_key(self) -> str | None:

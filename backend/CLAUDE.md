@@ -3272,7 +3272,23 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the batch (`CAPTURE_SETTLE_BATCH`, 4) goes on; an `APPROVED` order with no capture is captured again under the approval's
   key once `Lifecycle.recapture_key` says, under the order lock, that the order takes money
   (else `failed`, reason `order_not_taking_money`); a voided order, a refused capture, or
-  `CAPTURE_GIVE_UP_ATTEMPTS` unknown reads (`capture_unsettled`) mark it `failed`. The capture's events record the money. Each
+  `CAPTURE_GIVE_UP_ATTEMPTS` unknown reads (`capture_unsettled`) mark it `failed`. The capture's events record the money.
+  An approval whose webhook never arrives (#8676, ORD-2026-26) is read at PayPal
+  (`CapturingProvider.read_approval`: an `APPROVED` order ScadBuddy made with no capture,
+  keyed `approval:<order>:<hash of update_time>`), recorded and captured as the webhook's
+  would be, and its capture read back (`Payments._take_approval`): by the same sweep after
+  its captures (`read_approvals` over `approvals_due`, the open and failed requests
+  `APPROVAL_READ_FIRST_MINUTES` after they opened, doubled per read up to a day, for
+  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run; migration
+  `…_payment_approval_reads.sql`), and by the storefront's return page (`/o?token=<PayPal
+  order>`, edge `POST /pay/return`, CRUD area `pay-return`, `Payments.settle_return`): only
+  a submitted storefront order's request (`storefront_request_by_ref`, checked before any
+  claim or call), at most once in `APPROVAL_RETURN_COOLDOWN_SECONDS` (`claim_approval_read`),
+  each provider call tried `RETURN_TRIES` times under its idempotent key, the page answered
+  after `RETURN_BUDGET_SECONDS` while the work goes on. `GET /payments/providers/{id}/webhook`
+  is Settings' webhook address: the storefront's (else the back office's) origin and
+  `/api/v1/payments/webhooks/<id>`, beside the URL PayPal holds for the stored webhook id
+  (`registered_webhook_url`). Each
   webhook is checked by PayPal's verify-webhook-signature call with the raw body; the
   OAuth token is cached in memory, never stored; a cancel ends open and failed requests
   (`CAPTURABLE`) and marks the order's `custom_id` as defence in depth (a failed mark is

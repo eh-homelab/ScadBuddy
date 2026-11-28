@@ -25,7 +25,9 @@ from scadbuddy.crud.guard import CrudCaller, crud_router
 #: The storefront ``variants`` area is ``…/storefront/listings/{id}/variant`` and
 #: ``…/storefront/variants/{key}/preview.glb``, the instant read of a visitor's choices
 #: (#6921). The storefront ``file-prices`` area is ``…/storefront/listings/{id}/price``,
-#: the price of a visitor's colours on a file listing (#6710).
+#: the price of a visitor's colours on a file listing (#6710). The storefront
+#: ``pay-return`` area is ``…/storefront/pay/return``, the payer's return from the
+#: provider's page, which reads and captures its approval (#8676).
 #: The agent's ``workspace-blob-refs`` area is ``…/agent/workspace-blob-refs`` and its
 #: ``/release`` (#5299), the holds of its workspace files' blobs. Its ``events`` area is
 #: ``…/agent/events`` and ``…/events/head``, the event log's gap and head; its ``flows``
@@ -223,6 +225,7 @@ CRUD_AREAS: dict[CrudCaller, list[str]] = {
         "models",
         "variants",
         "file-prices",
+        "pay-return",
     ],
     "agent": [
         "order-costs",
