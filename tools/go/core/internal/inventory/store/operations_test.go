@@ -114,14 +114,17 @@ func TestNoteErrorKeepsTheOperationRunning(t *testing.T) {
 	if err := NoteError(ctx, pool, op, errors.New("connection refused")); err != nil {
 		t.Fatal(err)
 	}
+	// A standalone activity has no workflow: its row's workflow_id is NULL, and its own note
+	// still matches it (runOf, #8628, #8643).
 	var status, lastError string
 	var attempt int
-	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error FROM inventory_operations WHERE id = $1`, op.ID).
-		Scan(&status, &attempt, &lastError); err != nil {
+	var workflowID *string
+	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error, workflow_id FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &attempt, &lastError, &workflowID); err != nil {
 		t.Fatal(err)
 	}
-	if status != "running" || attempt != 1 || lastError != "connection refused" {
-		t.Fatal(status, attempt, lastError)
+	if status != "running" || attempt != 1 || lastError != "connection refused" || workflowID != nil {
+		t.Fatal(status, attempt, lastError, workflowID)
 	}
 	op.Attempt = 2
 	if err := StartOperation(ctx, pool, op); err != nil {
@@ -133,6 +136,17 @@ func TestNoteErrorKeepsTheOperationRunning(t *testing.T) {
 	}
 	if status != "running" || attempt != 2 {
 		t.Fatal(status, attempt)
+	}
+	// And its own failure ends it.
+	if err := FailOperation(ctx, pool, op, errors.New("final")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status, last_error FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || lastError != "final" {
+		t.Fatal(status, lastError)
 	}
 }
 
@@ -406,39 +420,5 @@ func TestAReusedKeyLeavesTheRowToTheFirstRun(t *testing.T) {
 	}
 	if status != "failed" {
 		t.Fatalf("status %q, want failed", status)
-	}
-}
-
-// A standalone activity has no workflow: its row's workflow_id is NULL, and its own note and
-// failure still match it (#8628).
-func TestAStandaloneActivitysNoteAndFailureEndItsRow(t *testing.T) {
-	pool := setup(t)
-	ctx := context.Background()
-	op := Operation{ID: "k-standalone", Kind: "inventory.Test", Attempt: 1, Actor: Actor(browser)}
-	if err := StartOperation(ctx, pool, op); err != nil {
-		t.Fatal(err)
-	}
-	if err := NoteError(ctx, pool, op, errors.New("connection refused")); err != nil {
-		t.Fatal(err)
-	}
-	var status string
-	var workflowID, lastError *string
-	read := func() {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `SELECT status, workflow_id, last_error FROM inventory_operations WHERE id = $1`, op.ID).
-			Scan(&status, &workflowID, &lastError); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read()
-	if status != "running" || workflowID != nil || lastError == nil || *lastError != "connection refused" {
-		t.Fatal(status, workflowID, lastError)
-	}
-	if err := FailOperation(ctx, pool, op, errors.New("final")); err != nil {
-		t.Fatal(err)
-	}
-	read()
-	if status != "failed" || lastError == nil || *lastError != "final" {
-		t.Fatal(status, lastError)
 	}
 }
