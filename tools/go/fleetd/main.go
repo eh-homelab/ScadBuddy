@@ -451,8 +451,6 @@ func latest[T any](ch chan T, v T) {
 	}
 }
 
-// uploadLoop runs an upload pass over each newest list of files, until ctx ends. A failed
-// pass is tried again with the next list, after a pause that grows while passes fail.
 // loop calls scan at once, then every interval and shortly after each change, until ctx
 // ends.
 func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, scan func()) {
