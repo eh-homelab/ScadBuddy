@@ -137,8 +137,8 @@ flowchart LR
   `SCADBUDDY_DATABASE_URL` (`scadbuddy/worker.py:1091-1094`) and refuses the `local` store
   (`scadbuddy/worker.py:222-256`). The S3 keys come from its
   CRUD settings route, which answers no Bambuddy key (#7882) (`scadbuddy/api/crud_render.py:199-220`).
-- **Zone.** Runs template Python and openscad; holds a 15-minute `crud.render` credential
-  and the store keys. See trust-boundaries, "Where untrusted code runs".
+- **Zone.** Runs template Python and openscad; holds a 15-minute credential (`crud.render`,
+  and `crud.blobs` for its uploads through core since #8584) and the store keys. See trust-boundaries, "Where untrusted code runs".
 
 ## Print worker
 
