@@ -213,10 +213,12 @@ its image: MediaMTX and the controller. They share the pod's network (the contro
   (`scadbuddy/api/crud_camera_relay.py`), and gives MediaMTX one RTSPS pull per printer
   through the control API. MediaMTX serves the streams to the recorders and the edge on 8554
   with one read user.
-- **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), one pod, CRUD
+- **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), several pods (a
+  StatefulSet of three in eh-homelab/clusters, #8713), CRUD
   caller `camera` (ServiceAccount `scadbuddy-camera-edge`). Its MediaMTX pulls each recorded
   printer from the relay on demand and serves WebRTC (8889) and LL-HLS (8888) to the API's
-  proxy (`scadbuddy/api/camera.py`) behind its own read user. The controller sets
+  proxy (`scadbuddy/api/camera.py`) behind its own read user. The proxy sends each printer to
+  one pod (`edge_order`), and each pod has its own WebRTC address. The controller sets
   `scadbuddy_camera_viewers`. It holds no bucket key and no access code.
 - **Recorders.** `python -m scadbuddy.camera.recorder` (`scadbuddy/camera/recorder.py`), two
   pods. Each MediaMTX reads every stream from the relay and writes fMP4 segments to a shared
