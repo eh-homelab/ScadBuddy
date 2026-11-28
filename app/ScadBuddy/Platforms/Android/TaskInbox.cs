@@ -148,11 +148,13 @@ public sealed class TaskInbox
 		if (arrived is not null) Arrived?.Invoke(arrived);
 	}
 
-	/// <summary>One task, with its context cards, or null when this phone does not follow it.</summary>
+	/// <summary>
+	/// One task, with its context cards, or null when this phone does not follow it. It throws
+	/// <see cref="NotPairedException"/> when the phone has no pairing.
+	/// </summary>
 	public async Task<DeviceTask?> Get(string id)
 	{
-		var p = await DeviceLink.Instance.PairingNow();
-		if (p is null) return null;
+		var p = await DeviceLink.Instance.PairingNow() ?? throw new NotPairedException();
 		var task = await Read(p, id);
 		if (task is null || task.State != "open") Remove(id);
 		return task;
@@ -196,7 +198,13 @@ public sealed class TaskInbox
 			using var reply = await DeviceLink.Client.SendAsync(request);
 			var status = (int)reply.StatusCode;
 			if (status == 401) DeviceLink.Instance.Ended(p, null);
-			if (status is 200 or 202 or 409 or 404) Remove(id);
+			if (status is 200 or 202 or 409 or 404)
+			{
+				// Under the reload's lock, so a reload read before the answer does not put it back.
+				await reading.WaitAsync();
+				try { Remove(id); }
+				finally { reading.Release(); }
+			}
 			if (status == 403 && TaskForm.TasksOff(await reply.Content.ReadAsStringAsync()))
 			{
 				Off = true;
@@ -291,3 +299,6 @@ public sealed class TaskInbox
 
 /// <summary>An answer's reply: its HTTP status (0: no reply), and a 422's problems by field.</summary>
 public sealed record AnswerResult(int Status, IReadOnlyList<(string Field, string Message)> Problems);
+
+/// <summary>The phone has no pairing: a task cannot be read.</summary>
+public sealed class NotPairedException : Exception;

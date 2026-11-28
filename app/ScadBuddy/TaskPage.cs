@@ -11,6 +11,9 @@ namespace ScadBuddy;
 sealed class TaskPage : ContentPage
 {
 	readonly DeviceTask task;
+
+	/// <summary>The task this page shows.</summary>
+	public string TaskId => task.Id;
 	readonly IReadOnlyList<FieldSpec> fields;
 	readonly List<TaskControl> controls = [];
 	readonly Label formProblem = TaskTheme.Problem();
@@ -54,6 +57,11 @@ sealed class TaskPage : ContentPage
 	{
 		DeviceTask? task;
 		try { task = await TaskInbox.Instance.Get(listed.Id); }
+		catch (NotPairedException)
+		{
+			await host.DisplayAlertAsync("Not paired", "This phone's pairing with ScadBuddy ended. Pair it again from ScadBuddy's Devices page.", "OK");
+			return;
+		}
 		catch (Exception)
 		{
 			await host.DisplayAlertAsync("Not opened", "ScadBuddy could not be reached. Check the connection and open the question again.", "OK");
@@ -111,7 +119,7 @@ sealed class TaskPage : ContentPage
 	{
 		if (id != task.Id) return;
 		left = true;
-		// While sending, the reply decides (Send closes after a failed send).
+		// While sending, the reply decides (Send closes after a failed send that finds it left).
 		if (visible && !sending) MainThread.BeginInvokeOnMainThread(async () => await Close(LeftReason()));
 	}
 
@@ -174,9 +182,12 @@ sealed class TaskPage : ContentPage
 					await Close("This phone's pairing with ScadBuddy ended.");
 					return;
 				case 0:
+					// The task left while the answer was on its way: say why, not "send again".
+					if (left) { await Close(LeftReason()); return; }
 					Form("Not sent. Check the connection and send again.");
 					return;
 				default:
+					if (left) { await Close(LeftReason()); return; }
 					Form($"Not sent: ScadBuddy answered {result.Status}. Send again.");
 					return;
 			}
@@ -187,8 +198,6 @@ sealed class TaskPage : ContentPage
 			send.IsEnabled = true;
 			send.Text = label;
 		}
-		// The task left while the answer was on its way and the answer did not land.
-		if (left && !closed) await Close(LeftReason());
 	}
 
 	void Form(string? text)

@@ -128,6 +128,8 @@ public partial class MainPage : ContentPage
 	/// <summary>A notification's tap: the task's own screen, over whatever is in front.</summary>
 	async void OpenTask(string id)
 	{
+		// That task's screen is already in front (a second tap on its notification).
+		if (Navigation.NavigationStack.LastOrDefault() is TaskPage { TaskId: var shown } && shown == id) return;
 		var listed = TaskInbox.Instance.Open.FirstOrDefault(t => t.Id == id);
 		// A task not in the list yet (the list is read as the app opens): its id is enough to read it.
 		listed ??= new DeviceTask(id, "", "", [], [], null, null, "open", false, "/station", null);
