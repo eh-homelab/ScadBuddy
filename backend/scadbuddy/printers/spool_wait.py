@@ -41,17 +41,24 @@ class TrayReads(Protocol):
 
 
 async def spools_now(
-    reads: TrayReads | None, row: PrinterRow, status: PrinterStatus, input: LanSpoolsInput
+    reads: TrayReads | None,
+    row: PrinterRow,
+    status: PrinterStatus,
+    input: LanSpoolsInput,
+    *,
+    describe: bool = True,
 ) -> LanSpools:
     """``input.plan`` mapped to the trays ``status`` shows (`trays.spools_in_trays`), or
-    the plan as it is with the spools no tray holds yet. A failed read of where those
-    spools are now is logged by its type: they are then named by the plan alone."""
+    the plan as it is with the spools no tray holds yet. With ``describe`` each of those
+    says where it is now; a failed read of that is logged by its type, and they are then
+    named by the plan alone. A wait's poll does not describe them: it reads only whether
+    a tray holds each."""
     held = await reads.trays(UUID(row.id), seen_trays(status)) if reads is not None else None
     plan, waiting = spools_in_trays(input.plan, input.spools, status, held)
     if not waiting:
         return LanSpools(plan=plan)
     rows: dict[int, FilamentInventorySpool] = {}
-    if reads is not None:
+    if reads is not None and describe:
         try:
             rows = {spool.spool.number: spool for spool in await reads.rows(())}
         except Exception as error:

@@ -1055,11 +1055,6 @@ class PrintCheck(BaseModel):
     it would carry back as advisories."""
 
     errors: list[str] = Field(default_factory=list)
-    #: A native run's refusals at send (#8683): each chosen SB spool that no tray of the
-    #: printer holds now (`trays.not_loaded_refusal`), the run's 422 detail word for word.
-    #: Apart from ``errors``, since a slice needs no tray: the dialog's background slice
-    #: and a quote go ahead, and only Print is held. Empty on Bambuddy's path.
-    not_loaded: list[str] = Field(default_factory=list)
     #: The trays that refuse the run as unknown spools (#7143): the ids the dialog links
     #: from, set with the matching error.
     unknown_trays: list[UnknownSpoolRef] = Field(default_factory=list)
@@ -1356,7 +1351,8 @@ async def read_spool_presets(
 
 def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]:
     """A native run's refusal of each SB spool ``plan`` names after `trays.held_tray_plan`
-    (#8683): the spools no tray of the printer holds, which a run cannot map to a tray."""
+    (#8683): the spools no tray of the printer holds, which a run with
+    ``force_colour_match`` off cannot map to a tray. With it on, the run waits for them."""
     return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
 
 
@@ -2002,8 +1998,9 @@ async def _native_check(
 
     # The SB spool in each tray, which a plan names by the tray's id (#6872).
     held = await route_trays(sb_trays, route.row, route.status)
-    # #8683: an SB spool a tray holds is judged as that tray, as the run maps it at send;
-    # one no tray holds is the run's refusal at send, said apart (`PrintCheck.not_loaded`).
+    # #8683: an SB spool a tray holds is judged as that tray, as the run maps it at send.
+    # One no tray holds is a refusal only with ``force_colour_match`` off; with it on (the
+    # default) the run queues and waits for it, and the dialog says to load it (advisory).
     request = request.model_copy(
         update={"filament_plan": held_tray_plan(request.filament_plan, held)}
     )
@@ -2053,6 +2050,8 @@ async def _native_check(
     )
     if slot_errors:
         errors.append(" ".join(slot_errors))
+    if not request.filament_plan.force_colour_match:
+        errors.extend(not_loaded)
     rack_picked = rack_view is not None and rack_view.position is not None
     objects, clearance = await _sequence_clearance(None, source, request, prepared)
     process = (
@@ -2063,7 +2062,6 @@ async def _native_check(
     read = values_for(None, native=profiles)
     return PrintCheck(
         errors=errors,
-        not_loaded=not_loaded,
         objects=objects,
         warnings=[
             *clearance,
@@ -3846,8 +3844,9 @@ async def plan_run(
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
     if native_run:
         # #8683: an SB spool a tray of this printer holds is planned as that tray; one no
-        # tray holds is sliced with its own presets (a quote, the background slice), and
-        # the run refuses it before this (`workflows/print_activities.py` `plan`).
+        # tray holds is sliced with its own presets, and the run waits for it to be loaded
+        # (``force_colour_match`` on) or refuses it before this (off; `workflows/
+        # print_activities.py` `plan`).
         request = request.model_copy(
             update={"filament_plan": held_tray_plan(request.filament_plan, held)}
         )

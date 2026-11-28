@@ -462,9 +462,11 @@ class PrintActivities:
                 # The SB spool in each tray and their presets (#6262), as the dialog and
                 # its background slice read them: ``None`` off a native run.
                 sb = await heartbeating(self._sb_spools(input.accepted.prepared))
-                if native:
-                    # #8683: a chosen SB spool that no tray of the printer holds now
-                    # cannot be mapped to a tray, so the run is refused before upload.
+                if native and not input.input.request.filament_plan.force_colour_match:
+                    # #8683: with ``force_colour_match`` off, a chosen SB spool that no
+                    # tray of the printer holds now cannot be mapped to a tray, so the run
+                    # is refused before upload. With it on (the default) the run queues
+                    # and waits for the spool (`printers/spool_wait.py`).
                     status_now = input.accepted.prepared.printer_status
                     refused = native_not_loaded(
                         held_tray_plan(input.input.request.filament_plan, sb),

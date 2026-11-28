@@ -111,6 +111,16 @@ _AWAITING_HOME = (
     " FROM filament_locations l JOIN filament_location_kinds k ON k.id = l.kind_id"
     f" WHERE l.id = filament_spools.home_location_id AND {BOX}))"
 )
+#: The spools a native print run waits for (#8683): a succeeded run with prints still to
+#: start, not stopped, whose result names the spool in ``lan_awaiting_spools`` (the
+#: plan's ``force_colour_match`` is on and no tray of its printer holds it yet). The run
+#: predicate is `bambuddy/runs.py` `_in_use`'s, so the read is ``print_runs_lan_waiting``'s.
+_AWAITED = (
+    "number IN (SELECT (awaited->>'sb_number')::int FROM print_runs r,"
+    " jsonb_array_elements(COALESCE(r.result->'lan_awaiting_spools', '[]'::jsonb)) awaited"
+    " WHERE r.status = 'succeeded' AND r.result->'lan_waiting' <> '[]'::jsonb"
+    " AND r.result->>'lan_stopped' IS NULL AND awaited->>'sb_number' IS NOT NULL)"
+)
 _TYPE_COLUMNS = ", ".join(f for f in m.SpoolType.model_fields if f not in m.COMPLETENESS)
 _TAG_COLUMNS = ", ".join(m.Tag.model_fields)
 _BINDING_COLUMNS = ", ".join(m.TagBinding.model_fields)
@@ -659,12 +669,15 @@ class FilamentSpoolStore:
         include_archived: bool = False,
         needs_type: bool | None = None,
         awaiting_home: bool | None = None,
+        awaited: bool | None = None,
     ) -> _Spools:
         """By number. ``needs_type`` keeps only the spools with no type (``True``) or only
         those with one (``False``). ``awaiting_home`` keeps only the spools asked which
         spool goes into their home box (#7167: ``home_asked_at`` set, no place, and a home
-        that is still a live dry box), or only the others (``False``)."""
-        return self._list(self._defaults(), include_archived, needs_type, awaiting_home)
+        that is still a live dry box), or only the others (``False``). ``awaited`` keeps
+        only the spools a native print run waits for (#8683, `_AWAITED`), or only the
+        others (``False``)."""
+        return self._list(self._defaults(), include_archived, needs_type, awaiting_home, awaited)
 
     def _list(
         self,
@@ -672,12 +685,15 @@ class FilamentSpoolStore:
         include_archived: bool = False,
         needs_type: bool | None = None,
         awaiting_home: bool | None = None,
+        awaited: bool | None = None,
     ) -> _Spools:
         where = [] if include_archived else ["archived_at IS NULL"]
         if needs_type is not None:
             where.append("type_id IS NULL" if needs_type else "type_id IS NOT NULL")
         if awaiting_home is not None:
             where.append(("" if awaiting_home else "NOT ") + _AWAITING_HOME)
+        if awaited is not None:
+            where.append(("" if awaited else "NOT ") + _AWAITED)
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         with self._pool.connection() as conn:
             rows = conn.execute(

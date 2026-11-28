@@ -1438,7 +1438,19 @@ class LanSequenceWorkflow(_PlateStarts):
     A run queued on a busy printer (#6871, ``queued``) has started nothing: the sequence
     starts every print, the first included. Before the first it waits for the printer's
     print to end and for a cleared plate, whatever ``plate_clear`` says, then reads the
-    printer again and waits again while it is busy."""
+    printer again and waits again while it is busy.
+
+    A run that honours its plan's ``force_colour_match`` (#8683, ``spool_wait``) reads
+    the printer's trays before each start (``lan_spools``). While no tray holds a spool
+    it chose, or a tray it chose no longer holds the planned colour, it waits
+    (``lan_awaiting_spools``), then reads the printer again and waits out a print another
+    run started meanwhile, as a busy printer's queue does. It starts with each slot
+    mapped to the tray that holds its spool, so ``ams_mapping`` gets tray ids only. A run
+    queued for its spools alone has started nothing either: its sequence starts every
+    print, as a busy one's does."""
+
+    #: The run's row as the sequence last recorded it: what it ends with.
+    row: PrintRun
 
     def __init__(self) -> None:
         super().__init__()
@@ -1447,6 +1459,8 @@ class LanSequenceWorkflow(_PlateStarts):
         #: How many plate-cleared signals came (#6871): a queued run's wait, before its
         #: first start, opens on one that came after it began.
         self.clears = 0
+        #: What the loop was doing when it stopped, for the reason it records.
+        self.step: LanStep = "wait"
 
     @workflow.signal(name=PLATE_CLEARED_SIGNAL)
     def plate_cleared(self, starts: int) -> None:
@@ -1461,6 +1475,89 @@ class LanSequenceWorkflow(_PlateStarts):
     def _cleared_after(self, starts: int) -> bool:
         return self.cleared >= starts
 
+    async def _wait_busy(
+        self,
+        input: PrintRunInput,
+        accepted: Accepted,
+        planned: PlannedRun,
+        queued: LanQueued,
+        result: PrintRunResult,
+    ) -> PrintRunResult:
+        """Until the printer is free and its plate said clear (#6871): a run queued on a
+        busy printer, before its first start, or a run whose spool wait ended with the
+        printer busy (#8683). The result it returns says neither wait."""
+        while True:
+            if queued.job is not None:
+                self.step = "wait"
+                await workflow.execute_activity(
+                    LAN_WAIT_ACTIVITY,
+                    LanWaitInput(printer=planned.printer, started=queued.job),
+                    result_type=LanStarted,
+                    schedule_to_close_timeout=LAN_WAIT_BOUND,
+                    heartbeat_timeout=HEARTBEAT,
+                    retry_policy=LAN_WAIT_RETRY,
+                )
+            # Counted before the wait is recorded, so a confirmation sent as soon as the
+            # run says it waits is never missed.
+            clears = self.clears
+            result = result.model_copy(update={"lan_awaiting_clear": True, "lan_queued": queued})
+            self.row = await self._lan_update(input, accepted, result)
+            self._stop_if_cancelled()
+            self.step = "clear"
+            try:
+                await workflow.wait_condition(
+                    partial(self._cleared_since, clears), timeout=LAN_WAIT_BOUND
+                )
+            except TimeoutError:
+                raise _ClearTimeoutError from None
+            self.step = "start"
+            # Read again before the upload: a print started meanwhile is waited out too.
+            # The plate was just said clear.
+            again = await self._lan_check(planned, accepted.run.id, plate_clear=False)
+            if again is None:
+                # Recorded with the start, which follows at once.
+                return result.model_copy(update={"lan_awaiting_clear": False, "lan_queued": None})
+            queued = again
+            result = result.model_copy(update={"lan_awaiting_clear": False, "lan_queued": queued})
+            self.row = await self._lan_update(input, accepted, result)
+            self._stop_if_cancelled()
+
+    async def _wait_spools(
+        self,
+        input: PrintRunInput,
+        accepted: Accepted,
+        planned: PlannedRun,
+        plate: PlatePlan,
+        result: PrintRunResult,
+    ) -> tuple[FilamentPlan, PrintRunResult]:
+        """The request's plan mapped to the trays that hold its spools now (#8683,
+        ``spool_wait``), once a tray of the printer holds each: until then the result
+        names them (``lan_awaiting_spools``). A run that waited reads the printer again,
+        as its first check did, and waits it out while it is busy: another run may have
+        printed meanwhile. The result it returns names no spool."""
+        while True:
+            self.step = "spools"
+            checked = await self._lan_spools(
+                planned, plate, input.request.filament_plan, wait=False
+            )
+            if not checked.awaiting:
+                # Recorded with the start, which follows at once.
+                return checked.plan, result.model_copy(update={"lan_awaiting_spools": []})
+            result = result.model_copy(update={"lan_awaiting_spools": checked.awaiting})
+            self.row = await self._lan_update(input, accepted, result)
+            self._stop_if_cancelled()
+            await self._lan_spools(planned, plate, input.request.filament_plan, wait=True)
+            self.step = "start"
+            busy = await self._lan_check(planned, accepted.run.id, plate_clear=planned.plate_clear)
+            if busy is not None:
+                result = await self._wait_busy(
+                    input,
+                    accepted,
+                    planned,
+                    busy,
+                    result.model_copy(update={"lan_awaiting_spools": []}),
+                )
+
     @workflow.run
     async def run(self, sequence: LanSequenceInput) -> PrintRun:
         input, accepted, planned = sequence.input, sequence.accepted, sequence.planned
@@ -1472,9 +1569,8 @@ class LanSequenceWorkflow(_PlateStarts):
         result = sequence.result
         recorded = set(sequence.recorded)
         sent = sequence.sent
-        row = accepted.run
-        #: What the loop was doing when it stopped, for the reason it records.
-        step: LanStep = "wait"
+        self.row = accepted.run
+        self.step = "wait"
         plate_id = 0
         copy: int | None = None
         try:
@@ -1484,53 +1580,12 @@ class LanSequenceWorkflow(_PlateStarts):
                 plate, native = start.plate, start.native
                 plate_id = plate.plate_id
                 copy = start.copy_number if planned.copies > 1 else None
-                step = "wait"
+                self.step = "wait"
                 if queued is not None and not result.lan:
                     # The run's first start, queued on a busy printer (#6871): until the
                     # printer is free and its plate said clear.
-                    while True:
-                        if queued.job is not None:
-                            step = "wait"
-                            await workflow.execute_activity(
-                                LAN_WAIT_ACTIVITY,
-                                LanWaitInput(printer=planned.printer, started=queued.job),
-                                result_type=LanStarted,
-                                schedule_to_close_timeout=LAN_WAIT_BOUND,
-                                heartbeat_timeout=HEARTBEAT,
-                                retry_policy=LAN_WAIT_RETRY,
-                            )
-                        # Counted before the wait is recorded, so a confirmation sent as
-                        # soon as the run says it waits is never missed.
-                        clears = self.clears
-                        result = result.model_copy(
-                            update={"lan_awaiting_clear": True, "lan_queued": queued}
-                        )
-                        row = await self._lan_update(input, accepted, result)
-                        self._stop_if_cancelled()
-                        step = "clear"
-                        try:
-                            await workflow.wait_condition(
-                                partial(self._cleared_since, clears), timeout=LAN_WAIT_BOUND
-                            )
-                        except TimeoutError:
-                            raise _ClearTimeoutError from None
-                        step = "start"
-                        # Read again before the upload: a print started meanwhile is
-                        # waited out too. The plate was just said clear.
-                        again = await self._lan_check(planned, accepted.run.id, plate_clear=False)
-                        if again is None:
-                            break
-                        queued = again
-                        result = result.model_copy(
-                            update={"lan_awaiting_clear": False, "lan_queued": queued}
-                        )
-                        row = await self._lan_update(input, accepted, result)
-                        self._stop_if_cancelled()
-                    # Recorded with the start, which follows at once.
-                    result = result.model_copy(
-                        update={"lan_awaiting_clear": False, "lan_queued": None}
-                    )
-                else:
+                    result = await self._wait_busy(input, accepted, planned, queued, result)
+                elif result.lan:
                     ended = await workflow.execute_activity(
                         LAN_WAIT_ACTIVITY,
                         LanWaitInput(printer=planned.printer, started=result.lan[-1]),
@@ -1543,10 +1598,10 @@ class LanSequenceWorkflow(_PlateStarts):
                     gate = planned.plate_clear and workflow.patched(PLATE_CLEAR_PATCH)
                     if gate:
                         result = result.model_copy(update={"lan_awaiting_clear": True})
-                    row = await self._lan_update(input, accepted, result)
+                    self.row = await self._lan_update(input, accepted, result)
                     self._stop_if_cancelled()
                     if gate:
-                        step = "clear"
+                        self.step = "clear"
                         try:
                             await workflow.wait_condition(
                                 partial(self._cleared_after, len(result.lan)),
@@ -1556,7 +1611,14 @@ class LanSequenceWorkflow(_PlateStarts):
                             raise _ClearTimeoutError from None
                         # Recorded with the next start, which follows at once.
                         result = result.model_copy(update={"lan_awaiting_clear": False})
-                step = "start"
+                # A run queued for its spools alone (#8683) has started nothing and waited
+                # for no print: its first start waits for the spools below.
+                mapped: FilamentPlan | None = None
+                if sequence.spool_wait:
+                    mapped, result = await self._wait_spools(
+                        input, accepted, planned, plate, result
+                    )
+                self.step = "start"
                 if native is not None and plate.plan is not None:
                     # Days may have passed: the slice's row, and its hold on the blob, is
                     # swept `PREVIEW_GRACE` after it finished, and the blob a day later
@@ -1572,13 +1634,15 @@ class LanSequenceWorkflow(_PlateStarts):
                     native,
                     last=True,
                     copy=start.copy_number,
+                    plan=mapped,
                 )
                 taken = taken.model_copy(update={"plate_id": plate_id})
-                # A queued run's first start (#6871) names the slice and its file, as a
-                # run that started at once does (`finish_run`).
+                # A queued run's first start (#6871, #8683) names the slice and its file,
+                # as a run that started at once does (`finish_run`): only a queued run's
+                # sequence starts with no print started.
                 first: dict[str, Any] = (
                     {"slice_job_id": start.slice_job_id, "sliced_library_file_id": start.sliced}
-                    if queued is not None and not result.lan
+                    if not result.lan
                     else {}
                 )
                 # On the run before anything else, so whatever fails next never reads a
@@ -1594,7 +1658,7 @@ class LanSequenceWorkflow(_PlateStarts):
                         ],
                     }
                 )
-                row = await self._lan_update(input, accepted, result)
+                self.row = await self._lan_update(input, accepted, result)
                 # `FollowPrint` ends a day after nothing changed: a poke, or a new one,
                 # follows this copy too.
                 await self._follow_run(input)
@@ -1602,7 +1666,7 @@ class LanSequenceWorkflow(_PlateStarts):
                     # A plate is recorded once, by its first copy, as Bambuddy's one
                     # queue item stands for all of a plate's copies.
                     recorded.add(plate_id)
-                    step = "record"
+                    self.step = "record"
                     outcome = QueueOutcome(
                         slice_job_id=start.slice_job_id,
                         sliced_library_file_id=start.sliced,
@@ -1627,15 +1691,15 @@ class LanSequenceWorkflow(_PlateStarts):
                 # Every copy started: nothing is left to stop.
                 workflow.logger.warning(
                     "a LAN run's last step failed after its last start",
-                    extra={"step": step, "plate_id": plate_id},
+                    extra={"step": self.step, "plate_id": plate_id},
                 )
-                return row
+                return self.row
             stopped = (
                 _LAN_CANCELLED
                 if cancelled
                 else _lan_failed(
                     error,
-                    step,
+                    self.step,
                     plate_id,
                     result.lan_waiting[0],
                     refused=self.start_refused,
@@ -1643,9 +1707,15 @@ class LanSequenceWorkflow(_PlateStarts):
                     copy=copy,
                 )
             )
-            row = await self._lan_update(
+            self.row = await self._lan_update(
                 input,
                 accepted,
-                result.model_copy(update={"lan_stopped": stopped, "lan_awaiting_clear": False}),
+                result.model_copy(
+                    update={
+                        "lan_stopped": stopped,
+                        "lan_awaiting_clear": False,
+                        "lan_awaiting_spools": [],
+                    }
+                ),
             )
-        return row
+        return self.row

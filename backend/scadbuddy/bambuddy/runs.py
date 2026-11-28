@@ -96,6 +96,10 @@ def _in_use(table: str) -> str:
 
 _IN_USE = _in_use("print_runs")
 
+#: A run that waits for its spools (#8683, ``PrintRunResult.lan_awaiting_spools``); a
+#: result from before it has no such key, and is not waiting.
+_AWAITS_SPOOLS = "COALESCE(result->'lan_awaiting_spools', '[]'::jsonb) <> '[]'::jsonb"
+
 #: The `blob_refs` holder kind of a LAN run's sliced file (#6122); the holder id is the
 #: run's id. `hold_run_file` takes it, an ending of the run drops it
 #: (`_release_run_files`), and `reap_run_holds` drops what an ending left.
@@ -358,7 +362,10 @@ class PrintRunStore:
         """Each of ``printers``' oldest succeeded native run with prints still to start,
         neither all started nor stopped (#4942), by printer, in one read: the Prints page
         card's controls. Oldest, as `queue_place` orders them (#6871): the run told it is
-        first in a busy printer's queue is the one whose controls the card shows."""
+        first in a busy printer's queue is the one whose controls the card shows. A run
+        that waits for its spools (#8683, ``lan_awaiting_spools``) comes after every run
+        that does not, so it never hides the controls of a run behind it that can print;
+        "Needs you" lists the spools it waits for."""
         if not printers:
             return {}
         return await asyncio.to_thread(self._lan_waiting, printers)
@@ -366,7 +373,9 @@ class PrintRunStore:
     async def queue_place(self, printer: str, run_id: str) -> int:
         """Where ``run_id`` stands on ``printer`` (#6871): 1 plus the printer's older
         succeeded native runs with prints still to start, neither all started nor
-        stopped. A run queued on a busy printer says it, and nothing orders by it."""
+        stopped, nor waiting for their spools (#8683: those start when their spools are
+        loaded, whatever their place). A run queued on a busy printer says it, and
+        nothing orders by it."""
         return await asyncio.to_thread(self._queue_place, printer, run_id)
 
     async def record_lan_stopped(self, run_id: str, stopped: LanStopped) -> PrintRun | None:
@@ -548,14 +557,15 @@ class PrintRunStore:
 
     def _lan_waiting(self, printers: list[str]) -> dict[str, PrintRun]:
         # The predicate is `print_runs_lan_waiting`'s, so the read is that index's. The
-        # order is `_queue_place`'s: oldest first.
+        # order is `_queue_place`'s: oldest first, a run waiting for its spools after the
+        # rest (#8683).
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT ON (printer) {_COLUMNS} FROM print_runs"
                 " WHERE printer = ANY(%s::uuid[]) AND status = 'succeeded'"
                 " AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL"
-                " ORDER BY printer, created_at, id",
+                f" ORDER BY printer, {_AWAITS_SPOOLS}, created_at, id",
                 (printers,),
             ).fetchall()
         runs = [PrintRun.model_validate(row) for row in rows]
@@ -569,6 +579,7 @@ class PrintRunStore:
                 " WHERE printer = %s::uuid AND status = 'succeeded'"
                 " AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL AND id <> %s"
+                f" AND NOT {_AWAITS_SPOOLS}"
                 " AND created_at < COALESCE("
                 "  (SELECT created_at FROM print_runs WHERE id = %s), 'infinity')",
                 (printer, run_id, run_id),
@@ -593,7 +604,13 @@ class PrintRunStore:
                 or result.lan_stopped is not None
             ):
                 return run
-            value = result.model_copy(update={"lan_stopped": stopped, "lan_awaiting_clear": False})
+            value = result.model_copy(
+                update={
+                    "lan_stopped": stopped,
+                    "lan_awaiting_clear": False,
+                    "lan_awaiting_spools": [],
+                }
+            )
             updated = conn.execute(
                 f"UPDATE print_runs SET result = %s WHERE id = %s RETURNING {_COLUMNS}",
                 (Jsonb(value.model_dump(mode="json")), run_id),

@@ -422,7 +422,9 @@ class LanActivities:
                 report = await asyncio.to_thread(self.d.reports.get, input.printer)
             if report is not None:
                 printer = report_status(row, report, now=datetime.now(UTC))
-                checked = await spools_now(self.d.sb_spools, row, printer, input)
+                checked = await spools_now(
+                    self.d.sb_spools, row, printer, input, describe=not input.wait
+                )
                 if not input.wait or not checked.awaiting:
                     return checked
             elif not input.wait:

@@ -614,10 +614,11 @@ def spools_in_trays(
     now (#8683, ``force_colour_match`` on), and the slots no tray can take yet.
 
     ``planned`` is each slot's choice as the run planned it (`PlatePlan.spools`). A slot
-    that names an SB spool (its number, or a tray that held one) takes the tray that holds
-    that spool now (``held``). A slot that names a tray with no SB spool keeps it while it
-    holds the planned material and colour, else takes another tray that does. A slot that
-    no tray can take keeps its id and is listed: the run waits for it. A slot with no
+    that names an SB spool by its number takes the tray that holds that spool now
+    (``held``). A slot that names a tray which held an SB spool when the run was planned
+    follows that spool, while ``held`` is read. Any other tray choice keeps its tray while
+    it holds the planned material and colour, else takes another tray that does. A slot
+    that no tray can take keeps its id and is listed: the run waits for it. A slot with no
     planned choice to compare stays as it is."""
     trays = {
         tray.spool.number: tray_spool_id(tray.ams_id, tray.tray_id)
@@ -629,12 +630,13 @@ def spools_in_trays(
     waiting: list[int] = []
     for slot in plan.slots:
         option = planned.get(slot.slot_id)
-        number = slot.spool_id if slot.spool_id > 0 else (option.sb_number if option else None)
         found: int | None
-        if number is not None:
-            found = trays.get(number)
+        if slot.spool_id > 0:
+            found = trays.get(slot.spool_id)
         elif option is None:
             found = slot.spool_id
+        elif option.sb_number is not None and held is not None:
+            found = trays.get(option.sb_number)
         else:
             same = [tray.spool_id for tray in now if _same_filament(option, tray)]
             found = slot.spool_id if slot.spool_id in same else next(iter(same), None)

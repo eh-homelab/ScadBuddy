@@ -20,8 +20,10 @@ next one by then, and each start still to come (`PrintRunResult.lan_waiting`) is
 ``queued``, as one waiting in Bambuddy's queue is, until the run stops (``lan_stopped``).
 While the run waits for a cleared plate (#4939, ``lan_awaiting_clear``) the next one says
 so (`AWAITING_CLEAR`). A run queued on a busy printer (#6871, ``lan_queued``) has
-started none, and says so (`QUEUED_BUSY`). The progress names the run's controls
-(`lan_control`, #4942): stop the rest, and say the plate is clear.
+started none, and says so (`QUEUED_BUSY`). A run that waits for its spools (#8683,
+``lan_awaiting_spools``) names each and where it is (`AWAITING_SPOOLS`). The progress
+names the run's controls (`lan_control`, #4942): stop the rest, and say the plate is
+clear.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from scadbuddy.printers.lan_models import (
     BUSY_STATES,
     ENDED_STATES,
     IDLE_STATES,
+    AwaitedSpool,
     LanStarted,
     LanStopped,
 )
@@ -204,6 +207,10 @@ QUEUED_PLATE = (
 )
 #: A queued run's first print once its printer reads idle (#6871, a restart, say): the
 #: report no longer names the print before, but the plate may still hold it.
+#: The next print while the run waits for its spools (#8683, ``lan_awaiting_spools``):
+#: the plan's ``force_colour_match`` is on and no tray of the printer holds each. One
+#: `awaited_text` per spool follows it.
+AWAITING_SPOOLS = "Waiting for {spools} to be loaded into {printer}."
 QUEUED_IDLE = (
     "Queued: {printer} reads idle, but its plate may still hold the print before. Clear"
     " it if so: nothing is sent to it until someone says its plate is clear."
@@ -250,6 +257,16 @@ def idle_now(state: object) -> bool:
     return isinstance(state, str) and state in IDLE_STATES
 
 
+def awaited_text(spool: AwaitedSpool) -> str:
+    """How a reason names one spool a run waits for (#8683): "S-12 Bambu PLA Red (stored
+    in Shelf A)", "… (in X1C)" when another printer's tray holds it."""
+    if spool.loaded_in:
+        return f"{spool.label} (in {spool.loaded_in})"
+    if spool.storage_location:
+        return f"{spool.label} (stored in {spool.storage_location})"
+    return spool.label
+
+
 def lan_control(
     run: PrintRun, printing: bool | None = None, idle: bool = False
 ) -> LanRunControl | None:
@@ -273,6 +290,7 @@ def lan_control(
         queued_for_print=result.lan_queued is not None
         and (printing is True or (printing is None and result.lan_queued.job is not None)),
         printer_idle=result.lan_queued is not None and idle,
+        awaiting_spools=result.lan_awaiting_spools,
     )
 
 
@@ -313,8 +331,11 @@ class LanProgress:
             return None
         started = run.result.lan
         printer = run.printer
-        # A run queued on a busy printer (#6871) has started nothing yet.
-        if not (started or run.result.lan_queued) or printer is None:
+        # A run queued on a busy printer (#6871), or for its spools (#8683), has started
+        # nothing yet.
+        if not (started or run.result.lan_queued or run.result.lan_awaiting_spools) or (
+            printer is None
+        ):
             return None
         try:
             report = await asyncio.to_thread(self.reports.get, printer)
@@ -337,7 +358,12 @@ class LanProgress:
             for plate in started
         ]
         reasons = [WAITING] * len(result.lan_waiting)
-        if reasons and result.lan_awaiting_clear:
+        if reasons and result.lan_awaiting_spools:
+            reasons[0] = AWAITING_SPOOLS.format(
+                spools=", ".join(awaited_text(spool) for spool in result.lan_awaiting_spools),
+                printer=name or "the printer",
+            )
+        elif reasons and result.lan_awaiting_clear:
             reasons[0] = AWAITING_CLEAR.format(printer=name or "the printer")
         elif reasons and control is not None and control.queued_for_print:
             reasons[0] = QUEUED_BUSY.format(printer=name or "the printer")
