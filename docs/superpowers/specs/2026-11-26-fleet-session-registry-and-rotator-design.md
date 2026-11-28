@@ -254,7 +254,9 @@ to a working one. a lease should be optional"):
 - `POST /leases` with `holds_sha256` adopts a dir that already holds a login: the SHA-256 of
   its refresh token, never the token. Core takes the row whose stored refresh token has that
   hash, leased when free, else shared, cooling down or not, and answers no login: an adoption
-  never reveals. No match is 409 `not-held`, and fleetd leaves the dir alone.
+  never reveals. No match is 409 `not-held`, and fleetd leaves the dir alone. Asked again, a
+  held row that is disabled or cooling down is answered with no login and its `recovers_at`,
+  so an adopted cooling row is not revealed until it is usable (#8611).
 - `POST /events` takes an event for a login the machine leases or uses. Cooldowns stay
   account-wide: a shared use's `rate_limit` cools the account too. A shared use's `permanent`
   disables the row only when its `epoch` is the row's current one and its `holds_sha256` is the

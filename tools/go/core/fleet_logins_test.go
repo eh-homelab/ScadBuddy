@@ -860,6 +860,60 @@ func TestAnAdoptionNeedsTheStoredRefreshTokenAndRevealsNothing(t *testing.T) {
 	expect(t, both.status, 422)
 }
 
+// An adoption that waits on a shared pick's lock of the row sees the use that pick committed: it
+// takes a shared use, not a lease, so the row is never leased and shared at once by it (#8611).
+func TestAnAdoptionAfterAConcurrentSharedPickSharesTheRow(t *testing.T) {
+	l := newLogins(t)
+	laptop, _ := l.laptop()
+	for round := range 3 {
+		tail := fmt.Sprintf("race%d-AAAA", round)
+		id := l.add(loginOf(accountA, tail))
+		dir := fmt.Sprintf("/home/elan/.claude-race-%d", round)
+		got := l.waits(func() answer {
+			return l.do("POST", rotatorBase+"/leases", object("machine_id", machineID, "config_dir", dir,
+				"holds_sha256", refreshOf(tail)), bearer(l.token))
+		}, `SELECT 1 FROM ai_credentials WHERE id = '`+id+`' FOR SHARE`,
+			`INSERT INTO fleet_login_uses (machine_id, config_dir, credential_id) VALUES ('`+laptop+`', '`+
+				homeDir+`', '`+id+`')`)
+		expect(t, got.status, 200)
+		expect(t, sharedOf(t, got)["credential"].(map[string]any)["id"], id)
+		expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to IS NOT NULL`, id), 0)
+		l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, id)
+	}
+}
+
+// A dir's holding that is cooling down or disabled is answered with no login and its
+// recovers_at, as the pick would reveal no such row; an adoption takes one that cools (#8611).
+func TestAHeldLoginThatCoolsIsNotRevealed(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginOf(accountA, "cool-AAAA"))
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z' WHERE id = $1`, id)
+	adopted := l.rotator("POST", "/leases", object("machine_id", machineID, "config_dir", homeDir,
+		"holds_sha256", refreshOf("cool-AAAA")), 200)
+	expect(t, leaseOf(t, adopted)["credential"].(map[string]any)["id"], id)
+
+	asked := l.lease()
+	if strings.Contains(asked.raw, "sk-ant-") {
+		t.Fatalf("a cooling holding was revealed: %s", asked.raw)
+	}
+	lease := leaseOf(t, asked)
+	expect(t, []any{asked.body["mode"], lease["credential"].(map[string]any)["id"], lease["login"], asked.body["recovers_at"]},
+		[]any{"lease", id, nil, "2099-01-01T00:00:00+00:00"})
+	expect(t, l.audits("fleet.reveal"), 0)
+
+	// Disabled: no login and no recovers_at.
+	l.sql(`UPDATE ai_credentials SET status = 'disabled', cooldown_until = NULL WHERE id = $1`, id)
+	off := l.lease()
+	expect(t, []any{leaseOf(t, off)["login"], off.body["recovers_at"]}, []any{nil, nil})
+
+	// Usable again, the holding is revealed.
+	l.sql(`UPDATE ai_credentials SET status = 'active' WHERE id = $1`, id)
+	back := l.lease()
+	expect(t, revealedLogin(t, leaseOf(t, back))["accessToken"], "sk-ant-oat01-access-cool-AAAA")
+	expect(t, back.body["recovers_at"], nil)
+	expect(t, l.audits("fleet.reveal"), 1)
+}
+
 // A shared use's rate limit cools the account; its permanent failure disables the row only from
 // the stored login (the row's epoch and the stored refresh token), else it is recorded and 409
 // stale-copy.

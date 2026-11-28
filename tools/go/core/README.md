@@ -368,7 +368,10 @@ machine leases, writes back, records and rotates only for its own machines:
   open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
   a time. A machine fetches the stored login again by asking again with no `replacing`: fleetd
   does that after an `authentication_failed`, since another machine's refresh may have rotated
-  the refresh token.
+  the refresh token. A held row that is disabled or cooling down (itself or its account) is
+  answered with no login (`login: null`) and its `recovers_at` (null when disabled), as the pick
+  would reveal no such row: an adoption can take a cooling row, and asking again after it
+  reveals nothing until the row is usable (#8611).
 
   With `holds_sha256` (an adoption: the dir already holds a login, which fleetd keeps), the
   caller sends the SHA-256, in hex, of the refresh token the dir holds, never the token. Core
@@ -376,7 +379,7 @@ machine leases, writes back, records and rotates only for its own machines:
   that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
   login (`login: null`): an adoption never reveals. A hash no stored login has is 409
   `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
-- `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, login}`: the write-back. It
+- `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
   seals the login over the row (the AAD of every credential row). It never sets or changes the
   row's account: a row with an `account_uuid` takes only a login that names the same one, and a
   row with none keeps none (only a person's add sets it). The row's health and `epoch` stay.
@@ -405,7 +408,7 @@ machine leases, writes back, records and rotates only for its own machines:
   has made no registry `PUT /machines/{id}` and no call on the use for 15 minutes (fleetd sends
   that `PUT` every 5 minutes).
 - `POST /events` `{machine_id, entry_uuid, session_id?, credential_id, epoch, kind, reason?,
-  until?, reset_source?}`: `kind` is `rate_limit` (needs `until`), `permanent`, `transient`
+  until?, reset_source?, holds_sha256?}`: `kind` is `rate_limit` (needs `until`), `permanent`, `transient`
   (each needs a `reason`) or `recovery`, written as the agent's `cooling_down`, `disabled`,
   `transient` and `used` health writes, keyed by the row's `epoch`. A rate limit's `until` is
   from now to 7 days on, else 422: Claude's usage windows are five hours and a week

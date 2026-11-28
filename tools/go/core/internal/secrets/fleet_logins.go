@@ -135,6 +135,12 @@ const useLive = `GREATEST(u.last_seen, (SELECT m.last_seen FROM fleet_machines m
 // usedNow is a live shared use of the row (alias c) by any machine.
 const usedNow = `EXISTS (SELECT 1 FROM fleet_login_uses u WHERE u.credential_id = c.id AND ` + useLive + `)`
 
+// recoversAt is when the row (alias c) and its account are no longer cooling down, or NULL.
+const recoversAt = `GREATEST(
+	CASE WHEN c.status = 'cooling_down' AND c.cooldown_until > now() THEN c.cooldown_until END,
+	(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE s.kind = 'claude_login'
+	 AND s.account_uuid = c.account_uuid AND s.status = 'cooling_down' AND s.cooldown_until > now()))`
+
 // usable is a fleet login (alias c) a machine may use now: not disabled, not cooling down, no
 // login of its account cooling down, and sealed under the current KEK ($1; $2 is seal.V1).
 const usable = fleetLogin + ` AND status <> 'disabled' AND NOT (status = 'cooling_down' AND cooldown_until > now())
@@ -264,6 +270,31 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			if h.epoch == nil {
 				mode = "shared"
 			}
+			// A held row that is disabled or cooling down is answered with no login, since the
+			// pick reveals no such row: an adoption may have taken it while it cooled (#8611).
+			var (
+				unusable bool
+				at       *time.Time
+			)
+			if err := tx.QueryRow(ctx, `SELECT NOT (status <> 'disabled'
+					AND NOT (status = 'cooling_down' AND cooldown_until > now()) AND NOT `+accountCooling+`),
+					CASE WHEN status <> 'disabled' THEN `+recoversAt+` END
+				FROM ai_credentials c WHERE id = $1`, got.ID).Scan(&unusable, &at); err != nil {
+				return err
+			}
+			if unusable {
+				now, err := first(ctx, tx, &got.ID)
+				if err != nil {
+					return err
+				}
+				out.Mode, out.RecoversAt = &mode, iso(at)
+				if mode == "lease" {
+					out.Lease = &leased{Credential: now.stored(), LeaseEpoch: now.LeaseEpoch}
+				} else {
+					out.Shared = &sharedUse{Credential: now.stored(), Epoch: now.Epoch}
+				}
+				return nil
+			}
 		} else {
 			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 				WHERE `+usable+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
@@ -285,11 +316,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			}
 			if got == nil {
 				var at *time.Time
-				if err := tx.QueryRow(ctx, `SELECT min(GREATEST(
-						CASE WHEN status = 'cooling_down' AND cooldown_until > now() THEN cooldown_until END,
-						(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE s.kind = 'claude_login'
-						 AND s.account_uuid = c.account_uuid AND s.status = 'cooling_down'
-						 AND s.cooldown_until > now())))
+				if err := tx.QueryRow(ctx, `SELECT min(`+recoversAt+`)
 					FROM ai_credentials c WHERE `+fleetLogin+` AND status <> 'disabled'
 					AND kek_id = $1`, kek.ID).Scan(&at); err != nil {
 					return err
@@ -433,9 +460,15 @@ func adopt(ctx context.Context, tx pgx.Tx, r *http.Request, kek *seal.KEK, machi
 		return "", nil, httpx.WithReason(http.StatusConflict,
 			"no fleet login in the pool holds that refresh token: the dir's login is not the pool's", "not-held")
 	}
+	// Lock the row first, then read whether it is free in a second statement. Under READ
+	// COMMITTED a FOR UPDATE that waited on a shared pick's FOR SHARE keeps its old snapshot in
+	// its select list, so it would miss the use that pick just committed.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM ai_credentials WHERE id = $1 FOR UPDATE`, match.ID); err != nil {
+		return "", nil, err
+	}
 	var free bool
 	if err := tx.QueryRow(ctx, `SELECT `+leaseFree+` AND NOT `+usedNow+` FROM ai_credentials c
-		WHERE c.id = $1 FOR UPDATE`, match.ID).Scan(&free); err != nil {
+		WHERE c.id = $1`, match.ID).Scan(&free); err != nil {
 		return "", nil, err
 	}
 	mode := "shared"
