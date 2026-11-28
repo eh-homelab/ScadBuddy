@@ -49,6 +49,8 @@ public sealed class DeviceLink
 	RunningCall? running;
 	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
 	Action? catchUpNow;
+	// Whether a listed call waits for the running one: only then does the call's end read the list.
+	bool listedWaiting;
 	// The calls already run: a call is never run twice, even if its frame comes again, or both
 	// its frame and the open-calls list bring it. The socket gives no replay (its subscribe takes
 	// no "since", and a "check" tells only that a topic changed), so after each "subscribed" for
@@ -370,7 +372,11 @@ public sealed class DeviceLink
 		lock (gate)
 		{
 			if (seen.Contains(call.Call)) return;
-			if (listed && running is not null) return;
+			if (listed && running is not null)
+			{
+				listedWaiting = true;
+				return;
+			}
 			seen.Enqueue(call.Call);
 			if (seen.Count > 64) seen.Dequeue();
 			if (running is null)
@@ -422,7 +428,8 @@ public sealed class DeviceLink
 		lock (gate)
 		{
 			if (running == run) running = null;
-			next = catchUpNow;
+			next = listedWaiting ? catchUpNow : null;
+			listedWaiting = false;
 		}
 		run.Cancel.Dispose();
 		// A listed call that waited for this one runs now.
