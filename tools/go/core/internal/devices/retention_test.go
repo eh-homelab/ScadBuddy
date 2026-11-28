@@ -1,0 +1,182 @@
+package devices
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+)
+
+// readCall makes an nfc.read call that uploaded a dump and ended done, and answers the call's
+// id and the dump's key.
+func (h *harness) readCall(me string, d paired) (call, key string) {
+	h.t.Helper()
+	call = h.start(me, d, `{"method":"nfc.read"}`)
+	key = h.upload(d, call, "tag_dump", fixtureDump(h.t))
+	done := h.post(d, call, "result", `{"outcome":"done","result":{"read":{"blob_key":"`+key+`","uid":"dc999be3",
+		"tech":"mifare_classic","complete":true}}}`)
+	expectStatus(h.t, done, 200)
+	return call, key
+}
+
+// endedAgo moves the call's end, and its start and deadline, back by ago.
+func (h *harness) endedAgo(call string, ago time.Duration) {
+	h.t.Helper()
+	h.sql(`UPDATE device_calls SET created_at = created_at - $2::interval, deadline = deadline - $2::interval,
+		sent_at = sent_at - $2::interval, ended_at = ended_at - $2::interval WHERE id = $1::uuid`,
+		call, ago.String())
+}
+
+func (h *harness) retention() *CallRetention {
+	return &CallRetention{Pool: h.pool, Keep: DefaultRetention}
+}
+
+const day = 24 * time.Hour
+
+func TestRetentionDeletesAnOldCallAndReleasesItsUpload(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	old, oldKey := h.readCall("", d)
+	young, youngKey := h.readCall("", d)
+	h.endedAgo(old, 8*day)
+	h.endedAgo(young, 6*day)
+
+	got, err := h.retention().Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{Calls: 1, Reads: 1, Holds: 1})
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE holder_kind = 'device_call' AND holder_id = $1`, old), 0)
+	// Both calls read the same tag, so one content key: the young call's hold keeps it.
+	expect(t, oldKey, youngKey)
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid`, old), 0)
+	expect(t, h.count(`SELECT count(*) FROM device_reads WHERE call_id = $1::uuid`, old), 0)
+	// A call younger than the retention keeps its rows and its hold.
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'device_call' AND holder_id = $2`,
+		youngKey, young), 1)
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid`, young), 1)
+	expect(t, h.count(`SELECT count(*) FROM device_reads WHERE call_id = $1::uuid`, young), 1)
+	// The device stays: only its old calls go.
+	expect(t, h.count(`SELECT count(*) FROM devices WHERE id = $1::uuid`, d.id), 1)
+}
+
+func TestRetentionRunsTwiceAndInBatches(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	for range 3 {
+		call, _ := h.readCall("", d)
+		h.endedAgo(call, 8*day)
+	}
+	// A call that ended in error with no read, and an upload, goes as well.
+	failed := h.start("", d, `{"method":"camera.capture"}`)
+	h.upload(d, failed, "scan_image", "\xff\xd8\xff\xe0 a jpeg")
+	expectStatus(t, h.post(d, failed, "result", `{"outcome":"error","error":"cancelled"}`), 204)
+	h.endedAgo(failed, 8*day)
+
+	r := h.retention()
+	r.Batch = 1
+	got, err := r.Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{Calls: 4, Reads: 3, Holds: 4})
+	got, err = r.Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{})
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE holder_kind = 'device_call'`), 0)
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
+}
+
+// A call no timer ended (its pod went away) still goes once its deadline is past the retention;
+// an open call inside it stays.
+func TestRetentionTakesAnOpenCallLongPastItsDeadline(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	lost := h.start("", d, `{"method":"nfc.read"}`)
+	key := h.upload(d, lost, "tag_dump", fixtureDump(t))
+	h.endedAgo(lost, 8*day)
+	open := h.start("", d, `{"method":"nfc.read"}`)
+	h.endedAgo(open, 6*day)
+
+	got, err := h.retention().Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{Calls: 1, Holds: 1})
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1`, key), 0)
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid`, open), 1)
+}
+
+// A revoked device's calls are not deleted at its revoke: the retention takes them.
+func TestRetentionTakesARevokedDevicesCallsInTime(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	call, key := h.readCall("", d)
+	expectStatus(t, h.do("DELETE", "/api/v1/devices/"+d.id, "", ""), 204)
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1`, key), 1)
+	h.endedAgo(call, 8*day)
+	if _, err := h.retention().Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1`, key), 0)
+}
+
+func TestRetentionFromEnv(t *testing.T) {
+	for raw, want := range map[string]time.Duration{"": DefaultRetention, "  ": DefaultRetention, "1h": time.Hour, " 720h ": 720 * time.Hour} {
+		got, err := RetentionFromEnv(func(string) (string, bool) { return raw, true })
+		if err != nil || got != want {
+			t.Errorf("%q: %v %v", raw, got, err)
+		}
+	}
+	if got, err := RetentionFromEnv(func(string) (string, bool) { return "", false }); err != nil || got != 7*day {
+		t.Errorf("unset: %v %v", got, err)
+	}
+	for _, raw := range []string{"7d", "59m", "-1h", "0"} {
+		if _, err := RetentionFromEnv(func(string) (string, bool) { return raw, true }); err == nil || !strings.Contains(err.Error(), RetentionEnv) {
+			t.Errorf("%q: %v", raw, err)
+		}
+	}
+}
+
+// The workflow runs the sweep's one activity and answers what it deleted; a failed try is
+// tried again.
+func TestRetentionWorkflowRunsTheActivity(t *testing.T) {
+	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
+	tries := 0
+	env.RegisterActivityWithOptions(func(context.Context) (Swept, error) {
+		tries++
+		if tries == 1 {
+			return Swept{}, context.DeadlineExceeded
+		}
+		return Swept{Calls: 2, Reads: 1, Holds: 2}, nil
+	}, activity.RegisterOptions{Name: RetentionActivity})
+	env.ExecuteWorkflow(RetentionRun)
+	if !env.IsWorkflowCompleted() || env.GetWorkflowError() != nil {
+		t.Fatal(env.GetWorkflowError())
+	}
+	var got Swept
+	if err := env.GetWorkflowResult(&got); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{Calls: 2, Reads: 1, Holds: 2})
+	expect(t, tries, 2)
+}
+
+func TestRetentionSchedule(t *testing.T) {
+	spec, action, policy := retentionSchedule("q")
+	expect(t, spec.Intervals[0].Every, time.Hour)
+	expect(t, action.ID, "scadbuddy-device-retention-q")
+	expect(t, action.Workflow, any(RetentionWorkflow))
+	expect(t, action.TaskQueue, "q")
+	if action.WorkflowExecutionTimeout < 4*10*time.Minute {
+		t.Errorf("timeout %v", action.WorkflowExecutionTimeout)
+	}
+	expect(t, policy.CatchupWindow, time.Hour)
+}

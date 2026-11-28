@@ -147,6 +147,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := devices.CheckEnv(lookupEnv); err != nil {
 		return err
 	}
+	retention, err := devices.RetentionFromEnv(lookupEnv)
+	if err != nil {
+		return err
+	}
 	trusted, err := front.ParseNetworks(env("SCADBUDDY_CORE_TRUSTED_PROXIES"))
 	if err != nil {
 		return fmt.Errorf("SCADBUDDY_CORE_TRUSTED_PROXIES: %w", err)
@@ -163,9 +167,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// (plan ruling P22).
 	areas := env("SCADBUDDY_CORE_AREAS")
 	libraryAreas := namesArea(areas, filamentpresets.Area) || namesArea(areas, unknowntrays.Area)
+	// The device calls' retention (#8251) is a Temporal activity: with the area devices and
+	// Temporal's address, core runs the devices worker and keeps its Schedule.
+	devicesArea := namesArea(areas, devices.Area)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
 			return err
@@ -284,6 +291,18 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			return w
 		}))
+	}
+	if devicesArea && temporal != nil {
+		sweep := &devices.CallRetention{Pool: pool, Keep: retention}
+		stopWorkers = append(stopWorkers, startWorker(ctx, "devices", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.DevicesQueue, worker.Options{})
+			devices.RegisterRetention(w, sweep)
+			return w
+		}))
+		go devices.KeepRetentionSchedule(ctx, temporalClient, temporal.DevicesQueue, 30*time.Second)
+	} else if devicesArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
+			"so their uploads stay held")
 	}
 	return serve(ctx, servers, func(drain context.Context) {
 		for _, stop := range stopWorkers {

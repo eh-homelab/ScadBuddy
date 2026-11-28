@@ -1,0 +1,92 @@
+package tagreads
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
+)
+
+// deviceReadHeld gives a device read the hold its upload left (#8251): its blob held as
+// (device_call, <call id>). It answers the read's blob key and its call's id.
+func (h *harness) deviceReadHeld(read string) (key, call string) {
+	h.t.Helper()
+	key = h.one("SELECT blob_key FROM device_reads WHERE id = $1::uuid", read).(string)
+	call = h.one("SELECT call_id::text FROM device_reads WHERE id = $1::uuid", read).(string)
+	h.exec("INSERT INTO blob_refs (key, holder_kind, holder_id) VALUES ($1, 'device_call', $2)", key, call)
+	return key, call
+}
+
+// A tag read made from a device read holds the read's own blob, so the bytes stay after the
+// retention deletes the call and its hold (#8251). A MIFARE read and a UID-only read alike.
+func TestADeviceReadUsedByATagReadKeepsItsBytes(t *testing.T) {
+	h := newHarness(t)
+	h.who = ada
+	mifare := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	uidOnly := h.deviceDump(ada.Principal, map[string]any{"uid": "04A1B2C3D4E5F6", "tech": "IsoDep",
+		"blocks": []any{}, "records": []any{}})
+	tag := h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', '04A1B2C3D4E5F6') RETURNING id::text")
+	for _, read := range []string{mifare, uidOnly} {
+		key, call := h.deviceReadHeld(read)
+		h.py.answer = `{"tag":{"id":"` + tag.(string) + `"},"spool":null,"decoded":null,"draft":null,"next":"bind_or_create"}`
+		status, answer := h.post(map[string]any{"read_id": read})
+		if status != http.StatusOK || answer["tag_read_id"] == nil {
+			t.Fatalf("%s: %d %v", read, status, answer)
+		}
+		row := answer["tag_read_id"].(string)
+		holds := func() any {
+			return h.one("SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read' AND holder_id = $2", key, row)
+		}
+		if got := holds(); got != int64(1) {
+			t.Fatalf("%s: the tag read holds %v", read, got)
+		}
+		h.exec("UPDATE device_calls SET ended_at = now() - interval '8 days' WHERE id = $1::uuid", call)
+		swept, err := (&devices.CallRetention{Pool: h.pool, Keep: devices.DefaultRetention}).Sweep(t.Context())
+		if err != nil || swept.Calls != 1 || swept.Holds != 1 {
+			t.Fatalf("%s: %+v %v", read, swept, err)
+		}
+		if got := h.one("SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'device_call'", key); got != int64(0) {
+			t.Errorf("%s: the call's hold stayed: %v", read, got)
+		}
+		if got := holds(); got != int64(1) {
+			t.Errorf("%s: the tag read's hold went: %v", read, got)
+		}
+		// The history row keeps its device_read_id as a plain record.
+		if got := h.one("SELECT device_read_id::text FROM filament_tag_reads WHERE id = $1::uuid", row); got != read {
+			t.Errorf("%s: device_read_id = %v", read, got)
+		}
+	}
+}
+
+// A device read posted again answers its first row and adds no second hold; a first row that
+// lost its hold (one written before #8251) gets it again.
+func TestARetriedDeviceTagReadHoldsOnce(t *testing.T) {
+	h := newHarness(t)
+	h.who = ada
+	read := h.deviceRead(ada.Principal, uidA, block0A+" "+shared)
+	key, _ := h.deviceReadHeld(read)
+	holds := func() any {
+		return h.one("SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read'", key)
+	}
+	var first any
+	for i := range 3 {
+		status, answer := h.post(map[string]any{"read_id": read})
+		if status != http.StatusOK || answer["tag_read_id"] == nil {
+			t.Fatalf("post %d: %d %v", i, status, answer)
+		}
+		if i == 0 {
+			first = answer["tag_read_id"]
+		} else if answer["tag_read_id"] != first {
+			t.Fatalf("post %d answered %v, not %v", i, answer["tag_read_id"], first)
+		}
+		if got := holds(); got != int64(1) {
+			t.Fatalf("post %d: %v holds", i, got)
+		}
+		if i == 1 {
+			h.exec("DELETE FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read'", key)
+		}
+	}
+	if got := h.one("SELECT count(*) FROM filament_tag_reads WHERE device_read_id = $1::uuid", read); got != int64(1) {
+		t.Errorf("%v history rows", got)
+	}
+}
