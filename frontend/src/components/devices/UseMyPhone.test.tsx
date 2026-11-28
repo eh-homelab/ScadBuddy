@@ -56,6 +56,13 @@ it('offers the pairing code when no phone is online', async () => {
   expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
 })
 
+it('offers no call to a phone whose app is behind, as core sends it none (#8574)', async () => {
+  setDevices([{ ...PHONE, in_front: false }])
+  renderPage(<UseMyPhone />)
+  expect(await screen.findByText(`${PHONE.name} is online with the app behind. Open the ScadBuddy app on the phone to use it here, or pair another phone.`)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
+})
+
 it('says so when the phone finishes without a stored read', async () => {
   server.use(
     http.post('*/api/v1/devices/:id/calls', () => HttpResponse.json({ call_id: 'c3' }, { status: 202 })),
@@ -81,7 +88,7 @@ it('says why the code decoder read nothing', async () => {
 })
 
 it('lets the person choose between two online phones', async () => {
-  setDevices([PHONE, { ...OLD_PHONE, online: true }])
+  setDevices([PHONE, { ...OLD_PHONE, online: true, in_front: true }])
   renderPage(<UseMyPhone />)
   expect(await screen.findByRole('combobox', { name: 'Phone' })).toHaveTextContent(PHONE.name)
 })

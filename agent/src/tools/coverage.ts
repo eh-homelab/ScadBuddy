@@ -258,6 +258,17 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation: 'POST /api/v1/payments/webhooks/{provider}',
     reason: "A payment provider's call, signed with its own secret (#4957); never an agent's.",
   },
+  ...(
+    [
+      'GET /api/v1/payments/webhook-deliveries',
+      'GET /api/v1/payments/webhook-deliveries/{delivery_id}',
+      'GET /api/v1/payments/webhook-deliveries/{delivery_id}/body',
+    ] as const
+  ).map((operation) => ({
+    operation,
+    reason:
+      "The kept payment webhook deliveries (#8675): a payer's details, opened with the KEK, for a person to inspect or replay. An agent may read them only when a person sets payment_webhook_readers, and the body is raw bytes, which no tool carries (#2479).",
+  })),
   {
     operation: 'POST /api/v1/payments/bank/webhook',
     reason: "Plaid's call for the linked bank account, signed with its own key (#4961); never an agent's.",

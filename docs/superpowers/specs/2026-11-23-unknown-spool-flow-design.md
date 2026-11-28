@@ -121,7 +121,7 @@ For each tray with a holder, or not loaded: delete its row if one exists.
 As built (#8661): a loaded tray with no type counts. This is a tray with no `tray_type` and
 no RFID key whose presence bit says a spool is there and whose state is a loaded one
 (`bambuddy/trays.py` `untyped_trays`). Capture reads it as loaded, in `reconcile` and in
-`note_unknown`, so it gets a row with the material `""` and no colour, and a spool linked to
+`note_unknown`, so it gets a row with the material `""` and the tray's colour, and a spool linked to
 it stays in it. With no presence bit, such a tray does not count: the state alone does not
 tell an empty tray from a full one. `_filled`, which the print mapping and the SB tray
 resolution read, still needs a `tray_type`. The resolve places the spool with the

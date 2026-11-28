@@ -140,13 +140,28 @@ def seal_secret(kek: Kek, plaintext: str, aad: str, random: RandomSource = os.ur
     )
 
 
+def seal_secret_bytes(kek: Kek, data: bytes, aad: str) -> Envelope:
+    """`seal_secret` for bytes that need not be text (#8675: a webhook's raw body): the
+    same envelope, its plaintext the bytes as they are."""
+    dek = os.urandom(KEK_BYTES)
+    return Envelope(
+        secret_sealed=_seal(dek, data, aad, os.urandom),
+        dek_sealed=_seal(kek.key, dek, f"dek:{aad}", os.urandom),
+        kek_id=kek.id,
+    )
+
+
 def open_secret(kek: Kek, envelope: Envelope, aad: str) -> str:
+    return open_secret_bytes(kek, envelope, aad).decode()
+
+
+def open_secret_bytes(kek: Kek, envelope: Envelope, aad: str) -> bytes:
     if envelope.kek_id != kek.id:
         raise SealError(
             f"secret was sealed with key {envelope.kek_id}, but {VARIABLE} holds key {kek.id}"
         )
     dek = _open(kek.key, envelope.dek_sealed, f"dek:{aad}")
-    return _open(dek, envelope.secret_sealed, aad).decode()
+    return _open(dek, envelope.secret_sealed, aad)
 
 
 def rewrap(old: Kek, new: Kek, envelope: Envelope, aad: str) -> Envelope:

@@ -105,7 +105,7 @@ func newRegistryHarness(t *testing.T, reg Registry, now time.Time) *harness {
 	h := &harness{ctx: ctx, store: newFakeStore(), bus: newFakeBus()}
 	svc := NewService(h.store, h.bus, DefaultConfig()).WithRegistry(reg)
 	svc.now = func() time.Time { return now }
-	srv, _ := newServer(ctx, svc, "fleetchat-test", "0")
+	srv, _ := newServer(ctx, svc, "fleetchat-test", "0", false)
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, st, nil)
 	if err != nil {

@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import { USER_ONLY } from '../agent/dom'
 import { ApiError } from '../api/client'
-import { revokeDevice, type Device } from '../api/devices'
+import { patchDevice, revokeDevice, type Device, type DevicePatch } from '../api/devices'
 import { AddDevice } from '../components/devices/AddDevice'
 import { LIST_POLL_MS, METHOD_LABEL, PAIRING_POLL_MS, usePolledDevices } from '../components/devices/useDevices'
 import { PageLoading } from '../components/PageState'
@@ -17,6 +17,8 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { cn } from '@/lib/utils'
 
 const dayTime = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -81,7 +83,7 @@ export function DevicesPage() {
           ) : (
             <ul aria-label="Paired devices" className="flex flex-col divide-y divide-line rounded-lg border border-line">
               {devices.data?.map((device) => (
-                <DeviceRow key={device.id} device={device} onRevoke={() => setConfirming(device)} />
+                <DeviceRow key={device.id} device={device} onRevoke={() => setConfirming(device)} onChanged={devices.refresh} />
               ))}
             </ul>
           )}
@@ -112,7 +114,7 @@ export function DevicesPage() {
   )
 }
 
-function DeviceRow({ device, onRevoke }: { device: Device; onRevoke: () => void }) {
+function DeviceRow({ device, onRevoke, onChanged }: { device: Device; onRevoke: () => void; onChanged: () => void }) {
   return (
     <li className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start sm:justify-between">
       <div className="flex min-w-0 flex-col gap-1.5">
@@ -136,6 +138,7 @@ function DeviceRow({ device, onRevoke }: { device: Device; onRevoke: () => void 
           <dt>Pairing ends</dt>
           <dd>{device.hard_cap_at ? dayTime(device.hard_cap_at) : 'Not stated'}</dd>
         </dl>
+        <FlowQuestions device={device} onChanged={onChanged} />
       </div>
       <div>
         <Button type="button" variant="outline" size="sm" onClick={onRevoke} aria-label={`Revoke ${device.name}`} {...USER_ONLY}>
@@ -146,13 +149,106 @@ function DeviceRow({ device, onRevoke }: { device: Device; onRevoke: () => void 
   )
 }
 
-/** Online, or offline with when the device was last seen. */
-export function OnlineState({ device }: { device: Device }) {
+/** The places a person types, one list: comma or line separated, each trimmed, none empty. */
+const parsePlaces = (text: string) => [...new Set(text.split(/[,\n]/).map((one) => one.trim()).filter(Boolean))]
+
+/**
+ * #8574 — whether this phone shows and answers the flow questions its owner may answer, and
+ * at which places. Off cuts the phone off without unpairing it; Settings → Flows' questions
+ * turns it off for every phone.
+ */
+function FlowQuestions({ device, onChanged }: { device: Device; onChanged: () => void }) {
+  const ids = useId()
+  const [on, setOn] = useState(device.tasks_enabled)
+  const [places, setPlaces] = useState(device.places.join(', '))
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+
+  async function save(patch: DevicePatch, done: string) {
+    setSaving(true)
+    setError(null)
+    setSaved(null)
+    try {
+      const next = await patchDevice(device.id, patch)
+      setOn(next.tasks_enabled)
+      setPlaces(next.places.join(', '))
+      setSaved(done)
+      onChanged()
+    } catch (cause) {
+      setOn(device.tasks_enabled)
+      setError(`Could not save: ${cause instanceof Error ? cause.message : String(cause)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function savePlaces(event: FormEvent) {
+    event.preventDefault()
+    void save({ places: parsePlaces(places) }, 'Places saved.')
+  }
+
   return (
-    <span className="flex items-center gap-1.5 text-xs">
-      <span aria-hidden="true" className={cn('size-2 rounded-full', device.online ? 'bg-ok' : 'bg-faint')} />
-      <span className={cn(device.online ? 'text-ok' : 'text-muted-foreground')}>
-        {device.online ? 'Online' : 'Offline'}
+    <div className="mt-1 flex flex-col gap-2 border-t border-line pt-3" {...USER_ONLY}>
+      <div className="flex items-start gap-3">
+        <Switch
+          id={`${ids}-on`}
+          checked={on}
+          disabled={saving}
+          aria-describedby={`${ids}-help`}
+          onCheckedChange={(next) => {
+            setOn(next)
+            void save({ tasks_enabled: next }, next ? 'Flow questions are on.' : 'Flow questions are off.')
+          }}
+        />
+        <div className="flex flex-col gap-0.5">
+          <label htmlFor={`${ids}-on`} className="font-medium">
+            Flow questions
+          </label>
+          <p id={`${ids}-help`} className="text-xs text-muted-foreground">
+            The phone shows the questions your flows ask you, and you answer them on it.
+          </p>
+        </div>
+      </div>
+      {on && (
+        <form onSubmit={savePlaces} className="flex flex-col gap-1.5 sm:flex-row sm:items-end sm:gap-2">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <label htmlFor={`${ids}-places`} className="text-xs">
+              Only these places (empty: all)
+            </label>
+            <Input id={`${ids}-places`} value={places} placeholder="L-7, Bench" onChange={(event) => setPlaces(event.target.value)} disabled={saving} />
+          </div>
+          <Button type="submit" variant="outline" size="sm" disabled={saving} aria-busy={saving}>
+            {saving ? <Spinner /> : 'Save places'}
+          </Button>
+        </form>
+      )}
+      {error ? (
+        <p role="alert" className="text-xs text-warn">
+          {error}
+        </p>
+      ) : (
+        saved && (
+          <p role="status" className="text-xs text-muted-foreground">
+            {saved}
+          </p>
+        )
+      )}
+    </div>
+  )
+}
+
+/**
+ * Online, online with the app behind (it gets no call until the app is in front, #8574), or
+ * offline with when the device was last seen.
+ */
+export function OnlineState({ device }: { device: Device }) {
+  const behind = device.online && !device.in_front
+  return (
+    <span className="flex items-center gap-1.5 text-xs" title={behind ? 'Open the ScadBuddy app on the phone to read or scan from here.' : undefined}>
+      <span aria-hidden="true" className={cn('size-2 rounded-full', behind ? 'border border-ok bg-transparent' : device.online ? 'bg-ok' : 'bg-faint')} />
+      <span className={cn(device.online && !behind ? 'text-ok' : 'text-muted-foreground')}>
+        {behind ? 'Online, app behind' : device.online ? 'Online' : 'Offline'}
         {!device.online && device.last_seen_at && `, last seen ${timeAgo(device.last_seen_at)}`}
         {!device.online && !device.last_seen_at && ', never seen'}
       </span>

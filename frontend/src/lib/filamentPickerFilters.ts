@@ -1,6 +1,7 @@
 /**
  * The colour picker's list filters (`FilamentColourPicker`), remembered in this browser, which
- * the filament quick find shares (#6894). A material no row has reads as all.
+ * the filament quick find shares (#6894). A material no row has reads as all. `choicesOf` and
+ * `chosenOf` are the filters' choices, which the spool picker (`IdentifySpool`) uses too (#8699).
  */
 export type PickerFilters = { material: string | null; loadedOnly: boolean }
 export const PICKER_FILTERS_KEY = 'scadbuddy.colourPicker.filters'
@@ -26,3 +27,10 @@ export function writePickerFilters(filters: PickerFilters) {
     // Blocked storage: the choice lasts until the list closes.
   }
 }
+
+/** The sorted distinct names, without the nulls: the choices of a filter. */
+export const choicesOf = (names: readonly (string | null | undefined)[]): string[] =>
+  [...new Set(names.filter((name): name is string => !!name))].sort((a, b) => a.localeCompare(b))
+
+/** The chosen value while some row still has it; otherwise null ("All"). */
+export const chosenOf = (wanted: string | null, choices: readonly string[]): string | null => (wanted !== null && choices.includes(wanted) ? wanted : null)

@@ -59,7 +59,6 @@ from scadbuddy.filament.inventory import (
     _ADDED_SORT,
     FilamentInventory,
     FoundBy,
-    tray_fingerprint,
     try_tray_lock,
 )
 from scadbuddy.filament.locations import LocationStore, NoAmsKindError
@@ -316,14 +315,15 @@ def _holders(
     return places, current, locked
 
 
-def _holder(conn: Conn, printer: UUID, seen: SeenTray) -> tuple[UUID | None, FoundBy | None]:
+def _holder(conn: Conn, printer: UUID, seen: SeenTray) -> tuple[UUID | None, FoundBy | None, bool]:
     """The spool ``seen`` holds, as `FilamentInventory.holder_on` finds it, but a tray with
     a key is read through `tags.seen_on` first, as a phone's reading is (#7273 G3), so
     its tag is marked seen by the AMS. The mark skips a locked tag row: the caller holds
     spools, and a bind locks the tag before its spools. `tags.seen_on` looked the keys up
-    already, so a miss goes on to the fingerprint only (`FilamentInventory.holder_by_link`)."""
+    already, so a miss goes on to the fingerprint only (`FilamentInventory.holder_by_link`).
+    The last item is true when the spool matched only by a no-material fingerprint."""
     if seen.tray_uuid is None and seen.tag_uid is None:
-        return FilamentInventory.holder_on(conn, printer, seen)
+        return FilamentInventory.holder_on_flagged(conn, printer, seen)
     _, holder = tags.seen_on(
         conn,
         tags.TagRead(
@@ -336,9 +336,9 @@ def _holder(conn: Conn, printer: UUID, seen: SeenTray) -> tuple[UUID | None, Fou
         ),
     )
     if holder is not None:
-        return holder, "tag"
+        return holder, "tag", False
     linked = FilamentInventory.holder_by_link(conn, printer, seen)
-    return (None, None) if linked is None else (linked, "link")
+    return (None, None, False) if linked is None else (linked[0], "link", linked[1])
 
 
 def _book_reading(
@@ -407,13 +407,6 @@ def _refingerprint(
     """Store what ``seen`` shows as the fingerprint of ``spool``, which holds the tray by
     a fingerprint with no material (`inventory.untyped_fingerprint`, #8661): the owner set
     the tray's type after the spool was placed. The spool stays in ``place``."""
-    stored = conn.execute(
-        "SELECT tray_fingerprint FROM filament_spools WHERE id = %s", (spool,)
-    ).fetchone()
-    if stored is None or stored["tray_fingerprint"] is None:
-        return
-    if stored["tray_fingerprint"] == tray_fingerprint(seen.material, seen.rgba or seen.colour):
-        return
     FilamentInventory.place_on(conn, spool, place, seen, actor=actor, at=at)
 
 
@@ -443,7 +436,9 @@ def reconcile(
             continue
         ams_id, tray_id = key
         seen = filled.get(key)
-        holder, found_by = _holder(conn, printer, seen) if seen is not None else (None, None)
+        holder, found_by, fallback = (
+            _holder(conn, printer, seen) if seen is not None else (None, None, False)
+        )
         place = places.get(key)
         here = current.get(place, []) if place is not None else []
         loaded = False
@@ -480,7 +475,7 @@ def reconcile(
                 )
                 loaded = True
                 loaded_now.add(holder)
-        if holder is not None and seen is not None and not loaded and found_by == "link":
+        if holder is not None and seen is not None and not loaded and fallback:
             assert place is not None
             _refingerprint(conn, holder, place, seen, actor=actor, at=seen_at)
         if (
