@@ -264,6 +264,12 @@ class ScadBuddyJob(BaseModel):
     #: The plate it prints (#8031): what its send, its LAN start or the archive it
     #: reprints recorded; ``None`` when none did, which pictures as plate 1.
     plate: int | None = None
+    #: The sliced file a LAN start printed (#8618), in the library that serves
+    #: (`api/library_print.py`): what the start recorded, else, for a start of the run's
+    #: first plate, the run's own (`PrintRunResult.sliced_library_file_id`, that plate's).
+    #: ``None`` for a queue item, whose sliced file is Bambuddy's queue item's own
+    #: (`pictures.queue_item_picture`), and for a start that names none.
+    sliced_library_file_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -290,6 +296,7 @@ def _job(row: dict[str, Any], subject: PrintSubject, matched_by: JobMatchedBy) -
         archive_id=row["archive_id"],
         matched_by=matched_by,
         plate=row["plate_id"],
+        sliced_library_file_id=row.get("sliced_library_file_id"),
     )
 
 
@@ -329,21 +336,39 @@ _QUEUE_JOBS = (
     ") AS jobs ORDER BY queue_item_id, rank"
 )
 
+
+def _whole_id(document: str) -> str:
+    """SQL for the ``sliced_library_file_id`` of the JSON ``document``, or NULL unless it
+    is a whole number from 1 that fits a bigint: one odd value fails no card."""
+    field = f"{document}->'sliced_library_file_id'"
+    text = f"{document}->>'sliced_library_file_id'"
+    return (
+        f"CASE WHEN jsonb_typeof({field}) = 'number' AND {text} ~ '^[1-9][0-9]{{0,17}}$'"
+        f" THEN ({text})::bigint END"
+    )
+
+
 #: The runs on these printers whose result records a LAN start under one of these
 #: names that the run has not seen end (`LanStarted.ended`), with the archive that
 #: start became when one is recorded, and the plate the start recorded
 #: (`LanStarted.plate_id`), else the plate its archive link recorded. A recorded plate
 #: that is not a whole number from 1 with at most nine digits counts as none, so one bad
 #: entry cannot fail the query for every card (#8078), and plate 0, which is no plate
-#: (plates start at 1), falls back to the archive's (#8083).
+#: (plates start at 1), falls back to the archive's (#8083). The sliced file (#8618) is
+#: the one the start recorded (`LanStarted.sliced_library_file_id`), else, for a start
+#: from before it of the plate the run's first start printed (that start, or a copy of
+#: it), the run's own, which is its first plate's (`PrintRunResult`); a start of
+#: another plate names none. An id that is not a whole number from 1 counts as none.
 _LAN_JOBS = (
     "SELECT r.id AS run_id, r.output_id AS run_subject, r.printer::text AS printer,"
     " e.name, COALESCE(o.slug, r.slug) AS slug, a.archive_id,"
-    " COALESCE(e.plate_id, a.plate_id) AS plate_id"
+    " COALESCE(e.plate_id, a.plate_id) AS plate_id,"
+    " COALESCE(e.sliced, CASE WHEN e.raw_plate IS NOT DISTINCT FROM r.result->'lan'->0->'plate_id'"
+    f" THEN {_whole_id('r.result')} END) AS sliced_library_file_id"
     " FROM print_runs r CROSS JOIN LATERAL (SELECT x->>'subtask_name' AS name,"
     "  CASE WHEN jsonb_typeof(x->'plate_id') = 'number'"
     "   AND x->>'plate_id' ~ '^[1-9][0-9]{0,8}$' THEN (x->>'plate_id')::int END"
-    "  AS plate_id"
+    f"  AS plate_id, x->'plate_id' AS raw_plate, {_whole_id('x')} AS sliced"
     "  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.result->'lan') = 'array'"
     "   THEN r.result->'lan' END) AS x WHERE x->>'ended' IS NULL) AS e"
     " LEFT JOIN lan_print_archives a ON a.run_id = r.id AND a.subtask_name = e.name"

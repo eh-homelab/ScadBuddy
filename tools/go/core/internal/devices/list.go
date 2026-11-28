@@ -40,13 +40,22 @@ type Listed struct {
 
 const listMax = 100
 
-// list is the caller's own devices that are not revoked, the newest first.
+// list is the caller's own devices that are not revoked, the newest first. A delegate
+// service (the assistant, a flow) lists the devices of the person it names in
+// ?on_behalf_of=, as it names that person in a call.
 func (s *Store) list(r *http.Request) (any, error) {
-	return s.listed(r, "")
+	kind, who, err := s.viewer(r)
+	if err != nil {
+		return nil, err
+	}
+	if kind != "" && who == "" {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "on_behalf_of"}, Msg: "Field required"})
+	}
+	return s.listed(r, who, "")
 }
 
-// listed is the caller's devices, or the one id names ("" for all).
-func (s *Store) listed(r *http.Request, id string) (any, error) {
+// listed is who's devices, or the one id names ("" for all).
+func (s *Store) listed(r *http.Request, who, id string) (any, error) {
 	rows, err := s.Pool.Query(r.Context(), `SELECT d.id::text, d.name, d.model, d.app_version, d.capabilities,
 		d.created_at, d.last_seen_at, d.front_at, t.expires_at, t.hard_cap_at, d.tasks_enabled, d.places
 		FROM devices d LEFT JOIN LATERAL (SELECT expires_at, hard_cap_at FROM device_tokens
@@ -54,7 +63,7 @@ func (s *Store) listed(r *http.Request, id string) (any, error) {
 			ORDER BY expires_at DESC LIMIT 1) t ON true
 		WHERE d.owner = $1 AND d.revoked_at IS NULL AND ($4 = '' OR d.id::text = $4)
 		ORDER BY d.created_at DESC, d.id LIMIT $3`,
-		principal(r.Context()), s.now(), listMax, id)
+		who, s.now(), listMax, id)
 	if err != nil {
 		return nil, err
 	}
@@ -142,7 +151,7 @@ func (s *Store) patch(r *http.Request) (any, error) {
 	if tag.RowsAffected() == 0 {
 		return nil, notFound("device")
 	}
-	return s.listed(r, id)
+	return s.listed(r, principal(r.Context()), id)
 }
 
 // revoke ends a pairing at once: the device and its tokens are revoked, its open calls end
