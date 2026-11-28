@@ -1273,7 +1273,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `deploy/camera/`; the images are the Dockerfile's `camera-relay`, `camera-recorder` and
   `camera-edge`. The browser's side is `api/camera.py` (`GET /printers/{id}/camera`, `POST
   …/camera/reconnect`, the proxy `/camera/live/{printer_id}/whep` and `/hls/{name}`, which
-  adds the edge read user's Basic auth and forwards no browser header), set by
+  adds the edge read user's Basic auth and forwards no browser header; the two URLs are comma
+  lists, one per edge pod, `Settings.camera_edges`, and `edge_order` sends each printer to one
+  pod, #8713), set by
   `camera_edge_whep_url`, `camera_edge_hls_url`, `camera_edge_read_user` and
   `camera_edge_read_pass` (`Settings.camera_edge_ready()`: `PrinterNow.camera_live` is true only
   with all four); the player is `frontend/src/components/prints/LivePlayer.tsx`.
