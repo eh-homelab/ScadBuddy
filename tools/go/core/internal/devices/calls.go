@@ -756,6 +756,9 @@ type Requested struct {
 // has not passed, the first sent first (#8263): a device whose socket was down catches up on
 // the device.call_requested events it missed. It only reads, so a device may ask again at any
 // time. It follows the call route's online rule: a call is sent only to an online device.
+// Today that rule (last_seen_at) always holds here, because Authenticate marks the device seen
+// in this same request; only revoked_at filters. The clause stays so that the rule moves with
+// the call route's: when that rule becomes front_at (#8624), it filters a device behind.
 func (s *Store) openCalls(r *http.Request, d Device) (any, error) {
 	now := s.now()
 	rows, err := s.Pool.Query(r.Context(), `SELECT c.id::text, c.device_id::text, c.method, c.args, c.deadline

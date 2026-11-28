@@ -47,6 +47,8 @@ public sealed class DeviceLink
 	static readonly TimeSpan TasksEvery = TimeSpan.FromMinutes(5);
 	CancellationTokenSource? link;
 	RunningCall? running;
+	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
+	Action? catchUpNow;
 	// The calls already run: a call is never run twice, even if its frame comes again, or both
 	// its frame and the open-calls list bring it. The socket gives no replay (its subscribe takes
 	// no "since", and a "check" tells only that a topic changed), so after each "subscribed" for
@@ -195,9 +197,18 @@ public sealed class DeviceLink
 
 	async Task Socket(Pairing p, CancellationToken stop)
 	{
-		var wait = TimeSpan.Zero;
 		// One per link: a read of the open calls left running by a dropped socket still frees it.
 		var catchUp = new CatchUpGate();
+		// A call that ends reads the list again, so the listed calls run one after another.
+		Action again = () => CatchUp(p, catchUp, stop);
+		lock (gate) catchUpNow = again;
+		try { await Dial(p, catchUp, stop); }
+		finally { lock (gate) if (catchUpNow == again) catchUpNow = null; }
+	}
+
+	async Task Dial(Pairing p, CatchUpGate catchUp, CancellationToken stop)
+	{
+		var wait = TimeSpan.Zero;
 		while (!stop.IsCancellationRequested)
 		{
 			using var ws = new ClientWebSocket();
@@ -333,7 +344,7 @@ public sealed class DeviceLink
 			switch (DeviceProtocol.CatchUpStepOf(status, calls is not null, attempt))
 			{
 				case DeviceProtocol.CatchUpStep.Use:
-					foreach (var call in calls!) Dispatch(p, call);
+					foreach (var call in calls!) Dispatch(p, call, listed: true);
 					return;
 				case DeviceProtocol.CatchUpStep.Ended:
 					Ended(p, null);
@@ -348,13 +359,18 @@ public sealed class DeviceLink
 	static Task SendText(ClientWebSocket ws, string text, CancellationToken stop) =>
 		ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, stop);
 
-	/// <summary>Runs a call, one at a time: a call that comes while another runs ends with <c>busy</c>.</summary>
-	void Dispatch(Pairing p, CallRequest call)
+	/// <summary>
+	/// Runs a call, one at a time: a call from the socket that comes while another runs ends with
+	/// <c>busy</c>. A call from the open-calls list (<paramref name="listed"/>) waits instead: it
+	/// is not marked seen, and the list is read again when the running call ends.
+	/// </summary>
+	void Dispatch(Pairing p, CallRequest call, bool listed = false)
 	{
 		RunningCall? started = null;
 		lock (gate)
 		{
 			if (seen.Contains(call.Call)) return;
+			if (listed && running is not null) return;
 			seen.Enqueue(call.Call);
 			if (seen.Count > 64) seen.Dequeue();
 			if (running is null)
@@ -402,8 +418,15 @@ public sealed class DeviceLink
 		}
 		var sent = await Finish(p, call, result);
 		span?.SetTag("device.result_sent", sent);
-		lock (gate) if (running == run) running = null;
+		Action? next;
+		lock (gate)
+		{
+			if (running == run) running = null;
+			next = catchUpNow;
+		}
 		run.Cancel.Dispose();
+		// A listed call that waited for this one runs now.
+		next?.Invoke();
 	}
 
 	/// <summary>Posts a call's result. It says whether core took it.</summary>
