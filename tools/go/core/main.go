@@ -447,8 +447,8 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
-// adds its routes itself.
-var publicPackages = []publicAreas{scan.PublicAreas, devices.Routes}
+// adds its routes itself. Nor is area devices: its task answers go to Python (next).
+var publicPackages = []publicAreas{scan.PublicAreas}
 
 // mirrorBlobs is the blob store as area package-mirrors calls it (packages.Blobs): a
 // publish to a key that names a blob is packages.ErrStale.
@@ -709,8 +709,21 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			streamOf()
 			socket = true
 		case devices.Area:
+			if devicesNamed {
+				break
+			}
 			devicesNamed = true
-			mountPublic(name)
+			// A device's task answer and photo go on to Python as its owner (#8574).
+			env := lookupEnv
+			if env == nil {
+				env = os.LookupEnv
+			}
+			store := devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)
+			store.Upstream = next
+			for _, p := range store.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case unknowntrays.Area, unknowntrays.Read:
 			// Its CRUD route is the print worker's, not the agent's (areaPackages mounts on
 			// the agent), so it has a case of its own.

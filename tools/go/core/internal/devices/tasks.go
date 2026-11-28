@@ -144,7 +144,11 @@ const taskColumns = `id, run_id, title, schema, context, place, ui, assignee, ex
 
 // followed is the SQL rule of the tasks d follows: open, for nobody or its owner, at no
 // place or one of its places (none: every place). $1 is the owner, $2 the places.
-const followed = `state = 'open' AND (assignee IS NULL OR assignee = $1)
+const followed = `state = 'open' AND ` + forDevice
+
+// forDevice is followed in any state: a task answered elsewhere meanwhile is still the
+// device's to send an answer for, and Python's answer route then says 409 not-open.
+const forDevice = `(assignee IS NULL OR assignee = $1)
 	AND (place IS NULL OR cardinality($2::text[]) = 0 OR place = ANY($2::text[]))`
 
 func scanTask(row pgx.Row) (DeviceTask, error) {
@@ -218,13 +222,18 @@ func (s *Store) tasks(r *http.Request, d Device) (any, error) {
 // followedTask is the task id names when d follows it, else a 404 as for a task that is not
 // there.
 func (s *Store) followedTask(ctx context.Context, d Device, id string) (DeviceTask, error) {
+	return s.taskFor(ctx, d, id, followed)
+}
+
+// taskFor is the task id names when it matches rule for d, else a 404.
+func (s *Store) taskFor(ctx context.Context, d Device, id, rule string) (DeviceTask, error) {
 	if err := s.guardTasks(ctx, d); err != nil {
 		return DeviceTask{}, err
 	}
 	if id == "" || len(id) > 64 {
 		return DeviceTask{}, notFound("task")
 	}
-	t, err := scanTask(s.Pool.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = $3 AND `+followed,
+	t, err := scanTask(s.Pool.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = $3 AND `+rule,
 		answerer(d), devicePlaces(d), id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return DeviceTask{}, notFound("task")
