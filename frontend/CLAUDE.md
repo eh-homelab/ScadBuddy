@@ -295,6 +295,13 @@ same way, `vite.config.ts`).
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a device in front and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
+  spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
+  `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
+  `ColourMatchSwitch` on a native run too. A run that waits for its spools shows them in
+  `LanRunControls` (`awaiting_spools`); `lib/awaitedSpools.ts` `useAwaitedSpools` reads
+  `GET /filament/spools?awaited=true`, and `needsYou.ts` lists each as the kind `spool-wait`
+  (source `awaited`). Mocks: `mocks/features/filament/index.ts` `setMockAwaitedSpools`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in Filament → Locations' place form, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads

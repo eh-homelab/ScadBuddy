@@ -570,7 +570,8 @@ const PRINT_OUTPUT_INPUT = withSource({
         .boolean()
         .optional()
         .describe(
-          "Bambuddy's queue waits for a tray of each slot's colour before it starts (#6218). Omitted, it is " +
+          "Bambuddy's queue waits for a tray of each slot's colour before it starts (#6218); a native run " +
+            'queues on the printer until a tray holds each chosen spool, and off it is refused when one is in no tray (#8683). Omitted, it is ' +
             "what the model or file remembers (get_print_choices `model_choices.force_colour_match`) when the call " +
             'leaves another choice to the dialog, else true',
         ),
@@ -1551,8 +1552,8 @@ export const printTools: Tool[] = [
     description:
       "Remember what a model's (or a Bambuddy library file's, `library_file_id`) print dialog opens on next " +
       'time: the printer, per-slot spools, nozzles, the quality tier or named process, the print sequence, and ' +
-      'the slicer settings per filament slot (`part_settings`, #5627), whether Bambuddy\'s queue waits for ' +
-      'each slot\'s colour (`force_colour_match`, #6218; nothing remembered is on), and any Bambu Studio ' +
+      'the slicer settings per filament slot (`part_settings`, #5627), whether the print waits for ' +
+      'each slot\'s colour (`force_colour_match`, #6218, #8683; nothing remembered is on), and any Bambu Studio ' +
       'process settings (`process_overrides`, #2998: every key accepted, the slicer judges it). Replaces the entry whole: an omitted ' +
       'part is forgotten, and passing nothing forgets them all (get_print_choices shows the current ' +
       '`model_choices`). Settings per slot are kept per model or library file only, never by set_print_options: ' +
@@ -1582,7 +1583,7 @@ export const printTools: Tool[] = [
           .boolean()
           .nullable()
           .optional()
-          .describe("Whether Bambuddy's queue waits for a tray of each slot's colour (#6218); omit or null for the default, on"),
+          .describe("Whether the print waits for a tray of each slot's colour: Bambuddy's queue, or on a native run its own queue on the printer (#6218, #8683); omit or null for the default, on"),
         process_overrides: processOverrides.describe(
           'Any Bambu Studio process settings the dialog opens on (#2998), as {key: value}: every key but the host-side ones is accepted, ' +
             "with no allowlist, and the slicer judges it when the print slices; they win over the template's defaults " +

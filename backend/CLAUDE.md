@@ -872,6 +872,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`lan_check`, behind `BUSY_PATCH`). When it is busy the run succeeds with nothing
   started (`PrintRunResult.lan_queued`, every print in `lan_waiting`), and its
   `PrintLanSequence` waits for the printer and a cleared plate before the first start.
+  A run's spools (#8683): a native run honours its plan's `force_colour_match` (on by
+  default, behind `SPOOL_WAIT_PATCH`). It reads the printer's trays before each start
+  (`lan_spools`, `printers/spool_wait.py`, `bambuddy/trays.py` `spools_in_trays`); while no
+  tray holds a chosen SB spool, or a planned tray lost its colour, the run succeeds queued
+  (`PrintRunResult.lan_awaiting_spools`) and its sequence waits, reads the printer again,
+  then starts with those trays mapped. Off, the check and `print_plan` refuse a chosen
+  spool in no tray with a 422, and `lan_print` maps SB numbers to trays (`_tray_mapped`).
+  The card (`PrintRuns.lan_waiting`) and `queue_place` put such a run after the runs that
+  can print; `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you".
   A change to what a native run reads must keep `e2e-stack/`'s recorder pass at zero.
   A native file's associations (#6395): `print_library/associations.py` (`RELATIONS`, the
   one list; `library_file_associations`), routes `api/library_associations.py`, which adds
