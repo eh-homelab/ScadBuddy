@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getSpool, listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -149,7 +150,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('That spool is archived. Choose a spool that is in use.')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('That spool is archived now. Turn on Show archived in Pick by hand and pick it again. Link spool restores it.')
     expect(onResolved).not.toHaveBeenCalled()
   })
 
@@ -319,15 +320,24 @@ describe('UnknownSpoolDialog (#7143)', () => {
       expect(codes(list)).not.toContain('S-1')
     })
 
-    it('opens the details of a row in the dialog', async () => {
+    it('shows the details of the picked spool only, outside the list', async () => {
       const { dialog } = await show()
-      await byHand(dialog)
+      const list = await byHand(dialog)
+      // The list holds only radios: one tab stop.
+      expect(within(list).queryAllByRole('button')).toEqual([])
+      expect(within(dialog).queryByRole('button', { name: /^Details of/ })).toBeNull()
+      await userEvent.click(within(list).getByRole('radio', { name: /^S-7\b/ }))
       const details = within(dialog).getByRole('button', { name: 'Details of S-7' })
       expect(details).toHaveAttribute('aria-expanded', 'false')
       await userEvent.click(details)
       expect(details).toHaveAttribute('aria-expanded', 'true')
       expect(within(dialog).getByText('Pulled from Bambuddy spool 41.')).toBeInTheDocument()
       expect(within(dialog).getByText('No type yet')).toBeInTheDocument()
+      // Another pick shows that spool's details in the same place.
+      await userEvent.click(within(list).getByRole('radio', { name: /^S-6\b/ }))
+      expect(within(dialog).queryByRole('button', { name: 'Details of S-7' })).toBeNull()
+      expect(within(dialog).getByRole('button', { name: 'Details of S-6' })).toHaveAttribute('aria-expanded', 'true')
+      expect(within(dialog).queryByText('Pulled from Bambuddy spool 41.')).toBeNull()
     })
 
     it('shows the archived spools only with Show archived, and marks them', async () => {
@@ -358,7 +368,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     })
 
     it('links nothing when the restore fails, and says why', async () => {
-      server.use(http.post('/api/v1/filament/spools/bulk-restore', () => problem(409, 'box_full', 'Dry box 2 holds S-7.')))
+      server.use(http.post('/api/v1/filament/spools/bulk-restore', () => problem(409, 'invalid_input', 'spool_ids: not valid')))
       const posts = recorded()
       const { dialog, onResolved } = await show()
       const list = await byHand(dialog)
@@ -366,9 +376,45 @@ describe('UnknownSpoolDialog (#7143)', () => {
       await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
       await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
-      expect(await within(dialog).findByRole('alert')).toHaveTextContent('The spool could not be restored: Dry box 2 holds S-7.')
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent('ScadBuddy could not restore the spool: spool_ids: not valid')
       expect(onResolved).not.toHaveBeenCalled()
       expect(posts).toEqual([])
+    })
+
+    it('names the spool to take out of a full dry box when the restore is box_full', async () => {
+      const held = await getSpool(spoolId(4))
+      const box = held.names!.location!
+      server.use(
+        http.post('/api/v1/filament/spools/bulk-restore', () =>
+          HttpResponse.json(
+            { title: 'full', status: 409, detail: `the dry box already holds spool ${spoolId(4)}`, code: 'box_full', occupant_id: spoolId(4) },
+            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
+          ),
+        ),
+      )
+      const posts = recorded()
+      const { dialog } = await show()
+      await byCode(dialog, 'S-19')
+      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(`ScadBuddy could not restore the spool: ${box} holds S-4. Take S-4 out of ${box}, or pick another spool.`)
+      expect(posts).toEqual([])
+    })
+
+    it('says the spool is restored but not linked when the link fails after the restore', async () => {
+      server.use(http.post(RESOLVE, () => problem(409, 'tag_clash', 'The tag on AMS-A slot 2 is on S-3.')))
+      const sent = requests()
+      const { dialog, onResolved } = await show()
+      await byCode(dialog, 'S-19')
+      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(
+        'S-19 is restored, but it is not linked to the tray. The tag in this tray is on another spool. The tag on AMS-A slot 2 is on S-3.',
+      )
+      expect(onResolved).not.toHaveBeenCalled()
+      // The target is in use now: the next Link spool does not restore again.
+      expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-19 to this tray.')
+      expect(sent.filter((line) => line === 'POST /api/v1/filament/spools/bulk-restore')).toHaveLength(1)
     })
 
     it('names an archived spool by its code, and restores it before the link', async () => {
@@ -408,6 +454,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
         await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:77:66:55:44:33:22', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+        const before = (await listSpools({ includeArchived: true })).map((spool) => spool.id)
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Make a spool from this tag' }))
         await within(dialog).findByText(/Link spool links/)
         await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '1000')
@@ -415,7 +462,37 @@ describe('UnknownSpoolDialog (#7143)', () => {
         await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
         const sentId = (posts[0] as { spool_id: string }).spool_id
         expect(sentId).toMatch(/^[0-9a-f-]{36}$/)
-        expect(Array.from({ length: 19 }, (_, n) => spoolId(n + 1))).not.toContain(sentId)
+        expect(before).not.toContain(sentId)
+      })
+
+      it('keeps a suggestion picked while a spool made from a tag was still on its way', async () => {
+        let release!: () => void
+        const held = new Promise<void>((resolve) => (release = resolve))
+        // Holds the create, then falls through to the mock's own handler.
+        server.use(
+          http.post('/api/v1/filament/spools', async () => {
+            await held
+          }),
+        )
+        const { dialog } = await show()
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
+        await waitFor(() => expect(stub.scanning).toBe(true))
+        stub.tap({ serialNumber: '04:77:66:55:44:33:23', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+        const make = await within(dialog).findByRole('button', { name: 'Make a spool from this tag' })
+        const before = (await listSpools({ includeArchived: true })).length
+        await userEvent.click(make)
+        await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
+        expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-9 to this tray.')
+        const binds: string[] = []
+        server.events.on('response:mocked', ({ request }) => {
+          if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/filament/tags/reads') binds.push(request.url)
+        })
+        release()
+        // The create and the bind go through, and the made spool names nothing.
+        await waitFor(() => expect(binds).toHaveLength(1))
+        expect((await listSpools({ includeArchived: true })).length).toBe(before + 1)
+        expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-9 to this tray.')
+        expect(within(within(dialog).getByRole('radiogroup', { name: 'Suggested' })).getByRole('radio', { name: /S-9\b/ })).toHaveAttribute('aria-checked', 'true')
       })
     })
   })

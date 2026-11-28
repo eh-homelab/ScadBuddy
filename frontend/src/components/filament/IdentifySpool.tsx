@@ -38,7 +38,8 @@ import { RgbaSwatch } from './RgbaSwatch'
  *
  * #8699: `pinned` puts the caller's suggestions above the ways (a pick there goes to its `onPick`,
  * and starts the ways afresh; a spool a way names clears that pick), and `narrow` limits the
- * "Pick by hand" list to the spools it keeps.
+ * "Pick by hand" list to the spools it keeps. On a narrow screen the suggestions have no height
+ * cap of their own, so the dialog and the spools list are the only scroll areas.
  */
 
 type Way = 'tag' | 'code' | 'hand'
@@ -121,7 +122,10 @@ export function IdentifySpool({
   allowArchived?: boolean
   /** #8699: suggestions shown first; none picked until a click. */
   pinned?: Pinned
-  /** #8699: the spools "Pick by hand" may list; every spool when not given. */
+  /**
+   * #8699: the spools "Pick by hand" may list; every spool when not given. No caller passes it
+   * yet: the first is #8703.
+   */
   narrow?: (spool: Spool) => boolean
 }) {
   // Asked once for the component's life, not on each render (#7168 review 3).
@@ -209,7 +213,7 @@ export function IdentifySpool({
             const spool = pinned.spools.find((one) => one.id === next)
             if (spool) pickPinned(spool)
           }}
-          className="max-h-44 gap-0.5 overflow-y-auto"
+          className="gap-0.5 sm:max-h-44 sm:overflow-y-auto"
         >
           {pinned.spools.map((one) => (
             <div key={one.id} className="flex items-center gap-2 rounded-md px-2 py-1 has-[[data-state=checked]]:bg-muted">
@@ -346,10 +350,18 @@ function TagWay({ onIdentified, onPickByHand, allowArchived }: { onIdentified: O
  */
 function UnknownTag({ uid, records, result, onMade, onPickByHand }: { uid: string; records: NdefRecord[]; result: TagReadResult; onMade: (spool: Spool) => void; onPickByHand: () => void }) {
   const { schema, defined, setDefined, fieldErrors, made, busy, error, create } = useSpoolFromTag(uid, records, result.draft)
+  /** Whether the card is still on the page: a spool made after the person moved on (another way, a suggestion) names nothing. */
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   async function make() {
     const bound = await create()
-    if (bound?.spool) onMade(bound.spool)
+    if (bound?.spool && mounted.current) onMade(bound.spool)
   }
 
   return (
@@ -441,7 +453,8 @@ function HandWay({
   const [brand, setBrand] = useState<string | null>(null)
   const [where, setWhere] = useState<string | null>(null)
   const [picked, setPicked] = useState<string | null>(null)
-  const [open, setOpen] = useState<string | null>(null)
+  /** Whether the picked spool's details show; it stays as set when another spool is picked. */
+  const [open, setOpen] = useState(false)
   const [properties, setProperties] = useState<ReadonlyMap<string, PropertyText[]> | null>(null)
   const [typeProperties, setTypeProperties] = useState<ReadonlyMap<string, PropertyText[]> | null>(null)
   /** Each place id: true for a printer's tray. Null until read, or when the read failed (no Where filter then). */
@@ -539,6 +552,7 @@ function HandWay({
   }
 
   const filtered = search.trim() !== '' || materialNow !== null || brandNow !== null || whereNow !== null
+  const pickedSpool = picked === null ? null : (spools?.find((one) => one.id === picked) ?? null)
 
   return (
     <div className="flex flex-col gap-2">
@@ -590,11 +604,10 @@ function HandWay({
       {looking && <Note>Looking for “{search}”…</Note>}
       {spools === null && !error && !looking && <Note>Loading the spools…</Note>}
       {spools !== null && !looking && found.length === 0 && <Note>No spool matches. Check the code on its label.</Note>}
-      {spools !== null && !looking && filtered && found.length > 0 && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {found.length} of {spools.length} spools match.
-        </p>
-      )}
+      {/* Mounted always, so each new count is announced in place, not as a new region. */}
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+        {spools !== null && !looking && filtered && found.length > 0 ? `${found.length} of ${spools.length} spools match.` : ''}
+      </p>
       <RadioGroup
         aria-label="Spools"
         value={picked ?? ''}
@@ -607,10 +620,9 @@ function HandWay({
         className="max-h-64 gap-0.5 overflow-y-auto rounded-lg border p-1"
       >
         {!looking &&
-          found.map((spool) => (
-            <SpoolRow key={spool.id} spool={spool} id={`${ids}-${spool.id}`} where={whereIn(spool, trays)} open={open === spool.id} onToggle={() => setOpen(open === spool.id ? null : spool.id)} />
-          ))}
+          found.map((spool) => <SpoolRow key={spool.id} spool={spool} id={`${ids}-${spool.id}`} />)}
       </RadioGroup>
+      {pickedSpool && <SpoolDetails spool={pickedSpool} id={`${ids}-details`} open={open} onToggle={() => setOpen(!open)} />}
     </div>
   )
 }
@@ -636,47 +648,49 @@ function FilterRow<V extends string>({
   )
 }
 
-/** One spool of the list: the radio and its label, a button that opens its details, and the details. */
-function SpoolRow({ spool, id, where, open, onToggle }: { spool: Spool; id: string; where: Where; open: boolean; onToggle: () => void }) {
+/** One spool of the list: the radio and its label. Only radios are in the group, so the list is one tab stop. */
+function SpoolRow({ spool, id }: { spool: Spool; id: string }) {
   const rgba = spool.effective?.rgba ?? spool.rgba
   const label = spool.effective?.label_weight_g ?? spool.label_weight_g
   const product = productOf(spool)
   const colour = spool.effective?.colour_name ?? spool.colour_name
-  const code = spoolCode(spool)
-  const place = spool.names?.location ?? 'No place'
   return (
-    <div className="rounded-md has-[[data-state=checked]]:bg-muted">
-      <div className="flex items-center gap-2 px-2 py-1.5">
-        <RadioGroupItem value={spool.id} id={id} />
-        <Label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 font-normal">
-          {rgba ? <RgbaSwatch rgba={rgba} size="sm" gramsLeft={spool.grams_left} labelWeight={label} /> : <span aria-hidden="true" className="size-4 shrink-0 rounded-full border border-dashed" />}
-          <span className="flex min-w-0 flex-col leading-tight">
-            <span className="flex flex-wrap items-baseline gap-x-1.5">
-              <span className="font-medium tabular-nums">{code}</span> <span>{colour || product || 'No colour yet'}</span>
-              {spool.archived_at && (
-                <>
-                  {' '}
-                  <span className="rounded-sm border px-1 text-[11px] text-muted-foreground">Archived</span>
-                </>
-              )}
-            </span>
-            <span className="text-xs text-muted-foreground">
-              {[colour ? product : null, gramsOfLabel(spool.grams_left, label), where === 'none' ? 'No place' : place].filter(Boolean).join(', ')}
-            </span>
+    <div className="flex items-center gap-2 rounded-md px-2 py-1.5 has-[[data-state=checked]]:bg-muted">
+      <RadioGroupItem value={spool.id} id={id} />
+      <Label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 font-normal">
+        {rgba ? <RgbaSwatch rgba={rgba} size="sm" gramsLeft={spool.grams_left} labelWeight={label} /> : <span aria-hidden="true" className="size-4 shrink-0 rounded-full border border-dashed" />}
+        <span className="flex min-w-0 flex-col leading-tight">
+          <span className="flex flex-wrap items-baseline gap-x-1.5">
+            <span className="font-medium tabular-nums">{spoolCode(spool)}</span> <span>{colour || product || 'No colour yet'}</span>
+            {spool.archived_at && (
+              <>
+                {' '}
+                <span className="rounded-sm border px-1 text-[11px] text-muted-foreground">Archived</span>
+              </>
+            )}
           </span>
-        </Label>
-        <Button type="button" variant="ghost" size="icon-sm" aria-expanded={open} aria-controls={`${id}-details`} aria-label={`Details of ${code}`} onClick={onToggle}>
-          <ChevronDownIcon className={open ? 'rotate-180 transition-transform' : 'transition-transform'} />
-        </Button>
-      </div>
+          <span className="text-xs text-muted-foreground">{[colour ? product : null, gramsOfLabel(spool.grams_left, label), spool.names?.location ?? 'No place yet'].filter(Boolean).join(', ')}</span>
+        </span>
+      </Label>
+    </div>
+  )
+}
+
+/** The picked spool's details, under the list: one disclosure, outside the radio group. */
+function SpoolDetails({ spool, id, open, onToggle }: { spool: Spool; id: string; open: boolean; onToggle: () => void }) {
+  const product = productOf(spool)
+  return (
+    <div className="flex flex-col gap-1">
+      <Button type="button" variant="ghost" size="sm" className="self-start px-1.5" aria-expanded={open} aria-controls={id} onClick={onToggle}>
+        <ChevronDownIcon aria-hidden="true" className={open ? 'rotate-180 transition-transform' : 'transition-transform'} />
+        Details of {spoolCode(spool)}
+      </Button>
       {open && (
-        <dl id={`${id}-details`} className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 px-9 pb-2 text-xs">
+        <dl id={id} className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 px-2 text-xs">
           <dt className="text-muted-foreground">Type</dt>
-          <dd>{spool.type_id ? product || 'Linked' : 'No type yet'}</dd>
-          <dt className="text-muted-foreground">Left</dt>
-          <dd>{gramsOfLabel(spool.grams_left, label)}</dd>
+          <dd>{spool.type_id ? product || 'Linked, no name' : 'No type yet'}</dd>
           <dt className="text-muted-foreground">Place</dt>
-          <dd>{place}</dd>
+          <dd>{spool.names?.location ?? 'No place yet'}</dd>
           <dt className="text-muted-foreground">Last use</dt>
           <dd>{spool.last_used_at ? new Date(spool.last_used_at).toLocaleDateString() : 'Not used yet'}</dd>
           {spool.archived_at && (

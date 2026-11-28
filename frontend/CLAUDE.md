@@ -268,7 +268,7 @@ same way, `vite.config.ts`).
   `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillNetWeight`)
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
   name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
-  with `bulk-restore` before the resolve, which always sends `spool_id`; enter the net weight, "Link spool";
+  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the net weight, "Link spool";
   "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
   `unknown_spool`, beside the agent requests, the flow grants and the pairings. Four places open the

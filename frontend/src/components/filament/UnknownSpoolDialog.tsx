@@ -1,7 +1,7 @@
 import { useCallback, useContext, useId, useMemo, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
-import { bulkArchiveSpools, type Spool } from '../../api/filament'
+import { bulkArchiveSpools, getSpool, type Spool } from '../../api/filament'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolCode } from '../../lib/homeReturns'
@@ -24,7 +24,7 @@ const cannotLinkHere = (cause: unknown): boolean => routeMissing(cause) || probl
 function failureText(cause: unknown): string {
   const kind = problemCode(cause)
   if (kind === 'tray_changed') return 'This tray changed since the dialog opened. Close it and open it again.'
-  if (kind === 'spool_archived') return 'That spool is archived. Choose a spool that is in use.'
+  if (kind === 'spool_archived') return 'That spool is archived now. Turn on Show archived in Pick by hand and pick it again. Link spool restores it.'
   if (kind === 'spool_missing') return 'That spool does not exist now. Choose another spool.'
   if (kind === 'no_ams_kind') return 'No location kind is marked AMS, so the tray has no place. Mark one in Filament, Catalog, Location kinds, then try again.'
   if (kind === 'tag_clash') return `The tag in this tray is on another spool. ${cause instanceof ApiError ? cause.detail : ''}`.trim()
@@ -35,10 +35,20 @@ function failureText(cause: unknown): string {
   return 'The server could not be reached. Try again.'
 }
 
-/** Why the restore of an archived spool failed; the link is then not tried. */
-function restoreText(cause: unknown): string {
+/**
+ * Why the restore of an archived spool failed; the link is then not tried. A 409 `box_full` (its
+ * dry box holds another spool) names that spool and its box when ScadBuddy can read them.
+ */
+async function restoreText(cause: unknown): Promise<string> {
+  if (problemCode(cause) === 'box_full' && cause instanceof ApiError) {
+    const occupant = cause.problem.occupant_id
+    const held = typeof occupant === 'string' ? await getSpool(occupant).catch(() => null) : null
+    const box = held?.names?.location
+    if (held && box) return `ScadBuddy could not restore the spool: ${box} holds ${spoolCode(held)}. Take ${spoolCode(held)} out of ${box}, or pick another spool.`
+    return 'ScadBuddy could not restore the spool: its dry box holds another spool. Take that spool out of the box, or pick another spool.'
+  }
   if (cause instanceof ApiError && cause.status >= 500) return 'The server could not restore the spool. Try again.'
-  if (cause instanceof ApiError) return `The spool could not be restored: ${cause.detail}`
+  if (cause instanceof ApiError) return `ScadBuddy could not restore the spool: ${cause.detail}`
   return 'The server could not be reached. Try again.'
 }
 
@@ -94,7 +104,7 @@ export function UnknownSpoolDialog({
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-xl">
+      <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl">
         <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} />
       </DialogContent>
     </Dialog>
@@ -188,20 +198,22 @@ function UnknownSpoolForm({
           return
         }
       } catch (cause) {
-        setError(restoreText(cause))
+        setError(await restoreText(cause))
         setBusy(false)
         return
       }
       // Restored: a second Link spool (after a failed link) does not restore again.
       setTarget({ ...chosen, archived: false })
     }
+    /** A failed link after a good restore says that the spool is back in use, but not in the tray. */
+    const restoredNote = chosen.archived ? `${chosen.code} is restored, but it is not linked to the tray.` : null
     try {
       // `seen_at` is the string the list gave, never a `Date` (a round trip loses the microseconds).
       const resolved = await resolveUnknownTray(tray.id, { spool_id: chosen.spoolId, net_weight_g: Number(trimmedWeight), seen_at: tray.seen_at })
       onResolved(resolved)
     } catch (cause) {
       setOff(cannotLinkHere(cause))
-      setError(cannotLinkHere(cause) ? null : failureText(cause))
+      setError(cannotLinkHere(cause) ? restoredNote : [restoredNote, failureText(cause)].filter(Boolean).join(' '))
       if (problemCode(cause) === 'tray_changed' || problemCode(cause) === 'resolve_pending') ctx?.refresh()
     } finally {
       setBusy(false)
@@ -254,19 +266,22 @@ function UnknownSpoolForm({
       </DialogHeader>
       <div className="flex min-w-0 flex-col gap-5">
         <IdentifySpool onIdentified={identified} nfc={nfc} allowArchived pinned={pinned} />
-        {target && (
-          <p role="status" className="border-l-2 border-primary pl-2 text-[13px]">
-            {target.archived ? (
-              <>
-                <span className="font-medium">{target.code}</span> is archived. Link spool restores it, then links it to this tray.
-              </>
-            ) : (
-              <>
-                Link spool links <span className="font-medium">{target.code}</span> to this tray.
-              </>
-            )}
-          </p>
-        )}
+        {/* Mounted always, so a screen reader announces each new target when it is filled in. */}
+        <div role="status" aria-label="What happens" aria-live="polite">
+          {target && (
+            <p className="border-l-2 border-primary pl-2 text-[13px]">
+              {target.archived ? (
+                <>
+                  <span className="font-medium">{target.code}</span> is archived. Link spool restores it, then links it to this tray.
+                </>
+              ) : (
+                <>
+                  Link spool links <span className="font-medium">{target.code}</span> to this tray.
+                </>
+              )}
+            </p>
+          )}
+        </div>
         <form
           id={formId}
           className="flex flex-col gap-1"
@@ -287,7 +302,7 @@ function UnknownSpoolForm({
           <p className="text-[13px] text-muted-foreground">The filament left on the spool, without the spool itself.</p>
         </form>
         <p className="text-[13px] text-muted-foreground">
-          Not in the list?{' '}
+          No spool fits?{' '}
           <Link to={filamentLinks.invoices} className="underline underline-offset-2">
             Add from an invoice
           </Link>
@@ -308,7 +323,8 @@ function UnknownSpoolForm({
           </p>
         )}
       </div>
-      <DialogFooter className="sm:justify-between">
+      {/* Sticky, so Link spool stays in reach on a phone while the pickers scroll under it. */}
+      <DialogFooter className="sticky bottom-0 z-10 mb-0 bg-popover shadow-[0_-4px_8px_-6px_rgb(0_0_0/0.25)] sm:justify-between">
         <div className="flex flex-col gap-1 sm:max-w-56">
           <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
             Dismiss
