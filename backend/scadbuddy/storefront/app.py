@@ -36,7 +36,7 @@ from types import FrameType
 from typing import Final
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -52,10 +52,16 @@ from scadbuddy.core.tracing import EXCLUDED_URLS, configure_tracing
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.storefront import StorefrontCrud
 from scadbuddy.storefront.ratelimit import RequestLimit, UploadAllowance
-from scadbuddy.storefront.routes import RequestsEnabled, router, visitor_router
+from scadbuddy.storefront.routes import (
+    Relayed,
+    RequestsEnabled,
+    relayed_length,
+    router,
+    visitor_router,
+)
 from scadbuddy.storefront.settings import STOREFRONT_PREFIX, StorefrontSettings
 from scadbuddy.storefront.sign_out import SignOutRetries
-from scadbuddy.storefront.static import StorefrontStatic
+from scadbuddy.storefront.static import IMMUTABLE, StorefrontStatic
 from scadbuddy.storefront.turnstile import FailedChecks, SiteKey
 from scadbuddy.storefront.upload_origin import UploadOrigin
 from scadbuddy.storefront.visitors import VisitorCookie
@@ -203,9 +209,25 @@ def create_app(settings: StorefrontSettings, *, crud: StorefrontCrud | None = No
             origin: UploadOrigin = app.state.upload_origin
             return await origin.get(client)
 
+        async def other_build(name: str) -> Response | None:
+            # #8684: a rollout's other build's chunk, from the API's blob store. A file no
+            # build has, or an API that cannot answer, is the 404 the page had before.
+            try:
+                stream = await client.asset(name)
+            except (CrudRefusedError, CrudUnavailableError):
+                return None
+            headers = {"Cache-Control": IMMUTABLE, **relayed_length(stream)}
+            media_type = stream.response.headers.get("content-type", "application/octet-stream")
+            return Relayed(stream, headers=headers, media_type=media_type)
+
         app.mount(
             "/",
-            StorefrontStatic(frontend, turnstile=turnstile_on, upload_origin=upload_origin),
+            StorefrontStatic(
+                frontend,
+                turnstile=turnstile_on,
+                upload_origin=upload_origin,
+                other_build=other_build,
+            ),
             name="storefront-page",
         )
     else:

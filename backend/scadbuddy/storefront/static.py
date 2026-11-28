@@ -9,6 +9,12 @@ that file is in the ``storefront.html`` entry's import closure in Vite's
 ``index.html`` and its own chunks, the manifest, ``public/`` files, and any ``/api/``
 path no route took. The closure is read once, when the edge starts.
 
+An ``/assets/<file>`` outside that closure goes to ``other_build`` (#8684), which asks the
+API for a deployed build's storefront chunk (`api/crud_storefront.py` area ``assets``): during
+a rollout the page may name a chunk of the other build, which this pod's image lacks. The
+API answers only files of a build's storefront closure, so the rule above still holds for
+every build.
+
 It never imports database code: the edge's process holds none (`test_edge.py`).
 """
 
@@ -23,6 +29,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, PlainTextResponse, Response
 from starlette.types import Receive, Scope, Send
 
+from scadbuddy.api.static import ASSET_NAME
 from scadbuddy.core.problems import problem_response
 
 ENTRY: Final = "storefront.html"
@@ -92,7 +99,11 @@ async def _no_upload_origin() -> str | None:
     return None
 
 
-def _closure(manifest: dict[str, Any], key: str) -> set[str]:
+async def _no_other_build(name: str) -> Response | None:
+    return None
+
+
+def closure(manifest: dict[str, Any], key: str) -> set[str]:
     """Every file under ``assets/`` that the manifest entry ``key`` loads, by name."""
     seen: set[str] = set()
     files: set[str] = set()
@@ -131,22 +142,27 @@ class StorefrontStatic:
         *,
         turnstile: Callable[[], Awaitable[bool]] = _turnstile_off,
         upload_origin: Callable[[], Awaitable[str | None]] = _no_upload_origin,
+        other_build: Callable[[str], Awaitable[Response | None]] = _no_other_build,
     ) -> None:
         self._turnstile = turnstile
         self._upload_origin = upload_origin
+        self._other_build = other_build
         self.page = dist / ENTRY
         if not self.page.is_file():
             raise FileNotFoundError(self.page)
         manifest = json.loads((dist / MANIFEST).read_text("utf-8"))
         self.assets = dist / ASSETS_DIR
-        self.allowed = frozenset(_closure(manifest, ENTRY))
+        self.allowed = frozenset(closure(manifest, ENTRY))
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             if scope["type"] == "websocket":
                 await send({"type": "websocket.close"})
             return
-        response = self._response(scope)
+        other = self._other_build_name(scope)
+        response = (
+            (await self._other_build(other) or _not_found()) if other else self._response(scope)
+        )
         if response is None:
             path: str = scope["path"]
             root: str = scope.get("root_path", "")
@@ -158,6 +174,19 @@ class StorefrontStatic:
                 upload_origin=await self._upload_origin(),
             )
         await response(scope, receive, send)
+
+    def _other_build_name(self, scope: Scope) -> str | None:
+        """The name of an ``assets/`` file this build lacks, to ask the other builds for."""
+        if scope["method"] not in ("GET", "HEAD"):
+            return None
+        path: str = scope["path"]
+        root: str = scope.get("root_path", "")
+        if root and path.startswith(root):
+            path = path[len(root) :]
+        parts = PurePosixPath(path).parts[1:]
+        if len(parts) != 2 or parts[0] != ASSETS_DIR or parts[1] in self.allowed:
+            return None
+        return parts[1] if ASSET_NAME.match(parts[1]) else None
 
     def _response(self, scope: Scope) -> Response | None:
         """The answer, or None for the page itself (`_page`), whose CSP waits on

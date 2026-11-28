@@ -85,7 +85,11 @@ describe('the shell’s page boundary retries a page chunk (#3241, #3754)', () =
       { route: '/prints' },
     )
     const main = screen.getByRole('main')
-    expect(await within(main).findByRole('alert')).toHaveTextContent('This page stopped working')
+    // #8684: a chunk that failed is a new version, not a crash: the page says so.
+    const alert = await within(main).findByRole('alert')
+    expect(alert).toHaveTextContent('ScadBuddy was updated while this page was open')
+    expect(alert).not.toHaveTextContent('stopped working')
+    expect(within(alert).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: 'Main' })
 
     await user.click(within(nav).getByRole('link', { name: 'Library' }))

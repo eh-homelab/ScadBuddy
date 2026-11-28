@@ -55,6 +55,18 @@ same way, `vite.config.ts`).
   requests only. The chunk loads through `loadOptionalChunk` (`lib/staleChunks.ts`), so
   a blocked one (an error naming `tracing-<hash>.js`, or Safari's naming no URL while it
   loads) does not trigger the stale-chunk reload; any other chunk's error still does.
+  Rollouts (#8684): each failed chunk load (`frontend.chunk_load_failed`, with
+  `scadbuddy.recovery` `reload`, `reload_spent` or `no_storage`) and each crash an
+  `ErrorBoundary` catches (`frontend.error_boundary`, `scadbuddy.boundary` its `name`) is a
+  span from `lib/frontendFailures.ts`, with `scadbuddy.build` and the failing `/assets/` path
+  as `scadbuddy.chunk`. A failure before the SDK loaded, or one the page reloads over, is
+  kept in sessionStorage and sent by `startTracing` (`sendKeptFailures`). While the reload
+  runs (`staleChunks.ts` `isReloading`) `lazyRetry` keeps the page loading instead of
+  failing, and the page boundary shows "ScadBuddy was updated…" for a chunk failure. The
+  API and the storefront edge serve the other deployed builds' chunks too, from the blob
+  store (`backend/scadbuddy/store/frontend_assets.py`). `lib/frontendFailures.ts` imports
+  no back-office module (`ErrorBoundary` reaches the storefront's bundle), so it names the
+  tracer through `lib/tracerName.ts`.
 - `frontend/src/template-ui/` — template-owned UIs (#425): `host.ts` (Host API v1 over the page's
   inputs), `TemplateUi.tsx` (loads `ui/<module>` with `import()`, mounts into a shadow root, and
   reports a failure through `onFailure`; the Customize page then falls back to the generated form

@@ -1,4 +1,5 @@
 import { lazy, type ComponentType } from 'react'
+import { isReloading } from './staleChunks'
 
 /** Renews each page whose import was rejected, until `retryFailedPages` runs them. */
 const failed = new Set<() => void>()
@@ -25,6 +26,9 @@ export function lazyRetry<P extends object>(
   }
   const attempt = (): Promise<{ default: ComponentType<P> }> =>
     load().catch((error: unknown) => {
+      // #8684: the page is reloading to the current build; show it loading until then,
+      // never the failure.
+      if (isReloading()) return new Promise<never>(() => undefined)
       failed.add(renew)
       throw error
     })

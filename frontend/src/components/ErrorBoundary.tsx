@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react'
+import { recordFrontendFailure } from '../lib/frontendFailures'
 
 interface Props {
   children: ReactNode
@@ -8,6 +9,8 @@ interface Props {
   resetKey?: unknown
   /** Runs once a child threw: drop whatever cached the failure, so a remount tries afresh. */
   onError?: (error: Error) => void
+  /** The boundary's name in the traces (`scadbuddy.boundary`), such as `page`. */
+  name?: string
 }
 
 interface State {
@@ -27,7 +30,10 @@ export class ErrorBoundary extends Component<Props, State> {
 
   // No console.error here: React 19 already reports every caught error (#1446).
   override componentDidCatch(error: unknown) {
-    this.props.onError?.(error instanceof Error ? error : new Error(String(error)))
+    const caught = error instanceof Error ? error : new Error(String(error))
+    // #8684: every crash a boundary catches is a span in the browser's traces.
+    recordFrontendFailure('frontend.error_boundary', caught, { 'scadbuddy.boundary': this.props.name ?? 'unnamed' })
+    this.props.onError?.(caught)
   }
 
   override componentDidUpdate(previous: Props, previousState: State) {

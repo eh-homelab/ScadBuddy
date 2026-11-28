@@ -21,6 +21,8 @@ BlobKind = Literal[
     "output",
     "tag_dump",
     "scan_image",
+    # #8684: one deployed build's hashed frontend assets (`store/frontend_assets.py`).
+    "frontend",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).

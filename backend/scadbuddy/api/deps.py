@@ -93,6 +93,7 @@ from scadbuddy.render.submit import RenderService
 from scadbuddy.store import BlobRefs, BlobStore
 from scadbuddy.store.download_cache import DownloadCache
 from scadbuddy.store.factory import StoreBundle
+from scadbuddy.store.frontend_assets import SharedAssets
 from scadbuddy.workflows.client import connect_lazily
 
 logger = logging.getLogger(__name__)
@@ -225,6 +226,9 @@ class AppState:
     #: Pins and renders share it; deleting a checkout takes it alone (#253). The
     #: in-process worker holds the same one.
     checkouts: CheckoutGate = field(default_factory=CheckoutGate)
+    #: #8684: every deployed build's frontend assets, for a chunk this pod's bundle
+    #: lacks (the SPA mount, and the storefront edge's CRUD route); None without a bundle.
+    frontend_assets: SharedAssets | None = None
     #: One permit per open editor's openscad-lsp process (``SCADBUDDY_LSP_SESSIONS``),
     #: held for as long as the editor stays open rather than for one piece of work —
     #: the third term in the pod's worst case above.

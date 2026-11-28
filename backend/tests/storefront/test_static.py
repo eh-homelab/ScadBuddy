@@ -14,6 +14,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Mount
 
 from scadbuddy.storefront.app import create_app
@@ -284,4 +285,54 @@ def test_the_edge_serves_the_page_after_its_routes(
     with TestClient(app, base_url="https://testserver", client=CLIENT) as client:
         assert client.get("/api/store/v1/listings").json() == LISTINGS
         assert client.get("/draft").text == (dist / "storefront.html").read_text()
+        assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
+
+
+OTHER_BUILD_CHUNK = "storefront-old999.js"
+
+
+def test_a_chunk_this_build_lacks_is_asked_of_the_other_builds(dist: Path) -> None:
+    """#8684: during a rollout the page may name the other build's chunk."""
+    asked: list[str] = []
+
+    async def other_build(name: str) -> Response | None:
+        asked.append(name)
+        return PlainTextResponse("/* old */") if name == OTHER_BUILD_CHUNK else None
+
+    static = StorefrontStatic(dist, other_build=other_build)
+    client = TestClient(Starlette(routes=[Mount("/", app=static)]))
+    assert client.get(f"/assets/{STOREFRONT_CHUNK}").status_code == 200
+    assert client.get(f"/assets/{OTHER_BUILD_CHUNK}").text == "/* old */"
+    assert client.get("/assets/Gone-000000.js").status_code == 404
+    # Never asked: not one asset name, or not a read.
+    for path in ("/assets/.blob-sha256", "/assets/a/b.js"):
+        assert client.get(path).status_code == 404
+    assert client.post(f"/assets/{OTHER_BUILD_CHUNK}").status_code == 405
+    assert asked == [OTHER_BUILD_CHUNK, "Gone-000000.js"]
+
+
+def test_the_edge_relays_another_builds_chunk_from_the_api(
+    dist: Path,
+    edge_env: None,  # noqa: F811
+    crud_mock: respx.Router,  # noqa: F811
+) -> None:
+    refusal = crud_mock["other_build"].return_value
+    assert refusal is not None
+
+    def other_build(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/{OTHER_BUILD_CHUNK}"):
+            return httpx.Response(
+                200, content=b"/* old */", headers={**CRUD, "Content-Type": "text/javascript"}
+            )
+        return refusal
+
+    crud_mock["other_build"].side_effect = other_build
+    app = create_app(load(frontend_dir=dist))
+    with TestClient(app, base_url="https://testserver", client=CLIENT) as client:
+        response = client.get(f"/assets/{OTHER_BUILD_CHUNK}")
+        assert response.status_code == 200
+        assert response.text == "/* old */"
+        assert response.headers["cache-control"] == IMMUTABLE
+        assert response.headers["content-type"].startswith("text/javascript")
+        # The API refuses a back-office chunk of any build: still the edge's 404.
         assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404

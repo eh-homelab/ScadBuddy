@@ -1,4 +1,18 @@
+import { recordFrontendFailure } from './frontendFailures'
+
 const KEY = 'scadbuddy:stale-chunk-reload'
+
+/** Whether this page has started the stale-chunk reload: it is going away. */
+let reloading = false
+
+/**
+ * #8684 — true once `installStaleChunkReload` has started a reload. Vite then resolves the
+ * failed import with `undefined`, so the page's loader throws a TypeError; `lazyRetry`
+ * waits for the reload instead of handing that to the page's error boundary.
+ */
+export function isReloading(): boolean {
+  return reloading
+}
 
 /** A message naming the module that failed: an absolute URL or a `.js` path. */
 const NAMES_A_URL = /\w+:\/\/|\.js\b/
@@ -58,10 +72,17 @@ export function installStaleChunkReload(
   reload: () => void = () => target.location.reload(),
   build: string = import.meta.url,
 ): () => void {
+  reloading = false
   const onPreloadError = (event: Event) => {
     if (isOptional(event)) return
-    if (read(target) === build) return
-    if (!write(target, build)) return
+    const error = (event as Event & { payload?: unknown }).payload
+    const chunk = (recovery: string, keep = false) =>
+      recordFrontendFailure('frontend.chunk_load_failed', error, { 'scadbuddy.recovery': recovery }, { keep })
+    if (read(target) === build) return chunk('reload_spent')
+    if (!write(target, build)) return chunk('no_storage')
+    // #8684: kept for the reloaded page to send, as this page's batch goes with it.
+    chunk('reload', true)
+    reloading = true
     event.preventDefault()
     reload()
   }

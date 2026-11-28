@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installStaleChunkReload, loadOptionalChunk } from './staleChunks'
+import { installStaleChunkReload, isReloading, loadOptionalChunk } from './staleChunks'
 
 const TRACING = /\/tracing-[\w-]+\.js/
 
@@ -118,6 +118,39 @@ describe('installStaleChunkReload', () => {
     expect(other.defaultPrevented).toBe(true)
     rejectImport(new Error('blocked'))
     await pending
+  })
+
+  const ORDER_PAGE = 'Failed to fetch dynamically imported module: https://x.test/assets/OrderPage-Cq-4JpkE.js'
+  const kept = () => JSON.parse(sessionStorage.getItem('scadbuddy:frontend-failures') || '[]') as Array<{
+    name: string
+    attributes: Record<string, unknown>
+  }>
+
+  it('says a reload is on its way, so a page waits for it instead of failing (#8684)', () => {
+    load('old')
+    expect(isReloading()).toBe(false)
+    preloadError(ORDER_PAGE)
+    expect(isReloading()).toBe(true)
+    load('old')
+    expect(isReloading()).toBe(false)
+  })
+
+  it('keeps each failed chunk for the traces, with what was done about it (#8684)', () => {
+    const reload = load('old')
+    preloadError(ORDER_PAGE)
+    load('old', reload)
+    preloadError(ORDER_PAGE)
+    expect(kept().map((failure) => [failure.name, failure.attributes['scadbuddy.recovery'], failure.attributes['scadbuddy.chunk']])).toEqual([
+      ['frontend.chunk_load_failed', 'reload', '/assets/OrderPage-Cq-4JpkE.js'],
+      ['frontend.chunk_load_failed', 'reload_spent', '/assets/OrderPage-Cq-4JpkE.js'],
+    ])
+  })
+
+  it('does not trace an optional chunk the page does without', () => {
+    load('old')
+    void loadOptionalChunk(() => new Promise<never>(() => undefined), TRACING)
+    preloadError('Failed to fetch dynamically imported module: https://x.test/assets/tracing-AbC123.js')
+    expect(kept()).toEqual([])
   })
 })
 
