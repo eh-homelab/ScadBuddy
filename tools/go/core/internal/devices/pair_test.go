@@ -134,6 +134,11 @@ func TestDelegateListsThePersonsDevices(t *testing.T) {
 	expectStatus(t, got, 200)
 	expect(t, len(got.body["devices"].([]any)), 0)
 	expectStatus(t, h.do("GET", "/api/v1/devices", agent, ""), 422)
+	// A person's on_behalf_of names no one: they list their own devices only.
+	you := h.person("user:i#you")
+	got = h.do("GET", "/api/v1/devices?on_behalf_of=user:i%23me", you, "")
+	expectStatus(t, got, 200)
+	expect(t, len(got.body["devices"].([]any)), 0)
 	expectStatus(t, h.do("GET", "/api/v1/devices?on_behalf_of=user:i%23me", h.service("render", "api"), ""), 403)
 }
 

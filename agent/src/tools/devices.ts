@@ -25,6 +25,8 @@ const DEFAULT_TIMEOUT_S = 60
 const MAX_TIMEOUT_S = 120
 /** How long past a call's deadline a wait goes on, for core to end the call. */
 const MARGIN_MS = 15_000
+/** A call's budget past its wait: the margin, the last read of the call and its read. */
+const BUDGET_MS = 2 * MARGIN_MS
 
 const SOURCE =
   "a paired device's answer (the person's phone app): tag records, codes and event data that anyone holding the tag or the code could have written"
@@ -192,7 +194,7 @@ export const deviceTools = [
       'each waits up to timeout_s for the user and answers `{call_id, outcome, result, events, read}`: `events` ' +
       'are what the device saw on the way (tag_found, tag_progress, tag_lost), `result` holds `read_id`, and ' +
       '`read` is the read as a pointer (`blob_key`, `media_type`, `uid`, `tech`, `complete`), never its bytes. ' +
-      'nfc.write writes NDEF records (`args.records`) and never a Bambu tag. It needs a human approval: it ' +
+      'nfc.write is not a read: it changes the tag, writing NDEF records (`args.records`), and never a Bambu tag. It needs a human approval: it ' +
       'answers `status: pending_approval` with `call_id` and `pending_action_id`, and nothing is written until ' +
       'the user approves it in the ScadBuddy UI and device_call_confirm sends it. 409 `offline`: the app is not ' +
       'open. 422 `method_not_announced`. 413 or 422 `args_too_large`: no call was made. 504: the call ended at ' +
@@ -215,12 +217,13 @@ export const deviceTools = [
         .describe('How long the device has to answer, in seconds'),
     }),
     // The read methods. nfc.write is held by core for a person's approval (above) and needs the
-    // caller's outward tier, checked in the handler.
+    // caller's outward tier, checked in the handler. So /mcp shows readOnlyHint for every call,
+    // and the description says plainly that an nfc.write changes a tag.
     risk: 'read',
     source: SOURCE,
     routes: [],
     title: ({ method }) => `Call ${method} on a device`,
-    waitsMs: ({ timeout_s }) => timeout_s * 1000 + MARGIN_MS,
+    waitsMs: ({ timeout_s }) => timeout_s * 1000 + BUDGET_MS,
     handler: async ({ device_id, method, args, timeout_s }, ctx) => {
       if (method === 'nfc.write' && !hasTier(ctx.principal, 'outward')) {
         throw new ToolError(
@@ -261,7 +264,7 @@ export const deviceTools = [
     approval: 'none',
     source: SOURCE,
     routes: [],
-    waitsMs: () => MAX_TIMEOUT_S * 1000 + MARGIN_MS,
+    waitsMs: () => MAX_TIMEOUT_S * 1000 + BUDGET_MS,
     handler: async ({ call_id }, ctx) => {
       const answer = await deviceClient(ctx.backend).POST('/api/v1/devices/calls/{id}/confirm', {
         params: { path: { id: call_id } },

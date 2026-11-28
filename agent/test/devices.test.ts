@@ -169,6 +169,26 @@ describe('device tools', () => {
     expect(firstText(done)).toMatchObject({ call_id: CALL, method: 'nfc.write', outcome: 'done', result: { written: true } })
   })
 
+  it('device_call names a 504 timeout, and device_call_confirm names a denied approval', async () => {
+    server.use(
+      http.post(`${BACKEND}/api/v1/devices/${DEVICE}/calls`, () =>
+        HttpResponse.json(
+          { status: 504, detail: 'The call ended at its deadline: timeout.', reason: 'timeout', call_id: CALL },
+          { status: 504 },
+        ),
+      ),
+      http.post(`${BACKEND}/api/v1/devices/calls/${CALL}/confirm`, () =>
+        HttpResponse.json({ status: 409, detail: 'The call was not approved: denied.', reason: 'approval_denied' }, { status: 409 }),
+      ),
+    )
+    const timedOut = await runTool(tool('device_call'), { device_id: DEVICE, method: 'code.scan', timeout_s: 1 }, ctx())
+    expect(timedOut.isError).toBe(true)
+    expect(text(timedOut)).toContain('HTTP 504, timeout')
+    const denied = await runTool(tool('device_call_confirm'), { call_id: CALL }, ctx())
+    expect(denied.isError).toBe(true)
+    expect(text(denied)).toContain('HTTP 409, approval_denied')
+  })
+
   it('device_call refuses an nfc.write from a caller without the outward tier, and calls nothing', async () => {
     const got = await runTool(tool('device_call'), { device_id: DEVICE, method: 'nfc.write', args: { records: [] } }, ctx('write'))
     expect(got.isError).toBe(true)
