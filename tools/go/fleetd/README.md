@@ -175,7 +175,9 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
   the dir's login (`POST /leases`, which answers the row's current login), because another
   machine's refresh may have rotated the refresh token. When that is a login the dir did not
   have, fleetd installs it and sends no failure. Otherwise it sends the failure. When core
-  cannot be reached, the failure waits up to 10 minutes, then goes out.
+  answers another row (it no longer holds the dir's use), fleetd installs nothing, releases
+  that answer, treats the use as ended and sends the failure. When core cannot be reached, the
+  failure waits up to 10 minutes, then goes out.
 - A shared use's permanent failure carries `holds_sha256`, the SHA-256 of the refresh token in
   the dir. Core disables the row only when that is the stored login's (else 409 `stale-copy`,
   which fleetd logs and drops).
@@ -250,7 +252,8 @@ stored login, the new login is of the same account, ends later, and ends within 
   it adopts the dir's login again when that is the pool's (the file is kept), and installs a
   login only in a dir with none.
 - **409 `older-login`** on a shared write-back: another machine refreshed the login. fleetd asks
-  core for the stored login and installs it.
+  core for the stored login and installs it, only while the dir still holds the login fleetd
+  read. With `--no-rotate` fleetd installs nothing: it logs this once and keeps the dir's login.
 - **409 `leased-elsewhere`** on a shared write-back: a machine leases the row now, and only its
   write-backs count. fleetd logs it once and keeps the dir's login.
 - **409 `another-account`** or **422 `account-changed`** on a write-back: a person logged the dir

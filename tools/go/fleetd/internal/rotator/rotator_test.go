@@ -915,6 +915,29 @@ func TestAnOlderSharedLoginGetsTheStoredOne(t *testing.T) {
 	if st := e.state0(); st.Lease.StoredSHA != refreshSHA([]byte(newRefreshed)) {
 		t.Errorf("state %+v", st)
 	}
+	// The installed login is the one fleetd knows: the next step sends no write-back of it.
+	e.core.reset()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), nil)
+}
+
+// With --no-rotate, a write-back core does not take (older-login) is sent once, not at every
+// step, and the dir keeps its login.
+func TestNoRotateOlderSharedLoginIsSentOnce(t *testing.T) {
+	e := sharedEnv(t)
+	e.opts.NoRotate = true
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("PUT /leases/new", answer{status: 409, reason: "older-login"}, answer{status: 409, reason: "older-login"})
+	time.Sleep(10 * time.Millisecond)
+	refreshed := `{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b"}`
+	e.setLogin(refreshed)
+	r.Step(context.Background(), e.rows())
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"PUT /leases/new"})
+	if e.login() != refreshed {
+		t.Fatalf("file %s", e.login())
+	}
 }
 
 // sharedEnv is a machine whose dir has a shared use of "new", whose login is in the dir.
@@ -982,6 +1005,32 @@ func TestAnAuthFailureFetchesThePoolsLoginFirst(t *testing.T) {
 		ev := e.core.bodies("POST /events")[0].body
 		if ev["kind"] != "permanent" || ev["holds_sha256"] != refreshSHA([]byte(newLogin)) {
 			t.Errorf("event %v", ev)
+		}
+	})
+	// Core no longer holds the dir's use and answers another row: fleetd installs nothing,
+	// releases that answer, treats the use as lost, and sends the failure of the old row. The
+	// lost use then adopts the dir's own login again, by its hash.
+	t.Run("another row", func(t *testing.T) {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.leases = []string{"third"}
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases", "DELETE /leases/third", "POST /events", "POST /leases"})
+		if e.login() != newLogin {
+			t.Fatalf("file %s", e.login())
+		}
+		ev := e.core.bodies("POST /events")[0].body
+		if ev["credential_id"] != "new" || ev["kind"] != "permanent" {
+			t.Errorf("event %v", ev)
+		}
+		leases := e.core.bodies("POST /leases")
+		if leases[0].body["holds_sha256"] != nil || leases[1].body["holds_sha256"] != refreshSHA([]byte(newLogin)) {
+			t.Errorf("leases %v", leases)
+		}
+		if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "new" {
+			t.Errorf("state %+v", st)
 		}
 	})
 	t.Run("core down", func(t *testing.T) {

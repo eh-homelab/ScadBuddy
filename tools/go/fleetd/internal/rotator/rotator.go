@@ -427,10 +427,9 @@ func (r *Rotator) upkeep(ctx context.Context, d *dir) {
 		if err != nil {
 			return
 		}
-		if !r.writeBack(ctx, d, login) {
+		if !r.writeBack(ctx, d, login, stamp) {
 			return
 		}
-		d.stamp = stamp
 	}
 	if d.st.Lease == nil || d.st.Lease.Shared || (!d.needRenew && r.now().Sub(d.lastExtend) < RenewEvery) {
 		return
@@ -448,12 +447,13 @@ func (r *Rotator) upkeep(ctx context.Context, d *dir) {
 	}
 }
 
-// writeBack sends the live login to the row the dir leases or uses, and says whether it is
-// done with this login: core took it, or core holds a newer one, which fleetd installed.
-func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage) bool {
+// writeBack sends the live login (whose file stamp is stamp) to the row the dir leases or uses,
+// and says whether it is done with this login: core took it, or core holds a newer one, which
+// fleetd installed. When it is done, d.stamp is the file's stamp now.
+func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage, stamp claudecreds.LoginStamp) bool {
 	if d.st.Lease.Shared && d.st.Lease.StoredSHA == "" {
 		// fleetd does not know the stored login (an older state file): fetch it first.
-		return r.refetch(ctx, d, "the stored login was not known")
+		return r.newerLogin(ctx, d, login, stamp, "the stored login was not known")
 	}
 	c, cancel := context.WithTimeout(ctx, WriteBackTimeout)
 	epoch, err := r.o.Core.WriteBack(c, d.st.Lease.Held, login, d.st.Lease.StoredSHA)
@@ -468,18 +468,20 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage) 
 			d.st.Lease.Epoch = epoch
 		}
 		d.save()
+		d.stamp = stamp
 		return true
 	case gone(err):
 		r.leaseLost(d)
 	case reasonOf(err) == "older-login":
 		// Another machine wrote a newer login of this row (it refreshed it): install that one.
-		return r.refetch(ctx, d, "core holds a newer login of the row")
+		return r.newerLogin(ctx, d, login, stamp, "core holds a newer login of the row")
 	case reasonOf(err) == "leased-elsewhere":
 		// A machine leases the row now: only its write-backs are taken. The dir keeps its login.
 		d.once("leased-elsewhere-"+d.st.Lease.CredentialID, func() {
 			slog.Warn("fleetd: a machine leases the shared login now, so core takes no write-back from this dir; the dir keeps its login",
 				"config_dir", d.path, "credential", d.st.Lease.CredentialID)
 		})
+		d.stamp = stamp
 		return true
 	case reasonOf(err) == "another-account", reasonOf(err) == "account-changed":
 		// A person logged the dir in to another account: that login is theirs.
@@ -495,9 +497,27 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage) 
 	return false
 }
 
+// newerLogin fetches the row's stored login for a write-back that core did not take. With
+// --no-rotate fleetd installs nothing: it logs that once and is done with this login, so the
+// same write-back is not sent at every step.
+func (r *Rotator) newerLogin(ctx context.Context, d *dir, login json.RawMessage, stamp claudecreds.LoginStamp, why string) bool {
+	if r.o.NoRotate {
+		d.once("no-rotate-newer-"+d.st.Lease.CredentialID, func() {
+			slog.Warn("fleetd: core did not take the dir's login, and with --no-rotate fleetd installs none; the dir keeps its login",
+				"config_dir", d.path, "credential", d.st.Lease.CredentialID, "why", why)
+		})
+		d.stamp = stamp
+		return true
+	}
+	return r.refetch(ctx, d, why, login)
+}
+
 // refetch asks core again for the dir's login (the row's current one) and installs it when it
-// is not the one in the dir. It says whether that finished: the dir holds the pool's login now.
-func (r *Rotator) refetch(ctx context.Context, d *dir, why string) bool {
+// is not the one in the dir, and only while the dir still holds held (when given). It says
+// whether that finished: the dir holds the pool's login of its own row now. When core answers
+// another row, core no longer holds the dir's use: fleetd releases that answer and treats the
+// use as lost (a move to another row goes only through the rotation path).
+func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.RawMessage) bool {
 	if d.st.Lease == nil || r.o.NoRotate {
 		return false
 	}
@@ -516,13 +536,29 @@ func (r *Rotator) refetch(ctx context.Context, d *dir, why string) bool {
 		return false
 	}
 	r.ok()
+	if ans.Lease.CredentialID != d.st.Lease.CredentialID {
+		slog.Warn("fleetd: asked again for the dir's login, core answered another row; fleetd installs nothing and treats the dir's use as ended",
+			"config_dir", d.path, "credential", d.st.Lease.CredentialID, "answered", ans.Lease.CredentialID)
+		r.release(ctx, d, ans.Lease.Held)
+		r.leaseLost(d)
+		return false
+	}
 	stored := refreshSHA(ans.Lease.Login)
 	if fileHolds(d.path, ans.Lease.Login) {
 		r.take(d, ans.Lease, stored)
 		_, d.stamp, _ = claudecreds.LoginChanged(d.path, claudecreds.LoginStamp{})
 		return true
 	}
-	stamp, err := install(ctx, d.path, ans.Lease.Login, nil)
+	var keep func() error
+	if held != nil {
+		keep = func() error {
+			if !fileHolds(d.path, held) {
+				return errors.New("the dir's login changed since fleetd read it")
+			}
+			return nil
+		}
+	}
+	stamp, err := install(ctx, d.path, ans.Lease.Login, keep)
 	if err != nil {
 		slog.Warn("fleetd: installing the pool's login failed", "config_dir", d.path, "err", err)
 		return false
@@ -574,7 +610,7 @@ func (r *Rotator) checkAuth(ctx context.Context, d *dir) {
 		return
 	}
 	before, _ := claudecreds.ReadLogin(d.path)
-	if !r.refetch(ctx, d, "an authentication failure") {
+	if !r.refetch(ctx, d, "an authentication failure", before) {
 		if d.st.Lease == nil || r.now().Sub(d.authSince) >= AuthCheckMax {
 			send()
 		}
