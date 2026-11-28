@@ -175,8 +175,9 @@ def _loaded_untyped(ams_id: int, tray: AmsTray) -> bool:
 
 
 def _untyped_colour(raw: str | None) -> str | None:
-    """An untyped tray's ``tray_color``: all zeros is the printer's "no colour set"."""
-    return None if raw is None or not raw.strip("0#") else raw
+    """An untyped tray's ``tray_color``: ``00000000`` (black with alpha 0) is the
+    printer's "no colour set". A six-digit ``000000`` is black, a colour."""
+    return None if raw is None or raw.strip().removeprefix("#") == "00000000" else raw
 
 
 def untyped_trays(status: PrinterStatus) -> list[SeenTray]:

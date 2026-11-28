@@ -239,6 +239,13 @@ def tray_fingerprint(material: str | None, colour: str | None) -> str:
     return f"{(material or '').strip().upper()}|{part}"
 
 
+def untyped_fingerprint(stored: str) -> bool:
+    """A ``tray_fingerprint`` with no material: the spool was placed in a tray that showed
+    no type (#8661). When the owner sets the type on the printer later, the tray shows a new
+    fingerprint, and the spool still holds the tray (`FilamentInventory.holder_by_link`)."""
+    return stored.startswith("|")
+
+
 class _Keys:
     """The open tag bindings and the tray placements, read once."""
 
@@ -275,9 +282,14 @@ class _Keys:
         if tray.tag_uid is not None and tray.tag_uid in self.by_tag_uid:
             return self.by_tag_uid[tray.tag_uid], "tag"
         fingerprint = tray_fingerprint(tray.material, tray.rgba or tray.colour)
-        for spool_id, stored in self.placed.get((printer_id, tray.ams_id, tray.tray_id), []):
+        placed = self.placed.get((printer_id, tray.ams_id, tray.tray_id), [])
+        for spool_id, stored in placed:
             if stored == fingerprint:
                 return spool_id, "link"
+        if tray.tray_uuid is None and tray.tag_uid is None:
+            for spool_id, stored in placed:
+                if untyped_fingerprint(stored):
+                    return spool_id, "link"
         return None, None
 
 
@@ -314,18 +326,20 @@ class FilamentInventory:
     def holder_by_link(conn: Conn, printer_id: UUID, seen: SeenTray) -> UUID | None:
         """`holder_on`'s second look only: the spool placed at the tray whose
         ``tray_fingerprint`` equals the tray's. For a caller that looked the keys up already
-        (`filament/capture.py`, through `tags.seen_on`)."""
+        (`filament/capture.py`, through `tags.seen_on`). When none equals it and the tray
+        has no keys, the spool placed at the tray whose fingerprint has no material
+        (`untyped_fingerprint`, #8661): the owner set the type of the tray after the spool
+        was placed. Capture then stores the new fingerprint (`capture.reconcile`). A report
+        that shows the tray empty in between unloads the spool, so a swap does not hide."""
+        fingerprint = tray_fingerprint(seen.material, seen.rgba or seen.colour)
+        keyless = seen.tray_uuid is None and seen.tag_uid is None
         placed = conn.execute(
             "SELECT s.id FROM filament_spools s JOIN filament_locations l ON l.id = s.location_id"
             " WHERE l.printer_id = %s AND l.ams_id = %s AND l.tray_id = %s"
-            " AND l.archived_at IS NULL AND s.archived_at IS NULL AND s.tray_fingerprint = %s"
-            " ORDER BY s.updated_at DESC, s.id LIMIT 1",
-            (
-                printer_id,
-                seen.ams_id,
-                seen.tray_id,
-                tray_fingerprint(seen.material, seen.rgba or seen.colour),
-            ),
+            " AND l.archived_at IS NULL AND s.archived_at IS NULL"
+            " AND (s.tray_fingerprint = %s OR (%s AND starts_with(s.tray_fingerprint, '|')))"
+            " ORDER BY s.tray_fingerprint = %s DESC, s.updated_at DESC, s.id LIMIT 1",
+            (printer_id, seen.ams_id, seen.tray_id, fingerprint, keyless, fingerprint),
         ).fetchone()
         if placed is None:
             return None

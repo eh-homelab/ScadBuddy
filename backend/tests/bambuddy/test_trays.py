@@ -317,6 +317,14 @@ def test_an_untyped_tray_keeps_a_colour_set_on_the_printer() -> None:
     assert (seen.colour, seen.rgba) == ("#FF0000", "#FF0000FF")
 
 
+def test_only_eight_zeros_is_no_colour_on_an_untyped_tray() -> None:
+    """``00000000`` is "no colour set"; a six-digit ``000000`` is black."""
+    (seen,) = untyped_trays(_native_status(_untyped(tray_color="000000")))
+    assert (seen.colour, seen.rgba) == ("#000000", "#000000FF")
+    (unset,) = untyped_trays(_native_status(_untyped(tray_color="#00000000")))
+    assert unset.colour is None and unset.rgba is None
+
+
 def test_an_untyped_tray_that_feeds_is_loading() -> None:
     """With the bit set, an untyped tray between SPOOL and STEADY is no news either."""
     assert loading_trays(_native_status(_untyped(state=5))) == {(0, 1)}

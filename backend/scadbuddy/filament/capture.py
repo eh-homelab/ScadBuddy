@@ -59,6 +59,7 @@ from scadbuddy.filament.inventory import (
     _ADDED_SORT,
     FilamentInventory,
     FoundBy,
+    tray_fingerprint,
     try_tray_lock,
 )
 from scadbuddy.filament.locations import LocationStore, NoAmsKindError
@@ -400,6 +401,22 @@ def _book_load(
     return CaptureResult(loaded=1, readings=1)
 
 
+def _refingerprint(
+    conn: Conn, spool: UUID, place: UUID, seen: SeenTray, *, actor: str, at: datetime
+) -> None:
+    """Store what ``seen`` shows as the fingerprint of ``spool``, which holds the tray by
+    a fingerprint with no material (`inventory.untyped_fingerprint`, #8661): the owner set
+    the tray's type after the spool was placed. The spool stays in ``place``."""
+    stored = conn.execute(
+        "SELECT tray_fingerprint FROM filament_spools WHERE id = %s", (spool,)
+    ).fetchone()
+    if stored is None or stored["tray_fingerprint"] is None:
+        return
+    if stored["tray_fingerprint"] == tray_fingerprint(seen.material, seen.rgba or seen.colour):
+        return
+    FilamentInventory.place_on(conn, spool, place, seen, actor=actor, at=at)
+
+
 def reconcile(
     conn: Conn, printer_id: str, report: Mapping[str, Any], seen_at: datetime, *, actor: str
 ) -> CaptureResult:
@@ -463,6 +480,9 @@ def reconcile(
                 )
                 loaded = True
                 loaded_now.add(holder)
+        if holder is not None and seen is not None and not loaded and found_by == "link":
+            assert place is not None
+            _refingerprint(conn, holder, place, seen, actor=actor, at=seen_at)
         if (
             holder is not None
             and seen is not None

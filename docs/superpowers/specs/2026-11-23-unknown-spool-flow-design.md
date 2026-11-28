@@ -124,7 +124,11 @@ no RFID key whose presence bit says a spool is there and whose state is a loaded
 `note_unknown`, so it gets a row with the material `""` and no colour, and a spool linked to
 it stays in it. With no presence bit, such a tray does not count: the state alone does not
 tell an empty tray from a full one. `_filled`, which the print mapping and the SB tray
-resolution read, still needs a `tray_type`.
+resolution read, still needs a `tray_type`. The resolve places the spool with the
+fingerprint `|` (no material). When the owner sets the type later, the spool at that tray
+whose fingerprint has no material still holds the tray, and capture stores the new
+fingerprint. So the tray is not asked about again. A report that shows the tray empty in
+between unloads the spool first.
 
 ### API
 

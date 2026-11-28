@@ -417,23 +417,57 @@ def test_an_emptied_untyped_tray_loses_its_row(pg_pool: PgPool) -> None:
     assert _rows(pg_pool, pid) == []
 
 
+def _resolve_untyped(pool: PgPool, pid: str) -> UUID:
+    """#8661's untyped tray, noted and then resolved to a new spool."""
+    _advance(pool, pid, _untyped_report())
+    (row,) = _rows(pool, pid)
+    spool = _spool(pool)
+    filament = SimpleNamespace(inventory=FilamentInventory(pool), spools=FilamentSpoolStore(pool))
+    body = ResolveInput(
+        tray_id=row.id, spool_id=spool, net_weight_g=900, seen_at=row.seen_at, actor="t"
+    )
+    resolve_unknown_tray(cast(Any, filament), pool, body)
+    assert _rows(pool, pid) == []
+    assert _row(pool, spool)["tray_fingerprint"] == "|"
+    return spool
+
+
 def test_a_spool_linked_to_an_untyped_tray_stays_in_it(pg_pool: PgPool) -> None:
     """The resolve takes a row with no material and places the spool by the tray's
     fingerprint. A later report that changes the tray but not what it shows finds the
     spool there: no unload, and no new row."""
     pid, _ = _printer(pg_pool)
-    _advance(pg_pool, pid, _untyped_report())
-    (row,) = _rows(pg_pool, pid)
-    spool = _spool(pg_pool)
-    filament = SimpleNamespace(
-        inventory=FilamentInventory(pg_pool), spools=FilamentSpoolStore(pg_pool)
-    )
-    body = ResolveInput(
-        tray_id=row.id, spool_id=spool, net_weight_g=900, seen_at=row.seen_at, actor="t"
-    )
-    resolve_unknown_tray(cast(Any, filament), pg_pool, body)
-    assert _rows(pg_pool, pid) == []
+    spool = _resolve_untyped(pg_pool, pid)
     _advance(pg_pool, pid, _untyped_report(remain=-1), T0 + timedelta(minutes=1))
     assert _rows(pg_pool, pid) == []
     assert _events(pg_pool, spool, "unloaded") == []
     assert _row(pg_pool, spool)["location_id"] == _tray_place(pg_pool, pid, 2, 1)
+
+
+def test_a_type_set_on_a_resolved_untyped_tray_keeps_its_spool(pg_pool: PgPool) -> None:
+    """The owner sets PLA and a colour on the tray after the resolve. The spool placed with
+    no material still holds the tray: no unload, no new row, and it takes the new
+    fingerprint."""
+    pid, _ = _printer(pg_pool)
+    spool = _resolve_untyped(pg_pool, pid)
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF")
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
+    assert _rows(pg_pool, pid) == []
+    assert _events(pg_pool, spool, "unloaded") == []
+    row = _row(pg_pool, spool)
+    assert row["location_id"] == _tray_place(pg_pool, pid, 2, 1)
+    assert row["tray_fingerprint"] == "PLA|#FF0000FF"
+
+
+def test_an_empty_report_before_the_type_unloads_the_untyped_spool(pg_pool: PgPool) -> None:
+    """A report that shows the tray empty unloads the spool, so a spool swapped in with a
+    type set is a new unknown tray, not the old spool."""
+    pid, _ = _printer(pg_pool)
+    spool = _resolve_untyped(pg_pool, pid)
+    _advance(pg_pool, pid, _untyped_report("1fdff", state=10), T0 + timedelta(minutes=1))
+    assert len(_events(pg_pool, spool, "unloaded")) == 1
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF")
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=2))
+    (row,) = _rows(pg_pool, pid)
+    assert row.material == "PLA" and row.colour_rgba == "#FF0000FF"
+    assert _row(pg_pool, spool)["location_id"] != _tray_place(pg_pool, pid, 2, 1)

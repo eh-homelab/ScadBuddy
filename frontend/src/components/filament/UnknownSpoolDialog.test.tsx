@@ -62,9 +62,15 @@ describe('UnknownSpoolDialog (#7143)', () => {
   })
 
   it('names the material the printer reports', async () => {
-    const { dialog } = await show()
+    const { dialog } = await show({ colour_rgba: '#FF0000FF' })
     const description = within(dialog).getByText('The printer reports').parentElement!
     expect(within(description).getByText('PLA')).toBeInTheDocument()
+    // The order reads "The printer reports [swatch] PLA".
+    expect([...description.children].map((child) => child.getAttribute('data-testid') ?? child.textContent).slice(0, 3)).toEqual([
+      'The printer reports',
+      'rgba-swatch',
+      'PLA',
+    ])
     expect(within(dialog).queryByText(/No material reported/)).not.toBeInTheDocument()
   })
 
