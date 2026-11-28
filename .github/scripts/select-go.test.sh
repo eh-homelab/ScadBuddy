@@ -45,6 +45,7 @@ expect true  backend/tests/fixtures/subject-vectors.json
 expect true  backend/tests/fixtures/approval-hash-vectors.json
 expect true  backend/tests/fixtures/response-hash-vectors.json
 expect true  backend/tests/fixtures/pending-input-vectors.json
+expect true  backend/tests/fixtures/device-assertion-vectors.json
 expect true  test-fixtures/filament/tag-uid-vectors.json
 expect false test-fixtures/filament/tag-uid-vectors.jsonx
 expect false agent/test/fixtures/secret-vectors.json

@@ -42,7 +42,7 @@ func modelKind(ctx context.Context, tx pgx.Tx, cat Catalog, code string, by Acto
 	if err != nil {
 		return "", err
 	}
-	if err := rewriteDerived(ctx, tx, cat, set, []string{id}); err != nil {
+	if _, err := rewriteDerived(ctx, tx, cat, set, []string{id}); err != nil {
 		return "", err
 	}
 	_, _, res, _ := derived(cat, set.chain(id))

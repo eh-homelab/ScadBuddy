@@ -319,6 +319,42 @@ func TestItemCreateCarriesProperties(t *testing.T) {
 	}
 }
 
+// A PATCH body's "properties": null, decoded as the route decodes it, sends no patch
+// (models.py InventoryItemPatch, #8256, #8724): the item keeps its properties, and with no
+// other field it is not written and no property event is sent.
+func TestAPropertiesNullPatchSendsNothing(t *testing.T) {
+	f := newFixture(t)
+	strictKind(f)
+	made := f.call("inventory.ItemCreate", 201, nil,
+		map[string]any{"kind_id": "strict", "name": "Bolt", "properties": map[string]any{"material": "steel"}})
+	ctx := context.Background()
+	updated := func() string {
+		var at string
+		if err := f.pool.QueryRow(ctx, `SELECT updated_at::text FROM items WHERE id = $1::uuid`, id(made)).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	before := updated()
+	got := f.call("inventory.ItemUpdate", 200, p("item_id", id(made)), map[string]any{"properties": nil})
+	if fmt.Sprint(got["missing_properties"]) != "[]" {
+		t.Fatalf("%v", got)
+	}
+	if after := updated(); after != before {
+		t.Fatalf(`"properties": null wrote the item: %s, then %s`, before, after)
+	}
+	for sql, want := range map[string]int{
+		`SELECT count(*) FROM entity_properties p JOIN entities e ON e.id = p.entity_id
+			WHERE e.ref = $1 AND p.key = 'material' AND p.value = '"steel"'`: 1,
+		`SELECT count(*) FROM events WHERE kind = 'entity_property.changed' AND payload->>'ref' = $1`: 1,
+	} {
+		var n int
+		if err := f.pool.QueryRow(ctx, sql, id(made)).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: %d %v, want %d", sql, n, err, want)
+		}
+	}
+}
+
 func TestAMissingPropertyIsAnAnswerNotAFailure(t *testing.T) {
 	f := newFixture(t)
 	strictKind(f)

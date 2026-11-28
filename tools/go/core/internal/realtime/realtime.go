@@ -549,7 +549,8 @@ func (x *session) frame(ctx context.Context, m message) error {
 	// read once. MaxFrameChars bounds how many items a frame holds.
 	allowed := map[string]bool{}
 	for _, t := range requested.Items {
-		// A device follows its own topic only, and a person a device call's only when it
+		// A device follows its own topic and, while it may answer tasks, the task topics
+		// (device.go); a person a device call's only when it
 		// owns the device or made the call (device.go). Each call topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
 		if kind == "subscribe" && t.Kind == 's' && callTopic.MatchString(t.Str) {

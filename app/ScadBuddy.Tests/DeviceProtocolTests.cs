@@ -314,4 +314,103 @@ public class DeviceProtocolTests
 		Assert.Equal("""{"foreground":true}""", DeviceProtocol.Heartbeat(true));
 		Assert.Equal("""{"foreground":false}""", DeviceProtocol.Heartbeat(false));
 	}
+
+	// #8263: the catch-up on the calls sent while the socket was down.
+
+	[Fact]
+	public void TheSubscribedForTheDevicesTopicStartsACatchUp()
+	{
+		Assert.Same(Frame.Subscribed, DeviceProtocol.Parse($$"""{"type":"subscribed","topics":["device:{{Device}}"],"last":"9"}""", Device));
+		Assert.Same(Frame.Subscribed, DeviceProtocol.Parse($$"""{"type":"subscribed","topics":["tasks","device:{{Device}}"]}""", Device));
+	}
+
+	[Theory]
+	[InlineData("""{"type":"subscribed","topics":["tasks"]}""")]
+	[InlineData("""{"type":"subscribed","topics":["device:0f6a2b1c-0000-4000-8000-000000000002"]}""")]
+	[InlineData("""{"type":"subscribed","topics":[7]}""")]
+	[InlineData("""{"type":"subscribed","topics":"device:0f6a2b1c-0000-4000-8000-000000000001"}""")]
+	[InlineData("""{"type":"subscribed"}""")]
+	[InlineData("""{"type":"error","message":"unknown topics: ['tasks']"}""")]
+	public void AnotherSubscribedStartsNone(string frame) => Assert.Same(Frame.Ignored, DeviceProtocol.Parse(frame, Device));
+
+	const string Call2 = "5d1e7c2a-0000-4000-8000-0000000000bb";
+
+	[Fact]
+	public void TheOpenCallsAreCallRequestsInTheirOrder()
+	{
+		var calls = DeviceProtocol.OpenCallsOf($$"""
+			{"calls":[
+			{"call":"{{Call}}","device":"{{Device}}","method":"nfc.read","args":{},"deadline":"2026-11-27T12:01:00Z"},
+			{"call":"{{Call2}}","device":"{{Device}}","method":"nfc.write","args":{"records":[{"recordType":"empty"}]},"deadline":"2026-11-27T12:02:00Z"}]}
+			""", Device);
+		Assert.NotNull(calls);
+		Assert.Equal([Call, Call2], calls.Select(c => c.Call));
+		Assert.Equal("nfc.write", calls[1].Method);
+		Assert.Equal("""{"records":[{"recordType":"empty"}]}""", calls[1].Args.ToJsonString());
+		Assert.Equal(new DateTimeOffset(2026, 11, 27, 12, 2, 0, TimeSpan.Zero), calls[1].Deadline);
+		// A call the socket brought has the same id: the seen ids keep it from running twice.
+		Assert.Equal(((CallRequest)DeviceProtocol.Parse(Requested(Device), Device)).Call, calls[0].Call);
+		Assert.Equal("/api/v1/devices/calls/open", DeviceProtocol.OpenCallsPath);
+	}
+
+	[Fact]
+	public void AnOpenCallThatIsNotOneIsLeftOut()
+	{
+		var calls = DeviceProtocol.OpenCallsOf($$"""
+			{"calls":[
+			{"call":"{{Call}}","device":"{{Other}}","method":"nfc.read","args":{},"deadline":"2026-11-27T12:01:00Z"},
+			{"call":"{{Call}}","device":"{{Device}}","method":"location.get","args":{},"deadline":"2026-11-27T12:01:00Z"},
+			{"call":1,"device":"{{Device}}"},
+			{"call":"{{Call}}","device":"{{Device}}","method":"nfc.read","args":"x","deadline":"2026-11-27T12:01:00Z"},
+			7,
+			{"call":"{{Call2}}","device":"{{Device}}","method":"code.scan","args":{},"deadline":"2026-11-27T12:01:00Z"}]}
+			""", Device);
+		Assert.Equal([Call2], calls!.Select(c => c.Call));
+		Assert.Empty(DeviceProtocol.OpenCallsOf("""{"calls":[]}""", Device)!);
+	}
+
+	[Theory]
+	[InlineData("{")]
+	[InlineData("[]")]
+	[InlineData("""{"calls":{}}""")]
+	[InlineData("<html>")]
+	public void AnAnswerThatIsNoListIsNull(string answer) => Assert.Null(DeviceProtocol.OpenCallsOf(answer, Device));
+
+	[Theory]
+	[InlineData(200, true, 0, DeviceProtocol.CatchUpStep.Use)]
+	[InlineData(200, false, 0, DeviceProtocol.CatchUpStep.Retry)]
+	[InlineData(401, false, 0, DeviceProtocol.CatchUpStep.Ended)]
+	[InlineData(401, false, 4, DeviceProtocol.CatchUpStep.Ended)]
+	[InlineData(404, false, 0, DeviceProtocol.CatchUpStep.GiveUp)]
+	[InlineData(403, false, 0, DeviceProtocol.CatchUpStep.GiveUp)]
+	[InlineData(408, false, 0, DeviceProtocol.CatchUpStep.Retry)]
+	[InlineData(429, false, 1, DeviceProtocol.CatchUpStep.Retry)]
+	[InlineData(502, false, 3, DeviceProtocol.CatchUpStep.Retry)]
+	[InlineData(503, false, 4, DeviceProtocol.CatchUpStep.GiveUp)]
+	[InlineData(null, false, 0, DeviceProtocol.CatchUpStep.Retry)]
+	[InlineData(null, false, 4, DeviceProtocol.CatchUpStep.GiveUp)]
+	public void TheCatchUpRetriesOnlyATransientFailure(int? status, bool parsed, int attempt, DeviceProtocol.CatchUpStep want) =>
+		Assert.Equal(want, DeviceProtocol.CatchUpStepOf(status, parsed, attempt));
+
+	[Fact]
+	public void TheCatchUpBacksOff()
+	{
+		Assert.Equal(5, DeviceProtocol.CatchUpTries);
+		Assert.Equal([1.0, 2, 4, 8, 15, 15], Enumerable.Range(0, 6).Select(a => DeviceProtocol.CatchUpWait(a).TotalSeconds));
+	}
+
+	[Fact]
+	public void ACatchUpDuringARunReadsOnceMore()
+	{
+		var gate = new CatchUpGate();
+		Assert.True(gate.Request());
+		// Two requests while the read runs: one more read, not two.
+		Assert.False(gate.Request());
+		Assert.False(gate.Request());
+		Assert.True(gate.Next());
+		Assert.False(gate.Next());
+		// The gate is free: the next request reads at once.
+		Assert.True(gate.Request());
+		Assert.False(gate.Next());
+	}
 }

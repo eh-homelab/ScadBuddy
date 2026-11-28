@@ -30,11 +30,18 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 )
+
+// Resolved is the thing a code names (codes.Resolved).
+type Resolved = codes.Resolved
+
+// Resolve is the thing text names, nil when it names none (codes.Resolve).
+var Resolve = codes.Resolve
 
 const (
 	// Area is the area's name in SCADBUDDY_CORE_AREAS.
@@ -365,7 +372,7 @@ func scanRow(row pgx.Row) (Scan, []Code, error) {
 func (s *Scans) withResolved(ctx context.Context, sc Scan, codes []Code) (Scan, error) {
 	sc.Codes = make([]Found, 0, len(codes))
 	for _, c := range codes {
-		r, err := resolve(ctx, s.Pool, c.Text)
+		r, err := Resolve(ctx, s.Pool, c.Text)
 		if err != nil {
 			return Scan{}, err
 		}

@@ -21,6 +21,7 @@ BlobKind = Literal[
     "output",
     "tag_dump",
     "scan_image",
+    "webhook",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).
@@ -57,6 +58,8 @@ def blob_digest(data: BlobData) -> tuple[str, int]:
 #: `tools/go/core/internal/scan` until the scan is deleted; a paired device's upload of
 #: either kind is held `(device_call, <call id>)` by `tools/go/core/internal/devices`, #8244,
 #: until the call's retention deletes the call, #8251)
+#: and a payment webhook delivery's sealed body and headers (#8675, held
+#: `(payment_webhook_delivery, <delivery id>)` until the retention prune deletes its row)
 #: by `blob_refs` and grace.
 #: Assets have `AssetStore.sweep`; fonts and library files are skipped here:
 #: `print_library/sweep.py` `sweep_library` purges their trash and collects the blobs no
@@ -70,6 +73,7 @@ SWEPT_KINDS: tuple[BlobKind, ...] = (
     "output",
     "tag_dump",
     "scan_image",
+    "webhook",
 )
 
 
