@@ -1,4 +1,4 @@
-import { useCallback, useContext, useId, useMemo, useState } from 'react'
+import { useCallback, useContext, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
 import { bulkArchiveSpools, getSpool, type Spool } from '../../api/filament'
@@ -143,16 +143,21 @@ function UnknownSpoolForm({
   const weightOk = DECIMAL.test(trimmedWeight) && Number(trimmedWeight) > 0
   const ready = target !== null && weightOk && !busy && !gone
 
-  // Only state setters and the kept `tray`, so `IdentifySpool` gets one stable callback.
+  /** The weight the last pick filled in; the field still holding it means the person typed nothing. */
+  const prefilled = useRef<string | null>(null)
+
+  // Only state setters, a ref and the kept `tray`, so `IdentifySpool` gets one stable callback.
   const choose = useCallback(
     (next: Target) => {
       setTarget(next)
       setError(null)
-      // A weight the person typed stays; an empty field takes the AMS's remain percent of the label weight.
+      // A weight the person typed stays. An empty field, or one that holds the last pick's
+      // prefill, takes the AMS's remain percent of this spool's label weight.
       setWeight((now) => {
-        if (now !== '') return now
+        if (now !== '' && now !== prefilled.current) return now
         const net = prefillNetWeight(tray.remain_pct, next.labelWeightG)
-        return net === null ? now : String(net)
+        prefilled.current = net === null ? null : String(net)
+        return prefilled.current ?? ''
       })
     },
     [tray],

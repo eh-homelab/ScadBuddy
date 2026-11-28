@@ -125,6 +125,15 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('480')
   })
 
+  it("fills the weight again from the new spool's label weight when the field holds only the last prefill", async () => {
+    const { dialog } = await show({ remain_pct: 50 })
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
+    expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('500')
+    // Spool #10 has a label weight of 500 g.
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-10\b/ }))
+    expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('250')
+  })
+
   it('says when the tray changed, and reads the list again', async () => {
     server.use(http.post(RESOLVE, () => problem(409, 'tray_changed', 'the tray changed')))
     const { dialog, refresh } = await show()

@@ -351,8 +351,8 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
     material, subtype, colour name, place and property values. The Material, Brand and Where
     (in a tray, on a shelf, no place) filters narrow the list. Each row shows the swatch, the
     code, the colour, the brand, material and subtype, the grams left of the label weight and the
-    place. A row opens its details in the dialog: the type, the grams, the place, the last use
-    and the note.
+    place. Under the list, "Details of <code>" opens the picked spool's details: the type, the
+    place, the last use, the archive date and the note.
 
   A pick from "Suggested" and a spool from the other ways replace each other. Only the unknown
   dialog sets `allowArchived`, so only there does "Pick by hand" offer "Show archived", and a code

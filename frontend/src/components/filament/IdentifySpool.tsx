@@ -535,6 +535,14 @@ function HandWay({
     })
   }, [spools, search, docs, materialNow, brandNow, whereNow, trays])
 
+  // A pick that the list read again does not hold (an archived spool, once "Show archived" is
+  // off) is cleared. A spool restored since then is in the new list, so its pick stays.
+  useEffect(() => {
+    if (picked === null || spools === null || spools.some((one) => one.id === picked)) return
+    setPicked(null)
+    onIdentified(null)
+  }, [spools, picked, onIdentified])
+
   const settled = (spools !== null || error !== null) && properties !== null && typeProperties !== null
   const looking = fromScan && !settled
   useEffect(() => {
@@ -582,11 +590,6 @@ function HandWay({
                 onCheckedChange={(next) => {
                   edited()
                   setShowArchived(next)
-                  // An archived spool picked before is not on the list any more.
-                  if (!next && spools?.find((one) => one.id === picked)?.archived_at) {
-                    setPicked(null)
-                    onIdentified(null)
-                  }
                 }}
               />
               <Label htmlFor={`${ids}-archived`} className="text-xs font-normal">
