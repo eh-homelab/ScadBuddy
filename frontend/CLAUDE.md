@@ -283,15 +283,15 @@ same way, `vite.config.ts`).
   verdict e2e is `e2e/unknown-spool.spec.ts` (the mock tray: `unknownTrays.ts` `UNKNOWN_TRAY_SEED_KEY`).
 - Devices (#7905, spec `docs/superpowers/specs/2026-11-27-devices-design.md`, plan Task 9): `api/devices.ts`
   (Go core's `/devices` routes, typed by hand because Python's spec has none; the decoders' bodies and answers are the spec's `TagReadIn`/`TagReadResult` and `api/scan.ts` `CodeScan`), `pages/DevicesPage.tsx` at `/devices`
-  (nav "Devices": each paired phone online or offline, its methods, its idle expiry and pairing end, Revoke),
+  (nav "Devices": each paired phone online, online with the app behind (`in_front` false: core sends it no call, #8574) or offline, its methods, its idle expiry and pairing end, Revoke),
   and `components/devices/`: `AddDevice` (`POST /devices/pairings`; the code as `scadbuddy://pair?url=<encoded>`,
   a QR code and a tap link, moved onto `window.location`'s host by `onThisHost`; `USER_ONLY`, as the code is a
   credential), `DeviceCall` (starts one call, follows `device:call:<id>` with `useSubscription`, reads
   `GET /devices/calls/{id}` on each `'resync'` for the events in log order, polls while the socket is down and past the deadline,
   and gives the parent the result's `read_id`) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
-  `code.scan` on an online phone, then the read to `POST /filament/tags/reads {read_id}` or
-  `POST /scan/codes {read_id}`; the pairing button when no phone is online; nothing on a 404. Mocks
-  `src/mocks/features/devices.ts` (`PHONE` online, `OLD_PHONE` offline; a call plays its events 400 ms apart
+  `code.scan` on a phone whose app is in front (`in_front`), then the read to `POST /filament/tags/reads {read_id}` or
+  `POST /scan/codes {read_id}`; the pairing button when no phone is in front; nothing on a 404. Mocks
+  `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a device in front and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the

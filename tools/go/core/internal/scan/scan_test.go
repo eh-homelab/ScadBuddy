@@ -32,6 +32,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -248,7 +249,7 @@ func TestATypedCodeParsesAsPythonsDoes(t *testing.T) {
 	for text, want := range map[string]string{
 		"L-12": "L12", " s142 ": "S142", "l-0": "", "L-2147483648": "", "L-12345678901": "", "LL-1": "", "": "",
 	} {
-		prefix, number, ok := parseCode(text)
+		prefix, number, ok := codes.ParseCode(text)
 		got := ""
 		if ok {
 			got = prefix + jsonInt(number)
@@ -481,7 +482,7 @@ func TestAKindsCodeResolvesAsPythonsDoes(t *testing.T) {
 		Scan(&number, &name); err != nil {
 		t.Fatal(err)
 	}
-	r, err := resolve(context.Background(), h.pool, "k"+jsonInt(number))
+	r, err := Resolve(context.Background(), h.pool, "k"+jsonInt(number))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +517,7 @@ func TestATypeCodeResolvesAsPythonsDoes(t *testing.T) {
 	h := newHarness(t)
 	colour := "Charcoal"
 	id, number := h.spoolType("10101", &colour)
-	r, err := resolve(context.Background(), h.pool, "t"+jsonInt(number))
+	r, err := Resolve(context.Background(), h.pool, "t"+jsonInt(number))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +526,7 @@ func TestATypeCodeResolvesAsPythonsDoes(t *testing.T) {
 		t.Errorf("resolved %+v", r)
 	}
 	_, bare := h.spoolType("10102", nil)
-	r, err = resolve(context.Background(), h.pool, "T-"+jsonInt(bare))
+	r, err = Resolve(context.Background(), h.pool, "T-"+jsonInt(bare))
 	if err != nil || r == nil || r.Name == nil || *r.Name != "10102" {
 		t.Errorf("a type with no colour name: %+v, %v", r, err)
 	}
@@ -534,7 +535,7 @@ func TestATypeCodeResolvesAsPythonsDoes(t *testing.T) {
 func TestAnItemCodeResolvesAsPythonsDoes(t *testing.T) {
 	h := newHarness(t)
 	id, number := h.item(false)
-	r, err := resolve(context.Background(), h.pool, "i"+jsonInt(number))
+	r, err := Resolve(context.Background(), h.pool, "i"+jsonInt(number))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +544,7 @@ func TestAnItemCodeResolvesAsPythonsDoes(t *testing.T) {
 		t.Errorf("resolved %+v", r)
 	}
 	_, gone := h.item(true)
-	r, err = resolve(context.Background(), h.pool, "I-"+jsonInt(gone))
+	r, err = Resolve(context.Background(), h.pool, "I-"+jsonInt(gone))
 	if err != nil || r == nil || !r.Archived {
 		t.Errorf("an archived item: %+v, %v", r, err)
 	}
@@ -553,10 +554,10 @@ func TestATypeCodeNeverNamesAnItem(t *testing.T) {
 	h := newHarness(t)
 	_, typeNumber := h.spoolType("10102", nil)
 	_, itemNumber := h.item(false)
-	if r, err := resolve(context.Background(), h.pool, "T-"+jsonInt(itemNumber)); err != nil || r != nil {
+	if r, err := Resolve(context.Background(), h.pool, "T-"+jsonInt(itemNumber)); err != nil || r != nil {
 		t.Errorf("T with an item's number: %+v, %v", r, err)
 	}
-	if r, err := resolve(context.Background(), h.pool, "I-"+jsonInt(typeNumber)); err != nil || r != nil {
+	if r, err := Resolve(context.Background(), h.pool, "I-"+jsonInt(typeNumber)); err != nil || r != nil {
 		t.Errorf("I with a type's number: %+v, %v", r, err)
 	}
 }

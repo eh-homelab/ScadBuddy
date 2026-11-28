@@ -465,8 +465,8 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
-// adds its routes itself.
-var publicPackages = []publicAreas{scan.PublicAreas, devices.Routes}
+// adds its routes itself. Nor is area devices: its task answers go to Python (next).
+var publicPackages = []publicAreas{scan.PublicAreas}
 
 // mirrorBlobs is the blob store as area package-mirrors calls it (packages.Blobs): a
 // publish to a key that names a blob is packages.ErrStale.
@@ -637,6 +637,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// Naming label-printing twice mounts it once.
 	labelsMounted := false
 	devicesNamed := false
+	// Naming fleet-files twice mounts it once.
+	transcriptsMounted := false
 	for name := range strings.SplitSeq(areas, ",") {
 		switch name = strings.TrimSpace(name); name {
 		case "":
@@ -658,6 +660,23 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
+		case fleet.FilesArea:
+			// fleetd's session files and their readers (#8612), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. The writes take the machine's
+			// fleet token too, as the registry's do; the reads take a transcripts token.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if transcriptsMounted {
+				break
+			}
+			transcriptsMounted = true
+			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
+			for _, p := range tr.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case blobstore.Area:
 			// A shared area (#7958): any caller whose scopes hold crud.blobs.
 			if keys == nil {
@@ -727,8 +746,22 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			streamOf()
 			socket = true
 		case devices.Area:
+			if devicesNamed {
+				break
+			}
 			devicesNamed = true
-			mountPublic(name)
+			// A device's task answer and photo go on to Python as its owner (#8574).
+			env := lookupEnv
+			if env == nil {
+				env = os.LookupEnv
+			}
+			store := devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)
+			store.Upstream = next
+			store.Decode = scanCodes
+			for _, p := range store.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case unknowntrays.Area, unknowntrays.Read:
 			// Its CRUD route is the print worker's, not the agent's (areaPackages mounts on
 			// the agent), so it has a case of its own.
@@ -775,6 +808,16 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		return sock, nil
 	}
 	return handler, nil
+}
+
+// scanCodes is the code texts a photo holds, for a device's task scan (devices.Store.Decode).
+func scanCodes(ctx context.Context, body []byte) ([]string, string) {
+	found, failure := scan.Codes(ctx, body)
+	texts := make([]string, 0, len(found))
+	for _, c := range found {
+		texts = append(texts, c.Text)
+	}
+	return texts, failure
 }
 
 // publicFront serves a request from the public routes only where its path is canonical and
