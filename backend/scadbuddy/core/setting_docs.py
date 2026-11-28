@@ -131,6 +131,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " that started the run, `sessions` for any session that a person owns, or"
             " `token:<id>` for one MCP token and its sessions. Only a person can change this.",
         ),
+        "device_task_answers": SettingDoc(
+            "Paired phones may answer flow questions",
+            "A paired phone reads and answers the flow questions its owner may answer, from"
+            " notifications and its own screens. Each phone can also be turned off on the"
+            " Devices page.",
+        ),
         # -- Projects & files ----------------------------------------------------------
         "library_folder_id": SettingDoc(
             "Inbox folder, for sends without a project",
