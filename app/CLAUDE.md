@@ -90,7 +90,10 @@ That stays until a release key signs every build (the #8376 follow-up).
   realtime socket's device path (`/api/v1/devices/ws`, `Authorization: Bearer sbdev_…`, subscribed to `device:<id>`,
   then to `tasks` on a frame of its own), and posts `/api/v1/devices/heartbeat` every 30 s with
   `{"foreground": bool}` (a change of front sends one at once). It runs one
-  `device.call_requested` at a time, and posts its events, uploads and result. It hands
+  `device.call_requested` at a time, and posts its events, uploads and result. After each
+  `subscribed` for `device:<id>` (every connect) and each `resync`, it reads
+  `GET /api/v1/devices/calls/open` (#8263), one read at a time (`CatchUpGate`), tried again
+  with backoff on a transient failure, and runs each call it has not seen yet. It hands
   `task.changed` and `resync` to `TaskInbox`, and sends the `tasks` subscribe again and reads
   the list every 5 minutes. A 401, or close code 4401, ends the pairing.
 - Flow questions on the phone (#8574, spec

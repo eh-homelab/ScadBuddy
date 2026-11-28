@@ -737,3 +737,47 @@ func (s *Store) sameInput(approved string, c *Call) bool {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// openMax bounds GET /api/v1/devices/calls/open. A call is open for at most MaxTimeout
+// seconds, so a device holds far fewer.
+const openMax = 100
+
+// Requested is one open call as GET /api/v1/devices/calls/open answers it: the fields of its
+// device.call_requested event.
+type Requested struct {
+	Call     string          `json:"call"`
+	Device   string          `json:"device"`
+	Method   string          `json:"method"`
+	Args     json.RawMessage `json:"args"`
+	Deadline crud.Time       `json:"deadline"`
+}
+
+// openCalls is the calling device's calls that were sent, have not ended and whose deadline
+// has not passed, the first sent first (#8263): a device whose socket was down catches up on
+// the device.call_requested events it missed. It only reads, so a device may ask again at any
+// time. It follows the call route's online rule: a call is sent only to an online device.
+func (s *Store) openCalls(r *http.Request, d Device) (any, error) {
+	now := s.now()
+	rows, err := s.Pool.Query(r.Context(), `SELECT c.id::text, c.device_id::text, c.method, c.args, c.deadline
+		FROM device_calls c JOIN devices d ON d.id = c.device_id
+		WHERE c.device_id = $1::uuid AND c.sent_at IS NOT NULL AND c.outcome IS NULL AND c.deadline > $2
+			AND d.revoked_at IS NULL AND d.last_seen_at > $3
+		ORDER BY c.sent_at, c.id LIMIT $4`, d.ID, now, now.Add(-OnlineWindow), openMax)
+	if err != nil {
+		return nil, err
+	}
+	out := []Requested{}
+	var (
+		q        Requested
+		deadline time.Time
+	)
+	_, err = pgx.ForEachRow(rows, []any{&q.Call, &q.Device, &q.Method, &q.Args, &deadline}, func() error {
+		q.Deadline, q.Args = crud.Time(deadline), slices.Clone(q.Args)
+		out = append(out, q)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"calls": out}, nil
+}
