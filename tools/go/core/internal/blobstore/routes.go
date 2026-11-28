@@ -26,7 +26,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -34,6 +33,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"sync"
@@ -54,16 +54,26 @@ import (
 const Area = "blobs"
 
 // Kinds are the blob kinds core stores (Put), each with the most bytes one blob of it
-// holds. UploadKinds are the ones a service may also upload through a presigned URL
-// (POST /uploads), which reads no bytes: a scan's photo comes only through Put, which
-// reads its type from its bytes. A Bambu tag's raw dump (#7905) is about 1 KiB. A scan's photo (#8155) is a JPEG,
+// holds. A Bambu tag's raw dump (#7905) is about 1 KiB. A scan's photo (#8155) is a JPEG,
 // PNG or WebP still: a 12 MP phone JPEG is about 3 to 6 MiB and a phone's PNG screenshot
 // is under 10 MiB, so 12 MiB takes every photo a phone makes and still bounds what one
-// upload holds in memory (Put and a commit hold the whole blob).
+// upload holds in memory (Put holds the whole blob).
 var Kinds = map[string]int64{"tag_dump": 64 << 10, "scan_image": 12 << 20}
 
-// UploadKinds are the kinds a presigned upload takes, with Kinds' limits.
-var UploadKinds = map[string]int64{"tag_dump": Kinds["tag_dump"]}
+// uploadMax is the most bytes one presigned upload of a render's piece or output holds
+// (#8584). The commit spools the staging object to a file under os.TempDir, never memory,
+// and at most stageSlots commits run at once, so 3 × 256 MiB fits core's 2 GiB /tmp
+// (eh-homelab/clusters scadbuddy.yaml `core-tmp`) beside the package mirrors. A larger
+// blob is refused upload_too_large, and the render worker stores it as before
+// (backend/scadbuddy/store/api_uploads.py).
+const uploadMax = 256 << 20
+
+// UploadKinds are the kinds a service may upload through a presigned URL (POST /uploads),
+// each with the most bytes one blob of it holds. A presigned upload reads no bytes at
+// begin, so a scan's photo, whose type Put reads from its bytes, is not one. A render's
+// piece and output (#8584) are the render worker's, which stores them through this area
+// rather than with the store's keys.
+var UploadKinds = map[string]int64{"tag_dump": Kinds["tag_dump"], "piece": uploadMax, "output": uploadMax}
 
 const (
 	// urlTTL is how long an upload's URL may start (S3 checks the expiry when a request starts).
@@ -302,8 +312,7 @@ func (b *Blobs) commit(r *http.Request, p crud.Params) (any, error) {
 	if err != nil || t.Caller != crud.ServiceOf(r).Caller {
 		return nil, unknownUpload()
 	}
-	limit, ok := UploadKinds[t.Kind]
-	if !ok {
+	if _, ok := UploadKinds[t.Kind]; !ok {
 		return nil, unknownUpload()
 	}
 	if !b.Now().Before(t.Expires.Add(commitGrace)) {
@@ -325,7 +334,7 @@ func (b *Blobs) commit(r *http.Request, p crud.Params) (any, error) {
 		return nil, err
 	}
 	defer release()
-	if err := b.place(ctx, store.S3, objectKey, staging, t, limit); err != nil {
+	if err := b.place(ctx, store, objectKey, staging, t); err != nil {
 		return nil, err
 	}
 	if err := b.record(ctx, key, ref); err != nil {
@@ -422,79 +431,91 @@ func (b *Blobs) hold(ctx context.Context, sha256 string) (release func(), err er
 	return nil, busy("a removal held the blob's object for every try; commit the upload again")
 }
 
-// matches says whether body is t's bytes.
-func matches(body []byte, t ticket) bool {
-	sum := sha256.Sum256(body)
-	return int64(len(body)) == t.Size && hex.EncodeToString(sum[:]) == t.SHA256
-}
-
 // place makes the content object hold t's bytes. A content object that is there already
 // is never written (store/s3.py `upload`); one that is not t's bytes is a 409
-// store_object_mismatch. Otherwise the staging object is read, checked, and its verified
-// bytes, not the staging object, are PUT to the content key. On every refusal the staging
-// object stays, so the commit may be sent again.
-func (b *Blobs) place(ctx context.Context, s3 *S3, objectKey, staging string, t ticket, limit int64) error {
-	body, found, err := b.read(ctx, s3, objectKey, limit)
-	if err != nil {
+// store_object_mismatch. Otherwise the staging object is read into a spooled file and
+// checked as it streams, and that file's verified bytes, not the staging object, are PUT
+// to the content key. No read holds a blob in memory (#8584: a piece is up to uploadMax).
+// On every refusal the staging object stays, so the commit may be sent again.
+func (b *Blobs) place(ctx context.Context, store *Store, objectKey, staging string, t ticket) error {
+	if done, err := b.contentHeld(ctx, store.S3, objectKey, t); done || err != nil {
 		return err
 	}
-	if found {
-		return stored(ctx, body, t)
-	}
-	body, found, err = b.read(ctx, s3, staging, limit)
+	file, found, err := b.spoolStaging(ctx, store.S3, staging, t)
 	switch {
+	case errors.Is(err, ErrBlobMismatch):
+		// S3 should have refused bytes that are not the signed checksum. The staging
+		// object stays for a commit after a PUT of the right bytes, or the staging sweep.
+		return refused(http.StatusUnprocessableEntity, "upload_mismatch",
+			"what was uploaded is not the size and sha256 asked for")
 	case err != nil:
 		return err
 	case !found:
 		// Another commit of this upload may have written the content object and deleted
 		// the staging object since the first read: read the content object again.
-		body, found, err = b.read(ctx, s3, objectKey, limit)
-		if err != nil {
+		if done, err := b.contentHeld(ctx, store.S3, objectKey, t); done || err != nil {
 			return err
 		}
-		if found {
-			return stored(ctx, body, t)
-		}
 		return refused(http.StatusConflict, "upload_not_received", "nothing was uploaded for this upload")
-	case !matches(body, t):
-		// S3 should have refused bytes that are not the signed checksum. The staging
-		// object stays for a commit after a PUT of the right bytes, or the staging sweep.
-		return refused(http.StatusUnprocessableEntity, "upload_mismatch",
-			"what was uploaded is not the size and sha256 asked for")
 	}
-	return b.write(ctx, s3, objectKey, t, body)
+	defer func() {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}()
+	_, err = b.upload(ctx, store, t.Kind, t.MediaType, t.SHA256, t.Size, file)
+	return err
 }
 
-// write PUTs body, already checked to be t's bytes, to the content key objectKey.
-func (b *Blobs) write(ctx context.Context, s3 *S3, objectKey string, t ticket, body []byte) error {
-	url, headers, err := b.presignPut(s3, objectKey, t, readTTL)
+// contentHeld is whether the content object holds t's bytes already (done), read and hashed
+// as it streams (held). A content object of other bytes is a 409 store_object_mismatch, as
+// Python's `_verified` (#6233) refuses a ref whose object is not its SHA-256 and size: the
+// commit neither overwrites it nor indexes it, and a row that named it before stays.
+func (b *Blobs) contentHeld(ctx context.Context, s3 *S3, objectKey string, t ticket) (bool, error) {
+	there, err := b.held(ctx, s3, t.Kind, objectKey, t.SHA256, t.Size)
+	if errors.Is(err, ErrBlobMismatch) {
+		return false, mismatched(ctx, t.Kind, t.SHA256)
+	}
+	return there, err
+}
+
+// spoolStaging copies the staging object into a temporary file, its size and SHA-256
+// checked as it streams (fetch): at most t.Size + 1 bytes are read. found is false when
+// there is no staging object; the error is ErrBlobMismatch when it is not t's bytes. The
+// caller closes and removes the file. The read has held's deadline (reuseWait), so a
+// stalled body frees its stage slot.
+func (b *Blobs) spoolStaging(ctx context.Context, s3 *S3, staging string, t ticket) (*os.File, bool, error) {
+	reading, cancel := context.WithTimeout(ctx, reuseWait(t.Size))
+	defer cancel()
+	rc, err := b.fetch(reading, s3, Ref{SHA256: t.SHA256, Kind: t.Kind, Backend: backendS3, BackendID: staging, Size: t.Size})
+	switch {
+	case errors.Is(err, ErrBlobNotFound):
+		return nil, false, nil
+	case errors.Is(err, ErrNotConfigured):
+		return nil, false, notConfigured(err.Error())
+	case err != nil:
+		return nil, false, storeFailed(ctx, err)
+	}
+	defer rc.Close()
+	if v, ok := rc.(*verified); ok && v.declared >= 0 && v.declared != t.Size {
+		return nil, false, fmt.Errorf("%w: the staging object is %d bytes, not %d", ErrBlobMismatch, v.declared, t.Size)
+	}
+	file, err := os.CreateTemp("", "blob-commit-*")
 	if err != nil {
-		return notConfigured(err.Error())
+		return nil, false, err
 	}
-	res, err := b.send(ctx, http.MethodPut, url, body, headers)
-	if err != nil {
-		return err
+	if _, err = io.Copy(file, rc); err != nil {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+		if errors.Is(err, ErrBlobMismatch) {
+			return nil, false, err
+		}
+		return nil, false, storeFailed(ctx, err)
 	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return unavailable(fmt.Sprintf("the S3 store answered %d to the blob's PUT", res.StatusCode))
-	}
-	return nil
+	return file, true, nil
 }
 
-// stored refuses a content object that is not t's bytes: the store's object is wrong, and
-// the commit neither overwrites it nor indexes it, as Python's `_verified` (#6233) refuses
-// a ref whose object is not its SHA-256 and size and writes no row. A row that named it
-// before stays as it is.
-func stored(ctx context.Context, body []byte, t ticket) error {
-	if matches(body, t) {
-		return nil
-	}
-	return mismatched(ctx, t.Kind, t.SHA256)
-}
-
-// mismatched is stored's refusal of a content object of kind's blob of sha256 that is other
-// bytes, logged; a commit and stage (held) both answer it.
+// mismatched is the refusal of a content object of kind's blob of sha256 that is other
+// bytes, logged; a commit (contentHeld) and stage (held) both answer it.
 func mismatched(ctx context.Context, kind, sha string) error {
 	slog.WarnContext(ctx, "the store's object is not the bytes its key names; it is left as it is",
 		"kind", kind, "sha256", sha)
@@ -540,33 +561,6 @@ func doBody(ctx context.Context, client *http.Client, method, url string, body i
 		return nil, unavailable("the S3 store did not answer")
 	}
 	return res, nil
-}
-
-// read is the object at key, at most limit+1 bytes of it; found is false when there is none.
-func (b *Blobs) read(ctx context.Context, s3 *S3, key string, limit int64) (body []byte, found bool, err error) {
-	url, err := s3.presign("GET", key, nil, readTTL, b.Now())
-	if err != nil {
-		return nil, false, notConfigured(err.Error())
-	}
-	res, err := b.send(ctx, http.MethodGet, url, nil, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	defer res.Body.Close()
-	switch {
-	case res.StatusCode == http.StatusNotFound:
-		return nil, false, nil
-	case res.StatusCode != http.StatusOK:
-		return nil, false, unavailable(fmt.Sprintf("the S3 store answered %d", res.StatusCode))
-	}
-	body, err = io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, false, ctx.Err()
-		}
-		return nil, false, unavailable("the S3 store's answer broke off")
-	}
-	return body, true, nil
 }
 
 // remove deletes the upload's staging object. One it cannot delete is logged and left to

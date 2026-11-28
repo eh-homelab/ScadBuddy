@@ -129,6 +129,7 @@ from scadbuddy.render.runner import probe_openscad_version
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.start import native_slice_starter
+from scadbuddy.store.api_uploads import ApiUploads
 from scadbuddy.store.bambuddy import StoreSettingsSource
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.factory import StoreBundle, build_store, store_health
@@ -245,13 +246,16 @@ def build_worker_deps(
     leases: RemoteCheckoutLeases,
     slots: RemoteInstallSlots,
     metrics: Metrics | None = None,
+    blob_uploads: ApiUploads | None = None,
 ) -> tuple[WorkerDeps, StoreBundle]:
     """``current`` is ``source``'s first read, which the store is built from: a remote
     one (`LocalStoreRefusedError`). ``jobs`` writes the job rows, ``refs`` the job's blob
     refs, ``geometry`` the piece geometry, ``index`` the blob index, ``assets`` the
     uploads' rows, ``leases`` the library leases and pin holds, ``slots`` the install
     slots, each through the API's CRUD routes
-    (#5298): the worker holds no database. Its caller closes their clients."""
+    (#5298): the worker holds no database. Its caller closes their clients. ``blob_uploads``
+    stores its pieces and outputs through core's area blobs (#8584, `render_uploads`);
+    the store closes it."""
     backend = current.store_backend
     if backend == "local":
         raise LocalStoreRefusedError(LOCAL_STORE_REFUSED)
@@ -292,6 +296,7 @@ def build_worker_deps(
         metrics=metrics,
         # #2788: none unless set, and never one the API reads (README).
         downloads_dir=config.download_cache_dir,
+        uploads=blob_uploads,
     )
     deps = WorkerDeps(
         config=config,
@@ -1073,6 +1078,16 @@ def render_crud(settings: Settings, metrics: Metrics | None = None) -> CrudClien
     return CrudClient(settings.api_internal_url, "render", credential, metrics=metrics)
 
 
+def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
+    """The render worker's uploads through core's area blobs, with ``crud``'s credential
+    (#8584), or None when `Settings.render_blob_uploads` is ``direct``: then every blob
+    goes up with the store's keys, as before."""
+    if settings.render_blob_uploads == "direct":
+        logger.info("SCADBUDDY_RENDER_BLOB_UPLOADS is direct: blobs go up with the store's keys")
+        return None
+    return ApiUploads(crud)
+
+
 async def run_worker(
     settings: Settings,
     *,
@@ -1132,6 +1147,7 @@ async def run_worker(
                 leases=RemoteCheckoutLeases(remote),
                 slots=RemoteInstallSlots(remote),
                 metrics=metrics,
+                blob_uploads=render_uploads(settings, crud),
             )
             await _serve_render(settings, deps, store, stop, stop_now, health_port, client)
         finally:

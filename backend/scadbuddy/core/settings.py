@@ -376,6 +376,11 @@ class Settings(BaseSettings):
     # #7318: the piece cache's root on a remote store (a node-local emptyDir); unset, the
     # data volume's blobs/. Ignored on the local store, where blobs/ is the record.
     blob_cache_dir: Path | None = None
+    # #8584: how a render worker stores the blobs it writes. `api`: through core's area
+    # blobs (a presigned PUT, then a commit), and with the store's own keys only for a
+    # blob that area does not take (store/api_uploads.py). `direct`: with the store's
+    # keys, as before #8584, the fallback while a rollout needs one. The API ignores it.
+    render_blob_uploads: Literal["api", "direct"] = "api"
     # The URL Bambuddy should point its sidebar entry at; usually ScadBuddy's own
     # ingress, which the server cannot infer from a request behind a proxy.
     public_url: str | None = None
@@ -1239,6 +1244,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "blob_cache_dir": (
             "A directory of the deployment's volumes, like the spool's: the store is built"
             " at start, from it."
+        ),
+        "render_blob_uploads": (
+            "The render worker's own rollout switch (#8584): the store is built at start,"
+            " from it, and the worker reads no stored setting before that."
         ),
         "storefront_public_url": (
             "The storefront edge's origin (#4960), set on its Deployment beside the edge's own"
