@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it, vi } from 'vitest'
-import type { TagReadResult } from '../../../api/filament'
+import { postTagRead, type TagReadResult } from '../../../api/filament'
 import { server } from '../../../mocks/server'
 import { renderPage } from '../../../test/utils'
 import { NewTag } from './NewTag'
@@ -56,6 +56,27 @@ describe('TagCandidates (#8633)', () => {
     await user.click(screen.getByRole('button', { name: 'This is spool #7' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Spool #7 holds another tag.')
     expect(bound).not.toHaveBeenCalled()
+  })
+
+  // Review of #8649: once a create made a spool and its bind failed, the next tap binds that
+  // spool, so the list is hidden.
+  it('hides the candidates once a spool was made and its bind failed', async () => {
+    const hex = (text: string) => Array.from(new TextEncoder().encode(text), (byte) => byte.toString(16).padStart(2, '0')).join('')
+    const records = [{ record_type: 'mime', media_type: 'application/json', data_hex: hex('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB"}') }]
+    const uid = '04:01:02:03:04:05:0b'
+    const read = await postTagRead({ uid, records })
+    expect(read.draft).toBeTruthy()
+    server.use(
+      http.post('*/api/v1/filament/tags/reads', () =>
+        HttpResponse.json({ type: 'about:blank', title: 'Internal Server Error', status: 500, detail: 'the database did not answer' }, { status: 500 }),
+      ),
+    )
+    const { user } = renderPage(<NewTag uid={uid} records={records} result={{ ...read, candidates: [far] } as TagReadResult} onBound={() => {}} />)
+    expect(screen.getByRole('list', { name: 'Spools this tag may belong to' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create a spool from this tag' }))
+    expect(await screen.findByRole('button', { name: /^Bind to spool #\d+$/ })).toBeInTheDocument()
+    expect(screen.queryByRole('list', { name: 'Spools this tag may belong to' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'This is spool #7' })).toBeNull()
   })
 
   it('shows nothing for a read with no candidates, and skips a malformed one', () => {

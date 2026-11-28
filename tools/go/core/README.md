@@ -505,7 +505,11 @@ the spool was seen with the tag's tray UUID (a binding of a tag with that tray U
 not, which is where the Bambuddy pull's tags land too, or a printer's latest
 `printer_reports` row that shows the tray UUID in the AMS tray the spool is placed in; the
 ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool holds no tag, and,
-for a spool of the tag's material, the draft's subtype and the tag's label weight. Then come
+for a spool of the tag's material, the draft's subtype and the tag's label weight. While a
+spool of the tag's material exists, the no-tag tier counts only for spools of that material;
+`no_tag` stays in the reasons of every untagged spool. The rank reads the draft's
+`subtype_id` and `label_weight_g` each on its own (a weight of `1000.0` is 1000 g), and a field
+of another shape is none, logged at debug level. Then come
 the rank's own tiers: unplaced, the same material, the nearest colour (CIEDE2000), the number.
 Each candidate is the unknown-trays candidate plus `reasons`, strongest first, from
 `tray_uuid_seen`, `no_tag`, `same_subtype`, `same_weight`, `unplaced`, `same_material` and
@@ -683,7 +687,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
 | `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
-| `GET /api/v1/devices` | person | | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own, not revoked, newest first. `online` is a request in the last 75 s |
+| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s. 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
 | `POST /api/v1/devices/heartbeat` | device | none | 204. The app sends it every 30 s while it is in front |
 | `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`), 422 `method_not_announced`. `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |

@@ -838,6 +838,9 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'nfc_read',
   'nfc_probe',
   'nfc_write',
+  // #8244: a device call is no recorded resource kind.
+  'device_call',
+  'device_call_confirm',
   // Purchasing (#6266: suppliers, products, price points, invoices, the shopping list) is
   // no recorded resource kind either; an invoice's spools are in each spool's ledger.
   'filament_supplier_upsert',
