@@ -636,7 +636,7 @@ class _PlateStarts:
                 retry_policy=ONCE,
             )
             try:
-                return await (
+                taken: LanStarted = await (
                     self._shielded(start) if last else self._shielded(start, PLATES_PATCH)
                 )
             except ActivityError as error:
@@ -653,6 +653,10 @@ class _PlateStarts:
                         and cause.type == LAN_REFUSED
                     )
                     raise
+            else:
+                # The file it printed, for the card's picture (#8618). Workflow code only:
+                # it schedules nothing, so a recorded history replays unchanged.
+                return taken.model_copy(update={"sliced_library_file_id": sliced})
             workflow.logger.warning(
                 "a LAN start may not have been taken; uploading and starting it again",
                 extra={"plate_id": plate.plate_id, "attempt": attempt},

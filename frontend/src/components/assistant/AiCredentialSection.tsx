@@ -50,6 +50,16 @@ function ownKind(entry: AiCredentialEntry): AiCredentialKind | null {
   return entry.agent_uses && entry.kind !== 'claude_login' ? entry.kind : null
 }
 
+/**
+ * Whether the fleet's login rotator reads this row too (scope `both`, #8587). The API refuses
+ * the assistant's caller a new key, a kind, base URL or scope change, a delete and a disable on
+ * such a row (409 `credential-refused`), so Replace key and Delete are off here (#8610). Test,
+ * reset, rename and move stay on: the API allows them.
+ */
+function sharedWithFleet(entry: AiCredentialEntry): boolean {
+  return entry.agent_uses && entry.scope === 'both'
+}
+
 const KIND_OPTION: Record<AiCredentialKind, string> = {
   anthropic_api_key: 'Anthropic API',
   claude_oauth_token: 'Claude Code OAuth token',
@@ -571,8 +581,12 @@ export function AiCredentialSection() {
                 {!entry.usable && entry.agent_uses && (
                   <p className="text-xs text-warn">
                     {current.can_save
-                      ? 'The agent cannot decrypt this key (it was saved under another encryption key, or in an old format). Replace it.'
-                      : 'The agent cannot decrypt this key: no key-encryption key is mounted. Mount it, then replace the key if it still cannot be decrypted.'}
+                      ? `The agent cannot decrypt this key (it was saved under another encryption key, or in an old format). ${
+                          sharedWithFleet(entry) ? "Replace it where the fleet's credentials are managed." : 'Replace it.'
+                        }`
+                      : `The agent cannot decrypt this key: no key-encryption key is mounted. Mount it, then replace the key${
+                          sharedWithFleet(entry) ? " where the fleet's credentials are managed" : ''
+                        } if it still cannot be decrypted.`}
                   </p>
                 )}
                 {!entry.agent_uses ? (
@@ -580,6 +594,16 @@ export function AiCredentialSection() {
                     Managed by the fleet. It cannot be changed here.
                   </p>
                 ) : (
+                <>
+                {sharedWithFleet(entry) && (
+                  <p
+                    id={`ai-credential-shared-${entry.id}`}
+                    className="text-xs text-muted-foreground"
+                    data-testid="ai-credential-shared-note"
+                  >
+                    Shared with the fleet. Replace its key or delete it where the fleet&apos;s credentials are managed.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-1.5">
                   <Tip wrap={isFirstOwn(entry, credentials) || busy !== null} content="Try it earlier">
                     <Button
@@ -658,7 +682,8 @@ export function AiCredentialSection() {
                     <Button
                       size="sm"
                       variant="ghost"
-                      disabled={busy !== null || !current.can_save}
+                      disabled={busy !== null || !current.can_save || sharedWithFleet(entry)}
+                      aria-describedby={sharedWithFleet(entry) ? `ai-credential-shared-${entry.id}` : undefined}
                       aria-label={`Replace the key of ${nameOf(entry, credentials)}`}
                     >
                       Replace key
@@ -678,12 +703,14 @@ export function AiCredentialSection() {
                       deleteButton.current = event.currentTarget
                       setConfirmDelete(entry)
                     }}
-                    disabled={busy !== null}
+                    disabled={busy !== null || sharedWithFleet(entry)}
+                    aria-describedby={sharedWithFleet(entry) ? `ai-credential-shared-${entry.id}` : undefined}
                     aria-label={`Delete ${nameOf(entry, credentials)}`}
                   >
                     Delete
                   </Button>
                 </div>
+                </>
                 )}
                 {ownKind(entry) && (
                 <CollapsibleContent asChild>

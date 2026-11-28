@@ -61,6 +61,26 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(onResolved.mock.calls[0]?.[0]).toMatchObject({ id: spoolId(9), number: 9, code: 'S-9' })
   })
 
+  it('names the material the printer reports', async () => {
+    const { dialog } = await show({ colour_rgba: '#FF0000FF' })
+    const description = within(dialog).getByText('The printer reports').parentElement!
+    expect(within(description).getByText('PLA')).toBeInTheDocument()
+    // The order reads "The printer reports [swatch] PLA".
+    expect([...description.children].map((child) => child.getAttribute('data-testid') ?? child.textContent).slice(0, 3)).toEqual([
+      'The printer reports',
+      'rgba-swatch',
+      'PLA',
+    ])
+    expect(within(dialog).queryByText(/No material reported/)).not.toBeInTheDocument()
+  })
+
+  it('says "No material reported" for a tray that nobody set a type for (#8661)', async () => {
+    const { dialog } = await show({ material: '', colour_rgba: null })
+    expect(within(dialog).getByText('No material reported.')).toBeInTheDocument()
+    expect(within(dialog).getByText('No spool is linked to the tray.')).toBeInTheDocument()
+    expect(within(dialog).queryByText('The printer reports')).not.toBeInTheDocument()
+  })
+
   it('takes a scanned label URL as a code', async () => {
     const posts = recorded()
     const { dialog, onResolved } = await show()

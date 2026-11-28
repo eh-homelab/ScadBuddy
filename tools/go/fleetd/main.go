@@ -16,14 +16,18 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/report"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/update"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/watch"
 )
 
@@ -36,7 +40,9 @@ var version string
 const (
 	defaultInterval = 10 * time.Second
 	defaultRefresh  = 5 * time.Minute
-	gitTimeout      = 5 * time.Second
+	// defaultUpdateInterval is how often run looks for a new release (#8588).
+	defaultUpdateInterval = 15 * time.Minute
+	gitTimeout            = 5 * time.Second
 	// settle lets a burst of file changes end before the scan they start.
 	settle = 250 * time.Millisecond
 )
@@ -55,6 +61,12 @@ type config struct {
 	Interval   time.Duration
 	Refresh    time.Duration
 	Telemetry  telemetryConfig
+	// UpdateInterval and NoUpdate drive auto-update (#8588).
+	UpdateInterval time.Duration
+	NoUpdate       bool
+	// StateDir and NoRotate drive the login rotator (#7989).
+	StateDir string
+	NoRotate bool
 }
 
 func defaultConfigDir() string {
@@ -68,6 +80,23 @@ func defaultConfigDir() string {
 	return filepath.Join(home, ".claude")
 }
 
+// defaultStateDir is $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd.
+func defaultStateDir() string {
+	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
+		return filepath.Join(d, "fleetd")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".fleetd-state"
+	}
+	return filepath.Join(home, ".local", "state", "fleetd")
+}
+
+func homeDir() string {
+	home, _ := os.UserHomeDir()
+	return home
+}
+
 func defaultAPI() string {
 	if v := os.Getenv("FLEETD_API"); v != "" {
 		return v
@@ -77,12 +106,17 @@ func defaultAPI() string {
 
 const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for this machine.
 
-  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry]
+  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
   fleetd scan [--config-dir <dir>]...
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
 <config dir>/sessions: only the rows that changed, and all of them every --refresh.
+run also replaces itself with the newest signed fleetd release, checked every
+--update-interval, and restarts in place, unless --no-update is given or this is a dev build.
+run also reads each live session's transcript for credential events and sends them to
+core. On a rate limit of a config dir's leased login, it moves the dir to the pool's next
+login, unless --no-rotate is given.
 scan prints what run would send, as JSON, and sends nothing.
 `
 
@@ -96,6 +130,10 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every row again, changed or not")
 		set.StringVar(&cfg.Telemetry.Endpoint, "otel-endpoint", "", "OTLP/HTTP collector base URL for traces, metrics and logs (default $OTEL_EXPORTER_OTLP_ENDPOINT, else "+telemetryDefaultEndpoint+")")
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
+		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")
+		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
+		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
+		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
 	}
 	return set
 }
@@ -145,11 +183,22 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		if _, err := registry.CheckAPI(cfg.API); err != nil {
 			return cfg, err
 		}
+		if !cfg.NoUpdate && cfg.UpdateInterval < time.Minute {
+			return cfg, errors.New("--update-interval must be at least 1m")
+		}
 		if cfg.TokenFile == "" {
 			return cfg, errors.New("no token file: pass --token-file or set $FLEETD_TOKEN_FILE")
 		}
 	}
 	return cfg, nil
+}
+
+// defaultUpdateIntervalFromEnv is $FLEETD_UPDATE_INTERVAL when it parses, else 15m.
+func defaultUpdateIntervalFromEnv() time.Duration {
+	if d, err := time.ParseDuration(os.Getenv("FLEETD_UPDATE_INTERVAL")); err == nil {
+		return d
+	}
+	return defaultUpdateInterval
 }
 
 // serviceVersion is version, else "dev+<12 hex of the commit>", else "dev".
@@ -207,7 +256,20 @@ func writeScan(w io.Writer, m discover.Machine, rows []discover.Row) error {
 	return enc.Encode(out)
 }
 
-func main() { os.Exit(realMain(os.Args[1:], os.Stdout, os.Stderr)) }
+// reexecPath is set by run when a new release is in place: main execs it once run's
+// loops and telemetry have stopped (#8588).
+var reexecPath string
+
+func main() {
+	code := realMain(os.Args[1:], os.Stdout, os.Stderr)
+	if reexecPath != "" {
+		// Same pid, args and environment, so systemd keeps the service.
+		err := syscall.Exec(reexecPath, os.Args, os.Environ())
+		fmt.Fprintf(os.Stderr, "fleetd: re-exec of the new release failed: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(code)
+}
 
 func realMain(args []string, stdout, stderr io.Writer) int {
 	cfg, err := parse(args, stderr)
@@ -265,20 +327,65 @@ func run(cfg config, stderr io.Writer) int {
 		defer w.Close()
 		changes = w.Changes()
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// ctx also ends when a new release is in place, so the loops stop before the re-exec.
+	ctx, cancel := context.WithCancel(sigCtx)
+	defer cancel()
+	var updating sync.WaitGroup
+	if up := newUpdater(cfg); up != nil {
+		updating.Add(1)
+		go func() {
+			defer updating.Done()
+			if up.Loop(ctx, cfg.UpdateInterval) {
+				reexecPath = up.Exe
+				cancel()
+			}
+		}()
+	}
 	rep := report.New(client, m, cfg.Refresh)
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
+	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
+	// holds up the registry. It gets each scan's rows, the newest only.
+	rows := make(chan []discover.Row, 1)
+	var rotating sync.WaitGroup
+	rot, err := rotator.New(rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
+		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate})
+	if err != nil {
+		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
+		rot = nil
+	} else {
+		if cfg.NoRotate {
+			slog.Info("fleetd: rotation is off (--no-rotate); credential events are still sent")
+		}
+		rotating.Add(1)
+		go func() {
+			defer rotating.Done()
+			rot.Run(ctx, rows, cfg.Interval)
+		}()
+	}
 	scan := func() {
 		if w != nil {
 			w.Ensure()
 		}
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
-			err := rep.Report(ctx, discover.Scan(ctx, scanOptions(cfg)))
+			found := discover.Scan(ctx, scanOptions(cfg))
+			err := rep.Report(ctx, found)
+			if rot != nil {
+				// The only sender: drop the rows not taken yet, then send these.
+				select {
+				case <-rows:
+				default:
+				}
+				rows <- found
+			}
 			return rep.Last, err
 		})
 	}
 	loop(ctx, cfg.Interval, changes, scan)
+	cancel()
+	rotating.Wait()
+	updating.Wait()
 	slog.Info("fleetd: stopped")
 	return 0
 }
@@ -309,4 +416,33 @@ func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, 
 		}
 		scan()
 	}
+}
+
+// updaterRun is an update.Updater and the path it replaces.
+type updaterRun struct {
+	*update.Updater
+	Exe string
+}
+
+// newUpdater is run's auto-updater, or nil when it is off (#8588).
+func newUpdater(cfg config) *updaterRun {
+	if cfg.NoUpdate {
+		slog.Info("fleetd: auto-update is off (--no-update)")
+		return nil
+	}
+	exe, err := os.Executable()
+	if err == nil {
+		// The real file, read before any swap: after one, /proc/self/exe names the .old.
+		exe, err = filepath.EvalSymlinks(exe)
+	}
+	if err != nil {
+		slog.Warn("fleetd: auto-update is off: cannot find this binary", "err", err)
+		return nil
+	}
+	up, err := update.New(update.Config{Current: version, Exe: exe, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH})
+	if err != nil {
+		slog.Info("fleetd: auto-update is off", "err", err)
+		return nil
+	}
+	return &updaterRun{Updater: up, Exe: exe}
 }

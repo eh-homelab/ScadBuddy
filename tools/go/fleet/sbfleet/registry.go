@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetchat"
 )
 
 // ErrUnknownSession says that the registry has no row for the session id (core's 404
@@ -102,6 +104,45 @@ func (r *Registry) Sessions(ctx context.Context, limit int) ([]Session, bool, er
 		return nil, false, err
 	}
 	return out.Sessions, out.More, nil
+}
+
+// ChatRegistry is r as fleetchat's Registry: the view of fleet_sessions and GET
+// /api/sessions. It copies only the fields fleetchat shows; a credential id that names no
+// credential is a Credential with that id alone.
+func ChatRegistry(r *Registry) fleetchat.Registry { return chatRegistry{r} }
+
+type chatRegistry struct{ r *Registry }
+
+func (c chatRegistry) Sessions(ctx context.Context, limit int) ([]fleetchat.SessionInfo, bool, error) {
+	list, more, err := c.r.Sessions(ctx, limit)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]fleetchat.SessionInfo, 0, len(list))
+	for _, s := range list {
+		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle, LastSeen: s.LastSeen,
+			Hosts: make([]fleetchat.HostInfo, 0, len(s.Hosts))}
+		for _, h := range s.Hosts {
+			host := fleetchat.HostInfo{
+				Machine: fleetchat.MachineInfo{ID: h.Machine.ID, Hostname: h.Machine.Hostname, OS: h.Machine.OS,
+					OSUser: h.Machine.OSUser, ServiceVersion: h.Machine.ServiceVersion, LastSeen: h.Machine.LastSeen},
+				PID: h.PID, Cwd: h.Cwd, ConfigDir: h.ConfigDir, TranscriptPath: h.TranscriptPath,
+				WorktreeRoot: h.WorktreeRoot, GitRemote: h.GitRemote, GitBranch: h.GitBranch, GitHead: h.GitHead,
+				CCVersion: h.CCVersion, Kind: h.Kind, Entrypoint: h.Entrypoint, Name: h.Name, Status: h.Status,
+				LastRateLimitAt: h.LastRateLimitAt, LastResetAt: h.LastResetAt, LastSeen: h.LastSeen,
+			}
+			switch {
+			case h.Credential != nil:
+				host.Credential = &fleetchat.CredentialInfo{ID: h.Credential.ID, Name: h.Credential.Name,
+					Kind: h.Credential.Kind, Last4: h.Credential.Last4}
+			case h.CredentialID != nil:
+				host.Credential = &fleetchat.CredentialInfo{ID: *h.CredentialID}
+			}
+			info.Hosts = append(info.Hosts, host)
+		}
+		out = append(out, info)
+	}
+	return out, more, nil
 }
 
 // Session is one session with all its hosts, or ErrUnknownSession.

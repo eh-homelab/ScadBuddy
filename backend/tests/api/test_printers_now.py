@@ -5,6 +5,7 @@ a printer whose status cannot be read as a card saying so."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -826,11 +827,13 @@ def test_a_job_whose_queue_item_scadbuddy_sent_is_marked(client: TestClient) -> 
         "archive_id": None,
         "matched_by": "queue_item",
         "plate": 1,
+        "sliced_library_file_id": None,
     }
     assert cards[2]["scadbuddy"] is None
     assert cards[3]["scadbuddy"] is None
-    # #3742: ScadBuddy's job shows ScadBuddy's own picture, not Bambuddy's cover.
-    assert cards[1]["picture"] == f"/api/v1/outputs/{'o' * 32}/thumbnail"
+    # #8618: ScadBuddy's job shows Bambuddy's image of the sliced file its item prints,
+    # drawn in the spools it prints, not the output's thumbnail in the design's colours.
+    assert cards[1]["picture"] == "/api/v1/farm/library/1615/thumbnail"
     assert cards[2]["picture"] == "/api/v1/farm/printers/2/cover?archive=90"
 
 
@@ -864,13 +867,21 @@ def _lan_run(
     run_id: str,
     ended: Any = None,
     plate: int | None = 1,
+    sliced: int | None = None,
+    run_sliced: int | None = None,
+    before: Sequence[LanStarted] = (),
 ) -> None:
-    """A native run on ``printer`` that started ``subtask`` (its plate ``plate``) over
-    the LAN."""
+    """A native run on ``printer`` that started ``subtask`` (its plate ``plate``, from
+    the sliced file ``sliced``) over the LAN, after the starts ``before``. The result
+    names ``run_sliced``, its first plate's sliced file."""
     state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     store = state.print_runs.store
     started = LanStarted(
-        subtask_name=subtask, started_at=datetime.now(UTC), plate_id=plate, ended=ended
+        subtask_name=subtask,
+        started_at=datetime.now(UTC),
+        plate_id=plate,
+        ended=ended,
+        sliced_library_file_id=sliced,
     )
 
     async def seed() -> None:
@@ -887,7 +898,13 @@ def _lan_run(
         await store.succeed(
             run_id,
             "keychain",
-            PrintRunResult(library_file_id=41, copies=1, path="native", lan=[started]),
+            PrintRunResult(
+                library_file_id=41,
+                sliced_library_file_id=run_sliced,
+                copies=1,
+                path="native",
+                lan=[*before, started],
+            ),
         )
 
     asyncio.run(seed())
@@ -921,6 +938,7 @@ def test_a_job_a_run_started_over_the_lan_is_marked(client: TestClient) -> None:
         "archive_id": None,
         "matched_by": "lan_start",
         "plate": 1,
+        "sliced_library_file_id": None,
     }
     assert cards[shed]["scadbuddy"] is None
     assert cards[loft]["scadbuddy"] is None
@@ -956,21 +974,109 @@ def test_a_lan_card_shows_the_running_plates_picture(
     assert card["picture"] == picture
 
 
-@respx.mock
-@pytest.mark.parametrize(("plate", "picture"), RUNNING_PLATE_PICTURES)
-def test_a_queue_card_shows_the_running_plates_picture(
+#: A sliced file's picture for the plate its job records (#8618): that plate's image of
+#: the sliced file, the file's thumbnail when it has none.
+SLICED_PLATE_PICTURES = [
+    (2, "/api/v1/print/library/1000000042/plates/2/thumbnail?cover_if_missing=true"),
+    (1, "/api/v1/print/library/1000000042/plates/1/thumbnail?cover_if_missing=true"),
+    (None, "/api/v1/print/library/1000000042/plates/1/thumbnail?cover_if_missing=true"),
+]
+
+
+@pytest.mark.parametrize(("plate", "picture"), SLICED_PLATE_PICTURES)
+def test_a_lan_card_shows_its_sliced_plate(
     client: TestClient, plate: int | None, picture: str
 ) -> None:
+    """#8618: a LAN card shows the plate it prints from the sliced file its start
+    recorded, which is drawn in the spools the print dialog chose, not the output's
+    thumbnail in the design's colours."""
+    garage = _lan_printer(client)
+    _registry(client).reports.put(
+        garage, {"gcode_state": "RUNNING", "subtask_name": "scadbuddy-r8618-p2"}, datetime.now(UTC)
+    )
+    _lan_run(
+        client, garage, "scadbuddy-r8618-p2", run_id="r8618", plate=plate, sliced=1_000_000_042
+    )
+
+    (card,) = client.get(NOW).json()["printers"]
+
+    assert card["scadbuddy"]["sliced_library_file_id"] == 1_000_000_042
+    assert card["picture"] == picture
+
+
+def test_a_start_from_before_its_sliced_file_was_recorded(client: TestClient) -> None:
+    """#8618: a start recorded before it named its sliced file takes the run's, which is
+    its first plate's, when it prints that plate (its first start, or a copy of it). A
+    start of another plate has none, so it shows the output's picture."""
+    garage = _lan_printer(client)
+    shed = _lan_printer(client, serial="01P00A000000002", name="Shed")
+    reports = _registry(client).reports
+    now = datetime.now(UTC)
+    reports.put(garage, {"gcode_state": "RUNNING", "subtask_name": "scadbuddy-old1-p1-c2"}, now)
+    reports.put(shed, {"gcode_state": "RUNNING", "subtask_name": "scadbuddy-old2-p2"}, now)
+    first = LanStarted(subtask_name="scadbuddy-old-p1", started_at=now, plate_id=1, ended="done")
+    _lan_run(
+        client,
+        garage,
+        "scadbuddy-old1-p1-c2",
+        run_id="old1",
+        run_sliced=1_000_000_007,
+        before=[first],
+    )
+    _lan_run(
+        client,
+        shed,
+        "scadbuddy-old2-p2",
+        run_id="old2",
+        plate=2,
+        run_sliced=1_000_000_008,
+        before=[first],
+    )
+
+    cards = {card["id"]: card for card in client.get(NOW).json()["printers"]}
+
+    assert cards[garage]["scadbuddy"]["sliced_library_file_id"] == 1_000_000_007
+    assert cards[garage]["picture"] == (
+        "/api/v1/print/library/1000000007/plates/1/thumbnail?cover_if_missing=true"
+    )
+    assert cards[shed]["scadbuddy"]["sliced_library_file_id"] is None
+    assert cards[shed]["picture"] == (
+        f"/api/v1/outputs/{'o' * 32}/plates/2/thumbnail?cover_if_missing=true"
+    )
+
+
+#: Bambuddy's image of the sliced file a queue card's item prints, for the plate the
+#: send recorded (#8618).
+QUEUED_PLATE_PICTURES = [
+    (2, "/api/v1/farm/library/1615/plates/2/thumbnail"),
+    (1, "/api/v1/farm/library/1615/thumbnail"),
+    (None, "/api/v1/farm/library/1615/thumbnail"),
+]
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("plate", "picture", "pictured"),
+    [(plate, picture, True) for plate, picture in QUEUED_PLATE_PICTURES]
+    + [(plate, picture, False) for plate, picture in RUNNING_PLATE_PICTURES],
+)
+def test_a_queue_card_shows_the_running_plates_picture(
+    client: TestClient, plate: int | None, picture: str, pictured: bool
+) -> None:
     """#8031: a Bambuddy card whose printing item ScadBuddy sent for plate 2 shows plate
-    2's image, from the plate the send recorded, not the thumbnail."""
+    2's image, from the plate the send recorded, not the thumbnail. It is Bambuddy's image
+    of the item's sliced file (#8618), and the output's only when Bambuddy has none."""
     configure_bambuddy(client)
     answer_version()
     respx.get(f"{API}/printers/").mock(return_value=httpx.Response(200, json=[printer(1)]))
     respx.get(f"{API}/printers/1/status").mock(
         return_value=httpx.Response(200, json=status(1, current_archive_id=13))
     )
+    item = printing_item(310, 1, 13)
+    if not pictured:
+        item.update(library_file_thumbnail=None, archive_thumbnail=None)
     respx.get(f"{API}/queue/", params={"status": "printing"}).mock(
-        return_value=httpx.Response(200, json=[printing_item(310, 1, 13)])
+        return_value=httpx.Response(200, json=[item])
     )
     state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     asyncio.run(

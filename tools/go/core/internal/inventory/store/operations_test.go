@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -111,17 +113,20 @@ func TestNoteErrorKeepsTheOperationRunning(t *testing.T) {
 	if err := StartOperation(ctx, pool, op); err != nil {
 		t.Fatal(err)
 	}
-	if err := NoteError(ctx, pool, op.ID, 1, errors.New("connection refused")); err != nil {
+	if err := NoteError(ctx, pool, op, errors.New("connection refused")); err != nil {
 		t.Fatal(err)
 	}
+	// A standalone activity has no workflow: its row's workflow_id is NULL, and its own note
+	// still matches it (runOf, #8628, #8643).
 	var status, lastError string
 	var attempt int
-	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error FROM inventory_operations WHERE id = $1`, op.ID).
-		Scan(&status, &attempt, &lastError); err != nil {
+	var workflowID *string
+	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error, workflow_id FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &attempt, &lastError, &workflowID); err != nil {
 		t.Fatal(err)
 	}
-	if status != "running" || attempt != 1 || lastError != "connection refused" {
-		t.Fatal(status, attempt, lastError)
+	if status != "running" || attempt != 1 || lastError != "connection refused" || workflowID != nil {
+		t.Fatal(status, attempt, lastError, workflowID)
 	}
 	op.Attempt = 2
 	if err := StartOperation(ctx, pool, op); err != nil {
@@ -133,6 +138,17 @@ func TestNoteErrorKeepsTheOperationRunning(t *testing.T) {
 	}
 	if status != "running" || attempt != 2 {
 		t.Fatal(status, attempt)
+	}
+	// And its own failure ends it.
+	if err := FailOperation(ctx, pool, op, errors.New("final")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status, last_error FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || lastError != "final" {
+		t.Fatal(status, lastError)
 	}
 }
 
@@ -337,6 +353,55 @@ func TestAStartKeepsTheOldFinishedRowOfItsOwnKey(t *testing.T) {
 	}
 }
 
+// TestAFailedOperationReadsAsItsGoldenFile: a refused write's operation reads as
+// testdata/operation_failed.json, which backend/tests/inventory/test_go_answers.py validates
+// with Python's Operation model (#8569). The times are set, so the file stays the same.
+func TestAFailedOperationReadsAsItsGoldenFile(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	op := Operation{ID: "browser:op:golden", Kind: "inventory.Take", Subject: "lot:l1", Attempt: 1, Actor: Actor(browser)}
+	if err := StartOperation(ctx, pool, op); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Write(WithOperation(ctx, op.ID), pool, req(op.ID, `{}`), func(pgx.Tx) (int, any, error) {
+		return 0, nil, &Refused{Status: 409, Code: "lot_empty", Detail: "no stock", Fields: map[string]any{"lot": "l1"}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE inventory_operations SET created_at = '2026-11-26T12:00:00Z',
+		finished_at = '2026-11-26T12:00:00Z' WHERE id = $1`, op.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := ReadOperation(ctx, pool, op.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.CreatedAt = got.CreatedAt.UTC()
+	if got.FinishedAt != nil {
+		at := got.FinishedAt.UTC()
+		got.FinishedAt = &at
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile("testdata/operation_failed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have, want any
+	if err := json.Unmarshal(raw, &have); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(file, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(have, want) {
+		t.Fatalf("the read differs from testdata/operation_failed.json:\nread:\n%s\nfile:\n%s", raw, file)
+	}
+}
+
 func TestAStaleAttemptLeavesTheRowToTheLaterOne(t *testing.T) {
 	pool := setup(t)
 	ctx := context.Background()
@@ -349,17 +414,23 @@ func TestAStaleAttemptLeavesTheRowToTheLaterOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Attempt 1 timed out and fails while attempt 2 runs.
-	if err := NoteError(ctx, pool, op.ID, 1, errors.New("late")); err != nil {
+	stale := op
+	stale.Attempt = 1
+	if err := NoteError(ctx, pool, stale, errors.New("late")); err != nil {
 		t.Fatal(err)
 	}
+	if err := FailOperation(ctx, pool, stale, errors.New("late and final")); err != nil {
+		t.Fatal(err)
+	}
+	var status string
 	var attempt int
 	var lastError *string
-	if err := pool.QueryRow(ctx, `SELECT attempt, last_error FROM inventory_operations WHERE id = $1`, op.ID).
-		Scan(&attempt, &lastError); err != nil {
+	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &attempt, &lastError); err != nil {
 		t.Fatal(err)
 	}
-	if attempt != 2 || lastError != nil {
-		t.Fatal(attempt, lastError)
+	if status != "running" || attempt != 2 || lastError != nil {
+		t.Fatal(status, attempt, lastError)
 	}
 }
 
@@ -375,12 +446,30 @@ func TestAReusedKeyLeavesTheRowToTheFirstRun(t *testing.T) {
 	if err := StartOperation(ctx, pool, second); err != nil {
 		t.Fatal(err)
 	}
-	var workflowID string
-	if err := pool.QueryRow(ctx, `SELECT workflow_id FROM inventory_operations WHERE id = $1`, first.ID).
-		Scan(&workflowID); err != nil {
+	// The second run's error and failure are not the first run's (#8575).
+	if err := NoteError(ctx, pool, second, errors.New("second's error")); err != nil {
 		t.Fatal(err)
 	}
-	if workflowID != "wf-first" {
-		t.Fatalf("workflow_id %q, want wf-first", workflowID)
+	if err := FailOperation(ctx, pool, second, errors.New("second's failure")); err != nil {
+		t.Fatal(err)
+	}
+	var workflowID, status string
+	var lastError *string
+	if err := pool.QueryRow(ctx, `SELECT workflow_id, status, last_error FROM inventory_operations WHERE id = $1`, first.ID).
+		Scan(&workflowID, &status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if workflowID != "wf-first" || status != "running" || lastError != nil {
+		t.Fatalf("workflow_id %q, status %q, last_error %v; want wf-first, running, none", workflowID, status, lastError)
+	}
+	// The first run's own failure ends the row.
+	if err := FailOperation(ctx, pool, first, errors.New("first's failure")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status FROM inventory_operations WHERE id = $1`, first.ID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" {
+		t.Fatalf("status %q, want failed", status)
 	}
 }

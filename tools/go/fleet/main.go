@@ -1,5 +1,6 @@
 // Command fleet is ScadBuddy's agent fleet chat server: fleetchat's MCP server over
-// sbfleet's Store and Bus, served at /mcp, with /healthz (spec
+// sbfleet's Store and Bus, served at /mcp, with the session registry's view at /api/sessions
+// (#7991) and /healthz (spec
 // 2026-11-25-agent-fleet-messaging-design §6.5, §6.6), and, with a webhook secret, the
 // GitHub App's webhook receiver at /github/webhook (#8014). Its settings are in README.md.
 package main
@@ -309,10 +310,13 @@ func githubWriter(c config, wrap func(http.RoundTripper) http.RoundTripper) (*gh
 	return ghsecrets.New(ghsecrets.Config{AppID: c.GitHubAppID, InstallationID: c.GitHubInstallationID, PrivateKey: key, WrapTransport: wrap})
 }
 
-// newMux serves /mcp and /healthz, and /github/webhook when webhook is not nil.
+// newMux serves /mcp, /api/sessions and /healthz, and /github/webhook when webhook is not
+// nil. /api/sessions has /mcp's auth, which is none (README, "Binary"), so it shows only
+// what is safe on the LAN: no secret, token or email.
 func newMux(ctx context.Context, svc *fleetchat.Service, webhook http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", fleetchat.NewHandler(ctx, svc, serverName, buildVersion()))
+	mux.Handle("/api/sessions", fleetchat.NewSessionsHandler(svc))
 	if webhook != nil {
 		mux.Handle("/github/webhook", webhook)
 	}
@@ -332,7 +336,7 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 	})
 	svc := fleetchat.NewService(sbfleet.NewStore(c.CoreURL, token, opts...), sbfleet.NewBus(c.CoreURL, token, opts...), fleetchat.Config{
 		MaxText: c.MaxText, PageSize: c.PageSize, MaxPageSize: c.MaxPageSize, SessionTimeout: c.SessionTimeout,
-	})
+	}).WithRegistry(sbfleet.ChatRegistry(sbfleet.NewRegistry(c.CoreURL, token, opts...)))
 	webhook, err := githubWebhook(c, tel.Meter())
 	if err != nil {
 		return err
@@ -352,7 +356,28 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 		return err
 	}
 	slog.Info("fleet listens", "address", listener.Addr().String(), "version", buildVersion())
-	return serve(ctx, listener, tel.Server(newMux(ctx, svc, webhook), "/healthz"), shutdownGrace, shutdownTimeout)
+	handler := untrustedTrace(tel.Server(newMux(ctx, svc, webhook), "/healthz"), "/github/webhook")
+	return serve(ctx, listener, handler, shutdownGrace, shutdownTimeout)
+}
+
+// traceHeaders are the trace context and baggage headers a request can carry.
+var traceHeaders = []string{"Traceparent", "Tracestate", "Baggage"}
+
+// untrustedTrace drops the trace headers of a request to one of paths before next reads
+// them, so its server span starts a new trace. A GitHub delivery comes from outside:
+// its traceparent must not join or steer one of ours.
+func untrustedTrace(next http.Handler, paths ...string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, p := range paths {
+			if r.URL.Path == p {
+				for _, k := range traceHeaders {
+					r.Header.Del(k)
+				}
+				break
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // serve serves handler on listener until ctx ends. Then it stops taking requests and lets
