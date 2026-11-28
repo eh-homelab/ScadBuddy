@@ -1,0 +1,90 @@
+"""#8683 — `spool_wait.spools_now`: a native plan mapped to the trays that hold its
+spools now, or the spools it waits for, each said with where it is."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
+from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
+from scadbuddy.bambuddy.trays import tray_spool_id
+from scadbuddy.filament.models import FilamentInventorySpool, Spool, TrayHolder, TrayView
+from scadbuddy.printers.models import PrinterRow
+from scadbuddy.printers.spool_wait import spools_now
+from scadbuddy.spools.models import SeenTray
+from scadbuddy.workflows.print_models import LanSpoolsInput
+from tests.bambuddy.test_extruders import fts_status
+
+PRINTER = str(uuid4())
+
+
+class _Reads:
+    def __init__(self, view: TrayView, rows: list[FilamentInventorySpool]) -> None:
+        self.view = view
+        self.listed = rows
+        self.rows_read = 0
+
+    async def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
+        return self.view
+
+    async def rows(self, bb_assignments: Sequence[SpoolAssignment]) -> list[FilamentInventorySpool]:
+        self.rows_read += 1
+        return self.listed
+
+
+def _row() -> PrinterRow:
+    now = datetime.now(UTC)
+    return PrinterRow(
+        id=PRINTER, name="H2C", serial="S", model="H2C", created_at=now, updated_at=now
+    )
+
+
+def _input() -> LanSpoolsInput:
+    return LanSpoolsInput(
+        printer=PRINTER,
+        plan=FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=12)]),
+        spools={1: SpoolOption(spool_id=12, material="PLA", sb_number=12)},
+    )
+
+
+def inventory_spool(number: int, location: str | None) -> FilamentInventorySpool:
+    """An unarchived SB spool ``number`` stored at ``location``, with no type."""
+    now = datetime.now(UTC)
+    unset = {name: None for name, field in Spool.model_fields.items() if field.is_required()}
+    spool = Spool.model_validate(
+        {
+            **unset,
+            "id": uuid4(),
+            "created_at": now,
+            "updated_at": now,
+            "number": number,
+            "extra_colours": [],
+            "weight_locked": False,
+            "names": {"location": location, "material": "PLA"},
+        }
+    )
+    return FilamentInventorySpool(spool=spool)
+
+
+async def test_a_spool_no_tray_holds_is_awaited_with_its_place() -> None:
+    reads = _Reads(TrayView(trays=[], shelf=[]), [inventory_spool(12, "Shelf A")])
+    checked = await spools_now(reads, _row(), fts_status(), _input())
+    [awaited] = checked.awaiting
+    assert (awaited.slot_id, awaited.sb_number, awaited.storage_location) == (1, 12, "Shelf A")
+    assert checked.plan == _input().plan
+
+
+async def test_a_wait_poll_does_not_describe_the_spools() -> None:
+    reads = _Reads(TrayView(trays=[], shelf=[]), [inventory_spool(12, "Shelf A")])
+    checked = await spools_now(reads, _row(), fts_status(), _input(), describe=False)
+    assert [awaited.slot_id for awaited in checked.awaiting] == [1] and reads.rows_read == 0
+
+
+async def test_a_loaded_spool_maps_to_its_tray() -> None:
+    held = inventory_spool(12, None).spool
+    view = TrayView(trays=[TrayHolder(ams_id=1, tray_id=2, spool=held, found_by=None)], shelf=[])
+    checked = await spools_now(_Reads(view, []), _row(), fts_status(), _input())
+    assert checked.awaiting == []
+    assert checked.plan.slots[0].spool_id == tray_spool_id(1, 2)

@@ -32,11 +32,13 @@ from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunRequest,
 from scadbuddy.bambuddy.resolver import NozzleChoice, PrintChoices
 from scadbuddy.bambuddy.runs import PrintRun
 from scadbuddy.bambuddy.trays import tray_spool_id
+from scadbuddy.filament.models import FilamentInventorySpool, TrayHolder, TrayView
 from scadbuddy.library.outputs import PlateSend
 from scadbuddy.library.settings_store import SettingsStore
 from scadbuddy.print_library.ids import NATIVE_ID_BASE
 from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.printers.print_activities import LanActivities, LanDeps
+from scadbuddy.printers.spool_wait import TrayReads
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.rack.usage import PickedHotend
 from scadbuddy.workflows.follow import FollowPrint, follow_queue
@@ -65,6 +67,7 @@ from scadbuddy.workflows.printing import LanSequenceWorkflow, PrintRunWorkflow
 from scadbuddy.workflows.slicing_activities import _run_failed
 from tests.conftest import PgPool
 from tests.printers.conftest import KEK, unkeyed
+from tests.printers.test_spool_wait import inventory_spool
 from tests.support.fake_lan import FakeLan, needs_fake_lan, running_fake_lan
 from tests.support.printers import MERGED_BY
 from tests.support.temporal import temporal_client
@@ -239,6 +242,11 @@ class NativeFake(Fake):
         self.queue_when_busy = False
         #: Each result `print_succeed` recorded, in order (#6871).
         self.succeeded: list[PrintRunResult] = []
+        #: The run's id: another for a second run on the same printer (#8683).
+        self.run_id = "run-1"
+
+    def _run(self, status: str = "running", **fields: object) -> PrintRun:
+        return super()._run(status, **fields).model_copy(update={"id": self.run_id})
 
     @activity.defn(name="print_record")
     async def record(self, input: RecordInput) -> list[PlateSend]:
@@ -407,6 +415,8 @@ async def _run(
     slice_failures: list[ApplicationError] | None = None,
     queue_when_busy: bool = False,
     places: Places | None = None,
+    sb_spools: TrayReads | None = None,
+    run_id: str = "run-1",
 ) -> tuple[NativeFake, PrintRun]:
     queue = f"print-{uuid.uuid4().hex[:8]}"
     fake = NativeFake(printer, queue)
@@ -422,6 +432,7 @@ async def _run(
     fake.rack_algorithm = rack_algorithm
     fake.plate_clear = plate_clear
     fake.queue_when_busy = queue_when_busy
+    fake.run_id = run_id
     deps = LanDeps(
         printers=PrinterStore(pg_pool, KEK),
         # Never read: a native file and a blob need no Bambuddy client.
@@ -433,6 +444,7 @@ async def _run(
         reports=reports,  # type: ignore[arg-type]
         wait_poll=0.2,
         runs=places or Places(),
+        sb_spools=sb_spools,
     )
     lan = Unsure(deps, unsure, unsent)
     arg = PrintRunInput(
@@ -556,14 +568,118 @@ async def test_a_native_slice_with_object_conflicts_records_one_warning_naming_t
     assert fake.lan_prints == 0
 
 
-async def test_a_plan_with_an_inventory_spool_fails_before_the_start(
+async def test_a_spool_in_no_tray_is_refused_with_colour_match_off(
     client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
 ) -> None:
-    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=12)])
+    """#8683: with ``force_colour_match`` off, an SB spool no tray holds cannot be mapped
+    to a tray, so the start is refused with a 422 that names it, and nothing is sent."""
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=12)], force_colour_match=False)
     _, run = await _run(client, pg_pool, registry_native, blobs=Blobs(), plan=plan)
     assert run.status == "failed"
-    assert run.error is not None and "trays" in run.error.detail
+    assert run.error is not None and run.error.status == 422
+    assert "S-12 is not loaded in Fake H2C" in run.error.detail
     assert fake_lan.project_files() == []
+
+
+#: S-12 for slot 1 and HT-A for slot 2 (#8683).
+SHELF = FilamentPlan(
+    slots=[
+        SlotChoice(slot_id=1, spool_id=12),
+        SlotChoice(slot_id=2, spool_id=tray_spool_id(128, 0)),
+    ]
+)
+
+
+class LoadedLater:
+    """The SB spool in each tray of the printer (#8683): S-12 in none until ``loaded``,
+    then in AMS 0 slot 1. Where it is otherwise: on "Shelf A"."""
+
+    def __init__(self) -> None:
+        self.loaded = False
+
+    async def trays(self, printer_id: uuid.UUID, seen: object) -> TrayView:
+        held = inventory_spool(12, None).spool
+        trays = [TrayHolder(ams_id=0, tray_id=0, spool=held, found_by=None)]
+        return TrayView(trays=trays if self.loaded else [], shelf=[])
+
+    async def rows(self, bb_assignments: object) -> list[FilamentInventorySpool]:
+        return [] if self.loaded else [inventory_spool(12, "Shelf A")]
+
+
+async def test_a_spool_in_no_tray_queues_the_run_until_it_is_loaded(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8683: with ``force_colour_match`` on (the default), a run whose SB spool no tray
+    holds sends nothing and succeeds queued, naming the spool and its place. Its sequence
+    waits until a tray holds it, then starts with that tray mapped: tray ids only."""
+    reads = LoadedLater()
+    seen: dict[str, Any] = {}
+
+    async def load_it(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        seen["queued"] = await _queued(fake)
+        await asyncio.sleep(1.0)
+        seen["sent"] = len(fake_lan.project_files())
+        reads.loaded = True
+
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        sb_spools=reads,
+        during=load_it,
+    )
+    queued: PrintRunResult = seen["queued"]
+    assert queued.lan == [] and queued.lan_waiting == [1] and queued.lan_queued is None
+    [awaited] = queued.lan_awaiting_spools
+    assert (awaited.slot_id, awaited.sb_number, awaited.storage_location) == (1, 12, "Shelf A")
+    assert seen["sent"] == 0
+    assert run.status == "succeeded"
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert result.lan_awaiting_spools == []
+    [sent] = fake_lan.project_files()
+    assert sent["ams_mapping"] == [0, 128]
+    # Its first start names the slice and the sliced file, as a busy queue's does.
+    [outcome] = fake.outcomes
+    assert result.sliced_library_file_id == outcome.sliced_library_file_id
+
+
+async def test_a_run_waiting_for_a_spool_can_be_stopped_and_blocks_no_other_run(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8683: while a run waits for a spool, a later run on the same printer that can
+    print starts at once. Stop ends the wait: the waiting run records its prints stopped
+    and sent nothing."""
+    seen: dict[str, Any] = {}
+
+    async def another_run_then_stop(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _queued(fake)
+        _, other = await _run(client, pg_pool, registry_native, blobs=Blobs(), run_id="run-2")
+        seen["other"] = other
+        seen["sent"] = [entry["subtask_name"] for entry in fake_lan.project_files()]
+        await client.get_workflow_handle(lan_sequence_id("run-1")).cancel()
+
+    _, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        sb_spools=LoadedLater(),
+        during=another_run_then_stop,
+    )
+    other: PrintRun = seen["other"]
+    assert other.status == "succeeded" and other.result is not None
+    assert [start.subtask_name for start in other.result.lan] == ["scadbuddy-run-2-p1"]
+    assert seen["sent"] == ["scadbuddy-run-2-p1"]
+    result = run.result
+    assert result is not None and result.lan == [] and result.lan_stopped is not None
+    assert result.lan_awaiting_spools == []
+    assert len(fake_lan.project_files()) == 1
 
 
 async def test_a_native_path_planned_without_the_checks_mark_queues_in_bambuddy(

@@ -17,9 +17,16 @@ from scadbuddy.bambuddy.print_run import PlannedRun, PrintRunResult, finish_run
 from scadbuddy.bambuddy.progress import PrintProgress
 from scadbuddy.bambuddy.runs import PrintRun, RecentRuns, given_run, newest_failure
 from scadbuddy.core.events import PrintEvent, PrintRunEvent
-from scadbuddy.printers.lan_models import LanQueued, LanStarted, LanStopped, busy_with
+from scadbuddy.printers.lan_models import (
+    AwaitedSpool,
+    LanQueued,
+    LanStarted,
+    LanStopped,
+    busy_with,
+)
 from scadbuddy.printers.progress import (
     AWAITING_CLEAR,
+    AWAITING_SPOOLS,
     IDLE_SINCE,
     MOVED_ON,
     NOT_HEARD,
@@ -530,6 +537,7 @@ async def test_a_sequenced_run_names_its_controls() -> None:
         "queued": False,
         "queued_for_print": False,
         "printer_idle": False,
+        "awaiting_spools": [],
     }
     stopped = result.model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
@@ -562,6 +570,27 @@ async def test_a_run_waiting_for_a_cleared_plate_says_so() -> None:
     ]
 
 
+async def test_a_run_waiting_for_its_spools_names_each_and_where_it_is() -> None:
+    """#8683: a run queued for spools no tray holds started nothing, names each spool it
+    waits for and where it is, and keeps its controls, so it can be stopped."""
+    awaited = [
+        AwaitedSpool(slot_id=1, sb_number=12, label="S-12 Bambu PLA Red", storage_location="A"),
+        AwaitedSpool(slot_id=2, sb_number=13, label="S-13 PLA Blue", loaded_in="X1C"),
+    ]
+    result = PrintRunResult(
+        library_file_id=41, copies=1, path="native", lan_waiting=[1], lan_awaiting_spools=awaited
+    )
+    value = ({"subtask_name": "", "gcode_state": "IDLE"}, at(seconds=10))
+    progress = await _lan(_run(result), value).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.awaiting_spools == awaited and not progress.lan_run.queued
+    assert [copy.waiting_reason for copy in progress.copies_detail] == [
+        AWAITING_SPOOLS.format(
+            spools="S-12 Bambu PLA Red (stored in A), S-13 PLA Blue (in X1C)", printer="H2C"
+        )
+    ]
+
+
 async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls() -> None:
     """#6871: a run that sent nothing while the printer was busy is ``queued``, says what
     it waits for, and names its controls, so the dialog and the Prints page show it and
@@ -589,6 +618,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         "queued": True,
         "queued_for_print": True,
         "printer_idle": False,
+        "awaiting_spools": [],
     }
     # Queued only for an ended print's plate (#6871): no print to wait for.
     plate = result.model_copy(update={"lan_queued": LanQueued(state="FINISH", job=None, place=1)})
