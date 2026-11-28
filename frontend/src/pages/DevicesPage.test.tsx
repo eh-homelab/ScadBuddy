@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, it } from 'vitest'
-import { OLD_PHONE, PHONE } from '../mocks/features/devices'
+import { OLD_PHONE, PHONE, setDevices } from '../mocks/features/devices'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { DevicesPage } from './DevicesPage'
@@ -25,6 +25,14 @@ it('lists each device, online or offline, with what it can do and when it expire
   const old = await row(OLD_PHONE.name)
   expect(within(old).getByText(/^Offline, last seen /)).toBeInTheDocument()
   expect(within(old).queryByText('Online')).not.toBeInTheDocument()
+})
+
+it('says when a phone is online but its app is behind, where it gets no call', async () => {
+  setDevices([{ ...PHONE, in_front: false }])
+  renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  expect(within(phone).getByText('Online, app behind')).toBeInTheDocument()
+  expect(within(phone).queryByText('Online')).not.toBeInTheDocument()
 })
 
 it('shows a pairing code as a QR code and a scadbuddy://pair link on this host', async () => {
@@ -68,4 +76,38 @@ it('says so when this ScadBuddy does not serve the devices routes', async () => 
   renderPage(<DevicesPage />)
   expect(await screen.findByText('This ScadBuddy does not have devices yet.')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Add a device' })).not.toBeInTheDocument()
+})
+
+it('turns flow questions off for one phone', async () => {
+  const sent: unknown[] = []
+  server.use(
+    http.patch('*/api/v1/devices/:id', async ({ request, params }) => {
+      const body = (await request.json()) as Record<string, unknown>
+      sent.push({ id: params.id, ...body })
+      return HttpResponse.json({ ...PHONE, tasks_enabled: false })
+    }),
+  )
+  const { user } = renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  const toggle = within(phone).getByRole('switch', { name: 'Flow questions' })
+  expect(toggle).toBeChecked()
+  expect(within(phone).getByLabelText('Only these places (empty: all)')).toHaveValue('')
+  await user.click(toggle)
+  expect(await within(phone).findByText('Flow questions are off.')).toBeInTheDocument()
+  expect(toggle).not.toBeChecked()
+  expect(within(phone).queryByLabelText('Only these places (empty: all)')).not.toBeInTheDocument()
+  // The other phone keeps its own.
+  const old = await row(OLD_PHONE.name)
+  expect(within(old).getByRole('switch', { name: 'Flow questions' })).toBeChecked()
+  expect(sent).toEqual([{ id: PHONE.id, tasks_enabled: false }])
+})
+
+it('saves the places a phone follows', async () => {
+  const { user } = renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  const places = within(phone).getByLabelText('Only these places (empty: all)')
+  await user.type(places, 'L-7, Bench,, L-7')
+  await user.click(within(phone).getByRole('button', { name: 'Save places' }))
+  expect(await within(phone).findByText('Places saved.')).toBeInTheDocument()
+  expect(places).toHaveValue('L-7, Bench')
 })
