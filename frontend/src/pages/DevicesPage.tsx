@@ -238,13 +238,17 @@ function FlowQuestions({ device, onChanged }: { device: Device; onChanged: () =>
   )
 }
 
-/** Online, or offline with when the device was last seen. */
+/**
+ * Online, online with the app behind (it gets no call until the app is in front, #8574), or
+ * offline with when the device was last seen.
+ */
 export function OnlineState({ device }: { device: Device }) {
+  const behind = device.online && !device.in_front
   return (
-    <span className="flex items-center gap-1.5 text-xs">
-      <span aria-hidden="true" className={cn('size-2 rounded-full', device.online ? 'bg-ok' : 'bg-faint')} />
-      <span className={cn(device.online ? 'text-ok' : 'text-muted-foreground')}>
-        {device.online ? 'Online' : 'Offline'}
+    <span className="flex items-center gap-1.5 text-xs" title={behind ? 'Open the ScadBuddy app on the phone to read or scan from here.' : undefined}>
+      <span aria-hidden="true" className={cn('size-2 rounded-full', behind ? 'border border-ok bg-transparent' : device.online ? 'bg-ok' : 'bg-faint')} />
+      <span className={cn(device.online && !behind ? 'text-ok' : 'text-muted-foreground')}>
+        {behind ? 'Online, app behind' : device.online ? 'Online' : 'Offline'}
         {!device.online && device.last_seen_at && `, last seen ${timeAgo(device.last_seen_at)}`}
         {!device.online && !device.last_seen_at && ', never seen'}
       </span>

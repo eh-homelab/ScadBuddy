@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { expect, it } from 'vitest'
-import { OLD_PHONE, PHONE } from '../mocks/features/devices'
+import { OLD_PHONE, PHONE, setDevices } from '../mocks/features/devices'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { DevicesPage } from './DevicesPage'
@@ -25,6 +25,14 @@ it('lists each device, online or offline, with what it can do and when it expire
   const old = await row(OLD_PHONE.name)
   expect(within(old).getByText(/^Offline, last seen /)).toBeInTheDocument()
   expect(within(old).queryByText('Online')).not.toBeInTheDocument()
+})
+
+it('says when a phone is online but its app is behind, where it gets no call', async () => {
+  setDevices([{ ...PHONE, in_front: false }])
+  renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  expect(within(phone).getByText('Online, app behind')).toBeInTheDocument()
+  expect(within(phone).queryByText('Online')).not.toBeInTheDocument()
 })
 
 it('shows a pairing code as a QR code and a scadbuddy://pair link on this host', async () => {

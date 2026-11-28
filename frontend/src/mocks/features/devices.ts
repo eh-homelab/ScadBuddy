@@ -4,7 +4,8 @@ import { emitRealtime } from '../realtime'
 
 /**
  * #7905 — the devices routes of Go core (plan 2026-11-27-devices Tasks 2 to 5). Two paired
- * phones: `PHONE` online, `OLD_PHONE` offline. A call to an online device plays a script of
+ * phones: `PHONE` online and in front, `OLD_PHONE` offline. A call goes only to a device in
+ * front (#8574), as core sends it; it plays a script of
  * events on the realtime topics `device:<id>` and `device:call:<id>`, 400 ms apart (`setStepMs`), and
  * `GET /devices/calls/{id}` answers the events so far, as core replays them from its event log.
  * `nfc.read` finds the tag, loses it once and resumes, as the spec's example does.
@@ -21,6 +22,7 @@ export const PHONE: Device = {
   created_at: '2026-11-27T08:00:00Z',
   last_seen_at: '2026-11-27T09:59:40Z',
   online: true,
+  in_front: true,
   expires_at: '2026-11-27T10:59:40Z',
   hard_cap_at: '2026-12-27T08:00:00Z',
   tasks_enabled: true,
@@ -36,6 +38,7 @@ export const OLD_PHONE: Device = {
   created_at: '2026-11-20T08:00:00Z',
   last_seen_at: '2026-11-26T18:12:00Z',
   online: false,
+  in_front: false,
   expires_at: '2026-11-26T19:12:00Z',
   hard_cap_at: '2026-12-20T08:00:00Z',
   tasks_enabled: true,
@@ -147,7 +150,7 @@ export const handlers = [
   http.post(`${BASE}/:id/calls`, async ({ params, request }) => {
     const device = devices.find((one) => one.id === params.id)
     if (!device) return problem(404, 'No such device')
-    if (!device.online) return problem(409, 'The device is offline', { error: 'offline', reason: 'offline' })
+    if (!device.in_front) return problem(409, 'The device is offline', { error: 'offline', reason: 'offline' })
     const body = (await request.json()) as { method: DeviceMethod; args?: Record<string, unknown>; timeout_s?: number }
     if (!device.capabilities.includes(body.method)) return problem(422, 'The device did not announce this method')
     const id = `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`

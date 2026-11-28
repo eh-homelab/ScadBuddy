@@ -27,6 +27,11 @@ export interface Device {
   last_seen_at: string | null
   /** `last_seen_at` is under 75 s old and the device is not revoked. */
   online: boolean
+  /**
+   * #8574 — online, and its last foreground heartbeat is under 75 s old: a call goes only to a
+   * device in front. Online but not in front, the app listens behind and gets no call (409).
+   */
+  in_front: boolean
   /** The token's idle expiry: each device request moves it to now + 1 hour. */
   expires_at: string | null
   /** The pairing ends here, whatever its use. */
