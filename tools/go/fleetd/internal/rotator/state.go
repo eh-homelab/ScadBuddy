@@ -21,6 +21,21 @@ type heldLease struct {
 	Since time.Time `json:"since"`
 	// AccountUUID is the login's claudeAiOauth.accountUuid, to tell the dir's login is still it.
 	AccountUUID string `json:"account_uuid,omitempty"`
+	// StoredSHA is the SHA-256 of the refresh token core stores for the row, as fleetd last
+	// knew it: a shared use's write-back names it (previous_sha256). Never the token.
+	StoredSHA string `json:"stored_sha256,omitempty"`
+}
+
+// refreshSHA is the SHA-256, in hex, of a claudeAiOauth login's refresh token, or "".
+func refreshSHA(login []byte) string {
+	var o struct {
+		RefreshToken string `json:"refreshToken"`
+	}
+	if json.Unmarshal(login, &o) != nil || o.RefreshToken == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(o.RefreshToken))
+	return hex.EncodeToString(sum[:])
 }
 
 // dirState is one config dir's state file, <state dir>/<key>.json, mode 0600.

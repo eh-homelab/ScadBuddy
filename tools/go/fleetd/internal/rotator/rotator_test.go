@@ -67,10 +67,15 @@ type fakeCore struct {
 	missing    bool // every route answers 404 with no reason
 	events     map[string]bool
 	hooks      map[string]func() // run before answering a key
+	// shared are the ids POST /leases answers as a shared use, not a lease.
+	shared map[string]bool
+	// stored overrides a row's stored login (logins) for adoptions and answers.
+	stored map[string]string
 }
 
 func newFake(t *testing.T) *fakeCore {
-	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){}}
+	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){},
+		shared: map[string]bool{}, stored: map[string]string{}}
 }
 
 var logins = map[string]string{"old": oldLogin, "new": newLogin, "third": thirdLogin}
@@ -111,6 +116,16 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case key == "POST /leases" && body["holds_sha256"] != nil:
+		// An adoption: the row whose stored refresh token has that hash, answered with no login.
+		for _, id := range []string{"old", "new", "third"} {
+			if refreshSHA([]byte(f.loginOf(id))) == body["holds_sha256"] {
+				f.answer(w, id, "null")
+				return
+			}
+		}
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "not held", "reason": "not-held"})
 	case key == "POST /leases":
 		if f.recoversAt != "" || len(f.leases) == 0 {
 			var at any
@@ -122,8 +137,7 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id := f.leases[0]
 		f.leases = f.leases[1:]
-		_, _ = fmt.Fprintf(w, `{"lease":{"credential":{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":"org-%s","email":"%s@example.com"},"lease_epoch":7,"login":%s},"recovers_at":null}`,
-			id, accounts[id], id, id, logins[id])
+		f.answer(w, id, f.loginOf(id))
 	case key == "POST /events":
 		id, _ := body["entry_uuid"].(string)
 		dup := f.events[id]
@@ -135,6 +149,26 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		_, _ = w.Write([]byte(`{"credential":{"id":"x","epoch":4}}`))
 	}
+}
+
+func (f *fakeCore) loginOf(id string) string {
+	if l, ok := f.stored[id]; ok {
+		return l
+	}
+	return logins[id]
+}
+
+// answer writes POST /leases's answer for id: a lease, or a shared use when f.shared says so.
+func (f *fakeCore) answer(w io.Writer, id, login string) {
+	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":"org-%s","email":"%s@example.com"}`,
+		id, accounts[id], id, id)
+	if f.shared[id] {
+		_, _ = fmt.Fprintf(w, `{"mode":"shared","lease":null,"shared":{"credential":%s,"epoch":3,"login":%s},"recovers_at":null}`,
+			cred, login)
+		return
+	}
+	_, _ = fmt.Fprintf(w, `{"mode":"lease","lease":{"credential":%s,"lease_epoch":7,"login":%s},"shared":null,"recovers_at":null}`,
+		cred, login)
 }
 
 func (f *fakeCore) keys() []string {
@@ -227,7 +261,7 @@ func newEnv(t *testing.T, leased bool) *env {
 	e.transcript = filepath.Join(e.cfg, "projects", "-home-user-repo", sessionID+".jsonl")
 	writeFile(t, e.transcript, line(t, "testdata/assistant.jsonl", "00000000-0000-4000-8000-000000000099", clockStart.Add(-time.Hour)), 0o600)
 	if leased {
-		st := dirState{ConfigDir: e.cfg, Lease: &heldLease{Held: Held{"old", 1}, Epoch: 2,
+		st := dirState{ConfigDir: e.cfg, Lease: &heldLease{Held: Held{CredentialID: "old", LeaseEpoch: 1}, Epoch: 2,
 			Since: clockStart.Add(-time.Hour), AccountUUID: "acct-a"}}
 		if err := writeJSON(statePath(e.state, e.cfg), st); err != nil {
 			t.Fatal(err)
@@ -477,7 +511,7 @@ func TestPendingReleaseIsRetried(t *testing.T) {
 	e.core.queue("DELETE /leases/new", answer{status: 503})
 	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
 	r.Step(context.Background(), e.rows())
-	if p := e.pending(); len(p) != 1 || p[0] != (Held{"new", 7}) {
+	if p := e.pending(); len(p) != 1 || p[0] != (Held{CredentialID: "new", LeaseEpoch: 7}) {
 		t.Fatalf("pending %v", p)
 	}
 	if fi, _ := os.Stat(pendingPath(e.state, e.cfg)); fi.Mode().Perm() != 0o600 {
@@ -716,50 +750,257 @@ func TestPlainRateLimitUsesTheDefaultCooldown(t *testing.T) {
 	}
 }
 
-func TestLeaseStaleAtStartLeasesAgain(t *testing.T) {
+// A lease that ended is followed by an adoption of the dir's login: the file is kept.
+func TestLeaseStaleAtStartAdoptsTheDirsLoginAgain(t *testing.T) {
 	e := newEnv(t, true)
 	e.core.leases = []string{"new"}
 	e.core.queue("POST /leases/old/renew", answer{status: 409, reason: "lease-stale"})
 	r := e.rotator()
 	r.Step(context.Background(), e.rows())
-	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew", "POST /leases", "POST /rotations"})
-	if b := e.core.bodies("POST /leases")[0].body; b["replacing"] != nil {
+	// The adopted lease's login is written back at the next step.
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew", "POST /leases", "PUT /leases/old"})
+	if b := e.core.bodies("POST /leases")[0].body; b["replacing"] != nil || b["holds_sha256"] != refreshSHA([]byte(oldLogin)) {
 		t.Errorf("lease body %v", b)
 	}
-	if e.login() != newLogin {
+	if e.login() != oldLogin {
 		t.Fatalf("file %s", e.login())
 	}
-	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "new" {
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" {
 		t.Errorf("state %+v", st)
 	}
 }
 
 func TestLeaseStaleWithAnotherAccountLeavesTheLogin(t *testing.T) {
 	e := newEnv(t, true)
-	e.setLogin(`{"accessToken":"person-access-tok","accountUuid":"acct-z"}`)
+	e.setLogin(`{"accessToken":"person-access-tok","refreshToken":"person-refresh-tok","accountUuid":"acct-z"}`)
 	e.core.queue("POST /leases/old/renew", answer{status: 409, reason: "lease-stale"})
 	r := e.rotator()
 	r.Step(context.Background(), e.rows())
-	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew"})
+	// The person's login is not in the pool: core says not-held, and fleetd leaves it.
+	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew", "POST /leases"})
 	if !strings.Contains(e.login(), "acct-z") {
 		t.Fatal("a person's login was overwritten")
 	}
 }
 
-func TestDirWithALoginFleetdDidNotLeaseIsLeftAlone(t *testing.T) {
+// A dir whose login is not in the pool is left alone: one adoption is refused (not-held),
+// logged once, and asked again only after NoRecoveryWait.
+func TestDirWithALoginNotInThePoolIsLeftAlone(t *testing.T) {
 	e := newEnv(t, false)
+	person := `{"accessToken":"person-access-tok","refreshToken":"person-refresh-tok","accountUuid":"acct-z"}`
+	e.setLogin(person)
 	e.core.leases = []string{"new"}
 	r := e.rotator()
 	r.Step(context.Background(), e.rows())
 	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
 	e.clock.add(time.Minute)
 	r.Step(context.Background(), e.rows())
-	if k := e.core.keys(); len(k) != 0 {
-		t.Fatalf("calls %v", k)
-	}
-	if e.login() != oldLogin {
+	equalKeys(t, e.core.keys(), []string{"POST /leases"})
+	if e.login() != person {
 		t.Fatal("the login was overwritten")
 	}
+	if n := strings.Count(e.logs.String(), "is not one in the pool"); n != 1 {
+		t.Fatalf("logged %d times", n)
+	}
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /leases")); n != 2 {
+		t.Fatalf("asked %d times", n)
+	}
+}
+
+// A dir whose login is the pool's is adopted, and its file is not rewritten: a free row is
+// leased (and written back at once), else the dir shares it (written back after a refresh,
+// naming the stored login it replaced).
+func TestADirWithAPoolLoginIsAdoptedWithoutARewrite(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprint("shared=", shared), func(t *testing.T) {
+			e := newEnv(t, false)
+			e.core.shared["old"] = shared
+			before, _ := os.ReadFile(filepath.Join(e.cfg, ".credentials.json"))
+			r := e.rotator()
+			r.Step(context.Background(), e.rows())
+			r.Step(context.Background(), e.rows())
+			want := []string{"POST /leases", "PUT /leases/old"}
+			if shared {
+				want = []string{"POST /leases"}
+			}
+			equalKeys(t, e.core.keys(), want)
+			if b := e.core.bodies("POST /leases")[0].body; b["holds_sha256"] != refreshSHA([]byte(oldLogin)) {
+				t.Errorf("adoption body %v", b)
+			}
+			after, _ := os.ReadFile(filepath.Join(e.cfg, ".credentials.json"))
+			if string(before) != string(after) {
+				t.Fatalf("the file was rewritten: %s", after)
+			}
+			st := e.state0()
+			if st.Lease == nil || st.Lease.CredentialID != "old" || st.Lease.Shared != shared {
+				t.Fatalf("state %+v", st)
+			}
+			// A refresh is written back; a shared use names the refresh token it replaced.
+			e.core.reset()
+			time.Sleep(10 * time.Millisecond)
+			e.setLogin(oldRefreshed)
+			r.Step(context.Background(), e.rows())
+			wb := e.core.bodies("PUT /leases/old")
+			if len(wb) != 1 {
+				t.Fatalf("write-backs %v", e.core.keys())
+			}
+			if shared && (wb[0].body["config_dir"] != e.cfg || wb[0].body["previous_sha256"] != refreshSHA([]byte(oldLogin)) ||
+				wb[0].body["lease_epoch"] != nil) {
+				t.Errorf("shared write-back %v", wb[0].body)
+			}
+			if !shared && wb[0].body["lease_epoch"] != float64(7) {
+				t.Errorf("lease write-back %v", wb[0].body)
+			}
+		})
+	}
+}
+
+// With no free login, a rate limit moves the dir to a shared working login: installed, the
+// old lease released, the rotation recorded.
+func TestRateLimitWithNoFreeLoginMovesToASharedOne(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	e.core.shared["new"] = true
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /events", "POST /leases", "PUT /leases/old", "DELETE /leases/old", "POST /rotations"})
+	if e.login() != newLogin {
+		t.Fatalf("file %s", e.login())
+	}
+	st := e.state0()
+	if st.Lease == nil || st.Lease.CredentialID != "new" || !st.Lease.Shared || st.Lease.ConfigDir != e.cfg ||
+		st.Lease.StoredSHA != refreshSHA([]byte(newLogin)) {
+		t.Fatalf("state %+v", st)
+	}
+	// The shared use is never renewed; a refresh is written back over the stored login.
+	e.core.reset()
+	e.clock.add(2 * RenewEvery)
+	time.Sleep(10 * time.Millisecond)
+	e.setLogin(newRefreshed)
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"PUT /leases/new"})
+	wb := e.core.bodies("PUT /leases/new")[0].body
+	if wb["previous_sha256"] != refreshSHA([]byte(newLogin)) || wb["config_dir"] != e.cfg {
+		t.Errorf("write-back %v", wb)
+	}
+	// Released, a shared use names its dir, not an epoch.
+	e.core.reset()
+	r.release(context.Background(), r.dirs[0], st.Lease.Held)
+	if d := e.core.bodies("DELETE /leases/new"); len(d) != 1 {
+		t.Fatalf("release %v", e.core.keys())
+	}
+}
+
+// 409 older-login on a shared write-back: another machine refreshed the login, so fleetd
+// installs the stored one.
+func TestAnOlderSharedLoginGetsTheStoredOne(t *testing.T) {
+	e := sharedEnv(t)
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("PUT /leases/new", answer{status: 409, reason: "older-login"})
+	e.core.leases = []string{"new"}
+	e.core.stored["new"] = newRefreshed
+	time.Sleep(10 * time.Millisecond)
+	e.setLogin(`{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b"}`)
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"PUT /leases/new", "POST /leases"})
+	if e.login() != newRefreshed {
+		t.Fatalf("file %s", e.login())
+	}
+	if st := e.state0(); st.Lease.StoredSHA != refreshSHA([]byte(newRefreshed)) {
+		t.Errorf("state %+v", st)
+	}
+}
+
+// sharedEnv is a machine whose dir has a shared use of "new", whose login is in the dir.
+func sharedEnv(t *testing.T) *env {
+	e := newEnv(t, false)
+	e.setLogin(newLogin)
+	st := dirState{ConfigDir: e.cfg, Lease: &heldLease{Held: Held{CredentialID: "new", Shared: true, ConfigDir: e.cfg},
+		Epoch: 3, Since: clockStart.Add(-time.Hour), AccountUUID: "acct-b", StoredSHA: refreshSHA([]byte(newLogin))}}
+	if err := writeJSON(statePath(e.state, e.cfg), st); err != nil {
+		t.Fatal(err)
+	}
+	e.core.shared["new"] = true
+	return e
+}
+
+// authLine is an authentication_failed entry: the billing_error fixture with its error and text
+// changed (no real transcript of one is in testdata).
+func authLine(t *testing.T, uuid string, at time.Time) string {
+	t.Helper()
+	var m map[string]any
+	_ = json.Unmarshal([]byte(line(t, "testdata/billing_error.jsonl", uuid, at)), &m)
+	m["error"] = "authentication_failed"
+	m["message"] = map[string]any{"content": []any{map[string]any{"text": "Invalid authentication credentials"}}}
+	out, _ := json.Marshal(m)
+	return string(out) + "\n"
+}
+
+func (e *env) appendRaw(s string) {
+	e.t.Helper()
+	f, err := os.OpenFile(e.transcript, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(s); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// An authentication failure first fetches the pool's login: when another machine's refresh
+// rotated it, fleetd installs the new one and reports no failure; when the pool has the dir's
+// own login, the failure is sent, with the refresh token's hash for a shared use.
+func TestAnAuthFailureFetchesThePoolsLoginFirst(t *testing.T) {
+	t.Run("rotated", func(t *testing.T) {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.leases = []string{"new"}
+		e.core.stored["new"] = newRefreshed
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases"})
+		if e.login() != newRefreshed {
+			t.Fatalf("file %s", e.login())
+		}
+	})
+	t.Run("failed", func(t *testing.T) {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.leases = []string{"new"}
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases", "POST /events"})
+		ev := e.core.bodies("POST /events")[0].body
+		if ev["kind"] != "permanent" || ev["holds_sha256"] != refreshSHA([]byte(newLogin)) {
+			t.Errorf("event %v", ev)
+		}
+	})
+	t.Run("core down", func(t *testing.T) {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.queue("POST /leases", answer{status: 503}, answer{status: 503})
+		e.core.leases = []string{"new"}
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		if contains(e.core.keys(), "POST /events") {
+			t.Fatal("the failure was sent before the login was fetched again")
+		}
+		e.clock.add(AuthCheckMax)
+		r.Step(context.Background(), e.rows())
+		if !contains(e.core.keys(), "POST /events") {
+			t.Fatalf("the failure was never sent: %v", e.core.keys())
+		}
+	})
 }
 
 func TestDirWithNoLoginGetsALease(t *testing.T) {
@@ -798,7 +1039,7 @@ func TestResumeAfterAStopMidRotation(t *testing.T) {
 		t.Run(fmt.Sprint("renamed=", renamed), func(t *testing.T) {
 			e := newEnv(t, true)
 			st := e.state0()
-			st.Next = &heldLease{Held: Held{"new", 7}, Epoch: 3, AccountUUID: "acct-b"}
+			st.Next = &heldLease{Held: Held{CredentialID: "new", LeaseEpoch: 7}, Epoch: 3, AccountUUID: "acct-b"}
 			st.NextLogin = loginHash([]byte(newLogin))
 			if err := writeJSON(statePath(e.state, e.cfg), st); err != nil {
 				t.Fatal(err)

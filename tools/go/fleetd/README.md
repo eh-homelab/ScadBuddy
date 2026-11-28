@@ -6,8 +6,9 @@ to date (#7985). Design: `docs/superpowers/specs/2026-11-26-fleet-session-regist
 §6.3, §6.4 and §6.6.
 
 It also reads each live session's transcript for credential events and sends them to core
-(#7988). When a config dir's leased login hits a rate limit, it moves the dir to the pool's
-next Claude login (#7989). See "Transcript events" and "Login rotation" below.
+(#7988). When a config dir's login hits a rate limit, it moves the dir to another working
+Claude login of the pool (#7989): a lease when one is free, else a shared use (a lease is
+optional). See "Transcript events" and "Login rotation" below.
 `--no-rotate` turns the rotation off.
 
 ## Build and install
@@ -78,7 +79,7 @@ fleetd version
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
 | `--no-update` | Never replace this binary. |
 | `--state-dir` | Where the rotator keeps its files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
-| `--no-rotate` | Turn the rotation off. fleetd then never leases a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease that an earlier run holds is still written back and renewed, so the pool keeps the live refresh token. |
+| `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
 
 ## What `run` does
 
@@ -129,15 +130,16 @@ needs no token.
 - **Transcripts (#7988):** the new lines of each live session's transcript, from its end.
   It keeps only what `claudecreds.ParseEntry` keeps of a credential event (see "Transcript
   events").
-- **The login (#7989):** in a config dir where fleetd holds a lease, the whole
-  `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation").
+- **The login (#7989):** in a config dir where fleetd holds a lease or a shared use, the whole
+  `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation"). To
+  adopt a dir's login, fleetd sends only the SHA-256 of its refresh token, never the token.
 
 ## What it never reads or sends
 
 - It never sends a transcript line. It sends only a credential event's fields.
 - It never logs a token or a login, and never writes one to its own files. A login leaves
   the machine only in a write-back to core's lease route, over https. It never sends a
-  token from a config dir where it holds no lease.
+  token from a config dir where it holds no lease or shared use.
 - It never sends the raw machine id.
 - It never sends a secret in a git remote. A URL remote loses its user info, query and
   fragment (`https://user:token@host/r.git` becomes `https://host/r.git`). Only http(s),
@@ -165,10 +167,18 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
   `session_id`, `credential_id`, the row's health `epoch`, `kind`, `reason` (the category,
   the `apiError` and the text, at most 500 bytes of text), and for a rate limit `until` and
   `reset_source`.
-- The credential is the lease whose login was in the dir when the entry was written. An
-  entry from the first 10 s after a rotation is the login before's (a request in flight
-  during the rename). A dir where fleetd holds no lease sends no events: core takes events
-  only for a login the machine leases.
+- The credential is the lease or shared use whose login was in the dir when the entry was
+  written. An entry from the first 10 s after a rotation is the login before's (a request in
+  flight during the rename). A dir where fleetd holds neither sends no events: core takes
+  events only for a login the machine leases or uses.
+- `authentication_failed` of the dir's current login is held first. fleetd asks core again for
+  the dir's login (`POST /leases`, which answers the row's current login), because another
+  machine's refresh may have rotated the refresh token. When that is a login the dir did not
+  have, fleetd installs it and sends no failure. Otherwise it sends the failure. When core
+  cannot be reached, the failure waits up to 10 minutes, then goes out.
+- A shared use's permanent failure carries `holds_sha256`, the SHA-256 of the refresh token in
+  the dir. Core disables the row only when that is the stored login's (else 409 `stale-copy`,
+  which fleetd logs and drops).
 - A transient failure (no answer, a 5xx, 408, 429, a missing route) is sent again with
   backoff, from 10 s up to 10 minutes, for up to a day. Core keeps one event per
   `entry_uuid`, so a resend is safe. A refusal (a 409 `not-leased`, a 422) is logged and
@@ -179,24 +189,36 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
 Design §6.6 (#7989). fleetd calls core's lease routes (#7984; core's README, "Area
 `fleet-logins`").
 
-**Which dirs.** fleetd rotates only a config dir whose lease it holds:
+**Leases are optional.** The owner decided on 2026-11-28: "login is shared across machines. we
+try to lease, but we fall back to a working one. a lease should be optional". Core leases a free
+login. When none is free, the dir shares a working one with no lease (`mode: "shared"`). fleetd
+treats both alike, except that a shared use is never renewed (core keeps it while the machine's
+registry `PUT` is under 15 minutes old) and its write-back follows the rules below.
 
-- A dir with no login (no `.credentials.json`, or no `claudeAiOauth` in it) gets a lease:
-  `POST /leases {machine_id, config_dir}`. fleetd writes the login under Claude Code's
-  locks. It checks again under the locks that no `/login` wrote one meanwhile.
-- A dir with a login that fleetd did not lease is left as it is. fleetd logs that once. It
-  never overwrites a login that it cannot write back to the pool. To hand such a dir to
-  fleetd, add its login to the pool (Settings, "Add a Claude login for the fleet"), then
-  remove `<dir>/.credentials.json`. fleetd installs a leased login at its next scan.
+**Which dirs.**
+
+- A dir with no login (no `.credentials.json`, or no `claudeAiOauth` in it) gets a lease or a
+  shared use: `POST /leases {machine_id, config_dir}`. fleetd writes the login under Claude
+  Code's locks. It checks again under the locks that no `/login` wrote one meanwhile.
+- A dir with a login is adopted when that login is the pool's: `POST /leases {machine_id,
+  config_dir, holds_sha256}`, the SHA-256 of the dir's refresh token. Core answers the row as a
+  lease (when it is free) or a shared use, with no login, and fleetd does not touch the file.
+  An adopted lease's login is written back at the next step. A shared use's is written back
+  after the next refresh.
+- A dir whose login is not the pool's (409 `not-held`) is left as it is. fleetd logs that once
+  and asks again every 10 minutes, so a login added to the pool later is adopted.
 
 **On a rate limit** of the dir's current login (spec §6.6, in the order of #8016):
 
-1. Send the event. Then `POST /leases` with `replacing: {credential_id, lease_epoch}`.
+1. Send the event. Then `POST /leases` with `replacing: {credential_id, lease_epoch}` (a
+   shared use: `replacing: {credential_id}`). Core answers a free login as a lease, else a
+   working one as a shared use, so a dir is never left with no login while one works.
 2. Take Claude Code's locks (`.oauth_refresh.lock`, `<realpath(dir)>.lock`,
    `.storage-write.lock`), with `claudecreds.Rotate`.
 3. Inside them, read the live login back and write it to the old row
-   (`PUT /leases/{old}`, 10 s timeout). If that fails, the file and the old lease stay as
-   they are, and fleetd releases the new lease (`DELETE /leases/{new}`).
+   (`PUT /leases/{old}`, 10 s timeout). A 409 `older-login` or `leased-elsewhere` there is no
+   failure: the row keeps a newer login, or its lessee's. If it fails otherwise, the file and
+   the old lease stay as they are, and fleetd releases the new lease (`DELETE /leases/{new}`).
 4. Still inside, write the new login to `.credentials.json` (0600 temp file, rename).
 5. Release the locks. Only then release the old lease.
 6. Set `oauthAccount` in `.claude.json`, best effort, at most 3 tries
@@ -210,22 +232,29 @@ Design §6.6 (#7989). fleetd calls core's lease routes (#7984; core's README, "A
 fleetd waits until `recovers_at` (10 minutes when core names none). It stops wanting a
 rotation once the limit's reset has passed: the dir's own login is usable again.
 
-**While it holds a lease**, fleetd writes the login back after each change of
+**While it holds a lease or shared use**, fleetd writes the login back after each change of
 `.credentials.json` that it did not cause (a refresh by Claude Code), and once at start. It
-renews the lease every hour (`POST /leases/{credential}/renew`; core ends a lease after 24
-hours with neither).
+renews a lease every hour (`POST /leases/{credential}/renew`; core ends a lease after 24 hours
+with neither). A shared use's write-back is `{machine_id, config_dir, previous_sha256, login}`:
+`previous_sha256` is the SHA-256 of the refresh token core stores, as fleetd last knew it (the
+state file keeps it as `stored_sha256`, never the token). Core takes it only when that is the
+stored login, the new login is of the same account, ends later, and ends within 24 hours.
 
 **Core's answers.**
 
 - **404 with no `reason`**: core has no rotator routes yet (#8611 not deployed). fleetd logs
   "rotator routes not on this server yet" once, keeps the registry going, and tries again at
   each scan.
-- **409 `lease-stale`** (on a renew, write-back, release or a rotation's lease): the lease
-  has ended. fleetd stops using it and never sends that call again. If the dir still holds
-  that lease's login (same `accountUuid`), or none, fleetd leases again and installs the new
-  login. A dir now holding another account's login is left as it is.
-- **409 `another-account`** on a write-back: a person logged the dir in to another account.
-  fleetd releases its lease and leaves the login as it is.
+- **409 `lease-stale`** (on a renew, write-back, release or a rotation's lease): the lease or
+  shared use has ended. fleetd stops using it and never sends that call again. At the next step
+  it adopts the dir's login again when that is the pool's (the file is kept), and installs a
+  login only in a dir with none.
+- **409 `older-login`** on a shared write-back: another machine refreshed the login. fleetd asks
+  core for the stored login and installs it.
+- **409 `leased-elsewhere`** on a shared write-back: a machine leases the row now, and only its
+  write-backs count. fleetd logs it once and keeps the dir's login.
+- **409 `another-account`** or **422 `account-changed`** on a write-back: a person logged the dir
+  in to another account. fleetd releases its lease or use and leaves the login as it is.
 - **Any other failure**: logged, and tried again at the next scan.
 
 ## What it writes
