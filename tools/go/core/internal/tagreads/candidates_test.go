@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/unknowntrays"
 )
@@ -128,6 +130,23 @@ func TestDraftFactsReadsEachFieldOnItsOwn(t *testing.T) {
 		if gotSub != want.sub || gotWeight != want.weight {
 			t.Errorf("%s: %q %d, want %q %d", raw, gotSub, gotWeight, want.sub, want.weight)
 		}
+	}
+}
+
+// Review of #8665: a logged value is cut on a whole rune, so the line stays valid UTF-8.
+func TestALoggedValueIsCutOnAWholeRune(t *testing.T) {
+	short := `"ok"`
+	if got := logValue([]byte(short)); got != short {
+		t.Errorf("a short value: %q", got)
+	}
+	// 63 ASCII bytes, then "é" (2 bytes) across byte 64.
+	long := strings.Repeat("a", 63) + "é" + "tail"
+	got := logValue([]byte(long))
+	if got != strings.Repeat("a", 63) || !utf8.ValidString(got) {
+		t.Errorf("cut %q (%d bytes)", got, len(got))
+	}
+	if got := logValue([]byte(strings.Repeat("b", 100))); len(got) != logValueMax {
+		t.Errorf("an ASCII value keeps %d bytes", len(got))
 	}
 }
 
