@@ -1,5 +1,5 @@
 import { lazy, type ComponentType } from 'react'
-import { isReloading } from './staleChunks'
+import { whenReloadGivesUp } from './staleChunks'
 
 /** Renews each page whose import was rejected, until `retryFailedPages` runs them. */
 const failed = new Set<() => void>()
@@ -26,9 +26,15 @@ export function lazyRetry<P extends object>(
   }
   const attempt = (): Promise<{ default: ComponentType<P> }> =>
     load().catch((error: unknown) => {
-      // #8684: the page is reloading to the current build; show it loading until then,
-      // never the failure.
-      if (isReloading()) return new Promise<never>(() => undefined)
+      // #8684: the page is reloading to the current build; show it loading until then.
+      // If the page is still here after the wait (a "Stay on page" answer), the chunk's
+      // own error goes to the boundary, not the TypeError of Vite's undefined module.
+      const waiting = whenReloadGivesUp()
+      if (waiting)
+        return waiting.then((stale) => {
+          failed.add(renew)
+          throw stale ?? error
+        })
       failed.add(renew)
       throw error
     })

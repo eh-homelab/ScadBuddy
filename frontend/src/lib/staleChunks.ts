@@ -2,16 +2,33 @@ import { recordFrontendFailure } from './frontendFailures'
 
 const KEY = 'scadbuddy:stale-chunk-reload'
 
-/** Whether this page has started the stale-chunk reload: it is going away. */
-let reloading = false
+/** How long a page waits for its stale-chunk reload before it shows the failure. */
+export const RELOAD_WAIT_MS = 10_000
 
 /**
- * #8684 — true once `installStaleChunkReload` has started a reload. Vite then resolves the
- * failed import with `undefined`, so the page's loader throws a TypeError; `lazyRetry`
- * waits for the reload instead of handing that to the page's error boundary.
+ * While the stale-chunk reload is under way: settles with the chunk's error once the
+ * page is still here `RELOAD_WAIT_MS` later (a `beforeunload` prompt answered "Stay on
+ * page", or a reload that never came). Null when no reload is under way.
+ */
+let reloadGaveUp: Promise<unknown> | null = null
+
+/**
+ * #8684 — true while the reload `installStaleChunkReload` started is under way. Vite then
+ * resolves the failed import with `undefined`, so the page's loader throws a TypeError;
+ * `lazyRetry` waits for the reload instead of handing that to the page's error boundary.
  */
 export function isReloading(): boolean {
-  return reloading
+  return reloadGaveUp !== null
+}
+
+/**
+ * The wait `lazyRetry` does while a reload is under way: a promise that settles, with
+ * the failed chunk's error, only if the page is still alive after `RELOAD_WAIT_MS`. Then
+ * the reload is off and the page's boundary shows that error ("ScadBuddy was updated").
+ * Null when no reload is under way.
+ */
+export function whenReloadGivesUp(): Promise<unknown> | null {
+  return reloadGaveUp
 }
 
 /** A message naming the module that failed: an absolute URL or a `.js` path. */
@@ -71,8 +88,10 @@ export function installStaleChunkReload(
   target: Window = window,
   reload: () => void = () => target.location.reload(),
   build: string = import.meta.url,
+  waitMs: number = RELOAD_WAIT_MS,
 ): () => void {
-  reloading = false
+  reloadGaveUp = null
+  let timer: ReturnType<typeof setTimeout> | undefined
   const onPreloadError = (event: Event) => {
     if (isOptional(event)) return
     const error = (event as Event & { payload?: unknown }).payload
@@ -82,12 +101,22 @@ export function installStaleChunkReload(
     if (!write(target, build)) return chunk('no_storage')
     // #8684: kept for the reloaded page to send, as this page's batch goes with it.
     chunk('reload', true)
-    reloading = true
     event.preventDefault()
+    if (reloadGaveUp === null) {
+      reloadGaveUp = new Promise((settle) => {
+        timer = setTimeout(() => {
+          reloadGaveUp = null
+          settle(error)
+        }, waitMs)
+      })
+    }
     reload()
   }
   target.addEventListener('vite:preloadError', onPreloadError)
-  return () => target.removeEventListener('vite:preloadError', onPreloadError)
+  return () => {
+    clearTimeout(timer)
+    target.removeEventListener('vite:preloadError', onPreloadError)
+  }
 }
 
 function read(target: Window): string | null {

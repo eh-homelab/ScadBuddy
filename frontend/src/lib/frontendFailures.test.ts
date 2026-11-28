@@ -1,5 +1,5 @@
 import { trace } from '@opentelemetry/api'
-import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
+import { AlwaysOffSampler, InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { afterEach, describe, expect, it } from 'vitest'
 import { BUILD, chunkPath, isChunkLoadError, recordFrontendFailure, sendKeptFailures } from './frontendFailures'
 
@@ -65,5 +65,18 @@ describe('recordFrontendFailure (#8684)', () => {
     expect(exporter.getFinishedSpans()).toHaveLength(0)
     sendKeptFailures()
     expect(exporter.getFinishedSpans()).toHaveLength(1)
+  })
+
+  it('drops a failure the registered SDK does not sample, so no page load tries it again', () => {
+    recordFrontendFailure('frontend.error_boundary', new TypeError(CHROMIUM), { 'scadbuddy.boundary': 'page' })
+    const exporter = new InMemorySpanExporter()
+    trace.setGlobalTracerProvider(
+      new TracerProvider({ sampler: new AlwaysOffSampler(), spanProcessors: [new SimpleSpanProcessor({ exporter })] }),
+    )
+    sendKeptFailures()
+    expect(sessionStorage.getItem('scadbuddy:frontend-failures')).toBeNull()
+    recordFrontendFailure('frontend.chunk_load_failed', new TypeError(CHROMIUM))
+    expect(sessionStorage.getItem('scadbuddy:frontend-failures')).toBeNull()
+    expect(exporter.getFinishedSpans()).toHaveLength(0)
   })
 })

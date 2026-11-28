@@ -23,7 +23,14 @@ from scadbuddy.api.static import IMMUTABLE, SPAStaticFiles
 from scadbuddy.core.problems import ApiError, install_problem_handlers
 from scadbuddy.store import frontend_assets
 from scadbuddy.store.content import ContentStore
-from scadbuddy.store.frontend_assets import KIND, RETENTION, SharedAssets, build_of, publish
+from scadbuddy.store.frontend_assets import (
+    KEEP_NEWEST,
+    KIND,
+    RETENTION,
+    SharedAssets,
+    build_of,
+    publish,
+)
 from scadbuddy.store.index import Pool
 from tests.support.store import local_content
 
@@ -163,24 +170,73 @@ async def test_a_second_start_of_a_build_touches_it_and_stores_nothing_new(
     assert puts == 0
 
 
+def backdate(pool: Pool, key: str) -> None:
+    """As if no start had touched ``key``'s build for longer than `RETENTION`."""
+    with pool.connection() as conn:
+        conn.execute(
+            "UPDATE store_blobs SET touched_at = now() - %s WHERE key = %s",
+            (RETENTION + RETENTION / 30, key),
+        )
+
+
 async def test_a_build_no_start_touched_for_the_retention_goes(
     tmp_path: Path, content: ContentStore, pool: Pool
 ) -> None:
     old = build_of(bundle(tmp_path / "old", "a-1.js"))
     await publish(tmp_path / "old", content)
-    await publish(bundle(tmp_path / "recent", "b-1.js"), content)
     assert old is not None
-    with pool.connection() as conn:
-        conn.execute(
-            "UPDATE store_blobs SET touched_at = now() - %s WHERE key = %s",
-            (RETENTION + RETENTION / 30, old.key),
-        )
+    backdate(pool, old.key)
+    # Newer builds than it, as many as are always kept, with the next one's start.
+    for n in range(KEEP_NEWEST - 1):
+        await publish(bundle(tmp_path / f"recent-{n}", f"b{n}-1.js"), content)
     shared = await pod(bundle(tmp_path / "new", "c-1.js"), content, tmp_path / "cache")
     kept = {stat.key for stat in content.index.stats([KIND], backend=content.name)}
     assert old.key not in kept
-    assert len(kept) == 2
+    assert len(kept) == KEEP_NEWEST
     assert await shared.path("a-1.js") is None
-    assert await shared.path("b-1.js") is not None
+    assert await shared.path("b0-1.js") is not None
+
+
+async def test_a_build_that_ran_longer_than_the_retention_stays_for_the_next(
+    tmp_path: Path, content: ContentStore, pool: Pool
+) -> None:
+    # Its pods ran without a restart for longer than RETENTION, so no start touched it.
+    old = build_of(bundle(tmp_path / "old", "a-1.js"))
+    await publish(tmp_path / "old", content)
+    assert old is not None
+    backdate(pool, old.key)
+    shared = await pod(bundle(tmp_path / "new", "b-1.js"), content, tmp_path / "cache")
+    kept = {stat.key for stat in content.index.stats([KIND], backend=content.name)}
+    assert old.key in kept
+    assert await shared.path("a-1.js") is not None
+
+
+async def test_a_blob_gone_from_the_store_reads_the_list_again(
+    tmp_path: Path, content: ContentStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await publish(bundle(tmp_path / "old", "a-1.js"), content)
+    shared = await pod(bundle(tmp_path / "new", "b-1.js"), content, tmp_path / "cache")
+    assert await shared._list()
+    old = build_of(tmp_path / "old")
+    assert old is not None
+    # Another pod's start removed it after this pod read the list.
+    await content.delete(old.key)
+    lists = 0
+    list_builds = shared._list
+
+    async def counting() -> bool:
+        nonlocal lists
+        lists += 1
+        return await list_builds()
+
+    monkeypatch.setattr(frontend_assets, "LIST_EVERY_S", 0.0)
+    monkeypatch.setattr(shared, "_list", counting)
+    assert await shared.path("a-1.js") is None
+    assert lists == 1
+    assert old.key not in shared._builds
+    # Gone from the list: a later ask reads neither the blob nor the list.
+    monkeypatch.setattr(frontend_assets, "LIST_EVERY_S", 3600.0)
+    assert await shared.path("a-1.js") is None
 
 
 async def test_the_cache_drops_a_build_the_store_no_longer_holds(

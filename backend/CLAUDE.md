@@ -1413,10 +1413,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`RemoteAssets`, uploads reaching workers). `frontend_assets.py` (#8684) keeps every
   deployed build's hashed frontend assets: each API start puts its `assets/` as one
   `frontend` blob, `frontend-assets-<build id>` (its files and storefront closure in the
-  row's meta; one untouched for `RETENTION`, 30 days, is removed by the next start), and
-  `SharedAssets` serves a chunk the pod's image lacks (`api/static.py` `SPAStaticFiles`
-  `shared`). The storefront edge asks for one through area `assets`
-  (`…/storefront/assets/{name}`, a build's storefront closure only). `factory.py` builds the `StoreBundle` that
+  row's meta; one untouched for `RETENTION`, 30 days, is removed by the next start unless
+  it is one of the `KEEP_NEWEST`, 5, touched last), and `SharedAssets` serves a chunk the
+  pod's image lacks (`api/static.py` `SPAStaticFiles` `shared`). The storefront edge asks
+  for one through area `assets` (`…/storefront/assets/{name}`, a build's storefront closure
+  only) and remembers a refused name for `MISS_TTL_S` (`storefront/static.py` `MissingNames`). `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`
   (`build_backend`, and `UnrecordedSweeper`, the sweep of objects an upload left without a
   row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, multipart above 64 MiB).

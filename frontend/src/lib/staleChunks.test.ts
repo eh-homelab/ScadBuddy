@@ -135,6 +135,22 @@ describe('installStaleChunkReload', () => {
     expect(isReloading()).toBe(false)
   })
 
+  it('stops waiting when the page is still here after the reload (#8684)', () => {
+    vi.useFakeTimers()
+    try {
+      installed.splice(0).forEach((remove) => remove())
+      installed.push(installStaleChunkReload(window, () => undefined, 'old', 1000))
+      preloadError(ORDER_PAGE)
+      expect(isReloading()).toBe(true)
+      vi.advanceTimersByTime(999)
+      expect(isReloading()).toBe(true)
+      vi.advanceTimersByTime(1)
+      expect(isReloading()).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps each failed chunk for the traces, with what was done about it (#8684)', () => {
     const reload = load('old')
     preloadError(ORDER_PAGE)

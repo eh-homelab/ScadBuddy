@@ -61,7 +61,7 @@ from scadbuddy.storefront.routes import (
 )
 from scadbuddy.storefront.settings import STOREFRONT_PREFIX, StorefrontSettings
 from scadbuddy.storefront.sign_out import SignOutRetries
-from scadbuddy.storefront.static import IMMUTABLE, StorefrontStatic
+from scadbuddy.storefront.static import IMMUTABLE, MissingNames, StorefrontStatic
 from scadbuddy.storefront.turnstile import FailedChecks, SiteKey
 from scadbuddy.storefront.upload_origin import UploadOrigin
 from scadbuddy.storefront.visitors import VisitorCookie
@@ -209,12 +209,20 @@ def create_app(settings: StorefrontSettings, *, crud: StorefrontCrud | None = No
             origin: UploadOrigin = app.state.upload_origin
             return await origin.get(client)
 
+        missing = MissingNames()
+
         async def other_build(name: str) -> Response | None:
             # #8684: a rollout's other build's chunk, from the API's blob store. A file no
-            # build has, or an API that cannot answer, is the 404 the page had before.
+            # build has, or an API that cannot answer, is the 404 the page had before. A
+            # refused name is not asked again for a while; an unanswered one is.
+            if name in missing:
+                return None
             try:
                 stream = await client.asset(name)
-            except (CrudRefusedError, CrudUnavailableError):
+            except CrudRefusedError:
+                missing.add(name)
+                return None
+            except CrudUnavailableError:
                 return None
             headers = {"Cache-Control": IMMUTABLE, **relayed_length(stream)}
             media_type = stream.response.headers.get("content-type", "application/octet-stream")

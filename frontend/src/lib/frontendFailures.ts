@@ -65,6 +65,13 @@ type Kept = { name: string; at: number; attributes: Attributes; type: string; st
 export type FailureName = 'frontend.chunk_load_failed' | 'frontend.error_boundary'
 
 /**
+ * Whether the tracing SDK is registered: `tracing.ts` says so by calling
+ * `sendKeptFailures`. From then on a failure no span recorded was not sampled, and is
+ * dropped rather than kept: kept, it would be tried again on every page load.
+ */
+let registered = false
+
+/**
  * Record one failure. `keep` keeps it for a later page instead of sending it now: the
  * caller is about to reload.
  */
@@ -81,8 +88,12 @@ export function recordFrontendFailure(
   store({ name, at: Date.now(), attributes: all, ...exceptionOf(error) })
 }
 
-/** Send what an earlier page (or this one, before the SDK loaded) kept. */
+/**
+ * Send what an earlier page (or this one, before the SDK loaded) kept. Called once the
+ * SDK is registered; what it does not sample is dropped, from here on too.
+ */
 export function sendKeptFailures(): void {
+  registered = true
   const kept = read()
   if (kept.length === 0) return
   const unsent = kept.filter((failure) => !send({ ...failure, attributes: { ...failure.attributes, 'scadbuddy.kept': true } }))
@@ -95,7 +106,10 @@ function exceptionOf(error: unknown): { type: string; stack?: string } {
   return error instanceof Error && error.stack ? { type, stack: frameLines(error.stack) } : { type }
 }
 
-/** True when a recording span took it: false while the SDK is not loaded (or is off). */
+/**
+ * True when it is done with: a recording span took it, or the registered SDK did not
+ * sample it. False while no SDK is registered (not loaded yet, or off), so it is kept.
+ */
 function send(failure: Kept): boolean {
   const span = trace.getTracer(TRACER_NAME).startSpan(failure.name, {
     attributes: failure.attributes,
@@ -104,7 +118,7 @@ function send(failure: Kept): boolean {
   })
   if (!span.isRecording()) {
     span.end()
-    return false
+    return registered
   }
   // `ScrubbingSpanExporter` keeps the type and the stack's frames, never the message.
   span.recordException({ name: failure.type, message: '', stack: failure.stack }, failure.at)

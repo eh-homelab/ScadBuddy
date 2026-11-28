@@ -24,6 +24,7 @@ from scadbuddy.storefront.static import (
     STOREFRONT_CSP,
     TURNSTILE_CSP,
     TURNSTILE_ORIGIN,
+    MissingNames,
     StorefrontStatic,
 )
 from scadbuddy.storefront.upload_origin import ORIGIN_TTL, UploadOrigin, bare_origin
@@ -336,3 +337,20 @@ def test_the_edge_relays_another_builds_chunk_from_the_api(
         assert response.headers["content-type"].startswith("text/javascript")
         # The API refuses a back-office chunk of any build: still the edge's 404.
         assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
+        # Asked once: a refused name is remembered, so a guess costs the API one call.
+        asked = crud_mock["other_build"].call_count
+        assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
+        assert crud_mock["other_build"].call_count == asked
+
+
+def test_a_refused_name_is_remembered_for_a_while_and_only_so_many() -> None:
+    now = 0.0
+    missing = MissingNames(ttl_s=10.0, size=2, clock=lambda: now)
+    missing.add("a.js")
+    assert "a.js" in missing
+    now = 10.0
+    assert "a.js" not in missing
+    for name in ("b.js", "c.js", "d.js"):
+        missing.add(name)
+    assert "b.js" not in missing
+    assert "c.js" in missing and "d.js" in missing

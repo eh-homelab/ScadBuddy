@@ -62,7 +62,9 @@ same way, `vite.config.ts`).
   as `scadbuddy.chunk`. A failure before the SDK loaded, or one the page reloads over, is
   kept in sessionStorage and sent by `startTracing` (`sendKeptFailures`). While the reload
   runs (`staleChunks.ts` `isReloading`) `lazyRetry` keeps the page loading instead of
-  failing, and the page boundary shows "ScadBuddy was updated…" for a chunk failure. The
+  failing, for at most `RELOAD_WAIT_MS` (a "Stay on page" answer cancels the reload); then
+  the chunk's error reaches the page boundary, which shows "ScadBuddy was updated…" for a
+  chunk failure. Once the SDK is registered, a failure it does not sample is dropped, not kept. The
   API and the storefront edge serve the other deployed builds' chunks too, from the blob
   store (`backend/scadbuddy/store/frontend_assets.py`). `lib/frontendFailures.ts` imports
   no back-office module (`ErrorBoundary` reaches the storefront's bundle), so it names the

@@ -13,7 +13,8 @@ An ``/assets/<file>`` outside that closure goes to ``other_build`` (#8684), whic
 API for a deployed build's storefront chunk (`api/crud_storefront.py` area ``assets``): during
 a rollout the page may name a chunk of the other build, which this pod's image lacks. The
 API answers only files of a build's storefront closure, so the rule above still holds for
-every build.
+every build. A name the API refused is remembered for `MISS_TTL_S` (`MissingNames`), so
+guessed ``/assets/`` names do not each cost an API call.
 
 It never imports database code: the edge's process holds none (`test_edge.py`).
 """
@@ -21,6 +22,8 @@ It never imports database code: the edge's process holds none (`test_edge.py`).
 from __future__ import annotations
 
 import json
+import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
@@ -101,6 +104,45 @@ async def _no_upload_origin() -> str | None:
 
 async def _no_other_build(name: str) -> Response | None:
     return None
+
+
+#: How long a name no build has is answered 404 without asking the API again. As long as
+#: the API's own wait before it reads the build list again (`frontend_assets.LIST_EVERY_S`),
+#: so a build published meanwhile is found as soon as the API would find it.
+MISS_TTL_S: Final = 10.0
+#: How many such names are remembered; past it the oldest is forgotten first.
+MISS_MAX: Final = 1024
+
+
+class MissingNames:
+    """The ``assets/`` names the API said no build has, each for `MISS_TTL_S`."""
+
+    def __init__(
+        self,
+        *,
+        ttl_s: float = MISS_TTL_S,
+        size: int = MISS_MAX,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl_s = ttl_s
+        self._size = size
+        self._clock = clock
+        self._until: OrderedDict[str, float] = OrderedDict()
+
+    def __contains__(self, name: str) -> bool:
+        until = self._until.get(name)
+        if until is None:
+            return False
+        if until > self._clock():
+            return True
+        del self._until[name]
+        return False
+
+    def add(self, name: str) -> None:
+        self._until.pop(name, None)
+        self._until[name] = self._clock() + self._ttl_s
+        while len(self._until) > self._size:
+            self._until.popitem(last=False)
 
 
 def closure(manifest: dict[str, Any], key: str) -> set[str]:

@@ -12,7 +12,9 @@ serves the file from there. The storefront edge, which holds no store, asks the 
 (`api/crud_storefront.py` ``…/storefront/assets/{name}``), which answers only files of a
 build's storefront closure.
 
-A build blob that no start has touched for `RETENTION` is removed by the next start.
+A start removes a build blob that no start has touched for `RETENTION`, unless it is one
+of the `KEEP_NEWEST` builds touched last: a build whose pods ran long without a restart
+is still in the store when the next build's first pod publishes.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from typing import Final
 from scadbuddy.api.static import ASSET_NAME
 from scadbuddy.store.archive import staged_pack, unpack_dir
 from scadbuddy.store.content import ContentStore
-from scadbuddy.store.content_models import BlobKind, BlobScope, BlobStat
+from scadbuddy.store.content_models import BlobKind, BlobMissingError, BlobScope, BlobStat
 from scadbuddy.storefront.static import ENTRY as STOREFRONT_ENTRY
 from scadbuddy.storefront.static import closure
 
@@ -41,10 +43,15 @@ KIND: Final[BlobKind] = "frontend"
 #: Where a pod unpacks another build's blob, under the data volume's ``cache/``.
 FRONTEND_CACHE_DIRNAME: Final = "frontend-assets"
 KEY_PREFIX: Final = "frontend-assets-"
-#: How long a build's blob stays after the last start of a pod that runs it. A build's
-#: own pods serve its files from the image, so it has to outlast only the rollout that
-#: replaces it and the tabs still open on it; a tab's next failed chunk reloads it.
+#: How long a build's blob stays after the last start of a pod that runs it, once it is
+#: not one of the `KEEP_NEWEST` builds touched last. A build's own pods serve its files
+#: from the image, so it has to outlast only the rollout that replaces it and the tabs
+#: still open on it; a tab's next failed chunk reloads it. A start is the only touch, so
+#: a build that ran longer than this without a restart is kept by `KEEP_NEWEST` instead.
 RETENTION: Final = timedelta(days=30)
+#: How many builds, the last touched first, a start never removes, whatever their age:
+#: the build a rollout replaces is always one of them.
+KEEP_NEWEST: Final = 5
 #: The bundle's assets directory and the Vite manifest the storefront closure is read from.
 ASSETS_DIR: Final = "assets"
 MANIFEST: Final = Path(".vite") / "manifest.json"
@@ -83,7 +90,8 @@ def build_of(bundle: Path) -> Build | None:
 
 async def publish(bundle: Path, content: ContentStore) -> None:
     """Keep ``bundle``'s assets in the store for the other builds' pods, then remove the
-    builds no start has touched for `RETENTION`. Replicas may run it at once: a second
+    builds no start has touched for `RETENTION`, but never the `KEEP_NEWEST` touched
+    last. Replicas may run it at once: a second
     put of the same build stores the same bytes under the same key.
 
     A failure is logged, never raised: the shared copy helps the other pods, and this pod
@@ -107,7 +115,9 @@ async def publish(bundle: Path, content: ContentStore) -> None:
                     meta={"files": sorted(build.files), "storefront": sorted(build.storefront)},
                 )
         cutoff = await asyncio.to_thread(content.index.now) - RETENTION
-        for old in await asyncio.to_thread(content.index.stats, [KIND], backend=content.name):
+        stats = await asyncio.to_thread(content.index.stats, [KIND], backend=content.name)
+        stats.sort(key=lambda stat: stat.touched_at, reverse=True)
+        for old in stats[KEEP_NEWEST:]:
             if old.key != build.key and old.touched_at < cutoff:
                 await content.delete_if_stale(old.key, cutoff)
     except Exception:
@@ -207,23 +217,34 @@ class SharedAssets:
             return True
 
     async def _unpacked(self, build: Build) -> Path | None:
+        """``build``'s files, unpacked into the cache. A blob gone from the store (another
+        pod's `publish` removed it) is dropped from the list, which is read again (at most
+        once per `LIST_EVERY_S`); a build still listed there with another blob is read
+        from that one."""
         directory = self.cache_dir / build.key
         if directory.is_dir():
             return directory
-        content, stat = self._content, self._stats.get(build.key)
-        if content is None or stat is None:
+        content = self._content
+        if content is None:
             return None
         async with self._unpacking.setdefault(build.key, asyncio.Lock()):
             if directory.is_dir():
                 return directory
-            try:
-                data = await content.read(stat.ref)
-                await asyncio.to_thread(unpack_dir, data, directory, sha256=stat.ref.sha256)
-            except Exception:
-                logger.warning(
-                    "could not read a stored frontend build",
-                    extra={"key": build.key},
-                    exc_info=True,
-                )
-                return None
-        return directory
+            tried = None
+            while (stat := self._stats.get(build.key)) is not None and stat.ref != tried:
+                tried = stat.ref
+                try:
+                    data = await content.read(stat.ref)
+                    await asyncio.to_thread(unpack_dir, data, directory, sha256=stat.ref.sha256)
+                    return directory
+                except BlobMissingError:
+                    self._builds.pop(build.key, None)
+                    self._stats.pop(build.key, None)
+                    if not await self._list():
+                        break
+                except Exception:
+                    break
+            logger.warning(
+                "could not read a stored frontend build", extra={"key": build.key}, exc_info=True
+            )
+            return None
