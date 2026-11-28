@@ -121,6 +121,11 @@ name, its description and its reject message. It starts with `rotator`, the logi
   (`fleet_machines.proof_name`). Each writes only its own machines and their rows of sessions. One session id can
   run on several machines at once: each machine writes its own row, and a read gives the
   session once with a `hosts` array, one entry per machine.
+- `tools/go/core/internal/fleet/leases.go` and `internal/secrets/fleet_logins.go`: the login
+  rotator's routes (#7984, spec §6.2): `POST …/fleet-rotator/leases`, `PUT` and `DELETE
+  …/leases/{credential}`, `POST …/events`, `POST …/rotations` and `PUT …/rotations/{id}`, for
+  caller `fleet-rotator` and a `fleet` token, each for the caller's own machine only; caller
+  `fleet` is refused on all of them (`tools/go/core/README.md`).
 - `backend/scadbuddy/api/crud_fleet.py`: the change stream. The caller `fleet`:
   `backend/scadbuddy/auth/` (`exchange.py`, `service_credentials.py`, `routes.py`).
 - `backend/scadbuddy/core/events.py`, `pg_events.py`: unknown kinds pass the bus as
@@ -148,11 +153,19 @@ before a `/clear`). It also adds
 token that registered it, and each row names exactly one of the two) and `service_credentials.machine` (the machine a
 `fleet-rotator` credential was exchanged for).
 
+`backend/scadbuddy/migrations/20261128T1616Z_fleet_leases_events_rotations.sql` (#7984):
+`fleet_credential_audit` (one row per lease, reveal, write-back, release, rotation and check;
+never a secret), `fleet_credential_events` (one row per reported transcript entry, keyed by its
+uuid) and `fleet_rotations` (a rotation and its check). The leases are columns of
+`ai_credentials` (`leased_to`, `leased_at`, `lease_epoch`, #7983).
+
 ## Tests
 
 - `tools/go/core/fleet_test.go`: the routes, against Postgres; `fleet_channels_test.go`: the
   channel names, through the routes and the CHECK.
 - `tools/go/core/fleet_registry_test.go`: the registry's routes, their checks and callers.
+- `tools/go/core/fleet_leases_test.go`: the lease, event and rotation routes, their machine
+  binding and callers.
 - `tools/go/fleet/sbfleet/*_test.go`, `tools/go/fleet/main_test.go`: the store, the bus,
   the exchange and the binary, against fakes.
 - `tools/go/fleetchat/*_test.go`: the service and the MCP server.

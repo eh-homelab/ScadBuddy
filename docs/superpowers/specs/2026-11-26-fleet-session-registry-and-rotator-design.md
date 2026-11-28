@@ -203,6 +203,15 @@ Where the accounts live:
     (each session's result, `verified_at`).
 - Secrets travel only on these routes, on core's authenticated path, never through the fleet
   chat server.
+- As built (#7984, `tools/go/core/README.md` "fleet-rotator"): each route names the caller's
+  machine, which must be registered to the caller's token or proof. "Leased elsewhere" means
+  leased to another machine seen (`PUT /machines/{id}`) in the last 15 minutes; a lease of a
+  machine not seen for longer is taken over, and its write-back is then refused by the epoch. A
+  row the caller's own machine holds is not leased again, so each config dir holds its own
+  login. A row is skipped while any row of its account cools down. An event and a rotation name a
+  login the machine holds (409 `not-leased` otherwise), so a session that started before the
+  service, on a login it never leased, is not reported (§8). Every lease, reveal, write-back,
+  release, rotation and check is a row of `fleet_credential_audit`.
 
 ### 6.3 The session registry
 

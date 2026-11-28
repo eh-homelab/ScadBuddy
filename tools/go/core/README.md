@@ -289,7 +289,7 @@ gone, `internal/auth` refuses the credential and revokes its row at once. With t
 unset, core refuses every such credential, so the core container needs the API's bootstrap
 secret directory mounted and the variable set.
 
-The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
+The two `fleet-rotator` `PUT`s and the lease routes below also take a person's access token of scope `fleet` (#8041), which
 `fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts as a virtual
 sender such as `rotator` or `github`: `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
@@ -310,6 +310,60 @@ session `PUT` takes only the row's current owner, so fleetd's machine `PUT` move
 first. A revoked, expired or unknown `sbpat_` token on these routes is 401 `no_credential`, so
 a person stops a machine's writes by revoking its token in Settings, with no restart; a new
 token of that person then takes the machine over.
+
+The login rotator's routes (`internal/fleet/leases.go`, `internal/secrets/fleet_logins.go`,
+#7984; spec §6.2) are under the same prefix, for caller `fleet-rotator` and a `fleet` token.
+Core mounts them only with the KEK (`SCADBUDDY_SECRET_KEY_FILE`); without it they are not
+served. Each names the caller's machine (`machine_id`, in the body or, for `DELETE`, the
+query), which must be registered to the caller's token or proof: 404 `unknown-machine`, else 403
+`machine-of-another-proof`. So a caller acts only for its own machine, and a revealed login goes
+only to the machine that leased it. Caller `fleet` (the chat server) gets 403 `wrong_caller` on
+every one, and a `read` or `write` token 403 `out_of_scope`.
+
+- `POST /leases` `{machine_id}` leases the first usable `claude_login` row of scope `fleet` or
+  `both` by priority, bumps its `lease_epoch`, and answers `{credential, login, recovers_at}`:
+  the row's clear columns (never a sealed one), the `claudeAiOauth` object, and null. Usable:
+  not disabled, not cooling down, no row of its account cooling down (a usage limit is the
+  account's), and leased to no machine, or to another machine with no `PUT /machines/{id}` for
+  15 minutes (`secrets.LeaseLive`, three of fleetd's 5-minute refreshes; that lease is taken
+  over, and the old holder's write-back is then refused). A row the caller's machine already
+  holds is not leased again: each config dir holds a login of its own. Rows another
+  transaction holds are skipped (`FOR UPDATE SKIP LOCKED`), so two machines never get one row.
+  With no usable row it answers `credential` and `login` null and `recovers_at`, the soonest end
+  of a cooldown (its account's) among rows that are not disabled and not leased elsewhere, or
+  null when none recovers by itself. A row whose seal does not open is 409 `credential-sealed`,
+  with no lease taken.
+- `PUT /leases/{credential}` `{machine_id, lease_epoch, login}` seals the refreshed login over
+  the row, with the pool's AAD, under the current KEK, while the machine holds the lease at that
+  epoch (409 `stale-lease` otherwise; 404 `unknown-credential` for an id that is no fleet login).
+  The login is checked as a create checks one (400 `credential-refused`), and must be of the
+  row's account (422 `account-changed`). The row's status and `epoch` stay: it is the same token
+  family.
+- `DELETE /leases/{credential}?machine_id=&lease_epoch=` ends the machine's lease (at that epoch
+  when given) and bumps `lease_epoch`. It is idempotent: `{released: false}` when the machine
+  holds no such lease.
+- `POST /events` `{machine_id, credential_id, entry_uuid, session_id, transcript_path?, kind,
+  category?, reason, resets_at?, reset_source?, occurred_at?}` records what a transcript entry
+  said of a login the machine holds (409 `not-leased` otherwise). `kind` is claudecreds' kind,
+  `rate_limit`, `permanent` or `transient`, or `recovered`. A `rate_limit` names
+  `reset_source` (`epoch`, `text` or `default`; a time with the first two only). Each entry
+  counts once (`fleet_credential_events`, keyed by `entry_uuid`): a repeat answers
+  `{duplicate: true}` and writes nothing. The health write is the agent's (`/credentials/events`
+  `record`): a rate limit cools every `claude_login` row of the account until `resets_at`, or
+  a minute for `default`, held between a second and a day from now as the agent's
+  `cooldownUntil` holds it, and a later cooldown wins; `permanent` disables that row,
+  `transient` records its error, `recovered` ends an expired cooldown. It answers each row's
+  change.
+- `POST /rotations` `{machine_id, config_dir, from_credential_id?, to_credential_id, reason,
+  rotated_at?}` (201) records a rotation to a login the machine holds (409 `not-leased`).
+  `PUT /rotations/{id}` `{sessions: [{session_id, result, detail?}]}` writes its check whole;
+  `result` is `pending`, `passed`, `failed`, `no-answer` or `unreachable`, and the first write
+  with a `passed` session sets `verified_at`. 404 `unknown-rotation`.
+
+Each lease, reveal, write-back (refused ones too), release, rotation and check writes a row of
+`fleet_credential_audit` in its transaction: the machine, the caller's token id or proof name,
+the credential, the lease epoch, and a detail that never holds a secret. No route logs a login.
+No route publishes on the event log, so none takes its lock.
 A `read` or `write` token there is 403 `out_of_scope`. A `fleet` token is 403 `out_of_scope` on
 every other route, in every `SCADBUDDY_AUTH_MODE`: every other CRUD route, and every public route
 behind `internal/auth`'s gate (`auth.WouldRefuse`, `Gate.Wrap`), as Python's `auth/check.py`

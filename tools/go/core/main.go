@@ -640,6 +640,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// senders stay service-only: a machine's token never posts as `rotator` or
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
+			// The login leases open and seal logins (#7984): mounted only with the KEK.
+			if keys != nil {
+				router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RotatorRoutes(pool, keys)...)
+			}
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
 		case blobstore.Area:
 			// A shared area (#7958): any caller whose scopes hold crud.blobs.
