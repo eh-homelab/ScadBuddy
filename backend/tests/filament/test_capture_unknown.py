@@ -470,13 +470,12 @@ def test_a_link_held_tray_whose_fingerprint_matches_is_not_stored_again(
     _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
     calls: list[UUID] = []
     real = FilamentInventory.place_on
-    monkeypatch.setattr(
-        FilamentInventory,
-        "place_on",
-        staticmethod(
-            lambda conn, spool, *a, **k: calls.append(spool) or real(conn, spool, *a, **k)
-        ),
-    )
+
+    def counted(conn: Any, spool: UUID, *a: Any, **k: Any) -> Any:
+        calls.append(spool)
+        return real(conn, spool, *a, **k)
+
+    monkeypatch.setattr(FilamentInventory, "place_on", staticmethod(counted))
     _advance(pg_pool, pid, typed, T0 + timedelta(minutes=2))
     assert calls == []
 
