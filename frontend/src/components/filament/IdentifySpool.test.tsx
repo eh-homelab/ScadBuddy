@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { bulkArchiveSpools } from '../../api/filament'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { spoolId, T } from '../../mocks/features/filament/seed'
 import { queueScanCodes } from '../../mocks/features/scan'
@@ -233,12 +234,64 @@ describe('IdentifySpool (#7167)', () => {
     await waitFor(() => expect(within(list).getAllByRole('radio').length).toBeGreaterThan(0))
     for (const row of within(list).getAllByRole('radio')) expect(row).toHaveAttribute('aria-checked', 'false')
     expect(within(list).queryByRole('radio', { name: /S-19\b/ })).toBeNull()
+    // #8699: archived spools are offered only to a caller that sets `allowArchived`.
+    expect(screen.queryByRole('switch', { name: 'Show archived' })).toBeNull()
     await user.type(screen.getByRole('searchbox', { name: 'Find a spool' }), 'teal')
     await waitFor(() => expect(within(list).getAllByRole('radio')).toHaveLength(1))
     expect(identified(onIdentified)).toHaveLength(0)
     await user.click(within(list).getByRole('radio', { name: /S-6\b/ }))
     expect(identified(onIdentified)).toHaveLength(1)
     expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(6) })
+  })
+
+  it('splits the Where filter into a printer tray, a shelf and no place (#8699)', async () => {
+    const { user } = show()
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    const where = await screen.findByRole('group', { name: 'Where' })
+    const codes = () => Array.from({ length: 11 }, (_, i) => `S-${i + 1}`).filter((code) => within(list).queryByRole('radio', { name: new RegExp(`^${code}\\b`) }))
+    await user.click(within(where).getByRole('button', { name: 'In a tray' }))
+    // S-4 is in AMS-A slot 1 and S-8 in slot 4.
+    await waitFor(() => expect(codes()).toEqual(['S-4', 'S-8']))
+    await user.click(within(where).getByRole('button', { name: 'On a shelf' }))
+    await waitFor(() => expect(codes()).toEqual(expect.arrayContaining(['S-1', 'S-2', 'S-3', 'S-5'])))
+    expect(codes()).not.toContain('S-4')
+    expect(codes()).not.toContain('S-6')
+    await user.click(within(where).getByRole('button', { name: 'No place' }))
+    await waitFor(() => expect(codes()).toContain('S-6'))
+    expect(codes()).not.toContain('S-1')
+  })
+
+  it('clears an archived pick when Show archived goes off, and keeps one restored since (#8699)', async () => {
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<IdentifySpool onIdentified={onIdentified} allowArchived />)
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    const toggle = await screen.findByRole('switch', { name: 'Show archived' })
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    await user.click(toggle)
+    await user.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
+    expect(last(onIdentified)).toMatchObject({ id: spoolId(19) })
+    // Still archived: off takes it out of the list and clears the pick.
+    await user.click(toggle)
+    await waitFor(() => expect(last(onIdentified)).toBeNull())
+    await user.click(toggle)
+    await user.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
+    // Restored elsewhere (the dialog's Link spool) while the row still says archived.
+    await bulkArchiveSpools([spoolId(19)], false)
+    const calls = onIdentified.mock.calls.length
+    await user.click(toggle)
+    await waitFor(() => expect(within(list).getByRole('radio', { name: /S-19\b/ })).not.toHaveAccessibleName(/Archived/))
+    expect(within(list).getByRole('radio', { name: /S-19\b/ })).toHaveAttribute('aria-checked', 'true')
+    expect(onIdentified.mock.calls.length).toBe(calls)
+  })
+
+  it('lists only the spools that narrow keeps (#8699)', async () => {
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<IdentifySpool onIdentified={onIdentified} narrow={(spool) => spool.number < 4} />)
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    await waitFor(() => expect(within(list).getAllByRole('radio')).toHaveLength(3))
+    expect(within(list).getByRole('radio', { name: /^S-3\b/ })).toBeInTheDocument()
   })
 
   it('clears the named spool when the code changes, a lookup fails or the way changes (review I1)', async () => {

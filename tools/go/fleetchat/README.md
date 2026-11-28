@@ -31,16 +31,22 @@ no binary and no storage of its own: **the host supplies the `Store` and the
   inbox pages of 50, at most 200.
 - `NewServer(ctx, svc, name, version)` returns the `*mcp.Server`
   ([go-sdk](https://github.com/modelcontextprotocol/go-sdk) v1.8.0), and
-  `NewHandler` serves it over streamable HTTP. Both subscribe to the `Bus` with
-  `ctx`.
+  `NewHandler` serves the fleet over **stateless** streamable HTTP (#8714). Both
+  subscribe to the `Bus` with `ctx`. Serve `NewServer` on a transport that keeps
+  its sessions (in-memory, stdio, stateful HTTP).
+- `NewHandler` sets the SDK's `StreamableHTTPOptions.Stateless`: each POST gets its
+  own short session, no `Mcp-Session-Id` is set or read, and GET and DELETE are 405.
+  So any replica serves any request, a restart or a lost pod loses no session, and
+  no session is left open by a client that never sends DELETE (Claude Code never
+  does). The tools need nothing more: each takes the caller's `session_id`. A
+  client that still sends an old `Mcp-Session-Id` is served; the header is ignored.
+  Claude Code ends its GET stream quietly on a 405, as the
+  [MCP spec](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#listening-for-messages-from-the-server)
+  lets a server answer (measured 2026-11-28 in the Claude Code 2.1.332 binary:
+  `if(d.status===405){e.onRequestStreamEnd?.();return}`).
 - `NewHandler` accepts request bodies up to `2 × MaxText + 1 MiB`. Text that is
   mostly control bytes (6× when JSON-escaped), or HTML-heavy text from an encoder
   that escapes `<>&`, can get HTTP 413 before `ErrTooLong`.
-- `Config.SessionTimeout` closes a `NewHandler` session, with its subscriptions,
-  after that long without a request; `0` (the library's default) never does, so a
-  client that exits without a DELETE leaves its session open. Claude Code is such a
-  client, so a host should set one (`tools/go/fleet` defaults to 24 h). The SDK counts only POSTs
-  as activity, so a timeout also ends a session that only holds a GET stream.
 
 An agent is its Claude Code `session_id`, a canonical lower-case UUID; its
 handle is the first 8 hex characters.
@@ -127,6 +133,16 @@ accepted); a `Bus` event sends `notifications/resources/updated` for each
 subscribed recipient, and `Resync` for every subscribed inbox. Subscriptions
 are per MCP session, in memory, and go away on unsubscribe or when the session
 closes.
+
+On `NewHandler` a session lasts one request, so a subscription lasts as long as the
+request that holds it. Under protocol 2026-07-28 that is the client's
+`subscriptions/listen` stream (SEP-2575), one long POST to one replica. Every replica
+follows the `Bus`, so a send through any replica notifies it
+(`replicas_test.go` `TestHandlerListenAcrossReplicas`). Under an older protocol a
+`resources/subscribe` would end with its own POST and never notify, so `NewHandler`
+refuses it with an error that says to use `subscriptions/listen` or to poll
+`fleet_inbox`. Claude Code (2.1.332) does not subscribe at all: its binary defines
+`subscribeResource` and calls it nowhere (`grep -a`, 2026-11-28).
 
 ## Commands
 
