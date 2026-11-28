@@ -239,3 +239,32 @@ describe('Settings → Payments, the webhook address (#8676)', () => {
     expect(await screen.findByText('Could not read the webhook address Fake holds: PayPal did not answer')).toBeInTheDocument()
   })
 })
+
+describe('Settings → Payments, webhook retention (#8675)', () => {
+  beforeEach(() => resetMockState())
+
+  it('saves the days and puts back the default when emptied', async () => {
+    const { user } = renderSettingsSection(<Payments />, { route })
+    const field = await screen.findByLabelText('Keep webhook deliveries for (days)')
+    await waitFor(() => expect(field).toBeEnabled())
+    await user.type(field, '7')
+    await user.click(screen.getByRole('button', { name: 'Save retention' }))
+    await waitFor(() => expect(mockSettings().payment_webhook_retention_days).toBe(7))
+    // The answer settles the form before the next save: the button is off while one is out.
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    await user.clear(field)
+    await user.click(screen.getByRole('button', { name: 'Save retention' }))
+    await waitFor(() => expect(mockSettings().payment_webhook_retention_days).toBeNull())
+  })
+
+  it('refuses a value out of bounds before it sends it', async () => {
+    const { user } = renderSettingsSection(<Payments />, { route })
+    const field = await screen.findByLabelText('Keep webhook deliveries for (days)')
+    await waitFor(() => expect(field).toBeEnabled())
+    await user.type(field, '0')
+    await user.click(screen.getByRole('button', { name: 'Save retention' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter 1 to 3650 days')
+    expect(mockSettings().payment_webhook_retention_days).toBeNull()
+  })
+})
+

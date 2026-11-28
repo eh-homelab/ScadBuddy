@@ -55,6 +55,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/history"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/activities"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
@@ -267,6 +268,17 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
 		record := activities.Record(pool, tel.Meter())
+		// The kinds' cached tracking and life_basis come from the code's catalog, which a
+		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
+		// logged, and core serves on.
+		go func() {
+			changed, err := store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
+			if err != nil {
+				slog.Error("the kinds' tracking and life_basis were not refreshed", "error", err.Error())
+				return
+			}
+			slog.Info("the kinds' tracking and life_basis are refreshed", "changed", changed)
+		}()
 		stopWorkers = append(stopWorkers, startWorker(ctx, "inventory", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.InventoryQueue, worker.Options{
 				Interceptors: []interceptor.WorkerInterceptor{record},

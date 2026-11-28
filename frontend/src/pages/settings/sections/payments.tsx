@@ -58,7 +58,80 @@ export function Component() {
         <BankAccount />
       </div>
       <Instructions />
+      <WebhookRetention />
     </Section>
+  )
+}
+
+/** The backend's bounds (`settings_store.py` `payment_webhook_retention_days`); empty is the default. */
+const WEBHOOK_RETENTION = { min: 1, max: 3650, default: 30 }
+
+/**
+ * #8675 — how long ScadBuddy keeps each webhook a provider sent, sealed, so a lost or
+ * disputed payment can be checked (`payment_webhook_retention_days`). Empty keeps 30 days.
+ */
+function WebhookRetention() {
+  const settings = useAsync(() => api.getSettings(), [])
+  const [days, setDays] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    if (settings.data && days === null) setDays(settings.data.payment_webhook_retention_days?.toString() ?? '')
+  }, [settings.data, days])
+
+  return (
+    <form
+      className="mt-4 space-y-2 rounded-md border p-3"
+      onSubmit={(event) => {
+        event.preventDefault()
+        const typed = (days ?? '').trim()
+        const value = typed === '' ? null : Number(typed)
+        if (value !== null && (!Number.isInteger(value) || value < WEBHOOK_RETENTION.min || value > WEBHOOK_RETENTION.max)) {
+          setError(`Enter ${WEBHOOK_RETENTION.min} to ${WEBHOOK_RETENTION.max} days, or leave it empty for ${WEBHOOK_RETENTION.default}.`)
+          return
+        }
+        setBusy(true)
+        setError(null)
+        api
+          .putSettings({ payment_webhook_retention_days: value })
+          .then((next) => {
+            setDays(next.payment_webhook_retention_days?.toString() ?? '')
+            setSaved(true)
+          })
+          .catch((err: unknown) => setError(refusalText(err)))
+          .finally(() => setBusy(false))
+      }}
+    >
+      <Label htmlFor="payment-webhook-retention">Keep webhook deliveries for (days)</Label>
+      <p className="text-xs text-muted-foreground">
+        Each webhook a provider sends is kept encrypted, with what ScadBuddy answered, so a lost or disputed payment can be checked. Leave it empty
+        to keep them {WEBHOOK_RETENTION.default} days.
+      </p>
+      <Input
+        id="payment-webhook-retention"
+        className="w-32"
+        inputMode="numeric"
+        placeholder={String(WEBHOOK_RETENTION.default)}
+        disabled={days === null}
+        value={days ?? ''}
+        onChange={(e) => {
+          setSaved(false)
+          setDays(e.target.value)
+        }}
+      />
+      <div className="flex items-center gap-2">
+        <Button type="submit" size="sm" disabled={busy || days === null} {...USER_ONLY}>
+          Save retention
+        </Button>
+        {saved && <span className="text-xs text-muted-foreground">Saved.</span>}
+      </div>
+      {error && (
+        <p role="alert" className="text-[13px] text-warn">
+          {error}
+        </p>
+      )}
+    </form>
   )
 }
 

@@ -1,5 +1,6 @@
 // Command fleet is ScadBuddy's agent fleet chat server: fleetchat's MCP server over
-// sbfleet's Store and Bus, served at /mcp, with /healthz (spec
+// sbfleet's Store and Bus, served at /mcp, with the session registry's view at /api/sessions
+// (#7991) and /healthz (spec
 // 2026-11-25-agent-fleet-messaging-design §6.5, §6.6), and, with a webhook secret, the
 // GitHub App's webhook receiver at /github/webhook (#8014). Its settings are in README.md.
 package main
@@ -33,7 +34,7 @@ import (
 const (
 	serverName = "scadbuddy-fleet"
 	// On SIGTERM the server drains for shutdownGrace, then ends the requests still open
-	// (the MCP GET streams never end by themselves) and stops by shutdownTimeout.
+	// (an MCP subscriptions/listen stream never ends by itself) and stops by shutdownTimeout.
 	shutdownGrace   = 5 * time.Second
 	shutdownTimeout = 10 * time.Second
 )
@@ -47,7 +48,6 @@ type config struct {
 	MaxText        int
 	PageSize       int
 	MaxPageSize    int
-	SessionTimeout time.Duration
 	// The "ScadBuddy Fleet" GitHub App (#8012, #8014). Each part is off when its file is
 	// not set.
 	GitHubAppID             int64
@@ -138,16 +138,6 @@ func parseConfigTo(args []string, getenv func(string) string, out io.Writer) (co
 			return nil
 		}
 	}
-	dur := func(p *time.Duration) func(string) error {
-		return func(v string) error {
-			d, err := time.ParseDuration(strings.TrimSpace(v))
-			if err != nil {
-				return errors.New("not a Go duration (such as 30m)")
-			}
-			*p = d
-			return nil
-		}
-	}
 	settings := []setting{
 		{"listen", "FLEETCHAT_LISTEN", "the address to serve /mcp and /healthz on", str(&c.Listen), ":8080"},
 		{"core-url", "FLEETCHAT_CORE_URL", "core's URL, such as http://scadbuddy-core:8080 (required)", str(&c.CoreURL), ""},
@@ -157,7 +147,6 @@ func parseConfigTo(args []string, getenv func(string) string, out io.Writer) (co
 		{"max-text", "FLEETCHAT_MAX_TEXT", "the largest message text, in bytes", num(&c.MaxText), "16777216"},
 		{"page-size", "FLEETCHAT_PAGE_SIZE", "the inbox page when a call gives no limit", num(&c.PageSize), "50"},
 		{"max-page-size", "FLEETCHAT_MAX_PAGE_SIZE", "the largest inbox page", num(&c.MaxPageSize), "200"},
-		{"session-timeout", "FLEETCHAT_SESSION_TIMEOUT", "close an MCP session after this long without a POST (Claude Code never sends DELETE /mcp); 0 never does", dur(&c.SessionTimeout), "24h"},
 		{"github-app-id", "FLEETCHAT_GITHUB_APP_ID", "the GitHub App's id (with -github-app-key-file)", id(&c.GitHubAppID), ""},
 		{"github-installation-id", "FLEETCHAT_GITHUB_INSTALLATION_ID", "the GitHub App's installation id (with -github-app-key-file)", id(&c.GitHubInstallationID), ""},
 		{"github-app-key-file", "FLEETCHAT_GITHUB_APP_KEY_FILE", "the GitHub App's private key (PEM), read at start; unset turns the secret writer off", str(&c.GitHubAppKeyFile), ""},
@@ -217,9 +206,6 @@ func (c config) check() error {
 	}
 	if c.PageSize > c.MaxPageSize {
 		return fmt.Errorf("the page size (%d) is more than the max page size (%d)", c.PageSize, c.MaxPageSize)
-	}
-	if c.SessionTimeout < 0 {
-		return errors.New("the session timeout must be 0 or more")
 	}
 	if (c.GitHubAppKeyFile != "") != (c.GitHubAppID != 0) || (c.GitHubAppKeyFile != "") != (c.GitHubInstallationID != 0) {
 		return errors.New("give the GitHub App's key file, id and installation id together, or none of them")
@@ -309,10 +295,13 @@ func githubWriter(c config, wrap func(http.RoundTripper) http.RoundTripper) (*gh
 	return ghsecrets.New(ghsecrets.Config{AppID: c.GitHubAppID, InstallationID: c.GitHubInstallationID, PrivateKey: key, WrapTransport: wrap})
 }
 
-// newMux serves /mcp and /healthz, and /github/webhook when webhook is not nil.
+// newMux serves /mcp, /api/sessions and /healthz, and /github/webhook when webhook is not
+// nil. /api/sessions has /mcp's auth, which is none (README, "Binary"), so it shows only
+// what is safe on the LAN: no secret, token or email.
 func newMux(ctx context.Context, svc *fleetchat.Service, webhook http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", fleetchat.NewHandler(ctx, svc, serverName, buildVersion()))
+	mux.Handle("/api/sessions", fleetchat.NewSessionsHandler(svc))
 	if webhook != nil {
 		mux.Handle("/github/webhook", webhook)
 	}
@@ -331,8 +320,8 @@ func run(ctx context.Context, c config, tel *telemetry.Telemetry) error {
 		return tel.Transport(base, core.Hostname())
 	})
 	svc := fleetchat.NewService(sbfleet.NewStore(c.CoreURL, token, opts...), sbfleet.NewBus(c.CoreURL, token, opts...), fleetchat.Config{
-		MaxText: c.MaxText, PageSize: c.PageSize, MaxPageSize: c.MaxPageSize, SessionTimeout: c.SessionTimeout,
-	})
+		MaxText: c.MaxText, PageSize: c.PageSize, MaxPageSize: c.MaxPageSize,
+	}).WithRegistry(sbfleet.ChatRegistry(sbfleet.NewRegistry(c.CoreURL, token, opts...)))
 	webhook, err := githubWebhook(c, tel.Meter())
 	if err != nil {
 		return err
@@ -378,7 +367,8 @@ func untrustedTrace(next http.Handler, paths ...string) http.Handler {
 
 // serve serves handler on listener until ctx ends. Then it stops taking requests and lets
 // the open ones finish for grace (a tool call in flight completes), ends the contexts of
-// those still open (the MCP GET streams), and stops by timeout, closing what is left.
+// those still open (the MCP subscriptions/listen streams), and stops by timeout, closing
+// what is left.
 func serve(ctx context.Context, listener net.Listener, handler http.Handler, grace, timeout time.Duration) error {
 	requests, endRequests := context.WithCancel(context.Background())
 	defer endRequests()

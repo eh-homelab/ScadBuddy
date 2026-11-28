@@ -440,6 +440,65 @@ describe('the scan page (#7273)', () => {
     await waitFor(() => expect(screen.getByRole('status', { name: 'Last read' })).toHaveTextContent('Read 04:0c:0c:0c:0c:0c:0c: place L-4 (read 1)'))
   })
 
+  describe('a task that waits for the read (#8550)', () => {
+    const openWithCodePage = () =>
+      render(
+        <MemoryRouter initialEntries={['/scan']}>
+          <Routes>
+            <Route path="/scan" element={<ScanPage />} />
+            <Route path="/x/:code" element={<h1>Code page</h1>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+    it('opens /x/<code> when a task waits for the spool a tag names', async () => {
+      openWithCodePage()
+      const { default: userEvent } = await import('@testing-library/user-event')
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      // The mocks' station task waits for spool S-9.
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0d', records: [{ recordType: 'url', data: json('https://scadbuddy.example/x/S-9') }] })
+      expect(await screen.findByRole('heading', { name: 'Code page' })).toBeInTheDocument()
+    })
+
+    it('stays on the page when no task waits for the place a tag names', async () => {
+      openWithCodePage()
+      const { default: userEvent } = await import('@testing-library/user-event')
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+      expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.queryByRole('heading', { name: 'Code page' })).toBeNull()
+    })
+
+    it("drops an older read's task check that answers after a newer read", async () => {
+      // The first tap names S-9, which a task waits for; its check answers only after the second tap, of L-4, is shown.
+      let release = () => {}
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.get('/api/v1/tasks', async ({ request }) => {
+          if (new URL(request.url).searchParams.get('code') === 'S-9') await held
+          return undefined
+        }),
+      )
+      openWithCodePage()
+      const { default: userEvent } = await import('@testing-library/user-event')
+      const user = userEvent.setup()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0d', records: [{ recordType: 'url', data: json('https://scadbuddy.example/x/S-9') }] })
+      await waitFor(() => expect(screen.getByRole('status', { name: 'Last read' })).toHaveTextContent('(read 1)'))
+      stub.tap({ serialNumber: '04:0c:0c:0c:0c:0c:0c', records: [PLACE_LABEL] })
+      await waitFor(() => expect(screen.getByRole('status', { name: 'Last read' })).toHaveTextContent('(read 2)'))
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.queryByRole('heading', { name: 'Code page' })).toBeNull()
+    })
+  })
+
   describe('Open what I scan at once', () => {
     beforeEach(() => localStorage.clear())
 

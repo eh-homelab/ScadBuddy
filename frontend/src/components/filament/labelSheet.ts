@@ -221,9 +221,11 @@ export function pagesOf<T>(items: T[], perPage: number): T[][] {
   return pages
 }
 /**
- * The QR code's side. Its payload is 52 bytes: version 4, 33 modules, at level M. At 19.8 mm a
- * module is 0.6 mm, and `QUIET_MM` of white on every side is 4 modules (the QR spec's quiet zone;
- * the library's own margin stays 0).
+ * The QR code's side. An old spool label's payload (`labelPayload`) is 52 bytes: version 4, 33
+ * modules, at level M, so a module is 0.6 mm at 19.8 mm. A label with an address
+ * (`spoolPayload`, `locationPayload`) holds at most `MAX_PAYLOAD_BYTES`: version 5, 37 modules, so
+ * a module is 0.535 mm. `QUIET_MM` of white on every side is 4 modules or more (the QR spec's
+ * quiet zone; the library's own margin stays 0).
  */
 export const QR_MM = 19.8
 export const QUIET_MM = 2.6
@@ -232,8 +234,20 @@ export const MAX_LABELS = 100
 
 const PREFIX = 'scadbuddy:spool:'
 
-/** What a label's QR code holds: the spool's id, no host, so a label outlives a move of the app. */
+/** The old spool label's QR payload: the spool's id, no host. Every reader still takes it. */
 export const labelPayload = (spoolId: string): string => `${PREFIX}${spoolId}`
+
+/**
+ * #8550 — what a new spool label's QR code holds: the address of its code on ScadBuddy,
+ * `<base>/x/S-<n>`, which a phone camera opens, as a place label does. `base` is the label base
+ * of the settings (`settingsLabelBase`); with none, or when the address would pass
+ * `MAX_PAYLOAD_BYTES`, the label keeps the old payload, which needs no host.
+ */
+export function spoolPayload(base: string | null, spool: { id: string; number: number }): string {
+  if (base === null) return labelPayload(spool.id)
+  const address = locationPayload(base, `S-${spool.number}`)
+  return new TextEncoder().encode(address).length <= MAX_PAYLOAD_BYTES ? address : labelPayload(spool.id)
+}
 
 /** The spool id in a label's text, or null for any other text. */
 export function parseLabelPayload(text: string): string | null {
@@ -249,7 +263,7 @@ export function parseLabelPayload(text: string): string | null {
  */
 export const locationPayload = (base: string, code: string): string => `${base.replace(/\/+$/, '')}/x/${code}`
 
-/** The longest payload of a place label: QR version 5 at level M holds 84 bytes. */
+/** The longest payload of a label with an address: QR version 5 at level M holds 84 bytes. */
 export const MAX_PAYLOAD_BYTES = 84
 
 /** The https origin of a candidate address (no path, no trailing slash), or null for an empty, unreadable or non-https one. */

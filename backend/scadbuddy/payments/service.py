@@ -11,9 +11,10 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -66,6 +67,7 @@ __all__ = [
     "ProviderStatus",
     "WebhookAnswer",
     "WebhookCheck",
+    "WebhookReceipt",
 ]
 
 logger = logging.getLogger(__name__)
@@ -196,6 +198,17 @@ class WebhookCheck(BaseModel):
     matches: bool | None
     #: Why the provider's URL could not be read, in the provider's own safe words.
     error: str | None = None
+
+
+@dataclass
+class WebhookReceipt:
+    """What `Payments.handle_webhook` learned of a delivery, for its kept record (#8675):
+    whether the provider's signature check held (``valid``) or failed (``invalid``), and
+    the event id once the body was read. It stays ``unchecked`` when the check never ran
+    or its own call failed."""
+
+    signature: Literal["valid", "invalid", "unchecked"] = "unchecked"
+    event_id: str | None = None
 
 
 class Payments:
@@ -735,6 +748,10 @@ class Payments:
 
     # -- webhooks ---------------------------------------------------------------------
 
+    def offers(self, provider: str) -> bool:
+        """Whether ``provider`` is one this build offers, connected or not."""
+        return provider in self._registry
+
     def _connected(self, provider: str) -> tuple[PaymentProvider, Credential]:
         adapter = self._registry.get(provider)
         if adapter is None:
@@ -751,6 +768,7 @@ class Payments:
         body: bytes,
         *,
         after: Callable[[Callable[[], Awaitable[object]]], None] | None = None,
+        receipt: WebhookReceipt | None = None,
     ) -> EventOutcome:
         """Check the signature, then record the event. ``BadSignatureError`` leaves
         before any event or money is written (only its category, below);
@@ -768,11 +786,14 @@ class Payments:
         (#5684). The success's start is the database's clock (``PaymentCredentials.now``),
         as the failure's stamp is. The pages the event's payment marked are closed by
         a job handed to ``after`` (the route runs it once the answer is sent, so a slow
-        provider never delays the reply), or awaited here when there is none.
+        provider never delays the reply), or awaited here when there is none. ``receipt``
+        is filled in as the delivery is read (#8675).
         """
         began = await asyncio.to_thread(self._credentials.now)
         try:
-            outcome, closes = await self._handle_webhook(provider, headers, body)
+            outcome, closes = await self._handle_webhook(
+                provider, headers, body, receipt or WebhookReceipt()
+            )
         except ProviderNotFoundError:
             raise
         except EventTooEarlyError as early:
@@ -798,10 +819,16 @@ class Payments:
             logger.exception("could not keep the webhook failure of %s (%s)", provider, error)
 
     async def _handle_webhook(
-        self, provider: str, headers: Mapping[str, str], body: bytes
+        self, provider: str, headers: Mapping[str, str], body: bytes, receipt: WebhookReceipt
     ) -> tuple[EventOutcome, list[PaymentRequestView]]:
         adapter, credential = await asyncio.to_thread(self._connected, provider)
-        event = await adapter.parse_webhook(credential, headers, body)
+        try:
+            event = await adapter.parse_webhook(credential, headers, body)
+        except BadSignatureError:
+            receipt.signature = "invalid"
+            raise
+        receipt.signature = "valid"
+        receipt.event_id = event.event_id
         await asyncio.to_thread(self._credentials.touch_webhook, provider)
         capture = getattr(adapter, "capture_request", None)
         if event.kind == "approved" and capture is None:

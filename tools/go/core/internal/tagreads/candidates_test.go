@@ -148,6 +148,12 @@ func TestALoggedValueIsCutOnAWholeRune(t *testing.T) {
 	if got := logValue([]byte(strings.Repeat("b", 100))); len(got) != logValueMax {
 		t.Errorf("an ASCII value keeps %d bytes", len(got))
 	}
+	// Review of #8689: 62 ASCII bytes, then a 4-byte rune across byte 64, so the cut steps
+	// back more than once.
+	emoji := strings.Repeat("c", 62) + "\U0001F9F5" + "tail"
+	if got := logValue([]byte(emoji)); got != strings.Repeat("c", 62) || !utf8.ValidString(got) {
+		t.Errorf("cut %q (%d bytes)", got, len(got))
+	}
 }
 
 func TestArchivedSpoolsAreNoCandidates(t *testing.T) {

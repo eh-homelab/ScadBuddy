@@ -1382,6 +1382,19 @@ async def _sweep_activity_logged(state: AppState) -> None:
     else:
         if pruned:
             logger.info("pruned filament sync passes", extra={"count": pruned})
+    # #8675: the kept payment webhook deliveries past `payment_webhook_retention_days`,
+    # with their blob holds; the content sweep removes the blobs.
+    try:
+        pruned = await asyncio.to_thread(
+            state.components.get(PAYMENTS).deliveries.prune,
+            settings.payment_webhook_retention_days,
+        )
+    except Exception:
+        logger.exception("could not prune the payment webhook deliveries")
+        failed = True
+    else:
+        if pruned:
+            logger.info("pruned payment webhook deliveries", extra={"count": pruned})
     if failed:
         raise RuntimeError("the activity sweep failed")
 

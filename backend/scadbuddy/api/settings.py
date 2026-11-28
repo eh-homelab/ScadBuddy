@@ -82,6 +82,7 @@ from scadbuddy.library.settings_store import (
     SettingsStore,
     StoredSettings,
     StoreNotReadyError,
+    WebhookReaders,
 )
 from scadbuddy.operations.component import OperationCommands, OperationsDep
 from scadbuddy.orders.message_models import MessagingBinding
@@ -212,6 +213,10 @@ class SettingsView(BaseModel):
     orders_deposit_policy: list[DepositRule] = Field(default_factory=list)
     storefront_shipping_options: list[ShippingOption] = Field(default_factory=list)
     storefront_payment_instructions: str | None = None
+    #: #8675: days a kept payment webhook delivery stays; ``None``: 30.
+    payment_webhook_retention_days: int | None = None
+    #: #8675: who may read a kept webhook delivery back.
+    payment_webhook_readers: WebhookReaders = "people"
     #: The messaging plugin tool bound to "customer messages" (#5660); null is none.
     orders_customer_messaging: MessagingBinding | None = None
     #: The shop slice profile (#6153, #6574): the printer and a filament type per
@@ -577,6 +582,8 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         orders_deposit_policy=stored.orders_deposit_policy or [],
         storefront_shipping_options=stored.storefront_shipping_options or [],
         storefront_payment_instructions=stored.storefront_payment_instructions,
+        payment_webhook_retention_days=stored.payment_webhook_retention_days,
+        payment_webhook_readers=stored.payment_webhook_readers or "people",
         orders_customer_messaging=stored.orders_customer_messaging,
         storefront_slice_profile=stored.storefront_slice_profile,
         has_google_fonts_api_key=bool(runtime.google_fonts_api_key),
@@ -829,6 +836,9 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
 #: The label print server (#7170). A person's to change, so that no agent aims a
 #: print at another host.
 LABEL_PRINTER = frozenset({"filament_label_server_url"})
+#: Who may read a kept payment webhook delivery (#8675): a person's to change, so that no
+#: agent widens its own access to a payer's details.
+WEBHOOK_READERS = frozenset({"payment_webhook_readers"})
 
 
 def _label_printer_by_a_person(patch: SettingsPatch) -> None:
@@ -839,6 +849,13 @@ def _label_printer_by_a_person(patch: SettingsPatch) -> None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person changes the label print server: " + ", ".join(sorted(touched)),
+            type_=PERSON_ONLY,
+        )
+    readers = (patch.model_fields_set | set(patch.reset)) & WEBHOOK_READERS
+    if readers and not by_a_person():
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person changes who may read payment webhook deliveries",
             type_=PERSON_ONLY,
         )
 

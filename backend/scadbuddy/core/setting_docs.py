@@ -747,6 +747,17 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Payment instructions",
             "How a customer pays by hand. It is shown as plain text, never as HTML.",
         ),
+        "payment_webhook_retention_days": SettingDoc(
+            "Keep webhook deliveries for (days)",
+            "How long each payment webhook a provider sent is kept, sealed: its body and"
+            " headers, and what ScadBuddy answered. 1 to 3650. Empty is the default, 30 days.",
+        ),
+        "payment_webhook_readers": SettingDoc(
+            "Who may read webhook deliveries",
+            "People only (the default): a kept webhook's body and headers open for a person"
+            " signed in to ScadBuddy, never for the assistant or a service. People and agents:"
+            " the assistant may read them too. Only a person changes this.",
+        ),
         "storefront_slice_profile": SettingDoc(
             "Shop slice profile",
             "The printer, and a filament type per material, a storefront variant is"
@@ -960,12 +971,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "camera_edge_whep_url": SettingDoc(
             "Camera edge WHEP URL",
             "Where the API reaches the live camera edge's WebRTC (WHEP) port inside the"
-            " cluster. Unset, the camera dialog offers no live view.",
+            " cluster: a comma list, one URL per edge pod. Each printer is watched through"
+            " one of them. Unset, the camera dialog offers no live view.",
         ),
         "camera_edge_hls_url": SettingDoc(
             "Camera edge HLS URL",
-            "Where the API reaches the live camera edge's LL-HLS port inside the cluster."
-            " Unset, the camera dialog offers no live view.",
+            "Where the API reaches the live camera edge's LL-HLS port inside the cluster: a"
+            " comma list, one URL per edge pod, in the order of the WHEP URLs. Unset, the"
+            " camera dialog offers no live view.",
         ),
         "camera_edge_read_user": SettingDoc(
             "Camera edge read user",
