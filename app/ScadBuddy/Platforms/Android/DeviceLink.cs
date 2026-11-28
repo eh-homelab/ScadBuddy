@@ -47,10 +47,13 @@ public sealed class DeviceLink
 	static readonly TimeSpan TasksEvery = TimeSpan.FromMinutes(5);
 	CancellationTokenSource? link;
 	RunningCall? running;
-	// The calls already run: a call is never run twice, even if its frame comes again.
-	// A reconnect or a "resync" gets no replay: core's subscribe takes no "since", its "check"
-	// tells only that a topic changed, not its events, and no device route lists the device's
-	// open calls (#8263). So a call published while the socket is down ends at its deadline.
+	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
+	Action? catchUpNow;
+	// The calls already run: a call is never run twice, even if its frame comes again, or both
+	// its frame and the open-calls list bring it. The socket gives no replay (its subscribe takes
+	// no "since", and a "check" tells only that a topic changed), so after each "subscribed" for
+	// the device's topic (every connect and reconnect) and each "resync", the app reads
+	// GET /api/v1/devices/calls/open and runs the calls it missed (#8263).
 	readonly Queue<string> seen = new();
 
 	/// <summary>The pairing, read from SecureStorage once.</summary>
@@ -194,6 +197,17 @@ public sealed class DeviceLink
 
 	async Task Socket(Pairing p, CancellationToken stop)
 	{
+		// One per link: a read of the open calls left running by a dropped socket still frees it.
+		var catchUp = new CatchUpGate();
+		// A call that ends reads the list again, so the listed calls run one after another.
+		Action again = () => CatchUp(p, catchUp, stop);
+		lock (gate) catchUpNow = again;
+		try { await Dial(p, catchUp, stop); }
+		finally { lock (gate) if (catchUpNow == again) catchUpNow = null; }
+	}
+
+	async Task Dial(Pairing p, CatchUpGate catchUp, CancellationToken stop)
+	{
 		var wait = TimeSpan.Zero;
 		while (!stop.IsCancellationRequested)
 		{
@@ -211,7 +225,7 @@ public sealed class DeviceLink
 				// is not missed, and none notifies twice (TaskInbox).
 				await SendText(ws, DeviceProtocol.SubscribeTasks, stop);
 				_ = TaskInbox.Instance.Reload();
-				await Listen(ws, p, stop);
+				await Listen(ws, p, catchUp, stop);
 				if (ws.CloseStatus is (WebSocketCloseStatus)SignedOut)
 				{
 					Ended(p, null);
@@ -237,7 +251,7 @@ public sealed class DeviceLink
 		}
 	}
 
-	async Task Listen(ClientWebSocket ws, Pairing p, CancellationToken stop)
+	async Task Listen(ClientWebSocket ws, Pairing p, CatchUpGate catchUp, CancellationToken stop)
 	{
 		var buffer = new byte[8 << 10];
 		using var text = new MemoryStream();
@@ -273,24 +287,90 @@ public sealed class DeviceLink
 				case TaskChange change:
 					_ = TaskInbox.Instance.OnChange(change.TaskId, change.State);
 					break;
+				case SubscribedFrame:
+					// The socket hears the device's calls from now on: read the ones sent before.
+					CatchUp(p, catchUp, stop);
+					break;
 				case ResyncFrame:
-					// Events were lost: the list is read again.
+					// Events were lost: the calls and the task list are read again.
+					CatchUp(p, catchUp, stop);
 					_ = TaskInbox.Instance.Reload();
 					break;
 			}
 		}
 	}
 
+	/// <summary>Reads the open calls, unless a read runs: that one then reads once more.</summary>
+	void CatchUp(Pairing p, CatchUpGate gate, CancellationToken stop)
+	{
+		if (gate.Request()) _ = CatchUpRun(p, gate, stop);
+	}
+
+	async Task CatchUpRun(Pairing p, CatchUpGate gate, CancellationToken stop)
+	{
+		do
+		{
+			try { await ReadOpenCalls(p, stop); }
+			catch (Exception) { /* Stopped, or an error: the gate is freed below either way. */ }
+		}
+		while (gate.Next() && !stop.IsCancellationRequested);
+	}
+
+	/// <summary>
+	/// GET /api/v1/devices/calls/open, tried again with backoff on a transient failure, and runs
+	/// each call it lists, oldest first, through <see cref="Dispatch"/>: a call already seen does
+	/// not run again. A 401 ends the pairing, as on the socket.
+	/// </summary>
+	async Task ReadOpenCalls(Pairing p, CancellationToken stop)
+	{
+		for (var attempt = 0; !stop.IsCancellationRequested; attempt++)
+		{
+			int? status = null;
+			List<CallRequest>? calls = null;
+			try
+			{
+				using var request = Request(p, HttpMethod.Get, DeviceProtocol.OpenCallsPath);
+				using var answer = await Http.SendAsync(request, stop);
+				status = (int)answer.StatusCode;
+				if (answer.IsSuccessStatusCode)
+					calls = DeviceProtocol.OpenCallsOf(await answer.Content.ReadAsStringAsync(stop), p.DeviceId);
+			}
+			catch (Exception) when (!stop.IsCancellationRequested)
+			{
+				// Offline, a timeout, or a body cut short: tried again.
+				status = null;
+				calls = null;
+			}
+			switch (DeviceProtocol.CatchUpStepOf(status, calls is not null, attempt))
+			{
+				case DeviceProtocol.CatchUpStep.Use:
+					foreach (var call in calls!) Dispatch(p, call, listed: true);
+					return;
+				case DeviceProtocol.CatchUpStep.Ended:
+					Ended(p, null);
+					return;
+				case DeviceProtocol.CatchUpStep.GiveUp:
+					return;
+			}
+			await Task.Delay(DeviceProtocol.CatchUpWait(attempt), stop);
+		}
+	}
+
 	static Task SendText(ClientWebSocket ws, string text, CancellationToken stop) =>
 		ws.SendAsync(Encoding.UTF8.GetBytes(text), WebSocketMessageType.Text, true, stop);
 
-	/// <summary>Runs a call, one at a time: a call that comes while another runs ends with <c>busy</c>.</summary>
-	void Dispatch(Pairing p, CallRequest call)
+	/// <summary>
+	/// Runs a call, one at a time: a call from the socket that comes while another runs ends with
+	/// <c>busy</c>. A call from the open-calls list (<paramref name="listed"/>) waits instead: it
+	/// is not marked seen, and the list is read again when the running call ends.
+	/// </summary>
+	void Dispatch(Pairing p, CallRequest call, bool listed = false)
 	{
 		RunningCall? started = null;
 		lock (gate)
 		{
 			if (seen.Contains(call.Call)) return;
+			if (listed && running is not null) return;
 			seen.Enqueue(call.Call);
 			if (seen.Count > 64) seen.Dequeue();
 			if (running is null)
@@ -338,8 +418,15 @@ public sealed class DeviceLink
 		}
 		var sent = await Finish(p, call, result);
 		span?.SetTag("device.result_sent", sent);
-		lock (gate) if (running == run) running = null;
+		Action? next;
+		lock (gate)
+		{
+			if (running == run) running = null;
+			next = catchUpNow;
+		}
 		run.Cancel.Dispose();
+		// A listed call that waited for this one runs now.
+		next?.Invoke();
 	}
 
 	/// <summary>Posts a call's result. It says whether core took it.</summary>

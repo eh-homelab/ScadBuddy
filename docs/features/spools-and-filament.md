@@ -288,8 +288,8 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
 - **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
   nobody set a type for on the printer: the report has no `tray_type` and no RFID key, but the
   presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
-  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and no colour
-  (only `tray_color` `00000000` is no colour; `000000` is black). It blocks a print as any row
+  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and the colour
+  of the tray. Only `tray_color` `00000000` is no colour; `000000` is black. It blocks a print as any row
   does. The dialog shows "No material reported". The agent tool keeps `material` `""` and adds
   `material_reported` `false`. A presence bit that says no spool still wins over a stale
   `tray_type`. When someone sets the type on the printer later, the same row takes the material
@@ -341,6 +341,25 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
+- **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
+  `IdentifySpool`. The ranked candidates come first, under "Suggested". Below them, the person
+  can name the spool in each way that the other dialogs have:
+  - Scan tag, where Web NFC is. A tag that no spool holds can make a spool, and the dialog
+    links that new spool.
+  - QR code: a typed code or a label URL, or a code that the camera reads.
+  - Pick by hand: every spool. The search box finds a spool by its code, number, brand,
+    material, subtype, colour name, place and property values. The Material, Brand and Where
+    (in a tray, on a shelf, no place) filters narrow the list. Each row shows the swatch, the
+    code, the colour, the brand, material and subtype, the grams left of the label weight and the
+    place. Under the list, "Details of <code>" opens the picked spool's details: the type, the
+    place, the last use, the archive date and the note.
+
+  A pick from "Suggested" and a spool from the other ways replace each other. Only the unknown
+  dialog sets `allowArchived`, so only there does "Pick by hand" offer "Show archived", and a code
+  or a tag can name an archived spool. The dialog marks an archived spool and says that Link spool
+  restores it. Link spool then sends `POST /api/v1/filament/spools/bulk-restore` for that spool
+  first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
+  fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
 
 ### Weighing breakdown (#7682)
 
@@ -549,7 +568,21 @@ the same tag as `7E7482BB00000100`, so ScadBuddy stores every 4-byte UID in the 
 2026-11-26), and a phone's scan of a Bambu spool opens it. A 4-byte tag that is not a Bambu
 tag (typed in, or another maker's) is stored and shown in that longer form too. The switch "Open what I scan at once" (remembered on the phone, localStorage
 `scadbuddy.scan.openAtOnce`) opens the thing's page on each such read, and the page then starts
-scanning by itself when it opens. "Write tag" on a spool backs the tag up first, writes the spool's
+scanning by itself when it opens. A read that names a spool or a place (a tag or a photo of a
+label) first asks `GET /tasks?code=<code>`. When an open task waits for that code, the page
+opens `/x/<code>`, which shows the task first; this does not need the switch (#8550,
+`frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
+acts as it did before.
+
+A new spool label's QR code holds the address of its code, `<label base>/x/S-<n>`, as a place
+label does, so a phone camera opens it (#8550, `labelSheet.ts` `spoolPayload`). The label base
+is the setting `filament_label_base_url`, else the https origin of `public_url`. With no label
+base, or when the settings cannot be read, the label keeps the old payload
+`scadbuddy:spool:<id>`, which holds no host. An address longer than 84 bytes also keeps the old
+payload. Every reader still takes the old payload: the scan page, the task screens, the swap
+wizard and the phone app. The address needs QR version 5 at level M (37 modules), so a module is
+0.535 mm in the 19.8 mm box, as on a place label; the old payload needs version 4 (0.6 mm). The
+labels file (`POST /filament/labels`, PDF and PNG) still writes the old payload. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
 the page can write back. An agent reads or writes a tag through an NFC job (`nfc_read`,
@@ -821,7 +854,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   and kinds with `?kinds=` (#7169). A saved spool type's page has a "Print label" link that opens
   it with that type chosen. The printer labels first make the place of each AMS unit,
   slot and external holder the printer's latest report lists; a printer with no such report is
-  named on the page. Spool labels keep `scadbuddy:spool:<id>`. A place links to its own page,
+  named on the page. A spool label from the browser's sheet
+  holds `<base>/x/S-<n>`, or `scadbuddy:spool:<id>` with no label base or a longer address (#8550).
+  Only the labels file (`POST /filament/labels`, PDF or PNG) keeps `scadbuddy:spool:<id>`
+  (eh-homelab/ScadBuddy#8648). A place links to its own page,
   `/filament/locations/<id>`. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR

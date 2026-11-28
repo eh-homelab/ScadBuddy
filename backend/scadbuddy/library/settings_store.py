@@ -128,6 +128,8 @@ DisplayUnit = Literal["mm", "in"]
 #: would: most recently touched first (printed or filed here, or written to in
 #: Bambuddy), most recently modified in Bambuddy first, or by name.
 DestinationSort = Literal["touched", "modified", "name"]
+#: #8675: who may read a kept payment webhook delivery back (`payment_webhook_readers`).
+WebhookReaders = Literal["people", "people_and_agents"]
 
 #: The longest retention (``print_run_retention_seconds``, ``operation_retention_seconds``,
 #: ``activity_ttl_seconds``): ten years. Each prune computes ``now() - retention`` in
@@ -536,6 +538,9 @@ class StoredSettings(BambuddyIds):
     print_auto_import_skip_printers: list[int] | None = None
     #: Who besides a person may answer a flow's question (#7471); ``None`` is nobody.
     flow_answerers: list[str] | None = None
+    #: #8574: whether a paired phone may read and answer the flow questions its owner may
+    #: answer. On by default. Stored only: core reads the row (`devices/tasks.go`).
+    device_task_answers: bool = True
     #: The LAN-only printers (registry ids, #4699 phase 4) whose prints the watcher leaves
     #: alone: a printer with no Bambuddy link has no Bambuddy id to name.
     print_auto_import_skip_lan_printers: list[str] | None = None
@@ -579,6 +584,14 @@ class StoredSettings(BambuddyIds):
     storefront_shipping_options: list[ShippingOption] | None = None
     #: How a customer pays by hand (shown as text, never HTML).
     storefront_payment_instructions: str | None = None
+    #: #8675: how many days a kept payment webhook delivery stays. ``None``: 30
+    #: (`payments/deliveries.py` `RETENTION_DAYS_DEFAULT`). Stored only: the
+    #: housekeeping's activity sweep reads it.
+    payment_webhook_retention_days: int | None = None
+    #: #8675: who may read a kept webhook delivery back, opened: ``people`` (a person's
+    #: own session only, the default) or ``people_and_agents`` (an agent's session too).
+    #: A service credential never may. Stored only; only a person changes it.
+    payment_webhook_readers: WebhookReaders | None = None
     #: The messaging plugin tool bound to "customer messages" (#5660); ``None`` is none,
     #: so `order_notify_customer` only composes. No secret: the plugin's stay in the agent.
     orders_customer_messaging: MessagingBinding | None = None
@@ -892,6 +905,9 @@ class SettingsPatch(BaseModel):
     #: #7471: who besides a person may answer a flow's question; ``null`` puts it back to
     #: people only. A person's to change (`api/settings.py`). A repeat is kept once.
     flow_answerers: list[AnswererRule] | None = Field(default=None, max_length=MAX_ANSWERERS)
+    #: #8574: whether a paired phone may answer its owner's flow questions; ``null`` puts
+    #: back the default (on). A person's to change (`api/settings.py`).
+    device_task_answers: bool | None = None
     print_auto_import_skip_lan_printers: (
         list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None
     ) = Field(default=None, max_length=200)
@@ -923,6 +939,11 @@ class SettingsPatch(BaseModel):
     #: The ids are unique; ``null`` offers none.
     storefront_shipping_options: list[ShippingOption] | None = Field(default=None, max_length=20)
     storefront_payment_instructions: str | None = Field(default=None, max_length=2000)
+    #: #8675: days a kept payment webhook delivery stays, 1 to ten years; ``null`` puts
+    #: back the default, 30.
+    payment_webhook_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    #: #8675: who may read a kept webhook delivery; ``null`` puts back ``people``.
+    payment_webhook_readers: WebhookReaders | None = None
     #: ``null`` unbinds the messaging plugin (#5660).
     orders_customer_messaging: MessagingBinding | None = None
     #: ``null`` removes the shop slice profile (#6153).

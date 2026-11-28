@@ -3,6 +3,7 @@ package fleetchat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,31 +19,62 @@ const inboxPrefix = "fleet://inbox/"
 // NewServer returns the fleet's MCP server: the fleet_* tools and the inbox
 // resource template fleet://inbox/{session_id}, which clients may subscribe
 // to. It subscribes to the Bus with ctx, and stops listening when ctx ends.
+// Serve it on a transport that keeps its sessions (in-memory, stdio, stateful
+// HTTP); NewHandler serves the fleet over stateless HTTP.
 func NewServer(ctx context.Context, svc *Service, name, version string) *mcp.Server {
-	srv, _ := newServer(ctx, svc, name, version)
+	srv, _ := newServer(ctx, svc, name, version, false)
 	return srv
 }
 
-// NewHandler serves NewServer's server over streamable HTTP, one server for
-// every session, so a Bus event reaches each subscribed session.
+// NewHandler serves the fleet over stateless streamable HTTP (#8714): every POST
+// gets its own short session, and no Mcp-Session-Id is set or read, so any
+// replica serves any request and a restart loses nothing. GET and DELETE are 405.
+// The tools keep no state of their own: each takes the caller's session_id.
+//
+// An inbox subscription lives as long as the request that holds it, so only a
+// 2026-07-28 client's subscriptions/listen stream (one long POST) is notified.
+// Every replica follows the Bus, so a send through any replica reaches it. A
+// legacy resources/subscribe would end with its own POST and never notify, so
+// it is refused with errStatelessSubscribe.
 func NewHandler(ctx context.Context, svc *Service, name, version string) http.Handler {
-	srv := NewServer(ctx, svc, name, version)
+	h, _ := newHandler(ctx, svc, name, version)
+	return h
+}
+
+func newHandler(ctx context.Context, svc *Service, name, version string) (http.Handler, *subscriptions) {
+	srv, subs := newServer(ctx, svc, name, version, true)
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{
+		Stateless: true,
 		// The largest text, with room for its JSON escaping and the envelope.
 		// Text that is mostly control bytes (6x when escaped), or HTML-heavy
 		// text from an encoder that escapes <>&, can get HTTP 413 before
 		// ErrTooLong.
 		MaxRequestBodyBytes: 2*int64(svc.cfg.MaxText) + 1<<20,
-		SessionTimeout:      svc.cfg.SessionTimeout,
-	})
+	}), subs
 }
 
-func newServer(ctx context.Context, svc *Service, name, version string) (*mcp.Server, *subscriptions) {
+// listenProtocol is the first protocol version with subscriptions/listen (SEP-2575).
+const listenProtocol = "2026-07-28"
+
+// errStatelessSubscribe refuses a legacy resources/subscribe on NewHandler.
+var errStatelessSubscribe = errors.New("this fleet server is stateless: a resources/subscribe ends with its request and would never notify; " +
+	"subscribe with subscriptions/listen (protocol " + listenProtocol + "), or poll fleet_inbox")
+
+// legacySession says whether ss negotiated a protocol before subscriptions/listen.
+func legacySession(ss *mcp.ServerSession) bool {
+	ip := ss.InitializeParams()
+	return ip == nil || ip.ProtocolVersion < listenProtocol
+}
+
+func newServer(ctx context.Context, svc *Service, name, version string, stateless bool) (*mcp.Server, *subscriptions) {
 	subs := &subscriptions{byURI: map[string]map[*mcp.ServerSession]struct{}{}, watched: map[*mcp.ServerSession]bool{}}
 	srv := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, &mcp.ServerOptions{
 		SubscribeHandler: func(_ context.Context, req *mcp.SubscribeRequest) error {
 			if _, ok := inboxSession(req.Params.URI); !ok {
 				return fmt.Errorf("only %s<session_id> can be subscribed to, with a canonical lower-case UUID: %q", inboxPrefix, req.Params.URI)
+			}
+			if stateless && legacySession(req.Session) {
+				return errStatelessSubscribe
 			}
 			subs.add(req.Params.URI, req.Session)
 			return nil
