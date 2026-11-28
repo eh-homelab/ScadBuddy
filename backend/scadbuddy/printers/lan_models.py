@@ -122,6 +122,24 @@ class LanQueued(BaseModel):
     place: int | None = None
 
 
+class AwaitedSpool(BaseModel):
+    """A spool a native run waits for before it starts (#8683): the plan's
+    ``force_colour_match`` is on, and no tray of the printer holds the spool chosen for
+    ``slot_id`` (an SB spool, ``sb_number``), or the tray chosen no longer holds the
+    material and colour planned (``sb_number`` ``None``). The run starts once a tray of
+    the printer holds it, and maps that tray."""
+
+    slot_id: int
+    sb_number: int | None = None
+    #: What to load, as a person reads it: "S-12 Bambu Lab PLA Basic Red", or the
+    #: planned tray's "PLA red".
+    label: str
+    #: Where the spool is stored now (its place's name), when it is on a shelf.
+    storage_location: str | None = None
+    #: The other printer whose tray holds it now, when one does.
+    loaded_in: str | None = None
+
+
 def busy_with(
     report: dict[str, Any], received_at: datetime, *, plate_clear: bool
 ) -> LanQueued | None:

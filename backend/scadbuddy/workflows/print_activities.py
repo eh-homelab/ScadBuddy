@@ -51,6 +51,7 @@ from scadbuddy.bambuddy.print_run import (
     asked_path_problem,
     ensured_route,
     finish_run,
+    native_not_loaded,
     plan_run,
     prepare_run,
     queue_plate,
@@ -67,6 +68,7 @@ from scadbuddy.bambuddy.print_source import (
 from scadbuddy.bambuddy.progress import ProgressObserver
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunError, PrintRuns
 from scadbuddy.bambuddy.subject import PrintSubject, library_slug
+from scadbuddy.bambuddy.trays import held_tray_plan
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, DestinationKind
 from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
@@ -460,6 +462,16 @@ class PrintActivities:
                 # The SB spool in each tray and their presets (#6262), as the dialog and
                 # its background slice read them: ``None`` off a native run.
                 sb = await heartbeating(self._sb_spools(input.accepted.prepared))
+                if native:
+                    # #8683: a chosen SB spool that no tray of the printer holds now
+                    # cannot be mapped to a tray, so the run is refused before upload.
+                    status_now = input.accepted.prepared.printer_status
+                    refused = native_not_loaded(
+                        held_tray_plan(input.input.request.filament_plan, sb),
+                        status_now.name if status_now is not None else None,
+                    )
+                    if refused:
+                        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, " ".join(refused))
                 planned = await heartbeating(
                     plan_run(
                         client,

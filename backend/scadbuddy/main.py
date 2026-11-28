@@ -2182,6 +2182,8 @@ async def _run_print_worker(state: AppState, stop: asyncio.Event) -> None:
         # A run queued on a busy printer says its place (#6871).
         runs=state.print_runs.store,
         unknown_trays=PoolUnknownTrays(state.settings_store.pool),
+        # A plan's SB spools mapped to the trays that hold them at the start (#8683).
+        sb_spools=deps.sb_spools,
     )
     auto_imports = state.components.get(AUTO_IMPORTS)
     activities: list[Callable[..., Any]] = [

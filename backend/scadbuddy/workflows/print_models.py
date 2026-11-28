@@ -27,7 +27,7 @@ from scadbuddy.bambuddy.print_run import (
 )
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunError
 from scadbuddy.library.outputs import PlateSend
-from scadbuddy.printers.lan_models import LanQueued, LanStarted
+from scadbuddy.printers.lan_models import AwaitedSpool, LanQueued, LanStarted
 from scadbuddy.printers.nozzle_mapping import SlicedRack
 
 #: The workflow type every print route starts.
@@ -271,6 +271,9 @@ LAN_WAIT_POLL = 10.0
 PRINT_LAN_UPDATE_ACTIVITY = "print_lan_update"
 #: The printer read before a LAN run's first upload (#6871): busy, the run waits.
 LAN_CHECK_ACTIVITY = "lan_check"
+#: The printer's trays read for the spools a native run chose (#8683): with the plan's
+#: ``force_colour_match`` on, the run waits until a tray holds each, then maps them.
+LAN_SPOOLS_ACTIVITY = "lan_spools"
 
 #: One command to a printer over its LAN link and the reply that matches it (#7276,
 #: plan 2026-11-25 Task 2): ``lan_command``, run once per command by ``LanCommand``.
@@ -314,6 +317,26 @@ class LanCheck(BaseModel):
     """What ``lan_check`` read: ``queued`` when the printer cannot take the print now."""
 
     queued: LanQueued | None = None
+
+
+class LanSpoolsInput(BaseModel):
+    """``lan_spools`` (#8683): the registry row, the run's plan and each slot's choice
+    as planned (`PlatePlan.spools`). With ``wait`` it polls the printer's report until a
+    tray holds every chosen spool; without, it reads the printer once."""
+
+    printer: str
+    plan: FilamentPlan
+    spools: dict[int, SpoolOption] = Field(default_factory=dict)
+    wait: bool = False
+
+
+class LanSpools(BaseModel):
+    """What ``lan_spools`` read: the plan mapped to the trays that hold its spools now
+    (tray ids only), and the spools no tray holds yet (``awaiting``, then ``plan`` is
+    the input's)."""
+
+    plan: FilamentPlan
+    awaiting: list[AwaitedSpool] = Field(default_factory=list)
 
 
 class SlicedSource(BaseModel):
@@ -425,6 +448,10 @@ class LanSequenceInput(BaseModel):
     #: The run started nothing: the printer was busy (#6871), so the first start waits
     #: for it to be free and its plate cleared. ``None`` in a sequence from before it.
     queued: LanQueued | None = None
+    #: The run waits, before each start, until a tray of the printer holds every spool
+    #: its plan chose (#8683, the plan's ``force_colour_match``). ``False`` in a
+    #: sequence from before it.
+    spool_wait: bool = False
 
 
 class LanUpdateInput(BaseModel):
