@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import {
   ArrowLeftRightIcon,
@@ -43,12 +43,12 @@ import {
 } from '../components/library/LibraryFolderDialogs'
 import { MoreMenu, RowContextMenu, type MenuEntry } from '../components/library/LibraryMenus'
 import { LibraryFileDetails } from '../components/library/LibraryFileDetails'
-import { LibraryTree } from '../components/library/LibraryTree'
+import { LibraryTree, carriesFiles } from '../components/library/LibraryTree'
 import { BatchPrintDialog } from '../components/BatchPrintDialog'
 import { RenameLibraryFileDialog } from '../components/library/RenameLibraryFileDialog'
 import { TransferLibraryFilesDialog, type TransferMode } from '../components/library/TransferLibraryFilesDialog'
 import { LibraryCopyDialog } from '../components/library/LibraryCopyDialog'
-import { FileUploadDialog } from '../components/workspace/FileUploadDialog'
+import { FileUploadDialog, uploadEach } from '../components/workspace/FileUploadDialog'
 import { PrintPicker } from '../components/PrintPicker'
 import { libraryPrintsPath } from '../components/prints/prints'
 import { Spinner } from '../components/ui/spinner'
@@ -223,6 +223,11 @@ export function LibraryPage() {
   const [reload, setReload] = useState(0)
   /** #4703 — a file is being uploaded into the folder on screen: from disk, or from an assistant session's workspace. */
   const [uploading, setUploading] = useState(false)
+  /** Files dropped on the open folder or on a folder in the tree: where they go, and how far it is. */
+  const [dropped, setDropped] = useState<{ where: string; at: number; of: number; done: boolean; error: string | null } | null>(
+    null,
+  )
+  const [droppingHere, setDroppingHere] = useState(false)
   const [picked, setPicked] = useState<LibraryEntry[]>([])
   /** What Arrange opens on: the ticked files, or a folder's (#3650). */
   const [arranging, setArranging] = useState<LibraryEntry[] | null>(null)
@@ -775,6 +780,43 @@ export function LibraryPage() {
       testId: `library-folder-delete-${target.id}`,
     },
   ]
+  // Files dropped on the open folder, or on a folder in the tree (which stays unselected).
+  async function uploadInto(target: number | null, files: File[]) {
+    if (dropped && !dropped.done) return
+    const where = target === null ? 'the top level' : folderLabel(tree ?? [], target)
+    setDropped({ where, at: 1, of: files.length, done: false, error: null })
+    const error = await uploadEach(
+      files,
+      async (file) => {
+        await api.uploadLibraryFile(file, target)
+      },
+      (at, of) => setDropped({ where, at, of, done: false, error: null }),
+    )
+    setDropped({ where, at: files.length, of: files.length, done: true, error })
+    setReload((n) => n + 1)
+  }
+  const dropsHere = !searching && !byProject && tree !== null && !missing
+  const contentDrop = dropsHere
+    ? {
+        onDragOver: (event: DragEvent<HTMLElement>) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'copy'
+          setDroppingHere(true)
+        },
+        onDragLeave: (event: DragEvent<HTMLElement>) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDroppingHere(false)
+        },
+        onDrop: (event: DragEvent<HTMLElement>) => {
+          if (!carriesFiles(event)) return
+          event.preventDefault()
+          setDroppingHere(false)
+          const files = Array.from(event.dataTransfer.files)
+          if (files.length > 0) void uploadInto(folder?.id ?? null, files)
+        },
+      }
+    : {}
+
   const folderMenu = (target: LibraryFolderView, row: ReactNode) => (
     <RowContextMenu label={target.name} entries={folderEntries(target)}>
       {row}
@@ -824,6 +866,7 @@ export function LibraryPage() {
         onSelect={selectFolder}
         wrapRow={folderMenu}
         filter={folderFilter}
+        onDropFiles={(id, files) => void uploadInto(id, files)}
       />
     </>
   )
@@ -937,6 +980,7 @@ export function LibraryPage() {
                         selected={folderId}
                         wrapRow={folderMenu}
                         filter={folderFilter}
+                        onDropFiles={(id, files) => void uploadInto(id, files)}
                         onSelect={(id) => {
                           setFoldersOpen(false)
                           selectFolder(id)
@@ -958,8 +1002,44 @@ export function LibraryPage() {
           )}
         </nav>
 
-        <section ref={content} data-testid="library-content" className="min-w-0 flex-1 space-y-4">
+        <section
+          ref={content}
+          data-testid="library-content"
+          className="relative min-w-0 flex-1 space-y-4"
+          {...contentDrop}
+        >
+          {droppingHere && (
+            <div
+              aria-hidden
+              data-testid="library-drop-overlay"
+              className="pointer-events-none absolute inset-0 z-20 !mt-0 grid place-items-center rounded-xl border-2 border-dashed border-primary bg-background/85"
+            >
+              <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                <UploadIcon className="size-4 text-primary" />
+                Drop to upload into {folder ? folderLabel(tree ?? [], folder.id) : 'the top level'}
+              </span>
+            </div>
+          )}
           <SearchBox query={query} onSearch={setQuery} />
+          {dropped && (
+            <p
+              role={dropped.error ? 'alert' : 'status'}
+              data-testid="library-dropped"
+              className={cn('flex flex-wrap items-center gap-2 text-sm', dropped.error && 'text-destructive')}
+            >
+              {!dropped.done && <Spinner />}
+              {!dropped.done
+                ? dropped.of > 1
+                  ? `Uploading ${dropped.at} of ${dropped.of} into ${dropped.where}…`
+                  : `Uploading into ${dropped.where}…`
+                : (dropped.error ?? `Uploaded ${plural(dropped.of, 'file')} into ${dropped.where}.`)}
+              {dropped.done && (
+                <Button size="sm" variant="ghost" onClick={() => setDropped(null)} data-testid="library-dropped-dismiss">
+                  Dismiss
+                </Button>
+              )}
+            </p>
+          )}
           <header className="flex flex-wrap items-center gap-x-2 gap-y-2">
             <h1 className="mr-1 text-lg font-semibold tracking-tight">Library</h1>
             <Button

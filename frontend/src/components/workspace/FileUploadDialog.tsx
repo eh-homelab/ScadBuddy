@@ -33,6 +33,30 @@ interface Props {
 }
 
 /**
+ * Takes each file in turn with `onFile`, telling `onProgress` which one it is on. When one
+ * fails, the rest are still taken; the result names each failed file (null when none
+ * failed). The library's upload dialog and its drop targets use it.
+ */
+export async function uploadEach(
+  files: File[],
+  onFile: (file: File) => Promise<void>,
+  onProgress?: (at: number, of: number) => void,
+): Promise<string | null> {
+  const failed: string[] = []
+  for (const [index, file] of files.entries()) {
+    onProgress?.(index + 1, files.length)
+    try {
+      await onFile(file)
+    } catch (caught) {
+      failed.push(files.length > 1 ? `${file.name}: ${failure(caught)}` : failure(caught))
+    }
+  }
+  if (failed.length === 0) return null
+  if (files.length === 1) return failed[0] ?? null
+  return `${failed.length} of ${files.length} files were not uploaded. ${failed.join('; ')}`
+}
+
+/**
  * #4703 — one file into a target that has no other choices to offer: dropped, chosen from
  * disk, or picked from an assistant session's workspace (`WorkspacePickButton`, shown only
  * with the assistant). The output thumbnail and a library upload use it; a mesh import
@@ -128,20 +152,11 @@ export function FileDropZone({
     if (files.length === 0) return
     wait(true)
     onError(null)
-    const failed: string[] = []
-    for (const [index, file] of files.entries()) {
-      setProgress(files.length > 1 ? { at: index + 1, of: files.length } : null)
-      try {
-        await onFile(file)
-      } catch (caught) {
-        failed.push(files.length > 1 ? `${file.name}: ${failure(caught)}` : failure(caught))
-      }
-    }
+    const failed = await uploadEach(files, onFile, (at, of) => setProgress(of > 1 ? { at, of } : null))
     setProgress(null)
     wait(false)
-    if (failed.length === 0) onDone?.()
-    else if (files.length === 1) onError(failed[0] ?? null)
-    else onError(`${failed.length} of ${files.length} files were not uploaded. ${failed.join('; ')}`)
+    if (failed === null) onDone?.()
+    else onError(failed)
   }
 
   function onDrop(event: DragEvent<HTMLDivElement>) {

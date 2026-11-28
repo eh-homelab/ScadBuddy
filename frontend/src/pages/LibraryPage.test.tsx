@@ -1561,6 +1561,44 @@ describe('LibraryPage file details (#1031)', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
   })
 
+  it('uploads files dropped on the open folder, without the Upload button', async () => {
+    const upload = vi.spyOn(api, 'uploadLibraryFile').mockResolvedValue({ id: 900, filename: 'x.stl', folder_id: 1 })
+    renderPage(<LibraryPage />, { route: '/library/MakerWorld' })
+    await screen.findByTestId('library-file-67')
+    const content = screen.getByTestId('library-content')
+    const files = [new File(['a'], 'a.stl'), new File(['b'], 'b.stl')]
+    const dataTransfer = { types: ['Files'], files, dropEffect: 'none' }
+    fireEvent.dragOver(content, { dataTransfer })
+    expect(screen.getByTestId('library-drop-overlay')).toHaveTextContent('Drop to upload into MakerWorld')
+    fireEvent.drop(content, { dataTransfer })
+    expect(screen.queryByTestId('library-drop-overlay')).toBeNull()
+    expect(await screen.findByText('Uploaded 2 files into MakerWorld.')).toBeInTheDocument()
+    expect(upload.mock.calls.map(([file, folder]) => [file.name, folder])).toEqual([
+      ['a.stl', 1],
+      ['b.stl', 1],
+    ])
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('opens a folder in the tree that files are held over, and uploads into the one they are dropped on, staying put', async () => {
+    const upload = vi.spyOn(api, 'uploadLibraryFile').mockResolvedValue({ id: 900, filename: 'x.stl', folder_id: 11 })
+    renderPage(<><LibraryPage /><Where /></>, { route: '/library/MakerWorld' })
+    await screen.findByTestId('library-file-67')
+    const spec = screen.getByTestId('library-folder-10')
+    expect(spec).toHaveAttribute('aria-expanded', 'false')
+    const dataTransfer = { types: ['Files'], files: [new File(['a'], 'a.stl')], dropEffect: 'none' }
+    fireEvent.dragOver(spec.querySelector('[data-row]')!, { dataTransfer })
+    expect(spec.querySelector('[data-row]')).toHaveAttribute('data-drop-target', 'true')
+    await waitFor(() => expect(spec).toHaveAttribute('aria-expanded', 'true'))
+    const inner = (await screen.findByTestId('library-folder-11')).querySelector('[data-row]')!
+    fireEvent.dragOver(inner, { dataTransfer })
+    fireEvent.drop(inner, { dataTransfer })
+    expect(await screen.findByText('Uploaded 1 file into Spec / MakerWorld.')).toBeInTheDocument()
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({ name: 'a.stl' }), 11)
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/library\/MakerWorld$/)
+    expect(screen.getByTestId('library-folder-1')).toHaveAttribute('aria-selected', 'true')
+  })
+
   it('uploads every file chosen into the open folder, not only the first', async () => {
     const upload = vi.spyOn(api, 'uploadLibraryFile').mockResolvedValue({ id: 900, filename: 'x.stl', folder_id: 1 })
     const { user } = renderPage(<LibraryPage />, { route: '/library/MakerWorld' })
