@@ -24,9 +24,11 @@ type Tree = {
   polls: number
   /** Why the last poll read failed, while the poll goes on or has given up. */
   pollError: string | null
+  /** When the read behind `all` started (`performance.now()`); null before one answers. */
+  readAt: number | null
 }
 
-const INITIAL: Tree = { all: [], loading: true, error: null, polls: 0, pollError: null }
+const INITIAL: Tree = { all: [], loading: true, error: null, polls: 0, pollError: null, readAt: null }
 
 /**
  * The one tree a page shares: every section's hook reads it, so one checking package costs one
@@ -75,11 +77,12 @@ function poll(): void {
   shared.timer = undefined
   const at = shared.version
   const epoch = shared.epoch
+  const readAt = performance.now()
   aiCapabilities.list().then(
     (all) => {
       // A write (or another answer) came first: its sources win; the wait starts again from it.
       if (at !== shared.version || epoch !== shared.epoch) return
-      set({ polls: shared.tree.polls + 1, pollError: null, all })
+      set({ polls: shared.tree.polls + 1, pollError: null, all, readAt })
     },
     (caught: unknown) => {
       if (at !== shared.version || epoch !== shared.epoch) return
@@ -99,6 +102,7 @@ function load(join: boolean): Promise<void> {
   const seq = ++shared.loads
   const epoch = shared.epoch
   const writes = shared.writes
+  const readAt = performance.now()
   set({ loading: true, polls: 0, pollError: null })
   const latest = () => seq === shared.loads && epoch === shared.epoch
   const done = aiCapabilities
@@ -107,7 +111,7 @@ function load(join: boolean): Promise<void> {
       (all) => {
         if (!latest()) return
         if (writes !== shared.writes) return load(false)
-        set({ all, error: null })
+        set({ all, error: null, readAt })
       },
       (caught: unknown) => {
         if (latest()) set({ error: asError(caught) })
@@ -167,6 +171,8 @@ export function useCapabilities(filter: (source: SourceView) => boolean): {
   stalled: boolean
   replace(source: SourceView): void
   reload(): Promise<void>
+  /** When the read behind the tree on screen started; a write's answer leaves it as it was. */
+  readAt: number | null
 } {
   const tree = useSyncExternalStore(subscribe, snapshot)
   useEffect(mount, [])
@@ -177,5 +183,5 @@ export function useCapabilities(filter: (source: SourceView) => boolean): {
   const reload = useCallback(() => load(false), [])
   const sources = useMemo(() => tree.all.filter(filter), [tree.all, filter])
   const stalled = anyChecking(tree.all) && tree.polls >= POLL_DELAYS.length
-  return { sources, loading: tree.loading, error: tree.error, stalled, replace, reload }
+  return { sources, loading: tree.loading, error: tree.error, stalled, replace, reload, readAt: tree.readAt }
 }

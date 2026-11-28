@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { USER_ONLY } from '../../agent/dom'
 import {
   aiPlugins,
@@ -962,7 +962,15 @@ function PackageCard({
 }
 
 export function PluginPackagesPanel() {
-  const state = useAsync(() => aiPlugins.listPackages(), [])
+  /** When each list read started (`performance.now()`), by the list it answered (#8642). */
+  const listReadAt = useRef(new WeakMap<object, number>())
+  const state = useAsync(() => {
+    const at = performance.now()
+    return aiPlugins.listPackages().then((list) => {
+      listReadAt.current.set(list, at)
+      return list
+    })
+  }, [])
   const caps = useCapabilities(isPackage)
   const [approve, setApprove] = useState<ApproveTarget | null>(null)
   const listed = useMemo(() => state.data ?? [], [state.data])
@@ -975,15 +983,21 @@ export function PluginPackagesPanel() {
   usePackagesChanged(
     'packages',
     (confirmed) => {
-      if (!confirmed) {
+      // #8642 — only a confirmation: the agent's answers carry no cursor, so it always says the
+      // list may be stale. Every change on the topic changes the list, so the list is read again.
+      // The tree (about 570 KB) is read again too, unless the list on screen dates it: that list's
+      // read started no later than the tree's, and the new read shows no change since.
+      const shown = state.data
+      const listAt = shown === undefined ? undefined : listReadAt.current.get(shown)
+      const dated = listAt !== undefined && caps.readAt !== null && listAt <= caps.readAt
+      if (!confirmed || !dated) {
         state.refresh()
         void caps.reload()
         return
       }
-      // #8642 — only a confirmation: the agent's answers carry no cursor, so it always says the
-      // list may be stale. Every change on the topic changes the list, so the list is read again,
-      // and the tree (about 570 KB) only when that read shows a change.
-      const before = JSON.stringify(state.data)
+      const before = JSON.stringify(shown)
+      // A newer read that supersedes this one calls neither: each caller of `state.refresh` here
+      // reloads the tree itself.
       state.refresh(
         (data) => {
           if (JSON.stringify(data) !== before) void caps.reload()

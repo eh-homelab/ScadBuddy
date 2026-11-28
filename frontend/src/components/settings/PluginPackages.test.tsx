@@ -4,10 +4,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { isUserOnly } from '../../agent/dom'
 import { aiPlugins } from '../../api/aiPlugins'
 import { aiCapabilities } from '../../api/capabilities'
-import { BUILT_IN_ANSWER, seedHostedPackage, seedStoredPackage, GREETER_V1, GREETER_V2, MOVED_URL, RESERVED_PROBLEMS, SHELL, SHELL_PROBLEMS } from '../../mocks/aiPlugins'
+import { BUILT_IN_ANSWER, seedHostedPackage, seedStoredPackage, setPackageEnabled, GREETER_V1, GREETER_V2, MOVED_URL, RESERVED_PROBLEMS, SHELL, SHELL_PROBLEMS } from '../../mocks/aiPlugins'
 import { GREETER_SKILL, LONG_CHANGELOG, PREVIEW_CHARS } from '../../mocks/features/pluginPackageFiles'
 import { setPackageChecking, setPackageProblem } from '../../mocks/features/capabilities'
-import { emitRealtime } from '../../mocks/realtime'
+import { emitRealtime, realtimeLink } from '../../mocks/realtime'
 import { server } from '../../mocks/server'
 import { accessName, choose, optionsOf } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -393,6 +393,56 @@ describe('PluginPackagesPanel', () => {
 
     const card = await screen.findByRole('listitem', { name: 'Plugin package greeter' })
     expect(await within(card).findByLabelText('Pending re-pin')).toBeInTheDocument()
+  })
+
+  it('reads the tree again when a change lands between its first read and the list\'s (#7672, #8642)', async () => {
+    seedStoredPackage('greeter')
+    // The pin's first check settles here, so no poll reads the tree again on its own.
+    await aiCapabilities.list()
+    let treeAnswered: () => void = () => {}
+    const answered = new Promise<void>((resolve) => (treeAnswered = resolve))
+    const onResponse = ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname === '/api/v1/ai/capabilities') treeAnswered()
+    }
+    server.events.on('response:mocked', onResponse)
+    // The list's first read is held until the tree's has answered and the switch has changed.
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    // The subscription's confirmation is held until the list is on screen.
+    let confirm: () => void = () => {}
+    const confirmed = new Promise<void>((resolve) => (confirm = resolve))
+    server.use(
+      http.get(
+        '/api/v1/ai/plugin-packages',
+        async ({ request }) => {
+          await held
+          return HttpResponse.json((await (await fetch(request.url)).json()) as JsonBodyType)
+        },
+        { once: true },
+      ),
+      realtimeLink.addEventListener('connection', ({ client }) => {
+        client.addEventListener('message', (message) => {
+          const frame = JSON.parse(String(message.data)) as { type: string; topics?: string[] }
+          if (frame.type !== 'subscribe') return
+          message.stopImmediatePropagation()
+          void confirmed.then(() => client.send(JSON.stringify({ type: 'subscribed', topics: frame.topics ?? [] })))
+        })
+      }),
+    )
+    try {
+      renderPage(<PluginPackagesPanel />)
+      await answered
+      setPackageEnabled('greeter', false)
+      release()
+      const card = await screen.findByRole('listitem', { name: 'Plugin package greeter' })
+      // The tree still shows the switch as its first read saw it.
+      expect(within(card).getByText('Enabled', { selector: '[data-slot="badge"]' })).toBeInTheDocument()
+
+      confirm()
+      expect(await within(card).findByText('Approved, disabled')).toBeInTheDocument()
+    } finally {
+      server.events.removeListener('response:mocked', onResponse)
+    }
   })
 
   it('keeps a package stored under a built-in name marked not loaded, saying why, and removable', async () => {
