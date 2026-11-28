@@ -73,6 +73,11 @@ class LanStarted(BaseModel):
     #: ``subtask_name``, and settled by ``lan_wait`` as it waits it out. ``None`` on a
     #: start from before it.
     run_id: str | None = None
+    #: The sliced file it printed (#8618), in the library that serves
+    #: (`api/library_print.py`): its plate image is drawn in the spools the print chose, so
+    #: the printer card shows it (`bambuddy/pictures.py`). The run sets it as the start is
+    #: taken (`workflows/printing.py` `_start_lan`); ``None`` on a start from before it.
+    sliced_library_file_id: int | None = None
 
 
 class LanStopped(BaseModel):

@@ -35,7 +35,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from scadbuddy.bambuddy.client import BambuddyClient
 from scadbuddy.bambuddy.models import HmsError, Printer, PrinterStatus, QueueItem
-from scadbuddy.bambuddy.pictures import printer_cover, scadbuddy_picture
+from scadbuddy.bambuddy.pictures import bambuddy_item_picture, printer_cover, scadbuddy_picture
 from scadbuddy.bambuddy.print_links import JobMatches, PrintLinkStore, ScadBuddyJob
 from scadbuddy.bambuddy.progress import LanRunControl
 from scadbuddy.core.problems import ApiError
@@ -141,9 +141,11 @@ class PrinterNow(BaseModel):
     #: printer itself is ``None`` too, unless it has the name of such a LAN start: then
     #: it matches that run.
     scadbuddy: ScadBuddyJob | None = None
-    #: The working job's picture (#3742), a URL on ScadBuddy's own origin: ScadBuddy's
-    #: for its own job (`scadbuddy`); else, on a card Bambuddy's status filled, its cover
-    #: of the job (the status's ``cover_url``) through the farm proxy
+    #: The working job's picture (#3742), a URL on ScadBuddy's own origin. For its own
+    #: job (`scadbuddy`), the sliced file it prints (#8618): Bambuddy's image of its
+    #: queue item's file, else the sliced file its LAN start recorded, else the output's
+    #: thumbnail. Else, on a card Bambuddy's status filled, its cover of the job (the
+    #: status's ``cover_url``). Bambuddy's come through the farm proxy
     #: (`bambuddy/pictures.py`). ``None`` when there is none: a LAN card asks Bambuddy
     #: nothing, so only ScadBuddy's own job there has one.
     picture: str | None = None
@@ -167,7 +169,7 @@ class PrintingItems:
 
     #: The one queue item each card prints: exactly one printing item names its printer
     #: and, when both are known, the item's archive is the card's.
-    items: dict[str, int] = field(default_factory=dict)
+    items: dict[str, QueueItem] = field(default_factory=dict)
     #: The cards that a LAN start may not match: each Bambuddy-linked card that has a
     #: printing item on its printer (one it takes or not), and every working
     #: Bambuddy-linked card when the queue could not be read. A LAN start has no queue
@@ -198,7 +200,7 @@ async def printing_items(client: BambuddyClient, now: PrintersNow) -> PrintingIt
     for item in items:
         if item.printer_id is not None:
             on.setdefault(item.printer_id, []).append(item)
-    found: dict[str, int] = {}
+    found: dict[str, QueueItem] = {}
     decides: set[str] = set()
     for printer, bambuddy_id in working:
         mine = on.get(bambuddy_id, [])
@@ -213,7 +215,7 @@ async def printing_items(client: BambuddyClient, now: PrintersNow) -> PrintingIt
             and item.archive_id != printer.archive_id
         ):
             continue
-        found[printer.id] = item.id
+        found[printer.id] = item
     return PrintingItems(items=found, queue_decides=frozenset(decides))
 
 
@@ -222,7 +224,7 @@ def job_keys(now: PrintersNow, printing: PrintingItems) -> tuple[list[int], list
     each one prints (`printing_items`), and, for a card whose job Bambuddy's queue does
     not decide, its registry id with its job name (a LAN start's ``subtask_name``)."""
     working = [printer for printer in now.printers if _working(printer)]
-    queue_items = [printing.items[p.id] for p in working if p.id in printing.items]
+    queue_items = [printing.items[p.id].id for p in working if p.id in printing.items]
     starts = [
         (p.id, p.job_name)
         for p in working
@@ -244,18 +246,21 @@ def with_scadbuddy_jobs(
         if not _working(printer):
             return printer
         job: ScadBuddyJob | None = None
+        item: QueueItem | None = None
         if printer.id in printing.queue_decides:
             item = printing.items.get(printer.id)
             if item is not None:
-                job = matches.queue_items.get(item)
+                job = matches.queue_items.get(item.id)
         elif printer.job_name is not None:
             job = matches.lan_starts.get((printer.id, printer.job_name))
         if job is None:
             return printer
         update: dict[str, Any] = {"scadbuddy": job}
-        # #3742: ScadBuddy's own picture of its job, over Bambuddy's cover; the
-        # running plate's image for plate 2 or later (#8031).
-        if (picture := scadbuddy_picture(job, job.plate)) is not None:
+        # #3742: the running plate's image (#8031) of the file the job prints, over
+        # Bambuddy's cover: Bambuddy's image of its item's sliced file, else the sliced
+        # file its LAN start recorded, else the output's (#8618).
+        picture = bambuddy_item_picture(item, job.plate) if item is not None else None
+        if (picture := picture or scadbuddy_picture(job, job.plate)) is not None:
             update["picture"] = picture
         return printer.model_copy(update=update)
 

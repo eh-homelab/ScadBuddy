@@ -63,11 +63,11 @@ func List(ctx context.Context, pool *pgxpool.Pool) (*Listing, error) {
 	}
 	out := &Listing{Trays: []Tray{}, MadeFromTags: []TagMade{}}
 	if len(rows) > 0 {
-		spools, err := readSpools(ctx, tx)
+		spools, err := ReadSpools(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
-		keys, err := readKeys(ctx, tx)
+		keys, err := ReadKeys(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
@@ -119,12 +119,13 @@ func readRows(ctx context.Context, tx pgx.Tx) ([]Row, error) {
 	return rows, res.Err()
 }
 
-// readSpools reads the unarchived spools with their effective material, colour and label
-// weight (the spool's own, else its type's) and the stored grams_left.
-func readSpools(ctx context.Context, tx pgx.Tx) ([]SpoolRow, error) {
+// ReadSpools reads the unarchived spools with their effective material, subtype, colour and
+// label weight (the spool's own, else its type's) and the stored grams_left, on tx.
+func ReadSpools(ctx context.Context, tx pgx.Tx) ([]SpoolRow, error) {
 	res, err := tx.Query(ctx, `
 		SELECT s.id::text, s.number, coalesce(s.material_id, t.material_id)::text,
-		       coalesce(m.name, ''), coalesce(s.colour_name, t.colour_name),
+		       coalesce(m.name, ''), coalesce(s.subtype_id, t.subtype_id)::text,
+		       coalesce(s.colour_name, t.colour_name),
 		       coalesce(s.rgba, t.rgba), coalesce(s.label_weight_g, t.label_weight_g),
 		       s.grams_left, s.location_id::text, loc.name
 		FROM filament_spools s
@@ -140,7 +141,7 @@ func readSpools(ctx context.Context, tx pgx.Tx) ([]SpoolRow, error) {
 	var spools []SpoolRow
 	for res.Next() {
 		var s SpoolRow
-		if err := res.Scan(&s.ID, &s.Number, &s.MaterialID, &s.Material, &s.ColourName, &s.RGBA,
+		if err := res.Scan(&s.ID, &s.Number, &s.MaterialID, &s.Material, &s.SubtypeID, &s.ColourName, &s.RGBA,
 			&s.LabelWeightG, &s.GramsLeft, &s.PlaceID, &s.PlaceName); err != nil {
 			return nil, err
 		}
@@ -149,8 +150,9 @@ func readSpools(ctx context.Context, tx pgx.Tx) ([]SpoolRow, error) {
 	return spools, res.Err()
 }
 
-// readKeys reads every material's stored catalog keys, its name's and its aliases', by id.
-func readKeys(ctx context.Context, tx pgx.Tx) (map[string]map[string]bool, error) {
+// ReadKeys reads every material's stored catalog keys, its name's and its aliases', by id,
+// on tx.
+func ReadKeys(ctx context.Context, tx pgx.Tx) (map[string]map[string]bool, error) {
 	res, err := tx.Query(ctx, `SELECT material_id::text, key FROM filament_material_names`)
 	if err != nil {
 		return nil, err

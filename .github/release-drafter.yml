@@ -1,6 +1,9 @@
 ---
 name-template: "v$RESOLVED_VERSION"
 tag-template: "v$RESOLVED_VERSION"
+# Only v* releases count as the previous release. fleetd-<sha7> releases
+# (fleetd-release.yml, #8588) are not project versions.
+tag-prefix: v
 
 categories:
   - title: "🚀 Features"
