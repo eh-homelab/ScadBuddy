@@ -408,3 +408,37 @@ func TestAReusedKeyLeavesTheRowToTheFirstRun(t *testing.T) {
 		t.Fatalf("status %q, want failed", status)
 	}
 }
+
+// A standalone activity has no workflow: its row's workflow_id is NULL, and its own note and
+// failure still match it (#8628).
+func TestAStandaloneActivitysNoteAndFailureEndItsRow(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	op := Operation{ID: "k-standalone", Kind: "inventory.Test", Attempt: 1, Actor: Actor(browser)}
+	if err := StartOperation(ctx, pool, op); err != nil {
+		t.Fatal(err)
+	}
+	if err := NoteError(ctx, pool, op, errors.New("connection refused")); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	var workflowID, lastError *string
+	read := func() {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT status, workflow_id, last_error FROM inventory_operations WHERE id = $1`, op.ID).
+			Scan(&status, &workflowID, &lastError); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read()
+	if status != "running" || workflowID != nil || lastError == nil || *lastError != "connection refused" {
+		t.Fatal(status, workflowID, lastError)
+	}
+	if err := FailOperation(ctx, pool, op, errors.New("final")); err != nil {
+		t.Fatal(err)
+	}
+	read()
+	if status != "failed" || lastError == nil || *lastError != "final" {
+		t.Fatal(status, lastError)
+	}
+}

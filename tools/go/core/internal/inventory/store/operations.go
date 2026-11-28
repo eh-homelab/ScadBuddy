@@ -69,7 +69,8 @@ func OperationFrom(ctx context.Context) (string, bool) {
 // activity that reuses the key while the first runs) leaves the row to the first, with its
 // workflow_id (#8567). That also holds when the first run's workflow closed before it wrote
 // the row's end: the row keeps that workflow, so a stale read asks Temporal about it and
-// answers failed, the end of that run, until the new run's write ends the row (#8575). A
+// answers that run's end (failed when it closed without a result, else from its answer in
+// crud_requests), until the new run's write ends the row (#8575, #8628). A
 // finished row is never opened again: a replay or a reuse of its key
 // changes nothing and sends nothing. A running row of another kind (its key reused on
 // another write, which runs as another activity) is left as it is, too. Before it writes,
