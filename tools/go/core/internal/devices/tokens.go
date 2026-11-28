@@ -19,6 +19,10 @@ type Device struct {
 	Owner        string
 	Name         string
 	Capabilities []string
+	// TasksEnabled and Places are the device's task switch and the task places it follows
+	// (none: every place), #8574.
+	TasksEnabled bool
+	Places       []string
 }
 
 // bearer is the token an Authorization header carries, "" when it carries none.
@@ -45,8 +49,8 @@ func (s *Store) Authenticate(ctx context.Context, authorization string) (Device,
 		err := tx.QueryRow(ctx, `UPDATE device_tokens t SET expires_at = least($2::timestamptz + $3::interval, t.hard_cap_at)
 			FROM devices d WHERE t.token_hash = $1 AND d.id = t.device_id AND t.revoked_at IS NULL
 			AND d.revoked_at IS NULL AND t.expires_at > $2 AND t.hard_cap_at > $2
-			RETURNING d.id::text, d.owner, d.name, d.capabilities`, hash(token), now, s.Idle).
-			Scan(&d.ID, &d.Owner, &d.Name, &d.Capabilities)
+			RETURNING d.id::text, d.owner, d.name, d.capabilities, d.tasks_enabled, d.places`, hash(token), now, s.Idle).
+			Scan(&d.ID, &d.Owner, &d.Name, &d.Capabilities, &d.TasksEnabled, &d.Places)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrUnauthorized
 		}

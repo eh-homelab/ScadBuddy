@@ -481,7 +481,7 @@ func TestAKindsCodeResolvesAsPythonsDoes(t *testing.T) {
 		Scan(&number, &name); err != nil {
 		t.Fatal(err)
 	}
-	r, err := resolve(context.Background(), h.pool, "k"+jsonInt(number))
+	r, err := Resolve(context.Background(), h.pool, "k"+jsonInt(number))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +516,7 @@ func TestATypeCodeResolvesAsPythonsDoes(t *testing.T) {
 	h := newHarness(t)
 	colour := "Charcoal"
 	id, number := h.spoolType("10101", &colour)
-	r, err := resolve(context.Background(), h.pool, "t"+jsonInt(number))
+	r, err := Resolve(context.Background(), h.pool, "t"+jsonInt(number))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +525,7 @@ func TestATypeCodeResolvesAsPythonsDoes(t *testing.T) {
 		t.Errorf("resolved %+v", r)
 	}
 	_, bare := h.spoolType("10102", nil)
-	r, err = resolve(context.Background(), h.pool, "T-"+jsonInt(bare))
+	r, err = Resolve(context.Background(), h.pool, "T-"+jsonInt(bare))
 	if err != nil || r == nil || r.Name == nil || *r.Name != "10102" {
 		t.Errorf("a type with no colour name: %+v, %v", r, err)
 	}
@@ -534,7 +534,7 @@ func TestATypeCodeResolvesAsPythonsDoes(t *testing.T) {
 func TestAnItemCodeResolvesAsPythonsDoes(t *testing.T) {
 	h := newHarness(t)
 	id, number := h.item(false)
-	r, err := resolve(context.Background(), h.pool, "i"+jsonInt(number))
+	r, err := Resolve(context.Background(), h.pool, "i"+jsonInt(number))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,7 +543,7 @@ func TestAnItemCodeResolvesAsPythonsDoes(t *testing.T) {
 		t.Errorf("resolved %+v", r)
 	}
 	_, gone := h.item(true)
-	r, err = resolve(context.Background(), h.pool, "I-"+jsonInt(gone))
+	r, err = Resolve(context.Background(), h.pool, "I-"+jsonInt(gone))
 	if err != nil || r == nil || !r.Archived {
 		t.Errorf("an archived item: %+v, %v", r, err)
 	}
@@ -553,10 +553,10 @@ func TestATypeCodeNeverNamesAnItem(t *testing.T) {
 	h := newHarness(t)
 	_, typeNumber := h.spoolType("10102", nil)
 	_, itemNumber := h.item(false)
-	if r, err := resolve(context.Background(), h.pool, "T-"+jsonInt(itemNumber)); err != nil || r != nil {
+	if r, err := Resolve(context.Background(), h.pool, "T-"+jsonInt(itemNumber)); err != nil || r != nil {
 		t.Errorf("T with an item's number: %+v, %v", r, err)
 	}
-	if r, err := resolve(context.Background(), h.pool, "I-"+jsonInt(typeNumber)); err != nil || r != nil {
+	if r, err := Resolve(context.Background(), h.pool, "I-"+jsonInt(typeNumber)); err != nil || r != nil {
 		t.Errorf("I with a type's number: %+v, %v", r, err)
 	}
 }

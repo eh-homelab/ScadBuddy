@@ -60,13 +60,14 @@ func parseCode(text string) (prefix string, number int, ok bool) {
 	return m[1], n, true
 }
 
-type querier interface {
+// Querier is what Resolve reads with: a pool, a connection or a transaction.
+type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// resolve is the thing text names, nil when it names none: a spool label's payload names
+// Resolve is the thing text names, nil when it names none: a spool label's payload names
 // the spool by id; a place label's address, or a typed code, names what its code names.
-func resolve(ctx context.Context, q querier, text string) (*Resolved, error) {
+func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	if m := spoolPayload.FindStringSubmatch(text); m != nil {
 		var r Resolved
 		var number int

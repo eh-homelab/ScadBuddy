@@ -214,6 +214,9 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/calls/{id}/events", s.events, 16<<10),
 		device("POST", "/api/v1/devices/calls/{id}/result", s.result, bodyMax),
 		device("POST", "/api/v1/devices/uploads", s.upload, blobstore.Kinds["scan_image"]),
+		// The task routes (#8574): Exact paths, the ids in the query.
+		device("GET", "/api/v1/devices/tasks", s.tasks, 0),
+		device("GET", "/api/v1/devices/task", s.task, 0),
 	}
 }
 

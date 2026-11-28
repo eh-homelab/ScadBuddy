@@ -349,7 +349,7 @@ func scanRow(row pgx.Row) (Scan, []Code, error) {
 func (s *Scans) withResolved(ctx context.Context, sc Scan, codes []Code) (Scan, error) {
 	sc.Codes = make([]Found, 0, len(codes))
 	for _, c := range codes {
-		r, err := resolve(ctx, s.Pool, c.Text)
+		r, err := Resolve(ctx, s.Pool, c.Text)
 		if err != nil {
 			return Scan{}, err
 		}
