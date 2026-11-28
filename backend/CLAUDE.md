@@ -3376,6 +3376,22 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `clock_timestamp()` (`PaymentCredentials.now`), never a replica's clock. A reconnect
   clears it; Settings shows it
   (`components/settings/WebhookError.tsx`). No route, log, problem or audit row carries a secret.
+  Every delivery to a provider ScadBuddy offers is kept (#8675, `payments/deliveries.py`,
+  migration `…_payment_webhook_deliveries.sql`), whatever the route answered: a row of
+  `payment_webhook_deliveries` (provider, time, body length, the signature's verdict
+  `WebhookReceipt`, the answer, the event id and its `payment_events` row) and, as a `webhook`
+  blob held `(payment_webhook_delivery, <id>)`, the exact body and every header in order,
+  sealed under the KEK (`seal_secret_bytes`, AAD `payment_webhook_deliveries:<id>:<provider>`).
+  The row is written first, `pending`; a delivery whose signature did not hold is counted and
+  written under the provider's transaction lock, so at most `UNVERIFIED_PER_HOUR` of them keep
+  a body (`limited` past it). No KEK, the local store, a failed or slow put
+  (`STORE_TIMEOUT_S`), a 413 or a provider not connected keep the row with no payload and say
+  why (`payload_missing`); keeping never changes the answer. The activity sweep prunes rows
+  past the stored setting `payment_webhook_retention_days` (30) with their holds. `GET
+  /payments/webhook-deliveries`, `…/{id}` (the headers) and `…/{id}/body` (the bytes) are
+  gated in the handler: a person's own session, or an agent's when the stored setting
+  `payment_webhook_readers` (only a person changes it) is `people_and_agents`; else 403
+  `person_only`.
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by

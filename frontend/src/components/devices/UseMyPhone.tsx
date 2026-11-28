@@ -54,10 +54,12 @@ export function UseMyPhone() {
   if (devices.error instanceof ApiError && devices.error.status === 404) return null
   if (!devices.data) return null
 
-  const usable = devices.data.filter((one) => one.online && OFFERED.some(({ method }) => one.capabilities.includes(method)))
+  // A call goes only to a phone whose app is in front (#8574), not one only listening behind.
+  const usable = devices.data.filter((one) => one.in_front && OFFERED.some(({ method }) => one.capabilities.includes(method)))
   const device = usable.find((one) => one.id === chosen) ?? usable[0]
   /** Paired phones that could read here once their app is open. */
-  const offline = devices.data.filter((one) => !one.online && OFFERED.some(({ method }) => one.capabilities.includes(method)))
+  const offline = devices.data.filter((one) => !one.in_front && OFFERED.some(({ method }) => one.capabilities.includes(method)))
+  const behind = offline.length > 0 && offline.every((one) => one.online)
   const busy = calling || decoding
 
   function begin(method: DeviceMethod) {
@@ -101,7 +103,7 @@ export function UseMyPhone() {
           {device
             ? 'Read a tag or a code with the ScadBuddy app on a paired phone.'
             : offline.length > 0
-              ? `${offline.map((one) => one.name).join(', ')} ${offline.length === 1 ? 'is' : 'are'} offline. Open the ScadBuddy app on the phone to use it here, or pair another phone.`
+              ? `${offline.map((one) => one.name).join(', ')} ${offline.length === 1 ? 'is' : 'are'} ${behind ? 'online with the app behind' : 'offline'}. Open the ScadBuddy app on the phone to use it here, or pair another phone.`
               : 'Pair a phone with the ScadBuddy app, then read tags and codes with it from here.'}
         </p>
       </div>

@@ -64,7 +64,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'print_auto_import_skip_lan_printers',
   ],
   // #7471 — who besides a person answers a flow's question; only a person saves it.
-  'flow-answerers': ['flow_answerers'],
+  // #8574 — and whether paired phones answer their owner's questions; only a person saves it.
+  'flow-answerers': ['flow_answerers', 'device_task_answers'],
   // #426 — the blob store beside the inbox folder it needs.
   projects: [
     'library_folder_id',
@@ -240,6 +241,8 @@ export function baseline(settings: Settings, name: FieldName): string {
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
+  // #8574 — on until the settings say otherwise, as the backend's default.
+  if (name === 'device_task_answers') return settings.device_task_answers === false ? 'false' : 'true'
   if (name === 'print_auto_import_sources') return sourcesValue(settings.print_auto_import_sources ?? [])
   if (name === 'print_auto_import_skip_printers') return printerIdsValue(settings.print_auto_import_skip_printers ?? [])
   if (name === 'print_auto_import_skip_lan_printers')
@@ -279,7 +282,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'print_auto_import' ||
     name === 'filament_shopping_auto_add_empty' ||
     name === 'filament_preset_mirror' ||
-    name === 'filament_auto_add_unknown_rfid'
+    name === 'filament_auto_add_unknown_rfid' ||
+    name === 'device_task_answers'
   )
     return raw === 'true'
   // #7156 — a whole °C and a decimal of hours, each in its bounds; empty offers none.

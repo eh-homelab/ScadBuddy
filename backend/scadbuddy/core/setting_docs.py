@@ -131,6 +131,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " that started the run, `sessions` for any session that a person owns, or"
             " `token:<id>` for one MCP token and its sessions. Only a person can change this.",
         ),
+        "device_task_answers": SettingDoc(
+            "Paired phones may answer flow questions",
+            "A paired phone reads and answers the flow questions its owner may answer, from"
+            " notifications and its own screens. Each phone can also be turned off on the"
+            " Devices page.",
+        ),
         # -- Projects & files ----------------------------------------------------------
         "library_folder_id": SettingDoc(
             "Inbox folder, for sends without a project",
@@ -746,6 +752,17 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "storefront_payment_instructions": SettingDoc(
             "Payment instructions",
             "How a customer pays by hand. It is shown as plain text, never as HTML.",
+        ),
+        "payment_webhook_retention_days": SettingDoc(
+            "Keep webhook deliveries for (days)",
+            "How long each payment webhook a provider sent is kept, sealed: its body and"
+            " headers, and what ScadBuddy answered. 1 to 3650. Empty is the default, 30 days.",
+        ),
+        "payment_webhook_readers": SettingDoc(
+            "Who may read webhook deliveries",
+            "People only (the default): a kept webhook's body and headers open for a person"
+            " signed in to ScadBuddy, never for the assistant or a service. People and agents:"
+            " the assistant may read them too. Only a person changes this.",
         ),
         "storefront_slice_profile": SettingDoc(
             "Shop slice profile",
