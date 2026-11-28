@@ -79,6 +79,7 @@ def test_the_queue_marks_what_scadbuddy_queued(client: TestClient) -> None:
         "archive_id": None,
         "matched_by": "queue_item",
         "plate": 1,
+        "sliced_library_file_id": None,
     }
     assert items[199]["scadbuddy"] == {
         "subject": "library:1630",
@@ -89,6 +90,7 @@ def test_the_queue_marks_what_scadbuddy_queued(client: TestClient) -> None:
         "archive_id": 130,
         "matched_by": "queue_item",
         "plate": None,
+        "sliced_library_file_id": None,
     }
     assert items[257]["scadbuddy"] is None
     assert items[205]["scadbuddy"] is None
@@ -154,14 +156,18 @@ def test_the_queue_has_no_marks_when_the_records_are_unreadable(
 
 @respx.mock
 def test_each_queue_item_has_a_picture_and_no_bambuddy_path(client: TestClient) -> None:
-    """#3742: ScadBuddy's own item shows ScadBuddy's picture (its output's thumbnail, or
-    its library file's); any other shows Bambuddy's thumbnail, of the item's library
-    file, else of its archive, through ScadBuddy's farm proxy; an item with neither has
-    none. Bambuddy's file paths are not forwarded."""
+    """#3742: an item shows Bambuddy's thumbnail of the item's library file, else of its
+    archive, through ScadBuddy's farm proxy. ScadBuddy's own item does too (#8618): its
+    library file is the sliced file, whose plate image is drawn in the spools it prints,
+    not in the design's colours. ScadBuddy's own picture (its output's thumbnail, or its
+    library file's) is only for its item Bambuddy has no thumbnail of. Any other item
+    with neither has none. Bambuddy's file paths are not forwarded."""
     configure(client)
     rows = recording("queue.json")
     queue = [
-        {**rows[1]},  # 259: a ScadBuddy run sent it
+        {**rows[1]},  # 259: a ScadBuddy run sent it; Bambuddy has its sliced file's image
+        # 265: a ScadBuddy run sent it; Bambuddy has no image of its file.
+        {**rows[1], "id": 265, "library_file_thumbnail": None},
         {**rows[2], "status": "pending"},  # 199: a link names it, library file 1630
         {**rows[0]},  # 257: not ScadBuddy's; its library file has a thumbnail
         {**rows[3], "id": 262, "status": "pending"},  # an archive's reprint
@@ -174,7 +180,8 @@ def test_each_queue_item_has_a_picture_and_no_bambuddy_path(client: TestClient) 
 
     async def seed() -> None:
         await state.print_links.record_sends(
-            PrintSubject.output("o" * 32), [PrintSend(queue_item_id=259)]
+            PrintSubject.output("o" * 32),
+            [PrintSend(queue_item_id=259), PrintSend(queue_item_id=265)],
         )
         await state.print_links.record(
             PrintSubject.library(1630),
@@ -188,8 +195,9 @@ def test_each_queue_item_has_a_picture_and_no_bambuddy_path(client: TestClient) 
     assert response.status_code == 200, response.text
     items = {item["id"]: item for item in response.json()}
     assert {key: item["picture"] for key, item in items.items()} == {
-        259: f"/api/v1/outputs/{'o' * 32}/thumbnail",
-        199: "/api/v1/print/library/1630/thumbnail",
+        259: "/api/v1/farm/library/1617/thumbnail",
+        265: f"/api/v1/outputs/{'o' * 32}/thumbnail",
+        199: "/api/v1/farm/library/347/thumbnail",
         257: "/api/v1/farm/library/1615/thumbnail",
         262: "/api/v1/farm/archives/107/thumbnail",
         263: None,
@@ -228,13 +236,17 @@ def test_a_queue_item_for_a_later_plate_shows_that_plate(client: TestClient) -> 
 
 @respx.mock
 def test_a_scadbuddy_item_for_a_later_plate_shows_that_plate(client: TestClient) -> None:
-    """#7939: ScadBuddy's own item for plate 2 or later shows its plate's image, the
-    output's thumbnail when the plate has none; plate 1 keeps the thumbnail."""
+    """#7939: ScadBuddy's own item for plate 2 or later, whose file Bambuddy has no image
+    of, shows its plate's image, the output's thumbnail when the plate has none; plate 1
+    keeps the thumbnail. With Bambuddy's image of its sliced file, the item shows that
+    plate of it (#8618)."""
     configure(client)
     rows = recording("queue.json")
+    unpictured = {"status": "pending", "library_file_thumbnail": None}
     queue = [
-        {**rows[1], "id": 280, "status": "pending", "plate_id": 2},
-        {**rows[1], "id": 281, "status": "pending", "plate_id": 1},
+        {**rows[1], **unpictured, "id": 280, "plate_id": 2},
+        {**rows[1], **unpictured, "id": 281, "plate_id": 1},
+        {**rows[1], "id": 282, "status": "pending", "plate_id": 2},
     ]
     respx.get(f"{API}/queue/").mock(return_value=httpx.Response(200, json=queue))
     state = _state(client)
@@ -242,7 +254,7 @@ def test_a_scadbuddy_item_for_a_later_plate_shows_that_plate(client: TestClient)
     async def seed() -> None:
         await state.print_links.record_sends(
             PrintSubject.output("o" * 32),
-            [PrintSend(queue_item_id=280), PrintSend(queue_item_id=281)],
+            [PrintSend(queue_item_id=item) for item in (280, 281, 282)],
         )
 
     asyncio.run(seed())
@@ -254,6 +266,7 @@ def test_a_scadbuddy_item_for_a_later_plate_shows_that_plate(client: TestClient)
     assert {item["id"]: item["picture"] for item in response.json()} == {
         280: f"{output}/plates/2/thumbnail?cover_if_missing=true",
         281: f"{output}/thumbnail",
+        282: "/api/v1/farm/library/1617/plates/2/thumbnail",
     }
 
 
@@ -584,8 +597,9 @@ def test_one_queue_item_is_one_bambuddy_read_and_carries_its_scadbuddy_job(
     assert body["ams_mapping"] == [4, -1]
     assert body["scadbuddy"]["output_id"] == "o" * 32
     assert body["scadbuddy"]["archive_id"] == 107
-    # #3742's picture, as the list gives it: ScadBuddy's own for its job.
-    assert body["picture"] == f"/api/v1/outputs/{'o' * 32}/thumbnail"
+    # #3742's picture, as the list gives it: Bambuddy's of the file the item printed, here
+    # its archive's, for ScadBuddy's job too (#8618).
+    assert body["picture"] == "/api/v1/farm/archives/107/thumbnail"
     assert one.call_count == 1
     assert not every.called
 
