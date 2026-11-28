@@ -149,12 +149,44 @@ describe('AiCredentialSection (#1000, #1093)', () => {
     }
     expect(within(both!).getByTestId('ai-credential-scope')).toHaveTextContent('Shared with the fleet')
     expect(within(both!).getByRole('button', { name: /^Test / })).toBeInTheDocument()
-    expect(within(both!).getByRole('button', { name: /^Replace the key/ })).toBeInTheDocument()
-    expect(within(both!).getByRole('button', { name: /^Delete / })).toBeInTheDocument()
-    expect(within(both!).getByRole('button', { name: /^Reset / })).toBeInTheDocument()
+    // #8610: the API refuses a new key and a delete on a shared row. The other controls stay on.
+    expect(within(both!).getByRole('button', { name: /^Replace the key/ })).toBeDisabled()
+    expect(within(both!).getByRole('button', { name: /^Delete / })).toBeDisabled()
+    expect(within(both!).getByRole('button', { name: /^Reset / })).toBeEnabled()
     expect(within(both!).queryByTestId('ai-credential-fleet-note')).toBeNull()
     // The fleet's rows do not count: the assistant's only one is refused.
     expect(screen.getByTestId('ai-credentials-none-usable')).toHaveTextContent('each one needs a reset or a new key')
+  })
+
+  it('keeps Replace key and Delete off on a row shared with the fleet, and says why (#8610)', async () => {
+    const renames = bodiesOf('PUT', `${entries}/b1/name`)
+    setCredentials([
+      credentialEntry({ id: 'a1', last4: 'AAAA' }),
+      credentialEntry({ id: 'b1', last4: 'BBBB', scope: 'both' }),
+    ])
+    const { user } = renderPage(<AiCredentialSection />)
+    const [own, both] = await screen.findAllByTestId('ai-credential')
+    const note = within(both!).getByTestId('ai-credential-shared-note')
+    expect(note).toHaveTextContent("Shared with the fleet. Replace its key or delete it where the fleet's credentials are managed.")
+    for (const name of [/^Replace the key/, /^Delete /]) {
+      const button = within(both!).getByRole('button', { name })
+      expect(button).toBeDisabled()
+      expect(button).toHaveAccessibleDescription(note.textContent!)
+    }
+    for (const name of [/^Test /, /^Rename /, /^Move .* up$/]) {
+      expect(within(both!).getByRole('button', { name })).toBeEnabled()
+    }
+    // The assistant's own row keeps every control and shows no note.
+    expect(within(own!).queryByTestId('ai-credential-shared-note')).toBeNull()
+    expect(within(own!).getByRole('button', { name: /^Replace the key/ })).toBeEnabled()
+    expect(within(own!).getByRole('button', { name: /^Delete / })).toBeEnabled()
+
+    // A rename of the shared row goes through: the API allows it.
+    await user.click(within(both!).getByRole('button', { name: /^Rename / }))
+    await user.type(screen.getByLabelText('Name'), 'Team')
+    await user.click(screen.getByRole('button', { name: 'Save name' }))
+    await waitFor(() => expect(within(rows()[1]!).getByTestId('ai-credential-name')).toHaveTextContent('Team'))
+    expect(renames).toEqual([{ name: 'Team' }])
   })
 
   it('moves the assistant’s credentials past the fleet’s, which keep their places (#7983)', async () => {
