@@ -57,9 +57,10 @@ export async function uploadEach(
 }
 
 /**
- * #4703 — one file into a target that has no other choices to offer: dropped, chosen from
- * disk, or picked from an assistant session's workspace (`WorkspacePickButton`, shown only
- * with the assistant). The output thumbnail and a library upload use it; a mesh import
+ * #4703 — one file into a target that has no other choices to offer (every file dropped or
+ * chosen with `multiple`, which a library upload sets): dropped, chosen from disk, or
+ * picked from an assistant session's workspace (`WorkspacePickButton`, shown only with the
+ * assistant). The output thumbnail (one file) and a library upload use it; a mesh import
  * uses its drop zone (`FileDropZone`) beside its other sources (#6916).
  */
 export function FileUploadDialog({

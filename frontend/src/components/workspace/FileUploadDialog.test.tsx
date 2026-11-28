@@ -2,7 +2,7 @@ import { screen, waitFor } from '@testing-library/react'
 import { renderPage } from '../../test/utils'
 import { FileUploadDialog } from './FileUploadDialog'
 
-// #4703: one file from disk, or from a session's workspace (the picker's own tests cover that).
+// #4703: one file from disk (every file with `multiple`), or from a session's workspace (the picker's own tests cover that).
 
 function render(onFile: (file: File) => Promise<void>, multiple = false) {
   const onClose = vi.fn()

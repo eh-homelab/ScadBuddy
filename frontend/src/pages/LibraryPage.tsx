@@ -223,10 +223,18 @@ export function LibraryPage() {
   const [reload, setReload] = useState(0)
   /** #4703 — a file is being uploaded into the folder on screen: from disk, or from an assistant session's workspace. */
   const [uploading, setUploading] = useState(false)
-  /** Files dropped on the open folder or on a folder in the tree: where they go, and how far it is. */
-  const [dropped, setDropped] = useState<{ where: string; at: number; of: number; done: boolean; error: string | null } | null>(
-    null,
-  )
+  /**
+   * Files dropped on the open folder or on a folder in the tree: where the batch going up
+   * goes and how far it is, how many dropped files wait behind it, and once all are done,
+   * how many went up (into `where`, or null when the batches went to more than one folder).
+   */
+  const [dropped, setDropped] = useState<
+    | { done: false; where: string; at: number; of: number; waiting: number }
+    | { done: true; where: string | null; count: number; error: string | null }
+    | null
+  >(null)
+  const dropQueue = useRef<{ target: number | null; where: string; files: File[] }[]>([])
+  const dropRunning = useRef(false)
   const [droppingHere, setDroppingHere] = useState(false)
   const [picked, setPicked] = useState<LibraryEntry[]>([])
   /** What Arrange opens on: the ticked files, or a folder's (#3650). */
@@ -781,19 +789,36 @@ export function LibraryPage() {
     },
   ]
   // Files dropped on the open folder, or on a folder in the tree (which stays unselected).
+  // A drop while a batch is going up waits behind it, and the status line counts it.
   async function uploadInto(target: number | null, files: File[]) {
-    if (dropped && !dropped.done) return
     const where = target === null ? 'the top level' : folderLabel(tree ?? [], target)
-    setDropped({ where, at: 1, of: files.length, done: false, error: null })
-    const error = await uploadEach(
-      files,
-      async (file) => {
-        await api.uploadLibraryFile(file, target)
-      },
-      (at, of) => setDropped({ where, at, of, done: false, error: null }),
-    )
-    setDropped({ where, at: files.length, of: files.length, done: true, error })
-    setReload((n) => n + 1)
+    dropQueue.current.push({ target, where, files })
+    const waiting = () => dropQueue.current.reduce((sum, batch) => sum + batch.files.length, 0)
+    if (dropRunning.current) {
+      setDropped((now) => (now && !now.done ? { ...now, waiting: waiting() } : now))
+      return
+    }
+    dropRunning.current = true
+    const errors: string[] = []
+    const places = new Set<string>()
+    let count = 0
+    for (let batch = dropQueue.current.shift(); batch; batch = dropQueue.current.shift()) {
+      const { target: into, where: label, files: those } = batch
+      places.add(label)
+      const error = await uploadEach(
+        those,
+        async (file) => {
+          await api.uploadLibraryFile(file, into)
+          setReload((n) => n + 1)
+        },
+        (at, of) => setDropped({ done: false, where: label, at, of, waiting: waiting() }),
+      )
+      if (error) errors.push(those.length === 1 ? `${those[0]?.name}: ${error}` : error)
+      count += those.length
+    }
+    dropRunning.current = false
+    const only = places.size === 1 ? [...places][0]! : null
+    setDropped({ done: true, where: only, count, error: errors.length ? errors.join(' ') : null })
   }
   const dropsHere = !searching && !byProject && tree !== null && !missing
   const contentDrop = dropsHere
@@ -866,7 +891,7 @@ export function LibraryPage() {
         onSelect={selectFolder}
         wrapRow={folderMenu}
         filter={folderFilter}
-        onDropFiles={(id, files) => void uploadInto(id, files)}
+        onDropFiles={dropsHere ? (id, files) => void uploadInto(id, files) : undefined}
       />
     </>
   )
@@ -980,7 +1005,7 @@ export function LibraryPage() {
                         selected={folderId}
                         wrapRow={folderMenu}
                         filter={folderFilter}
-                        onDropFiles={(id, files) => void uploadInto(id, files)}
+                        onDropFiles={dropsHere ? (id, files) => void uploadInto(id, files) : undefined}
                         onSelect={(id) => {
                           setFoldersOpen(false)
                           selectFolder(id)
@@ -1023,16 +1048,17 @@ export function LibraryPage() {
           <SearchBox query={query} onSearch={setQuery} />
           {dropped && (
             <p
-              role={dropped.error ? 'alert' : 'status'}
+              role={dropped.done && dropped.error ? 'alert' : 'status'}
               data-testid="library-dropped"
-              className={cn('flex flex-wrap items-center gap-2 text-sm', dropped.error && 'text-destructive')}
+              className={cn('flex flex-wrap items-center gap-2 text-sm', dropped.done && dropped.error && 'text-destructive')}
             >
               {!dropped.done && <Spinner />}
               {!dropped.done
-                ? dropped.of > 1
-                  ? `Uploading ${dropped.at} of ${dropped.of} into ${dropped.where}…`
-                  : `Uploading into ${dropped.where}…`
-                : (dropped.error ?? `Uploaded ${plural(dropped.of, 'file')} into ${dropped.where}.`)}
+                ? `${dropped.of > 1 ? `Uploading ${dropped.at} of ${dropped.of}` : 'Uploading'} into ${dropped.where}…${
+                    dropped.waiting > 0 ? ` ${plural(dropped.waiting, 'more file')} waiting.` : ''
+                  }`
+                : (dropped.error ??
+                  `Uploaded ${plural(dropped.count, 'file')}${dropped.where ? ` into ${dropped.where}` : ''}.`)}
               {dropped.done && (
                 <Button size="sm" variant="ghost" onClick={() => setDropped(null)} data-testid="library-dropped-dismiss">
                   Dismiss

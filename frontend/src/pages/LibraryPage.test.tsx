@@ -1580,6 +1580,55 @@ describe('LibraryPage file details (#1031)', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('queues files dropped while a drop is uploading, and says how many wait', async () => {
+    let release: () => void = () => {}
+    const first = new Promise<void>((resolve) => (release = resolve))
+    const upload = vi
+      .spyOn(api, 'uploadLibraryFile')
+      .mockImplementationOnce(() => first.then(() => ({ id: 900, filename: 'a.stl', folder_id: 1 })))
+      .mockResolvedValue({ id: 901, filename: 'x.stl', folder_id: 1 })
+    renderPage(<LibraryPage />, { route: '/library/MakerWorld' })
+    await screen.findByTestId('library-file-67')
+    const content = screen.getByTestId('library-content')
+    const drop = (files: File[]) => fireEvent.drop(content, { dataTransfer: { types: ['Files'], files } })
+    drop([new File(['a'], 'a.stl'), new File(['b'], 'b.stl')])
+    expect(await screen.findByText('Uploading 1 of 2 into MakerWorld…')).toBeInTheDocument()
+    drop([new File(['c'], 'c.stl')])
+    expect(await screen.findByText('Uploading 1 of 2 into MakerWorld… 1 more file waiting.')).toBeInTheDocument()
+    release()
+    expect(await screen.findByText('Uploaded 3 files into MakerWorld.')).toBeInTheDocument()
+    expect(upload.mock.calls.map(([file]) => file.name)).toEqual(['a.stl', 'b.stl', 'c.stl'])
+  })
+
+  it('names a dropped file that failed, uploads the rest, and can be dismissed', async () => {
+    vi.spyOn(api, 'uploadLibraryFile').mockImplementation((file) =>
+      file.name === 'b.stl' ? Promise.reject(new Error('too large')) : Promise.resolve({ id: 900, filename: file.name, folder_id: 1 }),
+    )
+    const { user } = renderPage(<LibraryPage />, { route: '/library/MakerWorld' })
+    await screen.findByTestId('library-file-67')
+    const files = [new File(['a'], 'a.stl'), new File(['b'], 'b.stl'), new File(['c'], 'c.stl')]
+    fireEvent.drop(screen.getByTestId('library-content'), { dataTransfer: { types: ['Files'], files } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('1 of 3 files were not uploaded. b.stl: too large')
+    await user.click(screen.getByTestId('library-dropped-dismiss'))
+    expect(screen.queryByTestId('library-dropped')).toBeNull()
+  })
+
+  it('takes no drop on the tree or the content while searching', async () => {
+    const upload = vi.spyOn(api, 'uploadLibraryFile')
+    const { user } = renderPage(<LibraryPage />, { route: '/library/MakerWorld' })
+    await screen.findByTestId('library-file-67')
+    await user.type(screen.getByRole('searchbox', { name: 'Search the library' }), 'hook')
+    await screen.findByTestId('library-search-summary')
+    const dataTransfer = { types: ['Files'], files: [new File(['a'], 'a.stl')] }
+    const row = screen.getByTestId('library-folder-1').querySelector('[data-row]')!
+    fireEvent.dragOver(row, { dataTransfer })
+    expect(row).not.toHaveAttribute('data-drop-target')
+    fireEvent.drop(row, { dataTransfer })
+    fireEvent.drop(screen.getByTestId('library-content'), { dataTransfer })
+    expect(upload).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('library-dropped')).toBeNull()
+  })
+
   it('opens a folder in the tree that files are held over, and uploads into the one they are dropped on, staying put', async () => {
     const upload = vi.spyOn(api, 'uploadLibraryFile').mockResolvedValue({ id: 900, filename: 'x.stl', folder_id: 11 })
     renderPage(<><LibraryPage /><Where /></>, { route: '/library/MakerWorld' })
