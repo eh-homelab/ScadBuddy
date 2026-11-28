@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -9,6 +9,8 @@ import { resolvePendingOnce, resolveWritesOff, seedUnknownTray } from '../../moc
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
+import { installCamera } from '../../test/cameraStub'
+import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { UnknownSpoolDialog } from './UnknownSpoolDialog'
 
@@ -252,6 +254,120 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const { dialog, onResolved } = await show()
     await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1{Enter}')
     expect(onResolved).not.toHaveBeenCalled()
+    expect(posts).toEqual([])
+  })
+})
+
+describe('UnknownSpoolDialog scans a label (#8723)', () => {
+  let camera: ReturnType<typeof installCamera> | null = null
+  let nfc: NdefStub | null = null
+  beforeEach(() => resetMockState())
+  afterEach(() => {
+    camera?.restore()
+    nfc?.restore()
+    camera = null
+    nfc = null
+  })
+
+  async function scan(dialog: HTMLElement) {
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(within(dialog).queryByRole('group', { name: 'Scanner' })).not.toBeInTheDocument())
+  }
+
+  async function linkWith(dialog: HTMLElement, grams: string) {
+    const weight = within(dialog).getByLabelText('Net weight (g)')
+    await userEvent.clear(weight)
+    await userEvent.type(weight, grams)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+  }
+
+  it.each(['S-36', 's36', 'https://sb.example/x/S-36'])('fills the code field from a camera read of %j', async (text) => {
+    camera = installCamera(text)
+    const { dialog } = await show()
+    await scan(dialog)
+    expect(within(dialog).getByLabelText('Spool code')).toHaveValue('S-36')
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('fills the code field from an NFC tag', async () => {
+    nfc = installNdefStub()
+    const { dialog } = await show()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:aa', records: [{ recordType: 'url', data: new TextEncoder().encode('https://sb.example/x/S-36') }] })
+    await waitFor(() => expect(within(dialog).getByLabelText('Spool code')).toHaveValue('S-36'))
+  })
+
+  it('picks the candidate an old label names, and sends its spool_id', async () => {
+    const posts = recorded()
+    camera = installCamera(`scadbuddy:spool:${spoolId(9)}`)
+    const { tray, dialog, onResolved } = await show()
+    await scan(dialog)
+    expect(within(dialog).getByRole('radio', { name: /S-9\b/ })).toBeChecked()
+    expect(within(dialog).getByLabelText('Spool code')).toHaveValue('')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Read S-9 from the label.')
+    await linkWith(dialog, '500')
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    expect(posts).toEqual([{ spool_id: spoolId(9), net_weight_g: 500, seen_at: tray.seen_at }])
+  })
+
+  it('sends the spool_id of an old label that no candidate has, and shows no uuid', async () => {
+    const posts = recorded()
+    camera = installCamera(`scadbuddy:spool:${spoolId(9).toUpperCase()}`)
+    const { tray, dialog, onResolved } = await show({ candidates: [] })
+    await scan(dialog)
+    expect(within(dialog).getByLabelText('Spool code')).toHaveValue('')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Spool from label.')
+    await linkWith(dialog, '500')
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    expect(posts).toEqual([{ spool_id: spoolId(9), net_weight_g: 500, seen_at: tray.seen_at }])
+  })
+
+  it.each([
+    ['L-29', 'L-29 is a place, not a spool. Scan the spool’s label.'],
+    ['hello', 'This is not a spool label. Scan the spool’s label, or type its code.'],
+  ])('refuses a read of %j and changes nothing', async (text, said) => {
+    camera = installCamera(text)
+    const { dialog } = await show()
+    const code = within(dialog).getByLabelText('Spool code')
+    await userEvent.type(code, 'S-1')
+    await scan(dialog)
+    expect(within(dialog).getByRole('alert')).toHaveTextContent(said)
+    expect(code).toHaveValue('S-1')
+  })
+
+  it('takes a pasted old label by its spool', async () => {
+    const posts = recorded()
+    const { tray, dialog, onResolved } = await show({ candidates: [] })
+    const code = within(dialog).getByLabelText('Spool code')
+    await userEvent.click(code)
+    await userEvent.paste(`scadbuddy:spool:${spoolId(9)}`)
+    expect(code).toHaveValue('')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Spool from label.')
+    await linkWith(dialog, '500')
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    expect(posts).toEqual([{ spool_id: spoolId(9), net_weight_g: 500, seen_at: tray.seen_at }])
+  })
+
+  it('refuses a pasted place code', async () => {
+    const { dialog } = await show()
+    const code = within(dialog).getByLabelText('Spool code')
+    await userEvent.click(code)
+    await userEvent.paste('L-29')
+    expect(code).toHaveValue('')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('L-29 is a place, not a spool.')
+  })
+
+  it('takes an old label that a scanner types, and says a typed place code is no spool', async () => {
+    const posts = recorded()
+    const { dialog } = await show({ candidates: [] })
+    const code = within(dialog).getByLabelText('Spool code')
+    await userEvent.type(code, `scadbuddy:spool:${spoolId(9)}`)
+    expect(code).toHaveValue('')
+    expect(within(dialog).getByRole('status')).toHaveTextContent('Spool from label.')
+    await userEvent.type(code, 'L-29')
+    await linkWith(dialog, '500')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('L-29 is a place, not a spool. Type the spool’s code.')
     expect(posts).toEqual([])
   })
 })

@@ -265,9 +265,12 @@ same way, `vite.config.ts`).
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read at once, every `ATTENTION_POLL_MS` (15 s), and when the tab shows again; `useUnknownTrayList`;
-  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillNetWeight`)
+  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, which `IdentifySpool` uses, `prefillNetWeight`)
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate or type or scan a spool
-  code, enter the net weight, "Link spool"; "Dismiss" is only for a slot that is no longer there). The tray's
+  code, enter the net weight; #8723: the code field sits in `ScanButton`, and a scan, a paste or a
+  scanner's typing goes through `lib/scanRead.ts` `parseRead`: a code fills the field, an old label's
+  spool id picks its candidate or is sent as `spool_id` with a "Spool from label" note, a place's
+  code or other text is refused inline; "Link spool"; "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
   `unknown_spool`, beside the agent requests, the flow grants and the pairings. Four places open the
   dialog through `useUnknownSpoolDialog` and `UnknownSpoolButton`: the Needs-you list (`AppShell.tsx`),

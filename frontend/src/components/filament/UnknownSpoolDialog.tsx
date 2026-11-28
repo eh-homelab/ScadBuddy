@@ -4,12 +4,14 @@ import { ApiError } from '../../api/client'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { NeedsYouContext } from '../../lib/needsYou'
-import { codeFromScan, NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
+import { parseRead } from '../../lib/scanRead'
+import { NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { ScanButton } from '../flows/widgets/ScanButton'
 import { RgbaSwatch } from './RgbaSwatch'
 import { UnknownSpoolAreaOff } from './UnknownSpoolAreaOff'
 
@@ -33,11 +35,26 @@ function failureText(cause: unknown, code: string): string {
   return 'The server could not be reached. Try again.'
 }
 
+/**
+ * #8723 — what a read (a camera's QR code, a tag, a paste) gives the dialog: a spool's code, the
+ * spool id of an old label (`scadbuddy:spool:<uuid>`), or why the read names no spool.
+ */
+function spoolRead(text: string): { code: string } | { id: string } | { refused: string } {
+  const read = parseRead(text)
+  if (read === null) return { refused: 'This is not a spool label. Scan the spool’s label, or type its code.' }
+  if ('id' in read) return { id: read.id }
+  if (read.kind === 'location') return { refused: `${read.code} is a place, not a spool. Scan the spool’s label.` }
+  return { code: read.code }
+}
+
 const gramsText = (grams: number | null) => (grams === null ? 'grams not known' : `${Number(grams.toFixed(1))} g left`)
 
 /**
  * #7143 — tells ScadBuddy which spool is in a tray it could not match. The person types or scans
  * the spool's code, or picks one of the ranked candidates, and gives the net weight of the
+ * filament. A scan (#8723: the camera or a tag, a paste, a scanner that types) reads both label
+ * shapes: a code (`S-36`, `/x/S-36`) fills the field, and an old label's spool id picks its
+ * candidate, or is sent as `spool_id` when no candidate has it. The weight is of the
  * filament. The tray's `seen_at` goes back exactly as it was listed, so the server can tell that
  * the tray changed meanwhile. The form is mounted with the dialog's content: each opening starts afresh.
  */
@@ -88,6 +105,9 @@ function UnknownSpoolForm({
   const [tray] = useState(listed)
   const [code, setCode] = useState('')
   const [picked, setPicked] = useState<string | null>(null)
+  // An old label's spool id that no candidate has (#8723): sent as `spool_id`, never shown as text.
+  const [labelSpool, setLabelSpool] = useState<string | null>(null)
+  const [readSaid, setReadSaid] = useState<{ text: string; refused: boolean } | null>(null)
   const [weight, setWeight] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [off, setOff] = useState(false)
@@ -96,18 +116,55 @@ function UnknownSpoolForm({
   const typed = code.trim()
   const trimmedWeight = weight.trim()
   const weightOk = DECIMAL.test(trimmedWeight) && Number(trimmedWeight) > 0
-  const hasTarget = typed !== '' || picked !== null
+  const hasTarget = typed !== '' || picked !== null || labelSpool !== null
   const ready = hasTarget && weightOk && !busy && !gone
 
+  /** Typed text, or a scanner that types: a whole read is taken as `takeRead` takes it, any other text as written. */
   function changeCode(text: string) {
-    setCode(codeFromScan(text) ?? text)
+    const read = parseRead(text)
+    if (read?.kind === 'spool') {
+      takeRead(text)
+      return
+    }
+    setCode(text)
     setPicked(null)
+    setLabelSpool(null)
+    setReadSaid(null)
     setError(null)
+  }
+
+  /** A read from the Scan button or a paste. A read that names no spool changes nothing and says why. */
+  function takeRead(text: string) {
+    const read = spoolRead(text)
+    if ('refused' in read) {
+      setReadSaid({ text: read.refused, refused: true })
+      return
+    }
+    setError(null)
+    if ('code' in read) {
+      setCode(read.code)
+      setPicked(null)
+      setLabelSpool(null)
+      setReadSaid(null)
+      return
+    }
+    const candidate = tray.candidates.find((one) => one.spool_id === read.id)
+    if (candidate) {
+      pick(candidate)
+      setReadSaid({ text: `Read ${candidate.code} from the label.`, refused: false })
+      return
+    }
+    setCode('')
+    setPicked(null)
+    setLabelSpool(read.id)
+    setReadSaid({ text: 'Spool from label. Link it, or type a code instead.', refused: false })
   }
 
   function pick(candidate: UnknownSpoolCandidate) {
     setPicked(candidate.spool_id)
     setCode('')
+    setLabelSpool(null)
+    setReadSaid(null)
     setError(null)
     if (weight === '') {
       const net = prefillNetWeight(tray.remain_pct, candidate.label_weight_g)
@@ -117,13 +174,18 @@ function UnknownSpoolForm({
 
   async function link() {
     if (!ready) return
+    const typedRead = typed !== '' ? parseRead(typed) : null
+    if (typedRead?.kind === 'location') {
+      setError(`${typedRead.code} is a place, not a spool. Type the spool’s code.`)
+      return
+    }
     setBusy(true)
     setError(null)
     setOff(false)
     // `seen_at` is the string the list gave, never a `Date` (a round trip loses the microseconds).
     const common = { net_weight_g: Number(trimmedWeight), seen_at: tray.seen_at }
     try {
-      const resolved = await resolveUnknownTray(tray.id, typed !== '' ? { code: typed, ...common } : { spool_id: picked!, ...common })
+      const resolved = await resolveUnknownTray(tray.id, typed !== '' ? { code: typed, ...common } : { spool_id: (picked ?? labelSpool)!, ...common })
       onResolved(resolved)
     } catch (cause) {
       setOff(cannotLinkHere(cause))
@@ -183,20 +245,32 @@ function UnknownSpoolForm({
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${ids}-code`}>Spool code</Label>
-          <Input
-            id={`${ids}-code`}
-            value={code}
-            placeholder="S-142, or scan the label"
-            autoComplete="off"
-            onChange={(event) => changeCode(event.target.value)}
-            onPaste={(event) => {
-              const scanned = codeFromScan(event.clipboardData.getData('text'))
-              if (scanned === null) return
-              event.preventDefault()
-              changeCode(scanned)
-            }}
-            className="max-w-56"
-          />
+          <div className="max-w-80">
+            <ScanButton onRead={takeRead}>
+              <Input
+                id={`${ids}-code`}
+                value={code}
+                placeholder="S-142, or scan the label"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                onChange={(event) => changeCode(event.target.value)}
+                onPaste={(event) => {
+                  const pasted = event.clipboardData.getData('text')
+                  // Text that is no label at all pastes as written; a place's code is refused.
+                  if (parseRead(pasted) === null) return
+                  event.preventDefault()
+                  takeRead(pasted)
+                }}
+                className="h-11 max-w-56"
+              />
+            </ScanButton>
+          </div>
+          {readSaid && (
+            <p role={readSaid.refused ? 'alert' : 'status'} className={readSaid.refused ? 'text-[13px] text-warn' : 'text-[13px] text-muted-foreground'}>
+              {readSaid.text}
+            </p>
+          )}
         </div>
         {tray.candidates.length > 0 && (
           <RadioGroup

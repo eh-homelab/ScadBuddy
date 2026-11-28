@@ -339,7 +339,14 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   `SCADBUDDY_CORE_AREAS` names `unknown-trays`.
 - **The owner is asked** in four places: the "Needs you" list (a source with the agent requests,
   the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
-  and the print dialog's verdict. All four open one dialog. The assistant has two tools:
+  and the print dialog's verdict. All four open one dialog. The dialog's Spool code field has a
+  Scan button where the device has a camera that reads codes or Web NFC (#8723, #8550's
+  `ScanButton`). A scan, a paste and a scanner that types are read by `lib/scanRead.ts`
+  `parseRead`, so both label shapes work. A code (`S-36`, or a label URL `/x/S-36`) fills the
+  field and is sent as `code`. An old label's `scadbuddy:spool:<uuid>` picks the candidate with
+  that spool, or, when no candidate has it, shows "Spool from label" and is sent as `spool_id`;
+  the field never shows the uuid. A place's code (`L-29`) or other text is refused in the dialog
+  and changes nothing. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 
 ### Weighing breakdown (#7682)
