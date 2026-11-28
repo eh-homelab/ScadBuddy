@@ -51,8 +51,11 @@ Anti-goals (a failure even if it works):
   so no credential secret ever passes through it or through fleet chat.
 - A second database client. The service and the fleet server stay HTTP clients of core (root
   `CLAUDE.md`, "Database access").
-- Two machines on one subscription login at once. Claude Code rotates the refresh token at each
-  refresh (§3), so a second machine would sign the first one out.
+- ~~Two machines on one subscription login at once.~~ The owner reversed this on 2026-11-28:
+  "login is shared across machines. we try to lease, but we fall back to a working one. a lease
+  should be optional". Claude Code rotates the refresh token at each refresh (§3), so a machine
+  that shares a login writes back each newer login and fetches the stored one again before it
+  calls the login failed (§6.2, §6.6).
 - A guessed reset time recorded as a measured one.
 
 ## 3. Measured facts
@@ -156,8 +159,9 @@ Where the accounts live:
   changes meaning. ScadBuddy's agent reads `agent` and `both`; the rotator reads `fleet` and
   `both`. ScadBuddy's agent never picks a `claude_login` row: it cannot use one (§4 (b)).
 - A machine lease on `claude_login` rows: `leased_to` (machine id), `leased_at`,
-  `lease_epoch`. At most one machine holds a login **(call, from the anti-goal in §2)**. The
-  other kinds take no lease.
+  `lease_epoch`. At most one machine holds a login's lease. The lease is optional (owner,
+  2026-11-28, §2): when no login is free, a config dir shares a working one with no lease (a
+  shared use, §6.2). The other kinds take no lease.
 - Health writes stay the same conditional update the agent uses (`/credentials/events`): a
   rate limit from a transcript is a `cooldown` with the epoch reset, so both users skip it.
 - A usage limit belongs to the account, not to one login. Two machines that each ran `/login`
@@ -190,7 +194,8 @@ Where the accounts live:
   - `PUT /machines/{machine_id}/sessions/{session_id}`: write this machine's row for a session
     (§6.3).
   - `POST /leases`: lease the best usable `claude_login` row with scope `fleet` for this machine
-    (priority order, no cooldown, not disabled, not leased elsewhere), and reveal it. Only
+    (priority order, no cooldown, not disabled, not leased elsewhere), and reveal it. With none
+    free, share the best usable one with no lease (below). Only
     `claude_login` rows are leased: `fleetd` writes only a `claudeAiOauth` login (§4, §6.6).
     Answers `recovers_at` when none is usable. A lease is for one config dir (`config_dir`): a
     dir holds one, and asked again the route answers the one it holds. A rotation names the
@@ -205,7 +210,7 @@ Where the accounts live:
   - `POST /events`: a rate limit, a permanent or transient failure, or a recovery (`kind`
     `rate_limit`, `permanent`, `transient`, `recovery`: `claudecreds`' kinds and one more), with
     its source (transcript, session, entry uuid), deduplicated on the entry uuid. Only for a
-    login the machine leases. A rate limit's `until` is from now to 7 days on: Claude's usage
+    login the machine leases or uses. A rate limit's `until` is from now to 7 days on: Claude's usage
     windows are five hours and a week (`claudecreds` `Event.LimitType`), and the cooldown
     cools every login of the account, so a later one is refused.
   - `POST /rotations`, `PUT /rotations/{id}`: a rotation (from, to, reason, time) and its check
@@ -217,6 +222,38 @@ Where the accounts live:
   with core's `POST /api/v1/fleet/logins`, which only a person signed in themselves may call
   (Settings, "Add a Claude login for the fleet"); the agent's caller writes no fleet row (#8009).
   The routes' bodies and answers are in `tools/go/core/README.md`, "Area `fleet-logins`".
+
+As built (owner, 2026-11-28: "login is shared across machines. we try to lease, but we fall back
+to a working one. a lease should be optional"):
+
+- `POST /leases {machine_id, config_dir, replacing?}` answers `{mode, lease, shared,
+  recovers_at}`. First it prefers a free usable login: scope `fleet` or `both`, not disabled, not
+  cooling down (nor its account), no live lease, and no live shared use. That is an exclusive
+  lease as before, `mode: "lease"`. Else it picks the best usable login that other dirs lease or
+  use (priority, then fewest holders), with no lease: `mode: "shared"`, `shared: {credential,
+  epoch, login}`, a `fleet_login_uses` row (machine, dir, credential, since, last_seen) and the
+  audit `fleet.reveal-shared`. Else `mode: null` and `recovers_at`.
+- A dir holds one lease or one shared use. During a rotation it holds the old one and its
+  successor, until the old one is released. The per-(machine, dir) advisory lock still gives one
+  dir one answer at a time. `replacing` names a lease with its `lease_epoch`, or a shared use with
+  no `lease_epoch`.
+- Asked again, the route answers what the dir holds, with the row's current login. That is how a
+  machine fetches a login again after an `authentication_failed`: another machine's refresh may
+  have rotated the refresh token.
+- A shared use's write-back is `PUT /leases/{credential} {machine_id, config_dir, login}`. It
+  needs a live use. The login must be of the row's account (else 422 `account-changed`) and newer
+  than the stored one, by a later `expiresAt` (else 409 `older-login`; the machine then fetches
+  the stored one). A lease's write-back keeps the epoch rule. It must also be newer while another
+  dir shares the row, so no machine writes an older login over a newer one.
+- `POST /leases` with `account_uuid` adopts a dir that already holds a login of that account:
+  a row of that account only, leased when free, else shared, cooling down or not. With no such
+  row it is 404 `not-in-pool`, and fleetd leaves the dir alone.
+- `POST /events` takes an event for a login the machine leases or uses. Cooldowns stay
+  account-wide.
+- A shared use ends on `DELETE /leases/{credential}?machine_id=&config_dir=`, or when its machine
+  has made no registry `PUT /machines/{id}` and no call on the use for 15 minutes. fleetd sends
+  that `PUT` every 5 minutes (`--refresh`). A lease still ends 24 hours after its last renew or
+  write-back.
 
 ### 6.3 The session registry
 

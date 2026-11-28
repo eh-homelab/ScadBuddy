@@ -13,7 +13,7 @@ import { Spinner } from '../ui/spinner'
 
 /**
  * Adds a Claude login for the fleet's machines (#7984), through core's person route: the
- * assistant never uses it, and only a machine that leases it reads its secret. The pasted
+ * assistant never uses it, and only a machine that leases or shares it reads its secret. The pasted
  * login never leaves this form but in the one request, and the assistant cannot read the form.
  */
 export function FleetLoginForm({ onAdded }: { onAdded: () => void }) {
@@ -42,7 +42,7 @@ export function FleetLoginForm({ onAdded }: { onAdded: () => void }) {
       })
       setPasted('')
       setName('')
-      setNotice(`Added ${credential.name ?? 'the login'} for the fleet. A machine leases it when its own login hits a limit.`)
+      setNotice(`Added ${credential.name ?? 'the login'} for the fleet. A machine leases it, or shares it when no login is free.`)
       onAdded()
     } catch (caught) {
       setError(caught instanceof ApiError ? caught.detail : 'Could not add the login.')
@@ -97,7 +97,7 @@ export function FleetLoginForm({ onAdded }: { onAdded: () => void }) {
             />
           </div>
           <p className="text-xs text-muted-foreground">
-            Stored encrypted. Only a machine that leases it reads it; the list shows its last four characters.
+            Stored encrypted. Only a machine that leases or shares it reads it; the list shows its last four characters.
           </p>
           <div>
             <Button type="submit" disabled={busy || pasted.trim() === ''} aria-busy={busy}>

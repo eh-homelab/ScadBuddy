@@ -160,8 +160,11 @@ func TestALeaseRevealsTheBestUsableLogin(t *testing.T) {
 
 	// A login held by a machine is not leased again.
 	expect(t, leaseOf(t, l.leaseIn("/home/elan/.claude-work", nil))["credential"].(map[string]any)["id"], next)
-	// The rest are disabled, cooling, or of a cooling account: none is leased.
-	expect(t, l.leaseIn("/home/elan/.claude-third", nil).body["lease"], nil)
+	// The rest are disabled, cooling, or of a cooling account: none is leased, and the dir shares
+	// the best working one (a lease is optional).
+	third := l.leaseIn("/home/elan/.claude-third", nil)
+	expect(t, []any{third.body["mode"], third.body["lease"]}, []any{"shared", nil})
+	expect(t, sharedOf(t, third)["credential"].(map[string]any)["id"], best)
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = '`+sibling+`' AND leased_to IS NULL
 		AND status = 'active'`), 1)
 }
@@ -169,7 +172,8 @@ func TestALeaseRevealsTheBestUsableLogin(t *testing.T) {
 func TestNoUsableLoginAnswersWhenOneRecovers(t *testing.T) {
 	l := newLogins(t)
 	got := l.lease()
-	expect(t, []any{got.body["lease"], got.body["recovers_at"]}, []any{nil, nil})
+	expect(t, []any{got.body["mode"], got.body["lease"], got.body["shared"], got.body["recovers_at"]},
+		[]any{nil, nil, nil, nil})
 	cooling := l.add(loginOf(accountA, "cooling-AAAA"))
 	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z' WHERE id = $1`, cooling)
 	got = l.lease()
@@ -538,4 +542,267 @@ func TestConcurrentLeasesForOneDirLeaseOneLogin(t *testing.T) {
 			lease_expires_at = NULL WHERE lease_dir = $1`, dir)
 	}
 	expect(t, l.audits("fleet.lease"), rounds)
+}
+
+// A lease is optional (owner, 2026-11-28: "login is shared across machines. we try to lease, but
+// we fall back to a working one. a lease should be optional").
+
+// sharedOf is a lease answer's shared use.
+func sharedOf(t *testing.T, got answer) map[string]any {
+	t.Helper()
+	if got.body["mode"] != "shared" {
+		t.Fatalf("not a shared use: %s", got.raw)
+	}
+	shared, ok := got.body["shared"].(map[string]any)
+	if !ok {
+		t.Fatalf("no shared use: %s", got.raw)
+	}
+	return shared
+}
+
+// loginAt is a claudeAiOauth object of account that ends at expires (ms), its tokens ending in tail.
+func loginAt(account, tail string, expires int64) string {
+	return object("accessToken", "sk-ant-oat01-access-"+tail, "refreshToken", "sk-ant-ort01-refresh-"+tail,
+		"expiresAt", expires, "accountUuid", account, "subscriptionType", "max")
+}
+
+// revealedLogin is the login an answer part reveals.
+func revealedLogin(t *testing.T, part map[string]any) map[string]any {
+	t.Helper()
+	var login map[string]any
+	if err := json.Unmarshal([]byte(mustJSON(part["login"])), &login); err != nil {
+		t.Fatal(err)
+	}
+	return login
+}
+
+// laptop registers a second machine with a token of its own.
+func (l *logins) laptop() (string, string) {
+	l.t.Helper()
+	token, _ := accessToken(l.api, "fleet")
+	id := strings.Repeat("1", 64)
+	expect(l.t, l.do("PUT", rotatorBase+"/machines/"+id, machineBody(), bearer(token)).status, 200)
+	return id, token
+}
+
+// A free login is leased; with none free, a dir shares a working one with no lease; with none
+// working, the answer is recovers_at.
+func TestWithNoFreeLoginADirSharesAWorkingOne(t *testing.T) {
+	l := newLogins(t)
+	only := l.add(loginOf(accountA, "only-AAAA"))
+	held := l.lease()
+	expect(t, held.body["mode"], "lease")
+	expect(t, leaseOf(t, held)["credential"].(map[string]any)["id"], only)
+
+	// Another machine finds no free login: it shares the leased one, and takes no lease.
+	laptop, token := l.laptop()
+	got := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir), bearer(token))
+	expect(t, got.status, 200)
+	shared := sharedOf(t, got)
+	expect(t, []any{got.body["lease"], shared["credential"].(map[string]any)["id"]}, []any{nil, only})
+	expect(t, shared["epoch"], shared["credential"].(map[string]any)["epoch"])
+	expect(t, revealedLogin(t, shared)["accessToken"], "sk-ant-oat01-access-only-AAAA")
+	expect(t, shared["credential"].(map[string]any)["leased_to"], machineID)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE machine_id = $1 AND config_dir = $2
+		AND credential_id = $3`, laptop, homeDir, only), 1)
+	expect(t, l.audits("fleet.reveal-shared"), 1)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to = $2 AND lease_epoch = 1`,
+		only, machineID), 1)
+
+	// Asked again, the dir answers its use; another dir of the same machine shares too.
+	again := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir), bearer(token))
+	expect(t, sharedOf(t, again)["credential"].(map[string]any)["id"], only)
+	expect(t, sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))["credential"].(map[string]any)["id"], only)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 2)
+
+	// A free login is still preferred: the next dir leases it.
+	free := l.add(loginOf(accountB, "free-BBBB"))
+	next := l.leaseIn("/home/elan/.claude-next", nil)
+	expect(t, next.body["mode"], "lease")
+	expect(t, leaseOf(t, next)["credential"].(map[string]any)["id"], free)
+
+	// A login in a shared use is not free: released, it is still not leased while a dir uses it.
+	epoch := jsonNumber(leaseOf(t, held)["lease_epoch"].(float64))
+	l.rotator("DELETE", "/leases/"+only+"?machine_id="+machineID+"&lease_epoch="+epoch, "", 200)
+	fourth := l.leaseIn("/home/elan/.claude-fourth", nil)
+	expect(t, fourth.body["mode"], "shared")
+
+	// None working: recovers_at, no use.
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z'`)
+	none := l.leaseIn("/home/elan/.claude-fifth", nil)
+	expect(t, []any{none.body["mode"], none.body["shared"], none.body["recovers_at"]},
+		[]any{nil, nil, "2099-01-01T00:00:00+00:00"})
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE config_dir = '/home/elan/.claude-fifth'`), 0)
+}
+
+// A shared use writes back only a newer login of the row's account; a lease's write-back must be
+// newer too while another dir shares the row.
+func TestASharedWriteBackTakesOnlyANewerLogin(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginAt(accountA, "first-AAAA", 1795000000000))
+	epoch := jsonNumber(leaseOf(t, l.lease())["lease_epoch"].(float64))
+	laptop, token := l.laptop()
+	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)).body["mode"], "shared")
+	write := func(login string) answer {
+		return l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+laptop+`","config_dir":"`+homeDir+
+			`","login":`+login+`}`, bearer(token))
+	}
+	older := write(loginAt(accountA, "older-OOOO", 1794000000000))
+	expect(t, []any{older.status, older.body["reason"]}, []any{409, "older-login"})
+	same := write(loginAt(accountA, "same-SSSS", 1795000000000))
+	expect(t, []any{same.status, same.body["reason"]}, []any{409, "older-login"})
+	other := write(loginAt(accountB, "other-BBBB", 1796000000000))
+	expect(t, []any{other.status, other.body["reason"]}, []any{422, "account-changed"})
+	newer := write(loginAt(accountA, "newer-NNNN", 1796000000000))
+	expect(t, newer.status, 200)
+	expect(t, newer.body["credential"].(map[string]any)["last4"], "NNNN")
+	// The shared write-back leaves the lease the other machine's.
+	expect(t, newer.body["credential"].(map[string]any)["leased_to"], machineID)
+
+	// The lessee's older login no longer overwrites the newer one while the row is shared.
+	lessee := func(login string) answer {
+		return l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+machineID+`","lease_epoch":`+epoch+
+			`,"login":`+login+`}`, bearer(l.token))
+	}
+	stale := lessee(loginAt(accountA, "lessee-LLLL", 1795500000000))
+	expect(t, []any{stale.status, stale.body["reason"]}, []any{409, "older-login"})
+	expect(t, lessee(loginAt(accountA, "lessee-MMMM", 1797000000000)).status, 200)
+
+	// The lessee fetches the stored login by asking again: it is the newest one written.
+	expect(t, revealedLogin(t, leaseOf(t, l.lease()))["accessToken"], "sk-ant-oat01-access-lessee-MMMM")
+	// And so does the sharer, after an authentication failure.
+	refetch := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir), bearer(token))
+	expect(t, revealedLogin(t, sharedOf(t, refetch))["refreshToken"], "sk-ant-ort01-refresh-lessee-MMMM")
+
+	// A dir with no use of the row writes nothing back.
+	none := l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+laptop+`","config_dir":"/home/elan/.claude-x",`+
+		`"login":`+loginAt(accountA, "x-XXXX", 1799000000000)+`}`, bearer(token))
+	expect(t, []any{none.status, none.body["reason"]}, []any{409, "lease-stale"})
+	both := l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+machineID+`","lease_epoch":`+epoch+
+		`,"config_dir":"`+homeDir+`","login":`+loginAt(accountA, "x-XXXX", 1799000000000)+`}`, bearer(l.token))
+	expect(t, both.status, 422)
+	expect(t, l.audits("fleet.write_back"), 2)
+}
+
+// Events are taken for a login the machine uses, and a shared use ends on release or when its
+// machine goes quiet for 15 minutes.
+func TestASharedUseTakesEventsAndEnds(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginOf(accountA, "mine-AAAA"))
+	l.lease()
+	used := sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))
+	expect(t, used["credential"].(map[string]any)["id"], id)
+	until := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	event := object("machine_id", machineID, "entry_uuid", uuid(), "credential_id", id,
+		"epoch", used["epoch"], "kind", "rate_limit", "until", until, "reset_source", "epoch")
+	got := l.rotator("POST", "/events", event, 200)
+	expect(t, got.body["transition"], map[string]any{"before": "active", "after": "cooling_down", "recovered": false})
+
+	// Released, the use takes no more events (the lease of the row in the other dir still does).
+	l.rotator("DELETE", "/leases/"+id+"?machine_id="+machineID+"&config_dir=/home/elan/.claude-work", "", 200)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 0)
+	again := l.do("DELETE", rotatorBase+"/leases/"+id+"?machine_id="+machineID+"&config_dir=/home/elan/.claude-work",
+		"", bearer(l.token))
+	expect(t, []any{again.status, again.body["reason"]}, []any{409, "lease-stale"})
+
+	// A use whose machine is quiet for 15 minutes has ended: it takes no event.
+	l.sql(`UPDATE ai_credentials SET status = 'active', cooldown_until = NULL`)
+	laptop, token := l.laptop()
+	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)).body["mode"], "shared")
+	recovery := func() answer {
+		return l.do("POST", rotatorBase+"/events", object("machine_id", laptop, "entry_uuid", uuid(),
+			"credential_id", id, "epoch", 0, "kind", "recovery"), bearer(token))
+	}
+	expect(t, recovery().status, 200)
+	l.sql(`UPDATE fleet_login_uses SET last_seen = now() - interval '16 minutes' WHERE machine_id = $1`, laptop)
+	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '16 minutes' WHERE id = $1`, laptop)
+	quiet := recovery()
+	expect(t, []any{quiet.status, quiet.body["reason"]}, []any{409, "not-leased"})
+	// Its registry PUT makes it live again.
+	expect(t, l.do("PUT", rotatorBase+"/machines/"+laptop, machineBody(), bearer(token)).status, 200)
+	expect(t, recovery().status, 200)
+}
+
+// A rotation replaces a shared use (named with no lease_epoch) with a lease or another use.
+func TestARotationReplacesASharedUse(t *testing.T) {
+	l := newLogins(t)
+	first := l.add(loginOf(accountA, "first-AAAA"))
+	l.lease()
+	used := sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))
+	expect(t, used["credential"].(map[string]any)["id"], first)
+	// A lease epoch names a lease, not the use.
+	wrong := l.do("POST", rotatorBase+"/leases", mustJSON(map[string]any{"machine_id": machineID,
+		"config_dir": "/home/elan/.claude-work", "replacing": map[string]any{"credential_id": first, "lease_epoch": 1}}),
+		bearer(l.token))
+	expect(t, []any{wrong.status, wrong.body["reason"]}, []any{409, "lease-stale"})
+	second := l.add(loginOf(accountB, "second-BBBB"))
+	next := l.leaseIn("/home/elan/.claude-work", map[string]any{"credential_id": first})
+	expect(t, next.body["mode"], "lease")
+	expect(t, leaseOf(t, next)["credential"].(map[string]any)["id"], second)
+	// The old use stays until it is released (§6.6 step 5), and the dir answers its successor.
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE config_dir = '/home/elan/.claude-work'`), 1)
+	expect(t, leaseOf(t, l.leaseIn("/home/elan/.claude-work", nil))["credential"].(map[string]any)["id"], second)
+}
+
+// Concurrent asks for one dir, with no login free, give the dir one shared use.
+func TestConcurrentSharedUsesForOneDirAreOne(t *testing.T) {
+	l := newLogins(t)
+	l.add(loginOf(accountA, "race-AAAA"))
+	l.add(loginOf(accountB, "race-BBBB"))
+	l.lease()
+	l.leaseIn("/home/elan/.claude-held", nil)
+	const n = 8
+	for round := range 5 {
+		dir := fmt.Sprintf("/home/elan/.claude-share-%d", round)
+		start := make(chan struct{})
+		got := make([]answer, n)
+		var wg sync.WaitGroup
+		for i := range got {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				got[i] = l.do("POST", rotatorBase+"/leases", object("machine_id", machineID, "config_dir", dir),
+					bearer(l.token))
+			}()
+		}
+		close(start)
+		wg.Wait()
+		revealed := map[any]bool{}
+		for _, g := range got {
+			if g.status != 200 {
+				t.Fatalf("round %d: %d %s", round, g.status, g.raw)
+			}
+			revealed[sharedOf(t, g)["credential"].(map[string]any)["id"]] = true
+		}
+		if len(revealed) != 1 {
+			t.Fatalf("round %d: %d logins shared with one dir, want 1", round, len(revealed))
+		}
+		expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE config_dir = $1`, dir), 1)
+	}
+}
+
+// An adoption (a dir that already holds a login of an account) takes a row of that account only:
+// a lease when one is free, else a shared use, cooling or not; an account not in the pool is 404.
+func TestAnAdoptionTakesARowOfTheDirsAccount(t *testing.T) {
+	l := newLogins(t)
+	l.add(loginOf(accountA, "other-AAAA"))
+	mine := l.add(loginOf(accountB, "mine-BBBB"))
+	adopt := func(dir, account string) answer {
+		return l.do("POST", rotatorBase+"/leases", object("machine_id", machineID, "config_dir", dir,
+			"account_uuid", account), bearer(l.token))
+	}
+	got := adopt(homeDir, accountB)
+	expect(t, got.body["mode"], "lease")
+	expect(t, leaseOf(t, got)["credential"].(map[string]any)["id"], mine)
+	// The account cools: a second dir of it still adopts the row, as a shared use.
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = now() + interval '1 hour' WHERE id = $1`, mine)
+	expect(t, sharedOf(t, adopt("/home/elan/.claude-work", accountB))["credential"].(map[string]any)["id"], mine)
+	missing := adopt("/home/elan/.claude-other", accountC)
+	expect(t, []any{missing.status, missing.body["reason"]}, []any{404, "not-in-pool"})
+	both := l.do("POST", rotatorBase+"/leases", mustJSON(map[string]any{"machine_id": machineID, "config_dir": homeDir,
+		"account_uuid": accountB, "replacing": map[string]any{"credential_id": mine}}), bearer(l.token))
+	expect(t, both.status, 422)
 }

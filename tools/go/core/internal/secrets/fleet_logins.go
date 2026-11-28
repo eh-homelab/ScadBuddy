@@ -2,8 +2,9 @@ package secrets
 
 // The fleet's logins (#7984; spec 2026-11-26-fleet-session-registry-and-rotator-design §6.2):
 // caller fleet-rotator's lease, event and rotation routes, and a person's route that adds a
-// fleet login. A lease reveals a claude_login's secret to the one machine that holds it; it is
-// the only answer of these routes that carries a secret. The agent's routes never see a fleet
+// fleet login. A lease reveals a claude_login's secret to the machine that holds it, and a
+// shared use (a lease is optional: owner, 2026-11-28) to each machine that uses it; that answer
+// is the only one of these routes that carries a secret. The agent's routes never see a fleet
 // row (agentsOwn), and these routes see nothing but fleet rows.
 
 import (
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"sort"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -95,10 +97,18 @@ func short(machine string) string { return machine[:12] }
 
 func readMachine(b *crud.Body) string { return b.Match("machine_id", 64, 64, fleet.MachinePattern) }
 
-// leased is a lease's answer: the row, the lease's epoch and the claudeAiOauth login.
+// leased is an exclusive lease's answer: the row, the lease's epoch and the claudeAiOauth login.
 type leased struct {
 	Credential stored          `json:"credential"`
 	LeaseEpoch int64           `json:"lease_epoch"`
+	Login      json.RawMessage `json:"login"`
+}
+
+// sharedUse is a shared use's answer: the row, its epoch (the one events are keyed by) and the
+// row's current claudeAiOauth login. It has no lease epoch: a shared use is no lease.
+type sharedUse struct {
+	Credential stored          `json:"credential"`
+	Epoch      int             `json:"epoch"`
 	Login      json.RawMessage `json:"login"`
 }
 
@@ -110,74 +120,105 @@ const leaseTTL = "24 hours"
 // leaseFree is a row no machine holds now: never leased, released, or its lease ended.
 const leaseFree = "(leased_to IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())"
 
+// useLive is a shared use (alias u) that has not ended: its machine sent a registry PUT
+// (fleet_machines.last_seen; fleetd sends one every 5 minutes) or made a call on the use in the
+// last 15 minutes.
+const useLive = `GREATEST(u.last_seen, (SELECT m.last_seen FROM fleet_machines m WHERE m.id = u.machine_id))
+	> now() - interval '15 minutes'`
+
+// usedNow is a live shared use of the row (alias c) by any machine.
+const usedNow = `EXISTS (SELECT 1 FROM fleet_login_uses u WHERE u.credential_id = c.id AND ` + useLive + `)`
+
+// usable is a fleet login (alias c) a machine may use now: not disabled, not cooling down, no
+// login of its account cooling down, and sealed under the current KEK ($1; $2 is seal.V1).
+const usable = fleetLogin + ` AND status <> 'disabled' AND NOT (status = 'cooling_down' AND cooldown_until > now())
+	AND NOT ` + accountCooling + ` AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`
+
+// holders is how many config dirs hold the row (alias c) now: its lease and its live uses.
+const holders = `((CASE WHEN ` + leaseFree + ` THEN 0 ELSE 1 END) +
+	(SELECT count(*) FROM fleet_login_uses u WHERE u.credential_id = c.id AND ` + useLive + `))`
+
 // leaseLockClass is the first key of the advisory lock a lease takes on its (machine, dir); the
 // two-key form keeps it apart from the one-key locks, such as the migrations'.
 const leaseLockClass int32 = 7984
 
-// heldLease is one of a config dir's live leases.
-type heldLease struct {
+// holding is what a config dir holds: an exclusive lease (epoch set) or a shared use (nil).
+type holding struct {
 	id    string
-	epoch int64
+	epoch *int64
+	at    time.Time
 }
 
-// lease answers the machine's lease for a config dir, and reveals its login. A config dir has
-// one lease: asked again, it answers the one it holds. A rotation names the lease it replaces
-// (`replacing`, held at that epoch, else 409 lease-stale); while that one is still held the dir
-// may hold a second, its successor, and asked again it answers that one. Otherwise it leases the
-// first usable fleet login by priority: not disabled, not cooling down, no login of its account
-// cooling down, held by no machine (an ended lease is free), and sealed under the current KEK.
-// With none it answers recovers_at, the soonest one is usable again, or null when none recovers
-// on its own.
+// names is whether h is the holding a rotation's replacing names: a lease at its epoch, or a
+// shared use when replacing gives no epoch.
+func (h holding) names(id string, epoch *int64) bool {
+	if h.id != id || (h.epoch == nil) != (epoch == nil) {
+		return false
+	}
+	return h.epoch == nil || *h.epoch == *epoch
+}
+
+// lease answers what a machine's config dir uses, and reveals its login (owner, 2026-11-28:
+// "login is shared across machines. we try to lease, but we fall back to a working one. a lease
+// should be optional"). A config dir holds one thing: asked again, the route answers it, with
+// the row's current login (another machine may have refreshed a shared login since). A rotation
+// names what it replaces (`replacing`: a lease at its epoch, or a shared use with no epoch; else
+// 409 lease-stale); while that is still held the dir may hold a second, its successor, and asked
+// again the route answers that one. Otherwise, by priority among the usable fleet logins (not
+// disabled, not cooling down, no login of its account cooling down, sealed under the current
+// KEK): a free one (held by no machine, an ended lease is free, and in no live shared use) is
+// leased to the dir; else the dir shares the one fewest other dirs hold, with no lease (mode
+// shared, a fleet_login_uses row). With none it answers recovers_at, the soonest one is usable
+// again, or null when none recovers on its own. With account_uuid (an adoption: the dir already
+// holds a login of that account), it takes only a row of that account, by the same order, cooling
+// down or not; with none in the pool (or each disabled) it is 404 not-in-pool.
 func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
-	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing")
+	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "account_uuid")
 	if err != nil {
 		return nil, err
 	}
 	machine := readMachine(b)
 	dir := b.Match("config_dir", 1, 4096, absolutePath)
-	var replacing *heldLease
+	var replacing *holding
 	if n := b.Object("replacing", "credential_id", "lease_epoch"); n != nil {
-		replacing = &heldLease{n.Text("credential_id", 1, credentialIDMax), n.Int("lease_epoch", 0)}
+		replacing = &holding{id: n.Text("credential_id", 1, credentialIDMax), epoch: n.OptInt("lease_epoch", 0)}
 		n.Done()
+	}
+	account := b.OptUUID("account_uuid")
+	if account != nil && replacing != nil {
+		b.Fail([]string{"account_uuid"}, "an adoption (account_uuid) replaces nothing")
 	}
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
 	ctx, kek := r.Context(), s.Keys.Current
 	out := struct {
-		Lease      *leased `json:"lease"`
-		RecoversAt *string `json:"recovers_at"`
+		Mode       *string    `json:"mode"`
+		Lease      *leased    `json:"lease"`
+		Shared     *sharedUse `json:"shared"`
+		RecoversAt *string    `json:"recovers_at"`
 	}{}
 	var sealErr error
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
 		}
-		// One lessee of a (machine, dir) at a time: the live read below locks only leases that
-		// exist and the free pick skips locked rows, so two at once would each lease a login.
+		// One answer for a (machine, dir) at a time: the live reads below lock only what exists
+		// and the free pick skips locked rows, so two at once would each take a login.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2 || $3))`,
 			leaseLockClass, machine, dir); err != nil {
 			return err
 		}
-		live, err := tx.Query(ctx, `SELECT id, lease_epoch FROM ai_credentials
-			WHERE `+fleetLogin+` AND leased_to = $1 AND lease_dir = $2 AND lease_expires_at > now()
-			ORDER BY leased_at, id FOR UPDATE`, machine, dir)
+		held, err := holdings(ctx, tx, machine, dir)
 		if err != nil {
 			return err
 		}
-		held, err := pgx.CollectRows(live, func(row pgx.CollectableRow) (heldLease, error) {
-			var h heldLease
-			return h, row.Scan(&h.id, &h.epoch)
-		})
-		if err != nil {
-			return err
-		}
-		others := held
+		others, skip := held, []string{}
 		if replacing != nil {
-			others = nil
+			others, skip = nil, []string{replacing.id}
 			found := false
 			for _, h := range held {
-				if h == *replacing {
+				if h.names(replacing.id, replacing.epoch) {
 					found = true
 				} else {
 					others = append(others, h)
@@ -187,33 +228,56 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				return leaseStale()
 			}
 		}
-		var got *row
+		var (
+			got   *row
+			isNew bool
+			mode  = "lease"
+		)
 		if len(others) > 0 {
-			// The dir's lease (or a rotation's successor) is held: answer it, reveal no other.
-			if got, err = sealedRow(ctx, tx, others[len(others)-1].id); err != nil {
+			// The dir's lease or use (or a rotation's successor) is held: answer it, reveal no other.
+			h := others[len(others)-1]
+			if got, err = sealedRow(ctx, tx, h.id); err != nil {
 				return err
+			}
+			if h.epoch == nil {
+				mode = "shared"
 			}
 		} else {
-			found, err := tx.Query(ctx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
-				WHERE `+fleetLogin+` AND `+leaseFree+` AND status <> 'disabled'
-				AND NOT (status = 'cooling_down' AND cooldown_until > now()) AND NOT `+accountCooling+`
-				AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2
-				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1)
-			if err != nil {
+			// An adoption (the dir already holds a login of account) takes a row of that account
+			// that is not disabled, cooling down or not: it is the login the dir is on.
+			cond, args := usable, []any{kek.ID, seal.V1, skip}
+			if account != nil {
+				cond = fleetLogin + ` AND status <> 'disabled' AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2
+					AND lower(account_uuid) = lower($4)`
+				args = append(args, *account)
+			}
+			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
+				WHERE `+cond+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
+				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, args...); err != nil {
 				return err
 			}
-			rows, err := pgx.CollectRows(found, pgx.RowToStructByPos[row])
-			if err != nil {
-				return err
+			if got == nil {
+				// No login is free: share the working one fewest other dirs hold. FOR SHARE waits
+				// for a lease being taken of it now, and keeps a free pick from leasing it.
+				mode = "shared"
+				if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
+					WHERE `+cond+` AND c.id <> ALL($3::text[])
+					ORDER BY priority, `+holders+`, id LIMIT 1 FOR SHARE`, args...); err != nil {
+					return err
+				}
 			}
-			if len(rows) == 0 {
+			if got == nil && account != nil {
+				return httpx.WithReason(http.StatusNotFound,
+					"no fleet login of that account is in the pool, or every one is disabled", "not-in-pool")
+			}
+			if got == nil {
 				var at *time.Time
 				if err := tx.QueryRow(ctx, `SELECT min(GREATEST(
 						CASE WHEN status = 'cooling_down' AND cooldown_until > now() THEN cooldown_until END,
 						(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE s.kind = 'claude_login'
 						 AND s.account_uuid = c.account_uuid AND s.status = 'cooling_down'
 						 AND s.cooldown_until > now())))
-					FROM ai_credentials c WHERE `+fleetLogin+` AND `+leaseFree+` AND status <> 'disabled'
+					FROM ai_credentials c WHERE `+fleetLogin+` AND status <> 'disabled'
 					AND kek_id = $1`, kek.ID).Scan(&at); err != nil {
 					return err
 				}
@@ -221,17 +285,29 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				return fleetAudit(ctx, tx, r, "fleet.lease", "refused",
 					"no usable Claude login for machine "+short(machine))
 			}
-			got = &rows[0]
+			isNew = true
+		}
+		reveal := "fleet.reveal"
+		if mode == "shared" {
+			reveal = "fleet.reveal-shared"
 		}
 		o, err := open(kek, got)
 		if err != nil {
 			sealErr = err
-			return fleetAudit(ctx, tx, r, "fleet.reveal", "error", got.label()+" did not open")
+			return fleetAudit(ctx, tx, r, reveal, "error", got.label()+" did not open")
 		}
-		if len(others) == 0 {
+		if isNew && mode == "lease" {
 			if _, err := tx.Exec(ctx, `UPDATE ai_credentials SET leased_to = $2, leased_at = now(),
 				lease_dir = $3, lease_expires_at = now() + interval '`+leaseTTL+`',
 				lease_epoch = lease_epoch + 1 WHERE id = $1`, got.ID, machine, dir); err != nil {
+				return err
+			}
+		}
+		if mode == "shared" {
+			// A new use, or the dir's use asked again: either way it is seen now.
+			if _, err := tx.Exec(ctx, `INSERT INTO fleet_login_uses (machine_id, config_dir, credential_id)
+				VALUES ($1, $2, $3) ON CONFLICT (machine_id, config_dir, credential_id)
+				DO UPDATE SET last_seen = now()`, machine, dir, got.ID); err != nil {
 				return err
 			}
 		}
@@ -239,14 +315,22 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		if err != nil {
 			return err
 		}
-		out.Lease = &leased{Credential: now.stored(), LeaseEpoch: now.LeaseEpoch, Login: json.RawMessage(o.Secret)}
-		if len(others) == 0 {
-			if err := fleetAudit(ctx, tx, r, "fleet.lease", "ok", fmt.Sprintf("%s leased to machine %s (lease %d)",
-				got.label(), short(machine), now.LeaseEpoch)); err != nil {
+		out.Mode = &mode
+		if mode == "lease" {
+			out.Lease = &leased{Credential: now.stored(), LeaseEpoch: now.LeaseEpoch, Login: json.RawMessage(o.Secret)}
+		} else {
+			out.Shared = &sharedUse{Credential: now.stored(), Epoch: now.Epoch, Login: json.RawMessage(o.Secret)}
+		}
+		if isNew {
+			detail := fmt.Sprintf("%s leased to machine %s (lease %d)", got.label(), short(machine), now.LeaseEpoch)
+			if mode == "shared" {
+				detail = fmt.Sprintf("%s shared with machine %s: no login was free to lease", got.label(), short(machine))
+			}
+			if err := fleetAudit(ctx, tx, r, "fleet.lease", "ok", detail); err != nil {
 				return err
 			}
 		}
-		return fleetAudit(ctx, tx, r, "fleet.reveal", "ok", got.label()+" to machine "+short(machine))
+		return fleetAudit(ctx, tx, r, reveal, "ok", got.label()+" to machine "+short(machine))
 	})
 	if err != nil {
 		return nil, err
@@ -255,6 +339,62 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		return nil, httpx.WithReason(http.StatusConflict, sealErr.Error(), credentialSealed)
 	}
 	return out, nil
+}
+
+// holdings are what a machine's config dir holds now, oldest first: its live leases and its live
+// shared uses. The dir's ended uses are deleted on the way (the caller holds the dir's lock).
+func holdings(ctx context.Context, tx pgx.Tx, machine, dir string) ([]holding, error) {
+	leases, err := tx.Query(ctx, `SELECT id, lease_epoch, leased_at FROM ai_credentials
+		WHERE `+fleetLogin+` AND leased_to = $1 AND lease_dir = $2 AND lease_expires_at > now()
+		ORDER BY leased_at, id FOR UPDATE`, machine, dir)
+	if err != nil {
+		return nil, err
+	}
+	held, err := pgx.CollectRows(leases, func(row pgx.CollectableRow) (holding, error) {
+		var (
+			h     holding
+			epoch int64
+		)
+		err := row.Scan(&h.id, &epoch, &h.at)
+		h.epoch = &epoch
+		return h, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM fleet_login_uses u WHERE u.machine_id = $1 AND u.config_dir = $2
+		AND NOT (`+useLive+`)`, machine, dir); err != nil {
+		return nil, err
+	}
+	uses, err := tx.Query(ctx, `SELECT u.credential_id, u.since FROM fleet_login_uses u
+		JOIN ai_credentials c ON c.id = u.credential_id AND c.kind = 'claude_login' AND c.scope IN ('fleet', 'both')
+		WHERE u.machine_id = $1 AND u.config_dir = $2 ORDER BY u.since, u.credential_id`, machine, dir)
+	if err != nil {
+		return nil, err
+	}
+	shared, err := pgx.CollectRows(uses, func(row pgx.CollectableRow) (holding, error) {
+		var h holding
+		return h, row.Scan(&h.id, &h.at)
+	})
+	if err != nil {
+		return nil, err
+	}
+	held = append(held, shared...)
+	sort.SliceStable(held, func(i, j int) bool { return held[i].at.Before(held[j].at) })
+	return held, nil
+}
+
+// pick is the one row sql finds, or nil.
+func pick(ctx context.Context, tx pgx.Tx, sql string, args ...any) (*row, error) {
+	found, err := tx.Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pgx.CollectRows(found, pgx.RowToStructByPos[row])
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return &rows[0], nil
 }
 
 // sealedRow is a fleet login with its sealed bytes, locked by the caller's lease query.
@@ -315,20 +455,30 @@ func held(ctx context.Context, tx pgx.Tx, id, machine string, epoch int64) (*row
 
 func credentialParam(p crud.Params) (string, error) { return p.Text("credential", 1, credentialIDMax) }
 
-// writeBack seals the machine's current login over the row it leases (the refresh token
-// changes on each refresh), while it holds the lease at lease_epoch. The login must be of the
-// row's account. The row's health and epoch stay: it is the same login, refreshed.
+// writeBack seals the machine's current login over the row (the refresh token changes on each
+// refresh). With lease_epoch, the machine holds the row's lease at that epoch (else 409
+// lease-stale), and the login must be of the row's account (409 another-account); the lease's end
+// moves on. With config_dir instead, the dir has a live shared use of the row (else 409
+// lease-stale), and the login must be of the row's account (422 account-changed) and newer than
+// the stored one: a later expiresAt (else 409 older-login: the caller fetches the stored one
+// with POST /leases). A lease's write-back must be newer too while another dir shares the row,
+// so no machine writes an older login over one another machine refreshed. The row's health and
+// epoch stay: it is the same login, refreshed.
 func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 	id, err := credentialParam(p)
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "machine_id", "lease_epoch", "login")
+	b, err := crud.ReadBody(r, "machine_id", "lease_epoch", "config_dir", "login")
 	if err != nil {
 		return nil, err
 	}
 	machine := readMachine(b)
-	epoch := b.Int("lease_epoch", 0)
+	epoch := b.OptInt("lease_epoch", 0)
+	dir := b.OptText("config_dir", 1, 4096, absolutePath)
+	if (epoch == nil) == (dir == nil) {
+		b.Fail([]string{"lease_epoch"}, "give lease_epoch (a lease) or config_dir (a shared use), and not both")
+	}
 	raw := b.RawObject("login")
 	if err := b.Err(); err != nil {
 		return nil, err
@@ -344,8 +494,12 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
 		}
-		current, err := held(ctx, tx, id, machine, epoch)
-		if err != nil {
+		var current *row
+		if epoch != nil {
+			if current, err = held(ctx, tx, id, machine, *epoch); err != nil {
+				return err
+			}
+		} else if current, err = using(ctx, tx, id, machine, *dir); err != nil {
 			return err
 		}
 		// The row's account is a person's to set (the add): a write-back never sets or changes
@@ -353,8 +507,29 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 		// none, and its other account fields stay as they are.
 		matched := current.AccountUUID != nil
 		if matched && (acct.AccountUUID == nil || *acct.AccountUUID != *current.AccountUUID) {
+			if epoch == nil {
+				return httpx.WithReason(http.StatusUnprocessableEntity,
+					"that login is not of the row's account", "account-changed")
+			}
 			return httpx.WithReason(http.StatusConflict,
 				"that login is not of the row's account: add it as a login of its own", "another-account")
+		}
+		shared := epoch == nil
+		if !shared {
+			if err := tx.QueryRow(ctx, `SELECT `+usedNow+` FROM ai_credentials c WHERE c.id = $1`,
+				id).Scan(&shared); err != nil {
+				return err
+			}
+		}
+		if shared {
+			if err := s.newer(ctx, tx, id, secret, acct, epoch == nil); err != nil {
+				return err
+			}
+		}
+		// A shared use's write-back moves no lease's end: the lease, if any, is another dir's.
+		extend := "lease_expires_at"
+		if epoch != nil {
+			extend = "now() + interval '" + leaseTTL + "'"
 		}
 		envelope := seal.SealSecret(s.Keys.Current, secret, credentialAAD(id, claudeLogin, nil))
 		if _, err := tx.Exec(ctx, `UPDATE ai_credentials SET secret_sealed = $2, dek_sealed = $3, kek_id = $4,
@@ -362,7 +537,7 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 			organization_uuid = CASE WHEN $9 THEN COALESCE($6, organization_uuid) ELSE organization_uuid END,
 			subscription_type = CASE WHEN $9 THEN COALESCE($7, subscription_type) ELSE subscription_type END,
 			rate_limit_tier = CASE WHEN $9 THEN COALESCE($8, rate_limit_tier) ELSE rate_limit_tier END,
-			lease_expires_at = now() + interval '`+leaseTTL+`', updated_at = now() WHERE id = $1`,
+			lease_expires_at = `+extend+`, updated_at = now() WHERE id = $1`,
 			id, envelope.SecretSealed, envelope.DEKSealed, envelope.KEKID, tail,
 			acct.OrganizationUUID, acct.SubscriptionType, acct.RateLimitTier, matched); err != nil {
 			return err
@@ -370,13 +545,93 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 		if out, err = first(ctx, tx, &id); err != nil {
 			return err
 		}
-		return fleetAudit(ctx, tx, r, "fleet.write_back", "ok",
-			fmt.Sprintf("%s written back by machine %s (lease %d)", out.label(), short(machine), epoch))
+		detail := fmt.Sprintf("%s written back by machine %s (shared use)", out.label(), short(machine))
+		if epoch != nil {
+			detail = fmt.Sprintf("%s written back by machine %s (lease %d)", out.label(), short(machine), *epoch)
+		}
+		return fleetAudit(ctx, tx, r, "fleet.write_back", "ok", detail)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return one(out), nil
+}
+
+// using locks a fleet login's row and answers it when the machine's config dir has a live shared
+// use of it, which it marks seen; otherwise lease-stale.
+func using(ctx context.Context, tx pgx.Tx, id, machine, dir string) (*row, error) {
+	current, err := lockedLogin(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE fleet_login_uses u SET last_seen = now() WHERE u.machine_id = $1
+		AND u.config_dir = $2 AND u.credential_id = $3 AND `+useLive, machine, dir, id)
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, httpx.WithReason(http.StatusConflict,
+			"the machine's config dir does not use that login: lease again", "lease-stale")
+	}
+	return current, nil
+}
+
+// lockedLogin locks a fleet login's row and answers it, without its sealed bytes.
+func lockedLogin(ctx context.Context, tx pgx.Tx, id string) (*row, error) {
+	found, err := tx.Query(ctx, `SELECT `+columns+`, NULL::bytea, NULL::bytea FROM ai_credentials
+		WHERE id = $1 AND `+fleetLogin+` FOR UPDATE`, id)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := pgx.CollectRows(found, pgx.RowToStructByPos[row])
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, unknownLogin()
+	}
+	return &rows[0], nil
+}
+
+// oauthLogin is what newer reads of a claudeAiOauth login: its end and its account.
+type oauthLogin struct {
+	ExpiresAt   float64 `json:"expiresAt"`
+	AccountUUID *string `json:"accountUuid"`
+}
+
+// newer is nil when secret is newer than the row's stored login: a later expiresAt, since each
+// refresh gives a later one. A row with no account_uuid takes only a login of its stored login's
+// account, when that names one (422 account-changed for a shared use, else 409 another-account).
+// A row whose login does not open takes the new one.
+func (s *Store) newer(ctx context.Context, tx pgx.Tx, id, secret string, acct account, shared bool) error {
+	got, err := sealedRow(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	o, err := open(s.Keys.Current, got)
+	if err != nil {
+		return nil
+	}
+	var was, now oauthLogin
+	if json.Unmarshal([]byte(o.Secret), &was) != nil {
+		return nil
+	}
+	_ = json.Unmarshal([]byte(secret), &now)
+	if got.AccountUUID == nil && was.AccountUUID != nil &&
+		(acct.AccountUUID == nil || *acct.AccountUUID != *was.AccountUUID) {
+		if shared {
+			return httpx.WithReason(http.StatusUnprocessableEntity,
+				"that login is not of the stored login's account", "account-changed")
+		}
+		return httpx.WithReason(http.StatusConflict,
+			"that login is not of the stored login's account", "another-account")
+	}
+	if now.ExpiresAt <= was.ExpiresAt {
+		return httpx.WithReason(http.StatusConflict,
+			"the stored login is as new or newer (its expiresAt is not earlier): fetch it with POST /leases",
+			"older-login")
+	}
+	return nil
 }
 
 // renew moves the end of the machine's lease at lease_epoch to now + leaseTTL. It reveals
@@ -432,14 +687,40 @@ func (s *Store) release(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !given {
-		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "lease_epoch"}, Msg: "Field required"})
+	dir, hasDir := r.URL.Query()["config_dir"]
+	if given == hasDir {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "lease_epoch"},
+			Msg: "give lease_epoch (a lease) or config_dir (a shared use), and not both"})
+	}
+	if hasDir && (len(dir) != 1 || len(dir[0]) > 4096 || !absolutePath.MatchString(dir[0])) {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "config_dir"},
+			Msg: "String should match pattern '" + absolutePath.String() + "'"})
 	}
 	ctx := r.Context()
 	var out *row
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
+		}
+		if hasDir {
+			// A shared use ends; the row and any lease of it stay as they are.
+			if _, err := lockedLogin(ctx, tx, id); err != nil {
+				return err
+			}
+			tag, err := tx.Exec(ctx, `DELETE FROM fleet_login_uses WHERE machine_id = $1 AND config_dir = $2
+				AND credential_id = $3`, machine, dir[0], id)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return httpx.WithReason(http.StatusConflict,
+					"the machine's config dir does not use that login", "lease-stale")
+			}
+			if out, err = first(ctx, tx, &id); err != nil {
+				return err
+			}
+			return fleetAudit(ctx, tx, r, "fleet.release", "ok",
+				fmt.Sprintf("%s: shared use ended by machine %s", out.label(), short(machine)))
 		}
 		if _, err := held(ctx, tx, id, machine, epoch); err != nil {
 			return err
@@ -473,8 +754,9 @@ var fleetKinds = map[string]string{
 
 // fleetEvent records a credential event a machine read in a transcript, once per entry uuid,
 // with the agent's health-write rules (recordIn: keyed by the row's epoch, a later cooldown
-// wins). The row must be a fleet login the machine leases, in a lease that has not ended. A rate limit cools every other
-// login of the row's account too, by the same later-wins rule.
+// wins). The row must be a fleet login the machine leases (a lease that has not ended) or uses
+// (a live shared use). A rate limit cools every other login of the row's account too, by the
+// same later-wins rule.
 func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "machine_id", "entry_uuid", "session_id", "credential_id", "epoch",
 		"kind", "reason", "until", "reset_source")
@@ -520,18 +802,27 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
 		}
-		var leasedTo, account *string
-		err := tx.QueryRow(ctx, `SELECT CASE WHEN lease_expires_at > now() THEN leased_to END, account_uuid
-			FROM ai_credentials WHERE id = $1 AND `+fleetLogin, id).Scan(&leasedTo, &account)
+		var (
+			holds   bool
+			account *string
+		)
+		err := tx.QueryRow(ctx, `SELECT COALESCE(lease_expires_at > now() AND leased_to = $2, false)
+			OR EXISTS (SELECT 1 FROM fleet_login_uses u WHERE u.credential_id = c.id AND u.machine_id = $2
+				AND `+useLive+`), account_uuid
+			FROM ai_credentials c WHERE id = $1 AND `+fleetLogin, id, machine).Scan(&holds, &account)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unknownLogin()
 		}
 		if err != nil {
 			return err
 		}
-		if leasedTo == nil || *leasedTo != machine {
+		if !holds {
 			return httpx.WithReason(http.StatusConflict,
-				"the machine does not lease that login, so it records no event on it", "not-leased")
+				"the machine neither leases nor uses that login, so it records no event on it", "not-leased")
+		}
+		if _, err := tx.Exec(ctx, `UPDATE fleet_login_uses SET last_seen = now() WHERE credential_id = $1
+			AND machine_id = $2`, id, machine); err != nil {
+			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO fleet_credential_events (entry_uuid, machine_id, session_id,
 			credential_id, kind, reset_at, reset_source, reason) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

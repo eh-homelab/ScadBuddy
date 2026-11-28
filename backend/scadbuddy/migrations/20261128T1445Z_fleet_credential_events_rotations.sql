@@ -1,6 +1,7 @@
 -- The fleet's login rotator (#7984; spec 2026-11-26-fleet-session-registry-and-rotator-design
--- §6.2): the credential events a machine reads from its transcripts, and the rotations it makes.
--- Core's `fleet-rotator` routes write both; a machine writes only rows of its own machines.
+-- §6.2): the credential events a machine reads from its transcripts, the rotations it makes, and
+-- the logins it uses with no lease.
+-- Core's `fleet-rotator` routes write all three; a machine writes only rows of its own machines.
 --
 -- credential_id names an ai_credentials row with no foreign key, as fleet_session_hosts does:
 -- that table is the agent's schema, applied after this one.
@@ -39,3 +40,19 @@ CREATE TABLE fleet_rotations (
 );
 
 CREATE INDEX fleet_rotations_machine ON fleet_rotations (machine_id, rotated_at DESC);
+
+-- A shared use of a fleet login (owner, 2026-11-28: "a lease should be optional"): a config dir
+-- of a machine that uses a login with no exclusive lease, because no login was free. Core's
+-- POST /leases writes it, DELETE /leases/{credential} ends it, and it ends on its own when its
+-- machine has sent no registry PUT and made no call on it for 15 minutes (last_seen and the
+-- machine's last_seen). A dir holds one, and a second only while a rotation replaces the first.
+CREATE TABLE fleet_login_uses (
+    machine_id text NOT NULL REFERENCES fleet_machines ON DELETE CASCADE,
+    config_dir text NOT NULL CHECK (char_length(config_dir) <= 4096),
+    credential_id text NOT NULL,
+    since timestamptz NOT NULL DEFAULT now(),
+    last_seen timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (machine_id, config_dir, credential_id)
+);
+
+CREATE INDEX fleet_login_uses_credential ON fleet_login_uses (credential_id);
