@@ -138,6 +138,9 @@ class RemoteSite:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
+        # A `browser` failure found only here (an encoded, oversized or unknown answer)
+        # resets nothing on the service, by choice (#8712): its browser answered, so it is
+        # not the crashed or wedged one a reset is for.
         if self._client is not None:
             await self._client.aclose()
             self._client = None

@@ -200,6 +200,9 @@ Rulings from the review of PR #7041 at 5c03d8850 (its non-blocking findings):
   browser closed signs in again inside that step (`SiteHolder.get`).
   `test_a_failed_search_resets_the_browser_for_the_next` fails a search `browser`, then the
   next search gets a fresh browser and answers.
+  (Superseded in part by #8712: `closes_browser` is gone and no worker sends
+  `DELETE /session` for any step; the service's reset on `browser` or `timeout` covers
+  every step, not only a search, because three browser pods share one Service.)
 
 ## Timeouts
 
