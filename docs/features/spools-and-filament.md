@@ -341,6 +341,25 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
+- **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
+  `IdentifySpool`. The ranked candidates come first, under "Suggested". Below them, the person
+  can name the spool in each way that the other dialogs have:
+  - Scan tag, where Web NFC is. A tag that no spool holds can make a spool, and the dialog
+    links that new spool.
+  - QR code: a typed code or a label URL, or a code that the camera reads.
+  - Pick by hand: every spool. The search box finds a spool by its code, number, brand,
+    material, subtype, colour name, place and property values. The Material, Brand and Where
+    (in a tray, on a shelf, no place) filters narrow the list. Each row shows the swatch, the
+    code, the colour, the brand, material and subtype, the grams left of the label weight and the
+    place. Under the list, "Details of <code>" opens the picked spool's details: the type, the
+    place, the last use, the archive date and the note.
+
+  A pick from "Suggested" and a spool from the other ways replace each other. Only the unknown
+  dialog sets `allowArchived`, so only there does "Pick by hand" offer "Show archived", and a code
+  or a tag can name an archived spool. The dialog marks an archived spool and says that Link spool
+  restores it. Link spool then sends `POST /api/v1/filament/spools/bulk-restore` for that spool
+  first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
+  fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
 
 ### Weighing breakdown (#7682)
 
