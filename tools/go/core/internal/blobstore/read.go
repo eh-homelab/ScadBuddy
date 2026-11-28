@@ -168,7 +168,11 @@ func (v *verified) Close() error {
 // most 15 minutes), and when it stops being taken. The URL is a bearer credential for that
 // one object: give it only to a caller that may read the blob, and never log it. Errors are
 // OpenKey's.
-func (b *Blobs) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
+func (b *Blobs) PresignGet(ctx context.Context, key string, ttl time.Duration, served ...Served) (string, time.Time, error) {
+	var o Served
+	if len(served) > 0 {
+		o = served[0]
+	}
 	if ttl <= 0 || ttl > urlTTL {
 		ttl = urlTTL
 	}
@@ -191,9 +195,25 @@ func (b *Blobs) PresignGet(ctx context.Context, key string, ttl time.Duration) (
 		return "", time.Time{}, ErrNotConfigured
 	}
 	now := b.Now()
-	signed, err := s3.presign(http.MethodGet, ref.BackendID, nil, ttl, now)
+	u, err := s3.objectURL(ref.BackendID)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("%w: %v", ErrNotConfigured, err)
 	}
-	return signed, now.Add(ttl).UTC(), nil
+	var extra map[string]string
+	if o.ContentType != "" || o.Disposition != "" {
+		extra = map[string]string{}
+		if o.ContentType != "" {
+			extra["response-content-type"] = o.ContentType
+		}
+		if o.Disposition != "" {
+			extra["response-content-disposition"] = o.Disposition
+		}
+	}
+	return s3.presignURLWith(http.MethodGet, u, nil, extra, ttl, now), now.Add(ttl).UTC(), nil
+}
+
+// Served is how a presigned GET's answer names its bytes: S3's response-content-type and
+// response-content-disposition overrides, signed with the URL. Empty fields are left out.
+type Served struct {
+	ContentType, Disposition string
 }

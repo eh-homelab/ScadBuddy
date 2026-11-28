@@ -321,8 +321,19 @@ A session `PUT` (#8612) also takes `live` (default true) and `continued_in_sessi
 with `live: false` is a session whose process has ended, which fleetd found only by its
 transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
 the value the session's last live row sent, so the facts of its last process stay. A live row
-is still written whole. A row's `archived_at` is ScadBuddy's own archive mark; no session `PUT`
-writes it, and the registry reads answer `live`, `continued_in_session_id` and `archived_at`.
+is still written whole. An ended row leaves `last_seen` as it was. A row's `archived_at` is
+ScadBuddy's own archive mark; no session `PUT` writes it, and the registry reads answer `live`,
+`continued_in_session_id` and `archived_at`.
+
+A registry session is no fleet chat agent (migration `20261128T1745Z_fleet_session_owners`): it
+is a row of `fleet_session_owners`, which the first session `PUT` makes, and only a live row
+makes the session's `fleet_agents` row (its handle, as before, with 409 `handle-taken`). An ended
+row makes none, so it adds nothing to fleet chat's agents, their `last_seen` or the handle
+space, and never meets `handle-taken`; the registry reads answer its `handle` as null. A session
+is the person's whose machine wrote it first (`fleet_session_owners.principal`: the fleet
+token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
+of another principal is refused that session, its rows and its files, 403
+`session-of-another-person`; a machine of the same principal writes it, since a session moves.
 
 ### A session's files (#8612)
 
@@ -363,21 +374,31 @@ next generation (409 `offset-mismatch` otherwise). A transcript that shrank or w
 starts that next generation; the old generation's objects stay. A file whose bytes changed
 replaces its object, and its generation counts the changes.
 
-The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read a file of a session whose
-machine (the one that wrote the file last) a `fleet` token of theirs owns. A reader is the person,
+The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read the files of a session that
+is theirs (`fleet_session_owners.principal`), whichever machine wrote a file last. A reader is the person,
 signed in themselves; an access token of theirs of scope `transcripts` (`auth.TranscriptsScope`,
 Settings → Access tokens), which reaches these routes and nothing else, in every mode; or a service
 credential whose caller the person granted. A grant is a row of `fleet_transcript_grants`; there is
 none by default. Everyone else is 403 `not_granted`: the agent and the fleet chat server unless
 granted, a `read` or `write` token, and anyone signed out. A `fleet` token is 403 `out_of_scope`
-here: it writes and never reads back. A session that none of the reader's machines wrote is a 404
+here: it writes and never reads back. A session that is not the reader's person's is a 404
 (`unknown-file`) or missing from the list.
 
 | Route | Answer |
 |---|---|
 | `GET /api/v1/fleet/sessions?machine_id=&session_id=&updated_since=&after=&limit=` | `{sessions: [{session_id, files: [{path, kind, media_type, machine_id, generation, uploaded_bytes, file_sha256, updated_at}]}], more}`, by session id after `after` (a session id), at most `limit` (100, at most 500) |
 | `GET /api/v1/fleet/sessions/{session_id}/files/urls?path=` | `{session_id, file, objects: [{offset, size, sha256, key, url, expires_at}]}`: a presigned GET of each object of the file's current generation, good for 10 minutes. A URL is a bearer credential for its object |
-| `GET /api/v1/fleet/sessions/{session_id}/files/content?path=&offset=` | the bytes, with the file's media type and `X-Fleet-Generation`; a transcript from `offset` (416 `offset-past-end` past what core holds), so a consumer follows it as it grows and sees the generation change when it starts over |
+| `GET /api/v1/fleet/sessions/{session_id}/files/content?path=&offset=` | the bytes and `X-Fleet-Generation`; a transcript from `offset` (416 `offset-past-end` past what core holds), so a consumer follows it as it grows and sees the generation change when it starts over |
+
+Every file is served inert on the API's origin, since its bytes are other sessions' and tools'
+text (#8612's security review): `Content-Disposition: attachment`,
+`Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`. A
+transcript is `application/x-ndjson`; a file is its stored media type only when that is one of
+`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `text/plain`, `application/json`,
+`application/x-ndjson` and `application/pdf` (`files.go` `inertTypes`), else
+`application/octet-stream`. The type fleetd gave is stored as given and never answered
+otherwise. A presigned GET carries the same type and `attachment` as S3's signed
+`response-content-type` and `response-content-disposition` overrides (`blobstore.Served`).
 
 A person, signed in themselves (class `person`; a token or a service is 403 `not_a_person`), also
 sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
