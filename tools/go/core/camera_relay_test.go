@@ -1,0 +1,90 @@
+package main
+
+import (
+	"net/http"
+	"testing"
+)
+
+// The camera relay's lease (#8717), area relay-lease, through newRouter.
+
+const relayLeasePath = "/api/v1/internal/crud/camera-relay/lease"
+
+func leaseBody(holder, address, action string) string {
+	return `{"holder":"` + holder + `","address":"` + address + `","action":"` + action + `"}`
+}
+
+func TestTheFirstRelayTakesTheLeaseAndTheOthersSeeIt(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	first := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.42.5.102", "acquire"), relay)
+	expect(t, first.status, 200)
+	expect(t, first.body["held"], true)
+	expect(t, first.body["holder"], "relay-a")
+	expect(t, first.body["address"], "10.42.5.102")
+	if first.body["expires_at"] == nil {
+		t.Fatalf("no expiry: %s", first.raw)
+	}
+	// Another relay does not take a live lease: it learns where the leader is.
+	second := a.do("POST", relayLeasePath, leaseBody("relay-b", "10.42.6.7", "acquire"), relay)
+	expect(t, second.status, 200)
+	expect(t, second.body["held"], false)
+	expect(t, second.body["holder"], "relay-a")
+	expect(t, second.body["address"], "10.42.5.102")
+	// The holder's acquire renews it.
+	again := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.42.5.102", "acquire"), relay)
+	expect(t, again.body["held"], true)
+}
+
+func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay).body["held"], true)
+	a.sql(`UPDATE camera_relay_leases SET expires_at = now() - interval '1 second'`)
+	got := a.do("POST", relayLeasePath, leaseBody("relay-b", "fd00::7", "acquire"), relay)
+	expect(t, got.body["held"], true)
+	expect(t, got.body["holder"], "relay-b")
+	expect(t, got.body["address"], "fd00::7")
+	// The old holder's next call finds it lost.
+	lost := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay)
+	expect(t, lost.body["held"], false)
+	expect(t, lost.body["holder"], "relay-b")
+}
+
+func TestAReleaseFreesTheLeaseOnlyForItsHolder(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay)
+	other := a.do("POST", relayLeasePath, leaseBody("relay-b", "10.0.0.2", "release"), relay)
+	expect(t, other.status, 200)
+	expect(t, other.body["holder"], "relay-a")
+	gone := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "release"), relay)
+	expect(t, gone.raw, `{"held":false,"holder":null,"address":null,"expires_at":null}`)
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-b", "10.0.0.2", "acquire"), relay).body["held"], true)
+}
+
+func TestTheLeaseRefusesABadBodyAndOtherCallers(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	for _, body := range []string{
+		leaseBody("relay-a", "not-an-ip", "acquire"),
+		leaseBody("relay-a", "0.0.0.0", "acquire"),
+		leaseBody("relay-a", "fe80::1%eth0", "acquire"),
+		leaseBody("Relay_A", "10.0.0.1", "acquire"),
+		leaseBody("relay-a", "10.0.0.1", "renew"),
+		`{"holder":"relay-a","address":"10.0.0.1","action":"acquire","extra":1}`,
+	} {
+		expect(t, a.do("POST", relayLeasePath, body, relay).status, http.StatusUnprocessableEntity)
+	}
+	for _, caller := range []string{"camera", "print", "agent"} {
+		got := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"),
+			asCaller(a.credential(caller, "crud."+caller)))
+		expect(t, got.status, 403)
+	}
+}
+
+func TestWithoutTheAreaTheLeaseGoesToPython(t *testing.T) {
+	a := newAPI(t, "")
+	got := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"),
+		asCaller(a.credential("camera-relay", "crud.camera-relay")))
+	expect(t, got.status, http.StatusTeapot)
+}

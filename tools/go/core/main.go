@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -40,6 +41,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
@@ -208,7 +210,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return err
 		}
 		defer temporalClient.Close()
-		callers = map[string]areaRoutes{inventory.Caller: inventory.AreasWith(temporalx.Checker{Client: temporalClient})}
+		callers = maps.Clone(callerPackages)
+		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient})
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
@@ -444,7 +447,10 @@ var areaPackages = []areaRoutes{
 
 // callerPackages are the packages whose areas are mounted for a caller of their own (the
 // key), not for the agent.
-var callerPackages = map[string]areaRoutes{inventory.Caller: inventory.Areas}
+var callerPackages = map[string]areaRoutes{
+	inventory.Caller:   inventory.Areas,
+	camerarelay.Caller: camerarelay.Areas,
+}
 
 // publicAreas is a package's public routes by area name, over the pool, with the KEKs.
 // newRouter serves each behind the one person-auth gate (internal/auth); an area may have

@@ -8,7 +8,7 @@ import socket
 from collections.abc import Mapping
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, IPvAnyAddress, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from scadbuddy.intake_worker.settings import FORBIDDEN_ENV
@@ -37,6 +37,15 @@ class RelaySettings(BaseSettings):
     service_bootstrap_file: Path | None = None
     #: MediaMTX's control API, in the same pod.
     camera_mediamtx_api_url: str = "http://127.0.0.1:9997"
+    #: The relay lease (#8717): this pod's name as the holder, and its IP, which the other
+    #: relays read this pod's streams at while it leads (the downward API's
+    #: ``status.podIP``).
+    camera_relay_name: str = Field(default_factory=socket.gethostname)
+    camera_relay_pod_ip: IPvAnyAddress
+    #: The relay read user, which a standby's MediaMTX reads the leader with: the pair the
+    #: relay's own MediaMTX takes as ``MTX_AUTHINTERNALUSERS_0_*``.
+    camera_relay_read_user: str
+    camera_relay_read_pass: SecretStr
     log_level: str = "INFO"
 
     @staticmethod

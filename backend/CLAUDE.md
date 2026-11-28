@@ -1241,7 +1241,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `python -m scadbuddy.camera.relay` (`relay.py`, CRUD caller `camera-relay`, the only part that
   holds access codes; it gives MediaMTX one RTSPS pull per printer through the control API;
   `Relay.restart` replaces one printer's path on a `camera.reconnect` event, `follow.py`
-  `on_reconnect`), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
+  `on_reconnect`; three pods, one leader by core's lease `…/camera-relay/lease`, `Leadership`,
+  #8717: only the leader reads codes, pulls, reports and exports per-printer series, each
+  standby reads the leader's paths through one regex path), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
   service account `scadbuddy-camera-edge`: one on-demand path per recorded printer from the
   relay with the relay read secret, WebRTC and LL-HLS for the API's proxy only, behind the edge
   read user `MTX_AUTHINTERNALUSERS_0_*`; the collector `ViewersCollector` reads MediaMTX's path

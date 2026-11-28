@@ -13,6 +13,17 @@ background with back-off until it does; the newest state wins. Each `Relay.recon
 also reads MediaMTX's runtime list and sets each path's state from its ``ready`` flag, so a
 lost hook is corrected at the next resync.
 
+Up to three relays run (#8717); each printer still has one camera client. The relays share one
+lease through core's ``POST …/camera-relay/lease`` (`Leadership`; Go
+``tools/go/core/internal/camerarelay``). Only the leader reads the access codes, puts the
+printers' pulls, reports feed states and exports the per-printer metrics. Every other relay
+is a standby: it puts one regex path (`STANDBY_PATH`) whose source is the leader's pod on
+8554, on demand, with the relay read user. So a reader that the Service sends to a standby
+gets the leader's stream, and no second session reaches a printer. A leader whose last
+answered lease call was sent `LEAD_FOR` ago, or that the API says lost the lease, deletes
+its printer paths first and becomes a standby. On SIGTERM it deletes them, then releases the
+lease, so a standby takes over within `LEASE_TICK`.
+
 An access code never reaches a log or the disk. The relay parses the API's sources itself and
 raises `SourceError`, which names the fields only, never their values; a MediaMTX failure
 raises `MediaMtxError`, which names the path and the status only. `ChangeFollower` logs these.
@@ -25,6 +36,7 @@ The relay has no database secret and refuses to start with one
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import sys
 import time
@@ -35,7 +47,7 @@ from urllib.parse import quote
 
 import httpx
 from prometheus_client import Counter, Gauge
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 from scadbuddy.auth.service_auth import ServiceAuth, exchange_source
 from scadbuddy.camera.feed import RETRY_MAX, RETRY_MIN, FeedSender
@@ -59,7 +71,9 @@ from scadbuddy.printers.address import UnsafeAddressError, lan_address
 logger = logging.getLogger(__name__)
 
 BASE: Final = "/api/v1/internal/crud/camera-relay"
-AREAS: Final = frozenset({"printers", "changes"})
+#: ``relay-lease`` is core's (Go): the API lists it, and core serves it while
+#: ``SCADBUDDY_CORE_AREAS`` names it.
+AREAS: Final = frozenset({"printers", "changes", "relay-lease"})
 HOOK_URL: Final = f"http://{HOOK_HOST}:{HOOK_PORT}/hook"
 #: The user name of a Bambu printer's camera.
 RELAY_USER: Final = "bblp"
@@ -76,6 +90,10 @@ PULLING = Gauge(
     "1 while the relay's pull of the printer is ready, 0 while it is being tried.",
     ["printer"],
 )
+LEADING = Gauge(
+    "scadbuddy_camera_relay_leading",
+    "1 while this relay holds the relay lease and pulls the printers, 0 while it is a standby.",
+)
 SILENT_RESTARTS = Counter(
     "scadbuddy_camera_relay_silent_restarts_total",
     "Times the relay restarted a ready pull of a printer because no bytes came for a while.",
@@ -90,6 +108,24 @@ SILENT_MAX: Final = 300.0
 #: How often `run` calls `Relay.check_silence`.
 SILENT_TICK: Final = 5.0
 _SOURCES = TypeAdapter(list[dict[str, Any]])
+#: The relays' lease route (core's area ``relay-lease``).
+LEASE: Final = f"{BASE}/lease"
+#: How often a relay asks for the lease: a leader renews it, a standby learns the leader.
+LEASE_TICK: Final = 2.0
+#: A leader whose last answered lease call was sent this long ago stops pulling. The API
+#: holds the lease for 20 s by its own clock (``camerarelay.LeaseSeconds``), from when it
+#: took the call, which is after the call was sent. So the leader stops before any other
+#: relay can take the lease.
+LEAD_FOR: Final = 15.0
+#: The longest a lease call may take. A leader's call is also cut at its `LEAD_FOR`.
+LEASE_CALL_SECONDS: Final = 5.0
+#: A standby's one path: every printer id (a lower-case uuid, as the API names them), read
+#: from the leader on demand. MediaMTX puts the group into the source as ``$G1`` (measured
+#: 2026-11-28 UTC on v1.21.4: a path added this way through the control API serves the
+#: leader's path, and an id the leader lacks answers the reader 400).
+STANDBY_PATH: Final = "~^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+#: The relays' RTSP port, which a standby reads the leader on.
+RTSP_PORT: Final = 8554
 
 
 class SourceError(Exception):
@@ -106,6 +142,14 @@ def rtsps_source(source: CameraSourceWithCode) -> str:
     code = quote(source.access_code.get_secret_value(), safe="")
     host = f"[{source.host}]" if ":" in source.host else source.host
     return f"rtsps://{RELAY_USER}:{code}@{host}:{source.port}{source.path}"
+
+
+def leader_source(address: str, user: str, password: SecretStr) -> str:
+    """The leader relay's RTSP URL of every printer's path, for a standby's `STANDBY_PATH`,
+    with the relay read user in it. Only MediaMTX gets it."""
+    host = f"[{address}]" if ":" in address else address
+    creds = f"{quote(user, safe='')}:{quote(password.get_secret_value(), safe='')}"
+    return f"rtsp://{creds}@{host}:{RTSP_PORT}/$G1"
 
 
 def _parse(item: object) -> CameraSourceWithCode:
@@ -147,6 +191,8 @@ class Relay:
         retry_min: float = RETRY_MIN,
         retry_max: float = RETRY_MAX,
         hook_url: str = HOOK_URL,
+        leading: bool = True,
+        leader_source: Callable[[str], str] | None = None,
     ) -> None:
         self._crud = crud
         self._mtx = mtx
@@ -175,6 +221,14 @@ class Relay:
         #: The paths a failed silent restart deleted and did not put back: each
         #: `check_silence` reconciles them until that succeeds.
         self._lost: set[str] = set()
+        #: Whether this relay leads (`lead`, `follow`). A relay with no lease (the tests)
+        #: leads from the start; `run` starts as a standby.
+        self._leading = leading
+        LEADING.set(1 if leading else 0)
+        #: A leader's address as a standby's source, and the conf the relay last put for
+        #: `STANDBY_PATH` (``None``: no standby path).
+        self._leader_source = leader_source
+        self._standby: dict[str, Any] | None = None
 
     def wanted(self) -> set[str]:
         """The paths the relay has put in MediaMTX and not removed: each one must be in
@@ -182,9 +236,92 @@ class Relay:
         return set(self._confs)
 
     def ready(self) -> bool:
-        """``/readyz``: a full reconcile has put the API's paths in MediaMTX. A pull need
-        not run: a printer that is off must not take the relay out of its Service."""
-        return self._synced
+        """``/readyz``: a leader once a full reconcile has put the API's paths in MediaMTX, a
+        standby once its path names a leader. A pull need not run: a printer that is off must
+        not take the relay out of its Service."""
+        return self._synced if self._leading else self._standby is not None
+
+    def leading(self) -> bool:
+        return self._leading
+
+    async def lead(self) -> None:
+        """This relay holds the lease: drop the standby path, then put the printers' pulls
+        with a full reconcile, again at each call until one has passed."""
+        async with self._lock:
+            if not self._leading:
+                logger.info("camera relay: this relay holds the lease; it pulls the printers")
+                if STANDBY_PATH in await self._all_paths():
+                    await self._delete(STANDBY_PATH)
+                self._standby = None
+                self._synced = False
+                self._leading = True
+                LEADING.set(1)
+            if not self._synced:
+                await self._reconcile_all_locked()
+
+    async def follow(self, address: str | None) -> None:
+        """This relay does not hold the lease. It deletes every printer path first, outside
+        the lock, so no pull outlives the lease while a reconcile waits on the API (`_put`
+        puts nothing once ``_leading`` is false). Then it forgets its feed states and
+        per-printer series, and points `STANDBY_PATH` at the leader's ``address``
+        (``None``: no leader known, so no path and not ready). Each call deletes any printer
+        path again: a controller that restarted and lost the lease finds its MediaMTX still
+        pulling."""
+        if self._leading:
+            logger.warning("camera relay: this relay no longer holds the lease; it stops pulling")
+            self._leading = False
+            LEADING.set(0)
+        for name in sorted(set(await self._all_paths()) - {STANDBY_PATH}):
+            await self._delete(name)
+        async with self._lock:
+            self._forget_pulls()
+            await self._point_standby(address)
+
+    async def _all_paths(self) -> dict[str, dict[str, Any]]:
+        try:
+            return await self._mtx.paths()
+        except httpx.HTTPError as error:
+            raise MediaMtxError(f"MediaMTX did not list its paths: {_why(error)}") from None
+
+    async def _delete(self, name: str) -> None:
+        try:
+            await self._mtx.delete_path(name)
+        except httpx.HTTPError as error:
+            raise MediaMtxError(f"MediaMTX did not delete path {name}: {_why(error)}") from None
+
+    def _forget_pulls(self) -> None:
+        """A standby reports nothing and exports no per-printer series: the alerts take
+        ``max by (printer)`` of the leader's."""
+        for name in self._feed.printers() | set(self._pull):
+            self._feed.forget(name)
+        for metric in (PULLING, RECONNECTS, SILENT_RESTARTS):
+            metric.clear()
+        self._confs.clear()
+        self._held = set()
+        self._pull.clear()
+        self._was_ready.clear()
+        self._heard.clear()
+        self._silent_after.clear()
+        self._lost.clear()
+        self._synced = False
+
+    async def _point_standby(self, address: str | None) -> None:
+        present = STANDBY_PATH in await self._all_paths()
+        if address is None or self._leader_source is None:
+            if present:
+                await self._delete(STANDBY_PATH)
+            self._standby = None
+            return
+        conf = {"source": self._leader_source(address), "sourceOnDemand": True}
+        if present and self._standby == conf:
+            return
+        self._standby = None
+        try:
+            await self._mtx.put_path(STANDBY_PATH, conf)
+        except httpx.HTTPError as error:
+            raise MediaMtxError(f"MediaMTX did not take the standby path: {_why(error)}") from None
+        self._standby = conf
+        logger.info("camera relay: a standby, reading the leader at %s", address)
 
     def _conf(self, source: CameraSourceWithCode) -> dict[str, Any]:
         return {
@@ -198,14 +335,17 @@ class Relay:
         }
 
     async def _existing(self) -> dict[str, dict[str, Any]]:
-        try:
-            return await self._mtx.paths()
-        except httpx.HTTPError as error:
-            raise MediaMtxError(f"MediaMTX did not list its paths: {_why(error)}") from None
+        """The printer paths in MediaMTX: every path but `STANDBY_PATH`."""
+        paths = await self._all_paths()
+        paths.pop(STANDBY_PATH, None)
+        return paths
 
     async def _put(self, name: str, conf: dict[str, Any], present: bool) -> None:
         if present and self._confs.get(name) == conf:
             return
+        if not self._leading:
+            # `follow` ended the lead meanwhile: no pull outlives the lease.
+            raise MediaMtxError(f"path {name} is not put: this relay no longer leads")
         self._confs.pop(name, None)
         try:
             await self._mtx.put_path(name, conf)
@@ -273,52 +413,58 @@ class Relay:
     async def reconcile_all(self) -> None:
         """Make MediaMTX's paths match the API's list. A path that has not changed is left
         alone, so a resync after a quiet run costs one list on each side and MediaMTX's
-        runtime list (`_runtime`), which sets each held path's feed state."""
+        runtime list (`_runtime`), which sets each held path's feed state. A standby reads
+        nothing: it holds no printer path and no access code."""
         async with self._lock:
-            response = await self._crud.request("GET", f"{BASE}/printers")
+            if self._leading:
+                await self._reconcile_all_locked()
+
+    async def _reconcile_all_locked(self) -> None:
+        response = await self._crud.request("GET", f"{BASE}/printers")
+        try:
+            items = _SOURCES.validate_python(response.json())
+        except (ValueError, ValidationError):
+            raise SourceError("the API sent a camera source list the relay cannot read") from None
+        sources: dict[str, CameraSourceWithCode] = {}
+        unreadable: list[SourceError] = []
+        refused: set[str] = set()
+        for item in items:
             try:
-                items = _SOURCES.validate_python(response.json())
-            except (ValueError, ValidationError):
-                raise SourceError(
-                    "the API sent a camera source list the relay cannot read"
-                ) from None
-            sources: dict[str, CameraSourceWithCode] = {}
-            unreadable: list[SourceError] = []
-            refused: set[str] = set()
-            for item in items:
-                try:
-                    parsed = _parse(item)
-                except SourceError as error:
-                    unreadable.append(error)
-                    continue
-                try:
-                    sources[parsed.printer_id] = await _dialable(parsed)
-                except SourceError as error:
-                    unreadable.append(error)
-                    refused.add(parsed.printer_id)
-            existing = await self._existing()
-            self._held = set(existing)
-            kept = {str(item.get("printer_id")) for item in items} - refused
-            for name in sorted((set(existing) | self._feed.printers()) - kept):
-                await self._remove(name, name in existing)
-            for printer_id, parsed in sources.items():
-                await self._put(printer_id, self._conf(parsed), printer_id in existing)
-            self._synced = True
-            await self._runtime()
-            if unreadable:
-                raise SourceError("; ".join(str(error) for error in unreadable))
+                parsed = _parse(item)
+            except SourceError as error:
+                unreadable.append(error)
+                continue
+            try:
+                sources[parsed.printer_id] = await _dialable(parsed)
+            except SourceError as error:
+                unreadable.append(error)
+                refused.add(parsed.printer_id)
+        existing = await self._existing()
+        self._held = set(existing)
+        kept = {str(item.get("printer_id")) for item in items} - refused
+        for name in sorted((set(existing) | self._feed.printers()) - kept):
+            await self._remove(name, name in existing)
+        for printer_id, parsed in sources.items():
+            await self._put(printer_id, self._conf(parsed), printer_id in existing)
+        self._synced = True
+        await self._runtime()
+        if unreadable:
+            raise SourceError("; ".join(str(error) for error in unreadable))
 
     async def reconcile(self, printer_id: str) -> None:
         """Bring one printer's path up to date: add or replace it, or remove it when the API
         answers 404 ``not_recorded``."""
         async with self._lock:
-            await self._reconcile_locked(printer_id)
+            if self._leading:
+                await self._reconcile_locked(printer_id)
 
     async def restart(self, printer_id: str, *, report: FeedState = "stopped") -> None:
         """Drop one printer's MediaMTX path, then bring it up again, so MediaMTX dials the
         printer afresh (``camera.reconnect``). One hold of the lock, as `reconcile`.
         ``report`` is the state reported between the two (`_remove`)."""
         async with self._lock:
+            if not self._leading:
+                return
             existing = await self._existing()
             self._held = set(existing)
             await self._remove(printer_id, printer_id in existing, report)
@@ -368,7 +514,10 @@ class Relay:
         path out of MediaMTX: the name goes in `_lost`, and each later call reconciles it
         until that succeeds or the source is refused (`SourceRefusedError`). A refused name
         leaves `_lost`; only a resync, or a change to that printer, puts it back. The
-        change follower knows nothing of these restarts, so it would not resync."""
+        change follower knows nothing of these restarts, so it would not resync. A standby
+        checks nothing: it holds no printer path."""
+        if not self._leading:
+            return
         for name in sorted(self._lost):
             try:
                 await self.reconcile(name)
@@ -429,9 +578,121 @@ class Relay:
         """MediaMTX's pull of ``printer_id`` became ready or not ready. A hook for a path the
         relay no longer holds (a late one after a removal) reports nothing."""
         async with self._lock:
-            if self._held is None or printer_id not in self._held:
+            if not self._leading or self._held is None or printer_id not in self._held:
                 return
             self._want(printer_id, "pulling" if event == "ready" else "retrying")
+
+
+class LeaseAnswer(BaseModel):
+    """Core's answer to a lease call: whether this relay holds it, and who does."""
+
+    held: bool
+    holder: str | None = None
+    address: str | None = None
+
+
+def _address(answer: LeaseAnswer) -> str | None:
+    """The leader's address as a standby dials it: an IP literal only, never a name or a
+    URL part. ``None`` when nobody holds the lease or the address is not one."""
+    if answer.holder is None or answer.address is None:
+        return None
+    try:
+        return str(ipaddress.ip_address(answer.address))
+    except ValueError:
+        logger.warning("camera relay: the lease names a leader address that is no IP")
+        return None
+
+
+class Leadership:
+    """The relay lease (`LEASE`). `step` asks for it once: held, the relay leads
+    (`Relay.lead`); held by another, it follows that relay's address (`Relay.follow`). A
+    leader whose call fails keeps leading only until `LEAD_FOR` after the send of its last
+    held answer, and its call is cut there, so it stops before the lease can pass. A
+    standby whose call fails keeps the leader it has."""
+
+    def __init__(
+        self,
+        crud: CrudClient,
+        relay: Relay,
+        holder: str,
+        address: str,
+        *,
+        lead_for: float = LEAD_FOR,
+        call_seconds: float = LEASE_CALL_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._crud = crud
+        self._relay = relay
+        self._holder = holder
+        self._address = address
+        self._lead_for = lead_for
+        self._call_seconds = call_seconds
+        self._clock = clock
+        #: When the last call answered ``held`` was sent, on `clock`.
+        self._held_at: float | None = None
+
+    def _body(self, action: Literal["acquire", "release"]) -> dict[str, str]:
+        return {"holder": self._holder, "address": self._address, "action": action}
+
+    async def step(self) -> None:
+        sent = self._clock()
+        budget = self._call_seconds
+        if self._relay.leading():
+            left = 0.0 if self._held_at is None else self._held_at + self._lead_for - sent
+            budget = min(budget, max(left, 0.0))
+        try:
+            async with asyncio.timeout(budget):
+                response = await self._crud.request(
+                    "POST", LEASE, json=self._body("acquire"), budget=0.0
+                )
+            answer = LeaseAnswer.model_validate(response.json())
+        except Exception:
+            if self._relay.leading() and (
+                self._held_at is None or self._clock() - self._held_at >= self._lead_for
+            ):
+                self._held_at = None
+                await self._relay.follow(None)
+            raise
+        if answer.held:
+            self._held_at = sent
+            await self._relay.lead()
+        else:
+            self._held_at = None
+            await self._relay.follow(_address(answer))
+
+    async def release(self) -> None:
+        """At shutdown: stop pulling first, then give the lease up, so a standby takes it at
+        its next `step` and no printer sees two sessions."""
+        self._held_at = None
+        try:
+            await self._relay.follow(None)
+        finally:
+            async with asyncio.timeout(self._call_seconds):
+                await self._crud.request("POST", LEASE, json=self._body("release"), budget=0.0)
+
+
+async def _keep_lease(lease: Leadership, stop: asyncio.Event, tick: float = LEASE_TICK) -> None:
+    """`Leadership.step` every ``tick`` until ``stop``. A failure is logged when it starts
+    and when it ends, not at each tick."""
+    failing = False
+    while not stop.is_set():
+        try:
+            await lease.step()
+        except Exception as error:
+            if not failing:
+                logger.warning(
+                    "camera relay: the lease call failed (%s: %s); trying every %.0f s",
+                    type(error).__name__,
+                    error,
+                    tick,
+                )
+            failing = True
+        else:
+            if failing:
+                logger.info("camera relay: the lease call answers again")
+            failing = False
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), tick)
 
 
 async def serve_hooks(relay: Relay, host: str, port: int) -> asyncio.Server:
@@ -469,10 +730,19 @@ async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> Non
     auth = ServiceAuth(exchange_source("camera-relay", settings))
     crud = CrudClient(settings.api_internal_url, "camera-relay", auth)
     mtx = MediaMtx(settings.camera_mediamtx_api_url)
-    relay = Relay(crud, mtx, source_for=rtsps_source)
+    read_user, read_pass = settings.camera_relay_read_user, settings.camera_relay_read_pass
+    relay = Relay(
+        crud,
+        mtx,
+        source_for=rtsps_source,
+        leading=False,
+        leader_source=lambda address: leader_source(address, read_user, read_pass),
+    )
+    lease = Leadership(crud, relay, settings.camera_relay_name, str(settings.camera_relay_pod_ip))
     hooks: asyncio.Server | None = None
     follower: asyncio.Task[None] | None = None
     watcher: asyncio.Task[None] | None = None
+    keeper: asyncio.Task[None] | None = None
 
     async def alive() -> bool:
         return await healthy(mtx, follower, relay.wanted())
@@ -486,13 +756,9 @@ async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> Non
             logger.info("stopped before the CRUD service served the camera-relay areas")
             return
         hooks = await serve_hooks(relay, HOOK_HOST, HOOK_PORT)
-        try:
-            await relay.reconcile_all()
-        except Exception as error:
-            # MediaMTX may still be starting: the follower's first ``ready`` reads again.
-            logger.warning(
-                "camera relay: first reconcile failed (%s: %s)", type(error).__name__, error
-            )
+        # The lease's first step puts the leader's pulls (`Relay.lead`) or the standby path;
+        # each later step retries a reconcile that failed (MediaMTX may still be starting).
+        keeper = asyncio.create_task(_keep_lease(lease, stop))
         follow = ChangeFollower(
             crud,
             f"{BASE}/changes",
@@ -506,10 +772,18 @@ async def run(settings: RelaySettings, stop: asyncio.Event | None = None) -> Non
         logger.info("camera relay running")
         await stop.wait()
     finally:
-        for task in (follower, watcher):
+        for task in (keeper, follower, watcher):
             if task is not None:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        if keeper is not None:
+            try:
+                await lease.release()
+            except Exception as error:
+                # The pulls are deleted first; a lease not released expires in 20 s.
+                logger.warning(
+                    "camera relay: the lease was not released (%s: %s)", type(error).__name__, error
+                )
         # The hooks first, so no hook starts a sender after the senders stop.
         if hooks is not None:
             hooks.close()
