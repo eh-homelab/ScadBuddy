@@ -1247,8 +1247,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   read user `MTX_AUTHINTERNALUSERS_0_*`; the collector `ViewersCollector` reads MediaMTX's path
   list at each scrape into `scadbuddy_camera_viewers`, a `GaugeMetricFamily` that
   `lint-dashboard.sh` reads too; `EdgeSettings`) and
-  `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, two pods: leases,
-  upload before index, handover from the standby's buffer, the disk cap, the clock check
+  `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, three pods: leases,
+  upload before index, handover from a standby's buffer, the disk cap, the clock check
   against the API's `Date` header: uvicorn refreshes it once a second, so a sample is Date + 1 s
   against the middle of the call, ±1 s plus latency; the smallest of the last three samples more
   than 2 s off refuses the start with exit 2 (three samples at start), and later fails
