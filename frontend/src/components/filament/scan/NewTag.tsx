@@ -7,6 +7,8 @@ import { filamentLinks } from '../../../lib/filamentLinks'
 import { DefinedFields } from '../../entities/DefinedFields'
 import { RgbaSwatch } from '../RgbaSwatch'
 import { PhotoButtons, type HeldPhotos } from './PhotoButtons'
+import { TagCandidates } from './TagCandidates'
+import { candidatesOf } from './candidates'
 import { useSpoolFromTag } from './useSpoolFromTag'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -120,7 +122,8 @@ export interface NewTagProps {
 
 /**
  * #7273 screen 3 — a tag no spool holds: what it says, the label photos (held until a spool
- * exists), "Create a spool from this tag" from the read's draft, and a search to bind it to a spool.
+ * exists), the spools it may belong to (#8633), "Create a spool from this tag" from the read's
+ * draft, and a search to bind it to a spool.
  */
 export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagProps) {
   const searchId = useId()
@@ -131,6 +134,8 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
   // #7703 and the kept spool of a failed bind (`made`): the next tap binds it, and makes none.
   const { schema, defined, setDefined, fieldErrors, made, busy: making, error: makeError, create: makeAndBind } = useSpoolFromTag(uid, records, result.draft)
   const busy = binding || making
+  // #8633: the spools core ranks for an unbound Bambu tag.
+  const candidates = useMemo(() => candidatesOf(result), [result])
   const error = bindError ?? makeError
 
   useEffect(() => {
@@ -156,7 +161,7 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
     if (next) onBound(next)
   }
 
-  async function choose(spool: Spool) {
+  async function choose(spool: Pick<Spool, 'id' | 'number'>) {
     setBinding(true)
     setBindError(null)
     try {
@@ -172,6 +177,7 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
     <div className="flex flex-col gap-5">
       {result.decoded ? <DecodedFields decoded={result.decoded} /> : <p className="text-muted-foreground">The tag holds no spool data ScadBuddy can read.</p>}
       <PhotoButtons spool={null} held={held} onHeld={onHeld} />
+      {!made && <TagCandidates candidates={candidates} busy={busy} onChoose={(candidate) => void choose({ id: candidate.spool_id, number: candidate.number })} />}
       {!made && result.draft && <DefinedFields schema={schema} values={defined} onChange={setDefined} errors={fieldErrors} />}
       {made ? (
         <Button type="button" className="h-12 text-base" disabled={busy} onClick={() => void create()}>
