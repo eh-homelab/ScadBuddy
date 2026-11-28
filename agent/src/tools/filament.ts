@@ -2133,13 +2133,17 @@ const tools: Tool[] = [
       'by ScadBuddy: spools with no place first, then the same material, then the nearest colour. ' +
       '`made_from_tags` lists the spools that capture made from RFID tags in the last 24 hours. ScadBuddy refuses a ' +
       'print to a printer that has a row here (422 `unknown_spool_loaded`). To fix a row, ask the user which spool is ' +
-      "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is.",
+      "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is. An empty `material` " +
+      '(`material_reported` false) means that the printer reported no material: the tray is loaded, but nobody ' +
+      'set its type on the printer (#8661).',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,
     routes: [],
-    handler: async (_input, { backend }) =>
-      json(await ok(unknownTrayClient(backend).GET('/api/v1/filament/unknown-trays'), 'list the unknown trays')),
+    handler: async (_input, { backend }) => {
+      const listed = await ok(unknownTrayClient(backend).GET('/api/v1/filament/unknown-trays'), 'list the unknown trays')
+      return json({ ...listed, trays: listed.trays.map((tray) => ({ ...tray, material_reported: Boolean(tray.material) })) })
+    },
   }),
 
   defineTool({

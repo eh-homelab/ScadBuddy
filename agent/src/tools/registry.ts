@@ -345,7 +345,9 @@ export type ToolSpec<S extends z.ZodRawShape> = {
    * `outward` tools stop at the approval gate by default. A tool opts out only when it
    * IS the approval path (`confirm_action`, `sessions_approve` and `sessions_deny`), or
    * when a person's own act on a page approves each call (`nfc_write`, #7273: nothing is
-   * written until the person arms the job on the phone page and taps a tag).
+   * written until the person arms the job on the phone page and taps a tag), or when
+   * another service holds each call for a person's approval (`device_call_confirm`, #8244:
+   * core sends a device's `nfc.write` only once a person approved its pending action).
    */
   approval?: 'required' | 'none'
   /** A human-readable line for the pending action a gated call creates. */

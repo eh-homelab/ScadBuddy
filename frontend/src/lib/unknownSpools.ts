@@ -25,6 +25,9 @@ export function prefillNetWeight(remainPct: number | null | undefined, labelWeig
   return remainPct != null && labelWeightG != null ? Math.round((remainPct * labelWeightG) / 100) : null
 }
 
+/** #8661: what a tray says when the printer reports no material for it (nobody set its type on the printer). */
+export const NO_MATERIAL = 'No material reported'
+
 export const unknownSpoolTitle = (tray: UnknownSpoolTray): string => `Unknown spool in ${tray.printer_name} ${tray.slot}`
 
 /**
