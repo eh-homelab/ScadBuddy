@@ -396,8 +396,8 @@ func (r *Rotator) leaseLost(d *dir) {
 	}
 	slog.Warn("fleetd: core says the config dir's lease or shared use has ended (lease-stale); fleetd stops using it",
 		"config_dir", d.path, "credential", d.st.Lease.CredentialID)
+	// Held authentication failures stay: checkAuth sends them now that the dir holds no lease.
 	d.st.Lease, d.verified, d.history, d.wantRotate = nil, false, nil, false
-	d.authHeld, d.authSince = nil, time.Time{}
 	d.save()
 }
 
@@ -632,7 +632,8 @@ func (r *Rotator) checkAuth(ctx context.Context, d *dir) {
 			r.enqueueEvent(d, b, time.Time{})
 		}
 	}
-	if r.o.NoRotate || d.st.Lease == nil {
+	if r.o.NoRotate || d.st.Lease == nil || held[0].CredentialID != d.st.Lease.CredentialID {
+		// No lease to ask about, or the failures are of a login the dir no longer leases.
 		send()
 		return
 	}

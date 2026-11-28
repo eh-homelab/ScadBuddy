@@ -1104,6 +1104,47 @@ func TestAnAuthFailureOnAWithheldRowIsSentAtOnce(t *testing.T) {
 	}
 }
 
+// An authentication failure held while core is down is still sent, once, when core then says
+// the lease has ended (lease-stale) at a renewal or at a write-back.
+func TestAHeldAuthFailureIsSentWhenTheLeaseIsLost(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		prime func(e *env)
+	}{
+		{"renew", func(e *env) {
+			e.clock.add(RenewEvery)
+			e.core.queue("POST /leases/old/renew", answer{status: 409, reason: "lease-stale"})
+		}},
+		{"write-back", func(e *env) {
+			e.setLogin(`{"accessToken":"old-access-tok-2","refreshToken":"old-refresh-tok-2","accountUuid":"acct-a"}`)
+			e.core.queue("PUT /leases/old", answer{status: 409, reason: "lease-stale"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t, true)
+			r := e.rotator()
+			e.start(r)
+			e.core.queue("POST /leases", answer{status: 503})
+			e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+			r.Step(context.Background(), e.rows())
+			if contains(e.core.keys(), "POST /events") {
+				t.Fatal("the failure was sent before the login was fetched again")
+			}
+			tc.prime(e)
+			r.Step(context.Background(), e.rows())
+			e.clock.add(AuthCheckMax)
+			r.Step(context.Background(), e.rows())
+			ev := e.core.bodies("POST /events")
+			if len(ev) != 1 {
+				t.Fatalf("events sent %d times: %v", len(ev), e.core.keys())
+			}
+			if ev[0].body["credential_id"] != "old" || ev[0].body["entry_uuid"] != limitUUID {
+				t.Errorf("event %v", ev[0].body)
+			}
+		})
+	}
+}
+
 // At rotation core answers the dir's holding with no login: nothing is usable now. fleetd
 // waits until recovers_at and changes nothing.
 func TestRotationToAWithheldRowWaitsForRecoversAt(t *testing.T) {
