@@ -343,7 +343,8 @@ in memory. It reads the content object: one that is there is never written, as
 `store/s3.py` `upload` does not, and one that is not the key's bytes is a 409
 `store_object_mismatch` (only a repair fixes it; Python's `_verified` answers 403 `ref_mismatch`), with nothing indexed (a row that named it stays as it was) and the staging
 object kept, so the commit goes through once the object is repaired. Otherwise it reads the staging
-object into a temporary file (at most one byte past the upload's size), checks its size and SHA-256,
+object into a temporary file (at most one byte past the upload's size; a file it cannot write, such as
+on a full `/tmp`, is 503 `store_busy`, the staging object kept), checks its size and SHA-256,
 and PUTs that file's verified bytes to the content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
 commit of the upload took it) sends it back to the content object. Then it writes the row as
 Python's `BlobIndex.put` does, with `verified_at`, as `mark_verified_in` sets it (`backend/tests/fixtures/blob-upload-vectors.json`,

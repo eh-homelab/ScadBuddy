@@ -13,7 +13,7 @@ import pytest
 
 from scadbuddy.auth.service_credentials import SCOPES, ServiceAuth
 from scadbuddy.core.settings import Settings
-from scadbuddy.crud.client import CrudClient
+from scadbuddy.crud.client import CrudClient, CrudUnavailableError
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.store.api_uploads import (
     BASE,
@@ -274,6 +274,21 @@ async def test_a_full_store_is_refused_as_full(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(StoreFullError):
         await backend.upload("piece", b"bytes", name="n", scope=SCOPE)
     assert direct.sent == []
+    await backend.aclose()
+
+
+async def test_a_begin_that_keeps_failing_fails_the_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 5xx past the begin's budget is no refusal: the upload fails, and its activity is
+    retried, rather than the blob going up with the keys. Only a refusal, a missing route
+    or a stale credential sends it there."""
+    core, direct = Core(), Direct(monkeypatch)
+    core.begin_answers = [problem(503, "store_unavailable") for _ in range(20)]
+    backend = ApiUploadS3Backend(SETTINGS, uploads(core))
+    with pytest.raises(CrudUnavailableError):
+        await backend.upload("piece", b"bytes", name="n", scope=SCOPE)
+    assert direct.sent == [] and core.puts == []
     await backend.aclose()
 
 

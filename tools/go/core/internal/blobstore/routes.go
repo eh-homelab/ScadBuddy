@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -501,13 +502,21 @@ func (b *Blobs) spoolStaging(ctx context.Context, s3 *S3, staging string, t tick
 	}
 	file, err := os.CreateTemp("", "blob-commit-*")
 	if err != nil {
-		return nil, false, err
+		// A full or broken /tmp passes: a 503 the caller sends again, never a bare 500.
+		slog.WarnContext(ctx, "could not spool an upload's staging object", "err", err)
+		return nil, false, busy("core had no room to spool the upload; commit it again")
 	}
 	if _, err = io.Copy(file, rc); err != nil {
 		_ = file.Close()
 		_ = os.Remove(file.Name())
-		if errors.Is(err, ErrBlobMismatch) {
+		var pathErr *fs.PathError
+		switch {
+		case errors.Is(err, ErrBlobMismatch):
 			return nil, false, err
+		case errors.As(err, &pathErr):
+			// The spool's write failed (a full /tmp), not the store's read.
+			slog.WarnContext(ctx, "could not spool an upload's staging object", "err", err)
+			return nil, false, busy("core had no room to spool the upload; commit it again")
 		}
 		return nil, false, storeFailed(ctx, err)
 	}

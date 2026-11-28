@@ -643,6 +643,31 @@ func TestAPieceIsCommittedThroughASpooledFile(t *testing.T) {
 	}
 }
 
+// A commit that cannot spool (a full or missing /tmp) is a 503 store_busy the caller sends
+// again, never a bare 500, and it keeps the staging object for that commit.
+func TestACommitWithNoRoomToSpoolIsBusy(t *testing.T) {
+	h := newHarness(t)
+	body := []byte("the piece")
+	ticket := ask(body)
+	ticket["kind"] = "piece"
+	_, upload := h.post("/uploads", core, ticket)
+	if got := put(t, upload, body); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil)
+	if status != http.StatusServiceUnavailable || got["reason"] != "store_busy" {
+		t.Fatal(status, got)
+	}
+	if len(h.stagingKeys()) != 1 {
+		t.Fatal("a commit that could not spool removed the staging object")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	if status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil); status != http.StatusOK {
+		t.Fatal(status, got)
+	}
+}
+
 // A staging object of more bytes than the upload asked for is refused, and its spool is
 // removed; the staging object stays for the staging sweep.
 func TestALongerStagingObjectIsRefused(t *testing.T) {

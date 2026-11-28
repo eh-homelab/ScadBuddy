@@ -1133,22 +1133,29 @@ async def run_worker(
         remote = crud.blocking()
         jobs = RemoteJobProjection(remote)
         try:
-            # Off the loop, as the API's boot seeds its libraries: the seed copies trees.
-            deps, store = await asyncio.to_thread(
-                build_worker_deps,
-                settings,
-                source,
-                current,
-                jobs=jobs,
-                refs=RemoteBlobRefs(remote),
-                geometry=RemoteGeometryIndex(remote),
-                index=RemoteBlobIndex(remote),
-                assets=RemoteAssetRows(remote),
-                leases=RemoteCheckoutLeases(remote),
-                slots=RemoteInstallSlots(remote),
-                metrics=metrics,
-                blob_uploads=render_uploads(settings, crud),
-            )
+            blob_uploads = render_uploads(settings, crud)
+            try:
+                # Off the loop, as the API's boot seeds its libraries: the seed copies trees.
+                deps, store = await asyncio.to_thread(
+                    build_worker_deps,
+                    settings,
+                    source,
+                    current,
+                    jobs=jobs,
+                    refs=RemoteBlobRefs(remote),
+                    geometry=RemoteGeometryIndex(remote),
+                    index=RemoteBlobIndex(remote),
+                    assets=RemoteAssetRows(remote),
+                    leases=RemoteCheckoutLeases(remote),
+                    slots=RemoteInstallSlots(remote),
+                    metrics=metrics,
+                    blob_uploads=blob_uploads,
+                )
+            except BaseException:
+                # No store took the client, so none closes it (`ApiUploadS3Backend.aclose`).
+                if blob_uploads is not None:
+                    await blob_uploads.aclose()
+                raise
             await _serve_render(settings, deps, store, stop, stop_now, health_port, client)
         finally:
             jobs.close()
