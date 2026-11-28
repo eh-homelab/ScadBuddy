@@ -69,3 +69,37 @@ it('says so when this ScadBuddy does not serve the devices routes', async () => 
   expect(await screen.findByText('This ScadBuddy does not have devices yet.')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Add a device' })).not.toBeInTheDocument()
 })
+
+it('turns flow questions off for one phone', async () => {
+  const sent: unknown[] = []
+  server.use(
+    http.patch('*/api/v1/devices/:id', async ({ request, params }) => {
+      const body = (await request.json()) as Record<string, unknown>
+      sent.push({ id: params.id, ...body })
+      return HttpResponse.json({ ...PHONE, tasks_enabled: false })
+    }),
+  )
+  const { user } = renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  const toggle = within(phone).getByRole('switch', { name: 'Flow questions' })
+  expect(toggle).toBeChecked()
+  expect(within(phone).getByLabelText('Only these places (empty: all)')).toHaveValue('')
+  await user.click(toggle)
+  expect(await within(phone).findByText('Flow questions are off.')).toBeInTheDocument()
+  expect(toggle).not.toBeChecked()
+  expect(within(phone).queryByLabelText('Only these places (empty: all)')).not.toBeInTheDocument()
+  // The other phone keeps its own.
+  const old = await row(OLD_PHONE.name)
+  expect(within(old).getByRole('switch', { name: 'Flow questions' })).toBeChecked()
+  expect(sent).toEqual([{ id: PHONE.id, tasks_enabled: false }])
+})
+
+it('saves the places a phone follows', async () => {
+  const { user } = renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  const places = within(phone).getByLabelText('Only these places (empty: all)')
+  await user.type(places, 'L-7, Bench,, L-7')
+  await user.click(within(phone).getByRole('button', { name: 'Save places' }))
+  expect(await within(phone).findByText('Places saved.')).toBeInTheDocument()
+  expect(places).toHaveValue('L-7, Bench')
+})

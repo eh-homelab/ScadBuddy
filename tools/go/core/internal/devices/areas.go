@@ -200,6 +200,7 @@ func (s *Store) Public() []auth.Public {
 		person("POST", "/api/v1/devices/pairings", s.pairing, bodyMax, false),
 		person("GET", "/api/v1/devices", s.list, 0, false),
 		person("DELETE", "/api/v1/devices/{id}", s.revoke, 0, false),
+		person("PATCH", "/api/v1/devices/{id}", s.patch, bodyMax, false),
 		person("POST", "/api/v1/devices/{id}/calls", s.call, bodyMax, false),
 		person("GET", "/api/v1/devices/calls/{id}", s.getCall, 0, false),
 		person("POST", "/api/v1/devices/calls/{id}/confirm", s.confirm, 0, false),

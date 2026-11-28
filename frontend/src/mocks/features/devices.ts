@@ -23,6 +23,8 @@ export const PHONE: Device = {
   online: true,
   expires_at: '2026-11-27T10:59:40Z',
   hard_cap_at: '2026-12-27T08:00:00Z',
+  tasks_enabled: true,
+  places: [],
 }
 
 export const OLD_PHONE: Device = {
@@ -36,6 +38,8 @@ export const OLD_PHONE: Device = {
   online: false,
   expires_at: '2026-11-26T19:12:00Z',
   hard_cap_at: '2026-12-20T08:00:00Z',
+  tasks_enabled: true,
+  places: [],
 }
 
 /** The UID of the mock tag `nfc.read` reads: the spec's Bambu spool. */
@@ -127,6 +131,17 @@ export const handlers = [
     const before = devices.length
     devices = devices.filter((one) => one.id !== params.id)
     return devices.length < before ? new HttpResponse(null, { status: 204 }) : problem(404, 'No such device')
+  }),
+
+  // #8574 — core's `list.go` `patch`: the owner's switch and places; a field left out stays.
+  http.patch(`${BASE}/:id`, async ({ params, request }) => {
+    const device = devices.find((one) => one.id === params.id)
+    if (!device) return problem(404, 'No such device')
+    const body = (await request.json()) as { tasks_enabled?: boolean; places?: string[] }
+    if (body.places && (body.places.length > 20 || body.places.some((p) => !p.trim() || p.length > 100))) return problem(422, 'A place is 1 to 100 characters')
+    if (body.tasks_enabled !== undefined) device.tasks_enabled = body.tasks_enabled
+    if (body.places) device.places = [...new Set(body.places.map((p) => p.trim()))]
+    return HttpResponse.json(device)
   }),
 
   http.post(`${BASE}/:id/calls`, async ({ params, request }) => {
