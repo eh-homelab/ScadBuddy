@@ -3,6 +3,7 @@ package tagreads
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -274,9 +275,17 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 		deviceBlob = row.scan.deviceBlob
 		// A share lock on the read: the retention sweep's delete of its call waits for this
 		// transaction, so the hold below is in place before the call's hold goes. A read the
-		// sweep took already locks nothing, and the hold is still written.
-		if _, err := tx.Exec(ctx, "SELECT 1 FROM device_reads WHERE id = $1::uuid FOR SHARE", row.scan.deviceRead); err != nil {
+		// sweep took already locks nothing: its blob is held by nothing and can go in the blob
+		// store's next sweep, so the row is written without that hold. A tag read is not
+		// refused here, as a code scan is, because Python has already recorded the read.
+		tag, err := tx.Exec(ctx, "SELECT 1 FROM device_reads WHERE id = $1::uuid FOR SHARE", row.scan.deviceRead)
+		if err != nil {
 			return "", err
+		}
+		if tag.RowsAffected() == 0 {
+			slog.WarnContext(ctx, "a tag read's device read was deleted by its retention; the row holds no blob of it",
+				"device_read", row.scan.deviceRead)
+			deviceBlob = nil
 		}
 	}
 	var id string

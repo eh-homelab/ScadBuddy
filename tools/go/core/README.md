@@ -748,14 +748,16 @@ the transaction that writes the row (a second post of the read adds no second ho
 photo as (`code_scan`, its id). Each takes a share lock on the `device_reads` row before it
 writes that hold, in the same transaction, so a sweep that deletes the call waits until the hold
 is in place. A code scan whose read the sweep took first is a 404 `read_not_found` and writes no
-row. Neither has a foreign key to `device_reads`: a history row keeps
-its `device_read_id` as a plain record.
+row. A tag read in that case writes its history row without a hold of the read's blob, because
+Python has already recorded the read. Neither has a foreign key to `device_reads`: a history row
+keeps its `device_read_id` as a plain record.
 
 The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,
 both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). Core keeps the
-Temporal Schedule `scadbuddy-device-retention-<queue>`: every hour, overlap `SKIP`, made (and run
-once) at the first start, brought to the build's spec and action at each start after that; an
-operator's pause stays. A try that fails is tried again 3 times, 10 s to 2 min apart; the next
+Temporal Schedule `scadbuddy-device-retention-<queue>`, one per queue name: every hour, overlap
+`SKIP`, made (and run once) at the first start with that queue name, a test's queue as well as
+prod's, brought to the build's spec and action at each start after that; an operator's pause
+stays. A try that fails is tried again 3 times, 10 s to 2 min apart; the next
 tick is the last retry. Both need the area `devices` and `SCADBUDDY_TEMPORAL_ADDRESS`; without
 the address core logs that the retention does not run.
 

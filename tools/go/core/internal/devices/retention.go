@@ -82,7 +82,10 @@ type Swept struct {
 
 // sweepBatch deletes at most $2 calls that ended before $1 (or are still open with a deadline
 // before $1), their reads and their holds. A call another transaction holds locked (one being
-// ended now) is skipped: the next sweep takes it.
+// ended now) is skipped: the next sweep takes it. The reads CTE counts the reads in the
+// statement's snapshot on purpose: the reads go by the call's ON DELETE CASCADE, which no
+// RETURNING can see, and a read that waits for a consumer's FOR SHARE lock is still deleted
+// and counted.
 const sweepBatch = `WITH old AS (
 	SELECT id FROM device_calls
 	WHERE (ended_at IS NOT NULL AND ended_at < $1) OR (outcome IS NULL AND deadline < $1)

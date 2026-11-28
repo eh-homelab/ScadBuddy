@@ -1,10 +1,13 @@
 package tagreads
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -93,6 +96,75 @@ func TestARetriedDeviceTagReadHoldsOnce(t *testing.T) {
 	}
 	if got := h.one("SELECT count(*) FROM filament_tag_reads WHERE device_read_id = $1::uuid", read); got != int64(1) {
 		t.Errorf("%v history rows", got)
+	}
+}
+
+// A tag read from a device read waits for a retention sweep that is deleting the read's call
+// (its share lock on the read). When the sweep commits first, the history row is written
+// without a hold of the read's blob, which nothing else holds now.
+func TestADeviceTagReadAfterTheSweepHoldsNoBlobOfTheRead(t *testing.T) {
+	h := newHarness(t)
+	h.who = ada
+	ctx := context.Background()
+	read := h.deviceDump(ada.Principal, map[string]any{"uid": "04A1B2C3D4E5F6", "tech": "IsoDep",
+		"blocks": []any{}, "records": []any{}})
+	tag := h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', '04A1B2C3D4E5F6') RETURNING id::text")
+	h.py.answer = `{"tag":{"id":"` + tag.(string) + `"},"spool":null,"decoded":null,"draft":null,"next":"bind_or_create"}`
+	key, call := h.deviceReadHeld(read)
+	tx, err := h.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // a no-op after the commit
+	if _, err := tx.Exec(ctx, "DELETE FROM blob_refs WHERE holder_kind = 'device_call' AND holder_id = $1", call); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "DELETE FROM device_calls WHERE id = $1::uuid", call); err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		status int
+		body   map[string]any
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		raw, _ := json.Marshal(map[string]any{"read_id": read})
+		res, err := http.Post(h.url, "application/json", bytes.NewReader(raw))
+		if err != nil {
+			done <- answer{err: err}
+			return
+		}
+		defer res.Body.Close()
+		var body map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&body)
+		done <- answer{status: res.StatusCode, body: body}
+	}()
+	for deadline := time.Now().Add(20 * time.Second); ; {
+		waiting := h.one(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '%FOR SHARE%'`)
+		if waiting != int64(0) {
+			break
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("the tag read did not wait for the sweep: %d %v %v", got.status, got.body, got.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the tag read never waited on the device read's lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if got.err != nil || got.status != http.StatusOK || got.body["tag_read_id"] == nil {
+		t.Fatalf("%d %v %v", got.status, got.body, got.err)
+	}
+	if n := h.one("SELECT count(*) FROM blob_refs WHERE key = $1", key); n != int64(0) {
+		t.Errorf("the swept read's blob has %v holds", n)
 	}
 }
 
