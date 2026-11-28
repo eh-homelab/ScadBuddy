@@ -1,4 +1,5 @@
 import { AnswerersPicker } from '../../../components/flows/AnswerersPicker'
+import { SwitchField } from '../../../components/settings/form'
 import { FieldRow } from '../controls'
 import { docOf } from '../fields'
 import { SavedSection } from '../formParts'
@@ -28,6 +29,15 @@ export function Component() {
           id="flow-answerers-who"
           rules={rules}
           onChange={(next) => setField('flow_answerers', answerersValue(next))}
+        />
+      </FieldRow>
+      {/* #8574 — a paired phone answers as its owner; each phone has its own switch on Devices. */}
+      <FieldRow id="setting-device_task_answers" {...docOf(form.settings, 'device_task_answers')} error={errors.device_task_answers}>
+        <SwitchField
+          id="setting-device_task_answers"
+          label="Let paired phones answer"
+          checked={value('device_task_answers') === 'true'}
+          onCheckedChange={(checked) => setField('device_task_answers', checked ? 'true' : 'false')}
         />
       </FieldRow>
     </SavedSection>

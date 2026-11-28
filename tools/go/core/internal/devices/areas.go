@@ -88,6 +88,12 @@ type Store struct {
 	// Delegates are the service callers that may call a device for a person they name
 	// (SCADBUDDY_DEVICE_DELEGATES). A credential whose scopes hold DelegateScope may too.
 	Delegates []string
+	// Upstream is the Python API, which a device's task answer and photo go to (#8574); nil,
+	// they answer 503.
+	Upstream http.Handler
+	// Decode is the code texts a photo holds, or why it could not be read: scan.Codes, which
+	// main.go gives (area scan imports this package). Nil, a task scan of a photo answers 503.
+	Decode func(ctx context.Context, body []byte) ([]string, string)
 }
 
 // DelegateScope is the service scope that grants calling a device on a person's behalf.
@@ -166,12 +172,6 @@ func (s *Store) after(d time.Duration, f func()) {
 // lookupEnv is the process's environment, which the area and the blob store read.
 var lookupEnv = os.LookupEnv
 
-// Routes are the area's public routes (main.go publicPackages).
-func Routes(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public {
-	s := New(pool, keys, blobstore.New(pool, keys, lookupEnv, nil), lookupEnv)
-	return map[string][]auth.Public{Area: s.Public()}
-}
-
 // Public are s's routes.
 func (s *Store) Public() []auth.Public {
 	person := func(method, path string, handle func(*http.Request) (any, error), maxBody int64, scriptless bool) auth.Public {
@@ -200,6 +200,7 @@ func (s *Store) Public() []auth.Public {
 		person("POST", "/api/v1/devices/pairings", s.pairing, bodyMax, false),
 		person("GET", "/api/v1/devices", s.list, 0, false),
 		person("DELETE", "/api/v1/devices/{id}", s.revoke, 0, false),
+		person("PATCH", "/api/v1/devices/{id}", s.patch, bodyMax, false),
 		person("POST", "/api/v1/devices/{id}/calls", s.call, bodyMax, false),
 		person("GET", "/api/v1/devices/calls/{id}", s.getCall, 0, false),
 		person("POST", "/api/v1/devices/calls/{id}/confirm", s.confirm, 0, false),
@@ -210,11 +211,18 @@ func (s *Store) Public() []auth.Public {
 			Route:   auth.Route{Class: "public", Template: "/api/v1/devices/pairings/{code}/claim"},
 			Handler: crud.Serve(s.claim, bodyMax),
 		},
-		device("POST", "/api/v1/devices/heartbeat", s.heartbeat, 0),
+		device("POST", "/api/v1/devices/heartbeat", s.heartbeat, 1<<10),
 		device("POST", "/api/v1/devices/calls/{id}/events", s.events, 16<<10),
 		device("POST", "/api/v1/devices/calls/{id}/result", s.result, bodyMax),
 		device("GET", "/api/v1/devices/calls/open", s.openCalls, 0),
 		device("POST", "/api/v1/devices/uploads", s.upload, blobstore.Kinds["scan_image"]),
+		// The task routes (#8574): Exact paths, the ids in the query.
+		device("GET", "/api/v1/devices/tasks", s.tasks, 0),
+		device("GET", "/api/v1/devices/task", s.task, 0),
+		device("POST", "/api/v1/devices/task-answer", s.taskAnswer, answerBodyMax),
+		device("POST", "/api/v1/devices/task-photo", s.taskPhoto, photoMax),
+		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
+		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
 	}
 }
 

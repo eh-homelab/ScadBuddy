@@ -8,10 +8,11 @@ import { trayPlace } from '../../lib/filaments'
 import { isTyping } from '../../lib/isTyping'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolColour, spoolName } from '../../lib/filamentColour'
-import { readPickerFilters, writePickerFilters, type PickerFilters } from '../../lib/filamentPickerFilters'
+import { choicesOf, chosenOf, readPickerFilters, writePickerFilters, type PickerFilters } from '../../lib/filamentPickerFilters'
 import { loadKindPropertyTexts } from '../entities/api'
 import { loadTypeSkus, matchesSearch, namesNumber, parseSearch, spoolSearchDoc, traysBySpool, typeSearchDoc, type PropertyText } from '../../lib/filamentSearch'
 import { ClearSwatch, Swatch } from '../print/Swatch'
+import { FilterChips } from './FilterChips'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
@@ -136,10 +137,8 @@ function QuickFindList({ onDone }: { onDone: () => void }) {
     if (!data) return null
     const typeCodes = new Map(data.types.map((type) => [type.id, type.code]))
     const materialOfType = (type: SpoolType) => data.names.get(type.material_id) ?? null
-    const materials = [
-      ...new Set([...data.spools.map((row) => row.spool.names?.material ?? null), ...data.types.map(materialOfType)].filter((m): m is string => m !== null)),
-    ].sort((a, b) => a.localeCompare(b))
-    const material = filters.material !== null && materials.includes(filters.material) ? filters.material : null
+    const materials = choicesOf([...data.spools.map((row) => row.spool.names?.material), ...data.types.map(materialOfType)])
+    const material = chosenOf(filters.material, materials)
     const anyLoaded = data.spools.some((row) => row.loaded)
     const loadedOnly = anyLoaded && filters.loadedOnly
     const loadedTypes = new Set(data.spools.flatMap((row) => (row.loaded && row.spool.type_id ? [row.spool.type_id] : [])))
@@ -182,20 +181,7 @@ function QuickFindList({ onDone }: { onDone: () => void }) {
       {view && (view.materials.length > 1 || view.anyLoaded) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-2 py-1.5">
           {view.materials.length > 1 && (
-            <div role="group" aria-label="Material" className="flex flex-wrap gap-1">
-              {[null, ...view.materials].map((choice) => (
-                <Button
-                  key={choice ?? ''}
-                  type="button"
-                  size="xs"
-                  variant={choice === view.material ? 'secondary' : 'ghost'}
-                  aria-pressed={choice === view.material}
-                  onClick={() => setFilter({ material: choice })}
-                >
-                  {choice ?? 'All'}
-                </Button>
-              ))}
-            </div>
+            <FilterChips label="Material" choices={view.materials} value={view.material} onChange={(choice) => setFilter({ material: choice })} />
           )}
           {view.anyLoaded && (
             <Label className="ml-auto cursor-pointer text-xs font-normal text-muted-foreground">

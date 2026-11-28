@@ -27,10 +27,25 @@ export interface Device {
   last_seen_at: string | null
   /** `last_seen_at` is under 75 s old and the device is not revoked. */
   online: boolean
+  /**
+   * #8574 — online, and its last foreground heartbeat is under 75 s old: a call goes only to a
+   * device in front. Online but not in front, the app listens behind and gets no call (409).
+   */
+  in_front: boolean
   /** The token's idle expiry: each device request moves it to now + 1 hour. */
   expires_at: string | null
   /** The pairing ends here, whatever its use. */
   hard_cap_at: string | null
+  /** #8574 — whether the phone may read and answer its owner's flow questions. */
+  tasks_enabled: boolean
+  /** #8574 — the task places it follows; empty is every place. */
+  places: string[]
+}
+
+/** #8574 — `PATCH /devices/{id}`: a field left out stays. */
+export interface DevicePatch {
+  tasks_enabled?: boolean
+  places?: string[]
 }
 
 export interface Pairing {
@@ -116,6 +131,9 @@ export const listDevices = () => request<{ devices: Device[] }>('/devices')
 export const createPairing = () => request<Pairing>('/devices/pairings', { method: 'POST' })
 
 export const revokeDevice = (id: string) => request<void>(`/devices/${seg(id)}`, { method: 'DELETE' })
+
+export const patchDevice = (id: string, patch: DevicePatch) =>
+  request<Device>(`/devices/${seg(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
 
 /** The device is not online: no pod holds its socket (409). */
 export class DeviceOfflineError extends Error {
