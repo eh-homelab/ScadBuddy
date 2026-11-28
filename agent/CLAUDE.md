@@ -405,6 +405,18 @@ opens every one and seals it again byte for byte).
     dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code
     of `RESOLVE_CODES`, #8489), and a 404 with no code says the area `unknown-trays` is off.
     Tests: `test/filament.test.ts`.
+  - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
+    `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
+    (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
+    (`tools/go/core/internal/devices`) through `src/api/devices.ts`, whose types are written by
+    hand. Each request names the person in `on_behalf_of` (core's delegate rule): the
+    signed-in principal `user:…`, or `anonymous` for the signed-out `browser` user; any other
+    principal (an /mcp token or OIDC client) owns no device and is refused. A
+    call posts with `wait=true` and answers its result and events, and a read as a pointer
+    (`blob_key`, `media_type`), never its bytes. Core holds an assistant's `nfc.write` for a
+    person's approval and answers `pending_action_id`; `device_call_confirm` sends it once
+    approved, so the agent's gate asks for no second approval. `args_too_large` is 413 before
+    #8384 and 422 after it. Tests: `test/devices.test.ts`.
   - Data: the agent has no database ("Database access" above); the API owns the `ai_*`
     tables and applies their migrations (#5299 D6). The tests make their schemas with
     `test/support/migrations.ts` (`test/support/postgres.ts` `migrateSchema`), and
