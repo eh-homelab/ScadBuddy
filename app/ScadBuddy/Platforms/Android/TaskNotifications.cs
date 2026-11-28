@@ -79,6 +79,8 @@ static class TaskNotifications
 			.SetContentTitle(task.Title)
 			.SetContentIntent(Open(context, task.Id))
 			.SetAutoCancel(true)
+			// A repost (the service's start, a granted permission) never alerts again.
+			.SetOnlyAlertOnce(true)
 			.SetCategory(Notification.CategoryReminder)
 			.SetVisibility(NotificationVisibility.Private)
 			.SetPublicVersion(publicVersion);
@@ -96,7 +98,9 @@ static class TaskNotifications
 	/// <summary>Asks for POST_NOTIFICATIONS once a task wanted it, when an activity is in front.</summary>
 	public static async Task AskIfWaiting()
 	{
-		if (!askWaiting || asked || Platform.CurrentActivity is null) return;
+		// Only from a resumed activity: an activity behind may never show the request, and a
+		// request never answered would stop every later ask in this process.
+		if (!askWaiting || asked || !MainActivity.InFront || Platform.CurrentActivity is null) return;
 		asked = true;
 		try
 		{

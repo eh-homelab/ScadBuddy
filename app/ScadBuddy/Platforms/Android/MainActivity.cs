@@ -25,9 +25,19 @@ public class MainActivity : MauiAppCompatActivity
 		DeepLink.RaiseTask(TaskOf(intent));
 	}
 
+	/// <summary>Whether this activity is resumed: the permission request is made only then.</summary>
+	public static bool InFront { get; private set; }
+
+	protected override void OnPause()
+	{
+		InFront = false;
+		base.OnPause();
+	}
+
 	protected override async void OnResume()
 	{
 		base.OnResume();
+		InFront = true;
 		// The service keeps the questions coming with the app behind (#8574): it starts from the
 		// front only, so each resume starts it again after Android stopped it (its daily limit).
 		if (await DeviceLink.Instance.Paired()) TaskService.Start(this);

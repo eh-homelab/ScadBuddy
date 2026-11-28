@@ -86,7 +86,7 @@ sealed class TaskPage : ContentPage
 			following = true;
 			TaskInbox.Instance.Left += OnLeft;
 		}
-		if (left && !sending) _ = Close("Someone already answered this question.");
+		if (left && !sending) _ = Close(LeftReason());
 	}
 
 	protected override void OnDisappearing()
@@ -109,10 +109,16 @@ sealed class TaskPage : ContentPage
 	// reader, the camera), the page closes when it appears again.
 	void OnLeft(string id)
 	{
-		if (id != task.Id || sending) return;
+		if (id != task.Id) return;
 		left = true;
-		if (visible) MainThread.BeginInvokeOnMainThread(async () => await Close("Someone already answered this question."));
+		// While sending, the reply decides (Send closes after a failed send).
+		if (visible && !sending) MainThread.BeginInvokeOnMainThread(async () => await Close(LeftReason()));
 	}
+
+	// Why the task left: turned off for this phone, else answered elsewhere.
+	static string LeftReason() => TaskInbox.Instance.Off
+		? "Flow questions are turned off for this phone. Turn them on for it on ScadBuddy's Devices page."
+		: "Someone already answered this question.";
 
 	async Task Close(string? why)
 	{
@@ -181,6 +187,8 @@ sealed class TaskPage : ContentPage
 			send.IsEnabled = true;
 			send.Text = label;
 		}
+		// The task left while the answer was on its way and the answer did not land.
+		if (left && !closed) await Close(LeftReason());
 	}
 
 	void Form(string? text)

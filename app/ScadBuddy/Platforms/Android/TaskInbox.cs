@@ -102,8 +102,19 @@ public sealed class TaskInbox
 		finally { reading.Release(); }
 	}
 
-	/// <summary>A task.changed frame: the task is read again, or dropped when it is not open.</summary>
+	/// <summary>
+	/// A task.changed frame: the task is read again, or dropped when it is not open. It waits
+	/// for a running <see cref="Reload"/>, whose list was read before the change, so the reload
+	/// never drops a task the change just added (and its notification with it).
+	/// </summary>
 	public async Task OnChange(string id, string state)
+	{
+		await reading.WaitAsync();
+		try { await Change(id, state); }
+		finally { reading.Release(); }
+	}
+
+	async Task Change(string id, string state)
 	{
 		if (state != "open")
 		{
