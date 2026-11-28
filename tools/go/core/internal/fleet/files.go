@@ -5,10 +5,12 @@ package fleet
 // beside them (pasted uploads, pastes, scratchpad and task outputs) to the blob store, in plain
 // text, at readable keys, so a consumer reads the bucket as it is:
 //
-//	fleet/transcripts/<session>/<generation>/<offset, 20 digits>.jsonl
-//	fleet/transcripts/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl
-//	fleet/files/<session>/<path>
+//	fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl
+//	fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl
+//	fleet/sessions/<session>/files/<path>
 //
+// Everything of one session is under one prefix, fleet/sessions/<session>/, so deleting or
+// exporting a session is one prefix, and the whole feature is fleet/sessions/.
 // Each transcript chunk ends on a line, so each object is JSONL of its own. Core keeps where
 // each file's upload stands (fleet_session_files) and each chunk's SHA-256 and size
 // (fleet_session_file_chunks), and checks each commit against them.
@@ -19,6 +21,11 @@ package fleet
 // access token of scope `transcripts`), or a service that person granted
 // (fleet_transcript_grants). Nobody else: not the agent, not the fleet chat server, unless
 // granted.
+//
+// Uploads are off by default: the setting fleet_session_files_upload (a row of `settings`,
+// written by the API; core/setting_docs.py) turns them on. Core reads it on every upload and
+// commit and refuses both with 409 uploads-off while it is not true, so turning it off stops
+// uploads at once. fleetd reads it at start from GET …/fleet-rotator/settings.
 
 import (
 	"context"
@@ -89,19 +96,14 @@ func kindOf(path string) string {
 }
 
 // ChunkName is a transcript chunk's key, readable and in offset order when listed:
-// fleet/transcripts/<session>/[subagents/agent-<id>/]<generation>/<offset, 20 digits>.jsonl.
+// fleet/sessions/<session>/{transcript|subagents/agent-<id>}/<generation>/<offset, 20 digits>.jsonl.
 func ChunkName(session, path string, generation, offset int64) string {
 	dir := strings.TrimSuffix(path, ".jsonl")
-	if dir == "transcript" {
-		dir = ""
-	} else {
-		dir += "/"
-	}
-	return fmt.Sprintf("fleet/transcripts/%s/%s%d/%020d.jsonl", session, dir, generation, offset)
+	return fmt.Sprintf("fleet/sessions/%s/%s/%d/%020d.jsonl", session, dir, generation, offset)
 }
 
-// FileName is a session file's key: fleet/files/<session>/<path>.
-func FileName(session, path string) string { return "fleet/files/" + session + "/" + path }
+// FileName is a session file's key: fleet/sessions/<session>/files/<path>.
+func FileName(session, path string) string { return "fleet/sessions/" + session + "/files/" + path }
 
 // Files serves the area.
 type Files struct {
@@ -109,10 +111,50 @@ type Files struct {
 	Blobs *blobstore.Blobs
 }
 
+// UploadSetting is the setting that turns session-file uploads on. No row, or any value but
+// true, is off.
+const UploadSetting = "fleet_session_files_upload"
+
+// uploadsOn reads UploadSetting now, never from a cache.
+func uploadsOn(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}) (bool, error) {
+	var on bool
+	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE name = $1 AND value = 'true'::jsonb)`,
+		UploadSetting).Scan(&on)
+	return on, err
+}
+
+// refuseWhileOff is the 409 uploads-off of an upload or a commit while UploadSetting is off.
+func (f *Files) refuseWhileOff(ctx context.Context) error {
+	on, err := uploadsOn(ctx, f.Pool)
+	if err != nil {
+		return err
+	}
+	if !on {
+		return httpx.WithReason(http.StatusConflict,
+			"session-file uploads are off: the setting fleet_session_files_upload is not on", "uploads-off")
+	}
+	return nil
+}
+
+// settings answers fleetd what it reads at start: {session_files_upload}, and nothing else.
+func (f *Files) settings(r *http.Request, _ crud.Params) (any, error) {
+	if _, err := ownerOf(r); err != nil {
+		return nil, err
+	}
+	on, err := uploadsOn(r.Context(), f.Pool)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"session_files_upload": on}, nil
+}
+
 // Writes are caller fleet-rotator's routes, under /api/v1/internal/crud/fleet-rotator. They
 // take a `fleet` token too (crud.Router.AddForToken). None answers a byte of a file.
 func (f *Files) Writes() []crud.Route {
 	return []crud.Route{
+		{Method: "GET", Path: "/settings", Handle: f.settings},
 		{Method: "GET", Path: "/machines/{machine_id}/files", Handle: f.states},
 		{Method: "POST", Path: "/machines/{machine_id}/sessions/{session_id}/files/uploads",
 			Handle: f.begin, MaxBody: filesBodyMax},
@@ -383,6 +425,9 @@ func wrongKind() error {
 // file's is {path, media_type, size, sha256}: recorded when core holds those bytes already.
 // The answer is {recorded, file} or {recorded: false, upload}.
 func (f *Files) begin(r *http.Request, p crud.Params) (any, error) {
+	if err := f.refuseWhileOff(r.Context()); err != nil {
+		return nil, err
+	}
 	b, err := crud.ReadBody(r, "path", "media_type", "generation", "offset", "size", "sha256")
 	if err != nil {
 		return nil, err
@@ -457,6 +502,9 @@ func (f *Files) begin(r *http.Request, p crud.Params) (any, error) {
 // {generation, offset}, idempotent there; a file's as the file's bytes now. It answers the
 // file's state. The size and SHA-256 are the upload's, which the store checked.
 func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
+	if err := f.refuseWhileOff(r.Context()); err != nil {
+		return nil, err
+	}
 	b, err := crud.ReadBody(r, "path", "generation", "offset", "upload_id")
 	if err != nil {
 		return nil, err

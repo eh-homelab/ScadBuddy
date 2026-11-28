@@ -30,8 +30,10 @@ ALTER TABLE fleet_session_hosts ADD COLUMN archived_by text;
 -- change. A transcript that shrank or was rewritten starts a new generation at 0; the old
 -- chunks stay. The row is the session's, not a machine's: a session moves between machines,
 -- and `machine_id` is the machine that wrote it last. The bytes are plain text in the bucket,
--- at readable keys (`fleet/transcripts/<session>/<generation>/<offset>.jsonl`,
--- `fleet/files/<session>/<path>`).
+-- at readable keys, one prefix per session
+-- (`fleet/sessions/<session>/transcript/<generation>/<offset>.jsonl`,
+-- `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl`,
+-- `fleet/sessions/<session>/files/<path>`).
 CREATE TABLE fleet_session_files (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     session_id uuid NOT NULL REFERENCES fleet_agents ON DELETE CASCADE,

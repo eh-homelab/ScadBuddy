@@ -355,15 +355,18 @@ of another principal is refused that session, its rows and its files, 403
 Area `fleet-files` † (`internal/fleet/files.go`) holds every Claude Code session's transcript and
 the files beside it, which fleetd uploads. **The bytes are stored in plain text** in the blob
 store's bucket, at readable keys, so a consumer reads the bucket as it is (for example DuckDB's
-`read_json_auto('s3://<bucket>/<prefix>/fleet/transcripts/<session>/**/*.jsonl')`). Anyone who can
+`read_json_auto('s3://<bucket>/<prefix>/fleet/sessions/<session>/transcript/**/*.jsonl')` for one
+session, `…/fleet/sessions/*/transcript/**/*.jsonl` for all). Everything of one session is under one
+prefix, `fleet/sessions/<session>/`, so deleting or exporting a session is one prefix, and the
+whole feature is `fleet/sessions/`. Anyone who can
 read the bucket, or who holds a presigned URL of an object, reads them, and they may hold secrets
 from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provider's.
 
 | Path in a session | Kind | Object key, under the store's prefix |
 |---|---|---|
-| `transcript.jsonl` | transcript | `fleet/transcripts/<session>/<generation>/<offset, 20 digits>.jsonl` |
-| `subagents/agent-<id>.jsonl` | transcript | `fleet/transcripts/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
-| `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/files/<session>/<path>` |
+| `transcript.jsonl` | transcript | `fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl` |
+| `subagents/agent-<id>.jsonl` | transcript | `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
+| `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/sessions/<session>/files/<path>` |
 
 A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
 of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
@@ -383,6 +386,15 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 | `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
 | `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs` |
+
+Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
+"Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
+every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
+not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
+`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
+`transcripts` token, the agent and a person's session get 403 there. A 404 (area `fleet-files`
+not served) means off.
 
 A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
 next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
