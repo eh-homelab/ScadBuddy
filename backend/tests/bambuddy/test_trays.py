@@ -29,6 +29,7 @@ from scadbuddy.bambuddy.trays import (
     tray_of_spool_id,
     tray_spool_id,
     unknown_trays,
+    untyped_trays,
     with_trays,
 )
 from scadbuddy.filament.catalog import CatalogStore
@@ -267,6 +268,59 @@ def test_loading_trays_reads_the_legacy_and_the_bitfield_states(state: int, load
     Above it, SPOOL set and STEADY clear is loading (5)."""
     tray = _filled(1, "FF0000FF", state=state)
     assert loading_trays(_native_status(tray)) == ({(0, 1)} if loading else set())
+
+
+def _untyped(**extra: object) -> AmsTray:
+    """#8661's report: an untagged spool fed into a slot that nobody set a type for."""
+    return AmsTray.model_validate(
+        {
+            "id": 1,
+            "tray_type": "",
+            "tray_color": "00000000",
+            "state": 11,
+            "tray_uuid": "0" * 32,
+            "tag_uid": "0" * 16,
+            "exists": True,
+        }
+        | extra
+    )
+
+
+def test_a_loaded_tray_with_no_type_is_an_untyped_tray() -> None:
+    """The tray is loaded, so `untyped_trays` lists it with no material and no colour.
+    The paths that need a material (`seen_trays`, `loaded_trays`) still leave it out."""
+    status = _native_status(_untyped())
+    (seen,) = untyped_trays(status)
+    assert (seen.ams_id, seen.tray_id, seen.material) == (0, 1, "")
+    assert seen.colour is None and seen.rgba is None and seen.remain is None
+    assert seen.tray_uuid is None and seen.tag_uid is None
+    assert seen_trays(status) == [] and loaded_trays(status, 1, "Garage") == []
+    assert loading_trays(status) == set()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"exists": False},  # the presence bit says no spool: it wins
+        {"exists": None},  # no presence bit: the state alone does not tell
+        {"state": 0},  # no SPOOL bit
+        {"tray_uuid": UUID_A},  # an RFID key: not an untagged spool
+        {"tray_type": "PLA"},  # a type: `seen_trays` reads it
+    ],
+)
+def test_an_untyped_tray_needs_the_bit_a_loaded_state_and_no_key(extra: dict[str, object]) -> None:
+    assert untyped_trays(_native_status(_untyped(**extra))) == []
+
+
+def test_an_untyped_tray_keeps_a_colour_set_on_the_printer() -> None:
+    (seen,) = untyped_trays(_native_status(_untyped(tray_color="FF0000FF")))
+    assert (seen.colour, seen.rgba) == ("#FF0000", "#FF0000FF")
+
+
+def test_an_untyped_tray_that_feeds_is_loading() -> None:
+    """With the bit set, an untyped tray between SPOOL and STEADY is no news either."""
+    assert loading_trays(_native_status(_untyped(state=5))) == {(0, 1)}
+    assert loading_trays(_native_status(_untyped(state=5, exists=None))) == set()
 
 
 # --- #6885: the measured H2C trays ---------------------------------------------------

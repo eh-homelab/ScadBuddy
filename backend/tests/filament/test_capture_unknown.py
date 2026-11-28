@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from uuid import UUID
 
 import pytest
@@ -13,7 +14,9 @@ from scadbuddy.filament import bambuddy_pull, capture, prints
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.models import Material, SpoolTypeCreate, TypePreset
+from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
+from scadbuddy.filament.unknown_resolve import ResolveInput, resolve_unknown_tray
 from scadbuddy.filament.unknown_tray_rows import UnknownTrayRow, rows_on
 from scadbuddy.printers.reports import PrinterReportStore
 from tests.conftest import PgPool
@@ -24,6 +27,7 @@ from tests.filament.test_capture import (
     _link,
     _printer,
     _report,
+    _row,
     _spool,
     _tray,
     _tray_place,
@@ -350,3 +354,86 @@ def test_a_folded_uid_finds_its_tag_and_a_locked_one_waits(pg_pool: PgPool) -> N
         ).fetchone()
     assert tags is not None and tags["n"] == 1
     assert bound is not None and bound["tag_id"] == tag["id"]
+
+
+# --- #8661: a loaded tray that nobody set a type for --------------------------------
+
+ZERO_UUID, ZERO_UID = "0" * 32, "0" * 16
+
+
+def _untyped_report(bits: str = "1ffff", **tray: Any) -> dict[str, Any]:
+    """#8661's report shape (prod's H2C, 2026-11-28): AMS 2 slot 2 holds an untagged spool
+    with no type set, ``tray_color`` ``00000000``, state 11, zero keys, its bit set."""
+    slot = {
+        "id": "1",
+        "tray_type": "",
+        "tray_color": "00000000",
+        "state": 11,
+        "tray_uuid": ZERO_UUID,
+        "tag_uid": ZERO_UID,
+    } | tray
+    return {"ams": {"ams": [{"id": "2", "tray": [slot]}], "tray_exist_bits": bits}}
+
+
+def test_a_loaded_tray_with_no_type_gets_a_row(pg_pool: PgPool) -> None:
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report())
+    (row,) = _rows(pg_pool, pid)
+    assert (row.ams_id, row.tray_id) == (2, 1)
+    assert row.material == "" and row.colour_rgba is None and row.remain_pct is None
+    assert row.tray_uuid is None and row.tag_uid is None
+    assert _tray_place(pg_pool, pid, 2, 1) is not None
+    assert _spools(pg_pool) == []
+
+
+def test_a_bit_that_says_empty_wins_over_a_stale_type(pg_pool: PgPool) -> None:
+    """Bambuddy #2670: the AMS echoes a stale ``tray_type`` after the spool is pulled. Bit 9
+    (AMS 2 slot 2) is clear, so the tray is empty, typed or not."""
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report("1fdff", tray_type="PLA", tray_color="FF0000FF"))
+    assert _rows(pg_pool, pid) == []
+    _advance(pg_pool, pid, _untyped_report("1fdff"), T0 + timedelta(minutes=1))
+    assert _rows(pg_pool, pid) == []
+
+
+def test_a_type_set_later_updates_the_same_row(pg_pool: PgPool) -> None:
+    """D1: the row is a version of the tray, so a new material moves ``seen_at`` and keeps
+    the row."""
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report())
+    (before,) = _rows(pg_pool, pid)
+    t1 = T0 + timedelta(minutes=1)
+    _advance(pg_pool, pid, _untyped_report(tray_type="PLA", tray_color="FF0000FF"), t1)
+    (after,) = _rows(pg_pool, pid)
+    assert after.id == before.id and after.first_seen_at == before.first_seen_at
+    assert after.material == "PLA" and after.colour_rgba == "#FF0000FF" and after.seen_at == t1
+
+
+def test_an_emptied_untyped_tray_loses_its_row(pg_pool: PgPool) -> None:
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report())
+    assert len(_rows(pg_pool, pid)) == 1
+    _advance(pg_pool, pid, _untyped_report("1fdff", state=10), T0 + timedelta(minutes=1))
+    assert _rows(pg_pool, pid) == []
+
+
+def test_a_spool_linked_to_an_untyped_tray_stays_in_it(pg_pool: PgPool) -> None:
+    """The resolve takes a row with no material and places the spool by the tray's
+    fingerprint. A later report that changes the tray but not what it shows finds the
+    spool there: no unload, and no new row."""
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report())
+    (row,) = _rows(pg_pool, pid)
+    spool = _spool(pg_pool)
+    filament = SimpleNamespace(
+        inventory=FilamentInventory(pg_pool), spools=FilamentSpoolStore(pg_pool)
+    )
+    body = ResolveInput(
+        tray_id=row.id, spool_id=spool, net_weight_g=900, seen_at=row.seen_at, actor="t"
+    )
+    resolve_unknown_tray(cast(Any, filament), pg_pool, body)
+    assert _rows(pg_pool, pid) == []
+    _advance(pg_pool, pid, _untyped_report(remain=-1), T0 + timedelta(minutes=1))
+    assert _rows(pg_pool, pid) == []
+    assert _events(pg_pool, spool, "unloaded") == []
+    assert _row(pg_pool, spool)["location_id"] == _tray_place(pg_pool, pid, 2, 1)

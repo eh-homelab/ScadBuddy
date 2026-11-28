@@ -285,6 +285,16 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   again on the next report. The
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
+- **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
+  nobody set a type for on the printer: the report has no `tray_type` and no RFID key, but the
+  presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
+  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and no colour
+  (`tray_color` `00000000` is no colour). It blocks a print as any row does. The dialog and the
+  agent tool show "No material reported". A presence bit that says no spool still wins over a
+  stale `tray_type`. When someone sets the type on the printer later, the same row takes the
+  material and `seen_at` moves (D1). A spool that a resolve links to such a tray stays in it,
+  because capture reads the untyped tray as loaded. The print mapping and the SB tray
+  resolution still use only trays with a type (`_filled`).
 - **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`

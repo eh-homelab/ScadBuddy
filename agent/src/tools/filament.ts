@@ -32,6 +32,8 @@ import { defineTool, idempotencyKey, json, ToolError, type Tool } from './regist
 // page's NFC jobs (nfc.ts, #7273). Routes: backend/scadbuddy/api/filament.py.
 
 const SOURCE = "ScadBuddy's own filament inventory"
+/** #8661: an unknown tray's `material` when the printer reports none (nobody set the tray's type). */
+export const NO_MATERIAL = 'No material reported'
 
 /** #8366: what a tag answer says of its chip, and the probe that tells it when it is unknown. */
 const CHIP_FIELDS =
@@ -2133,13 +2135,17 @@ const tools: Tool[] = [
       'by ScadBuddy: spools with no place first, then the same material, then the nearest colour. ' +
       '`made_from_tags` lists the spools that capture made from RFID tags in the last 24 hours. ScadBuddy refuses a ' +
       'print to a printer that has a row here (422 `unknown_spool_loaded`). To fix a row, ask the user which spool is ' +
-      "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is.",
+      "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is. A row whose `material` " +
+      `is "${NO_MATERIAL}" is a loaded tray that nobody set a type for on the printer (#8661); the printer ` +
+      'reports no material for it.',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,
     routes: [],
-    handler: async (_input, { backend }) =>
-      json(await ok(unknownTrayClient(backend).GET('/api/v1/filament/unknown-trays'), 'list the unknown trays')),
+    handler: async (_input, { backend }) => {
+      const listed = await ok(unknownTrayClient(backend).GET('/api/v1/filament/unknown-trays'), 'list the unknown trays')
+      return json({ ...listed, trays: listed.trays.map((tray) => (tray.material ? tray : { ...tray, material: NO_MATERIAL })) })
+    },
   }),
 
   defineTool({
