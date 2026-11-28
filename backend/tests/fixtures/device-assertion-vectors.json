@@ -1,10 +1,11 @@
 {
-  "_comment": "#8574: device answer assertions (backend/scadbuddy/auth/device_assertion.py, tools/go/core/internal/devices/assert.go). kek is the KEK and key the HKDF-SHA256 of it under scadbuddy:devices:task-answer:v1, both hex; each case is checked at now.",
+  "_comment": "#8574: device assertions (backend/scadbuddy/auth/device_assertion.py, tools/go/core/internal/devices/assert.go). kek is the KEK and key the HKDF-SHA256 of it under scadbuddy:devices:task-answer:v1, both hex; route is the label of the route the MAC names (device-answer, device-photo, device-image); each case is checked at now.",
   "kek": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
   "key": "5f596e8147fa4016544345d842e473e7445ebef914de8691bc8a2edbe8a0a9ab",
   "now": 1795000000,
   "good": [
     {
+      "route": "device-answer",
       "device": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11",
       "task": "9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44",
       "owner": "user:i#me",
@@ -12,34 +13,45 @@
       "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.dXNlcjppI21l.1795000060.fce343fa64ee67022e1d1c07810d1ddce4950ad13d25ed3fd9716aa2b319f4d0"
     },
     {
+      "route": "device-photo",
       "device": "0c6a1e2f-7b3d-4e9a-8f15-2d4b6c8e0a13",
       "task": "9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44",
       "owner": "browser",
       "expiry": 1795000060,
-      "header": "0c6a1e2f-7b3d-4e9a-8f15-2d4b6c8e0a13.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.YnJvd3Nlcg.1795000060.e0c2ec800e50a6e18913947ece4f1ede95529eacc0fac2892dff47158a8a46bd"
+      "header": "0c6a1e2f-7b3d-4e9a-8f15-2d4b6c8e0a13.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.YnJvd3Nlcg.1795000060.8ae73121f229f01680c48359649133ac6d82cd6df1963ca4c2a540105d639074"
     },
     {
+      "route": "device-image",
       "device": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11",
       "task": "c4d5e6f7-0812-4a3b-9c4d-5e6f70819203",
       "owner": "user:https://id.example#Zoë",
       "expiry": 1795000001,
-      "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.c4d5e6f7-0812-4a3b-9c4d-5e6f70819203.dXNlcjpodHRwczovL2lkLmV4YW1wbGUjWm_Dqw.1795000001.003b6ae0746b38fa2b9586bbd327859083e6a08d5b8c0d3baf949094e3f98174"
+      "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.c4d5e6f7-0812-4a3b-9c4d-5e6f70819203.dXNlcjpodHRwczovL2lkLmV4YW1wbGUjWm_Dqw.1795000001.b670b0a1bf32ab81ff1f9a97406512dbfdf5aeea68996965f876db00824a20bd"
     }
   ],
   "bad": [
     {
       "why": "wrong mac",
       "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.dXNlcjppI21l.1795000060.fce343fa64ee67022e1d1c07810d1ddce4950ad13d25ed3fd9716aa2b319f4d1",
+      "route": "device-answer",
       "task": "9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44"
     },
     {
       "why": "wrong task",
       "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.dXNlcjppI21l.1795000060.fce343fa64ee67022e1d1c07810d1ddce4950ad13d25ed3fd9716aa2b319f4d0",
+      "route": "device-answer",
       "task": "c4d5e6f7-0812-4a3b-9c4d-5e6f70819203"
+    },
+    {
+      "why": "wrong route",
+      "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.dXNlcjppI21l.1795000060.fce343fa64ee67022e1d1c07810d1ddce4950ad13d25ed3fd9716aa2b319f4d0",
+      "route": "device-photo",
+      "task": "9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44"
     },
     {
       "why": "expired",
       "header": "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11.9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44.dXNlcjppI21l.1794999999.ecece0022498f64bd9e7cb3b596ac3ebd3f306cf8c731f062bf70e97fbc4c5e0",
+      "route": "device-answer",
       "task": "9b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44"
     }
   ]

@@ -14,7 +14,12 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.attachment_serving import INERT
 from scadbuddy.auth.component import AuthComponent
-from scadbuddy.auth.device_assertion import DEVICE_ASSERTION_HEADER, mint_device_assertion
+from scadbuddy.auth.device_assertion import (
+    DEVICE_ASSERTION_HEADER,
+    ROUTE_ANSWER,
+    ROUTE_PHOTO,
+    mint_device_assertion,
+)
 from scadbuddy.entities.component import ENTITIES
 from scadbuddy.orders import attachments as attachments_module
 from scadbuddy.orders.store import ATTACHMENT_HOLDER
@@ -298,17 +303,23 @@ def _task(client: TestClient) -> str:
     return str(row["id"])
 
 
-@pytest.mark.parametrize("valid", [True, False])
+@pytest.mark.parametrize("case", ["valid", "wrong key", "answer route"])
 def test_a_device_photo_of_a_task_is_the_owners(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, valid: bool
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """#8574: core sends a paired phone's task photo with its assertion; the attachment is
-    the owner's. A bad one is the browser's, as with no header."""
+    the owner's. A bad one, or an answer's, is the browser's, as with no header."""
     key = bytes(32)
     monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
     task = _task(client)
+    valid = case == "valid"
     header = mint_device_assertion(
-        key if valid else bytes([1] * 32), DEVICE, task, "alice", int(time.time()) + 60
+        bytes([1] * 32) if case == "wrong key" else key,
+        ROUTE_ANSWER if case == "answer route" else ROUTE_PHOTO,
+        DEVICE,
+        task,
+        "alice",
+        int(time.time()) + 60,
     )
     added = client.post(
         f"/api/v1/entities/task:{task}/attachments",

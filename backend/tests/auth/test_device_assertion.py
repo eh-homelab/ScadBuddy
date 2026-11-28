@@ -9,6 +9,7 @@ from typing import Any
 from scadbuddy.auth.device_assertion import (
     DeviceAnswerer,
     device_assertion_key,
+    mint_device_assertion,
     verify_device_assertion,
 )
 from scadbuddy.core.secrets import Kek
@@ -22,10 +23,15 @@ NOW = float(VECTORS["now"])
 
 def test_assertion_matches_the_vectors() -> None:
     for good in VECTORS["good"]:
-        got = verify_device_assertion(KEY, good["header"], good["task"], NOW)
+        got = verify_device_assertion(KEY, good["header"], good["route"], good["task"], NOW)
         assert got == DeviceAnswerer(owner=good["owner"], device_id=good["device"])
+        header = mint_device_assertion(
+            KEY, good["route"], good["device"], good["task"], good["owner"], good["expiry"]
+        )
+        assert header == good["header"]
     for bad in VECTORS["bad"]:
-        assert verify_device_assertion(KEY, bad["header"], bad["task"], NOW) is None, bad["why"]
+        got = verify_device_assertion(KEY, bad["header"], bad["route"], bad["task"], NOW)
+        assert got is None, bad["why"]
 
 
 def test_the_key_is_derived_from_the_kek() -> None:
@@ -35,18 +41,23 @@ def test_the_key_is_derived_from_the_kek() -> None:
 
 def test_an_assertion_under_another_key_is_refused() -> None:
     good = VECTORS["good"][0]
-    assert verify_device_assertion(bytes(32), good["header"], good["task"], NOW) is None
+    assert (
+        verify_device_assertion(bytes(32), good["header"], good["route"], good["task"], NOW) is None
+    )
 
 
 def test_an_assertion_that_lives_too_long_is_refused() -> None:
     good = VECTORS["good"][0]
-    assert verify_device_assertion(KEY, good["header"], good["task"], NOW - 3600) is None
+    assert (
+        verify_device_assertion(KEY, good["header"], good["route"], good["task"], NOW - 3600)
+        is None
+    )
 
 
 def test_a_misshapen_assertion_is_refused() -> None:
-    task = VECTORS["good"][0]["task"]
-    for header in ("", "a.b.c.d", "a.b.c.d.e.f", VECTORS["good"][0]["header"] + "."):
-        assert verify_device_assertion(KEY, header, task, NOW) is None
+    good = VECTORS["good"][0]
+    for header in ("", "a.b.c.d", "a.b.c.d.e.f", good["header"] + "."):
+        assert verify_device_assertion(KEY, header, good["route"], good["task"], NOW) is None
 
 
 def test_the_answerer_names_the_device() -> None:

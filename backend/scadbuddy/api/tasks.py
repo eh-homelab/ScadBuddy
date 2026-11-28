@@ -33,6 +33,7 @@ from scadbuddy.api.operations import (
 from scadbuddy.auth.component import AuthComponent, AuthDep, CallerDep
 from scadbuddy.auth.device_assertion import (
     DEVICE_ASSERTION_HEADER,
+    ROUTE_ANSWER,
     DeviceAnswerer,
     verify_device_assertion,
 )
@@ -189,17 +190,18 @@ DeviceAssertion = Annotated[
 
 
 def device_answerer(
-    auth: AuthComponent, caller: Caller, header: str | None, task_id: str
+    auth: AuthComponent, caller: Caller, header: str | None, route: str, task_id: str
 ) -> DeviceAnswerer | None:
     """The paired device a request answers through: only for a request with no credential
-    of its own (core forwards none), and a valid assertion for this task. Anything else
-    answers as it would without the header."""
+    of its own (core forwards none), and a valid assertion for this task and ``route`` (the
+    serving route's label, `auth/device_assertion.py`). Anything else answers as it would
+    without the header."""
     if header is None or not isinstance(caller, Anonymous):
         return None
     key = auth.device_assertion_key()
     if key is None:
         return None
-    return verify_device_assertion(key, header, task_id, time.time())
+    return verify_device_assertion(key, header, route, task_id, time.time())
 
 
 def _fits(answer: dict[str, Any]) -> bool:
@@ -255,7 +257,7 @@ async def answer_task(
     paired phone answers through core as its owner (#8574), recorded as ``<owner> via device
     <id>``."""
     found = answerer(caller)
-    device = device_answerer(auth, caller, device_assertion, task_id)
+    device = device_answerer(auth, caller, device_assertion, ROUTE_ANSWER, task_id)
     answer = body.answer
     # First: nothing below walks an answer that is too large.
     if not _fits(answer):

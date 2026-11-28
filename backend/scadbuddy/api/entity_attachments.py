@@ -32,6 +32,7 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.tasks import DeviceAssertion, device_answerer
 from scadbuddy.attachments.component import PrintAttachmentsDep
 from scadbuddy.auth.component import AuthDep, CallerDep
+from scadbuddy.auth.device_assertion import ROUTE_PHOTO
 from scadbuddy.core.problems import ApiError
 from scadbuddy.entities.attachments import (
     PRINT_ARCHIVE,
@@ -166,7 +167,7 @@ async def add_entity_attachment(
     entity = writable(ref)
     # A paired phone's photo for a task, sent by core as its owner (#8574): for that task only.
     device = (
-        device_answerer(auth, caller, device_assertion, entity.ref)
+        device_answerer(auth, caller, device_assertion, ROUTE_PHOTO, entity.ref)
         if entity.kind == "task"
         else None
     )

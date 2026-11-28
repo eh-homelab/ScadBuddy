@@ -70,7 +70,7 @@ func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 		sum := sha256.Sum256(append([]byte(t.ID+"\n"), body...))
 		r.Header.Set("Idempotency-Key", "device-photo-"+hex.EncodeToString(sum[:16]))
 	}
-	reply, err := s.python(r, d, t.ID, http.MethodPost,
+	reply, err := s.python(r, d, t.ID, RoutePhoto, http.MethodPost,
 		"/api/v1/entities/"+url.PathEscape("task:"+t.ID)+"/attachments", w.FormDataContentType(), form.Bytes())
 	if err != nil || reply.Status != http.StatusOK {
 		return reply, err
@@ -328,7 +328,7 @@ func (s *Store) taskImage(r *http.Request, d Device) (any, error) {
 	if entity == "" {
 		return nil, notFound("image")
 	}
-	reply, err := s.python(r, d, t.ID, http.MethodGet, "/api/v1/entities/"+url.PathEscape(entity)+
+	reply, err := s.python(r, d, t.ID, RouteImage, http.MethodGet, "/api/v1/entities/"+url.PathEscape(entity)+
 		"/attachments/"+url.PathEscape(attachment)+"/content", "", nil)
 	if err != nil {
 		return nil, err

@@ -49,9 +49,13 @@ func TestTaskPhotoBecomesAnAttachment(t *testing.T) {
 	}
 	req := py.requests[0]
 	expect(t, req.URL.Path, "/api/v1/entities/task:t1/attachments")
-	if req.Header.Get(AssertionHeader) == "" || req.Header.Get("Idempotency-Key") == "" {
+	if req.Header.Get("Idempotency-Key") == "" {
 		t.Fatalf("headers %v", req.Header)
 	}
+	// The photo route's own label: an answer's assertion is no photo's.
+	key := h.store.Keys.Derive(AssertionKeyInfo)
+	expect(t, req.Header.Get(AssertionHeader), Assertion(key, RoutePhoto, d.id, "t1", owner,
+		h.clock.now().Add(AssertionTTL)))
 	if req.Header.Get("Authorization") != "" {
 		t.Fatal("Python got the device token")
 	}
@@ -138,11 +142,19 @@ func TestTaskImageOnlyForItsContext(t *testing.T) {
 	h.sql(`UPDATE tasks SET context = '[{"image":{"entity":"task:t1","attachment_id":"a-1"}}]' WHERE id = 't1'`)
 	py := h.python(200, string(pngBytes))
 	py.mediaType = "image/png"
+	py.headers = map[string]string{"X-Content-Type-Options": "nosniff",
+		"Content-Disposition": `attachment; filename="p.png"`, "Set-Cookie": "x=1"}
 	got := h.do("GET", "/api/v1/devices/task-image?id=t1&attachment=a-1", d.token, "")
 	expectStatus(t, got, 200)
 	expect(t, got.raw, string(pngBytes))
 	expect(t, got.header.Get("Content-Type"), "image/png")
+	expect(t, got.header.Get("X-Content-Type-Options"), "nosniff")
+	expect(t, got.header.Get("Content-Disposition"), `attachment; filename="p.png"`)
+	expect(t, got.header.Get("Set-Cookie"), "")
 	expect(t, py.requests[0].URL.Path, "/api/v1/entities/task:t1/attachments/a-1/content")
+	key := h.store.Keys.Derive(AssertionKeyInfo)
+	expect(t, py.requests[0].Header.Get(AssertionHeader), Assertion(key, RouteImage, d.id, "t1", owner,
+		h.clock.now().Add(AssertionTTL)))
 	missing := h.do("GET", "/api/v1/devices/task-image?id=t1&attachment=a-2", d.token, "")
 	expectStatus(t, missing, 404)
 	if len(py.requests) != 1 {

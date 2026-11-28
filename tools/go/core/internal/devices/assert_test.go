@@ -27,8 +27,8 @@ func TestAssertionMatchesTheVectors(t *testing.T) {
 		KEK  string `json:"kek"`
 		Key  string `json:"key"`
 		Good []struct {
-			Device, Task, Owner, Header string
-			Expiry                      int64
+			Route, Device, Task, Owner, Header string
+			Expiry                             int64
 		} `json:"good"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
@@ -43,7 +43,7 @@ func TestAssertionMatchesTheVectors(t *testing.T) {
 		t.Fatal("no vectors")
 	}
 	for _, g := range v.Good {
-		if got := Assertion(key, g.Device, g.Task, g.Owner, time.Unix(g.Expiry, 0)); got != g.Header {
+		if got := Assertion(key, g.Route, g.Device, g.Task, g.Owner, time.Unix(g.Expiry, 0)); got != g.Header {
 			t.Errorf("%s: %s, want %s", g.Owner, got, g.Header)
 		}
 	}
@@ -59,6 +59,8 @@ type fakePython struct {
 	body     string
 	// mediaType is the answer's Content-Type; application/json when empty.
 	mediaType string
+	// headers are more answer headers.
+	headers map[string]string
 }
 
 func (f *fakePython) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +73,9 @@ func (f *fakePython) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.mediaType = "application/json"
 	}
 	w.Header().Set("Content-Type", f.mediaType)
+	for k, v := range f.headers {
+		w.Header().Set(k, v)
+	}
 	w.WriteHeader(f.status)
 	_, _ = w.Write([]byte(f.body))
 }
@@ -116,7 +121,7 @@ func TestTaskAnswerForwardsWithAnAssertion(t *testing.T) {
 		}
 	}
 	key := h.store.Keys.Derive(AssertionKeyInfo)
-	want := Assertion(key, d.id, "t1", owner, h.clock.now().Add(AssertionTTL))
+	want := Assertion(key, RouteAnswer, d.id, "t1", owner, h.clock.now().Add(AssertionTTL))
 	expect(t, got.Header.Get(AssertionHeader), want)
 }
 

@@ -5,9 +5,12 @@ Core checks the phone's device token, that the device may answer tasks and that 
 the task, then forwards the answer to ``POST /tasks/{id}/answer`` with
 :data:`DEVICE_ASSERTION_HEADER` and no credential of its own. The header is a MAC under a key
 derived from the KEK, as `auth/run_tokens.py` derives its own, so only a process that holds
-the KEK can make one. It names one task and lives 60 seconds. The format:
+the KEK can make one. It names one task and one route, and lives 60 seconds. The format:
 ``<device id>.<task id>.<base64url(owner)>.<unix expiry>.<hex HMAC-SHA256>``, the MAC over
-``"device-answer\\n" + device + "\\n" + task + "\\n" + owner + "\\n" + expiry``. Go's copy is
+``route + "\\n" + device + "\\n" + task + "\\n" + owner + "\\n" + expiry``, where ``route`` is
+the label of the route core sends it to (:data:`ROUTE_ANSWER`, :data:`ROUTE_PHOTO`,
+:data:`ROUTE_IMAGE`): the header carries no label, so each route verifies with its own and an
+answer's assertion is no photo's. Go's copy is
 `tools/go/core/internal/devices/assert.go`; both are held to
 `tests/fixtures/device-assertion-vectors.json`. Never log one.
 """
@@ -29,6 +32,10 @@ from scadbuddy.core.secrets import Kek
 DEVICE_ASSERTION_HEADER = "x-scadbuddy-device-assertion"
 #: The HKDF label of :func:`device_assertion_key`.
 DEVICE_ASSERTION_KEY_INFO = b"scadbuddy:devices:task-answer:v1"
+#: The routes' labels in the MAC (Go's `RouteAnswer`, `RoutePhoto`, `RouteImage`).
+ROUTE_ANSWER = "device-answer"
+ROUTE_PHOTO = "device-photo"
+ROUTE_IMAGE = "device-image"
 #: The longest an assertion may live from now: core mints one for 60 seconds.
 MAX_LIFETIME_S = 120
 _MAX_OWNER = 200
@@ -56,15 +63,18 @@ def device_assertion_key(kek: Kek) -> bytes:
     ).derive(kek.key)
 
 
-def _mac(key: bytes, device: str, task: str, owner: str, expiry: str) -> str:
-    message = "\n".join(("device-answer", device, task, owner, expiry)).encode("utf-8")
+def _mac(key: bytes, route: str, device: str, task: str, owner: str, expiry: str) -> str:
+    message = "\n".join((route, device, task, owner, expiry)).encode("utf-8")
     return hmac.new(key, message, hashlib.sha256).hexdigest()
 
 
-def mint_device_assertion(key: bytes, device: str, task: str, owner: str, expiry: int) -> str:
+def mint_device_assertion(
+    key: bytes, route: str, device: str, task: str, owner: str, expiry: int
+) -> str:
     """An assertion as core makes one (`devices/assert.go` `Assertion`), for tests."""
     encoded = base64.urlsafe_b64encode(owner.encode("utf-8")).decode("ascii").rstrip("=")
-    return f"{device}.{task}.{encoded}.{expiry}.{_mac(key, device, task, owner, str(expiry))}"
+    mac = _mac(key, route, device, task, owner, str(expiry))
+    return f"{device}.{task}.{encoded}.{expiry}.{mac}"
 
 
 def _owner(text: str) -> str | None:
@@ -80,10 +90,10 @@ def _owner(text: str) -> str | None:
 
 
 def verify_device_assertion(
-    key: bytes, header: str, task_id: str, now: float
+    key: bytes, header: str, route: str, task_id: str, now: float
 ) -> DeviceAnswerer | None:
-    """The answerer ``header`` asserts for task ``task_id`` at ``now``, or None when it is
-    not one of core's, names another task, or has expired."""
+    """The answerer ``header`` asserts for task ``task_id`` through ``route`` at ``now``, or
+    None when it is not one of core's, names another task or route, or has expired."""
     parts = header.split(".")
     if len(parts) != 5:
         return None
@@ -96,7 +106,7 @@ def verify_device_assertion(
     owner = _owner(owner_text)
     if owner is None:
         return None
-    want = _mac(key, device, task, owner, expiry_text)
+    want = _mac(key, route, device, task, owner, expiry_text)
     if not hmac.compare_digest(mac.encode("ascii", "replace"), want.encode("ascii")):
         return None
     return DeviceAnswerer(owner=owner, device_id=device)
