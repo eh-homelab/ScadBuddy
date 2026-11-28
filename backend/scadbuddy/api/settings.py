@@ -263,6 +263,8 @@ class SettingsView(BaseModel):
     print_auto_import_skip_printers: list[int] = Field(default_factory=list)
     #: #7471: who besides a person may answer a flow's question; empty is people only.
     flow_answerers: list[str] = Field(default_factory=list)
+    #: #8574: whether a paired phone may answer its owner's flow questions.
+    device_task_answers: bool = True
     #: The LAN-only printers it leaves alone, by registry id (#4699 phase 4).
     print_auto_import_skip_lan_printers: list[str] = Field(default_factory=list)
     #: #6868: whether an empty spool adds its type to the shopping list.
@@ -564,6 +566,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         print_auto_import_sources=list(stored.auto_import_sources()),
         print_auto_import_skip_printers=stored.print_auto_import_skip_printers or [],
         flow_answerers=stored.flow_answerers or [],
+        device_task_answers=stored.device_task_answers,
         print_auto_import_skip_lan_printers=stored.print_auto_import_skip_lan_printers or [],
         filament_shopping_auto_add_empty=stored.filament_shopping_auto_add_empty,
         filament_preset_mirror=stored.filament_preset_mirror,
@@ -811,7 +814,7 @@ def _print_watch_by_a_person(patch: SettingsPatch) -> None:
 
 #: Who may answer a flow's question (#7471). A person's to change, so that no agent widens
 #: its own access.
-FLOW_ACCESS = frozenset({"flow_answerers"})
+FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers"})
 
 
 def _flow_access_by_a_person(patch: SettingsPatch) -> None:
