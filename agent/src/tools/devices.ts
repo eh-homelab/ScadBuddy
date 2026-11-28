@@ -61,8 +61,19 @@ const HINTS: Record<string, string> = {
   timeout: ' The device did not answer before the call timed out.',
 }
 
-/** Who the call acts for: the turn's principal, as core's delegate rule wants it. */
-const onBehalfOf = (ctx: ToolContext) => ctx.principal.id
+/**
+ * Who the call acts for, as core names the person (`user:<issuer>#<subject>`, or `anonymous`
+ * with no sign-in: core `principal()`). The browser user is that person: signed in, its id is
+ * the session's principal; signed out, it is `browser` (BROWSER_USER), which core calls
+ * `anonymous`. Any other principal (an /mcp token or OIDC client) owns no device, so it is
+ * refused here rather than answered an empty list.
+ */
+function onBehalfOf(ctx: ToolContext): string {
+  const { id } = ctx.principal
+  if (id === 'browser') return 'anonymous'
+  if (id.startsWith('user:')) return id
+  throw new ToolError("the device tools act for a person: only a person's own session, or a flow run a person started, reaches their devices")
+}
 
 type Answer<T> = { data?: T; error?: unknown; response: Response }
 
@@ -116,6 +127,9 @@ async function ended(view: DeviceCallView, ctx: ToolContext) {
     events: events.map(({ kind, at, data }) => ({ kind, at, data })),
     ...(read ? { read } : {}),
     ...(read_error ? { read_error } : {}),
+    ...(call.outcome === null
+      ? { note: 'The call had not ended when the tool stopped waiting. Core ends it at its deadline; call device_call again if it is still needed.' }
+      : {}),
   }
 }
 
@@ -167,7 +181,8 @@ export const deviceTools = [
       "The user's paired devices (the ScadBuddy phone app), newest first: each one's `id`, `name`, `model`, " +
       "`app_version`, `capabilities` (the methods device_call may call on it: nfc.read, nfc.write, code.scan, " +
       'camera.capture), `online` (whether core would send it a call now) and `last_seen_at`, with any other field core gives. Call device_call only on ' +
-      'an online device and a method it lists. A device goes offline when the app is in the back; a call to it then is 409 `offline`.',
+      'an online device and a method it lists. A device goes offline when the app is in the back; a call to it then is 409 `offline`. ' +
+      "The device tools act for a person: only a person's own session, or a flow run a person started, reaches their devices.",
     input: z.object({}),
     risk: 'read',
     source: "the person's paired devices, as each app announced itself",

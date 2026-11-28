@@ -99,6 +99,35 @@ describe('device tools', () => {
     expect(firstText(got)).toEqual({ devices })
   })
 
+  it("names the signed-out browser user as core's anonymous person, and refuses an /mcp token", async () => {
+    let asked: string | null = null
+    server.use(
+      http.get(`${BACKEND}/api/v1/devices`, ({ request }) => {
+        asked = new URL(request.url).searchParams.get('on_behalf_of')
+        return HttpResponse.json({ devices: [] })
+      }),
+    )
+    const signedOut = { ...ctx(), principal: { id: 'browser', kind: 'browser' as const, tiers: tiersUpTo('outward') } }
+    expect((await runTool(tool('device_list'), {}, signedOut)).isError).toBeFalsy()
+    expect(asked).toBe('anonymous')
+    asked = null
+    const token = { ...ctx(), principal: { id: 'token:t1', kind: 'bearer' as const, tiers: tiersUpTo('outward') } }
+    const refused = await runTool(tool('device_list'), {}, token)
+    expect(refused.isError).toBe(true)
+    expect(text(refused)).toContain('act for a person')
+    expect(asked).toBeNull()
+  })
+
+  it('device_call says so when the call had not ended at the end of its wait', async () => {
+    server.use(
+      http.post(`${BACKEND}/api/v1/devices/${DEVICE}/calls`, () =>
+        HttpResponse.json({ call: call({ outcome: null, ended_at: null }), events: [], result: null }),
+      ),
+    )
+    const got = await runTool(tool('device_call'), { device_id: DEVICE, method: 'code.scan' }, ctx())
+    expect(firstText(got)).toMatchObject({ outcome: null, note: expect.stringContaining('had not ended') })
+  })
+
   it('device_call waits for the call and answers its result, events and read as a pointer', async () => {
     const bodies: unknown[] = []
     let wait: string | null = null

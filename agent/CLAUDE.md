@@ -409,7 +409,9 @@ opens every one and seals it again byte for byte).
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
     (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
     (`tools/go/core/internal/devices`) through `src/api/devices.ts`, whose types are written by
-    hand. Each request names the turn's principal in `on_behalf_of` (core's delegate rule). A
+    hand. Each request names the person in `on_behalf_of` (core's delegate rule): the
+    signed-in principal `user:…`, or `anonymous` for the signed-out `browser` user; any other
+    principal (an /mcp token or OIDC client) owns no device and is refused. A
     call posts with `wait=true` and answers its result and events, and a read as a pointer
     (`blob_key`, `media_type`), never its bytes. Core holds an assistant's `nfc.write` for a
     person's approval and answers `pending_action_id`; `device_call_confirm` sends it once
