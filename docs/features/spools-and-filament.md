@@ -288,8 +288,8 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
 - **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
   nobody set a type for on the printer: the report has no `tray_type` and no RFID key, but the
   presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
-  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and no colour
-  (only `tray_color` `00000000` is no colour; `000000` is black). It blocks a print as any row
+  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and the colour
+  of the tray. Only `tray_color` `00000000` is no colour; `000000` is black. It blocks a print as any row
   does. The dialog shows "No material reported". The agent tool keeps `material` `""` and adds
   `material_reported` `false`. A presence bit that says no spool still wins over a stale
   `tray_type`. When someone sets the type on the printer later, the same row takes the material

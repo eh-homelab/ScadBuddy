@@ -459,6 +459,28 @@ def test_a_type_set_on_a_resolved_untyped_tray_keeps_its_spool(pg_pool: PgPool) 
     assert row["tray_fingerprint"] == "PLA|#FF0000FF"
 
 
+def test_a_link_held_tray_whose_fingerprint_matches_is_not_stored_again(
+    pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a spool that matched by its no-material fingerprint takes the new one. After
+    that, the exact match makes no fingerprint write."""
+    pid, _ = _printer(pg_pool)
+    _resolve_untyped(pg_pool, pid)
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF")
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
+    calls: list[UUID] = []
+    real = FilamentInventory.place_on
+    monkeypatch.setattr(
+        FilamentInventory,
+        "place_on",
+        staticmethod(
+            lambda conn, spool, *a, **k: calls.append(spool) or real(conn, spool, *a, **k)
+        ),
+    )
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=2))
+    assert calls == []
+
+
 def test_an_empty_report_before_the_type_unloads_the_untyped_spool(pg_pool: PgPool) -> None:
     """A report that shows the tray empty unloads the spool, so a spool swapped in with a
     type set is a new unknown tray, not the old spool."""
