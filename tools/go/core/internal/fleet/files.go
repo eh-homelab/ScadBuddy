@@ -1,0 +1,1011 @@
+package fleet
+
+// A session's files (#8612, spec 2026-11-26-fleet-session-registry-and-rotator-design §6.4):
+// fleetd uploads each session's whole transcript, its subagents' transcripts and the files
+// beside them (pasted uploads, pastes, scratchpad and task outputs) to the blob store, in plain
+// text, at readable keys, so a consumer reads the bucket as it is:
+//
+//	fleet/transcripts/<session>/<generation>/<offset, 20 digits>.jsonl
+//	fleet/transcripts/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl
+//	fleet/files/<session>/<path>
+//
+// Each transcript chunk ends on a line, so each object is JSONL of its own. Core keeps where
+// each file's upload stands (fleet_session_files) and each chunk's SHA-256 and size
+// (fleet_session_file_chunks), and checks each commit against them.
+//
+// Caller fleet-rotator (a machine's `fleet` token, or its bootstrap proof) writes the files
+// of sessions on the machines it owns, and reads back only where each upload stands, never a
+// byte. A reader is the person whose machine wrote the file (signed in themselves, or with an
+// access token of scope `transcripts`), or a service that person granted
+// (fleet_transcript_grants). Nobody else: not the agent, not the fleet chat server, unless
+// granted.
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+)
+
+// FilesArea is the area's name in SCADBUDDY_CORE_AREAS.
+const FilesArea = "fleet-files"
+
+const (
+	transcriptMediaType = "application/x-ndjson"
+	filesBodyMax        = 8 << 10
+	pageDefault2        = 100
+	pageMax2            = 500
+	// urlTTL is how long a read's presigned GET is good for.
+	urlTTL = 10 * time.Minute
+	// offsetMax is the largest byte offset a transcript takes (2^50).
+	offsetMax = 1 << 50
+	// generationMax is the largest generation.
+	generationMax = 1<<31 - 1
+)
+
+var (
+	// transcriptPath is a transcript of a session: its own, or a subagent's.
+	transcriptPath = regexp.MustCompile(`^(transcript|subagents/agent-[A-Za-z0-9_-]{1,200})\.jsonl$`)
+	// filePath is a whole file of a session, under one of the four places fleetd reads.
+	filePath = regexp.MustCompile(`^(uploads|paste-cache|scratchpad|tasks)(/[A-Za-z0-9._@+=,-][A-Za-z0-9._@+=, -]{0,254})+$`)
+	// sha256Pattern is a SHA-256 in lower-case hex.
+	sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// mediaPattern is a media type with no parameters.
+	mediaPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,63}$`)
+	// callerPattern is a service caller's name.
+	callerPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
+)
+
+// kindOf is "transcript" or "file" for a path a session's file may have, "" for any other.
+func kindOf(path string) string {
+	switch {
+	case len(path) > 1024:
+		return ""
+	case transcriptPath.MatchString(path):
+		return "transcript"
+	case filePath.MatchString(path):
+		for _, seg := range strings.Split(path, "/") {
+			if seg == "." || seg == ".." || strings.HasSuffix(seg, " ") {
+				return ""
+			}
+		}
+		return "file"
+	}
+	return ""
+}
+
+// ChunkName is a transcript chunk's key, readable and in offset order when listed:
+// fleet/transcripts/<session>/[subagents/agent-<id>/]<generation>/<offset, 20 digits>.jsonl.
+func ChunkName(session, path string, generation, offset int64) string {
+	dir := strings.TrimSuffix(path, ".jsonl")
+	if dir == "transcript" {
+		dir = ""
+	} else {
+		dir += "/"
+	}
+	return fmt.Sprintf("fleet/transcripts/%s/%s%d/%020d.jsonl", session, dir, generation, offset)
+}
+
+// FileName is a session file's key: fleet/files/<session>/<path>.
+func FileName(session, path string) string { return "fleet/files/" + session + "/" + path }
+
+// Files serves the area.
+type Files struct {
+	Pool  *pgxpool.Pool
+	Blobs *blobstore.Blobs
+}
+
+// Writes are caller fleet-rotator's routes, under /api/v1/internal/crud/fleet-rotator. They
+// take a `fleet` token too (crud.Router.AddForToken). None answers a byte of a file.
+func (f *Files) Writes() []crud.Route {
+	return []crud.Route{
+		{Method: "GET", Path: "/machines/{machine_id}/files", Handle: f.states},
+		{Method: "POST", Path: "/machines/{machine_id}/sessions/{session_id}/files/uploads",
+			Handle: f.begin, MaxBody: filesBodyMax},
+		{Method: "POST", Path: "/machines/{machine_id}/sessions/{session_id}/files/commits",
+			Handle: f.commit, MaxBody: filesBodyMax},
+	}
+}
+
+// Public are the read routes (class fleet.transcripts), the archive mark and the grants
+// (class person).
+func (f *Files) Public() []auth.Public {
+	read := func(pattern string, h http.Handler) auth.Public {
+		path := strings.TrimPrefix(pattern, "GET ")
+		return auth.Public{Pattern: pattern, Handler: h,
+			Route: auth.Route{Class: auth.TranscriptsClass, Template: path, Scriptless: true}}
+	}
+	person := func(method, path string, handle func(*http.Request) (any, error)) auth.Public {
+		return auth.Public{Pattern: method + " " + path, Handler: crud.Serve(handle, filesBodyMax),
+			Route: auth.Route{Class: "person", Template: path}}
+	}
+	return []auth.Public{
+		read("GET /api/v1/fleet/sessions", crud.Serve(f.sessions, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/files/urls", crud.Serve(f.urls, 0)),
+		read("GET /api/v1/fleet/sessions/{session_id}/files/content", http.HandlerFunc(f.content)),
+		person("PUT", "/api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived", f.archive),
+		person("GET", "/api/v1/fleet/transcript-grants", f.grants),
+		person("PUT", "/api/v1/fleet/transcript-grants/{caller}", f.grant),
+		person("DELETE", "/api/v1/fleet/transcript-grants/{caller}", f.revoke),
+	}
+}
+
+// --- The writes --------------------------------------------------------------------------
+
+// chunkRef is a chunk as a state names it: no bytes, no URL.
+type chunkRef struct {
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+}
+
+// fileState is where one file's upload stands. A transcript's last chunk is what fleetd
+// checks its file against; a file's SHA-256 is the bytes core holds.
+type fileState struct {
+	ID            int64     `json:"id"`
+	SessionID     string    `json:"session_id"`
+	Path          string    `json:"path"`
+	Kind          string    `json:"kind"`
+	Generation    int64     `json:"generation"`
+	UploadedBytes int64     `json:"uploaded_bytes"`
+	FileSHA256    *string   `json:"file_sha256"`
+	LastChunk     *chunkRef `json:"last_chunk"`
+}
+
+const stateSelect = `SELECT f.id, f.session_id::text, f.path, f.kind, f.generation, f.uploaded_bytes,
+		f.file_sha256, c.byte_offset, c.size, c.sha256
+	FROM fleet_session_files f
+	LEFT JOIN LATERAL (SELECT byte_offset, size, sha256 FROM fleet_session_file_chunks
+		WHERE file_id = f.id AND generation = f.generation
+		ORDER BY byte_offset DESC LIMIT 1) c ON true`
+
+func scanState(row pgx.CollectableRow) (fileState, error) {
+	var (
+		s            fileState
+		offset, size *int64
+		sum          *string
+	)
+	if err := row.Scan(&s.ID, &s.SessionID, &s.Path, &s.Kind, &s.Generation, &s.UploadedBytes, &s.FileSHA256,
+		&offset, &size, &sum); err != nil {
+		return s, err
+	}
+	if offset != nil {
+		s.LastChunk = &chunkRef{Offset: *offset, Size: *size, SHA256: *sum}
+	}
+	return s, nil
+}
+
+// owns is nil when own may write the machine's rows (the registry's rule), read FOR KEY
+// SHARE so the machine cannot move meanwhile.
+func owns(ctx context.Context, tx pgx.Tx, machineID string, own owner) error {
+	var row owner
+	err := tx.QueryRow(ctx, `SELECT proof_name, token_id FROM fleet_machines WHERE id = $1 FOR KEY SHARE`,
+		machineID).Scan(&row.proof, &row.token)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return httpx.WithReason(http.StatusNotFound, "no fleet machine has that id: register it first", "unknown-machine")
+	}
+	if err != nil {
+		return err
+	}
+	if !same(row.proof, own.proof) || !same(row.token, own.token) {
+		return anotherProof()
+	}
+	return nil
+}
+
+func intParam(r *http.Request, name string, fallback, least, most int64) (int64, error) {
+	v := r.URL.Query().Get(name)
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n < least || n > most {
+		return 0, httpx.Invalid(httpx.Issue{Loc: []string{"query", name},
+			Msg: fmt.Sprintf("Input should be an integer from %d to %d", least, most)})
+	}
+	return n, nil
+}
+
+// states is a page of the upload states of the files of the sessions the machine has a row
+// of, by id after `after`: what fleetd reads at its start to resume. No byte, no URL.
+func (f *Files) states(r *http.Request, p crud.Params) (any, error) {
+	own, err := ownerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	machineID, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	after, err := intParam(r, "after", 0, 0, 1<<62)
+	if err != nil {
+		return nil, err
+	}
+	limit, err := intParam(r, "limit", pageMax2, 1, 1000)
+	if err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var list []fileState
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		if err := owns(ctx, tx, machineID, own); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, stateSelect+` WHERE f.id > $2 AND EXISTS (SELECT 1 FROM fleet_session_hosts h
+			WHERE h.session_id = f.session_id AND h.machine_id = $1) ORDER BY f.id LIMIT $3`, machineID, after, limit+1)
+		if err != nil {
+			return err
+		}
+		list, err = pgx.CollectRows(rows, scanState)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	more := int64(len(list)) > limit
+	if more {
+		list = list[:limit]
+	}
+	if list == nil {
+		list = []fileState{}
+	}
+	return map[string]any{"files": list, "more": more}, nil
+}
+
+// target is the file a write names.
+type target struct {
+	own                      owner
+	machineID, session, path string
+	kind                     string
+}
+
+func targetOf(r *http.Request, p crud.Params, b *crud.Body) (target, error) {
+	own, err := ownerOf(r)
+	if err != nil {
+		return target{}, err
+	}
+	machineID, err := p.Match("machine_id", machinePattern)
+	if err != nil {
+		return target{}, err
+	}
+	session, err := p.UUID("session_id")
+	if err != nil {
+		return target{}, err
+	}
+	path := b.Text("path", 1, 1024)
+	kind := kindOf(path)
+	if path != "" && kind == "" {
+		b.Fail([]string{"path"}, "a path is transcript.jsonl, subagents/agent-<id>.jsonl, or a file under "+
+			"uploads/, paste-cache/, scratchpad/ or tasks/ with plain names")
+	}
+	return target{own: own, machineID: machineID, session: session, path: path, kind: kind}, nil
+}
+
+// uploader is the blob store's caller of a file's uploads: an upload id names it, so only a
+// commit for the same machine, session and path takes it.
+func (g target) uploader() string {
+	return RotatorCaller + ":" + g.machineID + ":" + g.session + ":" + g.path
+}
+
+// file is the file's row, made when there is none, locked FOR UPDATE, with the machine's
+// owner checked and the session's row on that machine there (404 unknown-session).
+func (g target) file(ctx context.Context, tx pgx.Tx, mediaType string) (fileState, error) {
+	if err := owns(ctx, tx, g.machineID, g.own); err != nil {
+		return fileState{}, err
+	}
+	var found bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_hosts
+			WHERE session_id = $1 AND machine_id = $2)`, g.session, g.machineID).Scan(&found); err != nil {
+		return fileState{}, err
+	}
+	if !found {
+		return fileState{}, httpx.WithReason(http.StatusNotFound,
+			"this machine has no row of that session: send the session first", "unknown-session")
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type)
+		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (session_id, path) DO NOTHING`,
+		g.session, g.machineID, g.path, g.kind, mediaType); err != nil {
+		return fileState{}, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_session_files WHERE session_id = $1 AND path = $2 FOR UPDATE`,
+		g.session, g.path); err != nil {
+		return fileState{}, err
+	}
+	rows, err := tx.Query(ctx, stateSelect+` WHERE f.session_id = $1 AND f.path = $2`, g.session, g.path)
+	if err != nil {
+		return fileState{}, err
+	}
+	return pgx.CollectExactlyOneRow(rows, scanState)
+}
+
+func chunkAt(ctx context.Context, tx pgx.Tx, id, generation, offset int64) (*chunkRef, error) {
+	c := chunkRef{Offset: offset}
+	err := tx.QueryRow(ctx, `SELECT size, sha256 FROM fleet_session_file_chunks
+		WHERE file_id = $1 AND generation = $2 AND byte_offset = $3`, id, generation, offset).Scan(&c.Size, &c.SHA256)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// next is nil when a transcript chunk at generation and offset is the one the file takes
+// next: the next bytes of its generation, or the start of the generation after it (a file
+// that shrank or was rewritten starts over). Else a 409 offset-mismatch.
+func next(s fileState, generation, offset int64) error {
+	if generation == s.Generation && offset == s.UploadedBytes || generation == s.Generation+1 && offset == 0 {
+		return nil
+	}
+	return httpx.WithReason(http.StatusConflict, fmt.Sprintf(
+		"the transcript stands at generation %d, %d bytes: read its state and send from there",
+		s.Generation, s.UploadedBytes), "offset-mismatch")
+}
+
+func chunkDiffers() error {
+	return httpx.WithReason(http.StatusConflict,
+		"another chunk was recorded at that offset: read the file's state", "chunk-differs")
+}
+
+func wrongKind() error {
+	return httpx.WithReason(http.StatusConflict, "the session already has a file of another kind at that path", "kind-differs")
+}
+
+// begin asks for an upload. A transcript's is {path, generation, offset, size, sha256}: a
+// chunk already recorded there with the same bytes is answered recorded, one with other bytes
+// is a 409 chunk-differs, and otherwise it must be the next chunk (409 offset-mismatch). A
+// file's is {path, media_type, size, sha256}: recorded when core holds those bytes already.
+// The answer is {recorded, file} or {recorded: false, upload}.
+func (f *Files) begin(r *http.Request, p crud.Params) (any, error) {
+	b, err := crud.ReadBody(r, "path", "media_type", "generation", "offset", "size", "sha256")
+	if err != nil {
+		return nil, err
+	}
+	g, err := targetOf(r, p, b)
+	if err != nil {
+		return nil, err
+	}
+	generation := b.IntOr("generation", 0, 0, generationMax)
+	offset := b.IntOr("offset", 0, 0, offsetMax)
+	most := int64(blobstore.FileMax)
+	if g.kind == "transcript" {
+		most = blobstore.TranscriptChunkMax
+	}
+	size := b.IntRange("size", 1, most)
+	sum := b.Match("sha256", 64, 64, sha256Pattern)
+	mediaType := transcriptMediaType
+	if g.kind == "file" {
+		mediaType = b.TextOr("media_type", "application/octet-stream", 3, 129)
+		b.Pattern("media_type", mediaType, mediaPattern)
+	}
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var recorded *fileState
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		s, err := g.file(ctx, tx, mediaType)
+		if err != nil {
+			return err
+		}
+		if s.Kind != g.kind {
+			return wrongKind()
+		}
+		if g.kind == "file" {
+			if s.FileSHA256 != nil && *s.FileSHA256 == sum {
+				recorded = &s
+			}
+			return nil
+		}
+		c, err := chunkAt(ctx, tx, s.ID, generation, offset)
+		if err != nil {
+			return err
+		}
+		if c != nil {
+			if c.Size != size || c.SHA256 != sum {
+				return chunkDiffers()
+			}
+			recorded = &s
+			return nil
+		}
+		return next(s, generation, offset)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if recorded != nil {
+		return map[string]any{"recorded": true, "file": recorded}, nil
+	}
+	kind := blobstore.TranscriptKind
+	if g.kind == "file" {
+		kind = blobstore.FileKind
+	}
+	up, err := f.Blobs.BeginUpload(ctx, g.uploader(), blobstore.FleetKinds, kind, size, sum, mediaType)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"recorded": false, "upload": up}, nil
+}
+
+// commit stores an upload begin gave at its readable key and records it: a transcript's at
+// {generation, offset}, idempotent there; a file's as the file's bytes now. It answers the
+// file's state. The size and SHA-256 are the upload's, which the store checked.
+func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
+	b, err := crud.ReadBody(r, "path", "generation", "offset", "upload_id")
+	if err != nil {
+		return nil, err
+	}
+	g, err := targetOf(r, p, b)
+	if err != nil {
+		return nil, err
+	}
+	generation := b.IntOr("generation", 0, 0, generationMax)
+	offset := b.IntOr("offset", 0, 0, offsetMax)
+	upload := b.Text("upload_id", 1, 1024)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	if g.kind == "transcript" {
+		// Refuse what would not be recorded before the bytes are stored.
+		err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+			s, err := g.file(ctx, tx, transcriptMediaType)
+			if err != nil {
+				return err
+			}
+			if s.Kind != g.kind {
+				return wrongKind()
+			}
+			if c, err := chunkAt(ctx, tx, s.ID, generation, offset); err != nil || c != nil {
+				return err
+			}
+			return next(s, generation, offset)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	name := FileName(g.session, g.path)
+	if g.kind == "transcript" {
+		name = ChunkName(g.session, g.path, generation, offset)
+	}
+	committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, g.kind == "file")
+	if err != nil {
+		return nil, err
+	}
+	var out fileState
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		s, err := g.file(ctx, tx, transcriptMediaType)
+		if err != nil {
+			return err
+		}
+		if s.Kind != g.kind {
+			return wrongKind()
+		}
+		if g.kind == "file" {
+			_, err := tx.Exec(ctx, `UPDATE fleet_session_files SET machine_id = $2,
+					generation = CASE WHEN file_sha256 IS DISTINCT FROM $3 THEN generation + 1 ELSE generation END,
+					file_sha256 = $3, uploaded_bytes = $4, blob_key = $5, updated_at = now()
+				WHERE id = $1`, s.ID, g.machineID, committed.SHA256, committed.Size, committed.Key)
+			if err != nil {
+				return err
+			}
+			rows, err := tx.Query(ctx, stateSelect+` WHERE f.id = $1`, s.ID)
+			if err != nil {
+				return err
+			}
+			out, err = pgx.CollectExactlyOneRow(rows, scanState)
+			return err
+		}
+		c, err := chunkAt(ctx, tx, s.ID, generation, offset)
+		if err != nil {
+			return err
+		}
+		if c != nil {
+			if c.Size != committed.Size || c.SHA256 != committed.SHA256 {
+				return chunkDiffers()
+			}
+			out = s
+			return nil
+		}
+		if err := next(s, generation, offset); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_file_chunks (file_id, generation, byte_offset, size,
+				sha256, blob_key) VALUES ($1, $2, $3, $4, $5, $6)`,
+			s.ID, generation, offset, committed.Size, committed.SHA256, committed.Key); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE fleet_session_files SET machine_id = $2, generation = $3,
+			uploaded_bytes = $4, updated_at = now() WHERE id = $1`,
+			s.ID, g.machineID, generation, offset+committed.Size); err != nil {
+			return err
+		}
+		out = s
+		out.Generation, out.UploadedBytes = generation, offset+committed.Size
+		out.LastChunk = &chunkRef{Offset: offset, Size: committed.Size, SHA256: committed.SHA256}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// --- The reads ---------------------------------------------------------------------------
+
+// readers are the persons whose machines' files the caller may read: a person signed in
+// themselves, or their `transcripts` token, reads their own; a service reads those of the
+// persons that granted its caller. Anyone else is a 403 not_granted.
+func (f *Files) readers(ctx context.Context) ([]string, error) {
+	c := auth.CallerOf(ctx)
+	switch {
+	case c.Kind == auth.KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass") && c.Principal != "":
+		return []string{c.Principal}, nil
+	case c.Kind == auth.KindToken && c.TokenScope == auth.TranscriptsScope && c.Principal != "":
+		return []string{c.Principal}, nil
+	case c.Kind == auth.KindService && c.Service != nil:
+		rows, err := f.Pool.Query(ctx, `SELECT principal FROM fleet_transcript_grants WHERE caller = $1`, c.Service.Caller)
+		if err != nil {
+			return nil, err
+		}
+		principals, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		if len(principals) > 0 {
+			return principals, nil
+		}
+	}
+	return nil, httpx.WithReason(http.StatusForbidden,
+		"reading the fleet's transcripts needs their person, a transcripts token of theirs, or a service they granted",
+		"not_granted")
+}
+
+// readable is the SQL that file f's machine is one of the persons $1's: a token of theirs owns
+// it. A machine a bootstrap proof owns is nobody's.
+const readable = `EXISTS (SELECT 1 FROM fleet_machines m JOIN personal_access_tokens k ON k.id = m.token_id
+	WHERE m.id = f.machine_id AND k.principal = ANY($1))`
+
+type fileInfo struct {
+	Path          string    `json:"path"`
+	Kind          string    `json:"kind"`
+	MediaType     string    `json:"media_type"`
+	MachineID     string    `json:"machine_id"`
+	Generation    int64     `json:"generation"`
+	UploadedBytes int64     `json:"uploaded_bytes"`
+	FileSHA256    *string   `json:"file_sha256"`
+	UpdatedAt     crud.Time `json:"updated_at"`
+}
+
+type sessionFiles struct {
+	SessionID string     `json:"session_id"`
+	Files     []fileInfo `json:"files"`
+}
+
+// sessions is a page of the sessions the caller may read, by session id after `after`, each
+// with its files: `machine_id` and `session_id` narrow it, `updated_since` keeps only files
+// changed since then (and sessions with one).
+func (f *Files) sessions(r *http.Request) (any, error) {
+	ctx := r.Context()
+	principals, err := f.readers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := r.URL.Query()
+	limit, err := intParam(r, "limit", pageDefault2, 1, pageMax2)
+	if err != nil {
+		return nil, err
+	}
+	args := []any{principals}
+	where := readable
+	add := func(cond string, v any) {
+		args = append(args, v)
+		where += fmt.Sprintf(" AND "+cond, len(args))
+	}
+	params := crud.Params{"after": q.Get("after"), "session_id": q.Get("session_id"), "machine_id": q.Get("machine_id")}
+	if params["after"] != "" {
+		after, err := params.UUID("after")
+		if err != nil {
+			return nil, err
+		}
+		add("f.session_id > $%d::uuid", after)
+	}
+	if params["session_id"] != "" {
+		session, err := params.UUID("session_id")
+		if err != nil {
+			return nil, err
+		}
+		add("f.session_id = $%d::uuid", session)
+	}
+	if params["machine_id"] != "" {
+		machine, err := params.Match("machine_id", machinePattern)
+		if err != nil {
+			return nil, err
+		}
+		add("f.machine_id = $%d", machine)
+	}
+	if v := q.Get("updated_since"); v != "" {
+		since, ok := crud.ParseTime(v)
+		if !ok {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "updated_since"}, Msg: "Input should be a datetime"})
+		}
+		add("f.updated_at >= $%d", since)
+	}
+	args = append(args, limit+1)
+	rows, err := f.Pool.Query(ctx, fmt.Sprintf(`WITH page AS (SELECT DISTINCT f.session_id FROM fleet_session_files f
+			WHERE %s ORDER BY f.session_id LIMIT $%d)
+		SELECT f.session_id::text, f.path, f.kind, f.media_type, f.machine_id, f.generation, f.uploaded_bytes,
+			f.file_sha256, f.updated_at
+		FROM fleet_session_files f JOIN page USING (session_id)
+		WHERE %s ORDER BY f.session_id, f.path`, where, len(args), where), args...)
+	if err != nil {
+		return nil, err
+	}
+	type line struct {
+		session string
+		fileInfo
+	}
+	lines, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (line, error) {
+		var (
+			l  line
+			at time.Time
+		)
+		err := row.Scan(&l.session, &l.Path, &l.Kind, &l.MediaType, &l.MachineID, &l.Generation, &l.UploadedBytes,
+			&l.FileSHA256, &at)
+		l.UpdatedAt = crud.Time(at)
+		return l, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := []sessionFiles{}
+	for _, l := range lines {
+		if n := len(out); n == 0 || out[n-1].SessionID != l.session {
+			out = append(out, sessionFiles{SessionID: l.session})
+		}
+		out[len(out)-1].Files = append(out[len(out)-1].Files, l.fileInfo)
+	}
+	more := int64(len(out)) > limit
+	if more {
+		out = out[:limit]
+	}
+	return map[string]any{"sessions": out, "more": more}, nil
+}
+
+// one is the readable file the request's session and ?path= name, else a 404.
+func (f *Files) one(r *http.Request) (fileInfo, int64, string, *string, error) {
+	ctx := r.Context()
+	principals, err := f.readers(ctx)
+	if err != nil {
+		return fileInfo{}, 0, "", nil, err
+	}
+	session, err := crud.Params{"session_id": r.PathValue("session_id")}.UUID("session_id")
+	if err != nil {
+		return fileInfo{}, 0, "", nil, err
+	}
+	path := r.URL.Query().Get("path")
+	if kindOf(path) == "" {
+		return fileInfo{}, 0, "", nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "path"}, Msg: "Input should be a session file's path"})
+	}
+	var (
+		info fileInfo
+		id   int64
+		at   time.Time
+		key  *string
+	)
+	err = f.Pool.QueryRow(ctx, `SELECT f.id, f.path, f.kind, f.media_type, f.machine_id, f.generation,
+			f.uploaded_bytes, f.file_sha256, f.updated_at, f.blob_key
+		FROM fleet_session_files f WHERE `+readable+` AND f.session_id = $2 AND f.path = $3`, principals, session, path).
+		Scan(&id, &info.Path, &info.Kind, &info.MediaType, &info.MachineID, &info.Generation, &info.UploadedBytes,
+			&info.FileSHA256, &at, &key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fileInfo{}, 0, "", nil, httpx.WithReason(http.StatusNotFound, "no file you may read is there", "unknown-file")
+	}
+	if err != nil {
+		return fileInfo{}, 0, "", nil, err
+	}
+	info.UpdatedAt = crud.Time(at)
+	return info, id, session, key, nil
+}
+
+type part struct {
+	Offset int64  `json:"offset"`
+	Size   int64  `json:"size"`
+	SHA256 string `json:"sha256"`
+	Key    string `json:"key"`
+	key    string
+}
+
+func (f *Files) parts(ctx context.Context, id, generation int64) ([]part, error) {
+	rows, err := f.Pool.Query(ctx, `SELECT byte_offset, size, sha256, blob_key FROM fleet_session_file_chunks
+		WHERE file_id = $1 AND generation = $2 ORDER BY byte_offset`, id, generation)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (part, error) {
+		var p part
+		err := row.Scan(&p.Offset, &p.Size, &p.SHA256, &p.key)
+		p.Key = p.key
+		return p, err
+	})
+}
+
+func storeFailed(ctx context.Context, err error) error {
+	switch {
+	case errors.Is(err, blobstore.ErrNotConfigured):
+		return httpx.WithReason(http.StatusServiceUnavailable, "the fleet's files are read from an S3 store only", "not_configured")
+	case errors.Is(err, blobstore.ErrBlobNotFound):
+		slog.ErrorContext(ctx, "a fleet file's blob is missing from the store")
+		return httpx.WithReason(http.StatusInternalServerError, "a part of the file is missing from the store", "part-missing")
+	}
+	return err
+}
+
+// urls is a short-lived presigned GET (10 minutes) of each object of one file: a
+// transcript's chunks of its current generation, in order, or a file's one object. The URLs
+// are bearer credentials for those objects.
+func (f *Files) urls(r *http.Request) (any, error) {
+	ctx := r.Context()
+	info, id, session, key, err := f.one(r)
+	if err != nil {
+		return nil, err
+	}
+	var parts []part
+	if info.Kind == "transcript" {
+		if parts, err = f.parts(ctx, id, info.Generation); err != nil {
+			return nil, err
+		}
+	} else if key != nil && info.FileSHA256 != nil {
+		parts = []part{{Size: info.UploadedBytes, SHA256: *info.FileSHA256, Key: *key, key: *key}}
+	}
+	type signed struct {
+		part
+		URL       string    `json:"url"`
+		ExpiresAt crud.Time `json:"expires_at"`
+	}
+	out := []signed{}
+	for _, p := range parts {
+		url, expires, err := f.Blobs.PresignGet(ctx, p.key, urlTTL)
+		if err != nil {
+			return nil, storeFailed(ctx, err)
+		}
+		out = append(out, signed{part: p, URL: url, ExpiresAt: crud.Time(expires)})
+	}
+	return map[string]any{"session_id": session, "file": info, "objects": out}, nil
+}
+
+// content streams one file's bytes with its media type: a transcript's current generation
+// from ?offset= (0 by default; 416 past what core holds), each object checked against its
+// SHA-256 as it is read. X-Fleet-Generation names the generation, so a consumer that follows
+// a transcript knows when it started over. A failure after the first byte ends the response.
+func (f *Files) content(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	fail := func(err error) {
+		var p *httpx.Problem
+		if !errors.As(err, &p) {
+			slog.ErrorContext(ctx, "reading a fleet file failed", "err", err)
+			p = &httpx.Problem{Status: http.StatusInternalServerError, Detail: "reading the file failed"}
+		}
+		httpx.WriteProblem(w, r, p)
+	}
+	info, id, _, key, err := f.one(r)
+	if err != nil {
+		fail(err)
+		return
+	}
+	from, err := intParam(r, "offset", 0, 0, offsetMax)
+	if err != nil {
+		fail(err)
+		return
+	}
+	var parts []part
+	if info.Kind == "transcript" {
+		if parts, err = f.parts(ctx, id, info.Generation); err != nil {
+			fail(err)
+			return
+		}
+	} else {
+		if from != 0 {
+			fail(httpx.Invalid(httpx.Issue{Loc: []string{"query", "offset"}, Msg: "a file is read whole"}))
+			return
+		}
+		if key != nil {
+			parts = []part{{Size: info.UploadedBytes, key: *key}}
+		}
+	}
+	if from > info.UploadedBytes {
+		fail(httpx.WithReason(http.StatusRequestedRangeNotSatisfiable,
+			fmt.Sprintf("the transcript holds %d bytes", info.UploadedBytes), "offset-past-end"))
+		return
+	}
+	h := w.Header()
+	h.Set("Content-Type", info.MediaType)
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("Content-Length", strconv.FormatInt(info.UploadedBytes-from, 10))
+	h.Set("X-Fleet-Generation", strconv.FormatInt(info.Generation, 10))
+	started := false
+	for _, p := range parts {
+		if p.Offset+p.Size <= from {
+			continue
+		}
+		body, _, err := f.Blobs.OpenKey(ctx, p.key)
+		if err != nil {
+			if !started {
+				for _, name := range []string{"Content-Length", "X-Fleet-Generation", "Content-Type"} {
+					h.Del(name)
+				}
+				fail(storeFailed(ctx, err))
+				return
+			}
+			panic(http.ErrAbortHandler)
+		}
+		if !started {
+			w.WriteHeader(http.StatusOK)
+			started = true
+		}
+		var reader io.Reader = body
+		if skip := from - p.Offset; skip > 0 {
+			if _, err := io.CopyN(io.Discard, body, skip); err != nil {
+				body.Close()
+				panic(http.ErrAbortHandler)
+			}
+		}
+		_, err = io.Copy(w, reader)
+		body.Close()
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.ErrorContext(ctx, "a fleet file's object broke off", "err", err)
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}
+	if !started {
+		w.WriteHeader(http.StatusOK)
+	}
+}
+
+// --- A person's own routes ---------------------------------------------------------------
+
+// person is the caller when it is a person signed in themselves, else a 403 not_a_person,
+// in any SCADBUDDY_AUTH_MODE: no token or service sets the archive mark or a grant.
+func person(ctx context.Context) (string, error) {
+	c := auth.CallerOf(ctx)
+	if c.Kind != auth.KindPerson || (c.SessionKind != "login" && c.SessionKind != "break_glass") || c.Principal == "" {
+		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves may do this", "not_a_person")
+	}
+	return c.Principal, nil
+}
+
+// archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's
+// machines: {archived: bool}. fleetd never writes it, and a session PUT keeps it.
+func (f *Files) archive(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	params := crud.Params{"machine_id": r.PathValue("machine_id"), "session_id": r.PathValue("session_id")}
+	machineID, err := params.Match("machine_id", machinePattern)
+	if err != nil {
+		return nil, err
+	}
+	session, err := params.UUID("session_id")
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "archived")
+	if err != nil {
+		return nil, err
+	}
+	archived := b.RequiredBool("archived")
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	var at *time.Time
+	err = f.Pool.QueryRow(r.Context(), `UPDATE fleet_session_hosts h SET
+			archived_at = CASE WHEN $3 THEN COALESCE(h.archived_at, now()) END,
+			archived_by = CASE WHEN $3 THEN COALESCE(h.archived_by, $4) END,
+			updated_at = now()
+		FROM fleet_machines m
+		WHERE h.session_id = $1 AND h.machine_id = $2 AND m.id = h.machine_id
+			AND EXISTS (SELECT 1 FROM personal_access_tokens k WHERE k.id = m.token_id AND k.principal = $4)
+		RETURNING h.archived_at`, session, machineID, archived, principal).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, httpx.WithReason(http.StatusNotFound, "none of your machines has that session", "unknown-session")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"session_id": session, "machine_id": machineID, "archived": at != nil,
+		"archived_at": crud.TimeOf(at)}, nil
+}
+
+// grants are the services the person lets read their machines' files.
+func (f *Files) grants(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	rows, err := f.Pool.Query(r.Context(), `SELECT caller, created_at FROM fleet_transcript_grants
+		WHERE principal = $1 ORDER BY caller`, principal)
+	if err != nil {
+		return nil, err
+	}
+	type grant struct {
+		Caller    string    `json:"caller"`
+		CreatedAt crud.Time `json:"created_at"`
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (grant, error) {
+		var (
+			g  grant
+			at time.Time
+		)
+		err := row.Scan(&g.Caller, &at)
+		g.CreatedAt = crud.Time(at)
+		return g, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		list = []grant{}
+	}
+	return map[string]any{"grants": list}, nil
+}
+
+func callerParam(r *http.Request) (string, error) {
+	return crud.Params{"caller": r.PathValue("caller")}.Match("caller", callerPattern)
+}
+
+// grant lets the service caller read the person's machines' files (idempotent).
+func (f *Files) grant(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	caller, err := callerParam(r)
+	if err != nil {
+		return nil, err
+	}
+	if caller == RotatorCaller {
+		return nil, httpx.WithReason(http.StatusUnprocessableEntity, "fleetd writes the files and never reads them", "write-only")
+	}
+	if _, err := f.Pool.Exec(r.Context(), `INSERT INTO fleet_transcript_grants (principal, caller) VALUES ($1, $2)
+		ON CONFLICT DO NOTHING`, principal, caller); err != nil {
+		return nil, err
+	}
+	return map[string]any{"caller": caller, "granted": true}, nil
+}
+
+// revoke takes the grant back (idempotent).
+func (f *Files) revoke(r *http.Request) (any, error) {
+	principal, err := person(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	caller, err := callerParam(r)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := f.Pool.Exec(r.Context(), `DELETE FROM fleet_transcript_grants WHERE principal = $1 AND caller = $2`,
+		principal, caller); err != nil {
+		return nil, err
+	}
+	return map[string]any{"caller": caller, "granted": false}, nil
+}

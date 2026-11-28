@@ -21,6 +21,11 @@ BlobKind = Literal[
     "output",
     "tag_dump",
     "scan_image",
+    #: fleetd's session files (#8612): a transcript chunk and a whole file, which core stores
+    #: at readable keys (`fleet/transcripts/…`, `fleet/files/…`), never content keys, and
+    #: which no sweep collects (`tools/go/core/internal/fleet/files.go`).
+    "fleet_transcript",
+    "fleet_file",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).

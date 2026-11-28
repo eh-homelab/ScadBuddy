@@ -163,3 +163,37 @@ func (v *verified) Close() error {
 	v.cancel()
 	return err
 }
+
+// PresignGet is a presigned GET of the blob the store_blobs row key names, good for ttl (at
+// most 15 minutes), and when it stops being taken. The URL is a bearer credential for that
+// one object: give it only to a caller that may read the blob, and never log it. Errors are
+// OpenKey's.
+func (b *Blobs) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, time.Time, error) {
+	if ttl <= 0 || ttl > urlTTL {
+		ttl = urlTTL
+	}
+	store, err := loadStore(ctx, b.Pool, b.Keys, b.LookupEnv)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("blobstore: reading the store's settings: %w", err)
+	}
+	s3, err := storeS3(store)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	ref, found, err := b.row(ctx, key)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("blobstore: reading the blob's row: %w", err)
+	}
+	if !found {
+		return "", time.Time{}, ErrBlobNotFound
+	}
+	if ref.Backend != backendS3 {
+		return "", time.Time{}, ErrNotConfigured
+	}
+	now := b.Now()
+	signed, err := s3.presign(http.MethodGet, ref.BackendID, nil, ttl, now)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("%w: %v", ErrNotConfigured, err)
+	}
+	return signed, now.Add(ttl).UTC(), nil
+}
