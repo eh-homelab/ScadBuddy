@@ -1238,6 +1238,22 @@ def test_the_agent_still_uses_a_shared_row(agent: Agent, tables: PgPool) -> None
     assert _secrets(tables)[shared["id"]] == API_KEY + "b"
 
 
+def test_the_agents_cooldown_of_a_shared_row_with_no_until_ends(tables: PgPool) -> None:
+    """The store takes a cooling_down with no until (the route refuses one). On a row whose
+    scope is both, the agent's caller's cooldown still ends within the hour (#8640)."""
+    shared = _fleet(tables, {"kind": "anthropic_api_key", "secret": API_KEY + "n", "scope": "both"})
+    event = store.Event(kind="cooling_down", reason="429")
+    with tables.connection() as conn:
+        recorded = store.record_event(conn, shared["id"], 0, event, agent=True)
+        found = conn.execute(
+            "SELECT cooldown_until IS NOT NULL AND cooldown_until <= now() + interval '1 hour'"
+            " AS ends FROM ai_credentials WHERE id = %s",
+            (shared["id"],),
+        ).fetchone()
+    assert recorded is not None and recorded["after"] == "cooling_down"
+    assert found is not None and found["ends"]
+
+
 def test_the_fleets_caller_still_changes_its_rows(agent: Agent, tables: PgPool) -> None:
     """``agent=False`` (the fleet's own caller, #7984) still deletes, renames, resets, records
     and reorders a fleet row."""
