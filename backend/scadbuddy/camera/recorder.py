@@ -1,10 +1,11 @@
 """The camera recorder (printer camera recording, phase 1): ``python -m scadbuddy.camera.recorder``.
 
 Several recorder pods run (three in prod: eh-homelab/clusters
-``applications/scadbuddy-camera/camera-recorder.yaml``), each beside its own MediaMTX. Each MediaMTX reads every recorded
-printer's stream from the relay over RTSP, with the relay read user, and cuts fMP4 segments
-to the local disk (`SEGMENTS`). MediaMTX calls the local hook server when a segment is
-complete (``runOnRecordSegmentComplete``), and `Recorder.on_segment` takes it.
+``applications/scadbuddy-camera/camera-recorder.yaml``), each beside its own MediaMTX.
+Each MediaMTX reads every recorded printer's stream from the relay over RTSP, with the relay
+read user, and cuts fMP4 segments to the local disk (`SEGMENTS`). MediaMTX calls the local
+hook server when a segment is complete (``runOnRecordSegmentComplete``), and
+`Recorder.on_segment` takes it.
 
 Per printer, the recorder that holds the CRUD-backed lease (`camera_leases`, 20 s) is the
 leader. A task of its own renews the lease every `TICK_SECONDS`, whatever the uploads do;
