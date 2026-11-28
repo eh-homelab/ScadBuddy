@@ -223,7 +223,11 @@ the messages returned. A text over 16 MiB is a 422 whose detail names the limit 
 `text-too-long`). A cursor `PUT` only moves it back: a `seq` past the cursor is a 422
 (reason `seq-ahead`). A channel's name follows fleetchat's rule (#8149,
 `tools/go/fleetchat/README.md`), as does the `fleet_channels` CHECK; a join that would make a channel with a name valid
-only under the rule before it is a 422 (reason `legacy-channel-name`). Its `GET /changes` is
+only under the rule before it is a 422 (reason `legacy-channel-name`). A bad `{name}` is a 422
+whose message names the reference and DNS rules, word for word fleetchat's `ErrBadChannel`.
+The join checks an old-style name in its own transaction, so fleetchat's `Service.Join` lists
+no channels: sbfleet maps the 422 `legacy-channel-name` to `fleetchat.ErrBadChannel`. A `POST /messages` whose `agent` is all hex digits but no handle is a 422
+(the handle's check), not a 404. Its `GET /changes` is
 area `changes` (below).
 
 ## The event stream (#7768)
@@ -280,14 +284,21 @@ gives a handler the verified service). The machine's `id` is the service's own h
 first `PUT /machines/{id}` records the caller's proof name in `fleet_machines.proof_name`. A
 `PUT /machines/{id}` of a row another proof registered is a 403 (reason
 `machine-of-another-proof`), and so is a session `PUT` whose machine is registered to
-another proof. So two machines of different proofs each hold a row of the same session id,
+another proof. This holds when the old proof is dead too (no file, no live credential):
+nothing links two proofs, so taking a dead proof's row would let any machine's proof take
+it. A machine provisioned again under a new proof name (#8003) needs an admin to delete its
+old `fleet_machines` row first, or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
 and neither changes the other's. A `fleet-rotator` credential with no machine writes
 nothing (403 `no-machine`). Core reads Python's `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172): a
 credential that names a machine passes only while `fleet-rotator.<machine>` is a regular file
-there (one stat per resolve, as `exchange.py` `BootstrapVerifier.has_machine`). When the file is
-gone, `internal/auth` refuses the credential and revokes its row at once. With the variable
-unset, core refuses every such credential, so the core container needs the API's bootstrap
-secret directory mounted and the variable set.
+there (one stat per resolve, `auth.Resolver.HasProof`). The file alone decides: Python's
+`exchange.py` `BootstrapVerifier.has_machine` and the auth sweep's `machines` read the same
+directory now, not what a replica read at start, so during a rollout an older replica never
+revokes a new machine's credentials (#8003). Only issuing a credential needs the secret's hash
+read at the API's start. When the file is gone, `internal/auth` refuses the credential and
+revokes its row at once. With the variable unset, core refuses every such credential, and says
+so once at start; so the core container needs the API's bootstrap secret directory mounted and
+the variable set.
 
 The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
 `fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts as a virtual
@@ -295,8 +306,10 @@ sender such as `rotator` or `github`: `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
 with `auth.CallerOf`; `crud.ServiceOf` is nil then. One live token is one machine: the first
 `PUT /machines/{id}` records the token's id in `fleet_machines.token_id`, and while that token
-lives, every write to that machine from another token, or from a bootstrap proof, is 403
-`machine-of-another-proof`. Each row names exactly one owner, its `proof_name` or its
+lives, every write to that machine from another token of the same person is 403
+`machine-token-live`, and from another person's token (403 `machine-of-another-person`) or a
+bootstrap proof (403 `machine-of-another-proof`) likewise; a session `PUT` of a machine the
+caller does not own is 403 `machine-of-another-proof`. Each row names exactly one owner, its `proof_name` or its
 `token_id`. A row moves to a new owner only when its owner is dead, on a `PUT /machines/{id}`
 that locks the row (`FOR UPDATE`) while it decides: a token's machine moves to a new `fleet`
 token of the same person (`personal_access_tokens.principal`) once the old token is revoked or
@@ -313,7 +326,9 @@ token of that person then takes the machine over.
 A `read` or `write` token there is 403 `out_of_scope`. A `fleet` token is 403 `out_of_scope` on
 every other route, in every `SCADBUDDY_AUTH_MODE`: every other CRUD route, and every public route
 behind `internal/auth`'s gate (`auth.WouldRefuse`, `Gate.Wrap`), as Python's `auth/check.py`
-`auth_check` refuses it on every route Python serves (#8179). A `read` or `write` token on
+`auth_check` refuses it on every route Python serves (#8179). On a WebSocket handshake that
+refusal is a 403 with no body and no upgrade, what Starlette sends when Python closes the socket
+(1008) before it accepts it (`fleet_token_test.go`). A `read` or `write` token on
 another caller's CRUD route stays 401, as Python's guard answers it. The bootstrap proofs keep
 working until #8367 retires them for machines.
 
@@ -542,7 +557,7 @@ trailer, decodes the tag with `internal/bambutag`, stores the dump as a `tag_dum
 transaction finds or makes the tag by tray UUID and UID (`filament_tag_uids`), folds a UID-only
 tag of the same tray into it, and appends a `filament_tag_reads` row. Then it forwards a UID-only
 read to Python, which writes the last-seen, the bind and the answer, and adds `bambu`,
-`tag_read_id`, `dump_key` and, for a tag with no spool, `draft`. Any other body goes to Python
+`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633). Any other body goes to Python
 unchanged (with `image` and `location` taken off), and an answered tag gets its history row after.
 A read of either kind writes no history row (nor, for MIFARE, a `raw_blob` or a hold) when the
 body says `tap: false` (a page's lookup of a tag it read before) or binds a spool
@@ -553,6 +568,22 @@ anything. A bound tag that gains a tray UUID (set on it, or by a fold) is queued
 A MIFARE read makes its tag `bambu_mifare` only when it decodes to a tray UUID or a filament type.
 A read's source is the caller's: an access token or a service credential is `agent`.
 `image` (a committed `scan_image` blob) and `location` are checked and stored on the row.
+`candidates` (`candidates.go`, #8633) are at most 10 unarchived spools, ranked by
+`internal/unknowntrays` `RankBy`, the unknown-trays rank with the tag's signals compared first:
+the spool was seen with the tag's tray UUID (a binding of a tag with that tray UUID, ended or
+not, which is where the Bambuddy pull's tags land too, or a printer's latest
+`printer_reports` row that shows the tray UUID in the AMS tray the spool is placed in; the
+ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool holds no tag, and,
+for a spool of the tag's material, the draft's subtype and the tag's label weight. While a
+spool of the tag's material exists, the no-tag tier counts only for spools of that material;
+`no_tag` stays in the reasons of every untagged spool. The rank reads the draft's
+`subtype_id` and `label_weight_g` each on its own (a weight of `1000.0` is 1000 g), and a field
+of another shape is none, logged at debug level. Then come
+the rank's own tiers: unplaced, the same material, the nearest colour (CIEDE2000), the number.
+Each candidate is the unknown-trays candidate plus `reasons`, strongest first, from
+`tray_uuid_seen`, `no_tag`, `same_subtype`, `same_weight`, `unplaced`, `same_material` and
+`colour_close` (within `bambuddy/trays.py` `CLOSE_COLOUR`, 20). A failed read of them is
+logged, and the answer has no `candidates`.
 `Reads.RecordMifare(ctx, body, actor, source)` is the same write for a Go caller (#8157). With
 the area off, Python answers a MIFARE read 503 `mifare_needs_core`.
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
@@ -725,7 +756,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
 | `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
-| `GET /api/v1/devices` | person | | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own, not revoked, newest first. `online` is a request in the last 75 s |
+| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s. 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
 | `POST /api/v1/devices/heartbeat` | device | none | 204. The app sends it every 30 s while it is in front |
 | `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`), 422 `method_not_announced`. `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |

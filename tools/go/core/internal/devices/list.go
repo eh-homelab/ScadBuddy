@@ -28,15 +28,24 @@ type Listed struct {
 
 const listMax = 100
 
-// list is the caller's own devices that are not revoked, the newest first.
+// list is the caller's own devices that are not revoked, the newest first. A delegate
+// service (the assistant, a flow) lists the devices of the person it names in
+// ?on_behalf_of=, as it names that person in a call.
 func (s *Store) list(r *http.Request) (any, error) {
+	kind, who, err := s.viewer(r)
+	if err != nil {
+		return nil, err
+	}
+	if kind != "" && who == "" {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "on_behalf_of"}, Msg: "Field required"})
+	}
 	rows, err := s.Pool.Query(r.Context(), `SELECT d.id::text, d.name, d.model, d.app_version, d.capabilities,
 		d.created_at, d.last_seen_at, t.expires_at, t.hard_cap_at
 		FROM devices d LEFT JOIN LATERAL (SELECT expires_at, hard_cap_at FROM device_tokens
 			WHERE device_id = d.id AND revoked_at IS NULL AND expires_at > $2 AND hard_cap_at > $2
 			ORDER BY expires_at DESC LIMIT 1) t ON true
 		WHERE d.owner = $1 AND d.revoked_at IS NULL ORDER BY d.created_at DESC, d.id LIMIT $3`,
-		principal(r.Context()), s.now(), listMax)
+		who, s.now(), listMax)
 	if err != nil {
 		return nil, err
 	}

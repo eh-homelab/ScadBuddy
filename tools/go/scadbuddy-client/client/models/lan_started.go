@@ -24,6 +24,8 @@ type LanStarted struct {
 	plate_id LanStarted_LanStarted_plate_idable
 	// The run_id property
 	run_id LanStarted_LanStarted_run_idable
+	// The sliced_library_file_id property
+	sliced_library_file_id LanStarted_LanStarted_sliced_library_file_idable
 	// The started_at property
 	started_at *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
 	// The subtask_name property
@@ -462,6 +464,92 @@ func (m *LanStarted_LanStarted_run_id) SetString(value *string) {
 	m.string = value
 }
 
+// LanStarted_LanStarted_sliced_library_file_id composed type wrapper for classes int32, LanStarted_sliced_library_file_idMember1able
+type LanStarted_LanStarted_sliced_library_file_id struct {
+	// Composed type representation for type int32
+	integer *int32
+	// Composed type representation for type LanStarted_sliced_library_file_idMember1able
+	lanStarted_sliced_library_file_idMember1 LanStarted_sliced_library_file_idMember1able
+}
+
+// NewLanStarted_LanStarted_sliced_library_file_id instantiates a new LanStarted_LanStarted_sliced_library_file_id and sets the default values.
+func NewLanStarted_LanStarted_sliced_library_file_id() *LanStarted_LanStarted_sliced_library_file_id {
+	m := &LanStarted_LanStarted_sliced_library_file_id{}
+	return m
+}
+
+// CreateLanStarted_LanStarted_sliced_library_file_idFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateLanStarted_LanStarted_sliced_library_file_idFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewLanStarted_LanStarted_sliced_library_file_id()
+	if parseNode != nil {
+		if val, err := parseNode.GetInt32Value(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetInteger(val)
+		} else if val, err := parseNode.GetObjectValue(CreateLanStarted_sliced_library_file_idMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(LanStarted_sliced_library_file_idMember1able); ok {
+				result.SetLanStartedSlicedLibraryFileIdMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *LanStarted_LanStarted_sliced_library_file_id) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetInteger gets the integer property value. Composed type representation for type int32
+// returns a *int32 when successful
+func (m *LanStarted_LanStarted_sliced_library_file_id) GetInteger() *int32 {
+	return m.integer
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *LanStarted_LanStarted_sliced_library_file_id) GetIsComposedType() bool {
+	return true
+}
+
+// GetLanStartedSlicedLibraryFileIdMember1 gets the LanStarted_sliced_library_file_idMember1 property value. Composed type representation for type LanStarted_sliced_library_file_idMember1able
+// returns a LanStarted_sliced_library_file_idMember1able when successful
+func (m *LanStarted_LanStarted_sliced_library_file_id) GetLanStartedSlicedLibraryFileIdMember1() LanStarted_sliced_library_file_idMember1able {
+	return m.lanStarted_sliced_library_file_idMember1
+}
+
+// Serialize serializes information the current object
+func (m *LanStarted_LanStarted_sliced_library_file_id) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetInteger() != nil {
+		err := writer.WriteInt32Value("", m.GetInteger())
+		if err != nil {
+			return err
+		}
+	} else if m.GetLanStartedSlicedLibraryFileIdMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetLanStartedSlicedLibraryFileIdMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetInteger sets the integer property value. Composed type representation for type int32
+func (m *LanStarted_LanStarted_sliced_library_file_id) SetInteger(value *int32) {
+	m.integer = value
+}
+
+// SetLanStartedSlicedLibraryFileIdMember1 sets the LanStarted_sliced_library_file_idMember1 property value. Composed type representation for type LanStarted_sliced_library_file_idMember1able
+func (m *LanStarted_LanStarted_sliced_library_file_id) SetLanStartedSlicedLibraryFileIdMember1(value LanStarted_sliced_library_file_idMember1able) {
+	m.lanStarted_sliced_library_file_idMember1 = value
+}
+
 type LanStarted_LanStarted_ended_atable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetDateTimeOffset() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
@@ -500,6 +588,14 @@ type LanStarted_LanStarted_run_idable interface {
 	GetString() *string
 	SetLanStartedRunIdMember1(value LanStarted_run_idMember1able)
 	SetString(value *string)
+}
+
+type LanStarted_LanStarted_sliced_library_file_idable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetInteger() *int32
+	GetLanStartedSlicedLibraryFileIdMember1() LanStarted_sliced_library_file_idMember1able
+	SetInteger(value *int32)
+	SetLanStartedSlicedLibraryFileIdMember1(value LanStarted_sliced_library_file_idMember1able)
 }
 
 // NewLanStarted instantiates a new LanStarted and sets the default values.
@@ -603,6 +699,16 @@ func (m *LanStarted) GetFieldDeserializers() map[string]func(i878a80d2330e89d268
 		}
 		return nil
 	}
+	res["sliced_library_file_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateLanStarted_LanStarted_sliced_library_file_idFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSlicedLibraryFileId(val.(LanStarted_LanStarted_sliced_library_file_idable))
+		}
+		return nil
+	}
 	res["started_at"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetTimeValue()
 		if err != nil {
@@ -660,6 +766,12 @@ func (m *LanStarted) GetRunId() LanStarted_LanStarted_run_idable {
 	return m.run_id
 }
 
+// GetSlicedLibraryFileId gets the sliced_library_file_id property value. The sliced_library_file_id property
+// returns a LanStarted_LanStarted_sliced_library_file_idable when successful
+func (m *LanStarted) GetSlicedLibraryFileId() LanStarted_LanStarted_sliced_library_file_idable {
+	return m.sliced_library_file_id
+}
+
 // GetStartedAt gets the started_at property value. The started_at property
 // returns a *Time when successful
 func (m *LanStarted) GetStartedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time {
@@ -712,6 +824,12 @@ func (m *LanStarted) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c
 	}
 	{
 		err := writer.WriteObjectValue("run_id", m.GetRunId())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("sliced_library_file_id", m.GetSlicedLibraryFileId())
 		if err != nil {
 			return err
 		}
@@ -784,6 +902,11 @@ func (m *LanStarted) SetRunId(value LanStarted_LanStarted_run_idable) {
 	m.run_id = value
 }
 
+// SetSlicedLibraryFileId sets the sliced_library_file_id property value. The sliced_library_file_id property
+func (m *LanStarted) SetSlicedLibraryFileId(value LanStarted_LanStarted_sliced_library_file_idable) {
+	m.sliced_library_file_id = value
+}
+
 // SetStartedAt sets the started_at property value. The started_at property
 func (m *LanStarted) SetStartedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time) {
 	m.started_at = value
@@ -808,6 +931,7 @@ type LanStartedable interface {
 	GetGramsBySlot() LanStarted_grams_by_slotable
 	GetPlateId() LanStarted_LanStarted_plate_idable
 	GetRunId() LanStarted_LanStarted_run_idable
+	GetSlicedLibraryFileId() LanStarted_LanStarted_sliced_library_file_idable
 	GetStartedAt() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
 	GetSubtaskName() *string
 	GetWarnings() []FilamentWarningable
@@ -817,6 +941,7 @@ type LanStartedable interface {
 	SetGramsBySlot(value LanStarted_grams_by_slotable)
 	SetPlateId(value LanStarted_LanStarted_plate_idable)
 	SetRunId(value LanStarted_LanStarted_run_idable)
+	SetSlicedLibraryFileId(value LanStarted_LanStarted_sliced_library_file_idable)
 	SetStartedAt(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
 	SetSubtaskName(value *string)
 	SetWarnings(value []FilamentWarningable)
