@@ -99,6 +99,20 @@ describe('the station page', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('No code NOPE-1')
   })
 
+  it("names a label's code, not its whole text, when no thing has it (#8550)", async () => {
+    seed()
+    const { user } = station()
+    const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
+    await user.type(scan, 'https://sb.example.com/x/s-099{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('No code S-99 is known.')
+    await user.clear(scan)
+    await user.type(scan, 'scadbuddy:spool:00000000-0000-4000-8000-00000000ffff{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This label names no spool or place.')
+    await user.clear(scan)
+    await user.type(scan, 'https://sb.example.com/datasheet{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This label names no spool or place.')
+  })
+
   it('matches a code the schema wrote in lower case', async () => {
     addTask({ id: 'lc', title: 'Lower case', place: 'L-2', schema: scanSchema({ codes: ['l-2'] }) })
     const { user } = station()

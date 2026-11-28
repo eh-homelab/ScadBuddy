@@ -163,6 +163,22 @@ describe('task widgets (#8062)', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
+  it('sends a parsed code that is submitted before its lookup answers; the server refuses one that names nothing (#8550)', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const { user, onSubmit } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } } }, { required: ['spool'] })
+    server.use(
+      http.get('/api/v1/codes/:code', async () => {
+        await held
+        return HttpResponse.json({ title: 'Not found', status: 404, detail: 'none' }, { status: 404 })
+      }),
+    )
+    await user.type(screen.getByLabelText(/Spool/), 's77{Enter}')
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-77' })
+    release()
+  })
+
   it('says when no thing has the code', async () => {
     const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool' } })
     server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ title: 'Not found', status: 404, detail: 'none' }, { status: 404 })))

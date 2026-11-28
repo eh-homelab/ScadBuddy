@@ -204,12 +204,13 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
           setError(null)
           // The read's number makes each announcement new: a live region says nothing when its text stays the same.
           setAnnouncement(`${announcementOf(reading.uid, result)} (read ${key})`)
-          // #8550: a task that waits for the spool or place comes first, at `/x/<code>`.
+          // #8550: a task that waits for the spool or place comes first, at `/x/<code>`. Only the
+          // newest read navigates: an older read's check that answers late is dropped.
           const target = openAtOnceRef.current ? targetOf(result) : null
           const code = result.spool ? `S-${result.spool.number}` : waitedCode(result.resolved)
           void (code ? waitingTaskPath(code) : Promise.resolve(null)).then((task) => {
             const to = task ?? target
-            if (!alive || navigated || !to) return
+            if (!alive || navigated || !to || key !== nextKey.current) return
             navigated = true
             void navigateRef.current(to)
           })

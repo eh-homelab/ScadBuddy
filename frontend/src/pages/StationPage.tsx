@@ -85,6 +85,12 @@ function StationAt({ id }: { id: string }) {
   return <Station name={where.data.name} place={where.data.code} />
 }
 
+/** A 404's text: the code a read names, never a label's whole address or spool id; a label (any `scheme:` text) that names no code says so. */
+function unknownText(typed: string, read: ReturnType<typeof parseRead>): string {
+  if (read && 'code' in read) return `No code ${read.code} is known.`
+  return read || /^[a-z][a-z0-9+.-]*:/i.test(typed) ? 'This label names no spool or place.' : `No code ${typed} is known.`
+}
+
 function Station({ name, place }: { name: string; place: string }) {
   const tasks = useAsync(() => api.listTasks({ place, limit: LIST_MAX }), [place], [placeTopic(place)])
   const scan = useRef<HTMLInputElement>(null)
@@ -111,11 +117,11 @@ function Station({ name, place }: { name: string; place: string }) {
     setSaid('')
     setChoices(null)
     let found
+    const read = parseRead(typed)
     try {
-      const read = parseRead(typed)
       found = await resolveCode(read && 'id' in read ? `S-${(await getSpool(read.id)).number}` : read ? read.code : typed)
     } catch (caught) {
-      setSaid(caught instanceof ApiError && caught.status === 404 ? `No code ${typed} is known.` : 'The code could not be looked up. Try again.')
+      setSaid(caught instanceof ApiError && caught.status === 404 ? unknownText(typed, read) : 'The code could not be looked up. Try again.')
       scan.current?.focus()
       return
     }

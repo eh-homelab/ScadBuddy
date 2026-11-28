@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { useEffect } from 'react'
+import { http } from 'msw'
+import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { L, spoolId } from '../../../mocks/features/filament/seed'
@@ -136,6 +137,61 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     expect(screen.getByRole('status', { name: 'Current address' })).not.toHaveTextContent('/x/')
     await photo()
     await waitFor(() => expect(screen.getByRole('status', { name: 'Current address' })).toHaveTextContent('/x/S-9'))
+  })
+
+  describe("drops a task check's answer that comes too late (#8550)", () => {
+    /** Holds `GET /tasks?code=S-9` until `release` is called. */
+    function holdTaskCheck() {
+      let release = () => {}
+      const held = new Promise<void>((resolve) => (release = resolve))
+      server.use(
+        http.get('/api/v1/tasks', async ({ request }) => {
+          if (new URL(request.url).searchParams.get('code') === 'S-9') await held
+          return undefined
+        }),
+      )
+      return () => release()
+    }
+    const photo = (user: { upload: (input: HTMLElement, file: File) => Promise<void> }) => user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+
+    it('after a newer photo', async () => {
+      const release = holdTaskCheck()
+      queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(9)}` }], [{ format: 'qr_code', text: 'https://scadbuddy.example/x/L-4' }])
+      const { user } = open()
+      await user.click(screen.getByRole('button', { name: 'Start camera' }))
+      await photo(user)
+      expect(await screen.findByRole('region', { name: 'Spool S-9' })).toBeInTheDocument()
+      await photo(user)
+      expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.getByRole('status', { name: 'Current address' })).not.toHaveTextContent('/x/')
+    })
+
+    it('after the scan view is gone', async () => {
+      const release = holdTaskCheck()
+      queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(9)}` }])
+      function Leavable() {
+        const [shown, setShown] = useState(true)
+        return (
+          <ScanCameraProvider>
+            <button type="button" onClick={() => setShown(false)}>
+              Leave
+            </button>
+            {shown && <ScanCode />}
+            <Here />
+          </ScanCameraProvider>
+        )
+      }
+      const { user } = renderPage(<Leavable />)
+      await user.click(screen.getByRole('button', { name: 'Start camera' }))
+      await photo(user)
+      expect(await screen.findByRole('region', { name: 'Spool S-9' })).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Leave' }))
+      release()
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      expect(screen.getByRole('status', { name: 'Current address' })).not.toHaveTextContent('/x/')
+    })
   })
 
   it('links an unknown code to the spool search, and goes there only on a tap (#8372)', async () => {

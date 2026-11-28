@@ -1,5 +1,5 @@
 import { CameraIcon, CameraOffIcon, ExternalLinkIcon, ImageUpIcon, RotateCwIcon, SearchIcon, Trash2Icon } from 'lucide-react'
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { ApiError } from '../../../api/client'
 import { type CodeScan, type ScannedCode, decodeScanAgain, deleteScan, scanImageUrl } from '../../../api/scan'
@@ -53,6 +53,14 @@ export function ScanCode() {
   const file = useRef<HTMLInputElement>(null)
   const fileId = useId()
   const navigate = useNavigate()
+  // #8550: the newest photo's number, and 0 once the view is gone: an older photo's task check opens nothing.
+  const latest = useRef(0)
+  useEffect(() => {
+    latest.current = 1
+    return () => {
+      latest.current = 0
+    }
+  }, [])
   if (!camera) return null
   const { state, reason, scans, start, stop, bindVideo, capture, scanFile, replace, forget } = camera
 
@@ -60,19 +68,21 @@ export function ScanCode() {
     if (busy) return
     setBusy(true)
     setError(null)
+    let taken
     try {
-      const taken = await take()
-      if (!taken) return
-      setOpenId(taken.scan.id)
-      // #8550: a task that waits for the spool or place the photo names comes first.
-      const code = taken.scan.codes.map((one) => waitedCode(one.resolved)).find((one) => one !== null)
-      const task = code ? await waitingTaskPath(code) : null
-      if (task) void navigate(task)
+      taken = await take()
+      if (taken) setOpenId(taken.scan.id)
     } catch (cause) {
       setError(failureOf(cause, 'The scan did not go through'))
     } finally {
       setBusy(false)
     }
+    if (!taken || latest.current === 0) return
+    // #8550: a task that waits for the spool or place the photo names comes first, unless a newer photo was taken or the view is gone.
+    const mine = (latest.current += 1)
+    const code = taken.scan.codes.map((one) => waitedCode(one.resolved)).find((one) => one !== null)
+    const task = code ? await waitingTaskPath(code) : null
+    if (task && latest.current === mine) void navigate(task)
   }
 
   const opened = scans.find((one) => one.id === openId) ?? null
