@@ -378,7 +378,7 @@ public sealed class DeviceLink
 		// No pairing, no questions: the list empties, its notifications go, and so does the service.
 		TaskInbox.Instance.Clear();
 		TaskService.Stop(Android.App.Application.Context);
-		NfcBridge.Notify(why ??"This phone's pairing with ScadBuddy ended. Pair it again from ScadBuddy's Devices page.");
+		NfcBridge.Notify(why ?? "This phone's pairing with ScadBuddy ended. Pair it again from ScadBuddy's Devices page.");
 	}
 
 	sealed class RunningCall(CallRequest call, CancellationTokenSource cancel, DeviceCall context)

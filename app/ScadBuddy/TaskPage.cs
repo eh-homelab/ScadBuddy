@@ -72,23 +72,46 @@ sealed class TaskPage : ContentPage
 		await navigation.PushAsync(new TaskPage(task, fields));
 	}
 
+	// The page follows its task from its first appearing until it leaves the navigation stack,
+	// so a task answered on the web while the tag reader or the camera is up still closes it
+	// when the person comes back.
+	bool following, visible, left;
+
 	protected override void OnAppearing()
 	{
 		base.OnAppearing();
-		TaskInbox.Instance.Left += OnLeft;
+		visible = true;
+		if (!following)
+		{
+			following = true;
+			TaskInbox.Instance.Left += OnLeft;
+		}
+		if (left && !sending) _ = Close("Someone already answered this question.");
 	}
 
 	protected override void OnDisappearing()
 	{
-		TaskInbox.Instance.Left -= OnLeft;
+		visible = false;
 		base.OnDisappearing();
 	}
 
-	// Answered on the web (or cancelled) while the phone shows it.
+	protected override void OnNavigatedFrom(NavigatedFromEventArgs args)
+	{
+		base.OnNavigatedFrom(args);
+		if (following && !Navigation.NavigationStack.Contains(this))
+		{
+			following = false;
+			TaskInbox.Instance.Left -= OnLeft;
+		}
+	}
+
+	// Answered on the web (or cancelled) while the phone shows it. Behind a modal (the tag
+	// reader, the camera), the page closes when it appears again.
 	void OnLeft(string id)
 	{
 		if (id != task.Id || sending) return;
-		MainThread.BeginInvokeOnMainThread(async () => await Close("Someone already answered this question."));
+		left = true;
+		if (visible) MainThread.BeginInvokeOnMainThread(async () => await Close("Someone already answered this question."));
 	}
 
 	async Task Close(string? why)

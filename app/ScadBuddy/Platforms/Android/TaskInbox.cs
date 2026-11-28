@@ -85,9 +85,11 @@ public sealed class TaskInbox
 			var fresh = new List<DeviceTask>();
 			foreach (var task in tasks.Where(t => t.State == "open"))
 			{
-				bool known;
-				lock (gate) known = open.Any(o => o.Id == task.Id);
-				fresh.Add(known ? task : await Read(p, task.Id) ?? task);
+				DeviceTask? existing;
+				lock (gate) existing = open.Find(o => o.Id == task.Id);
+				// The list has no context_view: a known task keeps the cards it was read with.
+				if (existing is not null) fresh.Add(task with { ContextView = existing.ContextView });
+				else fresh.Add(await ReadOrNull(p, task.Id) ?? task);
 			}
 			Replace(fresh);
 			return true;
@@ -120,6 +122,7 @@ public sealed class TaskInbox
 			return;
 		}
 		DeviceTask? arrived = null;
+		Off = false;
 		lock (gate)
 		{
 			var at = open.FindIndex(o => o.Id == id);
@@ -144,13 +147,25 @@ public sealed class TaskInbox
 		return task;
 	}
 
+	/// <summary>
+	/// One task, or null when this phone does not follow it (404, 403). Any other failure (a
+	/// 5xx during a rollout, no network) throws, so a task still open is never taken as gone.
+	/// </summary>
 	async Task<DeviceTask?> Read(Pairing p, string id)
 	{
 		using var request = DeviceLink.Request(p, HttpMethod.Get, $"{One}?id={Uri.EscapeDataString(id)}");
 		using var answer = await DeviceLink.Client.SendAsync(request);
 		if (answer.StatusCode == HttpStatusCode.Unauthorized) DeviceLink.Instance.Ended(p, null);
-		if (!answer.IsSuccessStatusCode) return null;
+		if (answer.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return null;
+		answer.EnsureSuccessStatusCode();
 		return TaskForm.OneOf(await answer.Content.ReadAsStringAsync());
+	}
+
+	// A new task's whole read for the list; on any failure the list's own entry stands in.
+	async Task<DeviceTask?> ReadOrNull(Pairing p, string id)
+	{
+		try { return await Read(p, id); }
+		catch (Exception) { return null; }
 	}
 
 	/// <summary>
