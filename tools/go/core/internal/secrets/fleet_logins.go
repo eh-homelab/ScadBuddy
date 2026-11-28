@@ -110,6 +110,10 @@ const leaseTTL = "24 hours"
 // leaseFree is a row no machine holds now: never leased, released, or its lease ended.
 const leaseFree = "(leased_to IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())"
 
+// leaseLockClass is the first key of the advisory lock a lease takes on its (machine, dir); the
+// two-key form keeps it apart from the one-key locks, such as the migrations'.
+const leaseLockClass int32 = 7984
+
 // heldLease is one of a config dir's live leases.
 type heldLease struct {
 	id    string
@@ -147,6 +151,12 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 	var sealErr error
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		// One lessee of a (machine, dir) at a time: the live read below locks only leases that
+		// exist and the free pick skips locked rows, so two at once would each lease a login.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2 || $3))`,
+			leaseLockClass, machine, dir); err != nil {
 			return err
 		}
 		live, err := tx.Query(ctx, `SELECT id, lease_epoch FROM ai_credentials
@@ -273,7 +283,8 @@ func unknownLogin() error {
 	return httpx.WithReason(http.StatusNotFound, "no fleet Claude login has that id", "unknown-credential")
 }
 
-// held locks a fleet login's row and is nil when machine holds it at epoch.
+// held locks a fleet login's row and answers it when machine holds a lease of it at epoch that
+// has not ended; otherwise lease-stale.
 func held(ctx context.Context, tx pgx.Tx, id, machine string, epoch int64) (*row, error) {
 	found, err := tx.Query(ctx, `SELECT `+columns+`, NULL::bytea, NULL::bytea FROM ai_credentials
 		WHERE id = $1 AND `+fleetLogin+` FOR UPDATE`, id)
@@ -288,6 +299,15 @@ func held(ctx context.Context, tx pgx.Tx, id, machine string, epoch int64) (*row
 		return nil, unknownLogin()
 	}
 	if rows[0].LeasedTo == nil || *rows[0].LeasedTo != machine || rows[0].LeaseEpoch != epoch {
+		return nil, leaseStale()
+	}
+	// A lease that ended stays ended: renewing it could give its dir a second live lease.
+	var live bool
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(lease_expires_at > now(), false) FROM ai_credentials
+		WHERE id = $1`, id).Scan(&live); err != nil {
+		return nil, err
+	}
+	if !live {
 		return nil, leaseStale()
 	}
 	return &rows[0], nil
@@ -453,7 +473,7 @@ var fleetKinds = map[string]string{
 
 // fleetEvent records a credential event a machine read in a transcript, once per entry uuid,
 // with the agent's health-write rules (recordIn: keyed by the row's epoch, a later cooldown
-// wins). The row must be a fleet login the machine leases. A rate limit cools every other
+// wins). The row must be a fleet login the machine leases, in a lease that has not ended. A rate limit cools every other
 // login of the row's account too, by the same later-wins rule.
 func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "machine_id", "entry_uuid", "session_id", "credential_id", "epoch",
@@ -478,8 +498,7 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 		return nil, httpx.WithReason(422, "a rate_limit event needs until", credentialRefused)
 	case kind == "rate_limit" && (until.Before(time.Now()) || until.After(time.Now().Add(cooldownMax))):
 		// The cooldown cools every login of the account, so a caller may not push it far out.
-		return nil, httpx.WithReason(http.StatusBadRequest,
-			"a rate_limit event's until is from now to 7 days on", credentialRefused)
+		return nil, httpx.WithReason(422, "a rate_limit event's until is from now to 7 days on", credentialRefused)
 	case (kind == "permanent" || kind == "transient") && reason == nil:
 		return nil, httpx.WithReason(422, fmt.Sprintf("a %s event needs a reason", kind), credentialRefused)
 	case kind == "rate_limit" && reason == nil:
@@ -502,8 +521,8 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 			return err
 		}
 		var leasedTo, account *string
-		err := tx.QueryRow(ctx, `SELECT leased_to, account_uuid FROM ai_credentials WHERE id = $1 AND `+fleetLogin,
-			id).Scan(&leasedTo, &account)
+		err := tx.QueryRow(ctx, `SELECT CASE WHEN lease_expires_at > now() THEN leased_to END, account_uuid
+			FROM ai_credentials WHERE id = $1 AND `+fleetLogin, id).Scan(&leasedTo, &account)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unknownLogin()
 		}

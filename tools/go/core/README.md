@@ -362,7 +362,8 @@ machine leases, writes back, records and rotates only for its own machines:
   (only a person's add sets it). The row's health and `epoch` stay. The 10 s timeout and what
   fleetd does on a failure are the client's (§6.6 step 3).
 - `POST /leases/{credential}/renew` `{machine_id, lease_epoch}`: moves the lease's end to now +
-  24 hours (409 `lease-stale`). A lease no one renews or writes back for 24 hours ends: any
+  24 hours (409 `lease-stale`). A lease no one renews or writes back for 24 hours ends, and its
+  write-back, renew and release are then 409 `lease-stale` too: any
   machine may then lease the row, which moves `lease_epoch` on, so the old holder's epoch is
   stale (migration `20261128T1530Z_credential_lease_dir_expiry.sql`).
 - `DELETE /leases/{credential}?machine_id=&lease_epoch=`: the release, at that epoch (409
@@ -371,9 +372,9 @@ machine leases, writes back, records and rotates only for its own machines:
   until?, reset_source?}`: `kind` is `rate_limit` (needs `until`), `permanent`, `transient`
   (each needs a `reason`) or `recovery`, written as the agent's `cooling_down`, `disabled`,
   `transient` and `used` health writes, keyed by the row's `epoch`. A rate limit's `until` is
-  from now to 7 days on, else 400: Claude's usage windows are five hours and a week
+  from now to 7 days on, else 422: Claude's usage windows are five hours and a week
   (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
-  login the machine leases (409 `not-leased`). `fleet_credential_events` keeps one row per
+  login the machine leases, in a lease that has not ended (409 `not-leased`). `fleet_credential_events` keeps one row per
   `entry_uuid`: a repeat answers `{duplicate: true}` and writes nothing. A rate limit also cools
   every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
   answers their ids as `cooled`.

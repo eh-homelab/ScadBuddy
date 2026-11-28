@@ -4,10 +4,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -437,7 +439,7 @@ func TestAnEventsUntilIsBounded(t *testing.T) {
 		got := l.do("POST", rotatorBase+"/events", object("machine_id", machineID, "entry_uuid", uuid(),
 			"credential_id", id, "epoch", credential["epoch"], "kind", "rate_limit",
 			"until", until.UTC().Format(time.RFC3339)), bearer(l.token))
-		if got.status != 400 {
+		if got.status != 422 {
 			t.Errorf("%s: %d %s", name, got.status, got.raw)
 		}
 	}
@@ -476,6 +478,15 @@ func TestALeaseIsOnePerConfigDirAndEnds(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = '`+first+`'
 		AND lease_expires_at > now() + interval '23 hours'`), 1)
 	l.sql(`UPDATE ai_credentials SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, first)
+	// An ended lease stays ended, even before another machine takes the row: no renew, and no
+	// event on it.
+	ended := l.do("POST", rotatorBase+"/leases/"+first+"/renew", object("machine_id", machineID,
+		"lease_epoch", held["lease_epoch"]), bearer(l.token))
+	expect(t, []any{ended.status, ended.body["reason"]}, []any{409, "lease-stale"})
+	event := l.do("POST", rotatorBase+"/events", object("machine_id", machineID, "entry_uuid", uuid(),
+		"credential_id", first, "epoch", held["credential"].(map[string]any)["epoch"], "kind", "recovery"),
+		bearer(l.token))
+	expect(t, []any{event.status, event.body["reason"]}, []any{409, "not-leased"})
 	theirs, _ := accessToken(l.api, "fleet")
 	laptop := strings.Repeat("1", 64)
 	expect(t, l.do("PUT", rotatorBase+"/machines/"+laptop, machineBody(), bearer(theirs)).status, 200)
@@ -485,4 +496,46 @@ func TestALeaseIsOnePerConfigDirAndEnds(t *testing.T) {
 	// The old holder's lease is stale now.
 	expect(t, l.do("POST", rotatorBase+"/leases/"+first+"/renew", object("machine_id", machineID,
 		"lease_epoch", held["lease_epoch"]), bearer(l.token)).status, 409)
+}
+
+// Concurrent leases for one config dir lease one login and reveal only it: a fleetd retry after
+// a lost reply, or a restart racing its old process, never leaves the dir with two leases.
+func TestConcurrentLeasesForOneDirLeaseOneLogin(t *testing.T) {
+	l := newLogins(t)
+	for _, account := range []string{accountA, accountB, accountC, accountD} {
+		l.add(loginOf(account, "race-"+account[len(account)-4:]))
+	}
+	const n, rounds = 8, 5
+	for round := range rounds {
+		dir := fmt.Sprintf("/home/elan/.claude-race-%d", round)
+		start := make(chan struct{})
+		got := make([]answer, n)
+		var wg sync.WaitGroup
+		for i := range got {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				got[i] = l.do("POST", rotatorBase+"/leases", object("machine_id", machineID, "config_dir", dir),
+					bearer(l.token))
+			}()
+		}
+		close(start)
+		wg.Wait()
+		revealed := map[any]bool{}
+		for _, g := range got {
+			if g.status != 200 {
+				t.Fatalf("round %d: lease: %d %s", round, g.status, g.raw)
+			}
+			revealed[leaseOf(t, g)["credential"].(map[string]any)["id"]] = true
+		}
+		if len(revealed) != 1 {
+			t.Fatalf("round %d: %d logins revealed for one dir, want 1", round, len(revealed))
+		}
+		expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE lease_dir = '`+dir+`'`), 1)
+		// Free the login again, so the next round races over every login.
+		l.sql(`UPDATE ai_credentials SET leased_to = NULL, leased_at = NULL, lease_dir = NULL,
+			lease_expires_at = NULL WHERE lease_dir = $1`, dir)
+	}
+	expect(t, l.audits("fleet.lease"), rounds)
 }
