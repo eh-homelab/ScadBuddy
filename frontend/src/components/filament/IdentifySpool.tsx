@@ -39,7 +39,7 @@ type OnIdentified = (spool: Spool | null) => void
 /** The spool, or why it cannot be the one: an archived spool is in no box. */
 const usable = (spool: Spool): Spool | string => (spool.archived_at ? `${spoolCode(spool)} is archived.` : spool)
 
-/** A label's QR text: `scadbuddy:spool:<id>` (`labelPayload`). */
+/** An old spool label's QR text: `scadbuddy:spool:<id>` (`labelPayload`). */
 const SPOOL_TEXT = /^scadbuddy:spool:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
 /** The code a typed or scanned text names: `S-142` from `s142` or a label's URL; any other code (`L-4`) as written. */

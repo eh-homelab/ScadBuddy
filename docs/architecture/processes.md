@@ -290,7 +290,7 @@ credential at `POST /api/v1/auth/service-token` (a projected token of the Servic
 forwards: the `fleet.*` events of the event log, with `Last-Event-ID` replay) to tell
 subscribed inboxes of new messages. Its other settings are `FLEETCHAT_LISTEN`,
 `FLEETCHAT_CORE_URL`, `FLEETCHAT_MAX_TEXT`, `FLEETCHAT_PAGE_SIZE`,
-`FLEETCHAT_MAX_PAGE_SIZE`, `FLEETCHAT_SESSION_TIMEOUT` and the "ScadBuddy Fleet" GitHub
+`FLEETCHAT_MAX_PAGE_SIZE` and the "ScadBuddy Fleet" GitHub
 App's `FLEETCHAT_GITHUB_APP_ID`, `FLEETCHAT_GITHUB_INSTALLATION_ID`,
 `FLEETCHAT_GITHUB_APP_KEY_FILE` and `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`
 ([`tools/go/fleet/README.md`](../../tools/go/fleet/README.md)). With the webhook secret file
