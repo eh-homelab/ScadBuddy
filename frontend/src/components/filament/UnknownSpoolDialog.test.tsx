@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { getSpool, listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
@@ -217,7 +217,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
   it('links to the invoices page and dismisses a tray that is gone', async () => {
     const { dialog, onOpenChange, refresh } = await show()
     expect(within(dialog).getByRole('link', { name: 'Add from an invoice' })).toHaveAttribute('href', '/filament/invoices')
-    expect(within(dialog).getByText('Only for a slot that is no longer there; if a spool is still loaded, it comes back on the next report.')).toBeInTheDocument()
+    expect(within(dialog).getByText('Dismiss is only for a slot that is no longer there. If a spool is still loaded, the slot comes back on the next report.')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
     expect(refresh).toHaveBeenCalled()
@@ -484,9 +484,11 @@ describe('UnknownSpoolDialog (#7143)', () => {
         await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
         expect(within(dialog).getByText(/Link spool links/)).toHaveTextContent('Link spool links S-9 to this tray.')
         const binds: string[] = []
-        server.events.on('response:mocked', ({ request }) => {
+        const onMocked = ({ request }: { request: Request }) => {
           if (request.method === 'POST' && new URL(request.url).pathname === '/api/v1/filament/tags/reads') binds.push(request.url)
-        })
+        }
+        server.events.on('response:mocked', onMocked)
+        onTestFinished(() => server.events.removeListener('response:mocked', onMocked))
         release()
         // The create and the bind go through, and the made spool names nothing.
         await waitFor(() => expect(binds).toHaveLength(1))

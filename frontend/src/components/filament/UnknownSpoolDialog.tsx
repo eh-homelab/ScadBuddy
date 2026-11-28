@@ -324,13 +324,11 @@ function UnknownSpoolForm({
         )}
       </div>
       {/* Sticky, so Link spool stays in reach on a phone while the pickers scroll under it. */}
+      <p className="text-xs text-muted-foreground">Dismiss is only for a slot that is no longer there. If a spool is still loaded, the slot comes back on the next report.</p>
       <DialogFooter className="sticky bottom-0 z-10 mb-0 bg-popover shadow-[0_-4px_8px_-6px_rgb(0_0_0/0.25)] sm:justify-between">
-        <div className="flex flex-col gap-1 sm:max-w-56">
-          <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
-            Dismiss
-          </Button>
-          <p className="text-xs text-muted-foreground">Only for a slot that is no longer there; if a spool is still loaded, it comes back on the next report.</p>
-        </div>
+        <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
+          Dismiss
+        </Button>
         <div className="flex gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             {gone ? 'Close dialog' : 'Cancel'}
