@@ -83,9 +83,11 @@ func Handle(sessionID string) (string, error) {
 // Service validates each call, records the caller as seen, and calls the
 // Store; after a send it publishes the recipients on the Bus.
 type Service struct {
-	store Store
-	bus   Bus
-	cfg   Config
+	store    Store
+	bus      Bus
+	cfg      Config
+	registry Registry
+	now      func() time.Time
 }
 
 // NewService returns a Service. A zero field of c takes DefaultConfig's value.
@@ -103,7 +105,7 @@ func NewService(s Store, b Bus, c Config) *Service {
 	if c.PageSize > c.MaxPageSize {
 		c.PageSize = c.MaxPageSize
 	}
-	return &Service{store: s, bus: b, cfg: c}
+	return &Service{store: s, bus: b, cfg: c, now: time.Now}
 }
 
 // Config returns the limits in force.
