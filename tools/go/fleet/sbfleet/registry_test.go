@@ -4,9 +4,41 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
+
+// TestChatRegistry: the view keeps the fields fleetchat shows, and a credential that no
+// longer exists is named by its id alone.
+func TestChatRegistry(t *testing.T) {
+	gone := `,{"pid":9,"proc_start":"2","cwd":"/w","config_dir":"/c","credential_id":"c-gone","credential":null,
+		"last_seen":"2026-11-26T08:00:00Z","machine":{"id":"m3","hostname":"h3","last_seen":"2026-11-26T08:00:00Z"}}]}`
+	body := `{"sessions":[` + strings.TrimSuffix(sessionJSON, "]}") + gone + `],"more":true}`
+	r, f := newRegistry(t, 200, body)
+	list, more, err := ChatRegistry(r).Sessions(context.Background(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.last(t); got.Query != "limit=7" {
+		t.Fatalf("core saw %+v", got)
+	}
+	if !more || len(list) != 1 || len(list[0].Hosts) != 3 || list[0].Handle != "0a1b2c3d" {
+		t.Fatalf("read %+v", list)
+	}
+	h := list[0].Hosts[0]
+	if h.Machine.Hostname != "devbox" || h.PID != 4242 || h.Cwd != "/home/u/repo" || *h.GitBranch != "main" ||
+		*h.CCVersion != "2.1.332" || h.Credential == nil || h.Credential.Last4 != "wxyz" ||
+		h.Credential.Kind != "claude_oauth_token" || h.LastRateLimitAt == nil {
+		t.Fatalf("host %+v", h)
+	}
+	if list[0].Hosts[1].Credential != nil {
+		t.Errorf("no credential id: %+v", list[0].Hosts[1].Credential)
+	}
+	if c := list[0].Hosts[2].Credential; c == nil || c.ID != "c-gone" || c.Last4 != "" || c.Name != nil {
+		t.Errorf("a credential that is gone: %+v", c)
+	}
+}
 
 func newRegistry(t *testing.T, status int, body string) (*Registry, *fakeCore) {
 	t.Helper()

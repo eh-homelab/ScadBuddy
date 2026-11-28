@@ -1,0 +1,118 @@
+package rotator
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+// heldLease is a lease this service holds for a config dir, as its state file keeps it.
+// It holds no secret: the login itself is only in .credentials.json and in core.
+type heldLease struct {
+	Held
+	Epoch int `json:"epoch"`
+	// Since is when its login went into the config dir.
+	Since time.Time `json:"since"`
+	// AccountUUID is the login's claudeAiOauth.accountUuid, to tell the dir's login is still it.
+	AccountUUID string `json:"account_uuid,omitempty"`
+}
+
+// dirState is one config dir's state file, <state dir>/<key>.json, mode 0600.
+type dirState struct {
+	ConfigDir string     `json:"config_dir"`
+	Lease     *heldLease `json:"lease,omitempty"`
+	// Next is a rotation's successor while the rotation runs, and NextLogin the SHA-256 of
+	// its login: at start, the file's login says whether the rotation got to the rename.
+	Next      *heldLease `json:"next,omitempty"`
+	NextLogin string     `json:"next_login_sha256,omitempty"`
+}
+
+// stateKey names a config dir's files: the first 16 hex of the SHA-256 of its path.
+func stateKey(configDir string) string {
+	sum := sha256.Sum256([]byte(configDir))
+	return hex.EncodeToString(sum[:8])
+}
+
+func statePath(stateDir, configDir string) string {
+	return filepath.Join(stateDir, stateKey(configDir)+".json")
+}
+
+// pendingPath is the 0600 file of leases to release for a config dir (spec §6.6 step 3).
+func pendingPath(stateDir, configDir string) string {
+	return filepath.Join(stateDir, stateKey(configDir)+".pending.json")
+}
+
+func loginHash(login []byte) string {
+	sum := sha256.Sum256(login)
+	return hex.EncodeToString(sum[:])
+}
+
+// readJSON reads path into v; a missing file leaves v as it is.
+func readJSON(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// writeJSON writes v to path through a 0600 temp file and a rename.
+func writeJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	fail := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		return fail(err)
+	}
+	if _, err := tmp.Write(append(b, '\n')); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail(err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
+}
+
+// writePending writes the leases to release, or removes the file when there are none.
+func writePending(path string, pending []Held) error {
+	if len(pending) == 0 {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return writeJSON(path, pending)
+}

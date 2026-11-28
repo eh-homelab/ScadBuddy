@@ -1051,7 +1051,8 @@ func before(agent, shared bool) string {
 // sharedCooldownMax: the agent's caller's cooldown on a row whose scope is both ends within
 // it (#8587). A cooldown that names a later time would take the row from the fleet like a
 // disable; an honest agent only tries the row again sooner. Python's SHARED_COOLDOWN_MAX is
-// the same.
+// the same. A cooldown with no until (the route refuses one) gets that hour too: LEAST skips
+// the NULL. On any other row the NULL fails ai_credentials_cooldown_check (#8640).
 const sharedCooldownMax = "interval '1 hour'"
 
 // untilOf is a cooldown's end as record writes it: with agent, clamped on a both row.

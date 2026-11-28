@@ -1196,6 +1196,26 @@ describe('filament location tools', () => {
     expect((firstText(resolved) as { ui_path: string }).ui_path).toBe(`/filament/spools/${ROW}`)
   })
 
+  it('says when the printer reports no material for a tray (#8661)', async () => {
+    server.use(
+      http.get(`${BACKEND}/api/v1/filament/unknown-trays`, () =>
+        HttpResponse.json({
+          trays: [
+            { id: ROW, material: '', colour_rgba: null, seen_at: 'x', candidates: [] },
+            { id: ROW, material: 'PLA', colour_rgba: null, seen_at: 'x', candidates: [] },
+          ],
+          made_from_tags: [],
+        }),
+      ),
+    )
+    const listed = (await runTool(tool('filament_unknown_trays'), {}, ctx())) as Parameters<typeof firstText>[0]
+    const trays = (firstText(listed) as { trays: { material: string; material_reported: boolean }[] }).trays
+    expect(trays.map((t) => [t.material, t.material_reported])).toEqual([
+      ['', false],
+      ['PLA', true],
+    ])
+  })
+
   it.each([
     [409, 'tray_changed'],
     [409, 'tag_clash'],

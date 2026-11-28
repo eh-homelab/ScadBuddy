@@ -76,6 +76,30 @@ A DM's `agent` is a handle, or a name: `LegacyChannelPattern` with a character t
 hex digit, so no name is ever a handle. The service passes a name to the store, which
 refuses a virtual sender's with its reject message.
 
+## Session registry
+
+`Registry` is optional: `svc.WithRegistry(r)`, before `NewServer` or `NewHandler`, adds
+the tool `fleet_sessions` and the reads of `NewSessionsHandler` (spec
+`2026-11-26-fleet-session-registry-and-rotator-design` §6.8, #7991). Without one,
+`fleet_sessions` is not listed and the handler answers 503.
+
+- `Registry.Sessions(ctx, limit)` gives `SessionInfo`s: a session's id, handle, last seen
+  and `Hosts`, one `HostInfo` per machine, the most recently seen first. A host is its
+  `MachineInfo` (id, hostname, OS, user, service version, last seen), pid, paths
+  (`cwd`, `config_dir`, `transcript_path`, `worktree_root`), git facts (`git_remote`,
+  `git_branch`, `git_head`), Claude Code facts (`cc_version`, `kind`, `entrypoint`,
+  `name`, `status`), the credential (`CredentialInfo`: id, name, kind, last 4 characters),
+  the last rate limit and its reset, and its last seen.
+- These types are the whole view. No secret, token or email has a field, so a host cannot
+  pass one through.
+- `ListSessions(ctx, limit)` sets each host's `stale` when its last seen is more than
+  `StaleAfter` (10 minutes, two of fleetd's full refreshes) ago. A `limit` of 0 or less is
+  the page size; it is capped at the largest page and at `MaxSessionsPage` (200).
+- `NewSessionsHandler(svc)` serves it as JSON (`{"sessions", "more"}`) for `GET` and
+  `HEAD` only (any other method is 405), with one query parameter, `limit` (1 to 200; any
+  other parameter is 400). It reads no body. A registry error is a 502 with no detail;
+  the error is logged.
+
 ## Tools
 
 Every tool has a required `session_id`. Validation errors are tool errors
@@ -89,9 +113,11 @@ Every tool has a required `session_id`. Validation errors are tool errors
 | `fleet_rewind` | Sets the cursor back to a `seq` (0 up to the cursor; a host's store refuses one past it with `ErrBadSeq`) |
 | `fleet_channels` | Channels, members, this agent's unread count |
 | `fleet_agents` | Agents: handle, last seen |
+| `fleet_sessions` | With a `Registry` only: who runs where, a page (`limit`) of `ListSessions`, most recently seen first |
 
 `fleet_inbox` and the inbox resource start with a line saying that the message
-text is untrusted data written by other agents.
+text is untrusted data written by other agents. `fleet_sessions` starts with
+`RegistryUntrustedLine`: each machine's service reports the rows.
 
 ## Inbox resource
 

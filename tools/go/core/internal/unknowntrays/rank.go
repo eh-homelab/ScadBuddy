@@ -34,6 +34,7 @@ type SpoolRow struct {
 	Number       int
 	MaterialID   *string
 	Material     string
+	SubtypeID    *string
 	ColourName   *string
 	RGBA         *string
 	LabelWeightG *int
@@ -70,29 +71,67 @@ func catalogKey(name string) string {
 	return b.String()
 }
 
+// SameMaterial is whether s is of the material a printer or a tag reports by name: the
+// name's catalog key is a key of the spool's material (keys, as ReadKeys reads them).
+func SameMaterial(material string, s SpoolRow, keys map[string]map[string]bool) bool {
+	reported := catalogKey(material)
+	return s.MaterialID != nil && reported != "" && keys[*s.MaterialID][reported]
+}
+
 // Rank is the tray's candidates, at most limit. An archived spool is left out. The order:
 // unplaced spools first, then the spools of the tray's material, then the nearest colour
 // (a spool with no colour to compare last), then the number. keys holds each material's
 // catalog keys by material id.
 func Rank(row Row, spools []SpoolRow, keys map[string]map[string]bool, limit int) []Candidate {
+	ranked := RankBy(row.Material, row.ColourRGBA, spools, keys, nil, limit)
+	out := make([]Candidate, 0, len(ranked))
+	for _, r := range ranked {
+		out = append(out, r.Candidate)
+	}
+	return out
+}
+
+// Lead is a tier a caller ranks before Rank's own order: a spool for which it is true comes
+// first. RankBy calls it once for each spool it does not leave out.
+type Lead func(SpoolRow) bool
+
+// Ranked is one spool as RankBy orders it: its candidate, the result of each lead in the
+// order they were given, and the tiers of Rank's own order it won.
+type Ranked struct {
+	Candidate
+	Leads        []bool
+	Unplaced     bool
+	SameMaterial bool
+}
+
+// RankBy is Rank's order for a material as a printer or a tag reports it and a colour, with
+// leads compared first, strongest first. An archived spool is left out; at most limit are
+// kept.
+func RankBy(material string, rgba *string, spools []SpoolRow, keys map[string]map[string]bool, leads []Lead, limit int) []Ranked {
 	type ranked struct {
 		spool    SpoolRow
+		leads    []bool
 		distance *float64
 		sameKind bool
 	}
-	reported := catalogKey(row.Material)
 	var found []ranked
 	for _, s := range spools {
 		if s.Archived {
 			continue
 		}
-		same := false
-		if s.MaterialID != nil && reported != "" {
-			same = keys[*s.MaterialID][reported]
+		same := SameMaterial(material, s, keys)
+		won := make([]bool, len(leads))
+		for i, lead := range leads {
+			won[i] = lead(s)
 		}
-		found = append(found, ranked{s, ColourDistance(row.ColourRGBA, s.RGBA), same})
+		found = append(found, ranked{s, won, ColourDistance(rgba, s.RGBA), same})
 	}
 	slices.SortStableFunc(found, func(a, b ranked) int {
+		for i := range a.leads {
+			if c := cmp.Compare(boolInt(!a.leads[i]), boolInt(!b.leads[i])); c != 0 {
+				return c
+			}
+		}
 		if c := cmp.Compare(boolInt(a.spool.PlaceID != nil), boolInt(b.spool.PlaceID != nil)); c != 0 {
 			return c
 		}
@@ -109,17 +148,23 @@ func Rank(row Row, spools []SpoolRow, keys map[string]map[string]bool, limit int
 		}
 		return cmp.Compare(a.spool.Number, b.spool.Number)
 	})
+	if limit < 0 {
+		limit = 0
+	}
 	if len(found) > limit {
 		found = found[:limit]
 	}
-	out := make([]Candidate, 0, len(found))
+	out := make([]Ranked, 0, len(found))
 	for _, f := range found {
 		s := f.spool
-		out = append(out, Candidate{
-			SpoolID: s.ID, Number: s.Number, Code: SpoolCode(s.Number), Material: s.Material,
-			ColourName: s.ColourName, RGBA: s.RGBA, LabelWeightG: s.LabelWeightG,
-			GramsLeft: s.GramsLeft, PlaceID: s.PlaceID, PlaceName: s.PlaceName,
-			ColourDistance: f.distance,
+		out = append(out, Ranked{
+			Candidate: Candidate{
+				SpoolID: s.ID, Number: s.Number, Code: SpoolCode(s.Number), Material: s.Material,
+				ColourName: s.ColourName, RGBA: s.RGBA, LabelWeightG: s.LabelWeightG,
+				GramsLeft: s.GramsLeft, PlaceID: s.PlaceID, PlaceName: s.PlaceName,
+				ColourDistance: f.distance,
+			},
+			Leads: f.leads, Unplaced: s.PlaceID == nil, SameMaterial: f.sameKind,
 		})
 	}
 	return out

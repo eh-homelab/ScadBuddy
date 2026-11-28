@@ -276,8 +276,9 @@ The agent fleet chat (spec
 [`2026-11-25-agent-fleet-messaging-design.md`](../superpowers/specs/2026-11-25-agent-fleet-messaging-design.md),
 feature page [agent-fleet-chat.md](../features/agent-fleet-chat.md)): an MCP server that
 lets Claude Code sessions send direct messages and channel posts to each other. The Go
-binary `scadbuddy-fleet` (`tools/go/fleet/main.go`, uid 10003) serves `/mcp` and
-`GET /healthz` on 8080. It holds no database secret and no KEK. It reaches the fleet's
+binary `scadbuddy-fleet` (`tools/go/fleet/main.go`, uid 10003) serves `/mcp`,
+`GET /api/sessions` (the session registry's view, no secret; #7991) and `GET /healthz` on
+8080. It holds no database secret and no KEK. It reaches the fleet's
 tables only through core's CRUD routes under `/api/v1/internal/crud/fleet/`
 (`tools/go/core/internal/fleet`; core serves them when `SCADBUDDY_CORE_AREAS` names
 `fleet`) with the `crud.fleet` credential of caller `fleet`. It exchanges its proof for that

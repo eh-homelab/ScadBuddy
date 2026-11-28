@@ -26,6 +26,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/report"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/update"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/watch"
 )
@@ -63,6 +64,9 @@ type config struct {
 	// UpdateInterval and NoUpdate drive auto-update (#8588).
 	UpdateInterval time.Duration
 	NoUpdate       bool
+	// StateDir and NoRotate drive the login rotator (#7989).
+	StateDir string
+	NoRotate bool
 }
 
 func defaultConfigDir() string {
@@ -76,6 +80,23 @@ func defaultConfigDir() string {
 	return filepath.Join(home, ".claude")
 }
 
+// defaultStateDir is $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd.
+func defaultStateDir() string {
+	if d := os.Getenv("XDG_STATE_HOME"); d != "" {
+		return filepath.Join(d, "fleetd")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ".fleetd-state"
+	}
+	return filepath.Join(home, ".local", "state", "fleetd")
+}
+
+func homeDir() string {
+	home, _ := os.UserHomeDir()
+	return home
+}
+
 func defaultAPI() string {
 	if v := os.Getenv("FLEETD_API"); v != "" {
 		return v
@@ -85,7 +106,7 @@ func defaultAPI() string {
 
 const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for this machine.
 
-  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update]
+  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
   fleetd scan [--config-dir <dir>]...
   fleetd version
 
@@ -93,6 +114,9 @@ run sends the machine and its live sessions every --interval and on each change 
 <config dir>/sessions: only the rows that changed, and all of them every --refresh.
 run also replaces itself with the newest signed fleetd release, checked every
 --update-interval, and restarts in place, unless --no-update is given or this is a dev build.
+run also reads each live session's transcript for credential events and sends them to
+core. On a rate limit of a config dir's leased login, it moves the dir to the pool's next
+login, unless --no-rotate is given.
 scan prints what run would send, as JSON, and sends nothing.
 `
 
@@ -108,6 +132,8 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
 		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
+		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
+		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
 	}
 	return set
 }
@@ -319,17 +345,46 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	rep := report.New(client, m, cfg.Refresh)
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
+	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
+	// holds up the registry. It gets each scan's rows, the newest only.
+	rows := make(chan []discover.Row, 1)
+	var rotating sync.WaitGroup
+	rot, err := rotator.New(rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
+		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate})
+	if err != nil {
+		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
+		rot = nil
+	} else {
+		if cfg.NoRotate {
+			slog.Info("fleetd: rotation is off (--no-rotate); credential events are still sent")
+		}
+		rotating.Add(1)
+		go func() {
+			defer rotating.Done()
+			rot.Run(ctx, rows, cfg.Interval)
+		}()
+	}
 	scan := func() {
 		if w != nil {
 			w.Ensure()
 		}
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
-			err := rep.Report(ctx, discover.Scan(ctx, scanOptions(cfg)))
+			found := discover.Scan(ctx, scanOptions(cfg))
+			err := rep.Report(ctx, found)
+			if rot != nil {
+				// The only sender: drop the rows not taken yet, then send these.
+				select {
+				case <-rows:
+				default:
+				}
+				rows <- found
+			}
 			return rep.Last, err
 		})
 	}
 	loop(ctx, cfg.Interval, changes, scan)
 	cancel()
+	rotating.Wait()
 	updating.Wait()
 	slog.Info("fleetd: stopped")
 	return 0

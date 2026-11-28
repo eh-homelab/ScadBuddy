@@ -4,7 +4,7 @@ import { ApiError } from '../../api/client'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { NeedsYouContext } from '../../lib/needsYou'
-import { codeFromScan, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
+import { codeFromScan, NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -163,10 +163,21 @@ function UnknownSpoolForm({
       <DialogHeader>
         <DialogTitle>{unknownSpoolTitle(tray)}</DialogTitle>
         <DialogDescription className="flex flex-wrap items-center gap-x-2">
-          <span>The printer reports</span>
-          {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="sm" />}
-          <span className="font-medium text-foreground">{tray.material ?? 'an unknown material'}</span>
-          <span>and no spool is linked to it.</span>
+          {tray.material ? (
+            <>
+              <span>The printer reports</span>
+              {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="sm" />}
+              <span className="font-medium text-foreground">{tray.material}</span>
+              <span>and no spool is linked to it.</span>
+            </>
+          ) : (
+            // #8661: a loaded tray that nobody set a type for on the printer.
+            <>
+              {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="sm" />}
+              <span className="font-medium text-foreground">{NO_MATERIAL}.</span>
+              <span>No spool is linked to the tray.</span>
+            </>
+          )}
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-4">
