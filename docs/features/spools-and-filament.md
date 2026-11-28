@@ -295,9 +295,9 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   `tray_type`. When someone sets the type on the printer later, the same row takes the material
   and `seen_at` moves (D1). A spool that a resolve links to such a tray stays in it, because
   capture reads the untyped tray as loaded. Its `tray_fingerprint` has no material (`|`). When
-  someone sets the type later, no fingerprint matches, so the tray's spool with a fingerprint
-  that has no material holds it (`FilamentInventory.holder_by_link`, only for a tray with no
-  RFID key). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
+  someone sets the type later, no fingerprint matches, so the spool placed there with a
+  no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
+  RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
   is not asked again. A report that shows the tray empty in between unloads the spool, so a
   swap does not hide. The print mapping and the SB tray resolution still use only trays with a
   type (`_filled`).

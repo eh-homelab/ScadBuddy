@@ -286,7 +286,7 @@ class _Keys:
         for spool_id, stored in placed:
             if stored == fingerprint:
                 return spool_id, "link"
-        if tray.tray_uuid is None and tray.tag_uid is None:
+        if tray.tray_uuid is None and tray.tag_uid is None and tray.material:
             for spool_id, stored in placed:
                 if untyped_fingerprint(stored):
                     return spool_id, "link"
@@ -315,7 +315,8 @@ class FilamentInventory:
         of the tray's ``tray_uuid``, then of its ``tag_uid``: ``"tag"``. Else the spool
         placed at the tray whose ``tray_fingerprint`` equals the tray's: ``"link"``, for a
         tray with no keys and for one whose keys no binding holds (#6263 preflight C5, the
-        AMS rescan). Else none."""
+        AMS rescan). Else, for a tray with no keys that now shows a material, the spool placed
+        there with a no-material fingerprint (#8661, `holder_by_link`). Else none."""
         keyed = tags.holder_by_keys(conn, seen.tray_uuid, seen.tag_uid)
         if keyed is not None:
             return keyed, "tag"
@@ -327,19 +328,20 @@ class FilamentInventory:
         """`holder_on`'s second look only: the spool placed at the tray whose
         ``tray_fingerprint`` equals the tray's. For a caller that looked the keys up already
         (`filament/capture.py`, through `tags.seen_on`). When none equals it and the tray
-        has no keys, the spool placed at the tray whose fingerprint has no material
+        has no keys and now shows a material, the spool placed at the tray whose fingerprint has
+        no material
         (`untyped_fingerprint`, #8661): the owner set the type of the tray after the spool
         was placed. Capture then stores the new fingerprint (`capture.reconcile`). A report
         that shows the tray empty in between unloads the spool, so a swap does not hide."""
         fingerprint = tray_fingerprint(seen.material, seen.rgba or seen.colour)
-        keyless = seen.tray_uuid is None and seen.tag_uid is None
+        typed_keyless = seen.tray_uuid is None and seen.tag_uid is None and bool(seen.material)
         placed = conn.execute(
             "SELECT s.id FROM filament_spools s JOIN filament_locations l ON l.id = s.location_id"
             " WHERE l.printer_id = %s AND l.ams_id = %s AND l.tray_id = %s"
             " AND l.archived_at IS NULL AND s.archived_at IS NULL"
             " AND (s.tray_fingerprint = %s OR (%s AND starts_with(s.tray_fingerprint, '|')))"
             " ORDER BY s.tray_fingerprint = %s DESC, s.updated_at DESC, s.id LIMIT 1",
-            (printer_id, seen.ams_id, seen.tray_id, fingerprint, keyless, fingerprint),
+            (printer_id, seen.ams_id, seen.tray_id, fingerprint, typed_keyless, fingerprint),
         ).fetchone()
         if placed is None:
             return None

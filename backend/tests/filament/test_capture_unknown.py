@@ -471,3 +471,14 @@ def test_an_empty_report_before_the_type_unloads_the_untyped_spool(pg_pool: PgPo
     (row,) = _rows(pg_pool, pid)
     assert row.material == "PLA" and row.colour_rgba == "#FF0000FF"
     assert _row(pg_pool, spool)["location_id"] != _tray_place(pg_pool, pid, 2, 1)
+
+
+def test_an_untyped_tray_that_changes_colour_is_asked_again(pg_pool: PgPool) -> None:
+    """The fallback needs a material: a tray that still has no type but now shows another
+    colour can be another untagged spool, so the old spool leaves and a new row asks."""
+    pid, _ = _printer(pg_pool)
+    spool = _resolve_untyped(pg_pool, pid)
+    _advance(pg_pool, pid, _untyped_report(tray_color="00FF00FF"), T0 + timedelta(minutes=1))
+    assert len(_events(pg_pool, spool, "unloaded")) == 1
+    (row,) = _rows(pg_pool, pid)
+    assert row.material == "" and row.colour_rgba == "#00FF00FF"
