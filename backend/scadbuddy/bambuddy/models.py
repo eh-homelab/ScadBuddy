@@ -43,7 +43,7 @@ def as_utc(value: None) -> None: ...
 def as_utc(value: datetime | None) -> datetime | None: ...
 def as_utc(value: datetime | None) -> datetime | None:
     """A Bambuddy time as an aware one: a naive time reads as UTC, which is what
-    Bambuddy writes (`Spool`)."""
+    Bambuddy writes (`BambuddyModel` applies it to every time field)."""
     if value is None or value.tzinfo is not None:
         return value
     return value.replace(tzinfo=UTC)
@@ -51,6 +51,15 @@ def as_utc(value: datetime | None) -> datetime | None:
 
 class BambuddyModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+    @field_validator("*")
+    @classmethod
+    def _naive_as_utc(cls, value: Any) -> Any:
+        """Every Bambuddy time is UTC but naive on the wire (an archive's ``started_at``
+        is ``2026-11-28T16:40:57.990768``, measured on prod 2026-11-28, #8654). It is
+        made aware here, once for every model, so every route that relays one sends
+        its zone, and a browser does not read it as local time."""
+        return as_utc(value) if isinstance(value, datetime) else value
 
 
 class PresetRef(BambuddyModel):
@@ -187,11 +196,6 @@ class MaintenanceHistoryEntry(BambuddyModel):
     performed_at: datetime
     hours_at_maintenance: float
     notes: str | None = None
-
-    @field_validator("performed_at")
-    @classmethod
-    def _utc(cls, value: datetime) -> datetime:
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 class PrinterMaintenanceOverview(BambuddyModel):
@@ -1188,11 +1192,6 @@ class SpoolKProfile(BambuddyModel):
     setting_id: str | None = None
     created_at: datetime | None = None
 
-    @field_validator("created_at")
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
-
 
 class SpoolSupplier(BambuddyModel):
     """One of a spool's supplier links, as ``GET /inventory/spools`` nests it: Bambuddy's
@@ -1218,11 +1217,6 @@ class BbSupplier(BambuddyModel):
     note: str | None = None
     updated_at: datetime | None = None
 
-    @field_validator("updated_at")
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
-
 
 class BbLocation(BambuddyModel):
     """A row of ``GET /api/v1/inventory/locations``: Bambuddy's ``LocationResponse``
@@ -1232,11 +1226,6 @@ class BbLocation(BambuddyModel):
     name: str
     identifier: str | None = None
     updated_at: datetime | None = None
-
-    @field_validator("updated_at")
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
 
 
 class CatalogFilament(BambuddyModel):
@@ -1338,13 +1327,6 @@ class Spool(BambuddyModel):
     encode_time: datetime | None = None
     weight_used_baseline: float = 0.0
 
-    @field_validator(
-        "updated_at", "last_weighed_at", "last_dried_at", "archived_at", "created_at", "encode_time"
-    )
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
-
     @property
     def remaining_g(self) -> float:
         """What the label says minus what has been used, floored at zero."""
@@ -1370,11 +1352,6 @@ class SpoolUsage(BambuddyModel):
     percent_used: float | None = None
     status: str | None = None
     created_at: datetime
-
-    @field_validator("created_at")
-    @classmethod
-    def _utc(cls, value: datetime) -> datetime:
-        return as_utc(value)
 
 
 class AppMessageResult(BambuddyModel):
