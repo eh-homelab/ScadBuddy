@@ -229,10 +229,12 @@ to a working one. a lease should be optional"):
 - `POST /leases {machine_id, config_dir, replacing?}` answers `{mode, lease, shared,
   recovers_at}`. First it prefers a free usable login: scope `fleet` or `both`, not disabled, not
   cooling down (nor its account), no live lease, and no live shared use. That is an exclusive
-  lease as before, `mode: "lease"`. Else it picks the best usable login that other dirs lease or
-  use (priority, then fewest holders), with no lease: `mode: "shared"`, `shared: {credential,
-  epoch, login}`, a `fleet_login_uses` row (machine, dir, credential, since, last_seen) and the
-  audit `fleet.reveal-shared`. Else `mode: null` and `recovers_at`.
+  lease as before, `mode: "lease"`. Else it picks a usable login that other dirs lease or use
+  (one no machine leases first, then priority, then fewest holders), with no lease: `mode:
+  "shared"`, `shared: {credential, epoch, login}`, a `fleet_login_uses` row (machine, dir,
+  credential, since, last_seen) and the audit `fleet.reveal-shared`. Else `mode: null` and
+  `recovers_at`. Only a dir that needs a login gets this fallback: one with no login, or one that
+  rotates off a rate-limited login.
 - A dir holds one lease or one shared use. During a rotation it holds the old one and its
   successor, until the old one is released. The per-(machine, dir) advisory lock still gives one
   dir one answer at a time. `replacing` names a lease with its `lease_epoch`, or a shared use with
@@ -240,16 +242,23 @@ to a working one. a lease should be optional"):
 - Asked again, the route answers what the dir holds, with the row's current login. That is how a
   machine fetches a login again after an `authentication_failed`: another machine's refresh may
   have rotated the refresh token.
-- A shared use's write-back is `PUT /leases/{credential} {machine_id, config_dir, login}`. It
-  needs a live use. The login must be of the row's account (else 422 `account-changed`) and newer
-  than the stored one, by a later `expiresAt` (else 409 `older-login`; the machine then fetches
-  the stored one). A lease's write-back keeps the epoch rule. It must also be newer while another
-  dir shares the row, so no machine writes an older login over a newer one.
-- `POST /leases` with `account_uuid` adopts a dir that already holds a login of that account:
-  a row of that account only, leased when free, else shared, cooling down or not. With no such
-  row it is 404 `not-in-pool`, and fleetd leaves the dir alone.
+- A shared use's write-back is `PUT /leases/{credential} {machine_id, config_dir,
+  previous_sha256, login}` (security review, 2026-11-28). It needs a live use, and no live lease
+  of the row (else 409 `leased-elsewhere`). `previous_sha256` is the SHA-256 of the refresh token
+  the login replaced; it must be the stored login's (else 409 `older-login`), so the caller held
+  the stored login. Both logins name one account (else 422 `account-changed`). The new
+  `expiresAt` is later than the stored one (else 409 `older-login`; the machine then fetches the
+  stored one) and at most 24 hours on (else 422 `expires-too-late`). Each one is audited, a
+  refusal too. A lease's write-back keeps the epoch rule. It must also be later while another dir
+  shares the row. A stored login that does not open fails closed (409 `credential-sealed`).
+- `POST /leases` with `holds_sha256` adopts a dir that already holds a login: the SHA-256 of
+  its refresh token, never the token. Core takes the row whose stored refresh token has that
+  hash, leased when free, else shared, cooling down or not, and answers no login: an adoption
+  never reveals. No match is 409 `not-held`, and fleetd leaves the dir alone.
 - `POST /events` takes an event for a login the machine leases or uses. Cooldowns stay
-  account-wide.
+  account-wide: a shared use's `rate_limit` cools the account too. A shared use's `permanent`
+  disables the row only when its `epoch` is the row's current one and its `holds_sha256` is the
+  stored refresh token's hash; otherwise it is recorded and answered 409 `stale-copy`.
 - A shared use ends on `DELETE /leases/{credential}?machine_id=&config_dir=`, or when its machine
   has made no registry `PUT /machines/{id}` and no call on the use for 15 minutes. fleetd sends
   that `PUT` every 5 minutes (`--refresh`). A lease still ends 24 hours after its last renew or

@@ -2,7 +2,9 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -635,54 +637,82 @@ func TestWithNoFreeLoginADirSharesAWorkingOne(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE config_dir = '/home/elan/.claude-fifth'`), 0)
 }
 
-// A shared use writes back only a newer login of the row's account; a lease's write-back must be
-// newer too while another dir shares the row.
-func TestASharedWriteBackTakesOnlyANewerLogin(t *testing.T) {
+// refreshOf is the SHA-256, in hex, of the refresh token loginOf and loginAt give for tail.
+func refreshOf(tail string) string {
+	sum := sha256.Sum256([]byte("sk-ant-ort01-refresh-" + tail))
+	return hex.EncodeToString(sum[:])
+}
+
+// soon is an expiresAt (ms) d from now.
+func soon(d time.Duration) int64 { return time.Now().Add(d).UnixMilli() }
+
+// A shared use writes back only over the stored login it replaced (previous_sha256), only a
+// later login of the same account that ends within 24 hours, and never over a row a machine
+// leases. Every shared write-back is audited. A lease's write-back must be newer too while
+// another dir shares the row. A stored login that does not open fails closed.
+func TestASharedWriteBackTakesOnlyALaterLoginOverTheStoredOne(t *testing.T) {
 	l := newLogins(t)
-	id := l.add(loginAt(accountA, "first-AAAA", 1795000000000))
+	id := l.add(loginAt(accountA, "first-AAAA", soon(time.Hour)))
 	epoch := jsonNumber(leaseOf(t, l.lease())["lease_epoch"].(float64))
 	laptop, token := l.laptop()
 	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
 		bearer(token)).body["mode"], "shared")
-	write := func(login string) answer {
-		return l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+laptop+`","config_dir":"`+homeDir+
-			`","login":`+login+`}`, bearer(token))
+	write := func(previous, login string) answer {
+		body := map[string]any{"machine_id": laptop, "config_dir": homeDir, "login": json.RawMessage(login)}
+		if previous != "" {
+			body["previous_sha256"] = previous
+		}
+		return l.do("PUT", rotatorBase+"/leases/"+id, mustJSON(body), bearer(token))
 	}
-	older := write(loginAt(accountA, "older-OOOO", 1794000000000))
-	expect(t, []any{older.status, older.body["reason"]}, []any{409, "older-login"})
-	same := write(loginAt(accountA, "same-SSSS", 1795000000000))
-	expect(t, []any{same.status, same.body["reason"]}, []any{409, "older-login"})
-	other := write(loginAt(accountB, "other-BBBB", 1796000000000))
-	expect(t, []any{other.status, other.body["reason"]}, []any{422, "account-changed"})
-	newer := write(loginAt(accountA, "newer-NNNN", 1796000000000))
-	expect(t, newer.status, 200)
-	expect(t, newer.body["credential"].(map[string]any)["last4"], "NNNN")
-	// The shared write-back leaves the lease the other machine's.
-	expect(t, newer.body["credential"].(map[string]any)["leased_to"], machineID)
+	refused := func(got answer, status int, reason string) {
+		t.Helper()
+		expect(t, []any{got.status, got.body["reason"]}, []any{status, reason})
+	}
+	// The row is leased: only the lessee writes back.
+	refused(write(refreshOf("first-AAAA"), loginAt(accountA, "shared-SSSS", soon(2*time.Hour))), 409, "leased-elsewhere")
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.write_back' AND outcome = 'refused'`), 1)
 
-	// The lessee's older login no longer overwrites the newer one while the row is shared.
+	// The lessee's older login does not overwrite the stored one while the row is shared.
 	lessee := func(login string) answer {
 		return l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+machineID+`","lease_epoch":`+epoch+
 			`,"login":`+login+`}`, bearer(l.token))
 	}
-	stale := lessee(loginAt(accountA, "lessee-LLLL", 1795500000000))
-	expect(t, []any{stale.status, stale.body["reason"]}, []any{409, "older-login"})
-	expect(t, lessee(loginAt(accountA, "lessee-MMMM", 1797000000000)).status, 200)
+	refused(lessee(loginAt(accountA, "lessee-LLLL", soon(30*time.Minute))), 409, "older-login")
+	expect(t, lessee(loginAt(accountA, "lessee-MMMM", soon(2*time.Hour))).status, 200)
+	l.rotator("DELETE", "/leases/"+id+"?machine_id="+machineID+"&lease_epoch="+epoch, "", 200)
 
-	// The lessee fetches the stored login by asking again: it is the newest one written.
-	expect(t, revealedLogin(t, leaseOf(t, l.lease()))["accessToken"], "sk-ant-oat01-access-lessee-MMMM")
-	// And so does the sharer, after an authentication failure.
+	// No lease now. The write-back names the refresh token it replaced, and that is the stored one.
+	missing := l.do("PUT", rotatorBase+"/leases/"+id, mustJSON(map[string]any{"machine_id": laptop,
+		"config_dir": homeDir, "login": json.RawMessage(loginAt(accountA, "x-XXXX", soon(3*time.Hour)))}), bearer(token))
+	expect(t, missing.status, 422)
+	refused(write(refreshOf("first-AAAA"), loginAt(accountA, "stale-TTTT", soon(3*time.Hour))), 409, "older-login")
+	previous := refreshOf("lessee-MMMM")
+	refused(write(previous, loginAt(accountA, "older-OOOO", soon(time.Hour))), 409, "older-login")
+	refused(write(previous, loginAt(accountB, "other-BBBB", soon(3*time.Hour))), 422, "account-changed")
+	refused(write(previous, loginWithout("none-NNNN")), 422, "account-changed")
+	refused(write(previous, loginAt(accountA, "far-FFFF", soon(48*time.Hour))), 422, "expires-too-late")
+	newer := write(previous, loginAt(accountA, "newer-NNNN", soon(3*time.Hour)))
+	expect(t, newer.status, 200)
+	expect(t, newer.body["credential"].(map[string]any)["last4"], "NNNN")
+	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.write_back' AND outcome = 'refused'`), 6)
+	expect(t, l.audits("fleet.write_back"), 8)
+
+	// The sharer fetches the stored login by asking again (after an authentication failure).
 	refetch := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir), bearer(token))
-	expect(t, revealedLogin(t, sharedOf(t, refetch))["refreshToken"], "sk-ant-ort01-refresh-lessee-MMMM")
+	expect(t, revealedLogin(t, sharedOf(t, refetch))["refreshToken"], "sk-ant-ort01-refresh-newer-NNNN")
 
-	// A dir with no use of the row writes nothing back.
-	none := l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+laptop+`","config_dir":"/home/elan/.claude-x",`+
-		`"login":`+loginAt(accountA, "x-XXXX", 1799000000000)+`}`, bearer(token))
-	expect(t, []any{none.status, none.body["reason"]}, []any{409, "lease-stale"})
+	// A dir with no use of the row writes nothing back; lease_epoch and config_dir are one or the other.
+	none := l.do("PUT", rotatorBase+"/leases/"+id, mustJSON(map[string]any{"machine_id": laptop,
+		"config_dir": "/home/elan/.claude-x", "previous_sha256": refreshOf("newer-NNNN"),
+		"login": json.RawMessage(loginAt(accountA, "x-XXXX", soon(4*time.Hour)))}), bearer(token))
+	refused(none, 409, "lease-stale")
 	both := l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+machineID+`","lease_epoch":`+epoch+
-		`,"config_dir":"`+homeDir+`","login":`+loginAt(accountA, "x-XXXX", 1799000000000)+`}`, bearer(l.token))
+		`,"config_dir":"`+homeDir+`","login":`+loginAt(accountA, "x-XXXX", soon(4*time.Hour))+`}`, bearer(l.token))
 	expect(t, both.status, 422)
-	expect(t, l.audits("fleet.write_back"), 2)
+
+	// A stored login that does not open fails closed: nothing is written.
+	l.sql(`UPDATE ai_credentials SET dek_sealed = $2 WHERE id = $1`, id, []byte("not a sealed key"))
+	refused(write(refreshOf("newer-NNNN"), loginAt(accountA, "late-LLLL", soon(5*time.Hour))), 409, "credential-sealed")
 }
 
 // Events are taken for a login the machine uses, and a shared use ends on release or when its
@@ -784,25 +814,94 @@ func TestConcurrentSharedUsesForOneDirAreOne(t *testing.T) {
 	}
 }
 
-// An adoption (a dir that already holds a login of an account) takes a row of that account only:
-// a lease when one is free, else a shared use, cooling or not; an account not in the pool is 404.
-func TestAnAdoptionTakesARowOfTheDirsAccount(t *testing.T) {
+// An adoption proves the dir holds the stored login (holds_sha256, the SHA-256 of its refresh
+// token) and never reveals one: a lease when the row is free, else a shared use. A claim that
+// matches no stored login is 409 not-held.
+func TestAnAdoptionNeedsTheStoredRefreshTokenAndRevealsNothing(t *testing.T) {
 	l := newLogins(t)
 	l.add(loginOf(accountA, "other-AAAA"))
 	mine := l.add(loginOf(accountB, "mine-BBBB"))
-	adopt := func(dir, account string) answer {
+	adopt := func(dir, holds string) answer {
 		return l.do("POST", rotatorBase+"/leases", object("machine_id", machineID, "config_dir", dir,
-			"account_uuid", account), bearer(l.token))
+			"holds_sha256", holds), bearer(l.token))
 	}
-	got := adopt(homeDir, accountB)
-	expect(t, got.body["mode"], "lease")
-	expect(t, leaseOf(t, got)["credential"].(map[string]any)["id"], mine)
-	// The account cools: a second dir of it still adopts the row, as a shared use.
+	noSecret := func(got answer) {
+		t.Helper()
+		if strings.Contains(got.raw, "sk-ant-") {
+			t.Fatalf("an adoption revealed a login: %s", got.raw)
+		}
+	}
+	// A bare claim, of an account or of a token the pool does not hold, gets nothing.
+	claim := adopt(homeDir, refreshOf("guess-GGGG"))
+	expect(t, []any{claim.status, claim.body["reason"]}, []any{409, "not-held"})
+	noSecret(claim)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE leased_to IS NOT NULL`), 0)
+
+	got := adopt(homeDir, refreshOf("mine-BBBB"))
+	expect(t, got.status, 200)
+	noSecret(got)
+	lease := leaseOf(t, got)
+	expect(t, []any{got.body["mode"], lease["credential"].(map[string]any)["id"], lease["login"]}, []any{"lease", mine, nil})
+	expect(t, l.audits("fleet.adopt"), 1)
+	expect(t, l.audits("fleet.reveal"), 0)
+
+	// The account cools: a second dir that holds the login still adopts the row, as a shared use.
 	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = now() + interval '1 hour' WHERE id = $1`, mine)
-	expect(t, sharedOf(t, adopt("/home/elan/.claude-work", accountB))["credential"].(map[string]any)["id"], mine)
-	missing := adopt("/home/elan/.claude-other", accountC)
-	expect(t, []any{missing.status, missing.body["reason"]}, []any{404, "not-in-pool"})
+	work := adopt("/home/elan/.claude-work", refreshOf("mine-BBBB"))
+	noSecret(work)
+	expect(t, sharedOf(t, work)["credential"].(map[string]any)["id"], mine)
+	expect(t, sharedOf(t, work)["login"], nil)
+	expect(t, l.audits("fleet.reveal-shared"), 0)
+	// Asked again with the claim, the dir's holding is answered, still with no login.
+	noSecret(adopt("/home/elan/.claude-work", refreshOf("mine-BBBB")))
+
 	both := l.do("POST", rotatorBase+"/leases", mustJSON(map[string]any{"machine_id": machineID, "config_dir": homeDir,
-		"account_uuid": accountB, "replacing": map[string]any{"credential_id": mine}}), bearer(l.token))
+		"holds_sha256": refreshOf("mine-BBBB"), "replacing": map[string]any{"credential_id": mine}}), bearer(l.token))
 	expect(t, both.status, 422)
+}
+
+// A shared use's rate limit cools the account; its permanent failure disables the row only from
+// the stored login (the row's epoch and the stored refresh token), else it is recorded and 409
+// stale-copy.
+func TestASharedUsesPermanentFailureNeedsTheStoredLogin(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginOf(accountA, "mine-AAAA"))
+	l.lease()
+	used := sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))
+	permanent := func(epoch any, holds string) answer {
+		body := map[string]any{"machine_id": machineID, "entry_uuid": uuid(), "credential_id": id,
+			"epoch": epoch, "kind": "permanent", "reason": "authentication_failed"}
+		if holds != "" {
+			body["holds_sha256"] = holds
+		}
+		return l.do("POST", rotatorBase+"/events", mustJSON(body), bearer(l.token))
+	}
+	// The lessee in the other dir is this machine too: use a second machine for the shared use.
+	laptop, token := l.laptop()
+	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)).body["mode"], "shared")
+	shared := func(epoch any, holds string) answer {
+		body := map[string]any{"machine_id": laptop, "entry_uuid": uuid(), "credential_id": id,
+			"epoch": epoch, "kind": "permanent", "reason": "authentication_failed"}
+		if holds != "" {
+			body["holds_sha256"] = holds
+		}
+		return l.do("POST", rotatorBase+"/events", mustJSON(body), bearer(token))
+	}
+	for name, got := range map[string]answer{
+		"no hash":       shared(used["epoch"], ""),
+		"a stale copy":  shared(used["epoch"], refreshOf("old-OOOO")),
+		"a stale epoch": shared(used["epoch"].(float64)+1, refreshOf("mine-AAAA")),
+	} {
+		if got.status != 409 || got.body["reason"] != "stale-copy" {
+			t.Errorf("%s: %d %s", name, got.status, got.raw)
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_credential_events WHERE machine_id = $1`, laptop), 3)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE status = 'disabled'`), 0)
+	ok := shared(used["epoch"], refreshOf("mine-AAAA"))
+	expect(t, ok.status, 200)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND status = 'disabled'`, id), 1)
+	// The lessee's own rule is as before: no hash needed.
+	expect(t, permanent(used["epoch"], "").status, 200)
 }

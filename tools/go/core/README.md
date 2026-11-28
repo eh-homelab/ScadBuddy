@@ -341,7 +341,7 @@ login rotator's secret path. It needs the KEK, and the machine routes read area 
 must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
 machine leases, writes back, records and rotates only for its own machines:
 
-- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, account_uuid?}`: the login
+- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?}`: the login
   a config dir uses. A lease is optional (owner, 2026-11-28: "login is shared across machines. we
   try to lease, but we fall back to a working one. a lease should be optional"). A config dir
   holds one lease or one shared use: asked again, the route answers it with the row's current
@@ -355,7 +355,9 @@ machine leases, writes back, records and rotates only for its own machines:
      LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
      and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
      shared: null, recovers_at: null}`.
-  2. Else the dir shares the one fewest other dirs hold (`FOR SHARE`), with no lease: a
+  2. Else the dir shares a usable one, with no lease (`FOR SHARE`): one no machine leases first
+     (a shared use cannot write back to a leased row), then by priority, then the one fewest
+     other dirs hold. That is a
      `fleet_login_uses` row (machine, dir, credential, since, last_seen), and the answer `{mode:
      "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null}`. `epoch` is the
      row's, which events name.
@@ -366,10 +368,14 @@ machine leases, writes back, records and rotates only for its own machines:
   open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
   a time. A machine fetches the stored login again by asking again with no `replacing`: fleetd
   does that after an `authentication_failed`, since another machine's refresh may have rotated
-  the refresh token. With `account_uuid` (an adoption: the dir already holds a login of that
-  account, which fleetd keeps), the route takes only a row of that account, by the same order,
-  cooling down or not, and 404 `not-in-pool` when the pool has none (or each is disabled). It
-  takes no `replacing`.
+  the refresh token.
+
+  With `holds_sha256` (an adoption: the dir already holds a login, which fleetd keeps), the
+  caller sends the SHA-256, in hex, of the refresh token the dir holds, never the token. Core
+  opens each fleet login that is not disabled and takes the one whose stored refresh token has
+  that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
+  login (`login: null`): an adoption never reveals. A hash no stored login has is 409
+  `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
 - `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, login}`: the write-back. It
   seals the login over the row (the AAD of every credential row). It never sets or changes the
   row's account: a row with an `account_uuid` takes only a login that names the same one, and a
@@ -377,10 +383,16 @@ machine leases, writes back, records and rotates only for its own machines:
   - With `lease_epoch`: the machine holds the lease at that epoch, else 409 `lease-stale`. A
     login of another account or none is 409 `another-account`. The lease's end moves to now + 24
     hours. While another dir shares the row, the login must also be newer (below).
-  - With `config_dir`: the dir has a live shared use of the row, else 409 `lease-stale`. A login
-    of another account or none is 422 `account-changed`. The login must be newer than the stored
-    one, by a later `expiresAt`, else 409 `older-login`: the machine then fetches the stored one
-    with `POST /leases`. No lease's end moves. The 10 s timeout and what
+  - With `config_dir` and `previous_sha256`: the dir has a live shared use of the row, else 409
+    `lease-stale`. No machine holds a live lease of the row, else 409 `leased-elsewhere`: then
+    only the lessee writes back. `previous_sha256` is the SHA-256 of the refresh token this login
+    replaced, and it must be the stored login's, else 409 `older-login`: so the caller held the
+    stored login. The stored and the new login must both name one account, else 422
+    `account-changed`. The new `expiresAt` must be later than the stored one (else 409
+    `older-login`: the machine then fetches the stored one with `POST /leases`) and at most 24
+    hours on (else 422 `expires-too-late`). No lease's end moves. Every shared write-back is
+    audited, each refusal too.
+  - A stored login that does not open or does not read fails closed: 409 `credential-sealed`. The 10 s timeout and what
   fleetd does on a failure are the client's (§6.6 step 3).
 - `POST /leases/{credential}/renew` `{machine_id, lease_epoch}`: moves the lease's end to now +
   24 hours (409 `lease-stale`). A lease no one renews or writes back for 24 hours ends, and its
@@ -399,7 +411,10 @@ machine leases, writes back, records and rotates only for its own machines:
   from now to 7 days on, else 422: Claude's usage windows are five hours and a week
   (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
   login the machine leases (a lease that has not ended) or uses (a live shared use), else 409
-  `not-leased`. `fleet_credential_events` keeps one row per
+  `not-leased`. A shared use's `rate_limit` cools the account as a lessee's does: a usage limit
+  is the account's. A shared use's `permanent` disables the row only when `epoch` is the row's
+  current epoch and `holds_sha256` is the SHA-256 of the stored refresh token. Otherwise core
+  records the event and answers 409 `stale-copy`, so a stale copy disables nothing. `fleet_credential_events` keeps one row per
   `entry_uuid`: a repeat answers `{duplicate: true}` and writes nothing. A rate limit also cools
   every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
   answers their ids as `cooled`.
@@ -410,7 +425,7 @@ machine leases, writes back, records and rotates only for its own machines:
   `unknown-rotation`).
 
 Each lease, reveal, write-back, release, rotation and check writes an `ai_audit` row of kind
-`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal,
+`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
 `fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`; a lease with no
 login is `refused`), naming the token's
 person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
