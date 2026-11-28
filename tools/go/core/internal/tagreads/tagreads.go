@@ -19,8 +19,8 @@
 //   - hands the read to Python as a UID-only read (no blocks, no records), which marks the tag
 //     seen, binds it when bind_spool_id is set, and answers TagReadResult;
 //   - adds bambu (the decoder's JSON), tag_read_id, dump_key and, when no spool holds the tag,
-//     a draft from the decoded fields to Python's answer. The answer is a superset of
-//     TagReadResult.
+//     a draft from the decoded fields and the ranked candidates (candidates.go, #8633) to
+//     Python's answer. The answer is a superset of TagReadResult.
 //
 // It writes no spool: Python writes the binding, the ledger and the last-seen mark. A Bambu tag
 // is never written.
@@ -368,6 +368,18 @@ func (s *Reads) mifare(w http.ResponseWriter, r *http.Request, fields map[string
 			slog.WarnContext(ctx, "a Bambu tag's draft could not be read; the answer has none", "error", err)
 		} else if draft != nil {
 			answer["draft"], _ = json.Marshal(draft)
+		}
+	}
+	if isNull(answer["spool"]) {
+		// The spools the tag may belong to (#8633). The read stands without them.
+		var d *draft
+		if !isNull(answer["draft"]) && json.Unmarshal(answer["draft"], &d) != nil {
+			d = nil
+		}
+		if found, err := candidatesOf(ctx, s.Pool, factsOf(saved.TagID, tag, d)); err != nil {
+			slog.WarnContext(ctx, "a Bambu tag's candidate spools could not be read; the answer has none", "error", err)
+		} else {
+			answer["candidates"], _ = json.Marshal(found)
 		}
 	}
 	_ = httpx.WriteJSON(w, answer)
