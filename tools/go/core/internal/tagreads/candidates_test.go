@@ -1,6 +1,7 @@
 package tagreads
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
@@ -66,6 +67,59 @@ func TestTheSubtypeAndTheWeightRankOnlyForTheTagsMaterial(t *testing.T) {
 	if !slices.Contains(got[0].Reasons, reasonSameSubtype) || !slices.Contains(got[1].Reasons, reasonSameWeight) ||
 		slices.Contains(got[3].Reasons, reasonSameSubtype) || slices.Contains(got[3].Reasons, reasonSameWeight) {
 		t.Errorf("reasons %v", got)
+	}
+}
+
+// Review of #8649: an untagged spool of another material never ranks above a tagged spool of
+// the tag's own; with no spool of the tag's material, no_tag counts for every spool.
+func TestNoTagCountsForTheTagsMaterialFirst(t *testing.T) {
+	f := tagFacts{material: "PLA", colour: ptr("#B8ACD680")}
+	petg := row("petg", 1, "#B8ACD6FF")
+	m := "PETG"
+	petg.MaterialID, petg.Material = &m, m
+	got := rankFor(f, []unknowntrays.SpoolRow{petg, row("pla", 2, "#0000FFFF")}, plaKeys, map[string]bool{"pla": true}, map[string]bool{})
+	if !slices.Equal(order(got), []string{"pla", "petg"}) {
+		t.Fatalf("got %v", order(got))
+	}
+	if !slices.Contains(got[1].Reasons, reasonNoTag) || slices.Contains(got[0].Reasons, reasonNoTag) {
+		t.Errorf("reasons %v", got)
+	}
+	tagged := row("tagged", 1, "#B8ACD6FF")
+	tagged.MaterialID, tagged.Material = &m, m
+	free := row("free", 2, "#0000FFFF")
+	free.MaterialID, free.Material = &m, m
+	got = rankFor(f, []unknowntrays.SpoolRow{tagged, free}, plaKeys, map[string]bool{"tagged": true}, map[string]bool{})
+	if !slices.Equal(order(got), []string{"free", "tagged"}) {
+		t.Fatalf("with no PLA spool: got %v", order(got))
+	}
+}
+
+// Review of #8649: each draft field the rank uses is read on its own, so a weight of 1000.0
+// from Python keeps the subtype, and a field of another shape is none.
+func TestDraftFactsReadsEachFieldOnItsOwn(t *testing.T) {
+	for raw, want := range map[string]struct {
+		sub    string
+		weight int
+	}{
+		`{"subtype_id": "s1", "label_weight_g": 1000.0}`: {"s1", 1000},
+		`{"subtype_id": "s1", "label_weight_g": "1000"}`: {"s1", 0},
+		`{"subtype_id": 7, "label_weight_g": 250}`:       {"", 250},
+		`{"label_weight_g": 1000.5}`:                     {"", 0},
+		`{"label_weight_g": -1}`:                         {"", 0},
+		`[1, 2]`:                                         {"", 0},
+		`null`:                                           {"", 0},
+	} {
+		sub, weight := draftFacts(t.Context(), json.RawMessage(raw))
+		gotSub, gotWeight := "", 0
+		if sub != nil {
+			gotSub = *sub
+		}
+		if weight != nil {
+			gotWeight = *weight
+		}
+		if gotSub != want.sub || gotWeight != want.weight {
+			t.Errorf("%s: %q %d, want %q %d", raw, gotSub, gotWeight, want.sub, want.weight)
+		}
 	}
 }
 

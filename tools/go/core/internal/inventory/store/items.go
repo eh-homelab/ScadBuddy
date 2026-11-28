@@ -226,17 +226,25 @@ func (s *Items) read(ctx context.Context, q Querier, clause string, args ...any)
 	if err != nil {
 		return nil, err
 	}
+	checks := map[string]kindCheck{}
 	for i := range out {
-		s.derive(&out[i], set, compatible[out[i].ID], values[out[i].ID])
+		s.derive(&out[i], set, compatible[out[i].ID], values[out[i].ID], checks)
 	}
 	return out, nil
+}
+
+// kindCheck is what completeness checks an item of one kind against: the kind's merged
+// subschemas, decoded once, and its required keys (itemSchema).
+type kindCheck struct {
+	subs     map[string]map[string]any
+	required []string
 }
 
 // derive fills what an item reads but does not store: its kind path, class, special type,
 // incomplete steps (R-K1-8), compatible_with (R-K1-11), and its missing and invalid
 // properties (completeness over its stored values; both empty for an archived item,
-// R-K1-33).
-func (s *Items) derive(it *wire.Item, set kindSet, compatible []string, values map[string]any) {
+// R-K1-33). checks holds each kind's kindCheck, made once per read.
+func (s *Items) derive(it *wire.Item, set kindSet, compatible []string, values map[string]any, checks map[string]kindCheck) {
 	chain := set.chain(it.KindID)
 	it.KindPath = set.path(it.KindID)
 	if it.Steps == nil {
@@ -262,8 +270,13 @@ func (s *Items) derive(it *wire.Item, set kindSet, compatible []string, values m
 	if it.ArchivedAt != nil {
 		return
 	}
-	props, required := itemSchema(s.Cat, chain)
-	missing, invalid := completeness(props, required, values)
+	c, ok := checks[it.KindID]
+	if !ok {
+		props, required := itemSchema(s.Cat, chain)
+		c = kindCheck{subs: subschemas(props), required: required}
+		checks[it.KindID] = c
+	}
+	missing, invalid := completenessOf(c.subs, c.required, values)
 	it.MissingProperties = missing
 	for _, v := range invalid {
 		it.InvalidProperties = append(it.InvalidProperties, v.Key)

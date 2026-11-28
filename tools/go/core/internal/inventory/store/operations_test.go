@@ -398,7 +398,7 @@ func TestAFailedOperationReadsAsItsGoldenFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(have, want) {
-		t.Fatalf("the read differs from testdata/operation_failed.json:\n%s", raw)
+		t.Fatalf("the read differs from testdata/operation_failed.json:\nread:\n%s\nfile:\n%s", raw, file)
 	}
 }
 
