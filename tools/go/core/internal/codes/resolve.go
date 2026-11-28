@@ -1,4 +1,8 @@
-package scan
+// Package codes resolves a typed label code (L-12, S-3), a spool label's payload or a place
+// label's address to the row it names, as GET /api/v1/codes/{code} does
+// (backend/scadbuddy/codes/resolve.py). It imports nothing of core's, so area scan and area
+// devices both use it (#8574).
+package codes
 
 import (
 	"context"
@@ -46,9 +50,9 @@ var (
 	placeURL = regexp.MustCompile(`^https?://[^/?#\s]+/x/([A-Za-z]-?[0-9]{1,10})/?$`)
 )
 
-// parseCode is codes/parse.py parse_code: the prefix and number of a typed code, ok false
+// ParseCode is codes/parse.py parse_code: the prefix and number of a typed code, ok false
 // for any other text.
-func parseCode(text string) (prefix string, number int, ok bool) {
+func ParseCode(text string) (prefix string, number int, ok bool) {
 	m := typedCode.FindStringSubmatch(strings.ToUpper(strings.TrimSpace(text)))
 	if m == nil {
 		return "", 0, false
@@ -86,7 +90,7 @@ func Resolve(ctx context.Context, q Querier, text string) (*Resolved, error) {
 	if m := placeURL.FindStringSubmatch(text); m != nil {
 		text = m[1]
 	}
-	prefix, number, ok := parseCode(text)
+	prefix, number, ok := ParseCode(text)
 	if !ok {
 		return nil, nil
 	}

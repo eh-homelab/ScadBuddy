@@ -77,7 +77,9 @@ func (s *Store) python(r *http.Request, d Device, task, method, path, contentTyp
 	if k := r.Header.Get("Idempotency-Key"); k != "" {
 		out.Header.Set("Idempotency-Key", k)
 	}
-	out.Header.Set("Content-Type", contentType)
+	if contentType != "" {
+		out.Header.Set("Content-Type", contentType)
+	}
 	out.Header.Set(auth.RequestHeader, "1")
 	out.Header.Set(AssertionHeader, Assertion(key, d.ID, task, answerer(d), s.now().Add(AssertionTTL)))
 	out.Body = io.NopCloser(bytes.NewReader(body))

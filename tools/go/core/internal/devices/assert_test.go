@@ -57,6 +57,8 @@ type fakePython struct {
 	bodies   []string
 	status   int
 	body     string
+	// mediaType is the answer's Content-Type; application/json when empty.
+	mediaType string
 }
 
 func (f *fakePython) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +67,10 @@ func (f *fakePython) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, r)
 	f.bodies = append(f.bodies, string(b))
 	f.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
+	if f.mediaType == "" {
+		f.mediaType = "application/json"
+	}
+	w.Header().Set("Content-Type", f.mediaType)
 	w.WriteHeader(f.status)
 	_, _ = w.Write([]byte(f.body))
 }

@@ -29,7 +29,9 @@ from scadbuddy.api.operations import (
     recorded,
     run_operation,
 )
+from scadbuddy.api.tasks import DeviceAssertion, device_answerer
 from scadbuddy.attachments.component import PrintAttachmentsDep
+from scadbuddy.auth.component import AuthDep, CallerDep
 from scadbuddy.core.problems import ApiError
 from scadbuddy.entities.attachments import (
     PRINT_ARCHIVE,
@@ -51,7 +53,7 @@ from scadbuddy.operations.claims import ClaimStore, Held
 from scadbuddy.operations.component import OperationsDep
 from scadbuddy.orders import attachments
 from scadbuddy.orders.actor import current_actor
-from scadbuddy.orders.models import MAX_ATTACHMENT_CAPTION
+from scadbuddy.orders.models import MAX_ATTACHMENT_CAPTION, Actor
 
 router = APIRouter(prefix="/entities", tags=["entities"])
 
@@ -156,9 +158,18 @@ async def add_entity_attachment(
     entities: EntitiesDep,
     ops: OperationsDep,
     paths: PathsDep,
+    auth: AuthDep,
+    caller: CallerDep,
     idempotency_key: IdempotencyKey = None,
+    device_assertion: DeviceAssertion = None,
 ) -> EntityAttachment | JSONResponse:
     entity = writable(ref)
+    # A paired phone's photo for a task, sent by core as its owner (#8574): for that task only.
+    device = (
+        device_answerer(auth, caller, device_assertion, entity.ref)
+        if entity.kind == "task"
+        else None
+    )
     # 404 before a byte of the upload is read.
     await _exists(entities, entity)
     received = await media_api.receive_upload(request, paths.cache, fields={"role": MAX_ROLE_BYTES})
@@ -189,7 +200,9 @@ async def add_entity_attachment(
             "role": role,
             "caption": caption_of(received),
             # Who added it comes from the author header, never the body.
-            "by": current_actor().model_dump(mode="json"),
+            "by": (
+                current_actor() if device is None else Actor(kind="browser", principal=device.owner)
+            ).model_dump(mode="json"),
         }
         kind_ = ops.kinds[ENTITY_ATTACHMENT_ADD]
         if (

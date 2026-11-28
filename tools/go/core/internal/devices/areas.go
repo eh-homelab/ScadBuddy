@@ -91,6 +91,9 @@ type Store struct {
 	// Upstream is the Python API, which a device's task answer and photo go to (#8574); nil,
 	// they answer 503.
 	Upstream http.Handler
+	// Decode is the code texts a photo holds, or why it could not be read: scan.Codes, which
+	// main.go gives (area scan imports this package). Nil, a task scan of a photo answers 503.
+	Decode func(ctx context.Context, body []byte) ([]string, string)
 }
 
 // DelegateScope is the service scope that grants calling a device on a person's behalf.
@@ -215,6 +218,9 @@ func (s *Store) Public() []auth.Public {
 		device("GET", "/api/v1/devices/tasks", s.tasks, 0),
 		device("GET", "/api/v1/devices/task", s.task, 0),
 		device("POST", "/api/v1/devices/task-answer", s.taskAnswer, answerBodyMax),
+		device("POST", "/api/v1/devices/task-photo", s.taskPhoto, photoMax),
+		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
+		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
 	}
 }
 

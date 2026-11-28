@@ -4,6 +4,7 @@ entities and a print archive's."""
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -12,6 +13,8 @@ from botocore.exceptions import ConnectTimeoutError
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.attachment_serving import INERT
+from scadbuddy.auth.component import AuthComponent
+from scadbuddy.auth.device_assertion import DEVICE_ASSERTION_HEADER, mint_device_assertion
 from scadbuddy.entities.component import ENTITIES
 from scadbuddy.orders import attachments as attachments_module
 from scadbuddy.orders.store import ATTACHMENT_HOLDER
@@ -267,3 +270,52 @@ def test_a_run_that_committed_then_failed_adds_one_row(
     assert _rows_and_holds(client, entity) == ([added.json()["id"]], [added.json()["id"]])
     listed = client.get(f"/api/v1/entities/{entity}/attachments").json()["attachments"]
     assert [a["id"] for a in listed] == [added.json()["id"]]
+
+
+DEVICE = "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11"
+
+
+def _task(client: TestClient) -> str:
+    """An open task of a run of its own."""
+    run = str(uuid.uuid4())
+    with _state(client).refs.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO workflow_definitions (id, name, version, created_by)"
+            " VALUES (%s, 'f', 1, '{}')",
+            (run,),
+        )
+        conn.execute(
+            "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+            " workflow_run_id, started_by) VALUES (%s, %s, 1, 'f', 'waiting', %s, %s, '{}')",
+            (run, run, run, run),
+        )
+        row = conn.execute(
+            "INSERT INTO tasks (id, run_id, title, schema) VALUES (%s, %s, 'Photo?', '{}')"
+            " RETURNING id",
+            (str(uuid.uuid4()), run),
+        ).fetchone()
+    assert row is not None
+    return str(row["id"])
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_a_device_photo_of_a_task_is_the_owners(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, valid: bool
+) -> None:
+    """#8574: core sends a paired phone's task photo with its assertion; the attachment is
+    the owner's. A bad one is the browser's, as with no header."""
+    key = bytes(32)
+    monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
+    task = _task(client)
+    header = mint_device_assertion(
+        key if valid else bytes([1] * 32), DEVICE, task, "alice", int(time.time()) + 60
+    )
+    added = client.post(
+        f"/api/v1/entities/task:{task}/attachments",
+        files={"file": ("photo.png", png(), "image/png")},
+        data={"role": "answer"},
+        headers={**press(), DEVICE_ASSERTION_HEADER: header},
+    )
+    assert added.status_code == 200, added.text
+    by = added.json()["created_by"]
+    assert (by["kind"], by["principal"]) == ("browser", "alice" if valid else None)

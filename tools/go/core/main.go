@@ -720,6 +720,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			}
 			store := devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)
 			store.Upstream = next
+			store.Decode = scanCodes
 			for _, p := range store.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
@@ -770,6 +771,16 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		return sock, nil
 	}
 	return handler, nil
+}
+
+// scanCodes is the code texts a photo holds, for a device's task scan (devices.Store.Decode).
+func scanCodes(ctx context.Context, body []byte) ([]string, string) {
+	found, failure := scan.Codes(ctx, body)
+	texts := make([]string, 0, len(found))
+	for _, c := range found {
+		texts = append(texts, c.Text)
+	}
+	return texts, failure
 }
 
 // publicFront serves a request from the public routes only where its path is canonical and

@@ -32,6 +32,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -248,7 +249,7 @@ func TestATypedCodeParsesAsPythonsDoes(t *testing.T) {
 	for text, want := range map[string]string{
 		"L-12": "L12", " s142 ": "S142", "l-0": "", "L-2147483648": "", "L-12345678901": "", "LL-1": "", "": "",
 	} {
-		prefix, number, ok := parseCode(text)
+		prefix, number, ok := codes.ParseCode(text)
 		got := ""
 		if ok {
 			got = prefix + jsonInt(number)
