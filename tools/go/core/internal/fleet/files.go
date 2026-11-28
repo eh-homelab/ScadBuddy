@@ -307,6 +307,17 @@ func (g target) file(ctx context.Context, tx pgx.Tx, mediaType string) (fileStat
 	if err := owns(ctx, tx, g.machineID, g.own); err != nil {
 		return fileState{}, err
 	}
+	// The session is its first writer's person's: a machine of another principal writes
+	// none of its files and never moves them to itself, whatever rows it has.
+	var principal string
+	err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
+		g.session).Scan(&principal)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fileState{}, err
+	}
+	if err == nil && principal != g.own.who() {
+		return fileState{}, anotherPersonsSession()
+	}
 	var found bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_session_hosts
 			WHERE session_id = $1 AND machine_id = $2)`, g.session, g.machineID).Scan(&found); err != nil {
@@ -579,8 +590,8 @@ func (f *Files) readers(ctx context.Context) ([]string, error) {
 
 // readable is the SQL that file f's machine is one of the persons $1's: a token of theirs owns
 // it. A machine a bootstrap proof owns is nobody's.
-const readable = `EXISTS (SELECT 1 FROM fleet_machines m JOIN personal_access_tokens k ON k.id = m.token_id
-	WHERE m.id = f.machine_id AND k.principal = ANY($1))`
+const readable = `EXISTS (SELECT 1 FROM fleet_session_owners o
+	WHERE o.session_id = f.session_id AND o.principal = ANY($1))`
 
 type fileInfo struct {
 	Path          string    `json:"path"`
@@ -781,13 +792,43 @@ func (f *Files) urls(r *http.Request) (any, error) {
 	}
 	out := []signed{}
 	for _, p := range parts {
-		url, expires, err := f.Blobs.PresignGet(ctx, p.key, urlTTL)
+		url, expires, err := f.Blobs.PresignGet(ctx, p.key, urlTTL,
+			blobstore.Served{ContentType: servedType(info), Disposition: "attachment"})
 		if err != nil {
 			return nil, storeFailed(ctx, err)
 		}
 		out = append(out, signed{part: p, URL: url, ExpiresAt: crud.Time(expires)})
 	}
 	return map[string]any{"session_id": session, "file": info, "objects": out}, nil
+}
+
+// inertTypes are the media types a file is served as: none runs script in a browser. Any
+// other type is stored as fleetd gave it but served as application/octet-stream (#8612's
+// security review: the bytes are other sessions' and tools' text, on the API's origin).
+var inertTypes = map[string]bool{
+	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "text/plain": true,
+	"application/json": true, "application/x-ndjson": true, "application/pdf": true,
+}
+
+// servedType is the type a file's bytes are served as: a transcript's is JSONL, a file's its
+// own only when inert.
+func servedType(info fileInfo) string {
+	if info.Kind == "transcript" {
+		return transcriptMediaType
+	}
+	if inertTypes[info.MediaType] {
+		return info.MediaType
+	}
+	return "application/octet-stream"
+}
+
+// inert sets the headers that keep a served file from running on the API's origin: an
+// attachment, a sandbox with no sources, and no sniffing.
+func inert(h http.Header, info fileInfo) {
+	h.Set("Content-Type", servedType(info))
+	h.Set("Content-Disposition", "attachment")
+	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
 }
 
 // content streams one file's bytes with its media type: a transcript's current generation
@@ -835,8 +876,7 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", info.MediaType)
-	h.Set("X-Content-Type-Options", "nosniff")
+	inert(h, info)
 	h.Set("Cache-Control", "private, no-store")
 	h.Set("Content-Length", strconv.FormatInt(info.UploadedBytes-from, 10))
 	h.Set("X-Fleet-Generation", strconv.FormatInt(info.Generation, 10))
@@ -848,7 +888,7 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 		body, _, err := f.Blobs.OpenKey(ctx, p.key)
 		if err != nil {
 			if !started {
-				for _, name := range []string{"Content-Length", "X-Fleet-Generation", "Content-Type"} {
+				for _, name := range []string{"Content-Length", "X-Fleet-Generation", "Content-Type", "Content-Disposition"} {
 					h.Del(name)
 				}
 				fail(storeFailed(ctx, err))

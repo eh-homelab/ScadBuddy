@@ -116,6 +116,51 @@ func ownerOf(r *http.Request) (owner, error) {
 		"this credential names no machine: use the machine's fleet access token", "no-machine")
 }
 
+// proofPrincipal owns the sessions of machines that bootstrap proofs registered: those
+// proofs are the deployment's own, one per machine, and no person's (#8367 retires them), so
+// their sessions move between those machines and no person reads them.
+const proofPrincipal = "bootstrap-proof"
+
+// who is the principal a session the owner writes first belongs to (#8612): its token's
+// person, or proofPrincipal.
+func (o owner) who() string {
+	if o.token != nil {
+		return o.principal
+	}
+	if o.proof != nil {
+		return proofPrincipal
+	}
+	return ""
+}
+
+func anotherPersonsSession() error {
+	return httpx.WithReason(http.StatusForbidden,
+		"that session is another person's: a machine writes only its own person's sessions", "session-of-another-person")
+}
+
+// claim makes the session its writer's when it has no owner yet, and refuses a writer of
+// another principal. A machine of the same principal may write it: a session moves. The
+// owner row is held FOR KEY SHARE until the transaction ends.
+func claim(ctx context.Context, tx pgx.Tx, session string, own owner) error {
+	who := own.who()
+	if who == "" {
+		return anotherPersonsSession()
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_owners (session_id, principal) VALUES ($1, $2)
+		ON CONFLICT (session_id) DO NOTHING`, session, who); err != nil {
+		return err
+	}
+	var principal string
+	if err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
+		session).Scan(&principal); err != nil {
+		return err
+	}
+	if principal != who {
+		return anotherPersonsSession()
+	}
+	return nil
+}
+
 func same(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 
 func anotherProof() error {
@@ -371,15 +416,22 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 		if !same(row.proof, own.proof) || !same(row.token, own.token) {
 			return anotherProof()
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO fleet_agents (session_id, handle) VALUES ($1, $2)
-			ON CONFLICT (session_id) DO NOTHING`, session, session[:8])
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "23505" {
-			return httpx.WithReason(http.StatusConflict,
-				fmt.Sprintf(`another session has the handle "%s"`, session[:8]), "handle-taken")
-		}
-		if err != nil {
+		if err := claim(ctx, tx, session, own); err != nil {
 			return err
+		}
+		// Only a live session is an agent of fleet chat (#8612): an ended one makes no
+		// fleet_agents row, so it takes no handle and adds nothing to the agents' list.
+		if live {
+			_, err = tx.Exec(ctx, `INSERT INTO fleet_agents (session_id, handle) VALUES ($1, $2)
+				ON CONFLICT (session_id) DO NOTHING`, session, session[:8])
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23505" {
+				return httpx.WithReason(http.StatusConflict,
+					fmt.Sprintf(`another session has the handle "%s"`, session[:8]), "handle-taken")
+			}
+			if err != nil {
+				return err
+			}
 		}
 		// A live row is written whole: an optional field left out is cleared. A row of an
 		// ended session keeps what its live rows sent: each field it leaves out keeps its value,
@@ -413,7 +465,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 				 WHERE $21 AND p.machine_id = $2 AND p.pid = $3 AND p.proc_start = $4 AND p.session_id <> $1
 				 ORDER BY p.created_at DESC LIMIT 1), $21, $22)
 			ON CONFLICT (session_id, machine_id) DO UPDATE SET `+update+`,
-				last_seen = now(), updated_at = now()`,
+				last_seen = CASE WHEN $21 THEN now() ELSE h.last_seen END, updated_at = now()`,
 			session, machineID, pid, proc, cwd, configDir, transcript, remote, branch, worktree, head,
 			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset, live,
 			continuedIn)
@@ -475,7 +527,9 @@ type host struct {
 // answer. It names no other machine's row.
 type sessionHost struct {
 	SessionID string `json:"session_id"`
-	Handle    string `json:"handle"`
+	// Handle is the session's fleet chat handle; null for a session that was never live
+	// here and that fleet chat has not seen (#8612).
+	Handle *string `json:"handle"`
 	host
 }
 
@@ -483,7 +537,7 @@ type sessionHost struct {
 // first. LastSeen is the newest host's.
 type session struct {
 	SessionID string    `json:"session_id"`
-	Handle    string    `json:"handle"`
+	Handle    *string   `json:"handle"`
 	LastSeen  wire.Time `json:"last_seen"`
 	Hosts     []host    `json:"hosts"`
 }
@@ -513,7 +567,7 @@ const sessionSelect = `SELECT h.session_id::text, a.handle, h.pid, h.proc_start,
 		h.previous_session_id::text, h.live, h.continued_in_session_id::text, h.archived_at,
 		h.created_at, h.updated_at, ` + machineColumns + `
 	FROM fleet_session_hosts h
-	JOIN fleet_agents a USING (session_id)
+	LEFT JOIN fleet_agents a USING (session_id)
 	JOIN fleet_machines m ON m.id = h.machine_id
 	LEFT JOIN ai_credentials c ON c.id = h.credential_id`
 

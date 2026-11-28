@@ -263,9 +263,13 @@ Where the accounts live:
   transcript that shrank or was rewritten starts a new generation. The service sends only bytes
   past core's offset, live sessions first, at a capped rate, and resumes from core's offsets
   after a restart.
-- Who reads: the person whose machine wrote the file, signed in themselves or with an access
-  token of scope `transcripts`, and the services that person granted (a grant row; none by
-  default). The service's `fleet` token writes and never reads back. Anyone who can read the
+- An ended session is no agent of fleet chat: only a live row makes its `fleet_agents` row, so
+  ended sessions take no handle and add nothing to the agents' list or their liveness. A
+  session is the person's whose machine wrote it first (`fleet_session_owners`); another
+  person's machine is refused it, and the same person's machines share it.
+- Who reads: the session's person, signed in themselves or with an access token of scope
+  `transcripts`, and the services that person granted (a grant row; none by default). A file is
+  served as an inert attachment (a sandbox CSP, `nosniff`, an inert media type only). The service's `fleet` token writes and never reads back. Anyone who can read the
   bucket reads them too, and they may hold secrets from tool output: nothing is scrubbed
   (`docs/security/trust-boundaries.md`).
 - ScadBuddy keeps its own archive mark on the row (`archived_at`), which a person sets and
