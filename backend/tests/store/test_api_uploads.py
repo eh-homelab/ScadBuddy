@@ -227,18 +227,22 @@ async def test_an_upload_core_took_no_bytes_for_is_asked_for_again(
     await backend.aclose()
 
 
+@pytest.mark.parametrize(
+    "answer", [problem(410, "upload_expired"), problem(409, "upload_not_received")]
+)
 async def test_a_file_asked_for_again_is_sent_again_from_its_start(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response
 ) -> None:
     # The first PUT left the file at its end; the new upload's PUT sends it from the start.
     core, _ = Core(), Direct(monkeypatch)
-    core.commit_answers = [problem(409, "upload_not_received")]
+    core.commit_answers = [answer]
     body = b"the piece's bytes"
     data = io.BytesIO(b"head" + body)
     data.seek(4)
     backend = ApiUploadS3Backend(SETTINGS, uploads(core))
     await backend.upload("piece", data, name="n", scope=SCOPE, digest=digest(body))
     assert len(core.puts) == 2 and core.commits == 2
+    assert [put.content for put in core.puts] == [body, body]
     assert core.staged == body
     assert data.tell() == 4
     await backend.aclose()
