@@ -104,6 +104,20 @@ func TestDevicePathOnlyTakesADeviceToken(t *testing.T) {
 	}
 }
 
+// Without the devices area the device path is refused (403) to every handshake, a live
+// device token and no credential too, in every mode.
+func TestDevicePathRefusedWithoutTheArea(t *testing.T) {
+	for _, mode := range []auth.Mode{auth.Off, auth.Observe, auth.Enforce} {
+		server := deviceServer(t, mode)
+		server.Config.Handler.(*Socket).Devices = nil
+		for _, authorization := range []string{"", token, "Bearer sbpat_" + strings.Repeat("A", 43)} {
+			if _, _, status := dialAt(t, server, DevicePath, authorization); status != http.StatusForbidden {
+				t.Errorf("%s: %q on the device path without the area: %d", mode, authorization, status)
+			}
+		}
+	}
+}
+
 // Only an upgrade is the socket: a plain GET of the device path, even with a live device
 // token, goes on to the next handler, so a public route for the path opens nothing more.
 func TestDevicePathPlainGetGoesOn(t *testing.T) {
