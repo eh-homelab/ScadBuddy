@@ -31,7 +31,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -479,48 +478,29 @@ func (b *Blobs) contentHeld(ctx context.Context, s3 *S3, objectKey string, t tic
 	return there, err
 }
 
-// spoolStaging copies the staging object into a temporary file, its size and SHA-256
-// checked as it streams (fetch): at most t.Size + 1 bytes are read. found is false when
-// there is no staging object; the error is ErrBlobMismatch when it is not t's bytes. The
-// caller closes and removes the file. The read has held's deadline (reuseWait), so a
-// stalled body frees its stage slot.
+// spoolStaging copies the staging object into a temporary file (copyObject): at most
+// t.Size + 1 bytes are read. found is false when there is no staging object; the error is
+// ErrBlobMismatch when it is not t's bytes. The caller closes and removes the file.
 func (b *Blobs) spoolStaging(ctx context.Context, s3 *S3, staging string, t ticket) (*os.File, bool, error) {
-	reading, cancel := context.WithTimeout(ctx, reuseWait(t.Size))
-	defer cancel()
-	rc, err := b.fetch(reading, s3, Ref{SHA256: t.SHA256, Kind: t.Kind, Backend: backendS3, BackendID: staging, Size: t.Size})
-	switch {
-	case errors.Is(err, ErrBlobNotFound):
-		return nil, false, nil
-	case errors.Is(err, ErrNotConfigured):
-		return nil, false, notConfigured(err.Error())
-	case err != nil:
-		return nil, false, storeFailed(ctx, err)
-	}
-	defer rc.Close()
-	if v, ok := rc.(*verified); ok && v.declared >= 0 && v.declared != t.Size {
-		return nil, false, fmt.Errorf("%w: the staging object is %d bytes, not %d", ErrBlobMismatch, v.declared, t.Size)
-	}
 	file, err := os.CreateTemp("", "blob-commit-*")
 	if err != nil {
 		// A full or broken /tmp passes: a 503 the caller sends again, never a bare 500.
 		slog.WarnContext(ctx, "could not spool an upload's staging object", "err", err)
 		return nil, false, busy("core had no room to spool the upload; commit it again")
 	}
-	if _, err = io.Copy(file, rc); err != nil {
-		_ = file.Close()
-		_ = os.Remove(file.Name())
-		var pathErr *fs.PathError
-		switch {
-		case errors.Is(err, ErrBlobMismatch):
-			return nil, false, err
-		case errors.As(err, &pathErr):
-			// The spool's write failed (a full /tmp), not the store's read.
-			slog.WarnContext(ctx, "could not spool an upload's staging object", "err", err)
-			return nil, false, busy("core had no room to spool the upload; commit it again")
-		}
-		return nil, false, storeFailed(ctx, err)
+	found, err := b.copyObject(ctx, s3, t.Kind, staging, t.SHA256, t.Size, file)
+	if err == nil && found {
+		return file, true, nil
 	}
-	return file, true, nil
+	_ = file.Close()
+	_ = os.Remove(file.Name())
+	var write *writeFailed
+	if errors.As(err, &write) {
+		// The spool's write failed (a full /tmp), not the store's read.
+		slog.WarnContext(ctx, "could not spool an upload's staging object", "err", err)
+		return nil, false, busy("core had no room to spool the upload; commit it again")
+	}
+	return nil, false, err
 }
 
 // mismatched is the refusal of a content object of kind's blob of sha256 that is other

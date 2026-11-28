@@ -131,10 +131,15 @@ def uploads(core: Core) -> ApiUploads:
 
 
 class Direct:
-    """`S3ContentBackend.upload` replaced: what went up with the store's keys."""
+    """`S3ContentBackend.upload` and `exists` replaced: what went up with the store's keys,
+    and the objects the store holds already (``held``)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sent: list[tuple[str, bytes]] = []
+        self.held: set[str] = set()
+
+        async def exists(backend: S3ContentBackend, key: str) -> bool:
+            return key in self.held
 
         async def upload(backend: S3ContentBackend, kind: BlobKind, data: Any, **_: Any) -> str:
             body = data if isinstance(data, bytes) else data.read()
@@ -142,6 +147,7 @@ class Direct:
             return object_key(backend.settings.prefix, kind, hashlib.sha256(body).hexdigest())
 
         monkeypatch.setattr(S3ContentBackend, "upload", upload)
+        monkeypatch.setattr(S3ContentBackend, "exists", exists)
 
 
 def digest(body: bytes) -> tuple[str, int]:
@@ -218,6 +224,36 @@ async def test_an_upload_core_took_no_bytes_for_is_asked_for_again(
     backend = ApiUploadS3Backend(SETTINGS, uploads(core))
     await backend.upload("piece", b"bytes", name="n", scope=SCOPE)
     assert len(core.begins) == 2 and len(core.puts) == 2 and core.commits == 2
+    await backend.aclose()
+
+
+async def test_a_file_asked_for_again_is_sent_again_from_its_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first PUT left the file at its end; the new upload's PUT sends it from the start.
+    core, _ = Core(), Direct(monkeypatch)
+    core.commit_answers = [problem(409, "upload_not_received")]
+    body = b"the piece's bytes"
+    data = io.BytesIO(b"head" + body)
+    data.seek(4)
+    backend = ApiUploadS3Backend(SETTINGS, uploads(core))
+    await backend.upload("piece", data, name="n", scope=SCOPE, digest=digest(body))
+    assert len(core.puts) == 2 and core.commits == 2
+    assert core.staged == body
+    assert data.tell() == 4
+    await backend.aclose()
+
+
+async def test_an_object_the_store_holds_is_not_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    core, direct = Core(), Direct(monkeypatch)
+    body = b"a piece's zip"
+    key = object_key("p", "piece", digest(body)[0])
+    direct.held.add(key)
+    backend = ApiUploadS3Backend(SETTINGS, uploads(core))
+    assert await backend.upload("piece", body, name="n", scope=SCOPE) == key
+    assert core.begins == [] and core.puts == [] and direct.sent == []
     await backend.aclose()
 
 

@@ -117,9 +117,12 @@ class ApiUploads:
             raise ApiUploadDeclinedError("kind_not_allowed")
         if size > limit:
             raise ApiUploadDeclinedError("upload_too_large")
+        # Where the bytes start, read once: each PUT, a new upload's among them, sends from
+        # here, though the one before left the file at its end.
+        start = 0 if isinstance(data, bytes) else data.tell()
         for attempt in range(2):
             upload = await self._begin(kind, sha256, size)
-            await self._put(upload, data, size)
+            await self._put(upload, data, size, start)
             try:
                 committed = await self._commit(upload["upload_id"], size)
             except CrudRefusedError as error:
@@ -169,12 +172,12 @@ class ApiUploads:
             raise ApiUploadError("an answer without an upload")
         return upload
 
-    async def _put(self, upload: dict[str, Any], data: BlobData, size: int) -> None:
-        """PUT the bytes to the upload's URL, tried again on a transport failure, a 5xx or a
-        429 (the same bytes to the same staging object, so a second PUT changes nothing)."""
+    async def _put(self, upload: dict[str, Any], data: BlobData, size: int, start: int) -> None:
+        """PUT the bytes from ``start`` to the upload's URL, tried again on a transport
+        failure, a 5xx or a 429 (the same bytes to the same staging object, so a second PUT
+        changes nothing)."""
         headers = {str(k): str(v) for k, v in upload["headers"].items()}
         headers["Content-Length"] = str(size)
-        start = 0 if isinstance(data, bytes) else data.tell()
         last = "no attempt"
         for wait in (*PUT_BACKOFF, None):
             with span("store.api_upload.put", kind=SpanKind.CLIENT) as current:
@@ -255,6 +258,14 @@ class ApiUploadS3Backend(S3ContentBackend):
                 "store.digest", blob_digest, data, attributes={"scadbuddy.blob_kind": kind}
             )
         sha256, size = digest
+        key = object_key(self.settings.prefix, kind, sha256)
+        if kind in API_UPLOAD_KINDS and await self.exists(key):
+            # The store holds these bytes already: no PUT and no commit, as
+            # `S3ContentBackend.upload` skips the object (a HEAD, with the keys, as every
+            # HEAD of this worker still is).
+            with span("store.upload", attributes={"scadbuddy.blob_kind": kind}) as current:
+                current.set_attribute("scadbuddy.blob_upload.path", "held")
+            return key
         # Where the bytes start: a PUT that failed half way left the file elsewhere, and a
         # caller that hands the same stream on sends the same bytes (`S3ContentBackend`).
         start = None if isinstance(data, bytes) else data.tell()
@@ -272,7 +283,7 @@ class ApiUploadS3Backend(S3ContentBackend):
                     )
             else:
                 current.set_attribute("scadbuddy.blob_upload.path", "api")
-                return object_key(self.settings.prefix, kind, sha256)
+                return key
             finally:
                 if start is not None and not isinstance(data, bytes):
                     await asyncio.to_thread(data.seek, start)
