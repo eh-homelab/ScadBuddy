@@ -130,6 +130,33 @@ func TestRankKeepsTenAndSkipsArchived(t *testing.T) {
 	}
 }
 
+// #8661: a tray that nobody set a type for has material "" and no colour. No spool is of
+// its material (not even one whose material has an empty key), no colour is compared, and
+// the order falls back to unplaced spools first, then the number.
+func TestRankWithNoMaterialOrColourFallsBackToPlaceAndNumber(t *testing.T) {
+	row := Row{Material: ""}
+	keys := map[string]map[string]bool{"PLA": {"PLA": true}, "ODD": {"": true}}
+	spools := []SpoolRow{
+		spool(1, "PLA", "#FF0000FF", true),
+		spool(2, "ODD", "#000000FF", false),
+		spool(3, "PLA", "#0000FFFF", false),
+	}
+	ranked := RankBy(row.Material, row.ColourRGBA, spools, keys, nil, CandidateLimit)
+	got := []int{}
+	for _, r := range ranked {
+		got = append(got, r.Number)
+		if r.SameMaterial || r.ColourDistance != nil {
+			t.Errorf("spool %d: same material %v, distance %v", r.Number, r.SameMaterial, r.ColourDistance)
+		}
+	}
+	if len(got) != 3 || got[0] != 2 || got[1] != 3 || got[2] != 1 {
+		t.Fatalf("got %v, want [2 3 1]", got)
+	}
+	if c := Rank(row, spools, keys, CandidateLimit); len(c) != 3 {
+		t.Fatalf("Rank kept %d candidates", len(c))
+	}
+}
+
 func TestCatalogKeyReadsPlusAsPlus(t *testing.T) {
 	for in, want := range map[string]string{"PLA+": "PLAPLUS", "petg cf": "PETGCF", "PETG-CF": "PETGCF", "": ""} {
 		if got := catalogKey(in); got != want {
