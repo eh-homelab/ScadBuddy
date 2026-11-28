@@ -92,6 +92,14 @@ func TestNoTagCountsForTheTagsMaterialFirst(t *testing.T) {
 	if !slices.Equal(order(got), []string{"free", "tagged"}) {
 		t.Fatalf("with no PLA spool: got %v", order(got))
 	}
+	// Review of #8656: an archived PLA spool is no spool of the tag's material, so no_tag
+	// still counts for every spool.
+	gone := row("gone", 3, "#B8ACD6FF")
+	gone.Archived = true
+	got = rankFor(f, []unknowntrays.SpoolRow{tagged, free, gone}, plaKeys, map[string]bool{"tagged": true}, map[string]bool{})
+	if !slices.Equal(order(got), []string{"free", "tagged"}) {
+		t.Fatalf("with only an archived PLA spool: got %v", order(got))
+	}
 }
 
 // Review of #8649: each draft field the rank uses is read on its own, so a weight of 1000.0
