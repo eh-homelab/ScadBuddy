@@ -3,7 +3,7 @@ package devices
 // The phone's task routes (#8574, design docs/superpowers/specs/2026-11-28-native-task-screens-design.md
 // §6.2): a paired device reads the open flow tasks its owner may answer. Tasks are Python's
 // rows (backend/scadbuddy/tasks/store.py, table tasks); core reads them and writes none. An
-// answer goes through Python's own answer route (taskanswer.go). Nothing here logs a schema,
+// answer goes through Python's own answer route (assert.go). Nothing here logs a schema,
 // a context or an answer.
 
 import (

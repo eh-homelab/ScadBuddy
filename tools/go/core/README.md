@@ -656,10 +656,10 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
 | `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
-| `GET /api/v1/devices` | person | | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own, not revoked, newest first. `online` is a request in the last 75 s |
+| `GET /api/v1/devices` | person | | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own, not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
-| `POST /api/v1/devices/heartbeat` | device | none | 204. The app sends it every 30 s while it is in front |
-| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`), 422 `method_not_announced`. `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
+| `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
+| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`. `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed` |
@@ -667,6 +667,10 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error` |
 | `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks}` |
 | `GET /api/v1/devices/reads/{id}/blob` | as the read above | `?on_behalf_of=` for a delegate | the bytes, with their media type and `nosniff` (scriptless) |
+
+A call goes only to a device whose last foreground heartbeat (`front_at`) is under 75 s
+(`OnlineWindow`) old: the call's 409 `offline`, `confirm`'s check before it sends an approved
+call, and the deadline's `timeout` or `offline` all read `front_at`, not `last_seen_at` (#8574).
 
 A call is `{id, device_id, method, args, caller_kind, outcome, created_at, deadline, sent_at,
 ended_at, pending_action_id}`. `caller_kind` is `person` (a session cookie, or no one with auth
@@ -676,8 +680,8 @@ person in `on_behalf_of`) or `flow` (the projects worker's credential, likewise)
 that the person asked (the agent's CRUD calls carry no turn principal), so the grant is the
 check. By default only
 the device's owner, and the owner's assistant and flows, may call it. `outcome` is null while the
-call is open, then `done`, `error`, `offline` (the device had gone at the deadline), `timeout` (it
-was online at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
+call is open, then `done`, `error`, `offline` (the device had gone, or gone behind, at the deadline), `timeout` (it
+was in front at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
 at its deadline: a timer on the pod that took it, and every read of the call. `events` are the
 call's `device.*` events from the event log, oldest first (`{id, kind, at, data}`), at most 1000.
 

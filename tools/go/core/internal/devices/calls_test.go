@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -409,4 +410,23 @@ func TestAnApprovalShowsTheHostInPunycode(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, shown, `nfc.write on "Pixel": 1 record; 1. url "https://xn--bcher-kva.example:8443/`+strings.Repeat("p", 79)+`…"`)
+}
+
+// A call goes only to a phone in front: one only listening behind is 409 offline.
+func TestAPhoneBehindIsNotOnlineForCalls(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	h.clock.add(2 * time.Minute)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":false}`), 204)
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+	expectStatus(t, got, 409)
+	expect(t, got.body["error"], any("offline"))
+	if online, _ := h.store.Online(context.Background(), d.id); online {
+		t.Fatal("a phone behind is online for calls")
+	}
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	got = h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+	if got.status != 200 && got.status != 202 {
+		t.Fatalf("a call to a phone in front: %d %s", got.status, got.raw)
+	}
 }

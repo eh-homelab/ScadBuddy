@@ -27,8 +27,11 @@ type Listed struct {
 	CreatedAt    crud.Time  `json:"created_at"`
 	LastSeenAt   *crud.Time `json:"last_seen_at"`
 	Online       bool       `json:"online"`
-	ExpiresAt    *crud.Time `json:"expires_at"`
-	HardCapAt    *crud.Time `json:"hard_cap_at"`
+	// InFront says whether the app said it was in front in the last OnlineWindow (front_at):
+	// whether a call may go to it now. A phone online but not in front is listening behind.
+	InFront   bool       `json:"in_front"`
+	ExpiresAt *crud.Time `json:"expires_at"`
+	HardCapAt *crud.Time `json:"hard_cap_at"`
 	// TasksEnabled and Places are the device's flow questions switch and the task places it
 	// follows, none meaning every place (#8574).
 	TasksEnabled bool     `json:"tasks_enabled"`
@@ -45,7 +48,7 @@ func (s *Store) list(r *http.Request) (any, error) {
 // listed is the caller's devices, or the one id names ("" for all).
 func (s *Store) listed(r *http.Request, id string) (any, error) {
 	rows, err := s.Pool.Query(r.Context(), `SELECT d.id::text, d.name, d.model, d.app_version, d.capabilities,
-		d.created_at, d.last_seen_at, t.expires_at, t.hard_cap_at, d.tasks_enabled, d.places
+		d.created_at, d.last_seen_at, d.front_at, t.expires_at, t.hard_cap_at, d.tasks_enabled, d.places
 		FROM devices d LEFT JOIN LATERAL (SELECT expires_at, hard_cap_at FROM device_tokens
 			WHERE device_id = d.id AND revoked_at IS NULL AND expires_at > $2 AND hard_cap_at > $2
 			ORDER BY expires_at DESC LIMIT 1) t ON true
@@ -57,15 +60,16 @@ func (s *Store) listed(r *http.Request, id string) (any, error) {
 	}
 	out := []Listed{}
 	var (
-		l                      Listed
-		created                time.Time
-		seen, expires, hardCap *time.Time
+		l                             Listed
+		created                       time.Time
+		seen, front, expires, hardCap *time.Time
 	)
 	_, err = pgx.ForEachRow(rows, []any{&l.ID, &l.Name, &l.Model, &l.AppVersion, &l.Capabilities,
-		&created, &seen, &expires, &hardCap, &l.TasksEnabled, &l.Places}, func() error {
+		&created, &seen, &front, &expires, &hardCap, &l.TasksEnabled, &l.Places}, func() error {
 		l.CreatedAt, l.LastSeenAt, l.ExpiresAt, l.HardCapAt = crud.Time(created), crud.TimeOf(seen),
 			crud.TimeOf(expires), crud.TimeOf(hardCap)
 		l.Online = expires != nil && s.online(seen)
+		l.InFront = l.Online && s.online(front)
 		l.Capabilities, l.Places = slices.Clone(l.Capabilities), slices.Clone(l.Places)
 		if l.Places == nil {
 			l.Places = []string{}
