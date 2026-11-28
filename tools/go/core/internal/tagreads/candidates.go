@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -79,9 +80,9 @@ func draftFacts(ctx context.Context, raw json.RawMessage) (subtypeID *string, we
 		return nil, nil
 	}
 	// unused logs a value the rank does not use, always with the same two attributes: the
-	// value as it came (at most 64 bytes) and the decode error, nil when it decoded.
+	// value as it came (logValue) and the decode error, nil when it decoded.
 	unused := func(msg string, v json.RawMessage, err error) {
-		slog.DebugContext(ctx, msg, "value", string(v[:min(len(v), 64)]), "error", err)
+		slog.DebugContext(ctx, msg, "value", logValue(v), "error", err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -103,6 +104,22 @@ func draftFacts(ctx context.Context, raw json.RawMessage) (subtypeID *string, we
 		}
 	}
 	return subtypeID, weightG
+}
+
+// logValueMax bounds the bytes of a value a debug line carries.
+const logValueMax = 64
+
+// logValue is v for a log line: at most logValueMax bytes, cut back to the start of a rune, so
+// a multi-byte character is never cut in half.
+func logValue(v []byte) string {
+	if len(v) <= logValueMax {
+		return string(v)
+	}
+	cut := logValueMax
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return string(v[:cut])
 }
 
 // candidatesOf ranks the unarchived spools for an unbound tag, at most

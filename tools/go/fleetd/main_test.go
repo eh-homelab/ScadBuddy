@@ -70,6 +70,19 @@ func TestParseUpdateFlags(t *testing.T) {
 	}
 }
 
+func TestParseRotateFlags(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/xdg")
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoRotate || cfg.StateDir != "/xdg/fleetd" {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-rotate", "--state-dir", "/s"}, &stderr)
+	if err != nil || !cfg.NoRotate || cfg.StateDir != "/s" {
+		t.Fatalf("flags: %+v %v", cfg, err)
+	}
+}
+
 func TestHelpExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := realMain([]string{"--help"}, &out, &errb); code != 0 {

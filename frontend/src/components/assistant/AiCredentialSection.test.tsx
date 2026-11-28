@@ -189,6 +189,31 @@ describe('AiCredentialSection (#1000, #1093)', () => {
     expect(renames).toEqual([{ name: 'Team' }])
   })
 
+  it('keeps Reset on a shared row that is not active, and points a shared key it cannot decrypt at the fleet (#8680)', async () => {
+    setCredentials([
+      credentialEntry({ id: 'b1', last4: 'BBBB', scope: 'both', status: 'disabled', last_error: 'refused' }),
+      credentialEntry({ id: 'b2', last4: 'CCCC', scope: 'both', usable: false }),
+      credentialEntry({ id: 'a1', last4: 'AAAA', usable: false }),
+    ])
+    renderPage(<AiCredentialSection />)
+    const [refused, undecryptable, own] = await screen.findAllByTestId('ai-credential')
+    expect(within(refused!).getByRole('button', { name: /^Reset / })).toBeEnabled()
+    expect(within(refused!).getByRole('button', { name: /^Replace the key/ })).toBeDisabled()
+    // Replace key is off on a shared row, so its warning sends the user to the fleet's side.
+    expect(undecryptable).toHaveTextContent("cannot decrypt this key (it was saved under another encryption key, or in an old format). Replace it where the fleet's credentials are managed.")
+    expect(own).toHaveTextContent('in an old format). Replace it.')
+    expect(own).not.toHaveTextContent("where the fleet's credentials are managed")
+  })
+
+  it('names the fleet in the no-key-encryption-key warning of a shared row (#8680)', async () => {
+    setCredentials([credentialEntry({ id: 'b2', last4: 'CCCC', scope: 'both', usable: false })], false)
+    renderPage(<AiCredentialSection />)
+    const [row] = await screen.findAllByTestId('ai-credential')
+    expect(row).toHaveTextContent(
+      "Mount it, then replace the key where the fleet's credentials are managed if it still cannot be decrypted.",
+    )
+  })
+
   it('moves the assistant’s credentials past the fleet’s, which keep their places (#7983)', async () => {
     const orders = bodiesOf('PUT', `${base}/order`)
     setCredentials([

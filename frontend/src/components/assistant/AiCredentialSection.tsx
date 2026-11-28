@@ -582,8 +582,12 @@ export function AiCredentialSection() {
                 {!entry.usable && entry.agent_uses && (
                   <p className="text-xs text-warn">
                     {current.can_save
-                      ? 'The agent cannot decrypt this key (it was saved under another encryption key, or in an old format). Replace it.'
-                      : 'The agent cannot decrypt this key: no key-encryption key is mounted. Mount it, then replace the key if it still cannot be decrypted.'}
+                      ? `The agent cannot decrypt this key (it was saved under another encryption key, or in an old format). ${
+                          sharedWithFleet(entry) ? "Replace it where the fleet's credentials are managed." : 'Replace it.'
+                        }`
+                      : `The agent cannot decrypt this key: no key-encryption key is mounted. Mount it, then replace the key${
+                          sharedWithFleet(entry) ? " where the fleet's credentials are managed" : ''
+                        } if it still cannot be decrypted.`}
                   </p>
                 )}
                 {!entry.agent_uses ? (
