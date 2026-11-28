@@ -92,6 +92,17 @@ func TestParseRotateFlags(t *testing.T) {
 	}
 }
 
+func TestParseNoUploadFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoUpload {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--no-upload"}, &stderr); err != nil || !cfg.NoUpload {
+		t.Fatalf("--no-upload: %+v %v", cfg, err)
+	}
+}
+
 func TestHelpExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := realMain([]string{"--help"}, &out, &errb); code != 0 {

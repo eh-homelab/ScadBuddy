@@ -65,7 +65,9 @@ type config struct {
 	// BackfillRate caps the ended sessions' uploads, in bytes a second; 0 is no cap.
 	BackfillRate int64
 	// TmpRoot is /tmp/claude-<uid>, the sessions' scratchpads and task outputs.
-	TmpRoot   string
+	TmpRoot string
+	// NoUpload forces the uploads off, whatever core's setting says.
+	NoUpload  bool
 	Telemetry telemetryConfig
 	// UpdateInterval and NoUpdate drive auto-update (#8588).
 	UpdateInterval time.Duration
@@ -112,16 +114,17 @@ func defaultAPI() string {
 
 const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for this machine.
 
-  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
   fleetd scan [--config-dir <dir>]...
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
 <config dir>/sessions: only the rows that changed, and all of them every --refresh. It
-also sends each ended session found under <config dir>/projects once, and uploads every
-session's transcripts and files (uploads, pastes, scratchpad and task outputs, never
-file-history) to ScadBuddy's blob store, where they are kept in plain text: the live
-sessions' first, then the rest at --backfill-rate.
+also sends each ended session found under <config dir>/projects once. Uploads are off by
+default: only when core's setting fleet_session_files_upload is on at start, and
+--no-upload is not given, it uploads every session's transcripts and files (uploads,
+pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
+they are kept in plain text: the live sessions' first, then the rest at --backfill-rate.
 run also replaces itself with the newest signed fleetd release, checked every
 --update-interval, and restarts in place, unless --no-update is given or this is a dev build.
 run also reads each live session's transcript for credential events and sends them to
@@ -140,6 +143,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every row again, changed or not")
 		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
 		set.StringVar(&cfg.TmpRoot, "tmp-root", discover.DefaultTmpRoot(), "Claude Code's temporary dir, which holds each session's scratchpad and task outputs")
+		set.BoolVar(&cfg.NoUpload, "no-upload", false, "upload no session files, whatever core's setting fleet_session_files_upload says")
 		set.StringVar(&cfg.Telemetry.Endpoint, "otel-endpoint", "", "OTLP/HTTP collector base URL for traces, metrics and logs (default $OTEL_EXPORTER_OTLP_ENDPOINT, else "+telemetryDefaultEndpoint+")")
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
 		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")
@@ -367,12 +371,15 @@ func run(cfg config, stderr io.Writer) int {
 	scanner := discover.NewScanner(scanOptions(cfg))
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate})
 	// The uploads run beside the scans, so a long backfill never holds the registry back;
-	// each pass takes the newest scan's files.
+	// each pass takes the newest scan's files. They are off unless core's setting is on, read
+	// once at start (#8612); the scans and the registry rows run either way.
 	files := make(chan []discover.File, 1)
 	uploads := make(chan struct{})
 	go func() {
 		defer close(uploads)
-		uploadLoop(ctx, files, up)
+		if upload.Enabled(ctx, client.Settings, cfg.NoUpload, nil) {
+			up.Run(ctx, files)
+		}
 	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
@@ -446,28 +453,6 @@ func latest[T any](ch chan T, v T) {
 
 // uploadLoop runs an upload pass over each newest list of files, until ctx ends. A failed
 // pass is tried again with the next list, after a pause that grows while passes fail.
-func uploadLoop(ctx context.Context, files <-chan []discover.File, up *upload.Uploader) {
-	pause := time.Duration(0)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case list := <-files:
-			if err := up.Pass(ctx, list); err != nil && ctx.Err() == nil {
-				pause = min(max(2*pause, 5*time.Second), 5*time.Minute)
-				slog.Warn("fleetd: an upload pass failed; trying again", "after", pause, "err", err)
-				select {
-				case <-ctx.Done():
-					return
-				case <-time.After(pause):
-				}
-				continue
-			}
-			pause = 0
-		}
-	}
-}
-
 // loop calls scan at once, then every interval and shortly after each change, until ctx
 // ends.
 func loop(ctx context.Context, interval time.Duration, changes <-chan struct{}, scan func()) {

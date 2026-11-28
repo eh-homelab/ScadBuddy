@@ -3,6 +3,7 @@ package upload
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,7 +25,10 @@ type fakeCore struct {
 	puts    int
 	fails   int // 503s to answer before the next commit succeeds
 	nextID  int64
-	unknown bool // answer 404 unknown-session
+	unknown bool            // answer 404 unknown-session
+	off     bool            // answer 409 uploads-off
+	refuse  map[string]bool // paths to answer 422
+	begins  int
 }
 
 func newCore() *fakeCore {
@@ -61,6 +65,13 @@ func kindOf(path string) string {
 }
 
 func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin) (registry.Began, error) {
+	f.begins++
+	if f.off {
+		return registry.Began{}, &registry.ProblemError{Status: 409, Reason: "uploads-off"}
+	}
+	if f.refuse[b.Path] {
+		return registry.Began{}, &registry.ProblemError{Status: 422, Reason: "bad-path"}
+	}
 	if f.unknown {
 		return registry.Began{}, &registry.ProblemError{Status: 404, Reason: "unknown-session"}
 	}
@@ -327,5 +338,195 @@ func TestABackfillTurnEnds(t *testing.T) {
 	_ = u.Pass(context.Background(), []discover.File{a, b})
 	if len(core.states) != 2 {
 		t.Fatalf("the next pass did not go on: %d files", len(core.states))
+	}
+}
+
+// logs captures slog's records for one test.
+func logs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return &buf
+}
+
+// settings answers each of answers in turn, then the last one again.
+func settings(calls *int, answers ...func() (registry.Settings, error)) func(context.Context) (registry.Settings, error) {
+	return func(context.Context) (registry.Settings, error) {
+		i := min(*calls, len(answers)-1)
+		*calls++
+		return answers[i]()
+	}
+}
+
+func on() (registry.Settings, error)  { return registry.Settings{SessionFilesUpload: true}, nil }
+func off() (registry.Settings, error) { return registry.Settings{}, nil }
+
+func noSleep(context.Context, time.Duration) error { return nil }
+
+// runOnce runs the upload loop over lists, then ends it.
+func runOnce(u *Uploader, lists ...[]discover.File) {
+	ch := make(chan []discover.File, len(lists))
+	for _, l := range lists {
+		ch <- l
+	}
+	close(ch)
+	u.Run(context.Background(), ch)
+}
+
+// The setting true turns uploads on, and the loop uploads.
+func TestUploadsOnWhenTheSettingIsTrue(t *testing.T) {
+	buf := logs(t)
+	var calls int
+	if !Enabled(context.Background(), settings(&calls, on), false, noSleep) {
+		t.Fatal("uploads are off with the setting true")
+	}
+	core := newCore()
+	u := newUploader(core)
+	runOnce(u, []discover.File{file(t, t.TempDir(), "transcript.jsonl", "{\"a\":1}\n", true, 0)})
+	if core.puts == 0 {
+		t.Fatal("nothing was uploaded")
+	}
+	if strings.Count(buf.String(), "uploads are on") != 1 {
+		t.Fatalf("logs %q", buf)
+	}
+}
+
+// The setting false turns uploads off, and says so once.
+func TestUploadsOffWhenTheSettingIsFalse(t *testing.T) {
+	buf := logs(t)
+	var calls int
+	if Enabled(context.Background(), settings(&calls, off), false, noSleep) {
+		t.Fatal("uploads are on with the setting false")
+	}
+	if calls != 1 || strings.Count(buf.String(), "uploads are off") != 1 || !strings.Contains(buf.String(), "setting") {
+		t.Fatalf("calls %d, logs %q", calls, buf)
+	}
+}
+
+// A core with no settings route (404) means off, with no retry.
+func TestUploadsOffWhenTheSettingsRouteIs404(t *testing.T) {
+	buf := logs(t)
+	var calls int
+	missing := func() (registry.Settings, error) { return registry.Settings{}, registry.ErrRouteMissing }
+	if Enabled(context.Background(), settings(&calls, missing), false, noSleep) {
+		t.Fatal("uploads are on after a 404")
+	}
+	if calls != 1 || strings.Count(buf.String(), "uploads are off") != 1 {
+		t.Fatalf("calls %d, logs %q", calls, buf)
+	}
+}
+
+// A transient failure is tried again; the setting true then turns uploads on. A failure that
+// lasts means off.
+func TestUploadsOnAfterATransientErrorThenTrue(t *testing.T) {
+	logs(t)
+	var calls int
+	unavailable := func() (registry.Settings, error) { return registry.Settings{}, &registry.ProblemError{Status: 503} }
+	var waits []time.Duration
+	sleep := func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	if !Enabled(context.Background(), settings(&calls, unavailable, unavailable, on), false, sleep) {
+		t.Fatal("uploads are off after a 503 then true")
+	}
+	if calls != 3 || len(waits) != 2 {
+		t.Fatalf("calls %d, waits %v", calls, waits)
+	}
+	buf := logs(t)
+	calls = 0
+	if Enabled(context.Background(), settings(&calls, unavailable), false, noSleep) {
+		t.Fatal("uploads are on while core keeps failing")
+	}
+	if calls < 2 || strings.Count(buf.String(), "uploads are off") != 1 {
+		t.Fatalf("calls %d, logs %q", calls, buf)
+	}
+}
+
+// --no-upload forces uploads off and never asks core.
+func TestNoUploadForcesUploadsOff(t *testing.T) {
+	buf := logs(t)
+	var calls int
+	if Enabled(context.Background(), settings(&calls, on), true, noSleep) {
+		t.Fatal("uploads are on with --no-upload")
+	}
+	if calls != 0 || strings.Count(buf.String(), "--no-upload") != 1 {
+		t.Fatalf("calls %d, logs %q", calls, buf)
+	}
+}
+
+// Core's 409 uploads-off mid-run stops the uploads for the run: logged once, never retried.
+func TestUploadsOffMidRunStops(t *testing.T) {
+	buf := logs(t)
+	core := newCore()
+	u := newUploader(core)
+	dir := t.TempDir()
+	a := file(t, dir, "transcript.jsonl", "{\"a\":1}\n", true, 0)
+	b := file(t, dir, "scratchpad/b.txt", "b", true, 0)
+	core.off = true
+	runOnce(u, []discover.File{a, b}, []discover.File{a, b}, []discover.File{a, b})
+	if core.begins != 1 {
+		t.Fatalf("%d begins after uploads-off, want 1", core.begins)
+	}
+	if strings.Count(buf.String(), "uploads-off") != 1 {
+		t.Fatalf("logs %q", buf)
+	}
+}
+
+// An ended transcript of many chunks stops at the pass's backfill turn, between chunks, and
+// the next pass goes on from there.
+func TestALongEndedTranscriptYieldsAtTheTurn(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	u.sleep = func(_ context.Context, d time.Duration) error { at = at.Add(d); return nil }
+	u.o.Rate = 1
+	u.o.BackfillTurn = 20 * time.Second
+	body := "" // 9-byte lines, each its own: one per 16-byte chunk
+	for i := 0; i < 10; i++ {
+		body += "{\"a\":1" + string(rune('0'+i)) + "}\n"
+	}
+	f := file(t, t.TempDir(), "transcript.jsonl", body, false, time.Hour)
+	_ = u.Pass(context.Background(), []discover.File{f})
+	got := core.states["transcript.jsonl"].UploadedBytes
+	if got == 0 || got > 27 {
+		t.Fatalf("the first pass sent %d of %d bytes in a 20 s turn at 1 B/s", got, len(body))
+	}
+	for i := 0; i < 10; i++ {
+		_ = u.Pass(context.Background(), []discover.File{f})
+	}
+	if string(core.transcript("transcript.jsonl", 0)) != body {
+		t.Fatalf("core holds %q", core.transcript("transcript.jsonl", 0))
+	}
+}
+
+// The backfill waits for the rate only for bytes it PUTs: a session core does not know costs
+// no wait.
+func TestAnUnknownSessionCostsNoBackfillWait(t *testing.T) {
+	core := newCore()
+	core.unknown = true
+	u := New(core, "m", Options{ChunkMax: 16, Rate: 1, Idle: time.Minute})
+	var waited time.Duration
+	u.sleep = func(_ context.Context, d time.Duration) error { waited += d; return nil }
+	_ = u.Pass(context.Background(), []discover.File{file(t, t.TempDir(), "transcript.jsonl", "{\"a\":1}\n", false, time.Hour)})
+	if waited != 0 {
+		t.Fatalf("waited %v for an unknown session", waited)
+	}
+}
+
+// An ended file that fails is logged, and does not fail the pass; a live one does.
+func TestAFailingEndedFileDoesNotFailThePass(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.refuse = map[string]bool{"scratchpad/bad.txt": true}
+	u := newUploader(core)
+	dir := t.TempDir()
+	ended := file(t, dir, "scratchpad/bad.txt", "x", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{ended}); err != nil {
+		t.Fatalf("an ended file's failure failed the pass: %v", err)
+	}
+	live := file(t, dir, "scratchpad/bad.txt", "y", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{live}); err == nil {
+		t.Fatal("a live file's failure was not answered")
 	}
 }

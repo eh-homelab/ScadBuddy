@@ -1,7 +1,7 @@
 package registry
 
 // The session files routes (#8612; tools/go/core/README.md "A session's files"):
-// GET …/machines/{machine_id}/files, POST …/sessions/{session_id}/files/uploads and
+// GET …/fleet-rotator/settings, GET …/machines/{machine_id}/files, POST …/sessions/{session_id}/files/uploads and
 // …/files/commits. The bytes go to the presigned PUT core's blob store answers, which carries
 // no token: only core's own routes see it.
 
@@ -67,6 +67,20 @@ type Commit struct {
 	Generation int64  `json:"generation"`
 	Offset     int64  `json:"offset"`
 	UploadID   string `json:"upload_id"`
+}
+
+// Settings is what core answers fleetd at start (GET …/fleet-rotator/settings).
+type Settings struct {
+	// SessionFilesUpload is core's setting fleet_session_files_upload: off by default.
+	SessionFilesUpload bool `json:"session_files_upload"`
+}
+
+// Settings reads core's fleet settings. A core that does not serve them answers
+// ErrRouteMissing.
+func (c *Client) Settings(ctx context.Context) (Settings, error) {
+	var out Settings
+	err := c.call(ctx, http.MethodGet, "/settings", nil, &out)
+	return out, err
 }
 
 // Files lists where the machine's sessions' uploads stand, after the file id after.

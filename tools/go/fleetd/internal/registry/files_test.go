@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 )
@@ -38,5 +39,30 @@ func TestTheBlobPutCarriesNoToken(t *testing.T) {
 	}
 	if f.got[1].method != "PUT" || f.got[1].auth != "" {
 		t.Errorf("the blob PUT %+v carries the token", f.got[1])
+	}
+}
+
+// Settings reads core's fleet settings at …/fleet-rotator/settings with the token. A 404 with
+// no reason is ErrRouteMissing (#8612).
+func TestSettingsReadsTheUploadSetting(t *testing.T) {
+	f := &fake{}
+	c, _ := tlsClient(t, f, "sbpat_DUMMY1")
+	ctx := context.Background()
+	f.next = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_files_upload":true}`))
+	}
+	s, err := c.Settings(ctx)
+	if err != nil || !s.SessionFilesUpload {
+		t.Fatalf("%+v %v", s, err)
+	}
+	f.next = func(w http.ResponseWriter) { w.WriteHeader(404) }
+	if _, err := c.Settings(ctx); !errors.Is(err, ErrRouteMissing) {
+		t.Fatalf("404: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.got[0].method != "GET" || f.got[0].auth != "Bearer sbpat_DUMMY1" || f.got[0].path != "/api/v1/internal/crud/fleet-rotator/settings" {
+		t.Errorf("settings %+v", f.got[0])
 	}
 }

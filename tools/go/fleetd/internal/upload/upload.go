@@ -6,6 +6,8 @@
 // core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
 // are not capped; the backfill of ended sessions waits for Options.Rate. Each write is
 // retried on a transient failure and is idempotent in core, so sending again is safe.
+// Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
+// at core's 409 uploads-off.
 package upload
 
 import (
@@ -114,12 +116,96 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 
 func key(session, path string) string { return session + "\x00" + path }
 
-// errAgain is a file to try at the next pass: core does not know its session yet, or its
-// state moved (the states are read again).
-var errAgain = errors.New("try again at the next pass")
+var (
+	// errAgain is a file to try at the next pass: core does not know its session yet, or its
+	// state moved (the states are read again).
+	errAgain = errors.New("try again at the next pass")
+	// ErrUploadsOff is core's 409 uploads-off: its setting fleet_session_files_upload is off.
+	// Nothing more is sent this run.
+	ErrUploadsOff = errors.New("core refuses uploads (409 uploads-off)")
+)
+
+// settingsAttempts is how many times Enabled asks core on a transient failure.
+const settingsAttempts = 5
+
+// Enabled says whether this run uploads, and logs once which and why. Uploads are off by
+// default: only core's setting true turns them on (GET …/fleet-rotator/settings, asked once,
+// at start, again on a transient failure). noUpload (--no-upload), a 404 (a core that does
+// not serve the setting), false, or a failure that lasts mean off. sleep is nil for a real
+// wait.
+func Enabled(ctx context.Context, read func(context.Context) (registry.Settings, error), noUpload bool,
+	sleep func(context.Context, time.Duration) error) bool {
+	if noUpload {
+		slog.Info("fleetd: uploads are off: --no-upload")
+		return false
+	}
+	if sleep == nil {
+		sleep = sleepCtx
+	}
+	var s registry.Settings
+	var err error
+	for i := 0; i < settingsAttempts; i++ {
+		if s, err = read(ctx); err == nil || !transient(err) {
+			break
+		}
+		if i < settingsAttempts-1 {
+			if serr := sleep(ctx, time.Duration(1<<i)*time.Second); serr != nil {
+				err = serr
+				break
+			}
+		}
+	}
+	switch {
+	case errors.Is(err, registry.ErrRouteMissing):
+		slog.Info("fleetd: uploads are off: core does not serve the setting (404)")
+	case err != nil:
+		slog.Warn("fleetd: uploads are off: reading core's setting failed", "err", err)
+	case !s.SessionFilesUpload:
+		slog.Info("fleetd: uploads are off: core's setting fleet_session_files_upload is off")
+	default:
+		slog.Info("fleetd: uploads are on: core's setting fleet_session_files_upload is on")
+		return true
+	}
+	return false
+}
+
+// Run sends each list of files that comes on files, the newest only, until ctx ends, files
+// is closed, or core refuses uploads (409 uploads-off): then it logs that once and stops for
+// the run. A failed pass waits, from 5 s up to 5 minutes.
+func (u *Uploader) Run(ctx context.Context, files <-chan []discover.File) {
+	pause := time.Duration(0)
+	for {
+		var list []discover.File
+		select {
+		case <-ctx.Done():
+			return
+		case l, ok := <-files:
+			if !ok {
+				return
+			}
+			list = l
+		}
+		err := u.Pass(ctx, list)
+		switch {
+		case errors.Is(err, ErrUploadsOff):
+			slog.Info("fleetd: core refuses uploads (409 uploads-off); no uploads this run")
+			return
+		case err != nil && ctx.Err() == nil:
+			pause = min(max(2*pause, 5*time.Second), 5*time.Minute)
+			slog.Warn("fleetd: an upload pass failed; trying again", "after", pause, "err", err)
+			if u.sleep(ctx, pause) != nil {
+				return
+			}
+		default:
+			pause = 0
+		}
+	}
+}
 
 // Pass sends what core lacks of files, the live sessions' first. It answers the first
-// failure that is not one to try at the next pass; the other files are still tried.
+// failure of a live file, or of the pass itself, that is not one to try at the next pass; an
+// ended file's failure is logged only, so one bad old file never slows the live uploads. It
+// answers ErrUploadsOff at once.
 func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 	if !u.loaded {
 		if err := u.load(ctx); err != nil {
@@ -129,12 +215,12 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 	files = append([]discover.File(nil), files...)
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Live && !files[j].Live })
 	var first error
-	start := u.now()
+	deadline := u.now().Add(u.o.BackfillTurn)
 	for _, f := range files {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !f.Live && u.now().Sub(start) >= u.o.BackfillTurn {
+		if !f.Live && !u.now().Before(deadline) {
 			break // the rest at the next pass, after the live sessions
 		}
 		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
@@ -142,13 +228,16 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 		var err error
 		if f.Transcript {
-			err = u.transcript(ctx, f)
+			err = u.transcript(ctx, f, deadline)
 		} else {
 			err = u.file(ctx, f)
 		}
+		if errors.Is(err, ErrUploadsOff) {
+			return err
+		}
 		if err != nil && !errors.Is(err, errAgain) {
 			slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
-			if first == nil {
+			if first == nil && (f.Live || ctx.Err() != nil) {
 				first = err
 			}
 		}
@@ -220,7 +309,9 @@ func readAt(h *os.File, off, n int64) ([]byte, error) {
 	return b[:got], nil
 }
 
-func (u *Uploader) transcript(ctx context.Context, f discover.File) error {
+// transcript sends the bytes past core's offset. An ended one stops at the pass's backfill
+// deadline, between chunks; the next pass goes on from core's new offset.
+func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline time.Time) error {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
 		return err
@@ -237,6 +328,9 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File) error {
 	endedIdle := !f.Live && u.now().Sub(st.mtime) >= u.o.Idle
 	told := false
 	for off < st.size {
+		if !f.Live && !u.now().Before(deadline) {
+			return nil // the turn is over: the rest at a next pass
+		}
 		n := min(u.o.ChunkMax, st.size-off)
 		buf, err := readAt(h, off, n)
 		if err != nil {
@@ -323,15 +417,13 @@ func (u *Uploader) file(ctx context.Context, f discover.File) error {
 }
 
 // send uploads body as b and answers the file's state: begin, PUT, commit, all tried again
-// on a transient failure. A chunk core holds already is not PUT again.
+// on a transient failure. A chunk core holds already is not PUT again. An ended session's
+// bytes wait for the rate once, after core began their upload, so a refused begin costs no
+// wait.
 func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, body []byte) (registry.FileState, error) {
-	if !f.Live && u.o.Rate > 0 {
-		if err := u.sleep(ctx, time.Duration(int64(len(body))*int64(time.Second)/u.o.Rate)); err != nil {
-			return registry.FileState{}, err
-		}
-	}
 	delete(u.unknown, f.SessionID)
 	var out registry.FileState
+	waited := f.Live || u.o.Rate <= 0
 	err := u.retry(ctx, func() error {
 		began, err := u.api.BeginUpload(ctx, u.machine, f.SessionID, b)
 		if err != nil {
@@ -346,6 +438,12 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			}
 			return nil
 		}
+		if !waited {
+			waited = true
+			if err := u.sleep(ctx, time.Duration(int64(len(body))*int64(time.Second)/u.o.Rate)); err != nil {
+				return err
+			}
+		}
 		if err := u.api.PutBytes(ctx, *began.Upload, body); err != nil {
 			return err
 		}
@@ -356,6 +454,8 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 	var p *registry.ProblemError
 	if errors.As(err, &p) {
 		switch p.Reason {
+		case "uploads-off":
+			return out, ErrUploadsOff
 		case "unknown-session":
 			u.unknown[f.SessionID] = u.now()
 			return out, errAgain

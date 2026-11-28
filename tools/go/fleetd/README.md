@@ -83,6 +83,7 @@ fleetd version
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. Default `5m`. |
 | `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files are never capped. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
+| `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
 | `--no-telemetry` | Send no traces, metrics or logs. |
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
@@ -109,7 +110,8 @@ fleetd version
    ones. A row core refuses waits `--refresh` before it is tried again. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
    `continued_in_session_id`.
-5. Beside the scans, it uploads each session's files (see "What it uploads"). At its start it
+5. Beside the scans, when uploads are on (see "Uploads are off by default"), it uploads each
+   session's files (see "What it uploads"). At its start it
    reads where each upload stands from core (`GET …/machines/{machine_id}/files`), so a
    restart resumes from core's offsets. A transcript goes up in chunks of at most 8 MiB that
    end on a line: only the bytes past core's offset. A live session's last line that has no
@@ -120,8 +122,12 @@ fleetd version
    bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
    each is tried again on a transient failure, and core takes each chunk once, so a resend
    is safe. The live sessions' files go first; the ended ones follow at `--backfill-rate`,
-   for at most a minute a pass, so the next pass starts with the live ones again. A session
-   core has no row of yet (404 `unknown-session`) is left for a minute.
+   for at most a minute a pass, checked before each chunk, so the next pass starts with the
+   live ones again; a long transcript goes on from core's offset at the next pass. The rate
+   is charged only for bytes that are PUT, after core began the upload. A session core has
+   no row of yet (404 `unknown-session`) is left for a minute. A failed upload of an ended
+   session's file is logged and tried at a next pass; only a live file's failure (or a
+   failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes.
 
 Core's answers:
 
@@ -133,6 +139,29 @@ Core's answers:
 
 `fleetd scan` prints the same machine and rows, ended ones included, as JSON and exits. It
 sends nothing, uploads nothing and needs no token.
+
+## Uploads are off by default
+
+fleetd uploads no file unless core's setting `fleet_session_files_upload` (Settings →
+Administration, "Upload fleet session files") is on. It reads the setting once, at start:
+`GET /api/v1/internal/crud/fleet-rotator/settings`, which answers
+`{"session_files_upload": bool}` (core's README, "A session's files"). A transient failure
+(no answer, a 5xx, a 429) is tried again, up to 5 times, from 1 s to 8 s apart. It logs one
+line that says which:
+
+- `true`: uploads are on for this run.
+- `false`, a 404 (a core that does not serve the setting), a refusal, or a failure that lasts:
+  uploads are off for this run.
+- `--no-upload`: uploads are off, and core is not asked.
+
+With uploads off, fleetd still finds every session, live and ended, and sends the registry
+rows; it only uploads nothing. Core also refuses each upload while the setting is off (409
+`uploads-off`). When it answers that during a run, fleetd stops uploading for the rest of
+the run, logs it once, and never tries again in a loop. To start uploads after the setting
+is turned on, restart fleetd (`systemctl --user restart fleetd`).
+
+Core keeps everything of one session under one prefix, `fleet/sessions/<session>/`, and
+builds every key itself; fleetd sends only the paths below.
 
 ## What it uploads
 
