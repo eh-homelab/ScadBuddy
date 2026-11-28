@@ -63,6 +63,8 @@ func newFilesAPI(t *testing.T) *filesAPI {
 	f := &filesAPI{api: a, bucket: bucket, session: uuid()}
 	f.fleetToken, _ = accessToken(a, "fleet")
 	f.cookie = signIn(a, alice)
+	// Uploads are off by default (fleet_session_files_upload); these tests turn them on.
+	f.uploads(true)
 	expect(t, f.rotator("PUT", "/machines/"+machineID, machineBody()).status, 200)
 	expect(t, f.rotator("PUT", onMachine+f.session, sessionBody()).status, 200)
 	return f
@@ -83,6 +85,13 @@ func cookie(value string) func(*http.Request) {
 		r.Header.Del("Authorization")
 		r.Header.Set("Cookie", "__Host-scadbuddy_session="+value)
 	}
+}
+
+// uploads writes the setting fleet_session_files_upload as the API does.
+func (f *filesAPI) uploads(on bool) {
+	f.t.Helper()
+	f.sql(`INSERT INTO settings (name, value) VALUES ('fleet_session_files_upload', to_jsonb($1::boolean))
+		ON CONFLICT (name) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, on)
 }
 
 func (f *filesAPI) rotator(method, path, body string) answer {
@@ -143,9 +152,9 @@ func TestATranscriptIsStoredAsReadableJSONLChunks(t *testing.T) {
 
 	// The objects are plain JSONL at readable keys: a consumer globs the session's dir.
 	for name, want := range map[string][]byte{
-		"fleet/transcripts/" + f.session + "/0/00000000000000000000.jsonl":                      one,
-		"fleet/transcripts/" + f.session + "/0/00000000000000000016.jsonl":                      two,
-		"fleet/transcripts/" + f.session + "/subagents/agent-a1b2/0/00000000000000000000.jsonl": sub,
+		"fleet/sessions/" + f.session + "/transcript/0/00000000000000000000.jsonl":           one,
+		"fleet/sessions/" + f.session + "/transcript/0/00000000000000000016.jsonl":           two,
+		"fleet/sessions/" + f.session + "/subagents/agent-a1b2/0/00000000000000000000.jsonl": sub,
 	} {
 		if got, ok := f.object(name); !ok || got != string(want) {
 			t.Fatalf("%s: %q %v", name, got, ok)
@@ -207,7 +216,7 @@ func TestATranscriptChunkIsIdempotentAndInOrder(t *testing.T) {
 	expect(t, gen.status, 200)
 	expect(t, gen.body["generation"], float64(1))
 	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).raw, string(rewritten))
-	if _, ok := f.object("fleet/transcripts/" + f.session + "/0/00000000000000000000.jsonl"); !ok {
+	if _, ok := f.object("fleet/sessions/" + f.session + "/transcript/0/00000000000000000000.jsonl"); !ok {
 		t.Fatal("the old generation's object is gone")
 	}
 
@@ -230,7 +239,7 @@ func TestASessionFileIsOneObjectWithItsType(t *testing.T) {
 	png := []byte("\x89PNG not really")
 	got := f.upload("uploads/0deb3e38-image.png", 0, 0, png, "image/png")
 	expect(t, got.status, 200)
-	if obj, ok := f.object("fleet/files/" + f.session + "/uploads/0deb3e38-image.png"); !ok || obj != string(png) {
+	if obj, ok := f.object("fleet/sessions/" + f.session + "/files/uploads/0deb3e38-image.png"); !ok || obj != string(png) {
 		t.Fatal(obj, ok)
 	}
 	// The same bytes again are recorded; new bytes replace the object.
@@ -336,4 +345,44 @@ func TestTheArchiveMarkIsThePersons(t *testing.T) {
 	got = f.do("PUT", path, `{"archived": false}`, cookie(f.cookie))
 	expect(t, got.body["archived"], false)
 	expect(t, f.count(`SELECT count(*) FROM fleet_session_hosts WHERE archived_at IS NOT NULL`), 0)
+}
+
+func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
+	f := newFilesAPI(t)
+	f.sql(`DELETE FROM settings WHERE name = 'fleet_session_files_upload'`)
+	body := []byte("{}\n")
+	files := onMachine + f.session + "/files"
+
+	// No row: off. The upload and the commit are refused, and the fleet token reads off.
+	got := f.upload("transcript.jsonl", 0, 0, body, "")
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], "uploads-off")
+	got = f.rotator("POST", files+"/commits", object("path", "transcript.jsonl", "upload_id", "x"))
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], "uploads-off")
+	got = f.rotator("GET", "/settings", "")
+	expect(t, got.status, 200)
+	expect(t, len(got.body), 1)
+	expect(t, got.body["session_files_upload"], false)
+
+	// On: accepted at once, with no restart.
+	f.uploads(true)
+	expect(t, f.rotator("GET", "/settings", "").body["session_files_upload"], true)
+	expect(t, f.upload("transcript.jsonl", 0, 0, body, "").status, 200)
+
+	// Off again: refused at once.
+	f.uploads(false)
+	got = f.upload("transcript.jsonl", 0, int64(len(body)), body, "")
+	expect(t, got.status, 409)
+	expect(t, got.body["reason"], "uploads-off")
+	expect(t, f.rotator("GET", "/settings", "").body["session_files_upload"], false)
+
+	// The setting route is the fleet token's and the machine's: a transcripts token, the
+	// agent and a person signed in read none of it.
+	transcripts, _ := accessToken(f.api, "transcripts")
+	expect(t, f.do("GET", rotatorBase+"/settings", "", bearer(transcripts)).status, 403)
+	expect(t, f.do("GET", rotatorBase+"/settings", "", bearer(f.token)).status, 403)
+	expect(t, f.do("GET", rotatorBase+"/settings", "", cookie(f.cookie)).status/100, 4)
+	// The fleet token still reads no file.
+	expect(t, f.read("content", "?path=transcript.jsonl", bearer(f.fleetToken)).status, 403)
 }

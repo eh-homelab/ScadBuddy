@@ -90,6 +90,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'activity_ttl_seconds',
     'activity_repair_window_seconds',
     'service_credential_retention_days',
+    // #8612 — whether fleetd uploads session files (stored only, off by default).
+    'fleet_session_files_upload',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
@@ -237,6 +239,8 @@ export function baseline(settings: Settings, name: FieldName): string {
   // #6868 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_shopping_auto_add_empty') return settings.filament_shopping_auto_add_empty === false ? 'false' : 'true'
   if (name === 'filament_preset_mirror') return settings.filament_preset_mirror === false ? 'false' : 'true'
+  // #8612 — off until the settings say otherwise, as the backend's default.
+  if (name === 'fleet_session_files_upload') return settings.fleet_session_files_upload === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
@@ -279,7 +283,8 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'print_auto_import' ||
     name === 'filament_shopping_auto_add_empty' ||
     name === 'filament_preset_mirror' ||
-    name === 'filament_auto_add_unknown_rfid'
+    name === 'filament_auto_add_unknown_rfid' ||
+    name === 'fleet_session_files_upload'
   )
     return raw === 'true'
   // #7156 — a whole °C and a decimal of hours, each in its bounds; empty offers none.

@@ -245,6 +245,11 @@ function putSettings(body: Record<string, unknown>) {
       next[name] = text.replace(/\/+$/, '')
       continue
     }
+    // #8612 — stored only, off by default; a null puts the default back.
+    if (name === 'fleet_session_files_upload') {
+      next[name] = value ?? false
+      continue
+    }
     if (!envSeeded.has(name)) {
       next[name] =
         name === 'display_unit'

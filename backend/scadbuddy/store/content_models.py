@@ -22,8 +22,8 @@ BlobKind = Literal[
     "tag_dump",
     "scan_image",
     #: fleetd's session files (#8612): a transcript chunk and a whole file, which core stores
-    #: at readable keys (`fleet/transcripts/…`, `fleet/files/…`), never content keys, and
-    #: which no sweep collects (`tools/go/core/internal/fleet/files.go`).
+    #: at readable keys, one prefix per session (`fleet/sessions/<session>/…`), never
+    #: content keys, and which no sweep collects (`tools/go/core/internal/fleet/files.go`).
     "fleet_transcript",
     "fleet_file",
 ]

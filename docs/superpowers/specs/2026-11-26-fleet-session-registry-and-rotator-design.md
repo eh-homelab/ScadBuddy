@@ -192,7 +192,9 @@ Where the accounts live:
   - `GET /machines/{machine_id}/files`, `POST /machines/{machine_id}/sessions/{session_id}/files/uploads`
     and `…/files/commits`: upload a session's transcripts and files to the blob store through
     its presigned uploads, and read back where each upload stands, never a byte (§6.4, #8612;
-    `tools/go/core/README.md` "A session's files").
+    `tools/go/core/README.md` "A session's files"). Both writes are 409 `uploads-off` while
+    the setting `fleet_session_files_upload` is off (§6.4).
+  - `GET /settings`: `{session_files_upload: bool}` and nothing else, read only (§6.4).
   - `POST /leases`: lease the best usable `claude_login` row with scope `fleet` for this machine
     (priority order, no cooldown, not disabled, not leased elsewhere), and reveal it. Only
     `claude_login` rows are leased: `fleetd` writes only a `claudeAiOauth` login (§4, §6.6).
@@ -255,10 +257,17 @@ Where the accounts live:
   paste), and its scratchpad and task outputs (`/tmp/claude-<uid>/<project slug>/<session>/`
   `scratchpad/` and `tasks/`). Never `file-history/`.
 - The bytes go through the blob API (presigned upload, then commit; the service holds no S3
-  credential) and are stored **in plain text** at readable keys: transcripts as
-  `fleet/transcripts/<session>/[subagents/agent-<id>/]<generation>/<offset>.jsonl`, each chunk
-  ending on a line so each object is JSONL, files as `fleet/files/<session>/<path>` with their
-  media type. Core keeps each transcript's uploaded offset and each chunk's SHA-256 and length,
+  credential) and are stored **in plain text** at readable keys, all of one session under one
+  prefix `fleet/sessions/<session>/` (so deleting or exporting a session is one prefix): its
+  transcript as `fleet/sessions/<session>/transcript/<generation>/<offset>.jsonl`, a subagent's
+  as `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl`, each chunk
+  ending on a line so each object is JSONL, and files as `fleet/sessions/<session>/files/<path>`
+  with their media type.
+- Uploads are off by default (owner, 2026-11-28: "default to off. have it read the setting on
+  startup"). The setting `fleet_session_files_upload` (Settings → Administration) turns them on.
+  fleetd reads `session_files_upload` at start (`GET …/fleet-rotator/settings`); core also
+  refuses uploads while it is off (409 `uploads-off`, read on every upload and commit), so
+  turning it off stops them at once. Core keeps each transcript's uploaded offset and each chunk's SHA-256 and length,
   checks each commit against them, and takes a chunk once per (file, generation, offset). A
   transcript that shrank or was rewritten starts a new generation. The service sends only bytes
   past core's offset, live sessions first, at a capped rate, and resumes from core's offsets
