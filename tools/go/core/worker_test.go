@@ -127,6 +127,52 @@ func TestAFailedStartBuildsANewWorker(t *testing.T) {
 	if first.starts.Load() != 1 {
 		t.Fatalf("the failed worker was started %d times", first.starts.Load())
 	}
+	if first.stopped.Load() != 1 {
+		t.Fatalf("the failed worker was stopped %d times, want 1", first.stopped.Load())
+	}
+}
+
+func TestAStopAfterTheDrainStillStopsAStartedWorker(t *testing.T) {
+	setWorkerRetry(t, time.Millisecond)
+	// The test swaps the process-wide default logger, as setWorkerRetry swaps workerRetry. That
+	// holds only while no test of this package calls t.Parallel (#8607).
+	logs := &logLines{}
+	before := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(before) })
+	slog.SetDefault(slog.New(logs))
+	w := &fakeWorker{ok: true}
+	// A name no other test uses, so a line of another test's late goroutine cannot answer the wait.
+	stop := startWorker(context.Background(), "drain-test", func(context.Context) error { return nil }, func() worker.Worker { return w })
+	// The worker logs that it polls once it has handed the worker on.
+	for deadline := time.Now().Add(5 * time.Second); !logs.has("the drain-test worker polls Temporal"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the worker was not handed on")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	drain, cancel := context.WithCancel(context.Background())
+	cancel()
+	stop(drain)
+	for deadline := time.Now().Add(5 * time.Second); w.stopped.Load() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("a worker that had started was not stopped")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestAWorkerThatStartsAfterCtxEndsIsStopped(t *testing.T) {
+	setWorkerRetry(t, time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &fakeWorker{ok: true}
+	stop := startWorker(ctx, "test", func(context.Context) error { return nil }, func() worker.Worker {
+		cancel()
+		return w
+	})
+	stop(context.Background())
+	if w.starts.Load() != 1 || w.stopped.Load() != 1 {
+		t.Fatalf("starts %d, stopped %d, want 1 and 1", w.starts.Load(), w.stopped.Load())
+	}
 }
 
 // slowWorker's Stop blocks until released, as the SDK's waits for running activities.
