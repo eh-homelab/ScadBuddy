@@ -202,12 +202,12 @@ def test_an_output_create_that_saved_then_failed_saves_one_output(
     detail = outputs_api.detail
     calls = 0
 
-    def saved_then_lost(*args: Any) -> Any:
+    def saved_then_lost(*args: Any, **kwargs: Any) -> Any:
         nonlocal calls
         calls += 1
         if calls == 1:
             raise RuntimeError("the worker stopped after the save")
-        return detail(*args)
+        return detail(*args, **kwargs)
 
     monkeypatch.setattr(outputs_api, "detail", saved_then_lost)
     created = client.post(
