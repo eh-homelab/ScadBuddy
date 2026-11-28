@@ -130,6 +130,16 @@ const detail = (message: string, status: number, init?: ResponseInit) =>
 const FLEET_ROW_MESSAGE =
   "the fleet's credentials are not changed here: the assistant may not save, delete, rename, reset, reorder or record an event on a claude_login or a credential whose scope is fleet"
 
+/**
+ * The API's refusal (backend `SHARED_ROW_MESSAGE`, #8587) of a save or a delete of a row whose
+ * scope is both. The fleet's login rotator reads that row too. A rename, a reset and a reorder
+ * of it still pass.
+ */
+export const SHARED_ROW_MESSAGE =
+  'a credential whose scope is both is shared with the fleet: the assistant may use it, but may not give a credential a scope other than agent, or save over, delete or disable a credential whose scope is both'
+
+const shared = (c: AiCredentialEntry) => c.agent_uses && c.scope === 'both'
+
 /** The body's kind, base URL and secret checked as `planPut` does, or the refusal. */
 function checked(body: AiCredentialSave): { baseUrl: string | null; secret?: string } | Response {
   const baseUrl = body.kind === 'gateway' ? (body.base_url ?? '').replace(/\/+$/, '') : null
@@ -241,6 +251,9 @@ export const handlers = [
   http.put(`${base}/entries/:id`, async ({ params, request }) => {
     const current = find(params.id)
     if (!current) return detail(`no credential ${String(params.id)}`, 404)
+    if (!current.agent_uses) return detail(FLEET_ROW_MESSAGE, 409)
+    // The API refuses every save over a shared row, a save that keeps the key included (#8587).
+    if (shared(current)) return detail(SHARED_ROW_MESSAGE, 409)
     const body = (await request.json()) as AiCredentialSave
     const ok = checked(body)
     if (ok instanceof Response) return ok
@@ -274,6 +287,7 @@ export const handlers = [
   http.delete(`${base}/entries/:id`, ({ params }) => {
     if (!find(params.id)) return detail(`no credential ${String(params.id)}`, 404)
     if (!find(params.id)!.agent_uses) return detail(FLEET_ROW_MESSAGE, 409)
+    if (shared(find(params.id)!)) return detail(SHARED_ROW_MESSAGE, 409)
     state.credentials = state.credentials.filter((c) => c.id !== params.id).map((c, priority) => ({ ...c, priority }))
     return HttpResponse.json(listView())
   }),

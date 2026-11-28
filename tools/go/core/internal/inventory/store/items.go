@@ -234,7 +234,9 @@ func (s *Items) read(ctx context.Context, q Querier, clause string, args ...any)
 }
 
 // kindCheck is what completeness checks an item of one kind against: the kind's merged
-// subschemas, decoded once, and its required keys (itemSchema).
+// subschemas, decoded once, and its required keys (itemSchema). Every item of the kind in a
+// read shares the subs maps and the required slice, so fits and completenessOf only read them;
+// an edit or append in place would change the other items' answers.
 type kindCheck struct {
 	subs     map[string]map[string]any
 	required []string

@@ -78,22 +78,26 @@ func draftFacts(ctx context.Context, raw json.RawMessage) (subtypeID *string, we
 	if isNull(raw) {
 		return nil, nil
 	}
+	// unused logs a value the rank does not use, always with the same two attributes: the
+	// value as it came (at most 64 bytes) and the decode error, nil when it decoded.
+	unused := func(msg string, v json.RawMessage, err error) {
+		slog.DebugContext(ctx, msg, "value", string(v[:min(len(v), 64)]), "error", err)
+	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		slog.DebugContext(ctx, "a tag read's draft is no object; the rank uses none of it", "error", err)
+		unused("a tag read's draft is no object; the rank uses none of it", raw, err)
 		return nil, nil
 	}
 	if v := fields["subtype_id"]; !isNull(v) {
 		if err := json.Unmarshal(v, &subtypeID); err != nil {
-			slog.DebugContext(ctx, "a tag read's draft subtype_id does not decode; the rank uses none", "error", err)
+			unused("a tag read's draft subtype_id does not decode; the rank uses none", v, err)
 			subtypeID = nil
 		}
 	}
 	if v := fields["label_weight_g"]; !isNull(v) {
 		var w float64
 		if err := json.Unmarshal(v, &w); err != nil || w <= 0 || w > math.MaxInt32 || w != math.Trunc(w) {
-			slog.DebugContext(ctx, "a tag read's draft label_weight_g is no whole number of grams; the rank uses none",
-				"value", string(v))
+			unused("a tag read's draft label_weight_g is no whole number of grams; the rank uses none", v, err)
 		} else {
 			weightG = ptr(int(w))
 		}
