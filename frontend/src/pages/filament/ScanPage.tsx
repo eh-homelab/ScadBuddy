@@ -15,8 +15,9 @@ import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraPro
 import { ScanCode } from '../../components/filament/scan/ScanCode'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
+import { waitedCode, waitingTaskPath } from '../../lib/waitingTask'
 import { takeMifare } from '../../lib/nativeMifare'
-import { chipFields, NfcSession, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
+import { chipFields, NfcSession, nfcRefusal, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -61,12 +62,6 @@ function writeOpenAtOnce(on: boolean) {
   } catch {
     // A blocked storage keeps the switch for this page only.
   }
-}
-
-function scanRefusal(cause: unknown): string {
-  if (cause instanceof DOMException && cause.name === 'NotAllowedError') return "Allow NFC for this site in Chrome's settings, then tap Scan again."
-  if (cause instanceof DOMException && cause.name === 'NotSupportedError') return 'This phone has no NFC reader, or NFC is off. Turn NFC on in the phone’s settings, then tap Scan again.'
-  return `NFC could not start${cause instanceof Error && cause.message ? `: ${cause.message}` : ''}. Tap Scan again.`
 }
 
 /**
@@ -209,11 +204,15 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
           setError(null)
           // The read's number makes each announcement new: a live region says nothing when its text stays the same.
           setAnnouncement(`${announcementOf(reading.uid, result)} (read ${key})`)
+          // #8550: a task that waits for the spool or place comes first, at `/x/<code>`.
           const target = openAtOnceRef.current ? targetOf(result) : null
-          if (target) {
+          const code = result.spool ? `S-${result.spool.number}` : waitedCode(result.resolved)
+          void (code ? waitingTaskPath(code) : Promise.resolve(null)).then((task) => {
+            const to = task ?? target
+            if (!alive || navigated || !to) return
             navigated = true
-            void navigateRef.current(target)
-          }
+            void navigateRef.current(to)
+          })
         },
         (cause: unknown) => {
           if (alive) setError(`ScadBuddy could not look up the tag: ${cause instanceof ApiError ? cause.detail : 'try the tag again'}.`)
@@ -236,7 +235,7 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
     try {
       await session.start()
     } catch (cause) {
-      setError(scanRefusal(cause))
+      setError(nfcRefusal(cause))
     } finally {
       setStarting(false)
     }

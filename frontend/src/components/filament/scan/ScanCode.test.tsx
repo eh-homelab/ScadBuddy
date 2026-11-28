@@ -124,6 +124,20 @@ describe('ScanCode (#8155, a code scanned from a photo)', () => {
     log.off()
   })
 
+  it('opens /x/<code> when a task waits for the spool a photo names, and stays when none does (#8550)', async () => {
+    // The mocks' station task waits for spool S-9; none waits for place L-4.
+    queueScanCodes([{ format: 'qr_code', text: 'https://scadbuddy.example/x/L-4' }], [{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(9)}` }])
+    const { user } = open()
+    await user.click(screen.getByRole('button', { name: 'Start camera' }))
+    const photo = () => user.upload(screen.getByLabelText('Photo of a code'), new File(['jpeg'], 'a.jpg', { type: 'image/jpeg' }))
+    await photo()
+    expect(await screen.findByRole('region', { name: 'Place L-4' })).toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(screen.getByRole('status', { name: 'Current address' })).not.toHaveTextContent('/x/')
+    await photo()
+    await waitFor(() => expect(screen.getByRole('status', { name: 'Current address' })).toHaveTextContent('/x/S-9'))
+  })
+
   it('links an unknown code to the spool search, and goes there only on a tap (#8372)', async () => {
     queueScanCodes([
       { format: 'ean_13', text: '6975373321234' },

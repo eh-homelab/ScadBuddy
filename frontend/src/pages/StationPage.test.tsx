@@ -5,6 +5,7 @@ import { L } from '../mocks/features/filament/seed'
 import { api } from '../api/client'
 import { addTask, setTask } from '../mocks/features/tasks'
 import { upsertLocation } from '../api/filament'
+import { installCamera } from '../test/cameraStub'
 import { renderPage } from '../test/utils'
 import { StationPage } from './StationPage'
 
@@ -128,7 +129,24 @@ describe('the station page', () => {
     const mine = within(await screen.findByRole('region', { name: 'No fit' }))
     await waitFor(() => expect(mine.getByRole('textbox', { name: /First/ })).toHaveValue('L-2'))
     expect(mine.getByRole('textbox', { name: /Second/ })).toHaveValue('')
-    expect(await mine.findByText('Expected a spool')).toBeInTheDocument()
+    expect(await mine.findByText('L-2 is a place; this field wants a spool')).toBeInTheDocument()
+  })
+
+  it('routes a camera read of a label address to the task that waits for it (#8550)', async () => {
+    addTask({ id: 'cam', title: 'Load spool seven', place: 'L-2', schema: scanSchema({ codes: ['S-7'] }) })
+    const camera = installCamera('https://sb.example.com/x/s-07')
+    try {
+      const { user } = station()
+      await screen.findByRole('region', { name: 'Load spool seven' })
+      // The scan box's own Scan button, not the one of the task's field.
+      const box = screen.getByRole('textbox', { name: 'Scan a code' }).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      const field = within(screen.getByRole('region', { name: 'Load spool seven' })).getByRole('textbox', { name: /Spool/ })
+      await waitFor(() => expect(field).toHaveValue('S-7'))
+      expect(screen.getByRole('textbox', { name: 'Scan a code' })).toHaveValue('')
+    } finally {
+      camera.restore()
+    }
   })
 
   it('never offers a scan to an entity field', async () => {

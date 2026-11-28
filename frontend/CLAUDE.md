@@ -509,8 +509,12 @@ same way, `vite.config.ts`).
   Task screens (#8062): `components/flows/TaskPanel.tsx` is a task's context and answer form,
   shared by `TaskCard`, the station and the code page. `ContextBlocks.tsx` draws the checked
   context blocks. `components/flows/widgets/` holds the controls of `x-sb-widget`
-  (`ScanField`, `UploadField`, `LibraryField`, `Stepper`, `Segmented`); `lib/flowInputs.ts`
-  reads `widget`, `expects` and `kind`, and `lib/scanMisfit.ts` says why a code does not fit.
+  (`ScanField`, `UploadField`, `LibraryField`, `Stepper`, `Segmented`; `ScanButton`, the camera
+  and NFC reader of a scan field, an entity field of a spool or place, and the station's box, #8550);
+  `lib/flowInputs.ts` reads `widget`, `expects` and `kind`, `lib/scanRead.ts` parses a read and
+  checks it on the device (vectors `test-fixtures/flows/scan-read-vectors.json`, which the backend's
+  `tests/tasks/test_scan_read_vectors.py` runs too), and `lib/scanMisfit.ts` says why a code does
+  not fit. Tests fake the camera with `src/test/cameraStub.ts`.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's

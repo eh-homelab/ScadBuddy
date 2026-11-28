@@ -1,10 +1,11 @@
 import { CameraIcon, CameraOffIcon, ExternalLinkIcon, ImageUpIcon, RotateCwIcon, SearchIcon, Trash2Icon } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { ApiError } from '../../../api/client'
 import { type CodeScan, type ScannedCode, decodeScanAgain, deleteScan, scanImageUrl } from '../../../api/scan'
 import { codeLabel } from '../../../lib/resolvedCode'
 import { scanSearchPath, searchesSpools } from '../../../lib/scanSearch'
+import { waitedCode, waitingTaskPath } from '../../../lib/waitingTask'
 import { CodeCard } from './CodeCard'
 import { formatName, useScanCamera } from './scanCamera'
 import { Button } from '@/components/ui/button'
@@ -51,6 +52,7 @@ export function ScanCode() {
   const [openId, setOpenId] = useState<string | null>(null)
   const file = useRef<HTMLInputElement>(null)
   const fileId = useId()
+  const navigate = useNavigate()
   if (!camera) return null
   const { state, reason, scans, start, stop, bindVideo, capture, scanFile, replace, forget } = camera
 
@@ -60,7 +62,12 @@ export function ScanCode() {
     setError(null)
     try {
       const taken = await take()
-      if (taken) setOpenId(taken.scan.id)
+      if (!taken) return
+      setOpenId(taken.scan.id)
+      // #8550: a task that waits for the spool or place the photo names comes first.
+      const code = taken.scan.codes.map((one) => waitedCode(one.resolved)).find((one) => one !== null)
+      const task = code ? await waitingTaskPath(code) : null
+      if (task) void navigate(task)
     } catch (cause) {
       setError(failureOf(cause, 'The scan did not go through'))
     } finally {

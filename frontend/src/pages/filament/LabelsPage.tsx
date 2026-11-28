@@ -24,7 +24,7 @@ import { Label, CodeLabel } from '../../components/filament/Label'
 import { LabelOutputPicker } from '../../components/filament/LabelOutputPicker'
 import { LabelFieldsPicker } from '../../components/filament/LabelFieldsPicker'
 import { LabelSheetEditor } from '../../components/filament/LabelSheetEditor'
-import { DEFAULT_FIELDS, DEFAULT_SIZE, labelBase, type LabelField, labelPayload, type LabelSize, locationPayload, MAX_LABELS, MAX_PAYLOAD_BYTES, PAGE_MM, pagesOf, printTiming, qrSvg, settingsLabelBase, tickField } from '../../components/filament/labelSheet'
+import { DEFAULT_FIELDS, DEFAULT_SIZE, labelBase, type LabelField, spoolPayload, type LabelSize, locationPayload, MAX_LABELS, MAX_PAYLOAD_BYTES, PAGE_MM, pagesOf, printTiming, qrSvg, settingsLabelBase, tickField } from '../../components/filament/labelSheet'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -585,9 +585,11 @@ export function LabelsPage() {
     const wanted = key.split(',').filter(Boolean)
     if (tooMany || wanted.length === 0 || placesKey) return
     let live = true
+    // #8550: a spool label holds `<base>/x/S-<n>`; with no base, or no settings read, the old payload, which needs no host.
+    const base = settingsBase().catch(() => null)
     const read = async (id: string) => {
       const spool = await getSpool(id)
-      return { spool, svg: await qrSvg(labelPayload(spool.id)) }
+      return { spool, svg: await qrSvg(spoolPayload(await base, spool)) }
     }
     void readEach(wanted, read, () => live).then((results) => {
       if (!live) return

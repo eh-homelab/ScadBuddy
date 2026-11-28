@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router'
 import { api, ApiError } from '../api/client'
-import { getLocation, listLocations, resolveCode } from '../api/filament'
+import { getLocation, getSpool, listLocations, resolveCode } from '../api/filament'
 import type { TaskQuestion } from '../api/types'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskPanel } from '../components/flows/TaskPanel'
+import { ScanButton } from '../components/flows/widgets/ScanButton'
 import type { ScanOffer } from '../components/flows/widgets/ScanField'
 import { inputFields } from '../lib/flowInputs'
 import { misfit } from '../lib/scanMisfit'
+import { parseRead } from '../lib/scanRead'
 import { useAsync } from '../lib/useAsync'
 
 /** `tasks:<place>`: the topic a place's task changes are published on. A station's place is its location's code (`L-7`). */
@@ -102,15 +104,16 @@ function Station({ name, place }: { name: string; place: string }) {
     if (!document.activeElement || document.activeElement === document.body) scan.current?.focus()
   }, [tasks.data])
 
-  async function scanned(event: FormEvent) {
-    event.preventDefault()
-    const typed = code.trim()
+  /** A code typed or read into the scan box, or read by its Scan button: a label's address or an old spool label names its code. */
+  async function scanned(text: string) {
+    const typed = text.trim()
     if (!typed) return
     setSaid('')
     setChoices(null)
     let found
     try {
-      found = await resolveCode(typed)
+      const read = parseRead(typed)
+      found = await resolveCode(read && 'id' in read ? `S-${(await getSpool(read.id)).number}` : read ? read.code : typed)
     } catch (caught) {
       setSaid(caught instanceof ApiError && caught.status === 404 ? `No code ${typed} is known.` : 'The code could not be looked up. Try again.')
       scan.current?.focus()
@@ -150,27 +153,42 @@ function Station({ name, place }: { name: string; place: string }) {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 p-4">
       <h1 className="text-2xl font-semibold break-words">{name}</h1>
-      <form onSubmit={(event) => void scanned(event)} className="flex flex-col gap-2">
-        <Input
-          ref={scan}
-          aria-label="Scan a code"
-          autoFocus
-          type="text"
-          autoComplete="off"
-          autoCapitalize="characters"
-          spellCheck={false}
-          placeholder="Scan a spool or place"
-          value={code}
-          className="h-16 font-mono text-xl md:text-xl"
-          onChange={(event) => {
-            setSaid('')
-            setCode(event.target.value)
+      <form
+        onSubmit={(event: FormEvent) => {
+          event.preventDefault()
+          void scanned(code)
+        }}
+        className="flex flex-col gap-2"
+      >
+        <ScanButton
+          large
+          onRead={(text) => {
+            setCode(text)
+            scan.current?.focus()
+            void scanned(text)
           }}
-          // A click on bare page takes the focus to nothing: it comes back. Another field has it for a reason.
-          onBlur={(event) => {
-            if (!event.relatedTarget) setTimeout(() => scan.current?.focus())
-          }}
-        />
+        >
+          <Input
+            ref={scan}
+            aria-label="Scan a code"
+            autoFocus
+            type="text"
+            autoComplete="off"
+            autoCapitalize="characters"
+            spellCheck={false}
+            placeholder="Scan a spool or place"
+            value={code}
+            className="h-16 font-mono text-xl md:text-xl"
+            onChange={(event) => {
+              setSaid('')
+              setCode(event.target.value)
+            }}
+            // A click on bare page takes the focus to nothing: it comes back. Another field has it for a reason.
+            onBlur={(event) => {
+              if (!event.relatedTarget) setTimeout(() => scan.current?.focus())
+            }}
+          />
+        </ScanButton>
         <p role="alert" className="min-h-5 text-sm text-destructive">
           {said}
         </p>

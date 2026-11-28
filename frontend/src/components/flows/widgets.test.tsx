@@ -1,7 +1,10 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { HttpResponse, delay, http } from 'msw'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { spoolId } from '../../mocks/features/filament/seed'
 import { server } from '../../mocks/server'
+import { installCamera } from '../../test/cameraStub'
+import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
 import { SchemaForm } from './SchemaForm'
@@ -98,7 +101,7 @@ describe('task widgets (#8062)', () => {
       ),
     )
     await user.type(screen.getByLabelText(/Spool/), 'L-7{Enter}')
-    expect(await screen.findByText('Expected a spool')).toBeInTheDocument()
+    expect(await screen.findByText('L-7 is a place; this field wants a spool')).toBeInTheDocument()
     expect(screen.getByLabelText(/Spool/)).toHaveAttribute('aria-invalid', 'true')
     // The rejected code is no answer.
     await user.click(press())
@@ -228,5 +231,73 @@ describe('task widgets (#8062)', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('hologram'))
     warn.mockRestore()
     fireEvent.click(press())
+  })
+})
+
+describe('the Scan button (#8550)', () => {
+  let camera: ReturnType<typeof installCamera> | null = null
+  let nfc: NdefStub | null = null
+  afterEach(() => {
+    camera?.restore()
+    nfc?.restore()
+    camera = null
+    nfc = null
+  })
+  const urlRecord = (url: string) => ({ recordType: 'url', data: new TextEncoder().encode(url) })
+
+  it('fills a scan field from the camera, then names the spool with its colour', async () => {
+    camera = installCamera('https://sb.example.com/x/S-9')
+    const { user, onSubmit } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { codes: ['S-9'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.getByLabelText(/Spool/)).toHaveValue('S-9'))
+    expect(await screen.findByText(/Gold/)).toBeInTheDocument()
+    expect(screen.getByLabelText('Fits')).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Scanner' })).not.toBeInTheDocument()
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9' })
+  })
+
+  it('fills an entity field of kind location from an NFC tag', async () => {
+    nfc = installNdefStub()
+    const { user, onSubmit } = draw({ shelf: { 'x-sb-widget': 'entity', type: 'string', title: 'Shelf', kind: 'location' } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(screen.getByText('This browser cannot read codes with the camera. Hold a tag to the phone, or type the code.')).toBeInTheDocument()
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:aa', records: [urlRecord('https://sb.example.com/x/L-01')] })
+    await waitFor(() => expect(screen.getByLabelText(/Shelf/)).toHaveValue('L-1'))
+    expect(await screen.findByText('Workshop')).toBeInTheDocument()
+    expect(nfc.scanning).toBe(false)
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ shelf: 'L-1' })
+  })
+
+  it('refuses a read of the wrong kind at once, naming what the field wants', async () => {
+    camera = installCamera('L-1')
+    const codes = vi.fn()
+    server.use(
+      http.get('/api/v1/codes/:code', () => {
+        codes()
+        return HttpResponse.json({ kind: 'location', id: 'l1', code: 'L-1', name: 'Workshop', archived: false })
+      }),
+    )
+    const { user, onSubmit } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { codes: ['S-9'] } } }, { required: ['spool'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText('L-1 is a place; this field wants spool S-9')).toBeInTheDocument()
+    expect(codes).not.toHaveBeenCalled()
+    await user.click(press())
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('reads an old spool label by the spool it names', async () => {
+    camera = installCamera(`scadbuddy:spool:${spoolId(9)}`)
+    const { user } = draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { codes: ['S-9'] } } })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.getByLabelText(/Spool/)).toHaveValue('S-9'))
+    expect(await screen.findByText(/Gold/)).toBeInTheDocument()
+  })
+
+  it('shows no Scan button where the device reads neither the camera nor NFC', () => {
+    draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool' } })
+    expect(screen.queryByRole('button', { name: 'Scan' })).not.toBeInTheDocument()
   })
 })
