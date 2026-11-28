@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ApiError, api } from '../../api/client'
-import type { LanRunControl } from '../../api/types'
+import type { AwaitedSpool, LanRunControl } from '../../api/types'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -16,6 +16,13 @@ import { cn } from '@/lib/utils'
 
 type Sent = 'stop' | 'clear'
 
+/** #8683 — where an awaited spool is now, as the run's reason says it (`printers/progress.py` `awaited_text`). */
+function awaitedWhere(spool: AwaitedSpool): string | null {
+  if (spool.loaded_in) return `in ${spool.loaded_in}`
+  if (spool.storage_location) return `stored in ${spool.storage_location}`
+  return null
+}
+
 /**
  * #4942, #4939 — the one control surface of a native run's prints still to start: the
  * printer has no queue, so ScadBuddy starts each once the printer has ended the one
@@ -24,6 +31,10 @@ type Sent = 'stop' | 'clear'
  * queued on a busy printer, #6871), "Plate is clear" starts the next. A queued run says
  * whether it waits for a running print (`queued_for_print`) or only for an ended print's
  * plate. The print dialog's panel and the Prints page card show it.
+ *
+ * #8683 — a run whose plan forces the colour match waits, before a print, until a tray of
+ * the printer holds each spool it chose (`awaiting_spools`): it names each and where it is
+ * now, and starts on its own once they are loaded. Stop still stops it.
  */
 export function LanRunControls({
   control,
@@ -59,8 +70,25 @@ export function LanRunControls({
   }
 
   const waiting = control.waiting === 1 ? '1 print' : `${control.waiting} prints`
+  const spools = control.awaiting_spools ?? []
   return (
     <div data-testid="lan-run-controls" className={cn('space-y-1.5 text-[12.5px] text-muted-foreground', className)}>
+      {spools.length > 0 ? (
+        <div data-testid="lan-run-awaiting-spools" className="space-y-1">
+          <p>{`Waiting for ${spools.length === 1 ? 'this spool' : 'these spools'} to be loaded into ${printer}. ${waiting} still to start; the next starts once ${spools.length === 1 ? 'it is' : 'they are'} loaded.`}</p>
+          <ul className="space-y-0.5 border-l-2 border-warn/60 pl-2.5">
+            {spools.map((spool) => {
+              const where = awaitedWhere(spool)
+              return (
+                <li key={spool.slot_id} className="text-foreground">
+                  <span className="font-medium">{spool.label}</span>
+                  {where && <span className="text-muted-foreground">{`, ${where}`}</span>}
+                </li>
+              )
+            })}
+          </ul>
+        </div>
+      ) : (
       <p>
         {control.awaiting_clear
           ? `The printer has finished. Clear the plate of ${printer}, then start the next print. ${waiting} still to start.`
@@ -72,6 +100,7 @@ export function LanRunControls({
                 ? `Queued until the plate of ${printer} is clear: it holds a print that has ended. ${waiting} still to start.`
                 : `${waiting} still to start, each once the printer has finished the one before.`}
       </p>
+      )}
       <div className="flex flex-wrap gap-2">
         {control.awaiting_clear && (
           <Button size="sm" disabled={busy !== null || done !== null} onClick={() => void send('clear')}>
