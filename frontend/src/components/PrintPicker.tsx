@@ -1404,6 +1404,18 @@ export function PrintPicker({
     () => (filaments?.shelf ?? []).filter((spool) => !claimed?.links.includes(linkKey(linkOf(spool)) ?? '')),
     [filaments, claimed],
   )
+  /**
+   * #8703 — the SB spools a tray holds now (a loaded row of the read, or a link a question
+   * just made): a tray question's "Find another spool" refuses them.
+   */
+  const heldSpools = useMemo(
+    () =>
+      new Set([
+        ...(filaments?.spools ?? []).flatMap((spool) => (spool.loaded && spool.sb_spool_id ? [spool.sb_spool_id] : [])),
+        ...(claimed?.links ?? []).map((key) => key.replace(/^spool:/, '')),
+      ]),
+    [filaments, claimed],
+  )
   function claim(tray: UnknownTray, link: TraySpoolLink | undefined) {
     const key = linkKey(link ?? null)
     if (key && filaments) {
@@ -2227,6 +2239,7 @@ export function PrintPicker({
                         tray={tray}
                         // A native question's candidates are the shelf's (#4506); Bambuddy's, the inventory's.
                         spools={nativeRow ? openShelf : (filaments?.spools ?? [])}
+                        held={heldSpools}
                         onAssigned={(link) => claim(tray, link)}
                         onDecline={() => trays.decline(tray)}
                       />
@@ -2240,6 +2253,15 @@ export function PrintPicker({
                       offeredTrays={trays.offered}
                       gramsStale={slicedForSlots !== null && previewSlice.stale}
                       showMissing={missingShown}
+                      // #8703 — a spool restored, or made from a tag, in "Find another spool":
+                      // read the choices again, and carry the plan with it in that slot.
+                      onReread={(slotId, spoolNumber) => {
+                        carry.set({
+                          plan: [...plan.filter((choice) => choice.slot_id !== slotId), { slot_id: slotId, spool_id: spoolNumber }],
+                          ready: false,
+                        })
+                        picker.reload()
+                      }}
                       slotExtra={
                         takesParts
                           ? (slotId) => (

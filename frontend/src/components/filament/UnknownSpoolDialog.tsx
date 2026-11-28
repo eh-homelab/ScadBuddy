@@ -1,11 +1,12 @@
 import { useCallback, useContext, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
-import { bulkArchiveSpools, getSpool, type Spool } from '../../api/filament'
+import type { Spool } from '../../api/filament'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolCode } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
+import { restoreSpool } from '../../lib/spoolRestore'
 import { NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
 import type { nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
@@ -32,23 +33,6 @@ function failureText(cause: unknown): string {
   if (kind === 'invalid_input') return `The server refused the request: ${cause instanceof ApiError ? cause.detail : 'it is not valid'}.`
   if (cause instanceof ApiError && cause.status >= 500) return 'The server could not link the spool. Try again.'
   if (cause instanceof ApiError) return cause.detail
-  return 'The server could not be reached. Try again.'
-}
-
-/**
- * Why the restore of an archived spool failed; the link is then not tried. A 409 `box_full` (its
- * dry box holds another spool) names that spool and its box when ScadBuddy can read them.
- */
-async function restoreText(cause: unknown): Promise<string> {
-  if (problemCode(cause) === 'box_full' && cause instanceof ApiError) {
-    const occupant = cause.problem.occupant_id
-    const held = typeof occupant === 'string' ? await getSpool(occupant).catch(() => null) : null
-    const box = held?.names?.location
-    if (held && box) return `ScadBuddy could not restore the spool: ${box} holds ${spoolCode(held)}. Take ${spoolCode(held)} out of ${box}, or pick another spool.`
-    return 'ScadBuddy could not restore the spool: its dry box holds another spool. Take that spool out of the box, or pick another spool.'
-  }
-  if (cause instanceof ApiError && cause.status >= 500) return 'The server could not restore the spool. Try again.'
-  if (cause instanceof ApiError) return `ScadBuddy could not restore the spool: ${cause.detail}`
   return 'The server could not be reached. Try again.'
 }
 
@@ -195,15 +179,9 @@ function UnknownSpoolForm({
     setError(null)
     setOff(false)
     if (chosen.archived) {
-      try {
-        const restored = await bulkArchiveSpools([chosen.spoolId], false)
-        if (!restored.changed.includes(chosen.spoolId) && !restored.unchanged.includes(chosen.spoolId)) {
-          setError('That spool does not exist now. Choose another spool.')
-          setBusy(false)
-          return
-        }
-      } catch (cause) {
-        setError(await restoreText(cause))
+      const failed = await restoreSpool(chosen.spoolId)
+      if (failed !== null) {
+        setError(failed)
         setBusy(false)
         return
       }
