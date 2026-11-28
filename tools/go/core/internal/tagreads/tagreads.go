@@ -372,11 +372,8 @@ func (s *Reads) mifare(w http.ResponseWriter, r *http.Request, fields map[string
 	}
 	if isNull(answer["spool"]) {
 		// The spools the tag may belong to (#8633). The read stands without them.
-		var d *draft
-		if !isNull(answer["draft"]) && json.Unmarshal(answer["draft"], &d) != nil {
-			d = nil
-		}
-		if found, err := candidatesOf(ctx, s.Pool, factsOf(saved.TagID, tag, d)); err != nil {
+		subtypeID, weightG := draftFacts(ctx, answer["draft"])
+		if found, err := candidatesOf(ctx, s.Pool, factsOf(saved.TagID, tag, subtypeID, weightG)); err != nil {
 			slog.WarnContext(ctx, "a Bambu tag's candidate spools could not be read; the answer has none", "error", err)
 		} else {
 			answer["candidates"], _ = json.Marshal(found)

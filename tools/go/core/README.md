@@ -505,7 +505,11 @@ the spool was seen with the tag's tray UUID (a binding of a tag with that tray U
 not, which is where the Bambuddy pull's tags land too, or a printer's latest
 `printer_reports` row that shows the tray UUID in the AMS tray the spool is placed in; the
 ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool holds no tag, and,
-for a spool of the tag's material, the draft's subtype and the tag's label weight. Then come
+for a spool of the tag's material, the draft's subtype and the tag's label weight. While a
+spool of the tag's material exists, the no-tag tier counts only for spools of that material;
+`no_tag` stays in the reasons of every untagged spool. The rank reads the draft's
+`subtype_id` and `label_weight_g` each on its own (a weight of `1000.0` is 1000 g), and a field
+of another shape is none, logged at debug level. Then come
 the rank's own tiers: unplaced, the same material, the nearest colour (CIEDE2000), the number.
 Each candidate is the unknown-trays candidate plus `reasons`, strongest first, from
 `tray_uuid_seen`, `no_tag`, `same_subtype`, `same_weight`, `unplaced`, `same_material` and
