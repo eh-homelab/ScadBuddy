@@ -265,12 +265,40 @@ func (noParentlessClients) ShouldSample(p sdktrace.SamplingParameters) sdktrace.
 
 func (noParentlessClients) Description() string { return "NoParentlessClients" }
 
-// logOnce logs the SDK's first error, which is how an unreachable collector shows, and
-// drops the rest, so a process off the LAN does not fill its log.
-type logOnce struct{ once sync.Once }
+// logOnce logs the SDK's first error of each signal, which is how an unreachable collector
+// shows, and drops the rest of that signal, so a process off the LAN does not fill its log. A
+// failing log export does not hide a failing trace or metric export (#8592).
+type logOnce struct {
+	mu     sync.Mutex
+	logged map[string]bool
+}
 
 func (l *logOnce) Handle(err error) {
-	l.once.Do(func() {
-		slog.Warn("telemetry export failed; later telemetry errors are not logged", "err", err)
-	})
+	signal := signalOf(err)
+	l.mu.Lock()
+	if l.logged == nil {
+		l.logged = map[string]bool{}
+	}
+	first := !l.logged[signal]
+	l.logged[signal] = true
+	l.mu.Unlock()
+	if first {
+		slog.Warn("telemetry export failed; later errors of this signal are not logged", "signal", signal, "err", err)
+	}
+}
+
+// signalOf is the signal an SDK error is about, by what the OTLP HTTP exporters write: the
+// path of the request (a network error names its URL), or their own words ("traces export:",
+// "failed to send logs to", "failed to upload metrics"). An error that names none is "other".
+func signalOf(err error) string {
+	text := err.Error()
+	switch {
+	case strings.Contains(text, "/v1/logs"), strings.Contains(text, "send logs"):
+		return "logs"
+	case strings.Contains(text, "/v1/metrics"), strings.Contains(text, "metrics"):
+		return "metrics"
+	case strings.Contains(text, "/v1/traces"), strings.Contains(text, "traces export"):
+		return "traces"
+	}
+	return "other"
 }
