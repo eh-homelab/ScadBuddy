@@ -960,12 +960,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "camera_edge_whep_url": SettingDoc(
             "Camera edge WHEP URL",
             "Where the API reaches the live camera edge's WebRTC (WHEP) port inside the"
-            " cluster. Unset, the camera dialog offers no live view.",
+            " cluster: a comma list, one URL per edge pod. Each printer is watched through"
+            " one of them. Unset, the camera dialog offers no live view.",
         ),
         "camera_edge_hls_url": SettingDoc(
             "Camera edge HLS URL",
-            "Where the API reaches the live camera edge's LL-HLS port inside the cluster."
-            " Unset, the camera dialog offers no live view.",
+            "Where the API reaches the live camera edge's LL-HLS port inside the cluster: a"
+            " comma list, one URL per edge pod, in the order of the WHEP URLs. Unset, the"
+            " camera dialog offers no live view.",
         ),
         "camera_edge_read_user": SettingDoc(
             "Camera edge read user",
