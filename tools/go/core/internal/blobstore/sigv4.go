@@ -56,6 +56,12 @@ func (s S3) presign(method, key string, headers map[string]string, expires time.
 
 // presignURL is presign of the object at u.
 func (s S3) presignURL(method string, u *url.URL, headers map[string]string, expires time.Duration, now time.Time) string {
+	return s.presignURLWith(method, u, headers, nil, expires, now)
+}
+
+// presignURLWith is presignURL with extra signed query parameters, such as a GET's
+// response-content-type and response-content-disposition overrides.
+func (s S3) presignURLWith(method string, u *url.URL, headers, extra map[string]string, expires time.Duration, now time.Time) string {
 	now = now.UTC()
 	date := now.Format("20060102")
 	stamp := now.Format("20060102T150405Z")
@@ -82,6 +88,9 @@ func (s S3) presignURL(method string, u *url.URL, headers map[string]string, exp
 		"X-Amz-Date":          stamp,
 		"X-Amz-Expires":       strconv.Itoa(int(expires / time.Second)),
 		"X-Amz-SignedHeaders": signedHeaders,
+	}
+	for name, value := range extra {
+		query[name] = value
 	}
 	canonicalQuery := encodeQuery(query)
 	canonicalURI := encodePath(u.Path)

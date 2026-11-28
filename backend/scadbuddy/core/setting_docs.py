@@ -406,6 +406,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " 1 to 3650 days, or 0 to keep every one. Empty is the default: a day for the"
             " 15-minute credentials the services exchange, 30 days for the agent's.",
         ),
+        "fleet_session_files_upload": SettingDoc(
+            "Upload fleet session files",
+            "On, each machine's fleet service uploads its Claude Code sessions' transcripts"
+            " and files to the blob store. They are stored in plain text and may hold secrets"
+            " from tool output. Off, the API refuses every upload at once. The fleet service"
+            " reads this when it starts.",
+        ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",
