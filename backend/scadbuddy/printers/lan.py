@@ -59,6 +59,7 @@ from typing import Any, BinaryIO
 
 import aiomqtt
 
+from scadbuddy.bambuddy.options import LanCalibrations
 from scadbuddy.printers.address import lan_address
 from scadbuddy.printers.lan_commands import matches
 from scadbuddy.printers.lan_models import LanReport, ProjectFile
@@ -177,9 +178,44 @@ def pushall_command() -> dict[str, Any]:
     return {"pushing": {"sequence_id": "0", "command": "pushall"}}
 
 
+#: A three-way calibration on the wire (#8725): off 0, on 1, auto 2. Bambu Studio's
+#: `PrintOption::getValueInt`
+#: (https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L9261-L9272),
+#: and Bambuddy's ``_tristate_wire``
+#: (https://github.com/maziggy/bambuddy/blob/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/bambu_mqtt.py#L6871-L6880).
+CALIBRATION_WIRE: dict[str, int] = {"off": 0, "on": 1, "auto": 2}
+
+
+def calibration_fields(calibrations: LanCalibrations, *, dual_nozzle: bool) -> dict[str, Any]:
+    """The ``project_file`` keys of the four calibrations (#8725), as Bambuddy's
+    ``start_print`` sends them
+    (https://github.com/maziggy/bambuddy/blob/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/bambu_mqtt.py#L6882-L6924;
+    the same at ``0d427510``). Bed levelling is the bool ``bed_leveling`` (true only for
+    ``on``) and the int ``auto_bed_leveling``. Flow dynamics is the bool ``flow_cali`` and
+    the int ``extrude_cali_flag``, with ``extrude_cali_manual_mode`` 0. Nozzle offset is
+    the int ``nozzle_offset_cali``, 0 on a printer with one nozzle. Vibration is the bool
+    ``vibration_cali``. Bambu Studio fills the same pairs (``set_print_config``,
+    https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L3822-L3834),
+    and Bambuddy's virtual printer reads them back from Studio's own ``project_file``
+    (https://github.com/maziggy/bambuddy/blob/b7d894b57c0a373f66dc0de49680865b02b3aae5/backend/app/services/virtual_printer/manager.py#L135-L157).
+    Not yet measured on the H2C (#8725; #4978 measures the AMS mapping the same way)."""
+    return {
+        "bed_leveling": calibrations.bed_levelling == "on",
+        "auto_bed_leveling": CALIBRATION_WIRE[calibrations.bed_levelling],
+        "flow_cali": calibrations.flow_cali == "on",
+        "extrude_cali_flag": CALIBRATION_WIRE[calibrations.flow_cali],
+        "extrude_cali_manual_mode": 0,
+        "nozzle_offset_cali": (
+            CALIBRATION_WIRE[calibrations.nozzle_offset_cali] if dual_nozzle else 0
+        ),
+        "vibration_cali": calibrations.vibration_cali,
+    }
+
+
 def project_file_command(file: ProjectFile, sequence_id: str) -> dict[str, Any]:
     """``print.project_file``; the four ids are ``"0"`` for a local print (`mqtt.md`).
-    ``nozzle_mapping`` only when there is one (hot-path Task 8, `nozzle_mapping.py`)."""
+    ``nozzle_mapping`` only when there is one (hot-path Task 8, `nozzle_mapping.py`). The
+    calibrations are `calibration_fields`."""
     rack = {} if file.nozzle_mapping is None else {"nozzle_mapping": list(file.nozzle_mapping)}
     return {
         "print": {
@@ -191,7 +227,7 @@ def project_file_command(file: ProjectFile, sequence_id: str) -> dict[str, Any]:
             "use_ams": file.use_ams,
             "ams_mapping": list(file.ams_mapping),
             "bed_type": file.bed_type,
-            "flow_cali": file.flow_cali,
+            **calibration_fields(file.calibrations, dual_nozzle=file.dual_nozzle),
             "timelapse": file.timelapse,
             "layer_inspect": file.layer_inspect,
             "md5": file.md5,

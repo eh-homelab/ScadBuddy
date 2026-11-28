@@ -15,6 +15,7 @@ from scadbuddy.bambuddy.dispatch import QueueOutcome, SlicePlan
 from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
 from scadbuddy.bambuddy.filaments3mf import LocalFilaments
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, ProcessValue, RackAlgorithm
+from scadbuddy.bambuddy.options import LanCalibrations
 from scadbuddy.bambuddy.part_settings import PartSettingsMap
 from scadbuddy.bambuddy.print_run import (
     PlannedRun,
@@ -378,6 +379,9 @@ class LanPrintInput(BaseModel):
     bed_type: str = "auto"
     timelapse: bool = False
     layer_inspect: bool = True
+    #: The four calibrations the start sends (#8725, `options.lan_calibrations`). The
+    #: default (Bambuddy's) reads an input from before it.
+    calibrations: LanCalibrations = Field(default_factory=LanCalibrations)
     #: The rack pick's ranking and hand-picked position (`PlannedRun`'s), and each slot's
     #: spool for its Glow test, ranked in ``lan_print`` against the report it reads
     #: (hot-path Task 8). The defaults read an input from before it.
