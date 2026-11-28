@@ -505,6 +505,27 @@ func TestTheAgentStillUsesASharedRow(t *testing.T) {
 	expect(t, []any{row["scope"], row["kind"]}, []any{"both", "anthropic_api_key"})
 }
 
+// The store takes a cooling_down with no until (the route refuses one). On a row whose scope is
+// both, the agent's caller's cooldown still ends within the hour (#8640).
+func TestTheAgentsCooldownOfASharedRowWithNoUntilEnds(t *testing.T) {
+	a := newAPI(t, keysOf(kek))
+	shared := a.fleet(update{kind: "anthropic_api_key", secret: text(apiKey + "n"), scope: text("both")}, "")
+	s := &Store{Pool: a.pool, Keys: keysOf(kek)}
+	ctx := context.Background()
+	r, err := s.recordEvent(ctx, shared["id"].(string), 0, "cooling_down", text("429"), nil, nil, true)
+	if err != nil || r == nil || r.After != "cooling_down" {
+		t.Fatal(r, err)
+	}
+	var ends bool
+	if err := a.pool.QueryRow(ctx, `SELECT cooldown_until IS NOT NULL AND cooldown_until <= now() + interval '1 hour'
+		FROM ai_credentials WHERE id = $1`, shared["id"]).Scan(&ends); err != nil {
+		t.Fatal(err)
+	}
+	if !ends {
+		t.Fatal("the cooldown with no until does not end within the hour")
+	}
+}
+
 // agent false (the fleet's own caller, #7984) still deletes, renames, resets, records and reorders
 // a fleet row.
 func TestTheFleetsCallerStillChangesItsRows(t *testing.T) {
