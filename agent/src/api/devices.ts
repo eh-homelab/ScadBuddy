@@ -17,6 +17,10 @@ export interface Device {
   online: boolean
   expires_at: string | null
   hard_cap_at: string | null
+  /** Fields #8624 adds; device_list passes every field through as core answers it. */
+  front_at?: string | null
+  tasks_enabled?: boolean
+  places?: string[]
 }
 
 export interface DeviceCall {

@@ -53,7 +53,7 @@ const ROUTE_CODES = new Set([
 ])
 
 const HINTS: Record<string, string> = {
-  offline: ' The device is not online: ask the user to open the ScadBuddy app on it, then call again.',
+  offline: ' The device is not online, or its app is not in front: ask the user to open the ScadBuddy app on it, then call again.',
   method_not_announced: " The device did not announce this method: read device_list's capabilities.",
   not_your_device: ' The device is not the person this call acts for.',
   no_delegation: ' This server does not let the assistant call a device for a person (SCADBUDDY_DEVICE_DELEGATES).',
@@ -166,8 +166,8 @@ export const deviceTools = [
     description:
       "The user's paired devices (the ScadBuddy phone app), newest first: each one's `id`, `name`, `model`, " +
       "`app_version`, `capabilities` (the methods device_call may call on it: nfc.read, nfc.write, code.scan, " +
-      'camera.capture), `online` (a request in the last 75 seconds) and `last_seen_at`. Call device_call only on ' +
-      'an online device and a method it lists. A device goes offline when the app is in the back.',
+      'camera.capture), `online` (whether core would send it a call now) and `last_seen_at`, with any other field core gives. Call device_call only on ' +
+      'an online device and a method it lists. A device goes offline when the app is in the back; a call to it then is 409 `offline`.',
     input: z.object({}),
     risk: 'read',
     source: "the person's paired devices, as each app announced itself",

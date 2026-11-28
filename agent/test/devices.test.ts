@@ -83,7 +83,10 @@ describe('device tools', () => {
 
   it('device_list lists the devices of the person the call acts for', async () => {
     let asked: string | null = null
-    const devices = [{ id: DEVICE, name: 'Pixel', capabilities: ['nfc.read'], online: true }]
+    // With #8624's fields: the tool passes every field through.
+    const devices = [
+      { id: DEVICE, name: 'Pixel', capabilities: ['nfc.read'], online: true, front_at: '2026-11-28T10:00:00Z', tasks_enabled: true, places: ['L-7'] },
+    ]
     server.use(
       http.get(`${BACKEND}/api/v1/devices`, ({ request }) => {
         asked = new URL(request.url).searchParams.get('on_behalf_of')
