@@ -117,7 +117,8 @@ LEASE_TICK: Final = 2.0
 #: took the call, which is after the call was sent. So the leader stops before any other
 #: relay can take the lease.
 LEAD_FOR: Final = 15.0
-#: The longest a lease call may take. A leader's call is also cut at its `LEAD_FOR`.
+#: The longest a lease call may take. A leader's call, and its `Relay.lead` after a held
+#: answer, are also cut at its `LEAD_FOR`.
 LEASE_CALL_SECONDS: Final = 5.0
 #: A standby's one path: every printer id (a lower-case uuid, as the API names them), read
 #: from the leader on demand. MediaMTX puts the group into the source as ``$G1`` (measured
@@ -246,7 +247,11 @@ class Relay:
 
     async def lead(self) -> None:
         """This relay holds the lease: drop the standby path, then put the printers' pulls
-        with a full reconcile, again at each call until one has passed."""
+        with a full reconcile, again at each call until one has passed. A leader that has
+        synced takes no lock, so a reconcile that waits on the API does not hold up the
+        lease's renewal; `Leadership.step` cuts the rest at the lead's deadline."""
+        if self._leading and self._synced:
+            return
         async with self._lock:
             if not self._leading:
                 logger.info("camera relay: this relay holds the lease; it pulls the printers")
@@ -266,16 +271,23 @@ class Relay:
         per-printer series, and points `STANDBY_PATH` at the leader's ``address``
         (``None``: no leader known, so no path and not ready). Each call deletes any printer
         path again: a controller that restarted and lost the lease finds its MediaMTX still
-        pulling."""
+        pulling. Under the lock it deletes them once more: a put that was sent before the
+        lead ended and landed after the first delete has finished by then."""
+        await self.stop_pulls()
+        async with self._lock:
+            await self.stop_pulls()
+            self._forget_pulls()
+            await self._point_standby(address)
+
+    async def stop_pulls(self) -> None:
+        """End the lead, if this relay had it, and delete every printer path, outside the
+        lock. The standby path stays."""
         if self._leading:
             logger.warning("camera relay: this relay no longer holds the lease; it stops pulling")
             self._leading = False
             LEADING.set(0)
         for name in sorted(set(await self._all_paths()) - {STANDBY_PATH}):
             await self._delete(name)
-        async with self._lock:
-            self._forget_pulls()
-            await self._point_standby(address)
 
     async def _all_paths(self) -> dict[str, dict[str, Any]]:
         try:
@@ -607,8 +619,9 @@ class Leadership:
     """The relay lease (`LEASE`). `step` asks for it once: held, the relay leads
     (`Relay.lead`); held by another, it follows that relay's address (`Relay.follow`). A
     leader whose call fails keeps leading only until `LEAD_FOR` after the send of its last
-    held answer, and its call is cut there, so it stops before the lease can pass. A
-    standby whose call fails keeps the leader it has."""
+    held answer: its call and its `Relay.lead` are both cut there, so it stops before the
+    lease can pass, even while a reconcile holds the relay's lock. A standby whose call
+    fails keeps the leader it has, and deletes any printer path again."""
 
     def __init__(
         self,
@@ -652,10 +665,20 @@ class Leadership:
             ):
                 self._held_at = None
                 await self._relay.follow(None)
+            elif not self._relay.leading():
+                # A put that passed its lead check may have landed after `follow`'s delete.
+                await self._relay.stop_pulls()
             raise
         if answer.held:
             self._held_at = sent
-            await self._relay.lead()
+            try:
+                async with asyncio.timeout(max(sent + self._lead_for - self._clock(), 0.0)):
+                    await self._relay.lead()
+            except TimeoutError:
+                logger.warning("camera relay: the lead did not start before its deadline")
+                self._held_at = None
+                await self._relay.follow(None)
+                raise
         else:
             self._held_at = None
             await self._relay.follow(_address(answer))
@@ -664,11 +687,11 @@ class Leadership:
         """At shutdown: stop pulling first, then give the lease up, so a standby takes it at
         its next `step` and no printer sees two sessions."""
         self._held_at = None
-        try:
-            await self._relay.follow(None)
-        finally:
-            async with asyncio.timeout(self._call_seconds):
-                await self._crud.request("POST", LEASE, json=self._body("release"), budget=0.0)
+        # Only once the pulls are gone. When the delete fails, the lease runs out on its own
+        # (20 s after the last renewal, ``camerarelay.LeaseSeconds``) instead.
+        await self._relay.follow(None)
+        async with asyncio.timeout(self._call_seconds):
+            await self._crud.request("POST", LEASE, json=self._body("release"), budget=0.0)
 
 
 async def _keep_lease(lease: Leadership, stop: asyncio.Event, tick: float = LEASE_TICK) -> None:

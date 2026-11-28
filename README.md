@@ -2762,8 +2762,9 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   `scadbuddy_camera_relay_pulling`. Each other relay puts one regex path that reads the
   leader's pod (its IP from the lease) on 8554 on demand with the relay read user, so any
   relay the Service picks serves every printer. A leader whose last answered lease call was
-  sent 15 s ago, or that lost the lease, deletes its pulls first; on SIGTERM it deletes them,
-  then releases the lease (`camera/relay.py` `Leadership`). So the relays may roll
+  sent 15 s ago, or that lost the lease, deletes its pulls first, even while a reconcile holds
+  the relay's lock; on SIGTERM it deletes them, then releases the lease (`camera/relay.py`
+  `Leadership`). So the relays may roll
   (`RollingUpdate`) and need relay-to-relay 8554 in their NetworkPolicy, and core needs
   `relay-lease` in `SCADBUDDY_CORE_AREAS`: without it the lease call fails, and no relay
   leads or gets ready. The leader holds the printers' access codes, in memory only; it gives

@@ -13,6 +13,7 @@ from prometheus_client import REGISTRY
 from pydantic import SecretStr
 
 from scadbuddy.auth.service_credentials import ServiceAuth
+from scadbuddy.camera.mediamtx import MediaMtxError
 from scadbuddy.camera.relay import (
     LEASE,
     STANDBY_PATH,
@@ -282,4 +283,71 @@ async def test_release_deletes_the_pulls_before_it_gives_the_lease_up() -> None:
     await lease.release()
     assert api.paths_at_release == [set()]
     assert api.holder is None
+    await a.aclose()
+
+
+async def test_a_lead_blocked_on_the_relay_lock_stops_at_lead_for() -> None:
+    # The review of #8727: a reconcile that waits on the API holds the lock; a lead that
+    # waits for it must not outlive the lease.
+    api = LeaseApi([source(P1)])
+    # A controller restart that took the lease finds its MediaMTX still pulling P1.
+    mtx = FakeMtx({P1: {"source": "rtsps://bblp:x@10.0.0.5:322/streaming/live/1"}})
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    await a._lock.acquire()
+    step = asyncio.create_task(lease.step())
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if P1 not in mtx.paths:
+            break
+    # The lock is still held, and by `LEAD_FOR` the relay leads nothing.
+    assert not step.done()
+    assert not a.leading()
+    assert P1 not in mtx.paths
+    a._lock.release()
+    with pytest.raises(TimeoutError):
+        await step
+    assert mtx.paths == {}
+    await a.aclose()
+
+
+async def test_a_synced_leader_renews_while_a_reconcile_holds_the_lock() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    await lease.step()
+    async with a._lock:
+        await asyncio.wait_for(lease.step(), 1.0)
+    assert a.leading() and P1 in mtx.paths
+    await a.aclose()
+
+
+async def test_a_failing_step_on_a_standby_deletes_a_stray_pull() -> None:
+    api = LeaseApi([])
+    api.holder = ("relay-a", "10.0.0.1")
+    mtx = FakeMtx()
+    b = standby_relay(api, mtx)
+    lease = Leadership(api.client(), b, "relay-b", "10.0.0.2")
+    await lease.step()
+    # A put that passed its lead check landed after `follow` deleted the paths.
+    mtx.paths[P1] = {"source": "rtsps://bblp:x@10.0.0.5:322/streaming/live/1"}
+    api.lease_failures = 1
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert set(mtx.paths) == {STANDBY_PATH}
+    await b.aclose()
+
+
+async def test_release_keeps_the_lease_when_the_pulls_are_not_deleted() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+    mtx.fail = True
+    with pytest.raises(MediaMtxError):
+        await lease.release()
+    assert "release" not in api.lease_calls
+    assert api.holder == ("relay-a", "10.0.0.1")
     await a.aclose()

@@ -63,7 +63,10 @@ flowchart LR
   `rtsp://<read user>@<leader IP>:8554/$G1`, on demand. So a reader that the relay Service
   sends to a standby gets the leader's stream. A leader whose last answered lease call was
   sent 15 s ago (`LEAD_FOR`), or that the answer says lost the lease, deletes its printer
-  paths before it does anything else. On SIGTERM it deletes them, then releases the lease.
+  paths before it does anything else. The same deadline cuts its start as leader
+  (`Relay.lead`), so a reconcile that holds the relay's lock while it waits on the API cannot
+  keep a pull past the lease. On SIGTERM it deletes them, then releases the lease; when the
+  delete fails, it keeps the lease until the lease runs out.
   Measured 2026-11-28 UTC on MediaMTX v1.21.4 (two local instances): a regex path added
   through the control API with `$G1` in `source` serves the other instance's path of the same
   name on demand, and a name the other lacks answers the reader 400;
