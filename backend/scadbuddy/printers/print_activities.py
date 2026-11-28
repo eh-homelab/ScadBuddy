@@ -165,13 +165,15 @@ def _failed(
     )
 
 
-def _refused(detail: str) -> ApplicationError:
+def _refused(detail: str, *, status_code: int = status.HTTP_502_BAD_GATEWAY) -> ApplicationError:
     """The printer refused this start, so this attempt prints nothing: ``LAN_REFUSED``
     (#6871). Whether the run printed nothing is the workflow's to say (`NOTHING_SENT`):
-    an earlier, unsure attempt may have started."""
+    an earlier, unsure attempt may have started. A start ScadBuddy refuses itself before
+    it sends the printer anything (#8683, a 422) is said the same way."""
+    title = "Bad Gateway" if status_code == status.HTTP_502_BAD_GATEWAY else "Print refused"
     return ApplicationError(
         detail,
-        PrintRunError(status=status.HTTP_502_BAD_GATEWAY, title="Bad Gateway", detail=detail),
+        PrintRunError(status=status_code, title=title, detail=detail),
         type=LAN_REFUSED,
         non_retryable=True,
     )
@@ -520,7 +522,7 @@ class LanActivities:
         plan = held_tray_plan(input.plan, held)
         refused = [not_loaded_refusal(number, row.name) for number in unheld_numbers(plan)]
         if refused:
-            raise _failed(" ".join(refused), status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+            raise _refused(" ".join(refused), status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
         return input.model_copy(update={"plan": plan})
 
     async def _refuse_unknown(self, row: PrinterRow) -> None:
