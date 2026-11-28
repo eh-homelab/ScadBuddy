@@ -289,8 +289,9 @@ func (l *logOnce) Handle(err error) {
 
 // signalOf is the signal an SDK error is about, by what the OTLP HTTP exporters write: the
 // path of the request (a network error names its URL), their own words ("traces export:",
-// "failed to send logs to", "failed to upload metrics"), or a partial success's rejected kind
-// ("spans", "metric data points", "logs"). An error that names none is "other" (#8634).
+// "failed to send logs to", "failed to upload metrics", "failed to upload incomplete metrics",
+// "failed to send metrics to"), or a partial success's rejected kind
+// ("spans", "metric data points", "logs"). An error that names none is "other" (#8634, #8652).
 func signalOf(err error) string {
 	text := err.Error()
 	switch {
@@ -298,6 +299,7 @@ func signalOf(err error) string {
 		strings.Contains(text, "logs rejected"):
 		return "logs"
 	case strings.Contains(text, "/v1/metrics"), strings.Contains(text, "upload metrics"),
+		strings.Contains(text, "upload incomplete metrics"), strings.Contains(text, "send metrics to"),
 		strings.Contains(text, "metric data points rejected"):
 		return "metrics"
 	case strings.Contains(text, "/v1/traces"), strings.Contains(text, "traces export"),
