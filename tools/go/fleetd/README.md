@@ -3,10 +3,12 @@
 The fleet's machine service (#7987, part of #7981). It runs on each Linux machine that runs
 Claude Code sessions. It finds the live sessions and keeps ScadBuddy's session registry up
 to date (#7985). Design: `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md`
-§6.3 and §6.6.
+§6.3, §6.4 and §6.6.
 
-This first step only reports. Transcript events (#7988) and login rotation (#7989) come
-later.
+It also reads each live session's transcript for credential events and sends them to core
+(#7988). When a config dir's leased login hits a rate limit, it moves the dir to the pool's
+next Claude login (#7989). See "Transcript events" and "Login rotation" below.
+`--no-rotate` turns the rotation off.
 
 ## Build and install
 
@@ -57,7 +59,7 @@ journalctl --user -u fleetd -f
 ## Commands and flags
 
 ```
-fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update]
+fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
 fleetd scan [--config-dir <dir>]...
 fleetd version
 ```
@@ -75,6 +77,8 @@ fleetd version
 | `--no-telemetry` | Send no traces, metrics or logs. |
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
 | `--no-update` | Never replace this binary. |
+| `--state-dir` | Where the rotator keeps its files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
+| `--no-rotate` | Turn the rotation off. fleetd then never leases a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease that an earlier run holds is still written back and renewed, so the pool keeps the live refresh token. |
 
 ## What `run` does
 
@@ -120,14 +124,20 @@ needs no token.
 - **Git facts:** it runs `git -C <cwd> rev-parse` and `git -C <cwd> config --get-regexp`,
   each with a 5 s timeout. It sends the worktree root, HEAD, the branch (none when detached)
   and the URL of `origin` (else the first remote).
-- **The account:** `<config dir>/.credentials.json`. fleetd decodes only
+- **The account:** `<config dir>/.credentials.json`. For the registry, fleetd decodes only
   `claudeAiOauth.accountUuid`.
+- **Transcripts (#7988):** the new lines of each live session's transcript, from its end.
+  It keeps only what `claudecreds.ParseEntry` keeps of a credential event (see "Transcript
+  events").
+- **The login (#7989):** in a config dir where fleetd holds a lease, the whole
+  `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation").
 
 ## What it never reads or sends
 
-- It never reads a transcript's contents.
-- It never reads, sends or logs a token from `.credentials.json` (`accessToken`,
-  `refreshToken`), and no other field of that file but `accountUuid`.
+- It never sends a transcript line. It sends only a credential event's fields.
+- It never logs a token or a login, and never writes one to its own files. A login leaves
+  the machine only in a write-back to core's lease route, over https. It never sends a
+  token from a config dir where it holds no lease.
 - It never sends the raw machine id.
 - It never sends a secret in a git remote. A URL remote loses its user info, query and
   fragment (`https://user:token@host/r.git` becomes `https://host/r.git`). Only http(s),
@@ -136,6 +146,106 @@ needs no token.
   or with a password in the scp-like form, is not sent.
 - A value that core would refuse (a control character, too long) is left out of the row,
   so one odd field does not lose the whole row.
+
+## Transcript events
+
+Design §6.4 (#7988). The rotator runs in its own goroutine beside the scan, so a rotation
+that waits on Claude Code's locks never holds up the registry. It takes each scan's rows.
+
+- For each live session with a transcript, it follows the file with `claudecreds.Tail`,
+  by inode and offset, from the file's end. So only lines written while fleetd runs count.
+- `rate_limit`: the reset is `apiErrorParams.rate_limit_info.resetsAt`, else
+  `quotaLimits.resetsAt` (`reset_source` `epoch`), else the text (`text`), else 1 minute
+  from now, the agent's `DEFAULT_COOLDOWN_MS` (`default`). Core takes an `until` from now
+  to 7 days on, so fleetd holds it inside that.
+- The permanent categories (`billing_error`, `authentication_failed`, …, as `claudecreds`
+  maps them): kind `permanent`. A permanent failure does not start a rotation.
+- `server_error` and the other transient kinds are dropped.
+- Each event goes to `POST …/fleet-rotator/events` with `machine_id`, `entry_uuid`,
+  `session_id`, `credential_id`, the row's health `epoch`, `kind`, `reason` (the category,
+  the `apiError` and the text, at most 500 bytes of text), and for a rate limit `until` and
+  `reset_source`.
+- The credential is the lease whose login was in the dir when the entry was written. An
+  entry from the first 10 s after a rotation is the login before's (a request in flight
+  during the rename). A dir where fleetd holds no lease sends no events: core takes events
+  only for a login the machine leases.
+- A transient failure (no answer, a 5xx, 408, 429, a missing route) is sent again with
+  backoff, from 10 s up to 10 minutes, for up to a day. Core keeps one event per
+  `entry_uuid`, so a resend is safe. A refusal (a 409 `not-leased`, a 422) is logged and
+  dropped.
+
+## Login rotation
+
+Design §6.6 (#7989). fleetd calls core's lease routes (#7984; core's README, "Area
+`fleet-logins`").
+
+**Which dirs.** fleetd rotates only a config dir whose lease it holds:
+
+- A dir with no login (no `.credentials.json`, or no `claudeAiOauth` in it) gets a lease:
+  `POST /leases {machine_id, config_dir}`. fleetd writes the login under Claude Code's
+  locks. It checks again under the locks that no `/login` wrote one meanwhile.
+- A dir with a login that fleetd did not lease is left as it is. fleetd logs that once. It
+  never overwrites a login that it cannot write back to the pool. To hand such a dir to
+  fleetd, add its login to the pool (Settings, "Add a Claude login for the fleet"), then
+  remove `<dir>/.credentials.json`. fleetd installs a leased login at its next scan.
+
+**On a rate limit** of the dir's current login (spec §6.6, in the order of #8016):
+
+1. Send the event. Then `POST /leases` with `replacing: {credential_id, lease_epoch}`.
+2. Take Claude Code's locks (`.oauth_refresh.lock`, `<realpath(dir)>.lock`,
+   `.storage-write.lock`), with `claudecreds.Rotate`.
+3. Inside them, read the live login back and write it to the old row
+   (`PUT /leases/{old}`, 10 s timeout). If that fails, the file and the old lease stay as
+   they are, and fleetd releases the new lease (`DELETE /leases/{new}`).
+4. Still inside, write the new login to `.credentials.json` (0600 temp file, rename).
+5. Release the locks. Only then release the old lease.
+6. Set `oauthAccount` in `.claude.json`, best effort, at most 3 tries
+   (`claudecreds.UpdateOAuthAccount`): `accountUuid`, `organizationUuid` and
+   `emailAddress`. For `~/.claude` that file is `~/.claude.json`; for another dir it is
+   `<dir>/.claude.json`, as Claude Code 2.1.332 reads it (`join(CLAUDE_CONFIG_DIR || home,
+   ".claude.json")`, read 2026-11-28 with `strings` on its binary).
+7. Record the rotation: `POST /rotations`. The continue message (§6.7) is #7990.
+
+**Limits.** At most one lease attempt a minute per config dir. When core answers no lease,
+fleetd waits until `recovers_at` (10 minutes when core names none). It stops wanting a
+rotation once the limit's reset has passed: the dir's own login is usable again.
+
+**While it holds a lease**, fleetd writes the login back after each change of
+`.credentials.json` that it did not cause (a refresh by Claude Code), and once at start. It
+renews the lease every hour (`POST /leases/{credential}/renew`; core ends a lease after 24
+hours with neither).
+
+**Core's answers.**
+
+- **404 with no `reason`**: core has no rotator routes yet (#8611 not deployed). fleetd logs
+  "rotator routes not on this server yet" once, keeps the registry going, and tries again at
+  each scan.
+- **409 `lease-stale`** (on a renew, write-back, release or a rotation's lease): the lease
+  has ended. fleetd stops using it and never sends that call again. If the dir still holds
+  that lease's login (same `accountUuid`), or none, fleetd leases again and installs the new
+  login. A dir now holding another account's login is left as it is.
+- **409 `another-account`** on a write-back: a person logged the dir in to another account.
+  fleetd releases its lease and leaves the login as it is.
+- **Any other failure**: logged, and tried again at the next scan.
+
+## What it writes
+
+In `--state-dir` (mode 0700), per config dir, named by the first 16 hex of the SHA-256 of
+the dir's path. No file holds a token or a login.
+
+- `<key>.json` (0600): the dir's lease (`credential_id`, `lease_epoch`, the row's `epoch`,
+  when its login went in, its `accountUuid`). During a rotation it also holds the successor
+  and the SHA-256 of its login. At start, the file's login says whether a stopped rotation
+  got to its rename: then the old lease is released, else the new one.
+- `<key>.pending.json` (0600): the leases whose release failed. fleetd releases them at
+  start and at each scan, before it asks for another lease for that dir, and removes the
+  file once they are released (or core answers that they are gone).
+
+In each config dir where fleetd holds a lease (never with `--no-rotate`):
+`.credentials.json`'s `claudeAiOauth` (the other keys keep their bytes), Claude Code's
+three lock directories while it writes, and `oauthAccount` in `.claude.json`.
+
+To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.
 
 ## Auto-update
 

@@ -21,6 +21,7 @@ import { inspectTools } from './inspect.js'
 import { inventoryTools } from './inventory.js'
 import { libraryTools } from './libraries.js'
 import { meshModelTools } from './meshModels.js'
+import { deviceTools } from './devices.js'
 import { nfcTools } from './nfc.js'
 import { orderTools } from './orders.js'
 import { outputTools } from './outputs.js'
@@ -80,6 +81,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   ...filamentTools,
   ...filamentPurchasingTools,
   ...nfcTools,
+  ...deviceTools,
   ...printerTools,
   ...browserTools,
   ...delegationTools,

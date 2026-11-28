@@ -2,6 +2,10 @@ package tagreads
 
 import (
 	"context"
+	"encoding/json"
+	"log/slog"
+	"math"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -52,8 +56,8 @@ type tagFacts struct {
 	weightG   *int
 }
 
-// factsOf is what tag and its draft tell the rank.
-func factsOf(tagID string, tag bambutag.Tag, d *draft) tagFacts {
+// factsOf is what tag and its draft's subtype and label weight (draftFacts) tell the rank.
+func factsOf(tagID string, tag bambutag.Tag, subtypeID *string, weightG *int) tagFacts {
 	f := tagFacts{tagID: tagID, colour: tag.Color}
 	if tag.TrayUID != nil {
 		f.tray = cleanTray(*tag.TrayUID)
@@ -61,14 +65,61 @@ func factsOf(tagID string, tag bambutag.Tag, d *draft) tagFacts {
 	if tag.FilamentType != nil {
 		f.material = *tag.FilamentType
 	}
-	if d != nil {
-		f.subtypeID = d.SubtypeID
-		f.weightG = d.LabelWeightG
-	}
+	f.subtypeID, f.weightG = subtypeID, weightG
 	if f.weightG == nil && tag.SpoolWeightG != nil && *tag.SpoolWeightG > 0 {
 		f.weightG = ptr(int(*tag.SpoolWeightG))
 	}
 	return f
+}
+
+// draftFacts is the subtype and the label weight of an answer's draft, each read on its own,
+// so a field of another shape (Python's draft, say a weight of 1000.0) loses only itself. A
+// field that does not decode is logged at debug level and is none.
+func draftFacts(ctx context.Context, raw json.RawMessage) (subtypeID *string, weightG *int) {
+	if isNull(raw) {
+		return nil, nil
+	}
+	// unused logs a value the rank does not use, always with the same two attributes: the
+	// value as it came (logValue) and the decode error, nil when it decoded.
+	unused := func(msg string, v json.RawMessage, err error) {
+		slog.DebugContext(ctx, msg, "value", logValue(v), "error", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		unused("a tag read's draft is no object; the rank uses none of it", raw, err)
+		return nil, nil
+	}
+	if v := fields["subtype_id"]; !isNull(v) {
+		if err := json.Unmarshal(v, &subtypeID); err != nil {
+			unused("a tag read's draft subtype_id does not decode; the rank uses none", v, err)
+			subtypeID = nil
+		}
+	}
+	if v := fields["label_weight_g"]; !isNull(v) {
+		var w float64
+		if err := json.Unmarshal(v, &w); err != nil || w <= 0 || w > math.MaxInt32 || w != math.Trunc(w) {
+			unused("a tag read's draft label_weight_g is no whole number of grams; the rank uses none", v, err)
+		} else {
+			weightG = ptr(int(w))
+		}
+	}
+	return subtypeID, weightG
+}
+
+// logValueMax bounds the bytes of a value a debug line carries.
+const logValueMax = 64
+
+// logValue is v for a log line: at most logValueMax bytes, cut back to the start of a rune, so
+// a multi-byte character is never cut in half.
+func logValue(v []byte) string {
+	if len(v) <= logValueMax {
+		return string(v)
+	}
+	cut := logValueMax
+	for cut > 0 && !utf8.RuneStart(v[cut]) {
+		cut--
+	}
+	return string(v[:cut])
 }
 
 // candidatesOf ranks the unarchived spools for an unbound tag, at most
@@ -106,9 +157,18 @@ func candidatesOf(ctx context.Context, pool *pgxpool.Pool, f tagFacts) ([]candid
 // reasons. tagged holds the spools with a bound tag, seen those that traySeen found.
 func rankFor(f tagFacts, spools []unknowntrays.SpoolRow, keys map[string]map[string]bool, tagged, seen map[string]bool) []candidate {
 	ofMaterial := func(s unknowntrays.SpoolRow) bool { return unknowntrays.SameMaterial(f.material, s, keys) }
+	// The no-tag lead counts only for the tag's material when a spool of it exists, so an
+	// untagged spool of another material never ranks above a tagged one of the tag's own.
+	anyOfMaterial := false
+	for _, s := range spools {
+		if !s.Archived && ofMaterial(s) {
+			anyOfMaterial = true
+			break
+		}
+	}
 	leads := []unknowntrays.Lead{
 		func(s unknowntrays.SpoolRow) bool { return seen[s.ID] },
-		func(s unknowntrays.SpoolRow) bool { return !tagged[s.ID] },
+		func(s unknowntrays.SpoolRow) bool { return !tagged[s.ID] && (!anyOfMaterial || ofMaterial(s)) },
 		func(s unknowntrays.SpoolRow) bool {
 			return f.subtypeID != nil && s.SubtypeID != nil && *s.SubtypeID == *f.subtypeID && ofMaterial(s)
 		},
@@ -122,6 +182,10 @@ func rankFor(f tagFacts, spools []unknowntrays.SpoolRow, keys map[string]map[str
 	for _, r := range ranked {
 		reasons := []string{}
 		for i, won := range r.Leads {
+			// no_tag is a fact of the spool: it is a reason even where its lead is not counted.
+			if names[i] == reasonNoTag {
+				won = !tagged[r.SpoolID]
+			}
 			if won {
 				reasons = append(reasons, names[i])
 			}

@@ -1,9 +1,12 @@
 package tagreads
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/unknowntrays"
 )
@@ -66,6 +69,90 @@ func TestTheSubtypeAndTheWeightRankOnlyForTheTagsMaterial(t *testing.T) {
 	if !slices.Contains(got[0].Reasons, reasonSameSubtype) || !slices.Contains(got[1].Reasons, reasonSameWeight) ||
 		slices.Contains(got[3].Reasons, reasonSameSubtype) || slices.Contains(got[3].Reasons, reasonSameWeight) {
 		t.Errorf("reasons %v", got)
+	}
+}
+
+// Review of #8649: an untagged spool of another material never ranks above a tagged spool of
+// the tag's own; with no spool of the tag's material, no_tag counts for every spool.
+func TestNoTagCountsForTheTagsMaterialFirst(t *testing.T) {
+	f := tagFacts{material: "PLA", colour: ptr("#B8ACD680")}
+	petg := row("petg", 1, "#B8ACD6FF")
+	m := "PETG"
+	petg.MaterialID, petg.Material = &m, m
+	got := rankFor(f, []unknowntrays.SpoolRow{petg, row("pla", 2, "#0000FFFF")}, plaKeys, map[string]bool{"pla": true}, map[string]bool{})
+	if !slices.Equal(order(got), []string{"pla", "petg"}) {
+		t.Fatalf("got %v", order(got))
+	}
+	if !slices.Contains(got[1].Reasons, reasonNoTag) || slices.Contains(got[0].Reasons, reasonNoTag) {
+		t.Errorf("reasons %v", got)
+	}
+	tagged := row("tagged", 1, "#B8ACD6FF")
+	tagged.MaterialID, tagged.Material = &m, m
+	free := row("free", 2, "#0000FFFF")
+	free.MaterialID, free.Material = &m, m
+	got = rankFor(f, []unknowntrays.SpoolRow{tagged, free}, plaKeys, map[string]bool{"tagged": true}, map[string]bool{})
+	if !slices.Equal(order(got), []string{"free", "tagged"}) {
+		t.Fatalf("with no PLA spool: got %v", order(got))
+	}
+	// Review of #8656: an archived PLA spool is no spool of the tag's material, so no_tag
+	// still counts for every spool.
+	gone := row("gone", 3, "#B8ACD6FF")
+	gone.Archived = true
+	got = rankFor(f, []unknowntrays.SpoolRow{tagged, free, gone}, plaKeys, map[string]bool{"tagged": true}, map[string]bool{})
+	if !slices.Equal(order(got), []string{"free", "tagged"}) {
+		t.Fatalf("with only an archived PLA spool: got %v", order(got))
+	}
+}
+
+// Review of #8649: each draft field the rank uses is read on its own, so a weight of 1000.0
+// from Python keeps the subtype, and a field of another shape is none.
+func TestDraftFactsReadsEachFieldOnItsOwn(t *testing.T) {
+	for raw, want := range map[string]struct {
+		sub    string
+		weight int
+	}{
+		`{"subtype_id": "s1", "label_weight_g": 1000.0}`: {"s1", 1000},
+		`{"subtype_id": "s1", "label_weight_g": "1000"}`: {"s1", 0},
+		`{"subtype_id": 7, "label_weight_g": 250}`:       {"", 250},
+		`{"label_weight_g": 1000.5}`:                     {"", 0},
+		`{"label_weight_g": -1}`:                         {"", 0},
+		`[1, 2]`:                                         {"", 0},
+		`null`:                                           {"", 0},
+	} {
+		sub, weight := draftFacts(t.Context(), json.RawMessage(raw))
+		gotSub, gotWeight := "", 0
+		if sub != nil {
+			gotSub = *sub
+		}
+		if weight != nil {
+			gotWeight = *weight
+		}
+		if gotSub != want.sub || gotWeight != want.weight {
+			t.Errorf("%s: %q %d, want %q %d", raw, gotSub, gotWeight, want.sub, want.weight)
+		}
+	}
+}
+
+// Review of #8665: a logged value is cut on a whole rune, so the line stays valid UTF-8.
+func TestALoggedValueIsCutOnAWholeRune(t *testing.T) {
+	short := `"ok"`
+	if got := logValue([]byte(short)); got != short {
+		t.Errorf("a short value: %q", got)
+	}
+	// 63 ASCII bytes, then "é" (2 bytes) across byte 64.
+	long := strings.Repeat("a", 63) + "é" + "tail"
+	got := logValue([]byte(long))
+	if got != strings.Repeat("a", 63) || !utf8.ValidString(got) {
+		t.Errorf("cut %q (%d bytes)", got, len(got))
+	}
+	if got := logValue([]byte(strings.Repeat("b", 100))); len(got) != logValueMax {
+		t.Errorf("an ASCII value keeps %d bytes", len(got))
+	}
+	// Review of #8689: 62 ASCII bytes, then a 4-byte rune across byte 64, so the cut steps
+	// back more than once.
+	emoji := strings.Repeat("c", 62) + "\U0001F9F5" + "tail"
+	if got := logValue([]byte(emoji)); got != strings.Repeat("c", 62) || !utf8.ValidString(got) {
+		t.Errorf("cut %q (%d bytes)", got, len(got))
 	}
 }
 
