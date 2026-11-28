@@ -509,31 +509,53 @@ func (r *Rotator) newerLogin(ctx context.Context, d *dir, login json.RawMessage,
 		d.stamp = stamp
 		return true
 	}
-	return r.refetch(ctx, d, why, login)
+	switch r.refetch(ctx, d, why, login) {
+	case refetchDone:
+		return true
+	case refetchWithheld:
+		// Core reveals no login of a row that is disabled or cooling down: the dir keeps its own.
+		d.stamp = stamp
+		return true
+	}
+	return false
 }
+
+// refetched is what refetch did.
+type refetched int
+
+const (
+	// refetchFailed: the dir holds nothing fetched (core down, the use lost, or no install).
+	refetchFailed refetched = iota
+	// refetchDone: the dir holds the pool's login of its own row now.
+	refetchDone
+	// refetchWithheld: core still holds the dir's row but answered no login, since the row (or
+	// its account) is disabled or cooling down. Nothing is installed; the dir keeps its login.
+	refetchWithheld
+)
 
 // refetch asks core again for the dir's login (the row's current one) and installs it when it
 // is not the one in the dir, and only while the dir still holds held (when given). It says
 // whether that finished: the dir holds the pool's login of its own row now. When core answers
 // another row, core no longer holds the dir's use: fleetd releases that answer and treats the
-// use as lost (a move to another row goes only through the rotation path).
-func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.RawMessage) bool {
+// use as lost (a move to another row goes only through the rotation path). When core answers
+// the dir's row with no login (the row is disabled or cooling down), nothing is installed.
+func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.RawMessage) refetched {
 	if d.st.Lease == nil || r.o.NoRotate {
-		return false
+		return refetchFailed
 	}
 	// Asked again, core answers what the dir holds with the row's current login.
 	ans, err := r.o.Core.Lease(ctx, d.path, nil)
 	switch {
 	case gone(err):
 		r.leaseLost(d)
-		return false
+		return refetchFailed
 	case err != nil:
 		r.failed(d, "fetching the pool's login again", err)
-		return false
+		return refetchFailed
 	case ans.Lease == nil:
 		r.ok()
 		r.leaseLost(d)
-		return false
+		return refetchFailed
 	}
 	r.ok()
 	if ans.Lease.CredentialID != d.st.Lease.CredentialID {
@@ -541,13 +563,18 @@ func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.Raw
 			"config_dir", d.path, "credential", d.st.Lease.CredentialID, "answered", ans.Lease.CredentialID)
 		r.release(ctx, d, ans.Lease.Held)
 		r.leaseLost(d)
-		return false
+		return refetchFailed
+	}
+	if ans.Lease.Withheld {
+		slog.Info("fleetd: asked again for the dir's login, core reveals none: the row is disabled or cooling down; the dir keeps its login",
+			"config_dir", d.path, "credential", d.st.Lease.CredentialID, "why", why)
+		return refetchWithheld
 	}
 	stored := refreshSHA(ans.Lease.Login)
 	if fileHolds(d.path, ans.Lease.Login) {
 		r.take(d, ans.Lease, stored)
 		_, d.stamp, _ = claudecreds.LoginChanged(d.path, claudecreds.LoginStamp{})
-		return true
+		return refetchDone
 	}
 	var keep func() error
 	if held != nil {
@@ -561,13 +588,13 @@ func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.Raw
 	stamp, err := install(ctx, d.path, ans.Lease.Login, keep)
 	if err != nil {
 		slog.Warn("fleetd: installing the pool's login failed", "config_dir", d.path, "err", err)
-		return false
+		return refetchFailed
 	}
 	r.take(d, ans.Lease, stored)
 	d.stamp = stamp
 	slog.Info("fleetd: installed the pool's login of the dir's row", "config_dir", d.path,
 		"credential", ans.Lease.CredentialID, "why", why)
-	return true
+	return refetchDone
 }
 
 // install writes login to the dir's .credentials.json under Claude Code's locks, when keep (if
@@ -610,7 +637,12 @@ func (r *Rotator) checkAuth(ctx context.Context, d *dir) {
 		return
 	}
 	before, _ := claudecreds.ReadLogin(d.path)
-	if !r.refetch(ctx, d, "an authentication failure", before) {
+	switch r.refetch(ctx, d, "an authentication failure", before) {
+	case refetchWithheld:
+		// The row is disabled or cooling down: the failure is real, or moot.
+		send()
+		return
+	case refetchFailed:
 		if d.st.Lease == nil || r.now().Sub(d.authSince) >= AuthCheckMax {
 			send()
 		}
@@ -879,7 +911,8 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 		return
 	}
 	r.ok()
-	if ans.Lease == nil {
+	if ans.Lease == nil || ans.Lease.Withheld {
+		// None usable, or the dir's holding is disabled or cooling down: nothing usable now.
 		r.wait(d, ans)
 		return
 	}
@@ -986,7 +1019,8 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 		return
 	}
 	r.ok()
-	if ans.Lease == nil {
+	if ans.Lease == nil || ans.Lease.Withheld {
+		// None usable, or the dir's holding is disabled or cooling down: nothing usable now.
 		r.wait(d, ans)
 		return
 	}

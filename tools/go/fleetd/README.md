@@ -176,8 +176,10 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
   machine's refresh may have rotated the refresh token. When that is a login the dir did not
   have, fleetd installs it and sends no failure. Otherwise it sends the failure. When core
   answers another row (it no longer holds the dir's use), fleetd installs nothing, releases
-  that answer, treats the use as ended and sends the failure. When core cannot be reached, the
-  failure waits up to 10 minutes, then goes out.
+  that answer, treats the use as ended and sends the failure. When core answers the dir's own
+  row with no login (`login: null`: the row or its account is disabled or cooling down, so core
+  reveals nothing, #8611), fleetd installs nothing, keeps the dir's login and sends the failure
+  at once. When core cannot be reached, the failure waits up to 10 minutes, then goes out.
 - A shared use's permanent failure carries `holds_sha256`, the SHA-256 of the refresh token in
   the dir. Core disables the row only when that is the stored login's (else 409 `stale-copy`,
   which fleetd logs and drops).
@@ -230,8 +232,9 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
    ".claude.json")`, read 2026-11-28 with `strings` on its binary).
 7. Record the rotation: `POST /rotations`. The continue message (§6.7) is #7990.
 
-**Limits.** At most one lease attempt a minute per config dir. When core answers no lease,
-fleetd waits until `recovers_at` (10 minutes when core names none). It stops wanting a
+**Limits.** At most one lease attempt a minute per config dir. When core answers no lease, or
+answers the dir's holding with no login (that row is disabled or cooling down), fleetd changes
+nothing and waits until `recovers_at` (10 minutes when core names none). It stops wanting a
 rotation once the limit's reset has passed: the dir's own login is usable again.
 
 **While it holds a lease or shared use**, fleetd writes the login back after each change of

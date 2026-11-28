@@ -71,11 +71,16 @@ type fakeCore struct {
 	shared map[string]bool
 	// stored overrides a row's stored login (logins) for adoptions and answers.
 	stored map[string]string
+	// withheld are the ids POST /leases answers with no login (the row is disabled or cooling
+	// down), with that recovers_at ("" answers null).
+	withheld map[string]string
+	// raw, when set, is POST /leases's answer as is.
+	raw string
 }
 
 func newFake(t *testing.T) *fakeCore {
 	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){},
-		shared: map[string]bool{}, stored: map[string]string{}}
+		shared: map[string]bool{}, stored: map[string]string{}, withheld: map[string]string{}}
 }
 
 var logins = map[string]string{"old": oldLogin, "new": newLogin, "third": thirdLogin}
@@ -126,6 +131,8 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "not held", "reason": "not-held"})
+	case key == "POST /leases" && f.raw != "":
+		_, _ = w.Write([]byte(f.raw))
 	case key == "POST /leases":
 		if f.recoversAt != "" || len(f.leases) == 0 {
 			var at any
@@ -137,6 +144,10 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		id := f.leases[0]
 		f.leases = f.leases[1:]
+		if at, ok := f.withheld[id]; ok {
+			f.withhold(w, id, at)
+			return
+		}
 		f.answer(w, id, f.loginOf(id))
 	case key == "POST /events":
 		id, _ := body["entry_uuid"].(string)
@@ -169,6 +180,21 @@ func (f *fakeCore) answer(w io.Writer, id, login string) {
 	}
 	_, _ = fmt.Fprintf(w, `{"mode":"lease","lease":{"credential":%s,"lease_epoch":7,"login":%s},"shared":null,"recovers_at":null}`,
 		cred, login)
+}
+
+// withhold writes POST /leases's answer for a held row that is not usable now: its credential
+// and epoch, no login, and recovers_at (null when at is "").
+func (f *fakeCore) withhold(w io.Writer, id, at string) {
+	rec := "null"
+	if at != "" {
+		rec = fmt.Sprintf("%q", at)
+	}
+	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q}`, id, accounts[id])
+	if f.shared[id] {
+		_, _ = fmt.Fprintf(w, `{"mode":"shared","lease":null,"shared":{"credential":%s,"epoch":3,"login":null},"recovers_at":%s}`, cred, rec)
+		return
+	}
+	_, _ = fmt.Fprintf(w, `{"mode":"lease","lease":{"credential":%s,"lease_epoch":7,"login":null},"shared":null,"recovers_at":%s}`, cred, rec)
 }
 
 func (f *fakeCore) keys() []string {
@@ -1050,6 +1076,67 @@ func TestAnAuthFailureFetchesThePoolsLoginFirst(t *testing.T) {
 			t.Fatalf("the failure was never sent: %v", e.core.keys())
 		}
 	})
+}
+
+// Asked again after an authentication failure, core answers the dir's own row with no login:
+// the row is disabled or cooling down. fleetd installs nothing, keeps the dir's login, and
+// sends the failure at once.
+func TestAnAuthFailureOnAWithheldRowIsSentAtOnce(t *testing.T) {
+	for _, at := range []string{"", clockStart.Add(time.Hour).Format(time.RFC3339)} {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.leases = []string{"new"}
+		e.core.withheld["new"] = at
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases", "POST /events"})
+		if e.login() != newLogin {
+			t.Fatalf("file %s", e.login())
+		}
+		ev := e.core.bodies("POST /events")[0].body
+		if ev["credential_id"] != "new" || ev["kind"] != "permanent" {
+			t.Errorf("event %v", ev)
+		}
+		if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "new" {
+			t.Errorf("state %+v", st)
+		}
+	}
+}
+
+// At rotation core answers the dir's holding with no login: nothing is usable now. fleetd
+// waits until recovers_at and changes nothing.
+func TestRotationToAWithheldRowWaitsForRecoversAt(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	e.core.withheld["new"] = clockStart.Add(30 * time.Minute).Format(time.RFC3339)
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /events", "POST /leases"})
+	for i := 0; i < 5; i++ {
+		e.clock.add(5 * time.Minute)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /leases")); n != 1 {
+		t.Fatalf("asked again before recovers_at: %d", n)
+	}
+	if e.login() != oldLogin {
+		t.Fatalf("file %s", e.login())
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" || st.Next != nil {
+		t.Errorf("state %+v", st)
+	}
+}
+
+// An answer that names no credential is an error, login or not.
+func TestALeaseWithNoCredentialIDIsAnError(t *testing.T) {
+	e := newEnv(t, false)
+	e.core.raw = `{"mode":"lease","lease":{"credential":{"epoch":3},"lease_epoch":7,"login":null},"shared":null,"recovers_at":null}`
+	if _, err := e.opts.Core.Lease(context.Background(), e.cfg, nil); err == nil {
+		t.Fatal("no error for a lease with no credential id")
+	}
 }
 
 func TestDirWithNoLoginGetsALease(t *testing.T) {

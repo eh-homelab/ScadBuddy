@@ -32,7 +32,12 @@ type Lease struct {
 	AccountUUID      *string
 	OrganizationUUID *string
 	Email            *string
-	Login            json.RawMessage
+	// Login is nil in an adoption's answer, and when Withheld.
+	Login json.RawMessage
+	// Withheld: core holds the row for the dir, but the row (or its account) is disabled or
+	// cooling down, so the answer has no login. LeaseAnswer.RecoversAt says when it is usable
+	// again (nil when disabled).
+	Withheld bool
 }
 
 // LeaseAnswer is POST /leases's answer: a lease or a shared use, or none and when one is usable
@@ -72,7 +77,8 @@ type RotationBody struct {
 // README, "Area `fleet-logins`").
 type Core interface {
 	// Lease asks for what the config dir holds, or (with replacing) its successor. Asked again,
-	// core answers what the dir holds with the row's current login.
+	// core answers what the dir holds with the row's current login, or with none (Withheld)
+	// while that row is disabled or cooling down.
 	Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error)
 	// Adopt takes the row whose stored refresh token has the SHA-256 holds, for a dir that
 	// already holds that login (409 not-held otherwise). Its answer has no login.
@@ -166,8 +172,8 @@ func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopti
 		if string(p.Login) == "null" {
 			p.Login = nil
 		}
-		if p.Credential.ID == "" || (len(p.Login) == 0 && !adopting) {
-			return LeaseAnswer{}, errors.New("core's lease has no credential id or no login")
+		if p.Credential.ID == "" {
+			return LeaseAnswer{}, errors.New("core's lease has no credential id")
 		}
 		h := Held{CredentialID: p.Credential.ID, LeaseEpoch: p.LeaseEpoch}
 		if shared {
@@ -175,7 +181,7 @@ func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopti
 		}
 		ans.Lease = &Lease{Held: h, Epoch: p.Credential.Epoch,
 			AccountUUID: p.Credential.AccountUUID, OrganizationUUID: p.Credential.OrganizationUUID,
-			Email: p.Credential.Email, Login: p.Login}
+			Email: p.Credential.Email, Login: p.Login, Withheld: len(p.Login) == 0 && !adopting}
 	}
 	return ans, nil
 }
