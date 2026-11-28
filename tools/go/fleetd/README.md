@@ -70,7 +70,7 @@ fleetd version
 | `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-of-another-proof`). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`); ask an admin to delete the machine's row. If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); ask an admin to delete the machine's row. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
-| `--refresh` | How often `run` sends every row again, changed or not, so the registry's `last_seen` stays fresh. Default `5m`. |
+| `--refresh` | How often `run` sends every row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
 | `--no-telemetry` | Send no traces, metrics or logs. |
 
@@ -84,7 +84,8 @@ fleetd version
    appears.
 3. For each live session it sends
    `PUT …/machines/{machine_id}/sessions/{session_id}`, but only when the row changed since
-   it was last sent. Every `--refresh` it sends the machine and every row again.
+   it was last sent. Every `--refresh` it sends the machine and every row again, except a row core refused with
+   422, which waits until it changes.
 
 Core's answers:
 

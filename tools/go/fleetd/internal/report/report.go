@@ -1,5 +1,6 @@
 // Package report sends the registry rows that changed since they were last sent, and every
-// row again after the refresh interval, so core's last_seen stays fresh.
+// row again after the refresh interval, so core's last_seen stays fresh. A row core refused
+// with 422 is not sent again until it changes.
 package report
 
 import (
