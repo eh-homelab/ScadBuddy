@@ -1,6 +1,7 @@
 """The camera recorder (printer camera recording, phase 1): ``python -m scadbuddy.camera.recorder``.
 
-Two recorder pods run, each beside its own MediaMTX. Each MediaMTX reads every recorded
+Several recorder pods run (three in prod: eh-homelab/clusters
+``applications/scadbuddy-camera/camera-recorder.yaml``), each beside its own MediaMTX. Each MediaMTX reads every recorded
 printer's stream from the relay over RTSP, with the relay read user, and cuts fMP4 segments
 to the local disk (`SEGMENTS`). MediaMTX calls the local hook server when a segment is
 complete (``runOnRecordSegmentComplete``), and `Recorder.on_segment` takes it.
