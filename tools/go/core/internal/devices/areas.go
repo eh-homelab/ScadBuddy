@@ -213,6 +213,7 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/heartbeat", s.heartbeat, 0),
 		device("POST", "/api/v1/devices/calls/{id}/events", s.events, 16<<10),
 		device("POST", "/api/v1/devices/calls/{id}/result", s.result, bodyMax),
+		device("GET", "/api/v1/devices/calls/open", s.openCalls, 0),
 		device("POST", "/api/v1/devices/uploads", s.upload, blobstore.Kinds["scan_image"]),
 	}
 }

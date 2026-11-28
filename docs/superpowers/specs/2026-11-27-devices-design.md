@@ -76,6 +76,7 @@ The app came in with #8160 (merged). `DeepLink.cs` takes `scadbuddy://pair?url=â
 The device uses what ScadBuddy already has. It gets no socket server of its own: the realtime socket serves it at a path of its own (below).
 
 - **Calls in:** while the app is in front, it holds ScadBuddy's realtime socket (`internal/realtime`, #7768) at the device path `WS /api/v1/devices/ws` with its device token, subscribed to its own topic `device:<device id>`. A call is the bus event `device.call_requested` on that topic. Every pod's realtime socket gets every bus event, so a call reaches the device whichever pod took the request, with nothing added. Only a live device token opens the device path, in every auth mode, and it allows only that one topic. The person's path, `/api/v1/ws`, does not change for people, and it refuses a device token (401). So the device path can be a public route away from home while `/api/v1/ws` stays behind the SSO login. The device's socket closes on `device.revoked`, as a person's closes on `auth.session_revoked` today.
+- **Catch-up (#8263):** the socket gives no replay, so a call sent while the socket was down would end at its deadline. After each `subscribed` for its topic (every connect) and each `resync`, the device reads `GET /api/v1/devices/calls/open` with its token: its calls that were sent, have not ended and whose deadline has not passed, the first sent first, with the fields of `device.call_requested`. The app runs each call it has not run yet, so a call that comes both ways runs once.
 - **Events and the result out:** plain HTTP with the device token: `POST /api/v1/devices/calls/{id}/events` (one or a few events) and `POST /api/v1/devices/calls/{id}/result`. Core publishes each event on the bus (below) and ends the call.
 - **Online:** `POST /api/v1/devices/heartbeat` every 30 s moves `last_seen_at` and the token's expiry. A device is online while `last_seen_at` is under 75 s old. When the app goes to the back, it stops the heartbeat and closes its realtime socket.
 - Bytes never go in an event or a result. The device uploads them with its token, and puts the blob's key in its result.
@@ -126,7 +127,7 @@ The result is generic and knows nothing of filament:
 ### Auth mode
 
 Prod runs in auth mode `observe`, and it never runs `enforce` (owner, 2026-11-17).
-- **Device-token routes:** the pairing claim, the heartbeat, a call's events and result, the device's uploads, and the realtime socket's device path `/api/v1/devices/ws`. These routes check the device token in every mode, as service-credential routes do (#5297 part 1). They refuse a missing, bad, revoked or expired token. Without this check, a stolen token outlives its idle hour.
+- **Device-token routes:** the pairing claim, the heartbeat, the device's open calls (`GET /api/v1/devices/calls/open`, #8263), a call's events and result, the device's uploads, and the realtime socket's device path `/api/v1/devices/ws`. These routes check the device token in every mode, as service-credential routes do (#5297 part 1). They refuse a missing, bad, revoked or expired token. Without this check, a stolen token outlives its idle hour.
 - **Person routes:** creating a pairing, listing devices, revoking a device, and calling a device. These follow the global mode, as every other person route does. With auth off (on the LAN host), the person is the anonymous principal, as for `nfc-jobs`.
 
 ### The Devices view (G5)
@@ -153,7 +154,7 @@ One migration creates them.
 
 ### Away from home (G8)
 
-- The SSO host (Pomerium) sends anything without a Pomerium login to sign-in. So the device-token routes are narrow public routes on that host: the pairing claim, the heartbeat, the call events and result, the device upload, and the realtime socket's device path `/api/v1/devices/ws` (never `/api/v1/ws`), each an Exact or narrow prefix route. The device-token check protects them. The owner accepted this pattern for `/mcp` and the plugin feeds on 2026-11-25. This needs a clusters PR, with a server-side dry run of the changed Ingress before merge.
+- The SSO host (Pomerium) sends anything without a Pomerium login to sign-in. So the device-token routes are narrow public routes on that host: the pairing claim, the heartbeat, the device's open calls, the call events and result, the device upload, and the realtime socket's device path `/api/v1/devices/ws` (never `/api/v1/ws`), each an Exact or narrow prefix route. The device-token check protects them. The owner accepted this pattern for `/mcp` and the plugin feeds on 2026-11-25. This needs a clusters PR, with a server-side dry run of the changed Ingress before merge.
 - The person routes stay behind SSO.
 - The pairing link names the host the person is on (the page's `window.location`). A phone paired on the SSO host works away from home.
 
