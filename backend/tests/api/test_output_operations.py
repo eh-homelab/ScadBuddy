@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import httpx
 import pytest
@@ -10,12 +11,16 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from scadbuddy.api import outputs as outputs_api
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.api.operations import STILL_ACCEPTING_PROBLEM, _prelude
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
+from scadbuddy.library import output_operations
+from scadbuddy.library import outputs as outputs_module
 from scadbuddy.library.output_operations import NATIVE_LIBRARY_OFF_PROBLEM
 from scadbuddy.operations.component import OPERATIONS
+from scadbuddy.operations.kinds import OPERATION_RUN
 from scadbuddy.workflows.operation_models import PreludeStep
 from tests.api.conftest import FAIL_WIDTH, PNG_BYTES, wait_for_job
 from tests.api.test_library_copies import API, deletes, run, set_up, uploads
@@ -171,3 +176,121 @@ def test_a_native_filing_on_the_bambuddy_library_is_its_own_409(client: TestClie
     with pytest.raises(ApiError) as refused:
         client.portal.call(kind.check, {"output_id": "a" * 32, "folder_id": 1_000_000_001})
     assert (refused.value.status, refused.value.type) == (409, NATIVE_LIBRARY_OFF_PROBLEM)
+
+
+def _app_state(client: TestClient) -> AppState:
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    return state
+
+
+def _saved(client: TestClient, model: str) -> str:
+    created = client.post(
+        f"/api/v1/models/{model}/outputs", json={"job_id": _job(client, model)}, headers=press()
+    )
+    assert created.status_code == 201, created.text
+    output_id: str = created.json()["id"]
+    return output_id
+
+
+def test_an_output_create_that_saved_then_failed_saves_one_output(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """#8473: the run saves under the operation's id, so the attempt after one that saved
+    the output and then failed (its answer lost) answers that output and saves no
+    second."""
+    job_id = _job(client, model)
+    detail = outputs_api.detail
+    calls = 0
+
+    def saved_then_lost(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the save")
+        return detail(*args)
+
+    monkeypatch.setattr(outputs_api, "detail", saved_then_lost)
+    created = client.post(
+        f"/api/v1/models/{model}/outputs", json={"job_id": job_id, "name": "Once"}, headers=press()
+    )
+
+    assert created.status_code == 201, created.text
+    assert calls >= 2
+    assert created.json()["name"] == "Once"
+    assert _outputs(client, model) == [created.json()["id"]]
+
+
+def test_one_save_run_twice_in_an_operation_is_one_output(client: TestClient, model: str) -> None:
+    """#8473: the same request run twice under one operation names one output; the second
+    run answers the first one's."""
+    job_id = _job(client, model)
+    create = _app_state(client).components.get(OPERATIONS).kinds["output_create"]
+    request = {"slug": model, "job_id": job_id, "name": "Once", "inputs": None, "index": 0}
+
+    async def twice() -> tuple[dict[str, Any], dict[str, Any]]:
+        token = OPERATION_RUN.set("output-create-8473")
+        try:
+            return await create.run(request, {}), await create.run(request, {})
+        finally:
+            OPERATION_RUN.reset(token)
+
+    assert client.portal is not None
+    first, again = client.portal.call(twice)
+
+    assert again == first
+    assert _outputs(client, model) == [first["id"]]
+
+
+def test_a_thumbnail_put_that_failed_after_its_write_is_tried_again(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """#8473: the attempt after one that wrote the thumbnail and then failed writes it
+    again; the last write wins, so the output has the one image."""
+    output_id = _saved(client, model)
+    store = _app_state(client).outputs
+    put = store.put_thumbnail
+    calls = 0
+
+    async def put_then_lost(output_id: str, png: bytes) -> None:
+        nonlocal calls
+        calls += 1
+        await put(output_id, png)
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the write")
+
+    monkeypatch.setattr(store, "put_thumbnail", put_then_lost)
+    covered = client.put(
+        f"/api/v1/outputs/{output_id}/thumbnail",
+        files={"file": ("t.png", PNG_BYTES, "image/png")},
+        headers=press(),
+    )
+
+    assert covered.status_code == 204, covered.text
+    assert calls == 2
+    assert client.get(f"/api/v1/outputs/{output_id}/thumbnail").content == PNG_BYTES
+
+
+def test_an_output_delete_that_failed_after_the_delete_answers_the_delete(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """#8473: the attempt after one that deleted the output and then failed (its answer
+    lost) finds the output gone, runs the steps after the delete again and answers the
+    delete, not a 404."""
+    output_id = _saved(client, model)
+    release = outputs_module.release_parts
+    calls = 0
+
+    def released_then_lost(*args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        release(*args)
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the delete")
+
+    monkeypatch.setattr(output_operations, "release_parts", released_then_lost)
+    deleted = client.delete(f"/api/v1/outputs/{output_id}", headers=press())
+
+    assert deleted.status_code == 204, deleted.text
+    assert calls == 2
+    assert client.get(f"/api/v1/outputs/{output_id}").status_code == 404
+    assert output_id not in _outputs(client, model)
