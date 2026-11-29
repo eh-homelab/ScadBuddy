@@ -62,6 +62,8 @@ export function UploadField({
   useEffect(() => {
     change.current = onChange
   })
+  const current = useRef(entity)
+  current.current = entity
   const was = useRef(entity)
   useEffect(() => {
     if (was.current === entity) return
@@ -93,8 +95,14 @@ export function UploadField({
     setState({ busy: true, name: file.name })
     setPicked(null)
     onChange('')
+    const sentTo = entity
     try {
       const attachment = await entityApi.addAttachment(entity, file, { role: attachTo ? (role ?? (capture ? 'photo' : 'other')) : 'answer' })
+      // Another code was scanned meanwhile: the upload is the old entity's.
+      if (current.current !== sentTo) {
+        setState({ busy: false })
+        return
+      }
       onChange(attachment.id)
       setState({ busy: false, name: attachment.filename || file.name })
       if (attachTo) setPhotos((now) => [attachment, ...now.filter((one) => one.id !== attachment.id)])

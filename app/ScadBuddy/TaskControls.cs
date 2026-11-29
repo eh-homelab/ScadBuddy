@@ -386,7 +386,15 @@ sealed class PhotoControl : TaskControl
 		state.Text = "Sending the photo…";
 		try
 		{
-			attachment = await TaskInbox.Instance.UploadPhoto(taskId, Field, source(), taken.Bytes, taken.MediaType);
+			var sentFor = source();
+			var uploaded = await TaskInbox.Instance.UploadPhoto(taskId, Field, sentFor, taken.Bytes, taken.MediaType);
+			// Another code was scanned meanwhile: the photo is the old entity's.
+			if (source() != sentFor)
+			{
+				state.Text = "";
+				return;
+			}
+			attachment = uploaded;
 			preview.Source = ImageSource.FromStream(() => new MemoryStream(taken.Bytes));
 			preview.IsVisible = true;
 			state.Text = "Photo added.";

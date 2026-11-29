@@ -109,8 +109,8 @@ the same schema: the upload attaches to the row whose code that field holds. An 
 also offers the entity's image attachments to pick, beside "Take a photo". The answer is
 still an attachment id, so a later prompt shows it with an `image` block,
 `{"entity": "<kind>:<id>", "attachment_id": <value>}`. `widget_problems` refuses `attach_to`
-on any other widget, a fixed entity of another kind, a `field` that names no such field, and
-`role` without `attach_to`. A `prompt` call from before this change replays by the old rules
+on any other widget, a fixed entity of another kind, and `role` without `attach_to`;
+`attach_field_problems` refuses a `field` that names no such field. A `prompt` call from before this change replays by the old rules
 (`flow_tools.PROMPT_ATTACH_PATCH`). The answer route checks that the entity exists and takes
 files (the rule of `POST /entities/{ref}/attachments`), that a `field`'s code names a row in
 use of a kind that field takes, and that the attachment is one of that entity's

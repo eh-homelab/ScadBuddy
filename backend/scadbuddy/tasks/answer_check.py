@@ -93,7 +93,8 @@ def scan_and_file_problems(
     """The scan fields, and the entity fields of a location or a spool, whose code is not
     one the question takes (it parses, is of a kind or is a code the field expects, and
     names a row that is not archived), the library file fields that name no library file
-    out of the trash, and the photo and file fields that are not an attachment of this task."""
+    out of the trash, and the photo and file fields that are not an attachment of this task, or,
+    with `attach_to` (#9003), of the entity it names."""
     problems: list[AnswerProblem] = []
     for name, expects in _coded_fields(schema).items():
         value = answer.get(name)
