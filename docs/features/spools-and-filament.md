@@ -354,12 +354,44 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
     place. Under the list, "Details of <code>" opens the picked spool's details: the type, the
     place, the last use, the archive date and the note.
 
-  A pick from "Suggested" and a spool from the other ways replace each other. Only the unknown
-  dialog sets `allowArchived`, so only there does "Pick by hand" offer "Show archived", and a code
-  or a tag can name an archived spool. The dialog marks an archived spool and says that Link spool
+  A pick from "Suggested" and a spool from the other ways replace each other. A caller that can
+  restore a spool sets `allowArchived`: then "Pick by hand" offers "Show archived", and a code or
+  a tag can name an archived spool. The unknown dialog sets it, and so do the print dialog's
+  pickers where a restore makes the spool usable (see "The print dialog's spool pickers" below).
+  The dialog marks an archived spool and says that Link spool
   restores it. Link spool then sends `POST /api/v1/filament/spools/bulk-restore` for that spool
   first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
   fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
+  The restore and its error text are `frontend/src/lib/spoolRestore.ts` `restoreSpool`, which
+  the print dialog's pickers use too.
+
+### The print dialog's spool pickers (#8703)
+
+The print dialog (`PrintPicker.tsx`, which the slice and quote flows also use) names a spool in
+two places. Each keeps its own suggestions on top, as it draws them, and puts the shared picker
+(`IdentifySpool`) under them as "Find another spool". So a person can also tap a tag, read or
+type a label code, or pick by hand with search, filters and details.
+
+- **A slot's spool** (`FilamentPicker.tsx` `SlotFinder`). The tile grid, its filters and its
+  "Loaded in a printer" and "Enough for this print" toggles stay. "Find another spool" is under
+  an open slot. A slot takes only a spool that the plan can use: "Pick by hand" lists only the SB
+  spools of the slot's options (`narrow`), and a tag or a code that names another spool is
+  refused with the reason. A spool that the options hold is chosen for the slot at once.
+  - On a native run the options are the loaded trays. A spool in no tray of the printer is
+    refused, and no archived spool shows, because a restored spool is in no tray.
+  - On Bambuddy's path the options are every unarchived spool. An archived spool shows "Restore
+    and use": that restores it (`bulk-restore`), then the dialog reads its choices again and
+    carries the plan with that spool in the slot (the re-arrange's `CarryBox`), so the other
+    slots keep their picks. A spool newer than the options (one made from an unknown tag) is
+    read in the same way. A failed restore changes nothing and shows the reason.
+- **The spool in a tray with no record** (`print/TrayQuestion.tsx`). The candidates and the
+  yes or no question stay. "Find another spool" is under them; with no candidate, the picker
+  shows at once. It lists no spool that a tray holds now (a loaded row of the dialog's read, or
+  a link another question just made, `PrintPicker.tsx` `heldSpools`), and refuses one that a
+  tag or a code names. A spool it names replaces the candidate pick, and the button reads
+  "Link S-n". An archived spool is restored first; a link that fails after a restore says that
+  the spool is restored but not linked. A natively linked spool goes as `{spool_id: <id>}`, and
+  on Bambuddy's path as the spool's number.
 
 ### Weighing breakdown (#7682)
 
@@ -736,7 +768,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
   - Settings → Printing → Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
-  - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:361`);
+  - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
   - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);
