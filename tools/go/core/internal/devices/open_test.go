@@ -135,7 +135,7 @@ func TestOpenCallsRefuseAllButADevice(t *testing.T) {
 func TestOpenCallsOnlyInFront(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pair("")
-	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	h.inFront(d)
 	call := h.start("", d, `{"method":"nfc.read","args":{},"timeout_s":60}`)
 	expectIDs(t, h.openOf(d), call)
 	// The app went behind: front_at is null, last_seen_at is fresh.
@@ -143,7 +143,7 @@ func TestOpenCallsOnlyInFront(t *testing.T) {
 	expect(t, h.count(`SELECT count(*) FROM devices WHERE front_at IS NULL`), 1)
 	expectIDs(t, h.openOf(d))
 	// Back in front: the call is listed again.
-	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	h.inFront(d)
 	expectIDs(t, h.openOf(d), call)
 }
 
@@ -151,7 +151,7 @@ func TestOpenCallsOnlyInFront(t *testing.T) {
 func TestOpenCallsNoneWhenFrontAtIsOld(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pair("")
-	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	h.inFront(d)
 	call := h.start("", d, `{"method":"nfc.read","args":{},"timeout_s":120}`)
 	h.clock.add(OnlineWindow - time.Second)
 	expectIDs(t, h.openOf(d), call)
@@ -159,6 +159,6 @@ func TestOpenCallsNoneWhenFrontAtIsOld(t *testing.T) {
 	// This read moves last_seen_at to now, but front_at stays older than OnlineWindow.
 	expectIDs(t, h.openOf(d))
 	expect(t, h.count(`SELECT count(*) FROM devices WHERE last_seen_at > front_at`), 1)
-	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	h.inFront(d)
 	expectIDs(t, h.openOf(d), call)
 }
