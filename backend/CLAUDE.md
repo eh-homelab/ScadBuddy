@@ -1451,7 +1451,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   pod's image lacks (`api/static.py` `SPAStaticFiles` `shared`). The storefront edge asks
   for one through area `assets` (`…/storefront/assets/{name}`, a build's storefront closure
   only), remembers a refused name for `MISS_TTL_S` (`storefront/static.py` `MissingNames`; with the API's
-  list floor `LIST_EVERY_S`, a just-published build's chunk 404s for at most their sum, #8817)
+  list floor `LIST_EVERY_S`, a just-published build's chunk 404s for at most their sum while the API's list reads succeed, #8817)
   and gives one client at most `FALLBACK_MISSES` refused asks a minute (`storefront/ratelimit.py`
   `FallbackMisses`). The pack is staged in the pod's cache, not beside the image's bundle. `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`

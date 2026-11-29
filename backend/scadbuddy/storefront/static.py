@@ -111,7 +111,7 @@ async def _no_other_build(name: str, scope: Scope) -> Response | None:
 #: reads its build list again at most once per `frontend_assets.LIST_EVERY_S`, so its
 #: refusal can come from a list that is that old. A chunk of a build published just after
 #: the API's last list read can thus be answered 404 for up to `MISS_TTL_S` plus
-#: `frontend_assets.LIST_EVERY_S` after the publish, and no longer (#8817).
+#: `frontend_assets.LIST_EVERY_S` after the publish, while the API's list reads succeed (#8817).
 MISS_TTL_S: Final = 10.0
 #: How many such names are remembered; past it the oldest is forgotten first.
 MISS_MAX: Final = 1024
