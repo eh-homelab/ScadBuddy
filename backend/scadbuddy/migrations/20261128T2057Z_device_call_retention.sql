@@ -2,7 +2,7 @@
 -- (tools/go/core/internal/devices/retention.go) deletes a `device_calls` row, its
 -- `device_reads` row (ON DELETE CASCADE) and its uploads' `blob_refs` holds
 -- (`device_call`, <call id>) in one transaction, once the call ended more than
--- SCADBUDDY_DEVICE_CALL_RETENTION ago (7 days by default). A call still open past its
+-- SCADBUDDY_DEVICE_CALL_RETENTION ago (default `devices.DefaultRetention`). A call still open past its
 -- deadline by that time goes too (its pod's timer was lost).
 
 -- The sweep finds the ended calls by their end. `device_calls_open` finds the open ones.

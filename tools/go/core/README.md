@@ -894,7 +894,7 @@ both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). C
 Temporal Schedule `scadbuddy-device-retention-<queue>`, one per queue name: every hour, overlap
 `SKIP`, made (and run once) at the first start with that queue name, a test's queue as well as
 prod's, brought to the build's spec and action at each start after that; an operator's pause
-stays. A try that fails is tried again 3 times, 10 s to 2 min apart; the next
+stays. A try that fails is tried again 3 times, 10 s, 20 s and 40 s apart (the backoff is capped at 2 min); the next
 tick is the last retry. Both need the area `devices` and `SCADBUDDY_TEMPORAL_ADDRESS`; without
 the address core logs that the retention does not run.
 
