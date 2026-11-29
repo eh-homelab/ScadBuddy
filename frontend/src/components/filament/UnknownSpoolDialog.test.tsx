@@ -149,6 +149,31 @@ describe('UnknownSpoolDialog (#7143)', () => {
     await waitFor(() => expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('750'))
   })
 
+  it('links no earlier pick while the named spool\'s empty weight is read (#8766 review)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/filament/catalog/insert-types', async () => {
+        await gate
+        return undefined
+      }),
+    )
+    const posts = recorded()
+    const { dialog } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
+    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeEnabled()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
+    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1{Enter}')
+    // S-1 is named, but its empty weight is not read yet: S-6 is not the target any more.
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled())
+    release()
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeEnabled())
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ spool_id: spoolId(1) })
+  })
+
   it('offers to read the number as the filament left when the spool has no empty weight (#8760)', async () => {
     const posts = recorded()
     const { tray, dialog, onResolved } = await show()
@@ -444,7 +469,26 @@ describe('UnknownSpoolDialog (#7143)', () => {
       expect(posts).toEqual([])
     })
 
-    it('says the spool is restored but not linked when the link fails after the restore', async () => {
+    it('restores an archived spool once when the reading becomes the filament left (#8766 review)', async () => {
+    let first = true
+    server.use(
+      http.post(RESOLVE, () => {
+        if (!first) return undefined
+        first = false
+        return problem(422, 'no_empty_weight', 'S-19 has no empty weight.')
+      }),
+    )
+    const sent = requests()
+    const { dialog, onResolved } = await show()
+    await byCode(dialog, 'S-19')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Link with 500 g of filament' }))
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    expect(sent.filter((line) => line === 'POST /api/v1/filament/spools/bulk-restore')).toHaveLength(1)
+  })
+
+  it('says the spool is restored but not linked when the link fails after the restore', async () => {
       server.use(http.post(RESOLVE, () => problem(409, 'tag_clash', 'The tag on AMS-A slot 2 is on S-3.')))
       const sent = requests()
       const { dialog, onResolved } = await show()

@@ -195,6 +195,8 @@ function UnknownSpoolForm({
       const pick = (picks.current += 1)
       // A null clears only a spool that `IdentifySpool` named, never a suggested pick.
       if (spool === null) return setTarget((now) => (now?.from === 'other' ? null : now))
+      // The earlier pick is not the one now: Link spool waits until this spool's empty weight is read.
+      setTarget(null)
       void emptyWeightOf(spool).then((emptyWeightG) => {
         if (pick !== picks.current) return
         choose({

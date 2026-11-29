@@ -204,7 +204,8 @@ deletes the tray's row in one transaction.
   with `tray_changed`.
 - An activity failure's `type` is the problem's `code`: 409 `tray_changed`, `spool_archived`,
   `no_ams_kind` and `tag_clash` (its detail is the activity's message); 404 `code_unknown` and
-  `spool_missing`. Any other type is a 500 with no message.
+  `spool_missing`; 422 `no_empty_weight` and `reading_below_empty`. Any other type is a 500
+  with no message.
 - It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
