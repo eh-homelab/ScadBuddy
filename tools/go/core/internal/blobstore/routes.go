@@ -80,8 +80,7 @@ var UploadKinds = map[string]int64{"tag_dump": Kinds["tag_dump"], "piece": uploa
 // template Python in its pod, so it gets its pieces and outputs and nothing else (#8584).
 var CallerUploadKinds = map[string][]string{"render": {"piece", "output"}}
 
-// defaultUploadKinds are the kinds a caller CallerUploadKinds does not name may begin: the
-// area's kinds before #8584.
+// defaultUploadKinds are the kinds a caller CallerUploadKinds does not name may begin.
 var defaultUploadKinds = []string{"tag_dump"}
 
 // uploadKindsOf is caller's UploadKinds, each with its limit.
