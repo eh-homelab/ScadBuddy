@@ -535,6 +535,7 @@ func TestACommitWhoseRowIsHeldIsBusyAtOnce(t *testing.T) {
 	took := time.Since(start)
 	expect(t, busy.status, 409)
 	expect(t, busy.body["reason"], "file-busy")
+	expect(t, busy.body["detail"], "another commit of that file is running: commit the upload again")
 	if took >= fleet.FileCommitWait/2 {
 		t.Fatalf("the busy commit took %s; it must not wait for the row", took)
 	}
@@ -579,6 +580,7 @@ func TestACommitWithNoFreeSlotIsBusy(t *testing.T) {
 	busy := f.commitNow(path, upload)
 	expect(t, busy.status, 409)
 	expect(t, busy.body["reason"], "file-busy")
+	expect(t, busy.body["detail"], "another file commit is running on this server: commit the upload again")
 
 	free()
 	expect(t, f.commitNow(path, upload).status, 200)

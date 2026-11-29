@@ -618,9 +618,11 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	return out, nil
 }
 
-// fileInsertLockTimeout bounds the one wait a file's commit can still have: its row is gone
-// (its begin made it), and another transaction inserts the same row. The row itself is taken
-// FOR UPDATE NOWAIT, so a commit never waits for another commit of the same file.
+// fileInsertLockTimeout bounds each lock wait a file's commit can still have: the insert of
+// its row when the row is gone (its begin made it) and another transaction inserts the same
+// row, and the FOR KEY SHARE reads of its machine (owns) and of its session's owner. The row
+// itself is taken FOR UPDATE NOWAIT, so a commit never waits for another commit of the same
+// file. Any of these waits past it is a 409 file-busy.
 const fileInsertLockTimeout = "1s"
 
 // FileCommitSlots caps the file commits that run at once in this process. A commit holds a
@@ -637,12 +639,17 @@ var FileCommitSlots = make(chan struct{}, 1)
 // var so that a test can make it short; a test sets it before its server starts.
 var FileCommitWait = 5 * time.Second
 
-// fileBusy is the 409 of a file's commit that another commit kept waiting. The upload stays
-// good to commit again.
-func fileBusy() error {
-	return httpx.WithReason(http.StatusConflict,
-		"another commit of that file is running: commit the upload again", "file-busy")
+// fileBusy is the 409 of a file's commit that another commit kept waiting: one of the same
+// file (its row), or any file's on this server (the slot). The upload stays good to commit
+// again.
+func fileBusy(detail string) error {
+	return httpx.WithReason(http.StatusConflict, detail, "file-busy")
 }
+
+const (
+	fileRowBusy  = "another commit of that file is running: commit the upload again"
+	fileSlotBusy = "another file commit is running on this server: commit the upload again"
+)
 
 // commitFile stores a file's upload at its key, over the bytes there, and records it as the
 // file's bytes, its size and its media type. One transaction holds the file's row FOR UPDATE
@@ -660,7 +667,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	case FileCommitSlots <- struct{}{}:
 		defer func() { <-FileCommitSlots }()
 	case <-wait.C:
-		return nil, fileBusy()
+		return nil, fileBusy(fileSlotBusy)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -698,7 +705,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "55P03" {
-		return nil, fileBusy()
+		return nil, fileBusy(fileRowBusy)
 	}
 	if err != nil {
 		return nil, err
