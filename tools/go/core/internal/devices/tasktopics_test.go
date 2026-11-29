@@ -135,6 +135,25 @@ func TestTaskFramesStopWhenTurnedOff(t *testing.T) {
 // A task whose run was deleted has no row, but its last frame reaches a device that was told
 // of it: by its list read at the subscribe, or by an earlier frame. A deleted task the device
 // was never told of sends no frame.
+// A known task at a place the device no longer has sends no frame: only a known task whose
+// row is gone passes without its read.
+func TestAKnownTaskAtAPlaceTheDeviceLostSendsNoFrame(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person(owner)
+	d := h.pair(me)
+	h.sql(`UPDATE devices SET places = '{L-3}' WHERE id = $1::uuid`, d.id)
+	h.task(mine, "", "L-3", "open", 0, "")
+	sock := h.pods[0].device(d)
+	sock.send(`{"type":"subscribe","topics":["tasks"]}`)
+	expect(t, sock.frame()["type"], any("subscribed"))
+	h.changed(mine)
+	expect(t, nextTask(sock), any(mine))
+	h.sql(`UPDATE devices SET places = '{L-9}' WHERE id = $1::uuid`, d.id)
+	h.changed(mine)
+	call := h.start(me, d, `{"method":"nfc.read","args":{},"timeout_s":30}`)
+	requestedOn(t, sock, call)
+}
+
 func TestADeviceHearsOfItsDeletedTask(t *testing.T) {
 	const later = "5b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c46"
 	h := newHarness(t, auth.Observe)

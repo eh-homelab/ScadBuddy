@@ -133,6 +133,18 @@ func (s *Store) TasksVisible(ctx context.Context, deviceID, task string) bool {
 	return seen
 }
 
+// TaskGone says whether the task has no row now (realtime.DeviceTokens): its run was deleted.
+// A failed read is false.
+func (s *Store) TaskGone(ctx context.Context, task string) bool {
+	var gone bool
+	err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM tasks WHERE id = $1)`, task).Scan(&gone)
+	if err != nil {
+		logFailed(ctx, "could not read whether a task is gone", err)
+		return false
+	}
+	return gone
+}
+
 // TasksFollowed is the ids of the open tasks the device follows now, at most as many as one
 // list read answers (realtime.DeviceTokens). It is empty when the device may not read tasks.
 // An error is a failed read of the tasks.

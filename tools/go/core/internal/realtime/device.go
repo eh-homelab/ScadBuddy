@@ -48,6 +48,9 @@ type DeviceTokens interface {
 	// TasksFollowed is the ids of the open tasks the device follows now: the tasks its list
 	// read shows. It is empty when the device may not read tasks.
 	TasksFollowed(ctx context.Context, device string) ([]string, error)
+	// TaskGone says whether the task has no row now (its run was deleted). A failed read is
+	// false.
+	TaskGone(ctx context.Context, task string) bool
 }
 
 // MaxKnownTasks is the most task ids one device socket keeps as known (knownTasks).
@@ -190,11 +193,11 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 
 // taskFrameAllowed says whether a device socket may get e's frame. A task.changed frame goes
 // only while the setting and the device's switch are on (read at each frame), so a setting
-// turned off stops the frames at once. For a task the socket does not know (knownTasks), the
-// device must also read that task now (its owner and its places), so the tasks topic tells it
-// of no other task. For a known task the setting and the switch are enough: the device was
-// told of it, and a task whose run was deleted has no row, but its last frame must still
-// reach the device. Any other event, and a person's socket, pass.
+// turned off stops the frames at once. The device must also read the task now (its owner and
+// its places), so the tasks topic tells it of no other task, and a place the device lost stops
+// a known task's frames too. Only a known task (knownTasks) whose row is gone passes on the
+// setting and the switch alone: its run was deleted, and its last frame must still reach the
+// device. Any other event, and a person's socket, pass.
 func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 	if x.who.device == "" || e == nil || e.Kind != "task.changed" {
 		return true
@@ -204,14 +207,18 @@ func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 		return false
 	}
 	x.mu.Lock()
-	task := id
-	if x.knownTasks[id] {
-		task = ""
-	}
+	known := x.knownTasks[id]
 	x.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if !x.s.Devices.TasksVisible(ctx, x.who.device, task) {
+	ok := x.s.Devices.TasksVisible(ctx, x.who.device, id)
+	if !ok && known {
+		ok = x.s.Devices.TasksVisible(ctx, x.who.device, "") && x.s.Devices.TaskGone(ctx, id)
+	}
+	if !ok {
+		x.mu.Lock()
+		delete(x.knownTasks, id)
+		x.mu.Unlock()
 		return false
 	}
 	// Only an open task's deletion is announced (tasks/store.py delete_for_run_in), so the

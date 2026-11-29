@@ -1055,7 +1055,7 @@ SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows
 `tasks_enabled` are on (#8574), `task:<id>` only for a task it may read (its owner's or nobody's, at
 one of its places), at most 8 distinct task topics in one subscribe frame; any other topic is an
 `unknown topics` error. Each `task.changed` frame is read again before it is sent: a device gets it
-only while both switches are on, and only for a task it may read or one its socket already knows.
+only while both switches are on, and only for a task it may read, or one its socket already knows whose row is gone.
 The socket knows the open tasks its list read shows (read at the `tasks` subscribe and at each
 resync), the open tasks it got a frame for, and each `task:<id>` it follows. So a known task's last
 frame still reaches the device after its run was deleted and its row is gone. Its socket closes with 4401 on
