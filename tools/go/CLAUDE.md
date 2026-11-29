@@ -59,7 +59,7 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   routes, a `fleet` PAT from `--token-file`, https only), `internal/report` (changed rows
   only, all every 5 minutes), `internal/watch` (inotify), `internal/update` (auto-update
   from signed releases, #8588) and `internal/rotator` (transcript credential events and the
-  login rotation over core's lease routes, #7988, #7989; its state in `--state-dir`, never a
+  login rotation over core's lease routes, a lease or a shared use, #7988, #7989; its state in `--state-dir`, never a
   token); README there.
 
 ## fleetd releases (#8588)

@@ -19,7 +19,16 @@ const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-
  * The link holds a one-time pairing code, a credential: the button and the link are
  * `USER_ONLY`, so the browser agent can neither make a code nor read one.
  */
-export function AddDevice({ devices, onPairing }: { devices: readonly Device[] | undefined; onPairing?: (open: boolean) => void }) {
+export function AddDevice({
+  devices,
+  onPairing,
+  compact = false,
+}: {
+  devices: readonly Device[] | undefined
+  onPairing?: (open: boolean) => void
+  /** #8758: a small "Pair a phone" button, for a way among others (the spool picker). */
+  compact?: boolean
+}) {
   const [pairing, setPairing] = useState<{ link: string; expiresAt: string; svg: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -98,8 +107,8 @@ export function AddDevice({ devices, onPairing }: { devices: readonly Device[] |
     return (
       <div className="flex flex-col gap-2">
         <div>
-          <Button type="button" onClick={() => void start()} disabled={busy} aria-busy={busy} {...USER_ONLY}>
-            {busy ? <Spinner /> : <SmartphoneIcon aria-hidden="true" />} Add a device
+          <Button type="button" variant={compact ? 'outline' : 'default'} size={compact ? 'sm' : 'default'} onClick={() => void start()} disabled={busy} aria-busy={busy} {...USER_ONLY}>
+            {busy ? <Spinner /> : <SmartphoneIcon aria-hidden="true" />} {compact ? 'Pair a phone' : 'Add a device'}
           </Button>
         </div>
         {paired && (
