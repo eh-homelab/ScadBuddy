@@ -416,8 +416,8 @@ opens every one and seals it again byte for byte).
     call posts with `wait=true` and answers its result and events, and a read as a pointer
     (`blob_key`, `media_type`), never its bytes. Core holds an assistant's `nfc.write` for a
     person's approval and answers `pending_action_id`; `device_call_confirm` sends it once
-    approved, so the agent's gate asks for no second approval. `args_too_large` is 413 before
-    #8384 and 422 after it. Tests: `test/devices.test.ts`.
+    approved, so the agent's gate asks for no second approval. `args_too_large` is a 422
+    (#8384). Tests: `test/devices.test.ts`.
   - Data: the agent has no database ("Database access" above); the API owns the `ai_*`
     tables and applies their migrations (#5299 D6). The tests make their schemas with
     `test/support/migrations.ts` (`test/support/postgres.ts` `migrateSchema`), and
