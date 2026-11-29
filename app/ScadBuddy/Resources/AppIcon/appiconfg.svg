@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
 <!-- The ScadBuddy logo (frontend/public/logo.svg), scaled into the adaptive icon's safe zone.
      Its farthest corner (the bottom layer's) sits about 38.4 logo units from the logo's centre
-     (32, 32), so at scale 3.8 it is 146 px from the canvas centre: inside the circle of radius
-     152 px that a circular launcher mask shows (72/108 of 228 px). The translate centres the
-     logo: 228 - 32 * 3.8. -->
-<svg width="456" height="456" viewBox="0 0 456 456" version="1.1" xmlns="http://www.w3.org/2000/svg">
-  <g transform="translate(106.4 106.4) scale(3.8)">
+     (32, 32), so at scale 3.6 it is 138 px from the canvas centre: inside the 66 dp safe zone,
+     a circle of radius 139 px (66/108 of 228 px) that every launcher mask and effect keeps. The
+     translate centres the logo: 228 - 32 * 3.6. --><svg width="456" height="456" viewBox="0 0 456 456" version="1.1" xmlns="http://www.w3.org/2000/svg">
+  <g transform="translate(112.8 112.8) scale(3.6)">
   <g fill="#F97316">
     <rect x="4" y="47" width="44" height="13" rx="3"/>
     <rect x="8" y="32" width="36" height="13" rx="3"/>
