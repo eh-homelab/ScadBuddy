@@ -223,7 +223,9 @@ REFUSAL_LOG_INTERVAL: Final = 60.0
 
 class RefusalLog:
     """The refusal lines, at most one per route and reason each `REFUSAL_LOG_INTERVAL`. A
-    line counts the refusals it held back. The keys are route labels and fixed reasons, so
+    line counts the refusals it held back. A key whose interval ended with refusals held back
+    and no refusal since is written at the next refusal of any key, so a burst followed by
+    quiet on that key still logs its count. The keys are route labels and fixed reasons, so
     the map stays small."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
@@ -236,12 +238,29 @@ class RefusalLog:
         key = (route, reason)
         now = self._clock()
         with self._lock:
+            ended = [
+                (other, count)
+                for other, count in self._held.items()
+                if other != key and now - self._logged[other] >= REFUSAL_LOG_INTERVAL
+            ]
+            for other, _ in ended:
+                del self._held[other]
             last = self._logged.get(key)
             if last is not None and now - last < REFUSAL_LOG_INTERVAL:
                 self._held[key] = self._held.get(key, 0) + 1
-                return
-            self._logged[key] = now
-            held = self._held.pop(key, 0)
+                held = None
+            else:
+                self._logged[key] = now
+                held = self._held.pop(key, 0)
+        for (other_route, other_reason), count in ended:
+            logger.warning(
+                "%d more device assertions were refused on %s: %s since the last line",
+                count,
+                other_route,
+                other_reason,
+            )
+        if held is None:
+            return
         if held:
             logger.warning(
                 "a device assertion was refused on %s: %s (%d more since the last line)",

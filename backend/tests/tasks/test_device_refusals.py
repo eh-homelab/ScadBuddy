@@ -132,3 +132,28 @@ def test_refusals_log_once_per_route_and_reason_each_interval(
     clock.now += REFUSAL_LOG_INTERVAL
     refuse()
     assert lines(caplog) == [f"a device assertion was refused on {ROUTE_ANSWER}: malformed"]
+
+
+def test_a_held_count_is_written_at_the_next_refusal_of_another_key(
+    caplog: pytest.LogCaptureFixture, clock: Clock
+) -> None:
+    """#8901: a burst on one key, then quiet on it: the count it held back is written once
+    its interval ends, at the next refusal of any other key."""
+    caplog.set_level(logging.DEBUG, logger=LOGGER)
+    for _ in range(4):
+        assert device_answerer(auth(), ANONYMOUS, "a.b.c.d", ROUTE_ANSWER, TASK) is None
+    caplog.clear()
+    # Inside the interval, another key's refusal writes nothing for the first key.
+    assert device_answerer(auth(), ANONYMOUS, "a.b.c.d", ROUTE_PHOTO, TASK) is None
+    assert lines(caplog) == [f"a device assertion was refused on {ROUTE_PHOTO}: malformed"]
+    caplog.clear()
+    clock.now += REFUSAL_LOG_INTERVAL
+    assert device_answerer(auth(), ANONYMOUS, header(route=ROUTE_PHOTO), ROUTE_ANSWER, TASK) is None
+    assert lines(caplog) == [
+        f"3 more device assertions were refused on {ROUTE_ANSWER}: malformed since the last line",
+        f"a device assertion was refused on {ROUTE_ANSWER}: bad_mac",
+    ]
+    # Written once: the next refusal of another key writes no count for it again.
+    caplog.clear()
+    assert device_answerer(auth(), ANONYMOUS, "a.b.c.d", ROUTE_PHOTO, TASK) is None
+    assert lines(caplog) == [f"a device assertion was refused on {ROUTE_PHOTO}: malformed"]
