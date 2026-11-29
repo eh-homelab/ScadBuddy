@@ -105,12 +105,64 @@ func TestARetriedDeviceTagReadHoldsOnce(t *testing.T) {
 func TestADeviceTagReadAfterTheSweepHoldsNoBlobOfTheRead(t *testing.T) {
 	h := newHarness(t)
 	h.who = ada
-	ctx := context.Background()
-	read := h.deviceDump(ada.Principal, map[string]any{"uid": "04A1B2C3D4E5F6", "tech": "IsoDep",
+	read, key, call := h.uidOnlyDeviceRead()
+	got := h.postWhileSwept(read, call)
+	if got.err != nil || got.status != http.StatusOK || got.body["tag_read_id"] == nil {
+		t.Fatalf("%d %v %v", got.status, got.body, got.err)
+	}
+	if n := h.one("SELECT count(*) FROM blob_refs WHERE key = $1", key); n != int64(0) {
+		t.Errorf("the swept read's blob has %v holds", n)
+	}
+}
+
+// A second post of a device read whose first row has no hold (one written before #8251), made
+// while the sweep deletes the read's call, answers the first row and writes no hold either.
+func TestASecondDeviceTagReadAfterTheSweepHoldsNoBlobOfTheRead(t *testing.T) {
+	h := newHarness(t)
+	h.who = ada
+	read, key, call := h.uidOnlyDeviceRead()
+	status, first := h.post(map[string]any{"read_id": read})
+	if status != http.StatusOK || first["tag_read_id"] == nil {
+		t.Fatalf("first post: %d %v", status, first)
+	}
+	h.exec("DELETE FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read'", key)
+	got := h.postWhileSwept(read, call)
+	if got.err != nil || got.status != http.StatusOK || got.body["tag_read_id"] != first["tag_read_id"] {
+		t.Fatalf("second post: %d %v %v, not %v", got.status, got.body, got.err, first["tag_read_id"])
+	}
+	if n := h.one("SELECT count(*) FROM blob_refs WHERE key = $1", key); n != int64(0) {
+		t.Errorf("the swept read's blob has %v holds", n)
+	}
+	if n := h.one("SELECT count(*) FROM filament_tag_reads WHERE device_read_id = $1::uuid", read); n != int64(1) {
+		t.Errorf("%v history rows", n)
+	}
+}
+
+// uidOnlyDeviceRead is a UID-only device read of a known tag, with its call's hold, and the
+// Python answer that names that tag. It answers the read's id, its blob key and its call's id.
+func (h *harness) uidOnlyDeviceRead() (read, key, call string) {
+	h.t.Helper()
+	read = h.deviceDump(ada.Principal, map[string]any{"uid": "04A1B2C3D4E5F6", "tech": "IsoDep",
 		"blocks": []any{}, "records": []any{}})
 	tag := h.one("INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', '04A1B2C3D4E5F6') RETURNING id::text")
 	h.py.answer = `{"tag":{"id":"` + tag.(string) + `"},"spool":null,"decoded":null,"draft":null,"next":"bind_or_create"}`
-	key, call := h.deviceReadHeld(read)
+	key, call = h.deviceReadHeld(read)
+	return read, key, call
+}
+
+// sweptAnswer is a post's answer, or the error that stopped it.
+type sweptAnswer struct {
+	status int
+	body   map[string]any
+	err    error
+}
+
+// postWhileSwept starts the sweep's delete of call in a transaction, posts read, waits until
+// the post waits on the read's lock, then commits the sweep and answers the post.
+func (h *harness) postWhileSwept(read, call string) sweptAnswer {
+	t := h.t
+	t.Helper()
+	ctx := context.Background()
 	tx, err := h.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -122,11 +174,7 @@ func TestADeviceTagReadAfterTheSweepHoldsNoBlobOfTheRead(t *testing.T) {
 	if _, err := tx.Exec(ctx, "DELETE FROM device_calls WHERE id = $1::uuid", call); err != nil {
 		t.Fatal(err)
 	}
-	type answer struct {
-		status int
-		body   map[string]any
-		err    error
-	}
+	type answer = sweptAnswer
 	done := make(chan answer, 1)
 	go func() {
 		raw, _ := json.Marshal(map[string]any{"read_id": read})
@@ -159,13 +207,7 @@ func TestADeviceTagReadAfterTheSweepHoldsNoBlobOfTheRead(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	got := <-done
-	if got.err != nil || got.status != http.StatusOK || got.body["tag_read_id"] == nil {
-		t.Fatalf("%d %v %v", got.status, got.body, got.err)
-	}
-	if n := h.one("SELECT count(*) FROM blob_refs WHERE key = $1", key); n != int64(0) {
-		t.Errorf("the swept read's blob has %v holds", n)
-	}
+	return <-done
 }
 
 // The migration 20261128T2057Z_device_call_retention gives a tag read written before #8251

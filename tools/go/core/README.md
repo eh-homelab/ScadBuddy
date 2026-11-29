@@ -853,7 +853,10 @@ the `device_calls` row, its `device_reads` row (`ON DELETE CASCADE`) and its upl
 (`device_call`, the call's id), and the blob sweep takes the bytes after its grace. A call that is
 still open with a deadline that far back (its pod's timer was lost) goes too. Revoking a device
 deletes none of its calls: the retention takes them in time. The sweep deletes 500 calls per
-transaction, skips a call another transaction holds locked, and can run twice.
+transaction, skips a call another transaction holds locked, and can run twice. A batch waits at
+most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times out, or loses a
+deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
+heartbeats before each try.
 
 A consumer of a read holds the bytes under its own row, so the read's bytes stay after the
 call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in

@@ -38,8 +38,13 @@ const (
 	minRetention = time.Hour
 	// retentionBatch is how many calls one transaction deletes.
 	retentionBatch = 500
-	// batchTries bounds the tries of one batch that lost a deadlock or a serialization race.
+	// batchTries bounds the tries of one batch that lost a deadlock or a serialization race, or
+	// waited batchLockWait for a lock.
 	batchTries = 3
+	// batchLockWait is a batch's lock_timeout: the longest its delete waits for a consumer's
+	// FOR SHARE lock on a read. It is under the activity's heartbeat timeout, and each try
+	// heartbeats before it starts.
+	batchLockWait = 20 * time.Second
 
 	// RetentionActivity is the sweep's activity.
 	RetentionActivity = "devices.sweep_retention"
@@ -111,31 +116,43 @@ func (r *CallRetention) Sweep(ctx context.Context) (Swept, error) {
 	cutoff := now().UTC().Add(-r.Keep)
 	var total Swept
 	for {
-		got, err := r.batch(ctx, cutoff, batch)
+		got, err := r.batch(ctx, cutoff, batch, total)
 		if err != nil {
 			return total, err
 		}
 		total.Calls += got.Calls
 		total.Reads += got.Reads
 		total.Holds += got.Holds
-		if activity.IsActivity(ctx) {
-			activity.RecordHeartbeat(ctx, total)
-		}
+		heartbeat(ctx, total)
 		if got.Calls < int64(batch) {
 			return total, nil
 		}
 	}
 }
 
-func (r *CallRetention) batch(ctx context.Context, cutoff time.Time, size int) (Swept, error) {
+// heartbeat records the sweep's progress when it runs as the activity.
+func heartbeat(ctx context.Context, total Swept) {
+	if activity.IsActivity(ctx) {
+		activity.RecordHeartbeat(ctx, total)
+	}
+}
+
+// batch deletes one batch. Each try heartbeats with total, the sweep's progress so far, before
+// it starts, and waits at most batchLockWait for a lock: a try that loses a deadlock or a
+// serialization race, or times out on a lock (55P03), is tried again.
+func (r *CallRetention) batch(ctx context.Context, cutoff time.Time, size int, total Swept) (Swept, error) {
 	var got Swept
 	var err error
 	for range batchTries {
+		heartbeat(ctx, total)
 		err = pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", batchLockWait.Milliseconds())); err != nil {
+				return err
+			}
 			return tx.QueryRow(ctx, sweepBatch, cutoff, size).Scan(&got.Calls, &got.Reads, &got.Holds)
 		})
 		var pg *pgconn.PgError
-		if errors.As(err, &pg) && (pg.Code == "40P01" || pg.Code == "40001") {
+		if errors.As(err, &pg) && (pg.Code == "40P01" || pg.Code == "40001" || pg.Code == "55P03") {
 			continue
 		}
 		return got, err
