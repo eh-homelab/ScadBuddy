@@ -82,7 +82,7 @@ class SpoolLabel:
     material: str | None
     colour: str | None
     brand: str | None
-    #: What the QR code holds: `scadbuddy:spool:<id>`.
+    #: What the QR code holds: `labels.spool_payload`, `<base>/x/S-<n>` or `scadbuddy:spool:<id>`.
     qr: str
     #: The effective colour as `#RRGGBB` (#7216, R-7216-9).
     hex: str | None = None

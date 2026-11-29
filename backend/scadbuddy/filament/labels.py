@@ -161,9 +161,22 @@ def _label(location_id: UUID, row: Mapping[str, Any], depth: int) -> m.PrinterLa
     )
 
 
-#: A place label's QR payload at most (`labelSheet.ts` `MAX_PAYLOAD_BYTES`): QR version 5 at
+#: A label's address payload at most (`labelSheet.ts` `MAX_PAYLOAD_BYTES`): QR version 5 at
 #: level M, a module of at least 0.5 mm in the 19.8 mm box.
 MAX_PAYLOAD_BYTES = 84
+
+
+def spool_payload(base: str | None, spool_id: UUID | str, number: int) -> str:
+    """#8648: what a spool label's QR holds, as the browser's sheet writes it
+    (`labelSheet.ts` `spoolPayload`): `<base>/x/S-<n>`, which a phone camera opens. With
+    no ``base``, or an address over ``MAX_PAYLOAD_BYTES``, the old `scadbuddy:spool:<id>`,
+    which needs no host and which every reader still takes. The vectors in
+    `test-fixtures/filament/spool-payload-vectors.json` pin both copies."""
+    if base is not None:
+        address = f"{base.rstrip('/')}/x/{format_code('S', number)}"
+        if len(address.encode()) <= MAX_PAYLOAD_BYTES:
+            return address
+    return f"scadbuddy:spool:{spool_id}"
 
 
 class LabelNotFoundError(LookupError):
@@ -210,7 +223,7 @@ def pdf_labels(
     """The labels of ``spool_ids``, then ``location_ids``, ``type_ids``, ``item_ids`` and
     ``kind_ids`` (#7169), from SB's own rows, with what the
     browser label carries (`frontend/src/components/filament/Label.tsx`): a spool's number,
-    material and subtype, colour name and brand, its QR `scadbuddy:spool:<id>`, and the values
+    material and subtype, colour name and brand, its QR (`spool_payload`), and the values
     of the other fields a spool label can print (#7216, R-7216-9: the effective colour as
     `#RRGGBB`, its place's name, nozzle temperatures, label weight, the note's first line and
     the row's `created_at` day in UTC); a place's, a spool type's, an item's and a kind's
@@ -231,7 +244,7 @@ def pdf_labels(
                 material=material or None,
                 colour=effective.colour_name or spool.colour_name,
                 brand=spool.names.brand,
-                qr=f"scadbuddy:spool:{spool_id}",
+                qr=spool_payload(base, spool_id, spool.number),
                 hex=effective.rgba[:7].upper() if effective.rgba else None,
                 location=spool.names.location,
                 temps=temps_text(effective.nozzle_temp_min, effective.nozzle_temp_max),
