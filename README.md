@@ -2589,10 +2589,19 @@ holds the manifests (the clusters PR, plan Task 11, applies the pod settings bel
   address, or a mounted ServiceAccount token. When an export activity is cancelled, the
   worker closes its connection, and the service cancels the step and closes the browser. A
   cancelled search cancels only its own step and leaves the browser open, and the worker
-  never sends `DELETE /session` for a search (#7062, R-7062-3). A search that fails
-  `browser` or `timeout` is closed by the service itself, while it still holds the one
-  step's lock, so never under a running export step; the next step signs in again
-  (R-7062-4).
+  never sends `DELETE /session` (#7062 R-7062-3; for any step since #8712). A step that
+  fails `browser` or `timeout` is closed by the service itself, while it still holds the one
+  step's lock, so never under another running step; the next step signs in again
+  (R-7062-4, for every step since #8712).
+- **Three of each (#8712).** Three workers and three browser pods run, and each browser pod
+  signs in to the one 3DFP account on its own. The browser Service sends each call to any
+  browser pod, so one export's steps may run on different pods. That is safe because every
+  step opens its own page and signs in inside the step when the site asks for the login
+  (`site.py` `_signed_in`), and the one state that crosses steps, a filament in My Spools,
+  belongs to the account. No worker closes a browser: a `DELETE /session` would reach any
+  pod, not the one that failed. Each worker runs one export and one search at a time, and
+  each browser runs one step at a time, so up to three exports run at once. A step that waits
+  for its pod's lock behind other steps counts toward its 600 s `STEP_REQUEST_TIMEOUT`.
 - **No database and no key.** Both processes refuse to start when `SCADBUDDY_DATABASE_URL`,
   `PGPASSWORD`, `PGPASSFILE` or `SCADBUDDY_SECRET_KEY_FILE` is set (#5295). The browser
   service also refuses a `DEBUG` that turns on a Playwright channel, because that log would
@@ -2625,8 +2634,9 @@ holds the manifests (the clusters PR, plan Task 11, applies the pod settings bel
   the password, as UTF-8, UTF-16-LE or URL-encoded bytes, in any file under the profile
   directory. Without the two changes, the same test found the email in
   `Default/Web Data`, `Default/Login Data` and `Default/Sessions` (Playwright 1.64.1's
-  Chromium). It does not check the profile while the browser runs. It exports one run at a time (one replica, strategy
-  `Recreate`), so two browsers never share one login.
+  Chromium). It does not check the profile while the browser runs. Each browser pod runs one
+  step at a time and has its own sign-in and its own profile (an `emptyDir`), so no two
+  browsers share one profile (#8712).
 - **The secret.** The 1Password item "3D Filament Profiles" in the vault `homelab - prod` has
   a `password` field. It needs a text field `email` that the owner adds (the account email;
   the item's username lacks it). This is the owner's statement of 2026-11-18 (plan Decision

@@ -189,7 +189,7 @@ Fetches a new spool type's slicer presets per printer model and nozzle from
 ["Profile-fetch worker"](../../README.md#profile-fetch-worker-6625).
 
 - **Worker.** `python -m scadbuddy.profile_fetch` (`scadbuddy/profile_fetch/__main__.py:32`)
-  polls `profile-fetch` with the `ProfileFetch`, `TdfpSearch` and `TdfpCreate` workflows, one activity at a time, and `profile-fetch-search` for a search's activity alone, in a slot of its own (#7062, `scadbuddy/profile_fetch/worker.py:74-109`).
+  polls `profile-fetch` with the `ProfileFetch`, `TdfpSearch` and `TdfpCreate` workflows, one activity at a time, and `profile-fetch-search` for a search's activity alone, in a slot of its own (#7062, `scadbuddy/profile_fetch/worker.py:75-111`).
   It reads the API URL, a service proof and Temporal's address, reaches the API only as
   CRUD caller `profile-fetch` (area `runs`, `scadbuddy/api/crud_areas.py:250`), and calls the
   browser service over HTTP. It refuses a database secret, the KEK and the site login
@@ -198,6 +198,11 @@ Fetches a new spool type's slicer presets per printer model and nozzle from
   (`scadbuddy/profile_fetch/browser.py:364`) runs Chromium on the site and holds only the
   site login (`SCADBUDDY_TDFP_EMAIL`, `SCADBUDDY_TDFP_PASSWORD`). It refuses a service proof
   and a Temporal or API address (`scadbuddy/profile_fetch/settings.py:38`, `:96-102`).
+- **Replicas (#8712).** Three of each. Each browser pod signs in on its own and runs one
+  step at a time; the Service sends each call to any of them, since every step opens its own
+  page (`scadbuddy/profile_fetch/site.py` `_signed_in`). No worker sends `DELETE /session`;
+  a browser pod closes its own browser after a step that fails `browser` or `timeout`
+  (`scadbuddy/profile_fetch/browser.py` `_on_site`).
 - **Image.** `scadbuddy-profile-fetch`, Dockerfile stage `profile-fetch` (`Dockerfile:654`).
 
 ## Camera relay and recorders
