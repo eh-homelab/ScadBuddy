@@ -553,7 +553,9 @@ func TestAnUnknownSessionCostsNoBackfillWait(t *testing.T) {
 	}
 }
 
-// An ended file that fails is logged, and does not fail the pass; a live one does.
+// An ended file that fails is logged, and does not fail the pass; a live one whose
+// failure lasts (503s past every retry) does. A live file core refuses for good is
+// TestARefusedLiveFileDoesNotFailThePass.
 func TestAFailingEndedFileDoesNotFailThePass(t *testing.T) {
 	logs(t)
 	core := newCore()
@@ -564,6 +566,8 @@ func TestAFailingEndedFileDoesNotFailThePass(t *testing.T) {
 	if err := u.Pass(context.Background(), []discover.File{ended}); err != nil {
 		t.Fatalf("an ended file's failure failed the pass: %v", err)
 	}
+	core.refuse = nil
+	core.fails = 1000
 	live := file(t, dir, "scratchpad/bad.txt", "y", true, 0)
 	if err := u.Pass(context.Background(), []discover.File{live}); err == nil {
 		t.Fatal("a live file's failure was not answered")
