@@ -16,10 +16,6 @@ from the file `TOKEN_FILE_ENV` names, in both processes):
   browser it reached, not the one that failed. The service closes its own browser after a
   step that fails ``browser`` or ``timeout`` (`browser.RESET_KINDS`), and it still answers a
   worker of an older image during a roll.
-
-Each call is a step of its own: the service opens the step's own page and signs in inside the
-step when the site asks for the login, so one export's steps may run on different browser pods
-(#8712). The one state that crosses steps, a filament in My Spools, is the 3DFP account's.
 - ``POST /spools`` with `SpoolAsk` as JSON: add the filament to My Spools.
 - ``POST /export`` with `ExportAsk` as JSON: export one printer model and nozzle. The
   answer is 200, ``application/octet-stream``, the file's UTF-8 bytes (at most
@@ -28,6 +24,10 @@ step when the site asks for the login, so one export's steps may run on differen
   the answer is 200, `wire.SearchAnswer` or `wire.CreateAnswer` as JSON (at most
   `MAX_ANSWER_BYTES`), which the worker checks against its model; one that is not one is
   ``browser``.
+
+Each call is a step of its own: the service opens the step's own page and signs in inside the
+step when the site asks for the login, so one export's steps may run on different browser pods
+(#8712). The one state that crosses steps, a filament in My Spools, is the 3DFP account's.
 
 Any other answer than 200 fails the step. A failure of the site is 500 with
 ``{"error": "site", "kind": <kind>}``. The worker reads every answer as untrusted, since a
