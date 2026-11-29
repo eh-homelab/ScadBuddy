@@ -301,20 +301,28 @@ sealed class PhotoControl : TaskControl
 /// #8787 — a read that matches (<see cref="TaskForm.OutcomeOf"/>) raises <c>Matched</c>, and the
 /// page may send the answer by itself. A read with no match, in a field that takes spools,
 /// opens the pick step: the read's code goes into the code entry, and the person types or fixes
-/// the spool's code and presses Enter, which fills the field and raises <c>Matched</c>. "Back to
-/// the scan" clears it and sends nothing. The app has no spool list: core gives a paired phone
-/// no route that lists spools.
+/// the spool's code and presses Enter. Enter looks the code up (<c>task-scan</c>, #8828), and
+/// only a found row that the field takes fills the field and raises <c>Matched</c>; any other
+/// code keeps the step open and says why. Until a lookup fills it, a code typed in the pick step
+/// is not the field's answer (<see cref="TaskForm.TypedIsAnswer"/>), and a manual Send says to
+/// press Enter. "Back to the scan" clears it and sends nothing. The
+/// app has no spool list: core gives a paired phone no route that lists spools.
 /// </summary>
 sealed class ScanControl : TaskControl
 {
 	const string Misfit = "That is not one of the codes this question asks for.";
+	const string Unknown = "No spool has that code. Check the label and type it again.";
 	readonly string taskId;
 	readonly Page page;
 	readonly Entry code;
 	readonly ContentView found = new();
 	readonly VerticalStackLayout picker = new() { Spacing = 8, IsVisible = false };
 	string? value;
+	// A code the pick step refused, and why: it is not the answer until the entry changes.
+	string? refused;
+	string? refusedWhy;
 	bool picking;
+	bool looking;
 
 	// What a typed code must be: the scan field's expects, or an entity field's kind.
 	JsonObject? Expects => Field.Expects ?? (Field.EntityKind is { } kind ? new JsonObject { ["kinds"] = new JsonArray(kind) } : null);
@@ -329,16 +337,26 @@ sealed class ScanControl : TaskControl
 		{
 			// A typed code is the answer only once it is whole (Enter, or leaving the entry).
 			value = null;
+			refused = null;
 			found.Content = null;
 			Show(null);
 		};
-		code.Completed += (_, _) =>
+		code.Completed += async (_, _) =>
 		{
-			Typed();
-			if (!picking || value is null) return;
-			// A pick fills the field as a matching read does.
-			ClosePicker();
-			RaiseMatched($"Sent {value}");
+			if (!picking)
+			{
+				Typed();
+				return;
+			}
+			// In the pick step a typed code is never the answer by itself: Enter looks it up.
+			var typed = TaskForm.CanonicalCode(code.Text?.Trim() ?? "");
+			if (typed.Length == 0 || typed == refused) return;
+			if (!TaskForm.CodeFits(typed, Expects))
+			{
+				Show(Misfit);
+				return;
+			}
+			await Pick(typed);
 		};
 		code.Unfocused += (_, _) => Typed();
 		var back = TaskTheme.Quiet("Back to the scan");
@@ -385,13 +403,15 @@ sealed class ScanControl : TaskControl
 		var text = code.Text?.Trim() ?? "";
 		if (text.Length == 0 || value is not null) return;
 		var canonical = TaskForm.CanonicalCode(text);
+		if (canonical == refused) return;
 		if (!TaskForm.CodeFits(canonical, Expects))
 		{
 			Show(Misfit);
 			return;
 		}
-		// The server checks what the code names when the answer is sent.
-		value = canonical;
+		// The server checks what the code names when the answer is sent. In the pick step only
+		// a lookup fills the field (Pick), so another field's match cannot send an unchecked code.
+		if (TaskForm.TypedIsAnswer(canonical, Expects, picking)) value = canonical;
 	}
 
 	async Task Read(Button button, bool fromTag)
@@ -422,21 +442,60 @@ sealed class ScanControl : TaskControl
 					Show(why);
 					return;
 			}
-			ClosePicker();
-			code.Text = result.Code;
-			value = result.Code;
-			found.Content = TaskTheme.Card(new VerticalStackLayout
-			{
-				Spacing = 2,
-				Children = { TaskTheme.Body(result.Name ?? result.Code!, 17), TaskTheme.Small(result.Code!) },
-			}, 12);
-			RaiseMatched($"Sent {result.Code}");
+			Fill(result);
 		}
 		catch (Exception error)
 		{
 			Show(error is InvalidOperationException ? error.Message : "The read was not looked up. Check the connection and read it again.");
 		}
 		finally { button.IsEnabled = true; }
+	}
+
+	/// <summary>A read or a lookup that matched: the field shows what the code names, and the page may send.</summary>
+	void Fill(ScanResult result)
+	{
+		ClosePicker();
+		code.Text = result.Code;
+		value = result.Code;
+		found.Content = TaskTheme.Card(new VerticalStackLayout
+		{
+			Spacing = 2,
+			Children = { TaskTheme.Body(result.Name ?? result.Code!, 17), TaskTheme.Small(result.Code!) },
+		}, 12);
+		RaiseMatched($"Sent {result.Code}");
+	}
+
+	/// <summary>
+	/// #8828 — Enter in the pick step. The code has the right shape, but only core knows if a row
+	/// has it: look it up as a read is, and fill the field only for a found row the field takes.
+	/// A refused code is not the field's value until the entry changes, so another field's match
+	/// cannot send it.
+	/// </summary>
+	async Task Pick(string typed)
+	{
+		if (looking) return;
+		looking = true;
+		try
+		{
+			var result = await TaskInbox.Instance.Scan(taskId, Field.Name, TaskForm.CodeTag(typed), null, null);
+			// The person changed the code during the lookup: this answer is for an old code.
+			if (TaskForm.CanonicalCode(code.Text ?? "") != typed) return;
+			if (TaskForm.PickFills(result))
+			{
+				Fill(result);
+				return;
+			}
+			value = null;
+			refused = typed;
+			refusedWhy = result.Code is not null ? Misfit : Unknown;
+			Show(refusedWhy);
+		}
+		catch (Exception error)
+		{
+			value = null;
+			Show(error is InvalidOperationException ? error.Message : "The code was not looked up. Check the connection and press Enter again.");
+		}
+		finally { looking = false; }
 	}
 
 	public override JsonNode? Value
@@ -453,7 +512,11 @@ sealed class ScanControl : TaskControl
 		get
 		{
 			var text = code.Text?.Trim() ?? "";
-			return value is null && text.Length > 0 && !TaskForm.CodeFits(text, Expects) ? Misfit : null;
+			if (refused is not null && TaskForm.CanonicalCode(text) == refused) return refusedWhy;
+			if (value is not null || text.Length == 0) return null;
+			if (!TaskForm.CodeFits(text, Expects)) return Misfit;
+			// A pick-step code not looked up yet (or whose lookup failed) does not send.
+			return picking ? TaskForm.PickNotLookedUp : null;
 		}
 	}
 }

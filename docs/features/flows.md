@@ -135,7 +135,8 @@ The answer takes the normal route and idempotency key: a 409 shows that the task
 elsewhere, and a 422 shows its problems and keeps the read in the field. A sent answer says what
 it sent ("Sent S-36"). The code page (`/x/<code>`) fills a waiting task's field from its
 address but never sends it, because any link can open that address: the person taps Answer.
-A read also waits while another scan field holds typed text that is not its answer yet.
+A read also waits while another scan field holds typed text that is not its answer yet. A code
+that the other field looked up and refused does not hold the read (#8828).
 
 **A read with no match opens the picker** (#8787). A scan that the check refuses, a code that
 names nothing, a place for a spool field, an unbound tag, or text that names nothing does not
@@ -146,7 +147,10 @@ searches `gtin` and picks a single match by itself, as #8372 does). A pick fills
 the rule above may then send it. A pick is checked against the field's `expects` first, and a spool the field does not expect is refused and not sent. "Back to the scan" (or Escape) closes the picker and sends
 nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
 its pick step puts the read's code into the field's code entry: the person types or fixes the
-spool's code and presses Enter. A field that takes no spool only shows the reason.
+spool's code and presses Enter. Enter looks the code up first (core's `task-scan`), and only a
+found row that the field takes fills the field and may send it (#8828). Until then the typed code
+is not the field's answer: another field's match does not send it, and a manual Send says to press Enter. A field that takes no
+spool only shows the reason.
 
 **Context blocks.** An item of `context` with one key that names a block is checked and
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):
