@@ -22,9 +22,8 @@ from scadbuddy.printers.lan_models import LanReport
 from tests.api.test_send import API, configure
 from tests.bambuddy.conftest import recording
 from tests.printers.conftest import KEK
-from tests.printers.test_merge_stock import _unit as stock_unit
 from tests.support.order_stock import GatedStarter, thread_id
-from tests.support.printers import MERGED_BY
+from tests.support.printers import MERGED_BY, printer_stock_unit
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -633,7 +632,7 @@ def test_a_link_that_merges_waits_on_the_event_loop_not_in_a_worker_thread(
         4, serial=None, name="H2C", model="H2C", by=MERGED_BY
     )
     # A stock unit names the synthetic row, so the merge is a workflow.
-    stock_unit(printers.store.pool, synthetic.id)
+    printer_stock_unit(printers.store.pool, synthetic.id)
     mine = create(client)
     gated = GatedStarter(printers.store.merges)
     printers.store.merges = gated

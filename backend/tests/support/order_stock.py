@@ -394,7 +394,7 @@ class GatedStarter:
         pass
 
     def start_and_wait(self, *args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a route's stock write must not wait in a worker thread")
+        raise AssertionError("a route's workflow wait must not run in a worker thread")
 
     async def astart_and_wait(
         self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
