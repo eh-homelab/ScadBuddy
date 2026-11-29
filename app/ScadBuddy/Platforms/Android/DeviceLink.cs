@@ -168,13 +168,15 @@ public sealed class DeviceLink
 
 	async Task Heartbeat(Pairing p, CancellationToken stop)
 	{
-		// The foreground value of this link's last accepted beat (DeviceProtocol.CatchUpAfterBeat).
-		bool? lastAccepted = null;
+		// When the last accepted beat was sent (Environment.TickCount64), if it was a foreground
+		// one; null before the first, or after a beat behind (DeviceProtocol.CatchUpAfterBeat).
+		long? lastFront = null;
 		while (!stop.IsCancellationRequested)
 		{
 			CancellationToken woken;
 			bool inFront;
 			lock (gate) { woken = nap.Token; inFront = front; }
+			var sent = Environment.TickCount64;
 			try
 			{
 				using var request = Request(p, HttpMethod.Post, "/api/v1/devices/heartbeat");
@@ -189,13 +191,16 @@ public sealed class DeviceLink
 				// reads them, as a subscribed read may have come first and found none (#8624).
 				// With no catchUpNow yet (Socket has not started), no subscribed came yet either:
 				// its read comes after this beat, so the order of Open's two starts does not matter.
-				if (DeviceProtocol.CatchUpAfterBeat(lastAccepted, inFront, (int)answer.StatusCode))
+				// A beat that failed or was refused moves nothing, so after the network dropped
+				// for a minute or more, the next accepted beat reads too.
+				var sinceLastFront = lastFront is { } at ? TimeSpan.FromMilliseconds(sent - at) : (TimeSpan?)null;
+				if (DeviceProtocol.CatchUpAfterBeat(sinceLastFront, inFront, (int)answer.StatusCode))
 				{
 					Action? now;
 					lock (gate) now = catchUpNow;
 					now?.Invoke();
 				}
-				if (answer.IsSuccessStatusCode) lastAccepted = inFront;
+				if (answer.IsSuccessStatusCode) lastFront = inFront ? sent : null;
 			}
 			catch (Exception) when (!stop.IsCancellationRequested)
 			{

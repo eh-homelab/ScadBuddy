@@ -91,9 +91,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   then to `tasks` on a frame of its own), and posts `/api/v1/devices/heartbeat` every 30 s with
   `{"foreground": bool}` (a change of front sends one at once). It runs one
   `device.call_requested` at a time, and posts its events, uploads and result. After each
-  `subscribed` for `device:<id>` (every connect), each `resync`, and the first accepted
-  heartbeat in front after none or after one behind (core lists open calls only to a device in
-  front, `front_at`, #8624), it reads `GET /api/v1/devices/calls/open` (#8263), one read at a time (`CatchUpGate`), tried again
+  `subscribed` for `device:<id>` (every connect), each `resync`, and each accepted
+  heartbeat in front that follows none, one behind, or an accepted one in front a minute or more
+  before (core lists open calls only to a device in front, `front_at`, #8624), it reads `GET /api/v1/devices/calls/open` (#8263), one read at a time (`CatchUpGate`), tried again
   with backoff on a transient failure, and runs each call it has not seen yet. Listed calls run
   one after another: while a call runs, a listed call waits (it is not marked seen), and the
   end of the running call reads the list again (only when a listed call waited). A call from the socket that comes while another runs

@@ -128,15 +128,25 @@ public static class DeviceProtocol
 	public static string Heartbeat(bool foreground) => new JsonObject { ["foreground"] = foreground }.ToJsonString();
 
 	/// <summary>
-	/// Whether a heartbeat's answer starts a read of the open calls. Core lists the open calls
-	/// only to a device in front (front_at, #8624). On a resume the socket's <c>subscribed</c>
-	/// can come before the first foreground heartbeat, and its read then gets an empty list. So
-	/// the first accepted (2xx) foreground beat after none, or after a beat behind, reads again.
-	/// <paramref name="lastAccepted"/> is the foreground value of this link's last accepted beat,
-	/// or null when none was accepted yet.
+	/// A foreground beat accepted this long ago or longer may have left core's front_at stale:
+	/// core lists open calls only while front_at is under 75 s old (OnlineWindow). This is under
+	/// 75 s by a margin, and over the 30 s between beats, so a regular beat reads nothing.
 	/// </summary>
-	public static bool CatchUpAfterBeat(bool? lastAccepted, bool foreground, int status) =>
-		status is >= 200 and < 300 && foreground && lastAccepted != true;
+	public static readonly TimeSpan FrontStaleAfter = TimeSpan.FromSeconds(60);
+
+	/// <summary>
+	/// Whether a heartbeat's answer starts a read of the open calls. Core lists the open calls
+	/// only to a device in front (front_at, #8624). The socket's <c>subscribed</c> (on a resume,
+	/// or a reconnect after the network dropped) can come before the next foreground beat, and
+	/// its read then gets an empty list. So an accepted (2xx) foreground beat reads again when
+	/// core may have seen the device behind before it: no foreground beat was accepted on this
+	/// link yet, the last accepted beat was behind, or the last accepted foreground beat is
+	/// <see cref="FrontStaleAfter"/> old or older (failed beats between do not count).
+	/// <paramref name="sinceLastFront"/> is the time since the last accepted beat when it was a
+	/// foreground one, else null.
+	/// </summary>
+	public static bool CatchUpAfterBeat(TimeSpan? sinceLastFront, bool foreground, int status) =>
+		status is >= 200 and < 300 && foreground && (sinceLastFront is not { } since || since >= FrontStaleAfter);
 
 	static readonly string[] TaskStates = ["open", "answered", "cancelled", "expired"];
 
