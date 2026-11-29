@@ -161,7 +161,8 @@ class BlobUpload:
             return await self._upload(upload)
         finally:
             # The spooled file, on the worker that holds it. A release that fails leaves the
-            # file to that worker's next start, which clears its spool.
+            # file to a later start's sweep (`api_uploads._sweep`), which removes it once it is
+            # older than `api_uploads.STALE_AFTER`.
             with suppress(ActivityError):
                 await workflow.execute_activity(
                     RELEASE_ACTIVITY,
