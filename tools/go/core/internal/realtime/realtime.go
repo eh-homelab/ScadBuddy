@@ -290,7 +290,7 @@ type session struct {
 	// known after it closes: a task:<id> topic knows its task in any state, and a list read that
 	// ran before a task's closing frame can add it back.
 	knownTasks map[string]bool
-	// knownFull is set once knownTasks was full (knowTask), under mu.
+	// knownFull is set once knownTasks was full (knowTask), under mu. A resync clears it.
 	knownFull bool
 	checks    chan bus.Value
 	// link is the socket's ended span; tracer starts the spans of its later work.
