@@ -170,8 +170,15 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
 - `server_error` and the other transient kinds are dropped.
 - Each event goes to `POST …/fleet-rotator/events` with `machine_id`, `entry_uuid`,
   `session_id`, `credential_id`, the row's health `epoch`, `kind`, `reason` (the category,
-  the `apiError` and the text, at most 500 bytes of text), and for a rate limit `until` and
-  `reset_source`.
+  the `apiError` and the text, at most 500 bytes of text), `config_dir`, and for a rate limit
+  `until` and `reset_source`.
+- `config_dir` is the dir whose transcript has the entry: the same string fleetd sends to
+  `POST /leases`. Core applies the lease's rules or the shared use's rules by what that dir
+  holds (#8611). Without it, core applies the shared rules to a machine with any shared use of
+  the row. A held `authentication_failed` that a state file kept from before this field has
+  no `config_dir`, and fleetd sends it without one. A core that does not take the field yet
+  answers 422 with `loc` `["body", "config_dir"]`; fleetd then sends the event again without
+  it, once.
 - The credential is the lease or shared use whose login was in the dir when the entry was
   written. An entry from the first 10 s after a rotation is the login before's (a request in
   flight during the rename). A dir where fleetd holds neither sends no events: core takes
