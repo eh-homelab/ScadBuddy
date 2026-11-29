@@ -925,7 +925,10 @@ expired device token is 401 with no body (403 when `devices` is not named). So t
 the other device-token paths, may be public away from home, while `/api/v1/ws` stays behind the
 SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows
 `device:<its id>`, and `tasks` and `task:<id>` while the setting `device_task_answers` and its own
-`tasks_enabled` are on (#8574); any other topic is an `unknown topics` error. Its socket closes with 4401 on
+`tasks_enabled` are on (#8574), `task:<id>` only for a task it may read (its owner's or nobody's, at
+one of its places), at most 8 distinct task topics in one subscribe frame; any other topic is an
+`unknown topics` error. Each `task.changed` frame is read again before it is sent: a device gets it
+only for a task it may read, and only while both switches are on. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is

@@ -106,14 +106,16 @@ func (s *Store) taskAnswersOn(ctx context.Context) (bool, error) {
 }
 
 // TasksVisible says whether the device's socket may follow the task topics now
-// (realtime.DeviceTokens).
-func (s *Store) TasksVisible(ctx context.Context, deviceID string) bool {
-	if !crud.IsUUID(deviceID) {
+// (realtime.DeviceTokens): the setting and the device's switch, and, for a task id, that the
+// device follows that task in any state (forDevice: its owner's or nobody's, at one of its
+// places). task "" asks for the setting and the switch only.
+func (s *Store) TasksVisible(ctx context.Context, deviceID, task string) bool {
+	if !crud.IsUUID(deviceID) || strings.Contains(task, ".") || len(task) > 64 {
 		return false
 	}
 	var d Device
-	err := s.Pool.QueryRow(ctx, `SELECT tasks_enabled FROM devices WHERE id = $1::uuid AND revoked_at IS NULL`,
-		deviceID).Scan(&d.TasksEnabled)
+	err := s.Pool.QueryRow(ctx, `SELECT owner, tasks_enabled, places FROM devices WHERE id = $1::uuid AND revoked_at IS NULL`,
+		deviceID).Scan(&d.Owner, &d.TasksEnabled, &d.Places)
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
 			logFailed(ctx, "could not read whether a device follows tasks", err)
@@ -125,7 +127,17 @@ func (s *Store) TasksVisible(ctx context.Context, deviceID string) bool {
 		logFailed(ctx, "could not read the device task setting", err)
 		return false
 	}
-	return ok
+	if !ok || task == "" {
+		return ok
+	}
+	var seen bool
+	err = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $3 AND `+forDevice+`)`,
+		answerer(d), devicePlaces(d), task).Scan(&seen)
+	if err != nil {
+		logFailed(ctx, "could not read whether a device follows a task", err)
+		return false
+	}
+	return seen
 }
 
 // guardTasks refuses a device that may not read tasks.

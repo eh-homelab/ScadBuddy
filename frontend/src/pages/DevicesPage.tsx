@@ -164,6 +164,16 @@ function FlowQuestions({ device, onChanged }: { device: Device; onChanged: () =>
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
+  // The device as the list last gave it. When a later fetch brings other values (a change made
+  // in another tab, or this page's own save), they show here; the places field keeps an edit
+  // the person has not saved.
+  const listPlaces = device.places.join(', ')
+  const [listed, setListed] = useState({ on: device.tasks_enabled, places: listPlaces })
+  if (listed.on !== device.tasks_enabled || listed.places !== listPlaces) {
+    setListed({ on: device.tasks_enabled, places: listPlaces })
+    if (!saving) setOn(device.tasks_enabled)
+    if (places === listed.places) setPlaces(listPlaces)
+  }
 
   async function save(patch: DevicePatch, done: string) {
     setSaving(true)
