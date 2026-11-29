@@ -1,13 +1,13 @@
 ---
 name: h2c-print-from-scadbuddy
-description: Print a ScadBuddy output or library file on the Bambu H2C (Bambuddy printer 1, "3DP-31B-598") and see it through to a cleared bed. Covers the LAN print_output recipe with negative tray ids, the Bambuddy-queue route for when bed levelling, flow dynamics, nozzle offset or vibration calibration must be forced on, verifying the AMS mapping over MQTT, watching progress, plate-clear holds between plates, stopping and restarting, and what to do when the reply is lost, the printer answers ERROR STATE, or progress reads null. Use this whenever the user says print, send it, reprint, queue it in Bambuddy, stop it, "is it done", "is it mapped", "turn on flow calibration", or asks why a ScadBuddy print did not start, even when they do not name the H2C or ScadBuddy.
+description: Print a ScadBuddy output or library file on the Bambu H2C (Bambuddy printer 1, "3DP-31B-598") and see it through to a cleared bed. Covers the LAN print_output recipe with negative tray ids and its calibration options (bed levelling, flow dynamics, nozzle offset, vibration), the Bambuddy-queue route, verifying the AMS mapping over MQTT, watching progress, plate-clear holds between plates, stopping and restarting, and what to do when the reply is lost, the printer answers ERROR STATE, or progress reads null. Use this whenever the user says print, send it, reprint, queue it in Bambuddy, stop it, "is it done", "is it mapped", "turn on flow calibration", or asks why a ScadBuddy print did not start, even when they do not name the H2C or ScadBuddy.
 ---
 
 # Printing a ScadBuddy file on the H2C
 
 The H2C is reached two ways, and they are not interchangeable. ScadBuddy's own
-`print_output` talks to the printer over the LAN: fast, no queue, no approval,
-calibrations left to the printer. Bambuddy's print queue talks to the same printer
+`print_output` talks to the printer over the LAN: fast, no queue, no approval, and it
+sends the four calibrations from `options` (default `auto`, vibration on). Bambuddy's print queue talks to the same printer
 with the full Bambu Studio job options and a plate-clear hold between jobs. Most
 of the trouble in this area comes from using one path and expecting the other's
 behaviour, so decide the path first.
@@ -25,8 +25,8 @@ behaviour, so decide the path first.
 
 | You need | Path |
 |---|---|
-| Print now, printer idle, calibrations left to the printer's "auto" | LAN, section 1 |
-| Bed levelling, flow dynamics, nozzle offset or vibration calibration **forced on** | Bambuddy queue, section 3 (`print_output` `path: "bambuddy"`). The LAN path hardcodes them and refuses (422) a calibration value in `options` it cannot honour (#5352) |
+| Print now, printer idle | LAN, section 1 |
+| Bed levelling, flow dynamics, nozzle offset or vibration calibration **forced on** | LAN, section 1, with `options` (`"on"` for the three-way ones, `vibration_cali: true`). The LAN start sends all four since #8725; the default is `auto` for the three-way ones and vibration on. Not yet measured on the H2C. Bambuddy's queue (section 3, `path: "bambuddy"`) takes them too |
 | Several plates, each started once the bed is cleared | Bambuddy queue. LAN has no queue; a send to a busy printer is refused |
 | The printer sits in `FAILED` after a stop | Bambuddy queue, section 4 |
 
