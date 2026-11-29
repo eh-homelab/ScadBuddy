@@ -162,10 +162,12 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
     async def announce_and_file(meta: OutputMeta, model_3mf: Path | None) -> None:
         """``output.created``, then the output's filing into the native library. Ruling
         8: the save is the output; filing is logged, never a failure of the save. With
-        no ``model_3mf`` (an attempt that answers an earlier one's save, #8473), the 3MF
-        is read from the output's blob, and only when no filed copy exists yet. Both
-        steps may run again: the event only tells open pages to read the outputs again,
-        and `file_output` finds a copy an earlier run filed."""
+        no ``model_3mf`` (an attempt that answers an earlier one's save, #8473, or a
+        re-save of a quote's ``output_id``), the 3MF is read from the output's blob, and
+        only when no copy of the output is in the library at all (#8896): a copy the user
+        moved out of the template folder counts, and stays where it is. Both steps may
+        run again: the event only tells open pages to read the outputs again, and
+        `file_output` finds the copy an earlier run filed, wherever it is now."""
         emit(state.events, OutputEvent(kind="output.created", output_id=meta.id, slug=meta.slug))
         try:
             native = await components.get(PRINT_LIBRARY).serving_native()
@@ -176,7 +178,7 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
             )
             if model_3mf is not None:
                 await file_output(native, meta, model_3mf, title)
-            elif not await asyncio.to_thread(native.rows.filed_rows_for_output, meta.id):
+            elif not await asyncio.to_thread(native.rows.rows_for_output, meta.id):
                 async with state.outputs.local_role(meta.id, "model") as path:
                     if path is not None:
                         await file_output(native, meta, path, title)
