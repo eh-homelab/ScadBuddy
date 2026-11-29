@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -490,4 +493,95 @@ func TestAFileKeepsTheMediaTypeItWasSentWith(t *testing.T) {
 	expect(t, again.status, 200)
 	expect(t, again.body["recorded"], true)
 	expect(t, mediaType(), "image/jpeg")
+}
+
+// commitNow commits a staged upload of path and answers the commit.
+func (f *filesAPI) commitNow(path, upload string) answer {
+	f.t.Helper()
+	return f.rotator("POST", onMachine+f.session+"/files/commits", object("path", path, "upload_id", upload))
+}
+
+// shorten sets *v to d for the test. It is called before newFilesAPI, so the new server's
+// handlers start after the write, and the old value comes back after that server closes.
+func shorten(t *testing.T, v *time.Duration, d time.Duration) {
+	t.Helper()
+	old := *v
+	*v = d
+	t.Cleanup(func() { *v = old })
+}
+
+// A commit whose file row another transaction holds (#8927) is a 409 file-busy at once,
+// with no wait for the row. A commit to another path is not stalled meanwhile: the busy
+// commit holds no slot. The same upload commits once the row is free.
+func TestACommitWhoseRowIsHeldIsBusyAtOnce(t *testing.T) {
+	f := newFilesAPI(t)
+	path, other := "scratchpad/busy.txt", "scratchpad/other.txt"
+	body, otherBody := []byte("the notes"), []byte("other notes")
+	upload := f.stage(path, body, "text/plain")
+	otherUpload := f.stage(other, otherBody, "text/plain")
+
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_session_files WHERE session_id = $1 AND path = $2 FOR UPDATE`,
+		f.session, path); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	busy := f.commitNow(path, upload)
+	took := time.Since(start)
+	expect(t, busy.status, 409)
+	expect(t, busy.body["reason"], "file-busy")
+	if took >= fleet.FileCommitWait/2 {
+		t.Fatalf("the busy commit took %s; it must not wait for the row", took)
+	}
+	// The row of path is still held: a commit to another path gets the slot and commits.
+	expect(t, f.commitNow(other, otherUpload).status, 200)
+	got, _ := f.object("fleet/sessions/" + f.session + "/files/" + other)
+	expect(t, got, string(otherBody))
+
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, f.commitNow(path, upload).status, 200)
+	obj, _ := f.object("fleet/sessions/" + f.session + "/files/" + path)
+	expect(t, obj, string(body))
+	expect(t, f.text(`SELECT file_sha256 FROM fleet_session_files WHERE session_id = $1 AND path = $2`,
+		f.session, path), sum(body))
+}
+
+// A commit that gets no slot in FileCommitSlots within FileCommitWait (#8927) is a 409
+// file-busy before it takes a pool connection, and the same upload commits once a slot is
+// free.
+func TestACommitWithNoFreeSlotIsBusy(t *testing.T) {
+	shorten(t, &fleet.FileCommitWait, 100*time.Millisecond)
+	f := newFilesAPI(t)
+	path := "scratchpad/slots.txt"
+	body := []byte("more notes")
+	upload := f.stage(path, body, "text/plain")
+
+	for range cap(fleet.FileCommitSlots) {
+		fleet.FileCommitSlots <- struct{}{}
+	}
+	freed := false
+	free := func() {
+		if !freed {
+			freed = true
+			for range cap(fleet.FileCommitSlots) {
+				<-fleet.FileCommitSlots
+			}
+		}
+	}
+	defer free()
+	busy := f.commitNow(path, upload)
+	expect(t, busy.status, 409)
+	expect(t, busy.body["reason"], "file-busy")
+
+	free()
+	expect(t, f.commitNow(path, upload).status, 200)
+	obj, _ := f.object("fleet/sessions/" + f.session + "/files/" + path)
+	expect(t, obj, string(body))
 }
