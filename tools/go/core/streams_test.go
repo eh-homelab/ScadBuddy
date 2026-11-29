@@ -383,7 +383,7 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 	expect(t, sock.text(), `{"type":"error","message":"a check needs an id, since and topics"}`)
 
 	// A topic the socket never follows sends no frame: the next frame is the followed event.
-	s.publish("library.removed", httpx.Field{Key: "name", Value: "z"})
+	s.publish("plugin_packages.changed", httpx.Field{Key: "name", Value: "z"})
 	e := s.publish("model.updated", httpx.Field{Key: "slug", Value: "e"})
 	expect(t, sock.text(), `{"type":"event","id":"`+e+`","kind":"model.updated","topics":["models"],"data":{"slug":"e"}}`)
 
