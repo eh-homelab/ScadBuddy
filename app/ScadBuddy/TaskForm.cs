@@ -418,8 +418,8 @@ public static class TaskForm
 
 	/// <summary>
 	/// #8828 — a typed code as <c>task-scan</c> looks it up: a tag with one UTF-8 text record that
-	/// holds the code, and no UID (core's <c>tagDump</c>, the record fields as the Web NFC wire
-	/// names them). Core has no other device route that looks a code up.
+	/// holds the code, and no UID (core's <c>tagDump</c>, the record in the API's NdefRecord shape, as
+	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). Core has no other device route that looks a code up.
 	/// </summary>
 	public static string CodeTag(string code) => new JsonObject
 	{
@@ -428,9 +428,9 @@ public static class TaskForm
 		["blocks"] = new JsonArray(),
 		["records"] = new JsonArray(new JsonObject
 		{
-			["recordType"] = "text",
+			["record_type"] = "text",
 			["encoding"] = "utf-8",
-			["dataHex"] = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(code)).ToLowerInvariant(),
+			["data_hex"] = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(code)).ToLowerInvariant(),
 		}),
 	}.ToJsonString();
 

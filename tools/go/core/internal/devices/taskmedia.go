@@ -158,14 +158,15 @@ func codeOf(text string) string {
 	return prefix + "-" + strconv.Itoa(number)
 }
 
-// tagDump is the tag the app read, as DeviceProtocol.Dump sends it (devices.checkDump).
+// tagDump is the tag the app read, as DeviceProtocol.Dump sends it (devices.checkDump): each
+// record in the API's NdefRecord shape, snake case (#8910).
 type tagDump struct {
 	UID     string `json:"uid"`
 	Tech    string `json:"tech"`
 	Records []struct {
-		RecordType string  `json:"recordType"`
+		RecordType string  `json:"record_type"`
 		Encoding   *string `json:"encoding"`
-		DataHex    *string `json:"dataHex"`
+		DataHex    *string `json:"data_hex"`
 	} `json:"records"`
 }
 

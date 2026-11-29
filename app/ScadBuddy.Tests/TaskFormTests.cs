@@ -383,9 +383,10 @@ public class TaskFormTests
 		var tag = JsonNode.Parse(TaskForm.CodeTag("S-36"))!.AsObject();
 		Assert.Equal("", tag["uid"]!.GetValue<string>());
 		var record = Assert.Single(tag["records"]!.AsArray())!.AsObject();
-		Assert.Equal("text", record["recordType"]!.GetValue<string>());
+		// The API's NdefRecord shape, as DeviceProtocol.Dump writes a read tag's records (#8910).
+		Assert.Equal("text", record["record_type"]!.GetValue<string>());
 		Assert.Equal("utf-8", record["encoding"]!.GetValue<string>());
-		Assert.Equal("532d3336", record["dataHex"]!.GetValue<string>());
+		Assert.Equal("532d3336", record["data_hex"]!.GetValue<string>());
 	}
 
 	[Fact]

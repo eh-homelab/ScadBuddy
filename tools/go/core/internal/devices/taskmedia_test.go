@@ -103,8 +103,8 @@ func (h *harness) spoolTask(kinds string) string {
 }
 
 func labelTag(spool string) string {
-	return `{"tag":{"uid":"04A1B2C3D4E5F6","tech":"ndef","blocks":[],"records":[{"recordType":"text",
-		"encoding":"utf-8","lang":"en","dataHex":"` + hex.EncodeToString([]byte("scadbuddy:spool:"+spool)) + `"}]}}`
+	return `{"tag":{"uid":"04A1B2C3D4E5F6","tech":"ndef","blocks":[],"records":[{"record_type":"text",
+		"encoding":"utf-8","lang":"en","data_hex":"` + hex.EncodeToString([]byte("scadbuddy:spool:"+spool)) + `"}]}}`
 }
 
 func TestTaskScanOfASpoolLabel(t *testing.T) {
