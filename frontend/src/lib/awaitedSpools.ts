@@ -34,16 +34,16 @@ export const awaitedTrayTitle = (tray: Pick<AwaitedTray, 'label' | 'side' | 'pri
 
 /**
  * The awaited spools and tray colours: read at once, every `ATTENTION_POLL_MS` (as the home
- * returns are), and when the tab comes back into view. A failed read keeps the last answer. The
- * spools are null until a read answered; the trays are empty until then. When the trays answer
- * and the spools read fails before any spools read answered, the spools are an empty list (#8995):
- * the shell then knows source `awaited` and announces the tray waits. A later spools read does
- * not announce those trays again, because the source is known already.
+ * returns are), and when the tab comes back into view. A failed read keeps the last answer. Each
+ * list is null until its own read answered: the shell takes the spools as source `awaited` and
+ * the trays as source `awaited-trays` (#8995), and each source is known once its own read
+ * answered. So the tray waits toast while the spools read fails, and a spools read that answers
+ * later does not announce a spool that already waited.
  */
-export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray[]; refresh: () => void } {
+export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray[] | null; refresh: () => void } {
   const [spools, setSpools] = useState<Spool[] | null>(null)
-  // Empty until a read answered: a server without the route (a rollout) lists no tray wait.
-  const [trays, setTrays] = useState<AwaitedTray[]>([])
+  // Null until a read answered: a server without the route (a rollout) lists no tray wait.
+  const [trays, setTrays] = useState<AwaitedTray[] | null>(null)
   const inflight = useRef(false)
   const again = useRef(false)
   const live = useRef(true)
@@ -63,13 +63,10 @@ export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray
       (next): AwaitedTray[] | undefined => next,
       () => undefined,
     )
-    // Both answers land in one render: the shell takes source `awaited` as known once `spools`
-    // is set, so trays set in a later render would be announced as new.
+    // Both answers land in one render. Each sets only its own list: a failed read sets nothing.
     void Promise.all([spoolsRead, traysRead]).then(([nextSpools, nextTrays]) => {
       if (!live.current) return
       if (nextSpools !== undefined) setSpools(nextSpools)
-      // A failed spools read with trays that answered: no spool is known to wait yet (#8995).
-      else if (nextTrays !== undefined) setSpools((last) => last ?? [])
       if (nextTrays !== undefined) setTrays(nextTrays)
     }).finally(() => {
       inflight.current = false
