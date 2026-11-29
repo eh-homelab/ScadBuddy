@@ -59,6 +59,8 @@ from scadbuddy.workflows.models import ArrangeInputs
 from scadbuddy.workflows.operation_models import PRELUDE_REQUESTED
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from scadbuddy.api.deps import AppState
     from scadbuddy.core.components import Components
 
@@ -157,18 +159,44 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         except OutputNotFoundError:
             return None
 
+    async def announce_and_file(meta: OutputMeta, model_3mf: Path | None) -> None:
+        """``output.created``, then the output's filing into the native library. Ruling
+        8: the save is the output; filing is logged, never a failure of the save. With
+        no ``model_3mf`` (an attempt that answers an earlier one's save, #8473), the 3MF
+        is read from the output's blob, and only when no filed copy exists yet. Both
+        steps may run again: the event only tells open pages to read the outputs again,
+        and `file_output` finds a copy an earlier run filed."""
+        emit(state.events, OutputEvent(kind="output.created", output_id=meta.id, slug=meta.slug))
+        try:
+            native = await components.get(PRINT_LIBRARY).serving_native()
+            if native is None:
+                return
+            title = await asyncio.to_thread(
+                template_title, state.paths.model_source(meta.slug).parent, meta.slug
+            )
+            if model_3mf is not None:
+                await file_output(native, meta, model_3mf, title)
+            elif not await asyncio.to_thread(native.rows.filed_rows_for_output, meta.id):
+                async with state.outputs.local_role(meta.id, "model") as path:
+                    if path is not None:
+                        await file_output(native, meta, path, title)
+        except Exception:
+            logger.exception("could not file a saved output in the library", extra={"id": meta.id})
+
     async def create_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
         # The id this save claims: the caller's (a quote's, #5390), else the operation's.
         requested: str | None = request.get("output_id") or run_output_id(request)
         # An earlier attempt that saved the output and then failed (its worker stopped,
         # its answer lost) left it: that output is the answer (#8473). Read before the
-        # job, whose files may have aged out since.
+        # job, whose files may have aged out since. What that attempt may not have done
+        # after the save (the announcement, the filing) is done again.
         before = None if requested is None else await asyncio.to_thread(_saved, requested)
         if (
             before is not None
             and before.slug == request["slug"]
             and before.job_id == request["job_id"]
         ):
+            await announce_and_file(before, None)
             copies = await state.uploads.for_outputs([before.id])
             found = await asyncio.to_thread(
                 outputs_api.detail, state.outputs, before, copies[before.id]
@@ -305,23 +333,9 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
             raise
         async with stack:
             meta = saved.meta
-            emit(
-                state.events, OutputEvent(kind="output.created", output_id=meta.id, slug=meta.slug)
-            )
-            # Ruling 8: the save is the output; filing is logged and retried by nothing.
-            try:
-                native = await components.get(PRINT_LIBRARY).serving_native()
-                if native is not None:
-                    title = await asyncio.to_thread(
-                        template_title, state.paths.model_source(meta.slug).parent, meta.slug
-                    )
-                    # The 3MF the save staged and put: the same bytes as its blob, so the
-                    # blob is not downloaded again (#7256, #7257).
-                    await file_output(native, meta, saved.model_3mf, title)
-            except Exception:
-                logger.exception(
-                    "could not file a saved output in the library", extra={"id": meta.id}
-                )
+            # The 3MF the save staged and put: the same bytes as its blob, so the blob is
+            # not downloaded again (#7256, #7257).
+            await announce_and_file(meta, saved.model_3mf)
         # A new output has no uploads yet: no read to make.
         # In a thread: the detail reads the blob index and the row.
         detail = await asyncio.to_thread(outputs_api.detail, state.outputs, meta, [])

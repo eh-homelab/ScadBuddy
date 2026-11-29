@@ -151,7 +151,10 @@ def model_kinds(state: AppState) -> list[OperationKind]:
             # The check found the model, so a delete got there first: this operation's
             # earlier attempt, which then failed before its answer (#8473). The model is
             # gone, as asked. The steps after its delete run again over the outputs the
-            # check read, and the answer is the delete's.
+            # check read, and the answer is the delete's. An output saved between the
+            # check and that attempt's delete is not among them: its Parts go with the
+            # hold reaper (`reap_orphan_holds`, no row), but its upload rows and print
+            # links stay (#8734).
             await models_api.forget_deleted_template(
                 slug, checked.get("output_ids", []), state, delete_inbox_copies=inbox
             )
