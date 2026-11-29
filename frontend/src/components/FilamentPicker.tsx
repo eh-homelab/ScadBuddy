@@ -239,7 +239,7 @@ function SpoolChip({
 }: {
   spool: SpoolOption
   grams?: boolean
-  size?: 'sm' | 'md'
+  size?: 'sm' | 'md' | 'row'
 }) {
   return (
     <RgbaSwatch
@@ -313,7 +313,7 @@ function SpoolTile({
         className="absolute inset-0 aspect-auto size-full rounded-md border-0 opacity-0 after:hidden"
       />
       <span className="flex min-w-0 items-center gap-2">
-        <SpoolChip spool={spool} grams size="md" />
+        <SpoolChip spool={spool} grams size="row" />
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate font-medium', matches || checked ? 'text-foreground' : '')}>{name}</span>
           <span className="block truncate text-[11px] text-muted-foreground">
@@ -398,6 +398,7 @@ function SlotFinder({
   const restoreRun = useRef(0)
   useEffect(() => {
     restoreRun.current += 1
+    setBusy(false)
     return () => {
       restoreRun.current += 1
     }

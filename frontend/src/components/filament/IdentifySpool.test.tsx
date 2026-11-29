@@ -6,11 +6,16 @@ import { bulkArchiveSpools } from '../../api/filament'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { spoolId, T } from '../../mocks/features/filament/seed'
 import { queueScanCodes } from '../../mocks/features/scan'
+import { PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
+import { resetRealtime } from '../../lib/realtime'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { IdentifySpool } from './IdentifySpool'
+
+/** #8758: the one Scan way: the phone, a typed code, the camera, a photo and Web NFC. */
+const SCAN = 'Scan a label, barcode or tag'
 
 const OPENSPOOL_PLA = new TextEncoder().encode('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB","brand":"Generic","min_temp":"220","max_temp":"240"}')
 
@@ -85,11 +90,10 @@ describe('IdentifySpool (#7167)', () => {
     vi.unstubAllGlobals()
   })
 
-  it('offers the ways with none chosen, and no tag scan without Web NFC', () => {
+  it('offers the two ways with none chosen', () => {
     show()
     const ways = screen.getByRole('radiogroup', { name: 'How do you name the spool?' })
-    expect(within(ways).queryByRole('radio', { name: 'Scan tag' })).toBeNull()
-    for (const name of ['QR code', 'Pick by hand']) expect(within(ways).getByRole('radio', { name })).toHaveAttribute('aria-checked', 'false')
+    for (const name of [SCAN, 'Pick by hand']) expect(within(ways).getByRole('radio', { name })).toHaveAttribute('aria-checked', 'false')
     expect(screen.queryByLabelText('Spool code')).toBeNull()
   })
 
@@ -102,8 +106,8 @@ describe('IdentifySpool (#7167)', () => {
 
     it('identifies the spool a scanned tag is on', async () => {
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
-      await screen.findByText("Hold the spool's tag to the phone.")
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await screen.findByText("Or hold the spool's tag to this phone.")
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
@@ -114,14 +118,14 @@ describe('IdentifySpool (#7167)', () => {
       const log = paths()
       try {
         const { user, onIdentified } = show()
-        await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+        await user.click(screen.getByRole('radio', { name: SCAN }))
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:77:66:55:44:33:22', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
         expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
         expect(identified(onIdentified)).toHaveLength(0)
         await user.click(screen.getByRole('button', { name: 'Pick it by hand' }))
         expect(await screen.findByRole('searchbox', { name: 'Find a spool' })).toBeInTheDocument()
-        await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+        await user.click(screen.getByRole('radio', { name: SCAN }))
         stub.tap({ serialNumber: '04:77:66:55:44:33:22', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
         await user.click(await screen.findByRole('button', { name: 'Make a spool from this tag' }))
         await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
@@ -137,7 +141,7 @@ describe('IdentifySpool (#7167)', () => {
 
   it('resolves a typed code, and says when it is not a spool', async () => {
     const { user, onIdentified } = show()
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: SCAN }))
     expect(screen.queryByRole('button', { name: 'Use camera' })).toBeNull()
     const field = screen.getByLabelText('Spool code')
     await user.type(field, 'L-1{Enter}')
@@ -152,13 +156,12 @@ describe('IdentifySpool (#7167)', () => {
     expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(7) })
   })
 
-  it('reads a label with the camera where BarcodeDetector exists', async () => {
+  it('opens the camera at once where BarcodeDetector exists, beside Attach a photo (#8758)', async () => {
     const camera = installCamera(`scadbuddy:spool:${spoolId(9)}`)
     try {
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
-      expect(screen.queryByRole('button', { name: 'Take a photo' })).toBeNull()
-      await user.click(screen.getByRole('button', { name: 'Use camera' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
       expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(9) })
       expect(camera.formats).toEqual([['qr_code', 'ean_13', 'ean_8', 'upc_a', 'upc_e']])
@@ -173,8 +176,7 @@ describe('IdentifySpool (#7167)', () => {
     const camera = installCamera('6975373321234', { format: 'ean_13', supported: ['qr_code', 'ean_13', 'code_128'] })
     try {
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
-      await user.click(screen.getByRole('button', { name: 'Use camera' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       expect(await screen.findByRole('searchbox', { name: 'Find a spool' })).toHaveValue('gtin:6975373321234')
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
       expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(2) })
@@ -189,8 +191,7 @@ describe('IdentifySpool (#7167)', () => {
     const camera = installCamera('x', { breaks: true })
     try {
       const { user } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
-      await user.click(screen.getByRole('button', { name: 'Use camera' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       expect(await screen.findByText(/This browser cannot read codes from the camera/)).toBeInTheDocument()
       expect(screen.queryByLabelText('Camera preview')).toBeNull()
       expect(camera.stop).toHaveBeenCalled()
@@ -204,9 +205,9 @@ describe('IdentifySpool (#7167)', () => {
     try {
       queueScanCodes([{ format: 'ean_13', text: '4006381333931' }, { format: 'qr_code', text: `scadbuddy:spool:${spoolId(5)}` }])
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       expect(screen.queryByRole('button', { name: 'Use camera' })).toBeNull()
-      expect(screen.getByRole('button', { name: 'Take a photo' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' }))
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
       expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(5) })
@@ -219,10 +220,10 @@ describe('IdentifySpool (#7167)', () => {
   it('hides the photo button when the scan routes answer 404', async () => {
     server.use(http.post('/api/v1/scan/images', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
     const { user, onIdentified } = show()
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: SCAN }))
     await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff])], 'label.jpg', { type: 'image/jpeg' }))
     expect(await screen.findByText('This server reads no photos. Type the code from the label.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Take a photo' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Attach a photo' })).toBeNull()
     expect(screen.getByLabelText('Spool code')).toBeInTheDocument()
     expect(identified(onIdentified)).toHaveLength(0)
   })
@@ -296,7 +297,7 @@ describe('IdentifySpool (#7167)', () => {
 
   it('clears the named spool when the code changes, a lookup fails or the way changes (review I1)', async () => {
     const { user, onIdentified } = show()
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: SCAN }))
     const field = screen.getByLabelText('Spool code')
     await user.type(field, 'S-7{Enter}')
     await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(7) }))
@@ -323,10 +324,10 @@ describe('IdentifySpool (#7167)', () => {
       }),
     )
     const { user } = show()
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: SCAN }))
     await user.type(screen.getByLabelText('Spool code'), 'S-5{Enter}')
     expect(screen.queryByText('Reading the photo…')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Take a photo' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
     release()
     expect(await screen.findByText('No spool has the code S-5.')).toBeInTheDocument()
   })
@@ -340,7 +341,7 @@ describe('IdentifySpool (#7167)', () => {
     try {
       queueScanCodes([{ format: 'qr_code', text: `scadbuddy:spool:${spoolId(5)}` }])
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0, 0, 0, 24])], 'IMG_0001.HEIC', { type: 'image/heic' }))
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
       expect(types).toEqual(['image/jpeg'])
@@ -359,7 +360,7 @@ describe('IdentifySpool (#7167)', () => {
     it('refuses a tag on an archived spool', async () => {
       server.use(http.post('/api/v1/filament/tags/reads', () => HttpResponse.json({ next: 'open_spool', spool: { id: spoolId(19), number: 19, archived_at: '2026-11-01T00:00:00Z' }, tag: null, decoded: null, draft: null })))
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '04:19:19:19:19:19:19', records: [] })
       expect(await screen.findByText('S-19 is archived.')).toBeInTheDocument()
@@ -378,7 +379,7 @@ describe('IdentifySpool (#7167)', () => {
         }),
       )
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '04:03:03:03:03:03:03', records: [] })
       stub.tap({ serialNumber: '04:05:05:05:05:05:05', records: [] })
@@ -401,7 +402,7 @@ describe('IdentifySpool (#7167)', () => {
       )
       try {
         const { user, onIdentified } = show()
-        await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+        await user.click(screen.getByRole('radio', { name: SCAN }))
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:77:66:55:44:33:23', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
         await user.click(await screen.findByRole('button', { name: 'Make a spool from this tag' }))
@@ -437,7 +438,7 @@ describe('IdentifySpool (#7167)', () => {
     it("posts the app's MIFARE blocks for the tapped tag", async () => {
       window.ScadBuddyNfc = { native: true, lastMifare: { uid: '1A2B3C4D', blocks: [{ index: 1, dataHex: '4131372d503100004746413137000000' }] } }
       const { user } = show()
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '1a:2b:3c:4d', records: [] })
       await waitFor(() => expect(bodies).toHaveLength(1))
@@ -446,10 +447,10 @@ describe('IdentifySpool (#7167)', () => {
 
     it('posts no blocks without the app, and offers the pick by hand for an unknown side', async () => {
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '1a:2b:3c:4d', records: [] })
-      expect(await screen.findByText("This side of the Bambu tag is on no spool yet. Tap the other side, use the QR code, or pick the spool by hand.")).toBeInTheDocument()
+      expect(await screen.findByText("This side of the Bambu tag is on no spool yet. Tap the other side, scan the label, or pick the spool by hand.")).toBeInTheDocument()
       expect(bodies).toHaveLength(1)
       expect(bodies[0]).not.toHaveProperty('mifare_blocks')
       expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
@@ -469,7 +470,7 @@ describe('IdentifySpool (#7167)', () => {
         }),
       )
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
       await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
@@ -512,7 +513,7 @@ describe('IdentifySpool (#7167)', () => {
 
     /** Uploads a photo in the QR code way, and waits until its read is held at the server. */
     async function holdPhoto(user: ReturnType<typeof show>['user']) {
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' }))
       await reached
     }
@@ -521,12 +522,13 @@ describe('IdentifySpool (#7167)', () => {
       queueScanCodes([{ format: 'ean_13', text: '6975373321234' }])
       const { user, onIdentified } = show()
       await holdPhoto(user)
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
+      // The way closes while the photo is out.
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       const calls = onIdentified.mock.calls.length
       release()
       await answered
       await act(async () => {})
-      expect(screen.getByRole('radio', { name: 'Scan tag' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'false')
       expect(screen.queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
       expect(onIdentified.mock.calls.length).toBe(calls)
     })
@@ -542,7 +544,6 @@ describe('IdentifySpool (#7167)', () => {
       off.push(() => server.events.removeListener('response:mocked', listen))
       const { user, onIdentified } = show()
       await holdPhoto(user)
-      await user.click(screen.getByRole('radio', { name: 'Scan tag' }))
       await waitFor(() => expect(stub.scanning).toBe(true))
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
       await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(3) }))
@@ -556,16 +557,15 @@ describe('IdentifySpool (#7167)', () => {
     })
   })
 
-  it('offers no tag way and no camera in a frame', async () => {
+  it('offers no live camera in a frame, but the code, a photo and the phone (#8758)', async () => {
     const camera = installCamera(`scadbuddy:spool:${spoolId(9)}`)
     try {
       const onIdentified = vi.fn()
       const { user } = renderPage(<IdentifySpool onIdentified={onIdentified} nfc="embedded" />)
-      expect(screen.queryByRole('radio', { name: 'Scan tag' })).toBeNull()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       expect(screen.getByLabelText('Spool code')).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Use camera' })).toBeNull()
-      expect(screen.getByRole('button', { name: 'Take a photo' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
     } finally {
       camera.restore()
     }
@@ -576,7 +576,7 @@ describe('IdentifySpool (#7167)', () => {
 
     /** Types the code in the QR code way, and waits for the switch to "Pick by hand" with the search in the box. */
     async function scan(user: ReturnType<typeof show>['user']) {
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.type(screen.getByLabelText('Spool code'), `${GTIN}{Enter}`)
       expect(await screen.findByRole('searchbox', { name: 'Find a spool' })).toHaveValue(`gtin:${GTIN}`)
       expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true')
@@ -632,7 +632,7 @@ describe('IdentifySpool (#7167)', () => {
     it('searches the code a photo reads when it names no ScadBuddy thing', async () => {
       queueScanCodes([{ format: 'ean_13', text: GTIN }])
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' }))
       expect(await screen.findByRole('searchbox', { name: 'Find a spool' })).toHaveValue(`gtin:${GTIN}`)
       expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true')
@@ -642,11 +642,11 @@ describe('IdentifySpool (#7167)', () => {
     it('keeps the sentence for a photo of an unknown ScadBuddy code (D11)', async () => {
       queueScanCodes([{ format: 'qr_code', text: 'S-999' }])
       const { user, onIdentified } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' }))
-      expect(await screen.findByText('No spool label was found in the photo. Take it again, or type the code.')).toBeInTheDocument()
+      expect(await screen.findByText('No spool label or barcode was found in the photo. Take it again, or type the code.')).toBeInTheDocument()
       expect(screen.queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
-      expect(screen.getByRole('radio', { name: 'QR code' })).toHaveAttribute('aria-checked', 'true')
+      expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true')
       expect(identified(onIdentified)).toHaveLength(0)
     })
 
@@ -698,7 +698,7 @@ describe('IdentifySpool (#7167)', () => {
 
     it('keeps the sentence for a label URL whose code is not found (D11)', async () => {
       const { user } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.type(screen.getByLabelText('Spool code'), 'https://h/x/L-99{Enter}')
       expect(await screen.findByText('No spool has the code L-99.')).toBeInTheDocument()
       expect(screen.queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
@@ -707,18 +707,201 @@ describe('IdentifySpool (#7167)', () => {
     it('keeps the sentence for a photo of a spool label whose spool is gone (D11)', async () => {
       queueScanCodes([{ format: 'qr_code', text: 'scadbuddy:spool:0b6c1f2e-1d2a-4c3b-9e8f-7a6b5c4d3e2f' }])
       const { user } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' }))
-      expect(await screen.findByText('No spool label was found in the photo. Take it again, or type the code.')).toBeInTheDocument()
+      expect(await screen.findByText('No spool label or barcode was found in the photo. Take it again, or type the code.')).toBeInTheDocument()
       expect(screen.queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
     })
 
     it('keeps the sentence for a ScadBuddy code that is not found', async () => {
       const { user } = show()
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: SCAN }))
       await user.type(screen.getByLabelText('Spool code'), 'S-999{Enter}')
       expect(await screen.findByText('No spool has the code S-999.')).toBeInTheDocument()
       expect(screen.queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
+    })
+  })
+
+  describe('with the phone app (#8758)', () => {
+    beforeEach(() => setStepMs(10))
+    afterEach(() => resetRealtime())
+
+    it('names the spool whose tag the phone taps, through the tag decoder', async () => {
+      let sent: unknown
+      server.use(
+        http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+          const body = (await request.clone().json()) as { read_id?: string }
+          if (!body.read_id) return undefined
+          sent = body
+          // Core loads the phone's read: here, spool 3's tag, as the Web NFC test taps it.
+          const read = await fetch(new URL('/api/v1/filament/tags/reads', request.url), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] }),
+          })
+          return HttpResponse.json(await read.json())
+        }),
+      )
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      expect(await screen.findByText(`On ${PHONE.name}.`)).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Tap on my phone' }))
+      await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
+      expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(3) })
+      expect(sent).toEqual({ read_id: expect.stringMatching(/^read-/) })
+    })
+
+    it('offers a new spool for a tag the phone taps that no spool holds', async () => {
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
+      expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Pick it by hand' })).toBeInTheDocument()
+      expect(identified(onIdentified)).toHaveLength(0)
+    })
+
+    it('names the spool whose label the phone scans, through the code decoder', async () => {
+      queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Scan on my phone' }))
+      await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
+      expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(7) })
+    })
+
+    it("turns a maker's barcode the phone scans into a Pick by hand search", async () => {
+      seedEntityProperties(`spool_type:${T.ORANGE}`, { gtin: ['6975373321234'] })
+      queueScanCodes([{ format: 'ean_13', text: '6975373321234' }])
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Scan on my phone' }))
+      expect(await screen.findByRole('searchbox', { name: 'Find a spool' })).toHaveValue('gtin:6975373321234')
+    })
+
+    it('says to open the app when the paired phone has it behind', async () => {
+      setDevices([{ ...PHONE, in_front: false }])
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      expect(await screen.findByText(`${PHONE.name} is online with the app behind. Open the ScadBuddy app on the phone to tap tags and scan codes with it here.`)).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Tap on my phone' })).toBeNull()
+    })
+
+    it('offers to pair a phone when none is paired', async () => {
+      setDevices([])
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Pair a phone' }))
+      expect(await screen.findByRole('img', { name: 'Pairing QR code' })).toBeInTheDocument()
+    })
+
+    it('shows no phone way where core serves no devices routes', async () => {
+      server.use(http.get('/api/v1/devices', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      expect(await screen.findByLabelText('Spool code')).toBeInTheDocument()
+      await act(async () => {})
+      expect(screen.queryByRole('button', { name: 'Tap on my phone' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Pair a phone' })).toBeNull()
+    })
+
+    /** Holds the decode of the phone's read (a POST to `path` with a `read_id`) until `release`; `out` is true once it is held. */
+    function holdPhoneDecode(path: string, answer: () => Response | undefined) {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      const state = { out: false, release: () => release() }
+      server.use(
+        http.post(path, async ({ request }) => {
+          const body = (await request.clone().json()) as { read_id?: string }
+          if (!body.read_id) return undefined
+          state.out = true
+          await held
+          return answer()
+        }),
+      )
+      return state
+    }
+
+    it('keeps the spool a typed code names after a phone scan started (review of 07cf90f)', async () => {
+      queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+      const phone = holdPhoneDecode('/api/v1/scan/codes', () => undefined)
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Scan on my phone' }))
+      await waitFor(() => expect(phone.out).toBe(true))
+      await user.type(screen.getByLabelText('Spool code'), 'S-3{Enter}')
+      await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(3) }))
+      phone.release()
+      await waitFor(() => expect(screen.queryByText('Decoding the read…')).toBeNull())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(identified(onIdentified)).toEqual([expect.objectContaining({ id: spoolId(3) })])
+      expect(last(onIdentified)).toMatchObject({ id: spoolId(3) })
+    })
+
+    it('keeps the spool a typed code names when an older phone call fails (review of 07cf90f)', async () => {
+      const phone = holdPhoneDecode('/api/v1/scan/codes', () => HttpResponse.json({ title: 'Error', status: 500, detail: 'the decoder broke' }, { status: 500 }))
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Scan on my phone' }))
+      await waitFor(() => expect(phone.out).toBe(true))
+      await user.type(screen.getByLabelText('Spool code'), 'S-3{Enter}')
+      await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(3) }))
+      phone.release()
+      await waitFor(() => expect(screen.queryByText('Decoding the read…')).toBeNull())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(last(onIdentified)).toMatchObject({ id: spoolId(3) })
+      expect(screen.queryByText(/could not decode the read/)).toBeNull()
+    })
+
+    describe('with Web NFC', () => {
+      let stub: NdefStub
+      beforeEach(() => {
+        stub = installNdefStub()
+      })
+      afterEach(() => stub.restore())
+
+      it('keeps the spool of a Web NFC tap made while a phone tap is out (review of 07cf90f)', async () => {
+        const spool = (number: number) => HttpResponse.json({ next: 'open_spool', spool: { id: spoolId(number), number, archived_at: null }, tag: null, decoded: null, draft: null })
+        // msw tries the newest handler first: the held phone read, then the browser's tap.
+        server.use(http.post('/api/v1/filament/tags/reads', () => spool(5)))
+        const phone = holdPhoneDecode('/api/v1/filament/tags/reads', () => spool(3))
+        const { user, onIdentified } = show()
+        await user.click(screen.getByRole('radio', { name: SCAN }))
+        await waitFor(() => expect(stub.scanning).toBe(true))
+        await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
+        await waitFor(() => expect(phone.out).toBe(true))
+        stub.tap({ serialNumber: '04:05:05:05:05:05:05', records: [] })
+        await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(5) }))
+        phone.release()
+        await waitFor(() => expect(screen.queryByText('Decoding the read…')).toBeNull())
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(identified(onIdentified)).toEqual([expect.objectContaining({ id: spoolId(5) })])
+        expect(last(onIdentified)).toMatchObject({ id: spoolId(5) })
+      })
+    })
+  })
+
+  describe('layout (#8758)', () => {
+    it('puts the suggestions and the ways side by side from lg up, and grows the list with the window', async () => {
+      const onIdentified = vi.fn()
+      const pinned = { label: 'Suggested', onPick: vi.fn(), spools: [{ id: 'p1', code: 'S-1', rgba: '#FF0000FF', colourName: 'Red', material: 'PLA', gramsLeft: 600, labelWeightG: 1000, placeName: 'Shelf' }] }
+      const { user } = renderPage(<IdentifySpool onIdentified={onIdentified} pinned={pinned} />)
+      const grid = screen.getByRole('heading', { name: 'Suggested' }).closest('[data-layout="two-column"]')!
+      // One column on a phone (390 px), two from lg (1280 and 2560 px).
+      expect(grid).toHaveClass('flex', 'flex-col', 'lg:grid', 'lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]')
+      await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+      const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+      expect(list).toHaveClass('max-h-72', 'sm:max-h-[min(55dvh,36rem)]', '@container')
+      const row = (await within(list).findAllByRole('radio'))[0]!.parentElement!.querySelector('[data-row="spool"]')!
+      expect(row).toHaveClass('@lg:grid-cols-[auto_minmax(0,1.3fr)_minmax(0,1.2fr)_minmax(0,0.9fr)_minmax(0,1fr)]')
+    })
+
+    it('draws each row with a 32 px swatch', async () => {
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+      const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+      await within(list).findAllByRole('radio')
+      const swatch = list.querySelector('[data-testid="rgba-swatch"]') as HTMLElement
+      expect(swatch.style.width).toBe('32px')
     })
   })
 })

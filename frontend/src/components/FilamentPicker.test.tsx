@@ -672,7 +672,7 @@ describe('FilamentPicker · Find another spool (#8703)', () => {
 
   async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
     await user.click(screen.getByTestId('find-spool-1'))
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await user.type(screen.getByLabelText('Spool code'), `${code}{Enter}`)
   }
 
