@@ -69,6 +69,7 @@ import type { TabLinkFactory } from './AgentLink'
 import { useGlobalAgentTools } from '../agent/global'
 import { isEmbedded } from '../lib/embed'
 import { ErrorBoundary } from './ErrorBoundary'
+import { isChunkLoadError } from '../lib/frontendFailures'
 import { retryFailedPages } from '../lib/lazyRetry'
 import { panelWasOpen, reloaded, rememberPanelOpen, rememberSession } from './assistant/panelMemory'
 import { LiveUpdatesIndicator } from './LiveUpdatesIndicator'
@@ -536,7 +537,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
             {ai.available && (
               // #1002 — a link whose chunk failed costs only the browser bridge; the
               // boundary logs it to the console.
-              <ErrorBoundary fallback={() => null}>
+              <ErrorBoundary name="agent-link" fallback={() => null}>
                 <Suspense fallback={null}>
                   <AgentLink factory={tabLink} onPairings={setPairings} />
                 </Suspense>
@@ -554,8 +555,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                     failed; `retryFailedPages` drops that failure, so coming back to the
                     page imports it again (#3241). PageFailed's Reload reloads the whole page. */}
                 <ErrorBoundary
+                  name="page"
                   resetKey={location.pathname}
-                  fallback={() => <PageFailed />}
+                  fallback={(error) => <PageFailed error={error} />}
                   onError={retryFailedPages}
                 >
                   {/* #2356 — a page's own chunk loading. */}
@@ -575,7 +577,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                   className="absolute inset-y-0 right-0 z-30 w-full max-w-[400px] border-l bg-card text-card-foreground shadow-2xl md:static md:w-[380px] md:max-w-none md:shrink-0 md:shadow-none"
                 >
                   {/* #1002 — a panel that fails (mostly its chunk) stays in the panel. */}
-                  <ErrorBoundary fallback={() => <PanelFailed />}>
+                  <ErrorBoundary name="assistant-panel" fallback={() => <PanelFailed />}>
                     <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading the assistant…</p>}>
                       <AssistantPanel
                         onClose={closePanel}
@@ -717,10 +719,18 @@ function PageLoading() {
   )
 }
 
-function PageFailed() {
+function PageFailed({ error }: { error: Error }) {
   return (
     <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm">
-      <p>This page stopped working. The details are in the browser console.</p>
+      {/* #8684: a page whose code could not be fetched met a new version, not a bug. */}
+      {isChunkLoadError(error) ? (
+        <p className="max-w-prose">
+          ScadBuddy was updated while this page was open, and this page could not load. Reload to get the
+          current version.
+        </p>
+      ) : (
+        <p>This page stopped working. The details are in the browser console.</p>
+      )}
       <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
         Reload page
       </Button>

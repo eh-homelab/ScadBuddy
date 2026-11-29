@@ -101,6 +101,13 @@ store session's account must own it (`accounts.account_owns_order`), and any fai
 no session included, is the same 404 with no body. They take no visitor or client
 header: the token, or the session, is the secret; the customer actor's session is the
 link's or the account's.
+
+Area ``assets`` (#8684): ``GET …/storefront/assets/{name}`` answers a file of a deployed
+build's storefront closure, this pod's own or another build's from the blob store
+(`store/frontend_assets.py` `SharedAssets`), so an edge pod whose image lacks a chunk the
+page names (a rollout's other build) still serves it. Any other name is 404
+``asset_not_found``: the public host never serves a back-office chunk. It takes no visitor
+or client header; the file is the same for every visitor.
 """
 
 from __future__ import annotations
@@ -115,13 +122,14 @@ from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 
 from fastapi import Depends, Path, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from scadbuddy.api.deps import AppState, PathsDep, ReadBudgetDep, StateDep
 from scadbuddy.api.jobs import GLB_MEDIA_TYPE, get_job_preview
 from scadbuddy.api.orders import ensure_order_projects
 from scadbuddy.api.output_streams import blob_not_modified, stream_response
+from scadbuddy.api.static import ASSET_NAME
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.guard import crud_router
 from scadbuddy.crud.idempotency import MaybeIdempotencyKey, required_key
@@ -1267,3 +1275,21 @@ async def order_source_preview(
     body."""
     reader, _ = order_page.read_body(await request.body(), _account_id(account))
     return _preview(await order_page.preview(state, reader, source_id))
+
+
+#: A build's file never changes under its name (Vite hashes it), as `api/static.py` says.
+ASSET_CACHE: Final = "public, max-age=31536000, immutable"
+
+
+@router.get("/assets/{name}", name="crud_storefront_asset", response_class=FileResponse)
+async def asset_route(
+    name: Annotated[str, Path(pattern=ASSET_NAME.pattern)], state: StateDep
+) -> FileResponse:
+    """A storefront chunk of a deployed build (#8684), for the edge pod whose own image
+    lacks it. 404 ``asset_not_found`` for any file outside every build's storefront
+    closure."""
+    shared = state.frontend_assets
+    file = None if shared is None else await shared.path(name, storefront=True)
+    if file is None:
+        raise problem(status.HTTP_404_NOT_FOUND, "asset_not_found", "No build has this file.")
+    return FileResponse(file, headers={"Cache-Control": ASSET_CACHE})

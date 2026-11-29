@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installStaleChunkReload, loadOptionalChunk } from './staleChunks'
+import { installStaleChunkReload, loadOptionalChunk, whenReloadGivesUp } from './staleChunks'
 
 const TRACING = /\/tracing-[\w-]+\.js/
 
@@ -118,6 +118,67 @@ describe('installStaleChunkReload', () => {
     expect(other.defaultPrevented).toBe(true)
     rejectImport(new Error('blocked'))
     await pending
+  })
+
+  const ORDER_PAGE = 'Failed to fetch dynamically imported module: https://x.test/assets/OrderPage-Cq-4JpkE.js'
+  const kept = () => JSON.parse(sessionStorage.getItem('scadbuddy:frontend-failures') || '[]') as Array<{
+    name: string
+    attributes: Record<string, unknown>
+  }>
+
+  it('says a reload is on its way, so a page waits for it instead of failing (#8684)', () => {
+    load('old')
+    expect(whenReloadGivesUp()).toBeNull()
+    preloadError(ORDER_PAGE)
+    expect(whenReloadGivesUp()).not.toBeNull()
+    load('old')
+    expect(whenReloadGivesUp()).toBeNull()
+  })
+
+  it('stops waiting when the page is still here after the reload (#8684)', () => {
+    vi.useFakeTimers()
+    try {
+      installed.splice(0).forEach((remove) => remove())
+      installed.push(installStaleChunkReload(window, () => undefined, 'old', 1000))
+      preloadError(ORDER_PAGE)
+      expect(whenReloadGivesUp()).not.toBeNull()
+      vi.advanceTimersByTime(999)
+      expect(whenReloadGivesUp()).not.toBeNull()
+      vi.advanceTimersByTime(1)
+      expect(whenReloadGivesUp()).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('gives a waiting page the failure when the listener is removed (#8684)', async () => {
+    load('old')
+    preloadError(ORDER_PAGE)
+    const waiting = whenReloadGivesUp()
+    expect(waiting).not.toBeNull()
+    installed.splice(0).forEach((remove) => remove())
+    expect(whenReloadGivesUp()).toBeNull()
+    const stale = await waiting
+    expect(stale).toBeInstanceOf(TypeError)
+    expect((stale as TypeError).message).toBe(ORDER_PAGE)
+  })
+
+  it('keeps each failed chunk for the traces, with what was done about it (#8684)', () => {
+    const reload = load('old')
+    preloadError(ORDER_PAGE)
+    load('old', reload)
+    preloadError(ORDER_PAGE)
+    expect(kept().map((failure) => [failure.name, failure.attributes['scadbuddy.recovery'], failure.attributes['scadbuddy.chunk']])).toEqual([
+      ['frontend.chunk_load_failed', 'reload', '/assets/OrderPage-Cq-4JpkE.js'],
+      ['frontend.chunk_load_failed', 'reload_spent', '/assets/OrderPage-Cq-4JpkE.js'],
+    ])
+  })
+
+  it('does not trace an optional chunk the page does without', () => {
+    load('old')
+    void loadOptionalChunk(() => new Promise<never>(() => undefined), TRACING)
+    preloadError('Failed to fetch dynamically imported module: https://x.test/assets/tracing-AbC123.js')
+    expect(kept()).toEqual([])
   })
 })
 

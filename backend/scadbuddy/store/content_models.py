@@ -21,6 +21,8 @@ BlobKind = Literal[
     "output",
     "tag_dump",
     "scan_image",
+    # #8684: one deployed build's hashed frontend assets (`store/frontend_assets.py`).
+    "frontend",
     #: fleetd's session files (#8612): a transcript chunk and a whole file, which core stores
     #: at readable keys, one prefix per session (`fleet/sessions/<session>/…`), never
     #: content keys, and which no sweep collects (`tools/go/core/internal/fleet/files.go`).
