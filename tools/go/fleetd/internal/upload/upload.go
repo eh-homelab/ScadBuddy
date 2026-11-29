@@ -222,7 +222,8 @@ func (u *Uploader) Run(ctx context.Context, files <-chan []discover.File) {
 // Pass sends what core lacks of files, the live sessions' first. It answers the first
 // failure of a live file, or of the pass itself, that is not one to try at the next pass; an
 // ended file's failure is logged only, so one bad old file never slows the live uploads. It
-// answers ErrUploadsOff at once.
+// answers ErrUploadsOff at once. A refusal of the credential (see credential) ends the pass
+// and is its error, for a live file or an ended one.
 func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 	if !u.loaded {
 		if err := u.load(ctx); err != nil {
@@ -275,6 +276,14 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 		if err != nil && !errors.Is(err, errAgain) {
 			slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
+			if credentialErr(err) {
+				// Every other file of the pass sends the same credential: stop the pass, and
+				// answer the error, so Run waits before the next pass, live file or ended.
+				if first != nil {
+					return first
+				}
+				return err
+			}
 			// A live file core refused for good is logged, not the pass's error, so Run's
 			// pause does not grow for every other session.
 			if first == nil && (f.Live && !refused(err) || ctx.Err() != nil) {
@@ -549,6 +558,12 @@ var ownerRefusals = map[string]bool{
 // can cause it, so the file is tried again at the next pass.
 func credential(p *registry.ProblemError) bool {
 	return p.Status == 401 || p.Status == 403 && !ownerRefusals[p.Reason]
+}
+
+// credentialErr is a refusal of the credential (see credential).
+func credentialErr(err error) bool {
+	var p *registry.ProblemError
+	return errors.As(err, &p) && credential(p)
 }
 
 // passing is an answer that a moment later can differ: a 5xx, a 429, a failed PUT, or a 409

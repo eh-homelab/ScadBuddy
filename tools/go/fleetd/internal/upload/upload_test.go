@@ -765,11 +765,13 @@ func TestARefusedLiveFileThatEndsWaitsRefusedWait(t *testing.T) {
 }
 
 // A 401, or a 403 that names no owner, is about the credential (a rotated token file): an
-// unchanged file is tried again at the next pass, live or ended, with no refusedWait.
+// unchanged file is tried again at the next pass, live or ended, with no refusedWait. The
+// refusal is the pass's error, so Run waits before the next pass.
 func TestACredentialRefusalIsTriedAtTheNextPass(t *testing.T) {
 	logs(t)
 	for _, p := range []*registry.ProblemError{
 		{Status: 401, Reason: "no_credential"},
+		{Status: 401, Reason: "signed_out"},
 		{Status: 403},
 		{Status: 403, Reason: "out_of_scope"},
 		{Status: 403, Reason: "machine-of-another-proof"},
@@ -783,8 +785,8 @@ func TestACredentialRefusalIsTriedAtTheNextPass(t *testing.T) {
 			u.now = func() time.Time { return at }
 			f := file(t, t.TempDir(), "scratchpad/a.txt", "a", live, time.Hour)
 			err := u.Pass(context.Background(), []discover.File{f})
-			if live && err == nil {
-				t.Fatalf("%s: a live file's credential refusal was not the pass's error", name)
+			if err == nil {
+				t.Fatalf("%s: a credential refusal was not the pass's error", name)
 			}
 			core.deny = nil
 			if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
@@ -794,6 +796,30 @@ func TestACredentialRefusalIsTriedAtTheNextPass(t *testing.T) {
 				t.Fatalf("%s: the unchanged file was not tried again at the next pass", name)
 			}
 		}
+	}
+}
+
+// A lasting credential refusal (a revoked token) ends each pass at its first begin, though
+// the pass has more ended files, and Run waits its backoff before the next pass.
+func TestALastingCredentialRefusalSendsOneBeginAPass(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.deny = &registry.ProblemError{Status: 401, Reason: "signed_out"}
+	u := newUploader(core)
+	var waits []time.Duration
+	u.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	dir := t.TempDir()
+	var ended []discover.File
+	for _, name := range []string{"scratchpad/a.txt", "scratchpad/b.txt", "scratchpad/c.txt"} {
+		ended = append(ended, file(t, dir, name, name, false, time.Hour))
+	}
+	runOnce(u, ended, ended, ended)
+	if core.begins != 3 {
+		t.Fatalf("three passes sent %d begins, not one each", core.begins)
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+	if fmt.Sprint(waits) != fmt.Sprint(want) {
+		t.Fatalf("the passes waited %v, not %v", waits, want)
 	}
 }
 
