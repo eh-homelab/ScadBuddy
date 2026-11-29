@@ -170,6 +170,11 @@ export function ScanField({
     if (!spool) return
     latest.current++
     const code = spoolCode(spool)
+    const why = misfit({ kind: 'spool', code }, expects)
+    if (why) {
+      setPicking(null)
+      return refuse(why)
+    }
     setPicking(null)
     take(code, { name: spoolName({ spool }), ...colourOf(spool) })
     onMatch?.(code)
