@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
-import { listEvents, listSpools, type EventQuery, type LedgerRow } from '../../api/filament'
+import { listEvents, listSpools, type EventQuery, type LedgerRow, type Spool } from '../../api/filament'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { TD, TH, when } from '../../components/filament/formClasses'
 import { EntityLink } from '../../components/filament/EntityLink'
@@ -9,6 +9,10 @@ import { grams } from '../../components/filament/spoolsQuery'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { HandWay } from '../../components/filament/IdentifySpool'
+import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
+import { spoolCode } from '../../lib/homeReturns'
 
 type Kind = NonNullable<EventQuery['kind']>
 type Source = NonNullable<EventQuery['source']>
@@ -93,13 +97,16 @@ export function LedgerTab() {
   const [cursor, setCursor] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [numbers, setNumbers] = useState<Map<number, string> | null>(null)
+  const [byNumber, setByNumber] = useState<Map<number, Spool> | null>(null)
+  const [choosing, setChoosing] = useState(false)
+  /** The spool the dialog's list has picked. An arrow key picks too, so a pick alone never filters: "Show … events" does. */
+  const [picked, setPicked] = useState<Spool | null>(null)
   const latest = useRef(0)
 
   useEffect(() => {
     let live = true
     listSpools({ includeArchived: true }).then(
-      (spools) => live && setNumbers(new Map(spools.map((spool) => [spool.number, spool.id]))),
+      (spools) => live && setByNumber(new Map(spools.map((spool) => [spool.number, spool]))),
       (cause) => live && setError(message(cause)),
     )
     return () => {
@@ -108,9 +115,10 @@ export function LedgerTab() {
   }, [])
 
   // The spool filter is a number; an unknown one asks for nothing.
-  const spoolId = useMemo(() => (spoolNumber && numbers ? (numbers.get(Number(spoolNumber)) ?? null) : undefined), [spoolNumber, numbers])
-  const unknownSpool = spoolNumber !== '' && numbers !== null && spoolId === null
-  const waiting = spoolNumber !== '' && numbers === null
+  const chosen = useMemo(() => (spoolNumber && byNumber ? (byNumber.get(Number(spoolNumber)) ?? null) : undefined), [spoolNumber, byNumber])
+  const spoolId = chosen === undefined ? undefined : (chosen?.id ?? null)
+  const unknownSpool = spoolNumber !== '' && byNumber !== null && spoolId === null
+  const waiting = spoolNumber !== '' && byNumber === null
 
   const fetchPage = useCallback(
     async (start: string | null) => {
@@ -175,22 +183,34 @@ export function LedgerTab() {
     setParams(next, { replace: true })
   }
   const filtered = params.size > 0
+  const spoolName = chosen ? spoolCode(chosen) : spoolNumber ? `#${spoolNumber}` : 'Any spool'
+  const chosenRgba = chosen ? (chosen.effective?.rgba ?? chosen.rgba) : null
+  const chosenColour = chosen ? (chosen.effective?.colour_name ?? chosen.colour_name) : null
   const numberOf = (row: LedgerRow) => `#${row.spool_number}`
 
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-end gap-3 text-[13px]">
-        <label className="flex flex-col gap-1 text-muted-foreground">
-          Spool number
-          <Input
-            type="number"
-            min={1}
-            inputMode="numeric"
-            className="w-28 text-[13px]"
-            value={spoolNumber}
-            onChange={(event) => set('spool', event.target.value)}
-          />
-        </label>
+        <div className="flex flex-col gap-1 text-muted-foreground">
+          Spool
+          <div className="flex items-center gap-1">
+            <Button type="button" variant="outline" size="sm" className="h-8 gap-2 text-[13px] font-normal" onClick={() => {
+                setPicked(null)
+                setChoosing(true)
+              }}
+            >
+              <span className="sr-only">Spool:</span>{' '}
+              {chosenRgba && <RgbaSwatch rgba={chosenRgba} size="sm" />}
+              <span>{spoolName}</span>
+              {chosenColour && <span className="text-muted-foreground">{chosenColour}</span>}
+            </Button>
+            {spoolNumber && (
+              <Button type="button" size="sm" variant="ghost" onClick={() => set('spool', '')}>
+                Clear spool
+              </Button>
+            )}
+          </div>
+        </div>
         <label className="flex flex-col gap-1 text-muted-foreground">
           Kind
           <Select value={kind || ANY} onValueChange={(next) => set('kind', next === ANY ? '' : next)}>
@@ -237,6 +257,28 @@ export function LedgerTab() {
           </Button>
         )}
       </div>
+      <Dialog open={choosing} onOpenChange={setChoosing}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Filter by spool</DialogTitle>
+            <DialogDescription>Pick the spool whose events you want. Turn on Show archived to pick a used-up spool.</DialogDescription>
+          </DialogHeader>
+          <HandWay allowArchived onIdentified={setPicked} />
+          <DialogFooter>
+            <Button
+              type="button"
+              disabled={!picked}
+              onClick={() => {
+                if (!picked) return
+                set('spool', String(picked.number))
+                setChoosing(false)
+              }}
+            >
+              {picked ? `Show ${spoolCode(picked)}'s events` : "Show the spool's events"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       {unknownSpool && <p className="text-[13px] text-muted-foreground">No spool has the number {spoolNumber}.</p>}
       {error && (
         <p role="alert" className="text-[13px] text-warn">
