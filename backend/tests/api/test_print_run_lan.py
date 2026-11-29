@@ -276,6 +276,7 @@ def test_the_printers_card_names_the_runs_controls(
         "queued": False,
         "queued_for_print": False,
         "printer_idle": False,
+        "awaiting_spools": [],
     }
     assert card["awaiting_plate_clear"] is True
 

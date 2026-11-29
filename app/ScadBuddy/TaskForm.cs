@@ -95,6 +95,8 @@ public static class TaskForm
 		{
 			Type = type ?? "",
 			Description = Str(prop, "description"),
+			// #8787: only false opts out; the server refuses any value that is not a boolean.
+			AutoSubmit = prop["x-sb-autosubmit"] is not JsonValue auto || !auto.TryGetValue<bool>(out var on) || on,
 		};
 		if (prop.ContainsKey("x-sb-widget"))
 		{
@@ -389,6 +391,36 @@ public static class TaskForm
 		return code.Length > 0 && Kinds.TryGetValue(code[0], out var kind) && Code.IsMatch(code) && kinds.Contains(kind);
 	}
 
+	/// <summary>
+	/// #8787 — whether a read or a photo that matched <paramref name="field"/> sends the answer by
+	/// itself, as the web's <c>lib/scanAutoSend.ts</c> <c>autoSends</c>: the field does not opt out
+	/// (<c>x-sb-autosubmit</c> false), the form has no confirm (that is its own send button), and
+	/// with the read in <paramref name="values"/> the phone's own check finds nothing.
+	/// </summary>
+	public static bool AutoSends(IReadOnlyList<FieldSpec> fields, IReadOnlyDictionary<string, JsonNode?> values, FieldSpec field) =>
+		field.AutoSubmit && fields.All(f => f.Kind != ControlKind.Confirm) && Check(fields, values).Count == 0;
+
+	/// <summary>
+	/// #8787 — what a tag or code-photo read (<c>task-scan</c>'s answer) does: it fills the field
+	/// (a code that names a row the field takes), it opens the spool picker (any other read, in a
+	/// field that takes spools: no code, an unknown or unbound tag, a place for a spool field), or
+	/// it only says why it does not fit.
+	/// </summary>
+	public static ReadOutcome OutcomeOf(ScanResult result, JsonObject? expects) =>
+		result is { Code: not null, Fits: true } ? ReadOutcome.Match : TakesSpools(expects) ? ReadOutcome.Picker : ReadOutcome.Refuse;
+
+	/// <summary>The spool picker's search for a read with no match: the code it named (<c>L-29</c>), else nothing.</summary>
+	public static string PickerSearch(ScanResult result) => result.Code ?? "";
+
+	/// <summary>Whether a field that expects <paramref name="expects"/> takes a spool: it names no kind or code, the spool kind, or a spool's code.</summary>
+	public static bool TakesSpools(JsonObject? expects)
+	{
+		var codes = (expects?["codes"] as JsonArray ?? []).Select(c => CanonicalCode(ChoiceText(c))).ToList();
+		var kinds = (expects?["kinds"] as JsonArray ?? []).Select(ChoiceText).ToList();
+		if (codes.Count == 0 && kinds.Count == 0) return true;
+		return kinds.Contains("spool") || codes.Any(c => c.StartsWith("S-", StringComparison.Ordinal) && Code.IsMatch(c));
+	}
+
 	/// <summary>The send button's text: a form of one confirm is that one large button (spec §6.4).</summary>
 	public static string SendText(IReadOnlyList<FieldSpec> fields) =>
 		fields is [{ Kind: ControlKind.Confirm } only] ? only.Label : "Send";
@@ -413,9 +445,14 @@ public sealed record FieldSpec(string Name, string Label, ControlKind Kind, bool
 	/// <summary>A <see cref="ControlKind.Lines"/> field's item type.</summary>
 	public string? ItemType { get; init; }
 	public string? Description { get; init; }
+	/// <summary>#8787 — false when <c>x-sb-autosubmit</c> is false: a matching read waits for Send.</summary>
+	public bool AutoSubmit { get; init; } = true;
 	/// <summary>A choice's options as its buttons show them.</summary>
 	public string[]? Options => Enum?.Select(TaskForm.ChoiceText).ToArray();
 }
+
+/// <summary>#8787 — what a read does: fill the field, open the spool picker, or only say why it does not fit.</summary>
+public enum ReadOutcome { Match, Picker, Refuse }
 
 /// <summary>What a scan or a code photo named.</summary>
 public sealed record ScanResult(string? Code, string? Name, string? Kind, bool Fits);

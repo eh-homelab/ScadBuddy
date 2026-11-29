@@ -33,7 +33,6 @@ from scadbuddy.api.inventory import (
     IdempotencyKey,
     codes,
     forward,
-    run,
     write_codes,
 )
 from scadbuddy.inventory.component import InventoryDep
@@ -236,7 +235,10 @@ async def recost_lot(
     by = current_actor()
     key = operation_key(by, idempotency_key)
     try:
-        answer = await run(lambda: orders.lifecycle.recost_lot(lot_id, by, request_key=key))
+        # The wait for the workflow runs on the event loop, not in a worker thread (#8795).
+        answer = await orders.lifecycle.stock(
+            lambda: orders.lifecycle.recost_lot_call(lot_id, by, request_key=key)
+        )
     except WorkflowRefused as refused:
         raise passed_through(int(refused.problem.get("status") or 409), refused.problem) from None
     if isinstance(answer, WorkflowAccepted):

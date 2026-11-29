@@ -102,37 +102,20 @@ backends and the printer row chose it (`printers/hot_path.py`, `print_run.run_pa
 - `native`: the LAN. If the run would not go over the LAN, the check and the run refuse it
   (`print_run.LAN_PATH_REFUSAL`, 422). They never send it through Bambuddy instead.
 
-The LAN start (`printers/lan.py` `project_file_command`, line 173) has no field for
-`bed_levelling`, `nozzle_offset_cali` or `vibration_cali`, so the printer applies its own
-default. It always sends `flow_cali: false` (`lan_models.ProjectFile.flow_cali`, which
-`print_activities._command` never sets). So a native run refuses only a value the LAN
-cannot honour, with a 422 (`options.lan_calibration_refusal`, `LAN_CALIBRATIONS`):
-`flow_cali` `"on"` or `"auto"`, `bed_levelling` or `nozzle_offset_cali` `"on"` or `"off"`,
-and `vibration_cali` either way (a plain bool, with no "the printer decides"). What the
-LAN does passes: `flow_cali` `"off"`, and `"auto"` for bed levelling and nozzle offset.
-The dialog offers only those values on a native route, with a hint. Before #5352 the LAN
-start dropped them without a word. `timelapse` and `layer_inspect` are LAN fields and still pass. A remembered option
-(global, printer or model scope) is not judged: it stays a Bambuddy queue option, as
-before. The refusal is in `prepare_run`, in the dialog's check (`check_print`,
-`asked_path_refusal`) and in the run's `print_check` activity, before anything is
-recorded.
-
-The refusal's problem type is `options.LAN_CALIBRATION_PROBLEM` (#5602). Its extension
-`bambuddy_linked` says whether the row links a Bambuddy printer
-(`print_run.lan_calibration_problem`). Its text names the Settings > Printers control,
-which the dialog shows as it is. For a caller of the API or the agent, on a row that links
-a Bambuddy printer, the print route adds one sentence, `LAN_CALIBRATION_API_HINT`: send
-`path: "bambuddy"` for this one print (`api/printing.py` `_answered`). A row that links
-none refuses that path too (`_not_on_bambuddy`), so its refusal names no path. The route
-tells the two callers apart with `asked_by_api`: an agent's call names its author
-(`core/authorship.py`), and the page sends `X-ScadBuddy-Request: 1` on every request
-(`frontend/src/lib/requestHeader.ts`). An order print's routes record that as the
-operation's `api`, because the print starts later, with no request. The background slice
-keeps the plain text. When the route turns native, the dialog shows which values it
-cleared ("Flow calibration On was cleared: the LAN cannot set it."). If the user then
-picks another printer that is not native, each value comes back, unless the user set that
-option again in the meantime. The same printer that reads as not native for a moment
-puts nothing back (`frontend/src/lib/useLanCleared.ts`). A flow's
+The LAN start (`printers/lan.py` `project_file_command`) sends all four calibrations
+(#8725). Each value is the request's `options`, else the remembered choice (global,
+printer or model scope, #6219), else Bambuddy's default (`options.BAMBUDDY_DEFAULTS`):
+bed levelling, flow dynamics and nozzle offset `"auto"`, vibration on
+(`options.lan_calibrations`). `auto` lets the printer decide whether it runs a step; `on`
+runs it on every print. The keys are the ones that Bambuddy's `start_print` sends
+(`lan.calibration_fields`, which cites them): a three-way option is a bool that is true only
+for `on` plus an int (off 0, on 1, auto 2): `bed_leveling` with `auto_bed_leveling`,
+`flow_cali` with `extrude_cali_flag` (and `extrude_cali_manual_mode` 0); `nozzle_offset_cali`
+is the int alone, 0 on a printer with one nozzle; `vibration_cali` is a bool. They are not
+yet measured on the H2C. Before #8725 the LAN start sent `flow_cali: false` and no other
+calibration key, and a native run refused (422) any other value; the dialog offered only
+the LAN's values. Now no route refuses a calibration, and the dialog offers every value on
+every route. `timelapse` and `layer_inspect` are LAN fields too. A flow's
 approval line for a `path: "native"` call on a printer that prints through Bambuddy
 says "Refused" (`flows/print_binding.py` `bind_call`).
 
@@ -203,9 +186,12 @@ spool for gets a `trays` question. Its `candidates` name rows of the answer's `s
   `CLOSE_COLOUR`, most filament first and empty last (`bambuddy/trays.py`
   `close_spools`, shared with the Bambuddy path's `unknown_trays`). A tray with none is
   not asked about, because it is a choice of its own already.
-- Shelf rows are never print choices. That is why they are not in `spools`, which
-  `suggest`, `check` and the resolver match a plan against. Their `spool_id` is
-  positional and valid within that one answer only. "Yes" links the row by its
+- The rows of `shelf` serve the tray questions. Since #8683 the same SB spools are print
+  choices too: `spools` lists them after the printer's trays, those in another printer
+  first, then the shelf (`bambuddy/trays.py` `other_options`), each under its SB number. A
+  run maps each to the tray of this printer that holds it at the start; with
+  `force_colour_match` on it waits for one no tray holds (below), and off it is refused
+  with a 422 that names the spool. "Yes" links the row by its
   `physical_spool_id`, else one of its `records` (`{provider, record_id}`), through
   `PUT /api/v1/printers/{id}/trays/{ams_id}/{tray_id}/spool` (`api/tray_spools.py`).
   That wrote `tray_spool_links` and nothing in any provider (the table was dropped in #6348; a tray link is a filament tray place now, #6262).
@@ -231,6 +217,21 @@ own 3MF parser produces:
   still send `force_colour_match: false`. The dialog's spool step shows it as "Wait for
   the right colour", remembered with the spools per model or library file
   (`ModelPrintChoices.force_colour_match`; none remembered reads as on).
+  A native (LAN) run honours the flag too (#8683; before it, a LAN run never read it). On,
+  a run whose chosen SB spool is in no tray of the printer, or whose planned tray no
+  longer holds the planned colour, succeeds queued (`PrintRunResult.lan_awaiting_spools`):
+  its `PrintLanSequence` reads the trays before each start (`lan_spools`), waits until a
+  tray holds each chosen spool, then maps that tray, so `ams_mapping` gets tray ids only.
+  The run strip (`LanRunControls`) and "Needs you" (`GET /filament/spools?awaited=true`)
+  say which spool to load and where it is; Stop ends the wait. Off, the run maps each slot
+  to the tray it planned, or is refused with a 422 that names a chosen spool in no tray.
+  At a start a slot takes only a tray that feeds the nozzle the slice prints it from (the
+  side the 3MF's `filament_map` states, `PlannedRun.nozzle_plan`); a same-colour fallback
+  does too. A spool or colour on the other side counts as not loaded: on, the run waits
+  and says "… into the left AMS"; off, the 422 names the side. With the Filament Track
+  Switch every tray counts. The run never slices again for the other side: a new slice
+  would change the file the check and an order's quote were made on (the owner's decision
+  of 2026-11-29 on #8683).
 - `required_filament_types`: the materials of the chosen spools.
 
 For the slice itself, a spool names its own preset (`slicer_filament`, e.g. `GFG00`),

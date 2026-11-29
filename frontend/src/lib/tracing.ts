@@ -13,6 +13,7 @@ import {
   type Sampler,
   type SpanLimits,
 } from '@opentelemetry/sdk-trace'
+import { sendKeptFailures } from './frontendFailures'
 import { RELAY_PATH, RelayExporter } from './relayExporter'
 import { TRACER_NAME } from './traceAction'
 import { ScrubbingSpanExporter } from './traceScrub'
@@ -114,6 +115,8 @@ export function startTracing(): () => Promise<void> {
   context.setGlobalContextManager(new StackContextManager().enable())
   propagation.setGlobalPropagator(new W3CTraceContextPropagator())
   trace.setGlobalTracerProvider(provider)
+  // #8684: the failures from before the SDK loaded, or from the page this one reloaded.
+  sendKeptFailures()
   const unload = registerInstrumentations({
     tracerProvider: provider,
     instrumentations: [

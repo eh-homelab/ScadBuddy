@@ -1,0 +1,77 @@
+import { useState } from 'react'
+import { ApiError } from '../../api/client'
+import { codeScanFromDevice, tagReadFromDevice, type Device, type DeviceMethod } from '../../api/devices'
+import type { TagReadResult } from '../../api/filament'
+import type { CodeScan } from '../../api/scan'
+import type { CallEnd } from './DeviceCall'
+import { LIST_POLL_MS, PAIRING_POLL_MS, usePolledDevices } from './useDevices'
+
+/**
+ * #7905, #8758 — what the Scan page's "Use my phone" and the spool picker's phone row share:
+ * the person's phones that can take a read now, and the decode of a call's read.
+ */
+
+/** A phone call's read, decoded: a tag read, the codes a photo holds, or why there is none. */
+export type Decoded = { kind: 'tag'; result: TagReadResult } | { kind: 'codes'; scan: CodeScan } | { kind: 'failed'; message: string }
+
+/** Why the code decoder read nothing, by its `error` (#8155). */
+export const SCAN_ERROR: Record<string, string> = {
+  image_unreadable: 'ScadBuddy could not open the photo as an image. Try again.',
+  image_too_large: 'The photo is too large to decode. Try again.',
+}
+
+/** The sentence for a code scan with no code in it. */
+export function noCodeText(error: string | null): string {
+  if (!error) return 'The photo has no code that ScadBuddy can read. Try again.'
+  return SCAN_ERROR[error] ?? `ScadBuddy could not decode the photo (${error}). Try again.`
+}
+
+/**
+ * The read of a call that ended: the tag decoder (`POST /filament/tags/reads`) for `nfc.read`,
+ * the code decoder (`POST /scan/codes`) for `code.scan`. Null when the call did not finish
+ * (`DeviceCall` says why itself).
+ */
+export async function decodeDeviceRead(method: DeviceMethod, end: CallEnd): Promise<Decoded | null> {
+  if (end.outcome !== 'done') return null
+  const readId = end.result?.read_id
+  if (!readId) return { kind: 'failed', message: 'The phone finished but stored no read, so there is nothing to open. Try again.' }
+  try {
+    if (method === 'nfc.read') return { kind: 'tag', result: await tagReadFromDevice(readId) }
+    return { kind: 'codes', scan: await codeScanFromDevice(readId) }
+  } catch (cause) {
+    return { kind: 'failed', message: `The phone read it, but ScadBuddy could not decode the read: ${cause instanceof Error ? cause.message : String(cause)}` }
+  }
+}
+
+/** "Pixel 8 is offline", "Pixel 8, Old phone are online with the app behind". */
+export function awayText(away: readonly Device[], behind: boolean): string {
+  return `${away.map((one) => one.name).join(', ')} ${away.length === 1 ? 'is' : 'are'} ${behind ? 'online with the app behind' : 'offline'}`
+}
+
+/**
+ * The person's phones for `methods`, read now and polled (fast while a pairing code shows).
+ * `hidden` while the list is not read yet, and where core does not serve the devices routes
+ * (404). A call goes only to a phone whose app is in front (#8574): those are `usable`, and
+ * `device` is the chosen one (the first by default). `away` are the paired phones that could
+ * read once their app is open; `behind` says they are all online with the app behind.
+ */
+export function usePhones(methods: readonly DeviceMethod[]) {
+  const [pairingOpen, setPairingOpen] = useState(false)
+  const devices = usePolledDevices(pairingOpen ? PAIRING_POLL_MS : LIST_POLL_MS)
+  const [chosen, setChosen] = useState<string | null>(null)
+  const missing = devices.error instanceof ApiError && devices.error.status === 404
+  const list = devices.data ?? []
+  const able = (one: Device) => methods.some((method) => one.capabilities.includes(method))
+  const usable = list.filter((one) => one.in_front && able(one))
+  const away = list.filter((one) => !one.in_front && able(one))
+  return {
+    hidden: missing || !devices.data,
+    devices: devices.data,
+    usable,
+    device: usable.find((one) => one.id === chosen) ?? usable[0],
+    choose: setChosen,
+    away,
+    behind: away.length > 0 && away.every((one) => one.online),
+    setPairingOpen,
+  }
+}

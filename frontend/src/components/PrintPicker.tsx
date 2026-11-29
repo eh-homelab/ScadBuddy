@@ -58,7 +58,6 @@ import { printChoicesOf, sliceOverrides } from '../lib/printChoices'
 import { sentOverrides } from '../lib/processOverrides'
 import { useProcessValues } from '../lib/useProcessValues'
 import { linkedRegistryPrinter, resolveOptions } from '../lib/printOptions'
-import { useLanCleared } from '../lib/useLanCleared'
 import {
   attachPrintToProject,
   optionsSubject,
@@ -89,7 +88,7 @@ import { NozzleStep } from './print/NozzleStep'
 import { PartSettingsDisclosure } from './print/PartSettingsDisclosure'
 import { PreviewPane } from './print/PreviewPane'
 import { TrayQuestion } from './print/TrayQuestion'
-import { linkKey, linkOf, useDeclinedTrays } from '../lib/trays'
+import { linkKey, linkOf, spoolIdOf, useDeclinedTrays } from '../lib/trays'
 import { PrintVerdict } from './print/PrintVerdict'
 import { PlatePreviewDialog } from './print/PlatePreviewDialog'
 import { PlatesToPrint } from './print/PlatesToPrint'
@@ -660,14 +659,6 @@ export function PrintPicker({
   const [remembered, setRemembered] = useState<PrintOptionsState | null>(null)
   /** #88 — this print's overrides, all but `quantity`, which is `copies`. */
   const [options, setOptions] = useState<PrintOptions>({})
-  // #5352, #5602 — what the LAN cannot set is dropped on a native route, named in a
-  // notice and put back on another printer (`useLanCleared`).
-  const { notice: lanClearedText, clear: clearLanCleared } = useLanCleared(
-    native,
-    `${registryPrinter ?? ''}:${printerId ?? ''}`,
-    options,
-    setOptions,
-  )
   /** The options this print sends: a Queue's start waits for a hand, unless unticked (#2288). */
   // Memoised: it is a dependency of the run and of the background analysis.
   // Seeded only while it was never chosen. `null` is the user handing it back to the
@@ -1123,11 +1114,10 @@ export function PrintPicker({
   useEffect(() => {
     if (carry.get()) return
     setOptions({})
-    clearLanCleared()
     setSupports(null)
     setPrimeTower(null)
     resetProfiles()
-  }, [currentKey, carry, resetProfiles, clearLanCleared])
+  }, [currentKey, carry, resetProfiles])
 
   /** Re-arrange the output in view; `backfill` (confirmed by the user) re-renders it first. */
   async function rearrange(backfill: boolean) {
@@ -1404,6 +1394,18 @@ export function PrintPicker({
     () => (filaments?.shelf ?? []).filter((spool) => !claimed?.links.includes(linkKey(linkOf(spool)) ?? '')),
     [filaments, claimed],
   )
+  /**
+   * #8703 — the SB spools a tray holds now (a loaded row of the read, or a link a question
+   * just made): a tray question's "Find another spool" refuses them.
+   */
+  const heldSpools = useMemo(
+    () =>
+      new Set([
+        ...(filaments?.spools ?? []).flatMap((spool) => (spool.loaded && spool.sb_spool_id ? [spool.sb_spool_id] : [])),
+        ...(claimed?.links ?? []).map(spoolIdOf),
+      ]),
+    [filaments, claimed],
+  )
   function claim(tray: UnknownTray, link: TraySpoolLink | undefined) {
     const key = linkKey(link ?? null)
     if (key && filaments) {
@@ -1562,7 +1564,6 @@ export function PrintPicker({
       changeQuality({ tier: seedChoices.tier ?? null, processName: seedChoices.process_name ?? null })
     }
     setOptions(seed.options ?? {})
-    clearLanCleared()
     if (seed.copies !== undefined && seed.copies !== null) setCopies(seed.copies)
     // A step's own seed is its sequence, Default included; another step's names one only
     // when it has one, and otherwise leaves the subject's remembered one (#4970).
@@ -1610,7 +1611,6 @@ export function PrintPicker({
     setPartSettings,
     setSeededParts,
     restoreProfiles,
-    clearLanCleared,
   ])
 
   /** #2672 — this step's run request, what the review lists, and what the check refuses. */
@@ -1732,7 +1732,6 @@ export function PrintPicker({
     // The page's project (#317) outlives the dialog; only its own copy is reset.
     setOwnProjectId(null)
     setOptions({})
-    clearLanCleared()
     setSupports(null)
     setPrimeTower(null)
     filamentProfiles.reset()
@@ -2227,6 +2226,7 @@ export function PrintPicker({
                         tray={tray}
                         // A native question's candidates are the shelf's (#4506); Bambuddy's, the inventory's.
                         spools={nativeRow ? openShelf : (filaments?.spools ?? [])}
+                        held={heldSpools}
                         onAssigned={(link) => claim(tray, link)}
                         onDecline={() => trays.decline(tray)}
                       />
@@ -2240,6 +2240,15 @@ export function PrintPicker({
                       offeredTrays={trays.offered}
                       gramsStale={slicedForSlots !== null && previewSlice.stale}
                       showMissing={missingShown}
+                      // #8703 — a spool restored, or made from a tag, in "Find another spool":
+                      // read the choices again, and carry the plan with it in that slot.
+                      onReread={(slotId, spoolNumber) => {
+                        carry.set({
+                          plan: [...plan.filter((choice) => choice.slot_id !== slotId), { slot_id: slotId, spool_id: spoolNumber }],
+                          ready: false,
+                        })
+                        picker.reload()
+                      }}
                       slotExtra={
                         takesParts
                           ? (slotId) => (
@@ -2262,9 +2271,9 @@ export function PrintPicker({
                       }
                     />
                   )}
-                  {/* #6218: a native LAN run maps its trays itself and never reads the flag. */}
-                  {filaments && !native && (
-                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} />
+                  {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
+                  {filaments && (
+                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} native={native} />
                   )}
                   {partsUnquoted && (
                     <p className="text-sm text-muted-foreground" role="status" data-testid="part-settings-unquoted">
@@ -2474,11 +2483,6 @@ export function PrintPicker({
                     </p>
                   )}
 
-                  {!handing && lanClearedText !== null && (
-                    <p className="text-sm text-muted-foreground" role="status" data-testid="print-lan-cleared">
-                      {lanClearedText}
-                    </p>
-                  )}
                   {/* #3635 — Simple mode shows no Options, but never hides a remembered
                       one that holds the job. */}
                   {!handing && !picker.advanced && (
@@ -2488,7 +2492,6 @@ export function PrintPicker({
                       subject={subject}
                       printerId={printerId}
                       registryPrinter={registryPrinter}
-                      native={native}
                       value={sentOptions}
                       toRemember={rememberOptions}
                       onChange={editOptions}
@@ -2582,7 +2585,6 @@ export function PrintPicker({
                             subject={subject}
                             printerId={printerId}
                             registryPrinter={registryPrinter}
-                            native={native}
                             value={copies === null ? sentOptions : { ...sentOptions, quantity: copies }}
                             toRemember={copies === null ? rememberOptions : { ...rememberOptions, quantity: copies }}
                             onChange={({ quantity, ...rest }) => {

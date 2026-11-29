@@ -101,7 +101,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " holds a print whose plate must be cleared, nothing is sent: the print waits in"
             " ScadBuddy's queue (the Prints page) and starts once the printer has finished and"
             " someone says the plate is clear. Off, the print is sent at once, and a busy"
-            " printer refuses it. A run keeps the setting it started with.",
+            " printer refuses it. A run keeps the setting it started with. A print that"
+            " waited for its spools to be loaded reads the printer again before it starts,"
+            " whatever this says, so it never replaces a print started meanwhile.",
         ),
         # -- Print watcher -------------------------------------------------------------
         "print_auto_import": SettingDoc(
@@ -1046,6 +1048,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " rendered pieces and other blobs on the S3 store. Unset, the data"
             " volume's blobs folder. A node-local folder, such as an emptyDir, keeps them off"
             " a shared volume. Ignored on the local store, where that folder is the store.",
+        ),
+        "render_blob_uploads": SettingDoc(
+            "Render worker uploads",
+            "How a render worker stores the pieces and outputs it renders. api sends them"
+            " through core's blob uploads, and uses the store's keys only for a blob those"
+            " do not take. direct uses the store's keys for every blob, as before. Only a"
+            " render worker reads it.",
         ),
         "storefront_public_url": SettingDoc(
             "Storefront URL",

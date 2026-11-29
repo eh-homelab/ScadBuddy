@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronDownIcon } from 'lucide-react'
+import type { Spool } from '../api/filament'
 import type { FilamentOptions, FilamentWarning, SlotChoice, SlotNeed, SpoolOption } from '../api/types'
 import {
   NO_FILTERS,
@@ -19,6 +21,9 @@ import {
   warningsFor,
   type SpoolFilters,
 } from '../lib/filaments'
+import { spoolCode } from '../lib/homeReturns'
+import { restoreSpool } from '../lib/spoolRestore'
+import { useLatest } from '../lib/useLatest'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -29,10 +34,12 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
+import { IdentifySpool } from './filament/IdentifySpool'
 import { NeedsTypeBadge } from './filament/NeedsTypeBadge'
 import { SpoolNumberLink } from './filament/SpoolNumberLink'
 import { RgbaSwatch } from './filament/RgbaSwatch'
 import { Swatch } from './print/Swatch'
+import { Spinner } from './ui/spinner'
 
 /**
  * Which spool prints each plate slot (#87).
@@ -232,7 +239,7 @@ function SpoolChip({
 }: {
   spool: SpoolOption
   grams?: boolean
-  size?: 'sm' | 'md'
+  size?: 'sm' | 'md' | 'row'
 }) {
   return (
     <RgbaSwatch
@@ -280,12 +287,15 @@ function SpoolTile({
   showSides: boolean
   matches: boolean
 }) {
-  const name = colourName(spool, trays)
+  // #8683 — on a native run only this printer's trays are drawn as trays; the SB spools
+  // after them are drawn as on Bambuddy's path, with where each is.
+  const tray = trays && spool.tray_only === true
+  const name = colourName(spool, tray)
   const code = trayCode(spool)
-  const left = remaining(spool, trays)
-  const where = trays ? null : loadedLabel(spool, printerId)
-  const away = !trays && spool.loaded && printerId != null && spool.loaded.printer_id !== printerId
-  const said = trays ? trayChoiceLabel(spool) : [spoolLabel(spool), where].filter(Boolean).join(', ')
+  const left = remaining(spool, tray)
+  const where = tray ? null : loadedLabel(spool, printerId)
+  const away = !tray && spool.loaded && printerId != null && spool.loaded.printer_id !== printerId
+  const said = tray ? trayChoiceLabel(spool) : [spoolLabel(spool), where].filter(Boolean).join(', ')
   const label = [said, left === '—' ? 'amount left unknown' : `${left} left`, usedBy ? `used by slot ${usedBy}` : null]
     .filter(Boolean)
     .join(', ')
@@ -306,11 +316,11 @@ function SpoolTile({
         className="absolute inset-0 aspect-auto size-full rounded-md border-0 opacity-0 after:hidden"
       />
       <span className="flex min-w-0 items-center gap-2">
-        <SpoolChip spool={spool} grams size="md" />
+        <SpoolChip spool={spool} grams size="row" />
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate font-medium', matches || checked ? 'text-foreground' : '')}>{name}</span>
           <span className="block truncate text-[11px] text-muted-foreground">
-            {[spool.material, trays ? null : spool.brand].filter(Boolean).join(' · ')}
+            {[spool.material, tray ? null : spool.brand].filter(Boolean).join(' · ')}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
@@ -335,6 +345,120 @@ function SpoolTile({
   )
 }
 
+/**
+ * #8703 — "Find another spool" under an open slot: the shared spool picker (#8699), for a
+ * spool the grid does not show at once (a tag tap, a label code, or a search). The slot
+ * still takes only a spool the plan can use: `narrow` keeps the SB spools of `offered`, and a
+ * tag or code that names another one is refused with the reason. With `onReread` (Bambuddy's
+ * path, where the options list every unarchived spool), an archived spool is restored and a
+ * spool newer than the read (one made from a tag) is used: the dialog reads its choices again
+ * with that spool in this slot.
+ */
+function SlotFinder({
+  slotId,
+  offered,
+  trays,
+  onChoose,
+  onReread,
+}: {
+  slotId: number
+  offered: readonly SpoolOption[]
+  trays: boolean
+  onChoose: (spoolId: number) => void
+  onReread?: (slotId: number, spoolNumber: number) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [archived, setArchived] = useState<Spool | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const id = useId()
+  const allowArchived = !trays && onReread !== undefined
+  const idsKey = offered.flatMap((spool) => (spool.sb_spool_id ? [spool.sb_spool_id] : [])).join(',')
+  const narrow = useMemo(() => {
+    const keep = new Set(idsKey.split(','))
+    return (spool: Spool) => keep.has(spool.id) || (allowArchived && spool.archived_at != null)
+  }, [idsKey, allowArchived])
+  // The picker gets one stable callback; it reads the latest options through the ref.
+  const latest = useLatest({ offered, trays, onChoose, onReread, slotId })
+  const identified = useCallback(
+    (spool: Spool | null) => {
+      setArchived(null)
+      setError(null)
+      if (spool === null) return
+      const now = latest.current
+      const option = now.offered.find((one) => one.sb_spool_id === spool.id)
+      if (option && spool.archived_at == null) return now.onChoose(option.spool_id)
+      if (spool.archived_at != null && now.onReread && !now.trays) return setArchived(spool)
+      if (now.trays) return setError(`${spoolCode(spool)} is in no tray of this printer. Load it into a tray, or pick a spool that is loaded.`)
+      // Newer than the options read (a spool made from a tag): read them again with it.
+      if (now.onReread) return now.onReread(now.slotId, spool.number)
+      setError(`This print does not offer ${spoolCode(spool)}.`)
+    },
+    [latest],
+  )
+
+  // A restore that ends after the finder unmounted, or moved to another slot, does nothing.
+  const restoreRun = useRef(0)
+  useEffect(() => {
+    restoreRun.current += 1
+    setBusy(false)
+    return () => {
+      restoreRun.current += 1
+    }
+  }, [slotId])
+
+  async function restore(spool: Spool) {
+    const run = ++restoreRun.current
+    setBusy(true)
+    setError(null)
+    const failed = await restoreSpool(spool.id)
+    if (run !== restoreRun.current) return
+    setBusy(false)
+    if (failed !== null) return setError(failed)
+    setArchived(null)
+    onReread?.(slotId, spool.number)
+  }
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        className="h-auto self-start px-1.5 py-1 text-xs"
+        aria-expanded={open}
+        aria-controls={`${id}-finder`}
+        onClick={() => setOpen(!open)}
+        data-testid={`find-spool-${slotId}`}
+      >
+        <ChevronDownIcon aria-hidden="true" className={open ? 'rotate-180 transition-transform' : 'transition-transform'} />
+        Find another spool
+      </Button>
+      {open && (
+        <div id={`${id}-finder`} className="flex min-w-0 flex-col gap-2 border-l-2 pl-3">
+          <IdentifySpool onIdentified={identified} allowArchived={allowArchived} narrow={narrow} />
+          {archived && (
+            <div className="flex flex-wrap items-center gap-2 text-[13px]" role="status">
+              <span>
+                <span className="font-medium">{spoolCode(archived)}</span> is archived. Restore it to use it for slot {slotId}.
+              </span>
+              <Button type="button" size="sm" disabled={busy} onClick={() => void restore(archived)}>
+                {busy && <Spinner />}
+                Restore and use
+              </Button>
+            </div>
+          )}
+          {error && (
+            <p role="alert" className="text-[13px] text-warn">
+              {error}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface Props {
   options: FilamentOptions
   plan: SlotChoice[]
@@ -356,6 +480,12 @@ interface Props {
    * act too, and shows it for a slot the reset leaves empty.
    */
   showMissing?: boolean
+  /**
+   * #8703 — read the dialog's choices again, with spool number `spoolNumber` in slot
+   * `slotId` and every other pick kept: after "Find another spool" restored an archived
+   * spool, or named one newer than the options. Bambuddy's path only.
+   */
+  onReread?: (slotId: number, spoolNumber: number) => void
 }
 
 export function FilamentPicker({
@@ -367,6 +497,7 @@ export function FilamentPicker({
   gramsStale = false,
   slotExtra,
   showMissing = false,
+  onReread,
 }: Props) {
   const [filters, setFilters] = useState<SpoolFilters>(NO_FILTERS)
   // The printer, file and slots a reset was pressed for: another one is a new start (#6885
@@ -391,17 +522,18 @@ export function FilamentPicker({
     })
 
   /**
-   * #3818 — a native run's choices are the printer's loaded trays (plan 2026-10-18 D1):
-   * every one a choice of its own, naming the SB spool it holds (#6262). A shelf spool
-   * (loaded nowhere) is only for linking, in the tray question, never a print choice.
+   * #3818 — a native run's choices start with the printer's loaded trays (plan 2026-10-18
+   * D1), every one a choice of its own, naming the SB spool it holds (#6262). The SB spools
+   * no tray of it holds follow (#8683): those in another printer, then the shelf. A run
+   * that chooses one waits for it to be loaded, with "Force colour match" on.
    */
   const trays = fromTrays(options)
-  const spools = (options.spools ?? []).filter((spool) =>
-    trays
-      ? spool.loaded !== null && spool.loaded !== undefined
-      : !spool.tray_only ||
-        offeredTrays?.has(spool.spool_id) ||
-        plan.some((choice) => choice.spool_id === spool.spool_id),
+  const spools = (options.spools ?? []).filter(
+    (spool) =>
+      trays ||
+      !spool.tray_only ||
+      offeredTrays?.has(spool.spool_id) ||
+      plan.some((choice) => choice.spool_id === spool.spool_id),
   )
   const slots = options.slots ?? []
   const suggested = options.suggested ?? []
@@ -434,8 +566,8 @@ export function FilamentPicker({
   const isOpen = (slotId: number) => chosenFor(slotId) === null || opened.has(slotId)
   // The filters narrow the open lists; with every slot showing only its spool they
   // would filter nothing.
-  // A native run's trays are a few slots, not an inventory: nothing to filter (#3818).
-  const anyOpen = !trays && slots.some((slot) => isOpen(slot.slot_id))
+  // A native run offers the inventory after its trays (#8683), so it filters as well.
+  const anyOpen = slots.some((slot) => isOpen(slot.slot_id))
 
   return (
     <section className="space-y-3">
@@ -523,7 +655,7 @@ export function FilamentPicker({
         {slots.map((slot) => {
           const need = slotNeed(slot, copies)
           const chosen = chosenFor(slot.slot_id)
-          const matched = trays ? spools : filterSpools(spools, filters, need)
+          const matched = filterSpools(spools, filters, need)
           /**
            * The chosen spool is always on the list, even when the filters exclude it.
            * A radio group whose checked member is not rendered shows nothing selected,
@@ -537,7 +669,8 @@ export function FilamentPicker({
               ? matched
               : [...spools.filter((spool) => spool.spool_id === chosen), ...matched]
           const heading = `filament-slot-${slot.slot_id}-heading`
-          const reasons = chosenSpool ? choiceReasons(slot, chosenSpool, trays, plate) : []
+          const chosenTray = trays && chosenSpool?.tray_only === true
+          const reasons = chosenSpool ? choiceReasons(slot, chosenSpool, chosenTray, plate) : []
           return (
             // min-w-0: without it the slot grows to its widest row and runs off a phone's
             // screen (#944).
@@ -585,7 +718,7 @@ export function FilamentPicker({
                   >
                     <span aria-hidden="true">→</span>
                     <SpoolChip spool={chosenSpool} />
-                    prints in {colourName(chosenSpool, trays)}
+                    prints in {colourName(chosenSpool, chosenTray)}
                     {showSides && chosenSpool.side && (
                       <SideBadge side={chosenSpool.side} testId={`slot-side-${slot.slot_id}`} />
                     )}
@@ -608,7 +741,7 @@ export function FilamentPicker({
                   aria-labelledby={heading}
                   value={chosen === null ? '' : String(chosen)}
                   onValueChange={(next) => choose(slot.slot_id, Number(next))}
-                  className={cn('flex flex-wrap items-start gap-x-4 gap-y-2.5', !trays && listOpen && 'max-h-96 overflow-y-auto pr-1')}
+                  className={cn('flex flex-wrap items-start gap-x-4 gap-y-2.5', listOpen && 'max-h-96 overflow-y-auto pr-1')}
                 >
                   {/* Closed, the chosen tile stays in the group it has when open, its heading
                       hidden: the same keys keep the same tile, so the focus and the radio
@@ -660,6 +793,16 @@ export function FilamentPicker({
                 >
                   {listOpen ? 'Done' : 'Change'}
                 </Button>
+              )}
+
+              {listOpen && (
+                <SlotFinder
+                  slotId={slot.slot_id}
+                  offered={spools}
+                  trays={trays}
+                  onChoose={(spoolId) => choose(slot.slot_id, spoolId)}
+                  onReread={trays ? undefined : onReread}
+                />
               )}
 
               <WarningList warnings={warningsFor(warnings, slot.slot_id)} testId={`filament-warnings-${slot.slot_id}`} />

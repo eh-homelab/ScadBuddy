@@ -54,9 +54,9 @@ def blob_key(file_id: int) -> str:
     return f"library-file-{file_id}"
 
 
-def _naive_utc(at: datetime) -> datetime:
-    """Bambuddy's times are naive UTC (`LibraryListRow.created_at`); so are these."""
-    return at.astimezone(UTC).replace(tzinfo=None)
+def _utc(at: datetime) -> datetime:
+    """A time in UTC, as the Bambuddy models hold theirs (`BambuddyModel`, #8654)."""
+    return at.astimezone(UTC)
 
 
 def _media_type(name: str, file_type: str) -> str:
@@ -165,7 +165,7 @@ def _shaped_folders(
             parent_id=folder.parent_id,
             file_count=files.count if files else 0,
             project_id=None,
-            latest_activity_at=_naive_utc(files.latest) if files else None,
+            latest_activity_at=_utc(files.latest) if files else None,
             children=[shaped(c) for c in children.get(folder.id, [])],
         )
 
@@ -229,7 +229,7 @@ class NativeLibrary:
                 file_size=f.size,
                 thumbnail_path=THUMBNAIL_MARKER if f.has_thumbnail else None,
                 print_count=0,
-                created_at=_naive_utc(f.created_at),
+                created_at=_utc(f.created_at),
                 is_external=False,
                 per_print=f.print_subject is not None,
                 file_hash=f.sha256,

@@ -268,10 +268,10 @@ async def listing_preview(
             404, "There is no such listing.", type_=f"{STOREFRONT_PROBLEMS}listing_not_found"
         )
     stream = await crud.listing_preview(listing_id, plate, visitor_id=visitor_id, client=client)
-    return _Relayed(stream, headers=_length(stream))
+    return Relayed(stream, headers=relayed_length(stream))
 
 
-def _length(stream: CrudStream) -> dict[str, str]:
+def relayed_length(stream: CrudStream) -> dict[str, str]:
     """The CRUD side's ``Content-Length``, when the body is sent as it was."""
     headers = stream.response.headers
     if "content-length" in headers and "content-encoding" not in headers:
@@ -312,8 +312,8 @@ async def variant_preview(
     if stream.response.status_code == 304:
         await stream.aclose()
         return Response(status_code=304, headers=headers)
-    headers.update(_length(stream))
-    return _Relayed(stream, headers=headers)
+    headers.update(relayed_length(stream))
+    return Relayed(stream, headers=headers)
 
 
 @visitor_router.get("/draft")
@@ -621,7 +621,7 @@ async def _read_spent(request: Request, allowance: UploadAllowance, key: str) ->
             allowance.spend(key)
 
 
-class _Relayed(StreamingResponse):
+class Relayed(StreamingResponse):
     """The CRUD side's stream, sent on as it comes, and closed when the send ends: done,
     failed or cancelled (a browser that went away), never left to the garbage
     collector."""
@@ -668,7 +668,7 @@ async def render_preview(
         "content-encoding" not in stream.response.headers
     ):
         headers["Content-Length"] = stream.response.headers["content-length"]
-    return _Relayed(stream, headers=headers)
+    return Relayed(stream, headers=headers)
 
 
 async def _relayed_preview(opening: Awaitable[CrudStream]) -> Response:
@@ -685,7 +685,7 @@ async def _relayed_preview(opening: Awaitable[CrudStream]) -> Response:
         "content-encoding" not in stream.response.headers
     ):
         headers["Content-Length"] = stream.response.headers["content-length"]
-    return _Relayed(stream, headers=headers, media_type=PREVIEW_HEADERS["Content-Type"])
+    return Relayed(stream, headers=headers, media_type=PREVIEW_HEADERS["Content-Type"])
 
 
 @visitor_router.get("/draft/sources/{source_id}/preview", response_class=Response)

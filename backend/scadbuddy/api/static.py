@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import os
+import re
 from pathlib import Path, PurePosixPath
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 
+import anyio
 from starlette.exceptions import HTTPException
 from starlette.responses import FileResponse, PlainTextResponse, Response
 from starlette.routing import Match
 from starlette.staticfiles import StaticFiles
 from starlette.types import Scope
+
+if TYPE_CHECKING:
+    from scadbuddy.store.frontend_assets import SharedAssets
 
 INDEX_NAME = "index.html"
 #: The public storefront page's entry (#5282). The bundle holds it, but only the storefront
@@ -28,6 +34,10 @@ IMMUTABLE = "public, max-age=31536000, immutable"
 #: browser caches ``index.html`` heuristically and, after a deploy, keeps asking for
 #: chunks that no longer exist (#395).
 REVALIDATE = "no-cache"
+#: A file name Vite writes under ``assets/`` (#8684): one path segment, never a dot file.
+#: The blob store's builds (`store/frontend_assets.py`) and the storefront edge's fallback
+#: to them (`storefront/static.py`) take no other name.
+ASSET_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._-]{0,200}$")
 
 
 def _is_asset(path: str) -> bool:
@@ -138,11 +148,25 @@ class SPAStaticFiles(StaticFiles):
 
     A miss under ``assets/`` is a real 404, never the fallback: a stale page asking for a
     chunk from an older build must fail as a missing script, not receive HTML (#395).
+    With ``shared`` (#8684), such a miss is first looked up among the other deployed builds'
+    files in the blob store (`store/frontend_assets.py`), so a rollout's mixed pods serve
+    every build's chunks.
     """
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, *, shared: SharedAssets | None = None) -> None:
         super().__init__(directory=directory, html=True)
         self.index = directory / INDEX_NAME
+        self.shared = shared
+
+    async def _shared_asset(self, path: str, scope: Scope) -> Response | None:
+        """Another build's ``assets/`` file, or None; a revalidation of it is a 304."""
+        parts = PurePosixPath(path).parts
+        if self.shared is None or len(parts) != 2:
+            return None
+        file = await self.shared.path(parts[1])
+        if file is None:
+            return None
+        return self.file_response(file, await anyio.to_thread.run_sync(os.stat, file), scope)
 
     async def get_response(self, path: str, scope: Scope) -> Response:
         if _is_api(path):
@@ -165,11 +189,11 @@ class SPAStaticFiles(StaticFiles):
             if error.status_code != 404 or not (asset or fallback):
                 raise
             if asset:
-                return _missing_asset()
+                return await self._shared_asset(path, scope) or _missing_asset()
             response = FileResponse(self.index)
         if response.status_code == 404:
             if asset:
-                return _missing_asset()
+                return await self._shared_asset(path, scope) or _missing_asset()
             if fallback:
                 response = FileResponse(self.index)
         response.headers["Content-Security-Policy"] = PAGE_CSP

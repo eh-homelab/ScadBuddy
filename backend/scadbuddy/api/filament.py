@@ -1274,7 +1274,11 @@ def _no_spool(spool_id: UUID) -> ApiError:
         "dry box (#7167: `home_asked_at` set when a spool that went into its tray from a "
         "live dry box came out of it, no place since, and the home still a live dry box); "
         "answer one "
-        "with `POST /filament/spools/{id}/move` and `answers`. `false` keeps the others."
+        "with `POST /filament/spools/{id}/move` and `answers`. `false` keeps the others. "
+        "`awaited=true` keeps only the spools a native print run waits for (#8683: its "
+        "`force_colour_match` is on and no tray of its printer holds the spool yet, "
+        "`PrintRunResult.lan_awaiting_spools`); loading one into a tray of that printer "
+        "starts the run. `false` keeps the others."
     ),
 )
 async def list_spools(
@@ -1282,12 +1286,14 @@ async def list_spools(
     include_archived: bool = False,
     needs_type: bool | None = None,
     awaiting_home: bool | None = None,
+    awaited: bool | None = None,
 ) -> list[m.Spool]:
     return await asyncio.to_thread(
         filament.spools.list,
         include_archived=include_archived,
         needs_type=needs_type,
         awaiting_home=awaiting_home,
+        awaited=awaited,
     )
 
 
@@ -3134,7 +3140,9 @@ async def delete_label_sheet(filament: FilamentDep, sheet_id: UUID) -> Response:
         "`hex` (`#RRGGBB`), `brand`, `location` (its place), `temps` (nozzle, "
         "`190\N{EN DASH}230 °C`), `weight` (label weight, `1000 g`), `note` (its first "
         "line), `added` (the day it was made, UTC); `qr` adds the QR code "
-        "`scadbuddy:spool:<id>`, and without it the text takes the QR code's room. The "
+        "`<label address>/x/S-<n>` (#8648, as the browser's label sheet writes it), or "
+        "`scadbuddy:spool:<id>` with no label address and no https public URL or an address "
+        "over 84 bytes; without `qr` the text takes the QR code's room. The "
         "lines that do not fit the label's height are left off from the bottom; a chosen "
         "number always stays. The default is `number`, `material`, "
         "`colour`, `brand` and `qr`. A place label always prints its code and name with the "

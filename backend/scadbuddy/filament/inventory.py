@@ -37,7 +37,13 @@ from psycopg_pool import ConnectionPool
 
 from scadbuddy.bambuddy.filaments import colour_distance
 from scadbuddy.bambuddy.models import PrinterStatus, SpoolAssignment
-from scadbuddy.bambuddy.trays import CLOSE_COLOUR, place_label, seen_trays, tray_label
+from scadbuddy.bambuddy.trays import (
+    CLOSE_COLOUR,
+    occupied_trays,
+    place_label,
+    seen_trays,
+    tray_label,
+)
 from scadbuddy.filament import models as m
 from scadbuddy.filament import tags
 from scadbuddy.filament.catalog import catalog_key, resolve_or_add
@@ -396,14 +402,16 @@ class FilamentInventory:
 
     def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
         """``seen`` (``printer_id``'s reported trays) with the SB spool each holds, and
-        the shelf. Every other registry printer's latest report is resolved too, so a
-        spool another printer holds is not on the shelf."""
+        the shelf. Every registry printer's latest report is resolved too, so a spool
+        another tray holds is not on the shelf: another printer's, or one of
+        ``printer_id``'s that ``seen`` leaves out (an untyped tray, #8668: the print
+        mapping's ``seen`` is `seen_trays`)."""
         with self._pool.connection() as conn:
             keys = _Keys(conn)
             own = [(tray, *self.holder_on(conn, printer_id, tray)) for tray in seen]
         held = {
             spool_id
-            for other, trays in self._others(printer_id)
+            for other, trays in self._others(printer_id, seen)
             for spool_id, _ in (keys.hold(other, tray) for tray in trays)
             if spool_id is not None
         }
@@ -761,7 +769,11 @@ class FilamentInventory:
         the tray's reading is the physical truth, and a spool has one tag. The old
         binding closes with ``reason='rebound'`` and a ``tag_unbound`` event.
 
-        `TrayNotFilledError` when ``seen`` is not that tray filled; `TrayTagClashError`
+        ``seen`` may have no material: an untyped tray holds a spool too (#8661, #8668).
+        The caller says the tray is filled (`occupied_trays`). The spool then takes the
+        no-material fingerprint, as the unknown-tray resolve gives it.
+
+        `TrayNotFilledError` when ``seen`` is another tray's reading; `TrayTagClashError`
         when either of the tray's tags is bound to another unarchived spool;
         `TagKeysClashError` when its two keys name two different tags; `LookupError` for
         no such printer, or no such unarchived spool.
@@ -773,7 +785,7 @@ class FilamentInventory:
         `LocationStore.move_on`, after its spool, as `LocationStore.move` does. The
         place's row is never locked ``FOR UPDATE`` here, which would invert that order. The
         tray's unknown row (#7143) is deleted last (`clear_on`), under the same locks."""
-        place = self.tray_place(printer_id, ams_id, tray_id, seen)
+        place = self.tray_place(printer_id, ams_id, tray_id, seen, typed=False)
         defaults = self._spools.defaults()
         with self._pool.connection() as conn, conn.transaction():
             self.link_on(conn, place, printer_id, ams_id, tray_id, spool_id, seen, actor=actor)
@@ -781,12 +793,21 @@ class FilamentInventory:
         assert linked is not None
         return linked
 
-    def tray_place(self, printer_id: UUID, ams_id: int, tray_id: int, seen: SeenTray) -> UUID:
+    def tray_place(
+        self,
+        printer_id: UUID,
+        ams_id: int,
+        tray_id: int,
+        seen: SeenTray,
+        *,
+        typed: bool = True,
+    ) -> UUID:
         """The tray's place, made when it has none (`LocationStore.ensure_ams`), for `link`
-        and `create_in_tray_on`. `TrayNotFilledError` when ``seen`` is not that tray
-        filled; `LookupError` for no such printer."""
+        and `create_in_tray_on`. `TrayNotFilledError` when ``seen`` is not that tray, or,
+        with ``typed`` (a spool made from the tray needs its material), when it has no
+        material; `LookupError` for no such printer."""
         material = (seen.material or "").strip()
-        if (seen.ams_id, seen.tray_id) != (ams_id, tray_id) or not material:
+        if (seen.ams_id, seen.tray_id) != (ams_id, tray_id) or (typed and not material):
             raise TrayNotFilledError()
         with self._pool.connection() as conn:
             printer = conn.execute(
@@ -967,16 +988,26 @@ class FilamentInventory:
             clear_on(conn, printer_id, tray.ams_id, tray.tray_id)
         return evicted
 
-    def _others(self, printer_id: UUID) -> list[tuple[UUID, list[SeenTray]]]:
-        """Every other registry printer's trays, as its latest stored report shows them."""
+    def _others(
+        self, printer_id: UUID, seen: Sequence[SeenTray]
+    ) -> list[tuple[UUID, list[SeenTray]]]:
+        """Every registry printer's trays, as its latest stored report shows them
+        (`_reported`), less ``printer_id``'s trays that ``seen`` names."""
         rows = {row.id: row for row in PrinterStore(self._pool, None).list()}
-        return [(other, trays) for other, trays in self._reported(rows) if other != printer_id]
+        named = {(tray.ams_id, tray.tray_id) for tray in seen}
+        return [
+            (other, trays)
+            if other != printer_id
+            else (other, [t for t in trays if (t.ams_id, t.tray_id) not in named])
+            for other, trays in self._reported(rows)
+        ]
 
     def _reported(
         self, rows: Mapping[str, PrinterRow], *, fresh_at: datetime | None = None
     ) -> list[tuple[UUID, list[SeenTray]]]:
-        """The trays of each printer among ``rows`` that has a stored report, as its latest
-        report shows them; with ``fresh_at``, only a report fresh then (`is_fresh`)."""
+        """The trays that hold a spool (`occupied_trays`: untyped ones too, #8668) of each
+        printer among ``rows`` that has a stored report, as its latest report shows them;
+        with ``fresh_at``, only a report fresh then (`is_fresh`)."""
         now = datetime.now(UTC)
         found: list[tuple[UUID, list[SeenTray]]] = []
         for printer_id, report in PrinterReportStore(self._pool).all().items():
@@ -984,7 +1015,9 @@ class FilamentInventory:
             if fresh_at is not None and not is_fresh(report[1], fresh_at):
                 continue
             if row is not None:
-                found.append((UUID(printer_id), seen_trays(report_status(row, report, now=now))))
+                found.append(
+                    (UUID(printer_id), occupied_trays(report_status(row, report, now=now)))
+                )
         return found
 
     @staticmethod
@@ -1053,11 +1086,35 @@ async def route_trays(
     inventory: FilamentInventory | None, row: PrinterRow | None, status: PrinterStatus | None
 ) -> TrayView | None:
     """The SB spool in each tray ``status`` (registry printer ``row``'s, as its LAN report
-    reads) shows, and the shelf: a Postgres read, in a thread. ``None`` without all three,
-    and the dialog then shows the trays alone."""
+    reads) shows, the shelf, and every SB spool no tray of this printer holds
+    (``others``, #8683: the dialog's print choices after the trays): a Postgres read, in
+    a thread. ``None`` without all three, and the dialog then shows the trays alone. A
+    failed read of the other spools is logged by its type and leaves ``others`` empty, as
+    `read_sb_spools` does: the trays are still offered."""
     if inventory is None or row is None or status is None:
         return None
-    return await asyncio.to_thread(inventory.trays, UUID(row.id), seen_trays(status))
+
+    def read() -> TrayView:
+        view = inventory.trays(UUID(row.id), seen_trays(status))
+        try:
+            rows = inventory.rows()
+        except Exception as error:
+            logger.warning(
+                "the SB spools no tray holds could not be read; offering the trays",
+                extra={"printer": row.id, "error": type(error).__name__},
+            )
+            return view
+        return view.model_copy(update={"others": _others_of(view, rows, row.id)})
+
+    return await asyncio.to_thread(read)
+
+
+def _others_of(
+    view: TrayView, rows: Sequence[FilamentInventorySpool], printer_id: str
+) -> list[m.OtherSpool]:
+    """``rows`` less the spools ``view``'s trays hold, as `models.other_spools`."""
+    here = {tray.spool.id for tray in view.trays if tray.spool is not None}
+    return m.other_spools([row for row in rows if row.spool.id not in here], printer_id)
 
 
 class SbSpoolReads(Protocol):
@@ -1108,12 +1165,15 @@ async def read_sb_spools(
     reads: SbSpoolReads | None, row: PrinterRow | None, status: PrinterStatus | None
 ) -> SbSpools | None:
     """What a native plan reads of SB spools (#6262): the SB spool in each tray
-    ``status`` shows and the held spools' own presets for the H2C
-    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: a plan's choices are the
-    trays. ``status`` must be read from the printer's stored report: a tray's RFID keys,
-    which find its spool, never cross a workflow's history (`AmsTray` drops
-    ``tray_uuid``). ``None`` without all three, and ``None`` when a read fails, which is
-    logged by its type: the plan is then made on the trays alone, never failed."""
+    ``status`` shows, every other unarchived SB spool (``others``, #8683: the shelf and
+    other printers' trays, from ``reads.rows``), and the presets of both for the H2C
+    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: the tray questions read the
+    dialog's own view. ``status`` must be read from the printer's stored report: a tray's
+    RFID keys, which find its spool, never cross a workflow's history (`AmsTray` drops
+    ``tray_uuid``). ``None`` without all three, and ``None`` when the trays' read fails,
+    which is logged by its type: the plan is then made on the trays alone, never failed.
+    A failed read of the other spools is logged the same way and leaves ``others``
+    empty."""
     from scadbuddy.bambuddy.resolver import PRINTER_MODEL
 
     if reads is None or row is None or status is None:
@@ -1130,4 +1190,16 @@ async def read_sb_spools(
             extra={"printer": row.id, "error": type(error).__name__},
         )
         return None
-    return SbSpools.of(held, presets, PRINTER_MODEL)
+    try:
+        rows = await reads.rows(())
+    except Exception as error:
+        logger.warning(
+            "a native plan could not read the SB spools no tray holds; planning on the trays",
+            extra={"printer": row.id, "error": type(error).__name__},
+        )
+        rows = []
+    others = _others_of(held, rows, row.id)
+    # Each row carries its effective presets, so no second read names them.
+    shown = {other.spool.number for other in others}
+    presets = presets | {row.spool.number: row.presets for row in rows if row.spool.number in shown}
+    return SbSpools.of(held.model_copy(update={"others": others}), presets, PRINTER_MODEL)

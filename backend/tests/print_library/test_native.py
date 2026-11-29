@@ -220,7 +220,7 @@ async def test_folders_count_and_date_each_folder_as_its_live_files_do(
         newest = max((f.updated_at for f in in_it), default=None)
         assert (shaped[folder.id].file_count, shaped[folder.id].latest_activity_at) == (
             len(in_it),
-            newest.astimezone(UTC).replace(tzinfo=None) if newest else None,
+            newest.astimezone(UTC) if newest else None,
         )
     assert {f.name: f.file_count for f in shaped.values()} == {"A": 1, "B": 3, "Empty": 0}
     counted = native.rows.folder_files()

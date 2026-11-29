@@ -55,6 +55,20 @@ same way, `vite.config.ts`).
   requests only. The chunk loads through `loadOptionalChunk` (`lib/staleChunks.ts`), so
   a blocked one (an error naming `tracing-<hash>.js`, or Safari's naming no URL while it
   loads) does not trigger the stale-chunk reload; any other chunk's error still does.
+  Rollouts (#8684): each failed chunk load (`frontend.chunk_load_failed`, with
+  `scadbuddy.recovery` `reload`, `reload_spent` or `no_storage`) and each crash an
+  `ErrorBoundary` catches (`frontend.error_boundary`, `scadbuddy.boundary` its `name`) is a
+  span from `lib/frontendFailures.ts`, with `scadbuddy.build` and the failing `/assets/` path
+  as `scadbuddy.chunk`. A failure before the SDK loaded, or one the page reloads over, is
+  kept in sessionStorage and sent by `startTracing` (`sendKeptFailures`). While the reload
+  runs (`staleChunks.ts` `whenReloadGivesUp`) `lazyRetry` keeps the page loading instead of
+  failing, for at most `RELOAD_WAIT_MS` (a "Stay on page" answer cancels the reload); then
+  the chunk's error reaches the page boundary, which shows "ScadBuddy was updated…" for a
+  chunk failure. Once the SDK is registered, a failure it does not sample is dropped, not kept. The
+  API and the storefront edge serve the other deployed builds' chunks too, from the blob
+  store (`backend/scadbuddy/store/frontend_assets.py`). `lib/frontendFailures.ts` imports
+  no back-office module (`ErrorBoundary` reaches the storefront's bundle), so it names the
+  tracer through `lib/tracerName.ts`.
 - `frontend/src/template-ui/` — template-owned UIs (#425): `host.ts` (Host API v1 over the page's
   inputs), `TemplateUi.tsx` (loads `ui/<module>` with `import()`, mounts into a shadow root, and
   reports a failure through `onFailure`; the Customize page then falls back to the generated form
@@ -265,10 +279,11 @@ same way, `vite.config.ts`).
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read at once, every `ATTENTION_POLL_MS` (15 s), and when the tab shows again; `useUnknownTrayList`;
-  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillNetWeight`)
+  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillReading`)
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
   name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
-  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the net weight, "Link spool";
+  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the scale's reading of the whole spool, "Weight on the scale (g)", prefilled from the remain percent plus the empty weight (#8760); on 422 `no_empty_weight` it offers "Link with … g of filament" (`net_weight_g`) or the spool's page; "Link spool";
+  "Read the tag again", `ReadTagAgain.tsx`, #8758, sends the AMS slot refresh for a tray whose report gave no tag;
   "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
   `unknown_spool`, beside the agent requests, the flow grants and the pairings. Four places open the
@@ -294,6 +309,14 @@ same way, `vite.config.ts`).
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a device in front and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
+  spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
+  `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
+  `ColourMatchSwitch` on a native run too. A run that waits for its spools shows them in
+  `LanRunControls` (`awaiting_spools`, with the AMS side a spool must go into, `side`);
+  `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
+  `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
+  `awaited_since`). Mocks: `mocks/features/filament/index.ts` `setMockAwaitedSpools`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in Filament → Locations' place form, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
@@ -302,9 +325,12 @@ same way, `vite.config.ts`).
   (`components/filament/useHomeReturnDialog.tsx`, `NeedsYou.answerHome`); the spool page's "Dry box"
   banner opens the same `HomeReturnDialog`. Each place row of the Locations tab that is not a tray
   (a dry box included) has a "Print label" link to the place label (`LocationTree.tsx`). The person always names the spool that goes in, through
-  `components/filament/IdentifySpool.tsx` (Scan tag only where Web NFC is; a code field always, with
-  "Use camera" where `window.BarcodeDetector` exists, else "Take a photo" through `api/scan.ts`, which
-  a 404 hides; Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  `components/filament/IdentifySpool.tsx` (#8758: one "Scan a label, barcode or tag" way,
+  `identify/SpoolScanWay.tsx`, where every reader listens at once and the newest read wins: the
+  phone app first, `identify/PhoneRow.tsx` "Tap on my phone" and "Scan on my phone", or "Pair a
+  phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
+  every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
+  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
   an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
   the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a
@@ -516,7 +542,11 @@ same way, `vite.config.ts`).
   `lib/flowInputs.ts` reads `widget`, `expects` and `kind`, `lib/scanRead.ts` parses a read and
   checks it on the device (vectors `test-fixtures/flows/scan-read-vectors.json`, which the backend's
   `tests/tasks/test_scan_read_vectors.py` runs too), and `lib/scanMisfit.ts` says why a code does
-  not fit. Tests fake the camera with `src/test/cameraStub.ts`.
+  not fit. Tests fake the camera with `src/test/cameraStub.ts`. A scan that matches (and an
+  uploaded photo) sends the answer by itself once every required field is filled, unless the
+  field has `x-sb-autosubmit` false (#8787, `lib/scanAutoSend.ts`: `useInputs` sets `auto`, and
+  `SchemaForm` submits with the note "Sent S-36"). A scan with no match in a field that takes
+  spools opens `IdentifySpool`'s exported `HandWay` under the field, with the read in its search.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's

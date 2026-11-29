@@ -503,3 +503,113 @@ def test_an_untyped_tray_that_changes_colour_is_asked_again(pg_pool: PgPool) -> 
     assert len(_events(pg_pool, spool, "unloaded")) == 1
     (row,) = _rows(pg_pool, pid)
     assert row.material == "" and row.colour_rgba == "#00FF00FF"
+
+
+# --- #8669: an untyped tray with an RFID key -----------------------------------------
+
+UID_A = "0102030405060708"
+
+
+def _materials(pool: PgPool) -> list[str]:
+    return [r.name for r in CatalogStore(pool).list("materials") if isinstance(r, Material)]
+
+
+def test_a_bound_tag_holds_its_untyped_tray(pg_pool: PgPool) -> None:
+    """A spool bound to the tag the tray reports holds the tray, though the tray shows no
+    type: it loads by its tag, and no row asks about it. A report that shows the type
+    later keeps it there."""
+    spool = _spool(pg_pool, tray_uuid=U1)
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1))
+    assert _row(pg_pool, spool)["location_id"] == _tray_place(pg_pool, pid, 2, 1)
+    (loaded,) = _events(pg_pool, spool, "loaded")
+    assert loaded.data["by"] == "tag"
+    assert _rows(pg_pool, pid) == []
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF", tray_uuid=U1)
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
+    assert _events(pg_pool, spool, "unloaded") == []
+    assert [s["id"] for s in _spools(pg_pool)] == [spool]
+    assert _rows(pg_pool, pid) == []
+
+
+def test_a_bound_tag_whose_type_goes_blank_stays_in_its_tray(pg_pool: PgPool) -> None:
+    """Before #8669, a report that showed the tray's tag but no type read the tray as
+    empty, so the spool was unloaded."""
+    spool = _spool(pg_pool, tray_uuid=U1)
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report(tray_type="PLA", tray_color="FF0000FF", tray_uuid=U1))
+    place = _tray_place(pg_pool, pid, 2, 1)
+    assert place is not None and _row(pg_pool, spool)["location_id"] == place
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1), T0 + timedelta(minutes=1))
+    assert _events(pg_pool, spool, "unloaded") == []
+    assert _row(pg_pool, spool)["location_id"] == place
+    assert _rows(pg_pool, pid) == []
+
+
+def test_an_unbound_tag_on_an_untyped_tray_gets_a_row_and_no_spool(pg_pool: PgPool) -> None:
+    """No spool holds the tag, and a spool made from the tray would have no material. So
+    the tray gets a row with its keys and no material, as an untyped tray does (#8661).
+    No spool is made, and no blank material."""
+    pid, _ = _printer(pg_pool)
+    before = _materials(pg_pool)
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1, tag_uid=UID_A))
+    (row,) = _rows(pg_pool, pid)
+    assert (row.ams_id, row.tray_id, row.material) == (2, 1, "")
+    assert (row.tray_uuid, row.tag_uid) == (U1, UID_A)
+    assert _tray_place(pg_pool, pid, 2, 1) is not None
+    assert _spools(pg_pool) == []
+    assert _materials(pg_pool) == before
+
+
+def test_a_type_that_arrives_later_takes_the_tag_path(pg_pool: PgPool) -> None:
+    """A Bambu tag whose type the printer has not read yet: the first report gets a row.
+    The next report shows the type, so capture makes the tag's spool, as for any RFID
+    tray, and clears the row. A later report with no type keeps that one spool."""
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1))
+    assert len(_rows(pg_pool, pid)) == 1
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF", tray_uuid=U1)
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
+    assert _rows(pg_pool, pid) == []
+    (spool,) = _spools(pg_pool)
+    assert spool["material_id"] == _material(pg_pool) and spool["rgba"] == "#FF0000FF"
+    assert spool["location_id"] == _tray_place(pg_pool, pid, 2, 1)
+    (created,) = _events(pg_pool, spool["id"], "created")
+    assert created.data["by"] == capture.RFID_MADE
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1), T0 + timedelta(minutes=2))
+    assert [s["id"] for s in _spools(pg_pool)] == [spool["id"]]
+    assert _events(pg_pool, spool["id"], "unloaded") == []
+    assert _rows(pg_pool, pid) == []
+
+
+def test_a_keyed_untyped_tray_resolved_binds_its_tag_and_keeps_the_spool(pg_pool: PgPool) -> None:
+    """An unbound tag on an untyped tray gets a row. Resolving it links the chosen spool
+    and binds the tag to it. A later report of the tray with a type and the same tag keeps
+    that spool: no second spool, no unload, no row."""
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1, tag_uid=UID_A))
+    (row,) = _rows(pg_pool, pid)
+    spool = _spool(pg_pool)
+    filament = SimpleNamespace(
+        inventory=FilamentInventory(pg_pool), spools=FilamentSpoolStore(pg_pool)
+    )
+    body = ResolveInput(
+        tray_id=row.id, spool_id=spool, net_weight_g=900, seen_at=row.seen_at, actor="t"
+    )
+    resolve_unknown_tray(cast(Any, filament), pg_pool, body)
+    assert _rows(pg_pool, pid) == []
+    place = _tray_place(pg_pool, pid, 2, 1)
+    assert place is not None and _row(pg_pool, spool)["location_id"] == place
+    with pg_pool.connection() as conn:
+        bound = conn.execute(
+            "SELECT b.spool_id FROM filament_tag_bindings b JOIN filament_tags t"
+            " ON t.id = b.tag_id WHERE t.tray_uuid = %s AND b.unbound_at IS NULL",
+            (U1,),
+        ).fetchall()
+    assert [b["spool_id"] for b in bound] == [spool]
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF", tray_uuid=U1, tag_uid=UID_A)
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
+    assert [s["id"] for s in _spools(pg_pool)] == [spool]
+    assert _events(pg_pool, spool, "unloaded") == []
+    assert _row(pg_pool, spool)["location_id"] == place
+    assert _rows(pg_pool, pid) == []

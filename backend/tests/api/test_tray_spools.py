@@ -23,6 +23,7 @@ from scadbuddy.filament.models import Material, SpoolCreate
 from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.models import LanLink, PrinterCreate
 from scadbuddy.printers.reports import report_status
+from tests.filament.test_capture_unknown import _untyped_report
 from tests.printers.conftest import KEK
 from tests.support.no_bambuddy import forbid_bambuddy
 
@@ -287,6 +288,19 @@ def test_a_tray_the_report_does_not_show_filled_is_409(
 ) -> None:
     empty = client.put(_path(lan_printer, tray_id=2), json={"spool_id": str(_sb_spool(client))})
     assert empty.status_code == 409 and "AMS-A slot 3" in empty.json()["detail"]
+
+
+def test_an_untyped_tray_takes_a_link(client: TestClient, lan_printer: str) -> None:
+    """#8668: a tray that holds a spool with no type set (#8661) is filled for the link, as
+    capture and the unknown-tray resolve read it. The spool is then in that tray. A spool
+    made from the tray still needs its material, so that tray is 409 there."""
+    _printers(client).reports.put(lan_printer, _untyped_report(), datetime.now(UTC))
+    spool = _sb_spool(client)
+    linked = client.put(_path(lan_printer, ams_id=2, tray_id=1), json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+    (row,) = [r for r in _filament(client).inventory.rows() if r.spool.id == spool]
+    assert row.loaded is not None and (row.loaded.ams_id, row.loaded.tray_id) == (2, 1)
+    assert _new(client, lan_printer, 1, ams_id=2).status_code == 409
 
 
 def test_a_printer_with_no_report_is_409(client: TestClient) -> None:

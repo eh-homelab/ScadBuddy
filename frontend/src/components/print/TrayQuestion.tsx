@@ -1,14 +1,20 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ChevronDownIcon } from 'lucide-react'
 import { ApiError, api } from '../../api/client'
+import type { Spool } from '../../api/filament'
 import type { SpoolOption, TraySpoolLink, UnknownTray } from '../../api/types'
 import { bambuddyBase, useLoadBambuddyLinks } from '../../lib/bambuddyLinks'
 import { openExternal } from '../../lib/embed'
+import { spoolCode } from '../../lib/homeReturns'
+import { restoreSpool } from '../../lib/spoolRestore'
+import { useLatest } from '../../lib/useLatest'
 import { howFull, linkKey, linkOf } from '../../lib/trays'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Spinner } from '../ui/spinner'
+import { IdentifySpool } from '../filament/IdentifySpool'
 import { NeedsTypeBadge } from '../filament/NeedsTypeBadge'
 import { SpoolNumberLink } from '../filament/SpoolNumberLink'
 import { RgbaSwatch } from '../filament/RgbaSwatch'
@@ -32,6 +38,11 @@ type Props = Target & {
   tray: UnknownTray
   spools: readonly SpoolOption[]
   /**
+   * #8703 — the SB spools a tray holds now: "Find another spool" refuses them, because a
+   * spool is in one tray at a time.
+   */
+  held?: ReadonlySet<string>
+  /**
    * The spool is recorded: re-read the dialog's choices. A native link says what it
    * claimed, so the dialog can stop offering it to another tray until that read lands.
    */
@@ -45,8 +56,14 @@ type Props = Target & {
  * in Bambuddy (`POST /inventory/assignments`, the Manage Inventory scope); "No / not
  * sure" records nothing, offers the tray itself as a choice and is not
  * asked again until the tray changes.
+ *
+ * #8703 — under the candidates, "Find another spool" opens the shared spool picker (#8699):
+ * a tag tap (a new tag can make a spool), a label code, or a pick by hand with search,
+ * filters, details and "Show archived". It lists no spool that a tray holds, and refuses one
+ * that a tag or code names. A spool it names replaces the candidate pick; an archived one is
+ * restored before the link. With no candidate, the picker shows at once.
  */
-export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }: Props) {
+export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...target }: Props) {
   const native = target.native
   useLoadBambuddyLinks()
   const candidates = (tray.candidates ?? [])
@@ -62,6 +79,40 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
   const [picked, setPicked] = useState<string | null>(candidates[0] ? keyOf(candidates[0]) : null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The spool "Find another spool" named; it wins over `picked` while it is set. */
+  const [other, setOther] = useState<Spool | null>(null)
+  const [finding, setFinding] = useState(false)
+  const [refused, setRefused] = useState<string | null>(null)
+  // A request (a link, a restore, a new spool) that ends after this question unmounted, became
+  // another tray's, or was replaced by a newer request does nothing.
+  const runs = useRef(0)
+  useEffect(() => {
+    runs.current += 1
+    setSaving(false)
+    return () => {
+      runs.current += 1
+    }
+  }, [tray.ams_id, tray.tray_id])
+  const ids = useId()
+  const heldKey = [...(held ?? [])].join(',')
+  const narrow = useMemo(() => {
+    const inTray = new Set(heldKey.split(','))
+    return (spool: Spool) => !inTray.has(spool.id)
+  }, [heldKey])
+  const latestHeld = useLatest(held)
+  const identified = useCallback(
+    (spool: Spool | null) => {
+      setRefused(null)
+      setError(null)
+      if (spool && latestHeld.current?.has(spool.id)) {
+        setOther(null)
+        setRefused(`${spoolCode(spool)} is in a tray already. Pick a spool that no tray holds.`)
+        return
+      }
+      setOther(spool)
+    },
+    [latestHeld, setRefused, setError, setOther],
+  )
   /** #7150 — one `Idempotency-Key` per question: a second click makes no second spool. */
   const [slotKey] = useState(() => crypto.randomUUID())
   const what = [tray.colour_word, tray.material].filter(Boolean).join(' ')
@@ -69,7 +120,9 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
   const base = native ? null : bambuddyBase()
 
   async function confirm() {
+    if (other) return void confirmOther(other)
     if (picked === null) return
+    const run = ++runs.current
     setSaving(true)
     setError(null)
     try {
@@ -82,31 +135,72 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
           return
         }
         await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+        if (run !== runs.current) return
         onAssigned(link)
       } else {
         if (!spool) return
         await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.spool_id)
+        if (run !== runs.current) return
         onAssigned()
       }
     } catch (cause) {
+      if (run !== runs.current) return
       const fallback = native ? 'ScadBuddy could not link it.' : 'ScadBuddy could not record it.'
       setError(cause instanceof ApiError ? cause.detail : fallback)
     } finally {
-      setSaving(false)
+      if (run === runs.current) setSaving(false)
+    }
+  }
+
+  /** #8703 — link the spool "Find another spool" named; an archived one is restored first. */
+  async function confirmOther(spool: Spool) {
+    const run = ++runs.current
+    setSaving(true)
+    setError(null)
+    try {
+      if (spool.archived_at != null) {
+        const failed = await restoreSpool(spool.id)
+        if (run !== runs.current) return
+        if (failed !== null) return setError(failed)
+        // Restored: a second click (after a failed link) does not restore again.
+        setOther({ ...spool, archived_at: null })
+      }
+      const restored = spool.archived_at != null ? `${spoolCode(spool)} is restored, but it is not linked to the tray. ` : ''
+      try {
+        if (target.native) {
+          const link = { spool_id: spool.id }
+          await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+          if (run !== runs.current) return
+          onAssigned(link)
+        } else {
+          await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          if (run !== runs.current) return
+          onAssigned()
+        }
+      } catch (cause) {
+        if (run !== runs.current) return
+        const fallback = native ? 'ScadBuddy could not link it.' : 'ScadBuddy could not record it.'
+        setError(restored + (cause instanceof ApiError ? cause.detail : fallback))
+      }
+    } finally {
+      if (run === runs.current) setSaving(false)
     }
   }
 
   /** #7150 — create from slot: a new SB spool from what the tray reports, placed in it. */
   async function fromSlot(printer: string) {
+    const run = ++runs.current
     setSaving(true)
     setError(null)
     try {
       const made = await api.newTraySpool(printer, tray.ams_id, tray.tray_id, slotKey)
+      if (run !== runs.current) return
       onAssigned({ spool_id: made.id })
     } catch (cause) {
+      if (run !== runs.current) return
       setError(cause instanceof ApiError ? cause.detail : 'ScadBuddy could not make the spool.')
     } finally {
-      setSaving(false)
+      if (run === runs.current) setSaving(false)
     }
   }
 
@@ -116,7 +210,7 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
     <>
       <RgbaSwatch
         rgba={spool.rgba ?? spool.colour ?? '#000000'}
-        size="sm"
+        size="row"
         gramsLeft={spool.remaining_g}
         labelWeight={spool.label_weight_g}
       />
@@ -158,8 +252,14 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
           ) : (
             <RadioGroup
               aria-label={`Spool in ${tray.label}`}
-              value={picked ?? ''}
-              onValueChange={setPicked}
+              value={other ? '' : (picked ?? '')}
+              onValueChange={(next) => {
+                // A candidate again: the other spool is no longer the one.
+                setPicked(next)
+                setOther(null)
+                setRefused(null)
+                setFinding(false)
+              }}
               className="gap-1.5"
             >
               {candidates.map((spool) => (
@@ -172,12 +272,73 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
           )}
         </>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {candidates.length > 0 && (
-          <Button type="button" size="sm" disabled={saving || picked === null} onClick={() => void confirm()}>
-            {saving && <Spinner />}
-            {one ? 'Yes, that one' : 'Yes, this one'}
+      {candidates.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-auto self-start px-1.5 py-1 text-xs"
+            aria-expanded={finding}
+            aria-controls={`${ids}-finder`}
+            onClick={() => {
+              // Closed, the picker names nothing any more: the candidate is the one again.
+              if (finding) {
+                setOther(null)
+                setRefused(null)
+              }
+              setFinding(!finding)
+            }}
+          >
+            <ChevronDownIcon aria-hidden="true" className={finding ? 'rotate-180 transition-transform' : 'transition-transform'} />
+            Find another spool
           </Button>
+          {finding && (
+            <div id={`${ids}-finder`} className="min-w-0 border-l-2 pl-3">
+              <IdentifySpool onIdentified={identified} allowArchived narrow={narrow} />
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-col gap-2">
+          <p className="text-sm">Which spool is in {tray.label}?</p>
+          <IdentifySpool onIdentified={identified} allowArchived narrow={narrow} />
+        </div>
+      )}
+      {/* Mounted always, so a screen reader announces each spool the picker names. */}
+      <div role="status" aria-live="polite">
+        {other && (
+          <p className="border-l-2 border-primary pl-2 text-[13px]">
+            {other.archived_at != null ? (
+              <>
+                <span className="font-medium">{spoolCode(other)}</span> is archived. Link restores it, then links it to {tray.label}.
+              </>
+            ) : (
+              <>
+                Link puts <span className="font-medium">{spoolCode(other)}</span> in {tray.label}.
+              </>
+            )}
+          </p>
+        )}
+      </div>
+      {refused && (
+        <p role="alert" className="text-[13px] text-warn">
+          {refused}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {other ? (
+          <Button type="button" size="sm" disabled={saving} onClick={() => void confirm()}>
+            {saving && <Spinner />}
+            Link {spoolCode(other)}
+          </Button>
+        ) : (
+          candidates.length > 0 && (
+            <Button type="button" size="sm" disabled={saving || picked === null} onClick={() => void confirm()}>
+              {saving && <Spinner />}
+              {one ? 'Yes, that one' : 'Yes, this one'}
+            </Button>
+          )
         )}
         <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onDecline} data-testid="tray-decline">
           {candidates.length > 0 ? 'No / not sure' : 'Print from the tray as it is'}

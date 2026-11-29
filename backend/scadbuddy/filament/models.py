@@ -1468,6 +1468,10 @@ class Spool(_Row):
     #: Server-computed (#7682): ``last_drift_g`` is at or over the setting
     #: ``filament_weighing_drift_notice_g``, either way.
     drift_notice: bool = False
+    #: Server-computed (#8683), in the ``awaited`` list only: when a native print run first
+    #: waited for this spool to be loaded. ``None`` in any other list, or for a wait
+    #: recorded before it.
+    awaited_since: datetime | None = None
     #: #7703 (spec 6.3b): the required keys it has no value for, and its defined keys
     #: whose value does not fit; both empty for an archived spool.
     missing_properties: list[str] = Field(default_factory=list)
@@ -1496,6 +1500,10 @@ class TrayView(BaseModel):
 
     trays: list[TrayHolder]
     shelf: list[Spool]
+    #: The SB spools no tray of this printer holds (#8683): a native run's print choices
+    #: after the trays. Empty where the caller did not read them (the print worker's
+    #: ``…/filament/trays``, whose plan reads them itself, `inventory.read_sb_spools`).
+    others: list[OtherSpool] = Field(default_factory=list)
 
 
 class TrayPlace(BaseModel):
@@ -1656,18 +1664,51 @@ class HeldTray(BaseModel):
     spool: HeldSpool
 
 
+class OtherSpool(BaseModel):
+    """An unarchived SB spool that no tray of the chosen printer holds (#8683): a native
+    run's print choice after that printer's trays, as on Bambuddy's path (print-flow
+    spec §5). ``loaded`` is the tray of another registry printer that holds it, else
+    ``None`` (the shelf); ``storage_location`` is its place's name, for "Load S-n …"."""
+
+    spool: HeldSpool
+    storage_location: str | None = None
+    loaded: TrayPlace | None = None
+
+
+def other_spools(rows: Sequence[FilamentInventorySpool], printer_id: str) -> list[OtherSpool]:
+    """The unarchived ``rows`` (`FilamentInventory.rows`) as :class:`OtherSpool`, for
+    registry printer ``printer_id``. The caller leaves out the spools its trays hold. A
+    row placed in this printer's tray, but not held there by the report read now, is
+    on the shelf: no tray of this printer feeds it."""
+    return [
+        OtherSpool(
+            spool=HeldSpool.of(row.spool),
+            storage_location=row.spool.names.location,
+            loaded=(
+                row.loaded
+                if row.loaded is not None and row.loaded.printer_id != printer_id
+                else None
+            ),
+        )
+        for row in rows
+        if row.spool.archived_at is None
+    ]
+
+
 class SbSpools(BaseModel):
     """What a native run's plan reads of ScadBuddy's own spools, read on the API and
     carried where no database is (#6262): the dialog's background slice runs on the print
     worker (`bambuddy/operations.py` `preview_run`), so its route reads these first and
     sends them in the operation's request, out of its key (``unkeyed``: the API's read,
-    not the client's request). ``trays`` are the trays that hold one; ``spool_presets``
-    the held spools' own, by SB number. It is a held view itself (:data:`HeldTrays`,
-    with no shelf: a plan's choices are the trays) and a `filament/presets.py`
-    `SpoolPresetSource`; a native plan has no Bambuddy client, so it names no Bambuddy
-    spool."""
+    not the client's request). ``trays`` are the trays that hold one; ``others`` the SB
+    spools no tray of this printer holds (#8683: the shelf and other printers' trays, a
+    print choice after the trays); ``spool_presets`` the presets of both, by SB number.
+    It is a held view itself (:data:`HeldTrays`, with no shelf: the tray questions read
+    the dialog's own `TrayView`) and a `filament/presets.py` `SpoolPresetSource`; a
+    native plan has no Bambuddy client, so it names no Bambuddy spool."""
 
     trays: list[HeldTray] = Field(default_factory=list)
+    others: list[OtherSpool] = Field(default_factory=list)
     spool_presets: dict[int, list[EffectivePreset]] = Field(default_factory=dict)
 
     @property
@@ -1681,15 +1722,16 @@ class SbSpools(BaseModel):
         spool_presets: dict[int, list[EffectivePreset]],
         printer_model: str,
     ) -> SbSpools:
-        """``view``'s held trays, and only ``printer_model``'s preset rows: the plan reads
-        no other (`resolver.PRINTER_MODEL`), so other printers' rows never grow the
-        request."""
+        """``view``'s held trays and its ``others``, and only ``printer_model``'s preset
+        rows: the plan reads no other (`resolver.PRINTER_MODEL`), so other printers' rows
+        never grow the request."""
         return cls(
             trays=[
                 HeldTray(ams_id=tray.ams_id, tray_id=tray.tray_id, spool=HeldSpool.of(tray.spool))
                 for tray in view.trays
                 if tray.spool is not None
             ],
+            others=view.others,
             spool_presets={
                 number: [row for row in rows if row.printer_model == printer_model]
                 for number, rows in spool_presets.items()

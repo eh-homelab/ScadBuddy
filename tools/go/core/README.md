@@ -15,10 +15,11 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -89,6 +90,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `unknown-trays:read` | `GET /api/v1/filament/unknown-trays` (public, caller `api`), and the print worker's `GET …/crud/print/filament/printers/{printer_id}/unknown-trays` (caller `print`) |
 | `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` and `POST …/{id}/resolve` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
 | `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?source=`, `?type_id=`), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}` and `POST …/presets/{preset_id}/mirror`, each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
+| `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 
 The `unknown-trays` public routes use `internal/auth` (see "Public routes"). Their CRUD route is caller `print`'s, so it has its own `case` in `newRouter` (areaPackages mounts on caller `agent`).
 
@@ -189,11 +191,14 @@ deletes the tray's row in one transaction.
   start-to-close is 30 s, with one attempt. The route waits that plus 10 s, then answers 503
   `resolve_pending`. A timeout of the activity, or a start that Temporal refuses, is
   `resolve_pending` too.
-- Go checks the body before the start: `{spool_id?: uuid, code?: string, net_weight_g:
-  number, seen_at: string}`. Exactly one of `spool_id` and `code`, `net_weight_g` above 0 and
-  at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
+- Go checks the body before the start: `{spool_id?: uuid, code?: string, reading_g?: number,
+  net_weight_g?: number, seen_at: string}`. Exactly one of `spool_id` and `code`, exactly one of
+  `reading_g` (the scale's reading of the whole spool, #8760) and `net_weight_g` (the filament
+  left), above 0 and at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
   422 `invalid_input`, and nothing starts. A path id that is no UUID is 409 `tray_changed`.
-  The activity gets `{tray_id, spool_id, code, net_weight_g, seen_at, actor}`, `seen_at` as
+  The activity gets `{tray_id, spool_id, code, net_weight_g, reading_g, seen_at, actor}` (the
+  weight not sent is null). It takes the spool's effective empty weight off `reading_g`; a spool
+  with none is 422 `no_empty_weight`, and a reading under it 422 `reading_below_empty`. `seen_at` as
   sent and `actor` from the caller (as a preset write's).
 - The run's id is `unknown-tray-resolve-` and the SHA-256 of the actor, the tray id and that
   input. `USE_EXISTING` and `ALLOW_DUPLICATE`, so two equal sends join one run, and another
@@ -201,7 +206,8 @@ deletes the tray's row in one transaction.
   with `tray_changed`.
 - An activity failure's `type` is the problem's `code`: 409 `tray_changed`, `spool_archived`,
   `no_ams_kind` and `tag_clash` (its detail is the activity's message); 404 `code_unknown` and
-  `spool_missing`. Any other type is a 500 with no message.
+  `spool_missing`; 422 `no_empty_weight` and `reading_below_empty`. Any other type is a 500
+  with no message.
 - It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
@@ -370,7 +376,7 @@ from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provid
 
 A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
 of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
-`FileMax`; a commit holds the object in memory), with its media type. The machine is not in the
+`FileMax`; a commit streams it through a spooled file, as area `blobs`' does), with its media type. The machine is not in the
 key, since a session moves: `fleet_session_files` keeps one row per session and path, with the
 machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
 (migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
@@ -435,12 +441,17 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
-hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`; no caller is granted that scope
-yet. Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
+hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
+scope (#8584, `auth/service_credentials.py` `SCOPES`): it stores its pieces and outputs here
+(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
 `{upload_id, url, headers, expires_at}`: the caller PUTs exactly the bytes to `url` with `headers`,
 then `POST /uploads/{upload_id}/commit` answers `{key, sha256, size}`, the blob indexed in
 `store_blobs` under its kind (again, the same answer). The kinds are an allowlist with a size each
-(`blobstore.UploadKinds`): only `tag_dump`, 64 KiB. Core's own `Put` also stores `scan_image`, 12 MiB
+(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output`, 256 MiB each
+(`uploadMax`: the commit spools a blob to a file under `/tmp`, at most `stageSlots` commits at once, inside
+core's 2 GiB `core-tmp`). Which of them a caller may begin is `blobstore.CallerUploadKinds`: the render
+worker `piece` and `output` only, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
+Core's own `Put` also stores `scan_image`, 12 MiB
 (a code scan's photo, #8155: a 12 MP phone JPEG is 3 to 6 MiB and a phone's PNG screenshot under
 10 MiB, and `Put` holds the whole blob in memory), and a presigned upload refuses it
 (`kind_not_allowed`): `Put` reads a photo's type from its bytes, a presigned PUT reads none. Only `store_backend` `s3` takes uploads: core reads the store's settings as
@@ -452,12 +463,14 @@ goes to the upload's own staging object, `<prefix>/staging/<32 random hex>` (the
 staging form, `store/s3.py` `staging_key`), never to the content key. The commit holds the
 object's stage lock shared (`blob-object:s3:<sha256>`, a session lock on a connection of its own
 outside the pool, at most 3 at once, a slot waited for at most 10 s; 6 tries of 5 s, then 503
-`store_busy`, as `StageHold`). It reads the content object: one that is there is never written, as
+`store_busy`, as `StageHold`). Each of its reads streams and is hashed as it goes; none holds a blob
+in memory. It reads the content object: one that is there is never written, as
 `store/s3.py` `upload` does not, and one that is not the key's bytes is a 409
 `store_object_mismatch` (only a repair fixes it; Python's `_verified` answers 403 `ref_mismatch`), with nothing indexed (a row that named it stays as it was) and the staging
 object kept, so the commit goes through once the object is repaired. Otherwise it reads the staging
-object (at most the kind's limit), checks its size and SHA-256, and PUTs those verified bytes to the
-content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
+object into a temporary file (at most one byte past the upload's size; a file it cannot write, such as
+on a full `/tmp`, is 503 `store_busy`, the staging object kept), checks its size and SHA-256,
+and PUTs that file's verified bytes to the content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
 commit of the upload took it) sends it back to the content object. Then it writes the row as
 Python's `BlobIndex.put` does, with `verified_at`, as `mark_verified_in` sets it (`backend/tests/fixtures/blob-upload-vectors.json`,
 which both sides' tests check), and deletes the staging object. One left behind (no commit, or a PUT
@@ -626,7 +639,8 @@ read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 4
 UID, its tech as `tag_type` (cut to 32 bytes, on a whole character), and its blocks as `mifare_blocks`. A dump
 that is no MIFARE Classic 1K read (no block, a UID that is not 4 bytes, or blocks past 63) gives
 a UID-only read with the dump's records instead. Then it decodes the read as an inline one. The
-history row's source is `app`, and its `device_read_id` names the read. Only the history row is
+history row's source is `app`, and its `device_read_id` names the read. The history row holds the
+read's blob as (`tag_read`, its id), so the bytes outlive the call's retention (#8251). Only the history row is
 idempotent: a second post of the same read answers the first row's `tag_read_id` and writes no
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
@@ -778,6 +792,7 @@ no such routes. The tables are `devices`, `device_pairings`, `device_tokens`, `d
 |---|---|---|
 | `SCADBUDDY_DEVICE_IDLE` | `1h` | How long a device token lives unused. Each device request moves its expiry to now + this |
 | `SCADBUDDY_DEVICE_HARD_CAP` | `720h` | How long a pairing lasts at most, from the claim. A bad value of either stops the start |
+| `SCADBUDDY_DEVICE_CALL_RETENTION` | `168h` | How long a call, its read and its uploads' holds stay after the call ended (#8251). 7 days, as a device event's `retention_seconds`. At least `1h`; a bad value stops the start |
 | `SCADBUDDY_DEVICE_DELEGATES` | `agent,projects` | The service callers that may call a device for a person they name in `on_behalf_of`. A credential whose scopes hold `devices.call` may too. Set but empty: no caller by its name. Any other service is a 403 `no_delegation` |
 
 Person routes are class `api` and follow `SCADBUDDY_AUTH_MODE`. With auth off, or a signed-out
@@ -796,8 +811,8 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
-| `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id). Nothing releases the hold yet (#8251). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
-| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule; today (`last_seen_at`) that rule always holds, because the request itself marks the device seen, so only a revoked device is filtered. It only reads. The app reads it after each `subscribed` for `device:<id>` and each `resync`, because the socket gives no replay |
+| `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id) until the call's retention (below). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
+| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule (#8624): only a device not revoked whose `front_at` is under 75 s old gets its calls. A device behind (`front_at` null or older) gets an empty list, though the request itself moves its `last_seen_at`. It only reads. The app reads it after each `subscribed` for `device:<id>`, each `resync`, and each accepted foreground heartbeat after which core may have seen it behind before (no accepted foreground beat on that link, one behind, or the last accepted foreground beat a minute or more before), because the socket gives no replay |
 | `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error` |
 | `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks}` |
 | `GET /api/v1/devices/reads/{id}/blob` | as the read above | `?on_behalf_of=` for a delegate | the bytes, with their media type and `nosniff` (scriptless) |
@@ -842,6 +857,58 @@ confirms it once it is approved. The confirm hashes the call's stored args again
 or the one before it) and refuses a mismatch (409 `approval_mismatch`, the call ends `denied`),
 then uses the approval once. A person's own call is
 sent at once: their click is the approval.
+
+### Retention (#8251)
+
+A call stays for `SCADBUDDY_DEVICE_CALL_RETENTION` after it ended. Then one transaction deletes
+the `device_calls` row, its `device_reads` row (`ON DELETE CASCADE`) and its uploads' holds
+(`device_call`, the call's id), and the blob sweep takes the bytes after its grace. A call that is
+still open with a deadline that far back (its pod's timer was lost) goes too. Revoking a device
+deletes none of its calls: the retention takes them in time. A read's id and `blob_key` that a
+caller kept (the assistant's device tools hand them on) go stale then: `GET
+/api/v1/devices/reads/{id}` answers 404, and the bytes stay only while a consumer's row holds
+them. The sweep deletes 500 calls per
+transaction, skips a call another transaction holds locked, and can run twice. A batch waits at
+most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times out, or loses a
+deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
+heartbeats before each try and every 15 s while it runs. In the same transaction, a batch writes
+the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one
+written before the migration's insert triggers, below), and fills such a row's empty
+`device_blob_key`, so no tag read loses its only hold or its name of the blob. A batch locks its reads first, in
+the order a consumer does (the read, then the rows it writes), so a consumer and the sweep
+cannot deadlock. Until the API has applied migration `20261128T2057Z_device_call_retention` (it
+is in `scadbuddy_migrations`), a sweep deletes nothing and logs that it waits, and a tag read
+writes no `device_blob_key`, so a core that starts before the API's migration still serves.
+
+A consumer of a read holds the bytes under its own row, so the read's bytes stay after the
+call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in
+the transaction that writes the row (a second post of the read adds no second hold; migration
+`20261128T2057Z_device_call_retention` gave the rows before it theirs), and a code scan holds its
+photo as (`code_scan`, its id). Each takes a share lock on the `device_reads` row before it
+writes that hold, in the same transaction, so a sweep that deletes the call waits until the hold
+is in place. A code scan whose read the sweep took first is a 404 `read_not_found` and writes no
+row. A tag read in that case writes its history row without a hold of the read's blob, because
+Python has already recorded the read. Neither has a foreign key to `device_reads`: a history row
+keeps its `device_read_id` as a plain record, and names the blob it holds in `device_blob_key`,
+so the held bytes can be found after the read row goes. The insert trigger below writes it with
+the row, and leaves it null when the sweep took the read first. A row without it gets it once: from the migration
+for the rows before it, from a second post of the same read, or from the sweep. The keep
+trigger `filament_tag_reads_keep` allows that one fill of an empty `device_blob_key`, as it
+allows a tag merge to move `tag_id`; it refuses any other change. The migration also adds two
+insert triggers, so every writer of a tag read from a device read, an older core during a deploy
+included, names and holds the blob in the insert itself: `filament_tag_reads_device_blob`
+(BEFORE) takes the same share lock on the read and fills `device_blob_key`, and
+`filament_tag_reads_hold_device_blob` (AFTER) writes the (`tag_read`, its id) hold. An insert
+whose read the sweep took first names and holds nothing.
+
+The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,
+both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). Core keeps the
+Temporal Schedule `scadbuddy-device-retention-<queue>`, one per queue name: every hour, overlap
+`SKIP`, made (and run once) at the first start with that queue name, a test's queue as well as
+prod's, brought to the build's spec and action at each start after that; an operator's pause
+stays. A try that fails is tried again 3 times, 10 s, 20 s and 40 s apart (the backoff is capped at 2 min); the next
+tick is the last retry. Both need the area `devices` and `SCADBUDDY_TEMPORAL_ADDRESS`; without
+the address core logs that the retention does not run.
 
 A call and its events go over the bus, as opaque events (Python has no model for them), each kept
 7 days (`retention_seconds`). Core publishes `device.call_requested` `{call, device, method, args,

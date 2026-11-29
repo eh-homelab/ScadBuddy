@@ -65,8 +65,8 @@ and prod has no `scadbuddy_render`, `scadbuddy_print` or `scadbuddy_projects` ro
 database secret in those pods (measured 2026-11-14, after eh-homelab/clusters#3555,
 #3566 and #3578). The API still revokes those roles at every start where they exist; the
 agent revokes nothing since #6501. Template Python still runs in the render
-worker's pod, which holds no database secret now but holds its `crud.render` credential
-and the S3 keys (no Bambuddy key since #7882). Do the rest in this order: #5297 (authenticate `/api/v1/internal/*`; never `enforce` on prod, the owner's decision
+worker's pod, which holds no database secret now but holds its credential (`crud.render`, and
+`crud.blobs` since #8584) and the S3 keys (no Bambuddy key since #7882). Do the rest in this order: #5297 (authenticate `/api/v1/internal/*`; never `enforce` on prod, the owner's decision
 of 2026-11-17), #5296 (untrusted code out of
 pods with a database secret: openscad and `openscad-lsp` still run in the API's), then eh-homelab/clusters#3182 (the network). The evidence and the zones
 are in [docs/security/trust-boundaries.md](docs/security/trust-boundaries.md).
@@ -364,34 +364,77 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
   statusCheckRollup` gives it `.state`, not `.conclusion`), and the gate's outstanding
   findings are in the PR comment marked `<!-- merge-gate-sticky -->`.
 - `claude-review` is a merge gate: the review runs after CI and sorts its findings into
-  `## Blocking` and `## Non-blocking`; a classifier passes only when every Blocking
-  finding in the review for *this* commit is fixed or tracked in an open `pr-feedback`
-  issue for the PR. Non-blocking findings never gate. A comment or doc that **this diff
-  made false** (the PR changed a value and left text describing the old one) is Blocking
-  when the correct text is unambiguous, listed with every copy grep finds in one finding
-  and raised once; phrasing never blocks. Cosmetic details, phrasing nits, pre-existing
-  problems the diff neither causes nor exposes, and checks the review could not run are
-  left out of both sections (the last on one `Unverified:` line). Anything the diff
-  causes is in scope wherever it surfaces, unchanged code included. A false statement
-  the diff **adds** blocks too, not only one it leaves stale (#5304 merged a diagram that
-  said "reads" for a grant that also writes, listed twice as Non-blocking). A concrete
-  defect is never hedged down to Non-blocking with "if that matters" (#5303 and #5306
-  did that to user-visible async races). The review reports every Blocking finding in
-  one pass and marks one it missed earlier ("missed in the last review"). On #5565 a
-  defect in the first commit surfaced only in round 2, and #5603 passed two reviews of
-  one commit before a third blocked it. Ported from eh-homelab/clusters#2989 and #3055,
-  where those stale comments had been listed as Non-blocking on almost every PR and
-  never fixed after merge. A person adding the
-  `claude-make-follow-up-issues` label to the PR files every outstanding finding as
-  `pr-feedback` issues, Non-blocking ones in groups of their own titled `(non-blocking)`;
-  the label the review applies itself to a PR merged with Blocking findings outstanding
-  (a `Bot` sender) files the Blocking ones only.
+  `## Blocking`, `## Docs and comments` and `## Non-blocking` (#8757). A classifier
+  passes only when every Blocking finding in the review for *this* commit is fixed or
+  tracked in an open `pr-feedback` issue for the PR. Docs and comments and Non-blocking
+  findings never gate. Each Blocking finding ends with `**Fix kind:**` `mechanical` or
+  `decision`. A comment or doc that **this diff made false** (text it adds that does not
+  match the code, or text it leaves that describes the old code) goes under
+  `## Docs and comments` with its exact replacement text, when the correct text is
+  unambiguous, listed with every copy grep finds and raised once; phrasing is never a
+  finding, and a copy in an untouched `docs/superpowers/plans/` file is not either.
+  Cosmetic details, pre-existing problems the diff neither causes nor exposes, and
+  checks the review could not run are left out (the last on one `Unverified:` line).
+  Anything the diff causes is in scope wherever it surfaces, unchanged code included. A
+  concrete defect is never hedged down to Non-blocking with "if that matters" (#5303 and
+  #5306 did that to user-visible async races). The review reports every Blocking finding
+  in one pass and marks one it missed earlier ("missed in the last review").
+- The gate routes the findings. For an open same-repo PR it dispatches
+  `review-remediate.yml` (on `main`'s copy) when the review lists Docs and comments
+  items or `mechanical` Blocking findings. Its first job builds the allowed-file list
+  from git's index of the PR head: the exact paths the review names that are regular
+  files, none starting with `.git`. An agent with no shell, and no read of the
+  runner's temp folder, home or `/proc`, applies the fixes; nothing runs git in its
+  tree, and the job hands on plain copies of the allowed files only, from a copy of
+  the list the agent never saw. A separate job, in a fresh checkout with git hooks
+  off, copies in their content and pushes with the `RUNNER_APP` token. That push
+  starts CI and a new review. It runs only while the PR
+  head is still the reviewed SHA, and at most twice per PR (commits with a
+  `Review-Remediation:` trailer). A `decision` Blocking finding adds the `needs-human`
+  label. On #8624 three rounds blocked only on stale text for about 5 h; in the two
+  weeks before #8757, 45% of the rounds with a Blocking finding blocked only on docs or
+  comments.
+- `pr-follow-up-issues.yml` files what is still open as `pr-feedback` issues: at every
+  merge of a same-repo PR whose latest review lists anything, and when the
+  `claude-make-follow-up-issues` label is applied (by a person, or by the gate when a
+  review finishes after its PR merged). It files Blocking findings, Docs and comments
+  items whose false text is still in the tree, and Non-blocking findings that name a
+  real defect or a missing test, in ONE issue per PR, split only when it has more than
+  five findings in unrelated areas. An issue with no Blocking finding is titled
+  `(non-blocking)`.
 - When claude-code-action's workflow-validation guard skips the review (the PR's
   `claude-code-review.yml` differs from `main`'s), the gate passes **only if the PR
   itself edits that file**. A PR merely branched before `main` changed it fails closed
   (#487): merge `main` and re-dispatch the review.
 - Never commit `backend/openapi.json` or either `schema.d.ts`. An API change shows up
   as the `freshness` job's diff comment on the PR, not in the PR's own diff.
+
+## Writing docs and comments
+
+A doc or comment must stay true when the code near it changes. In the two weeks
+before #8757, half of the review's Blocking findings were docs or comments that a
+diff made false. Write so that the next change cannot do that:
+
+- No counts of things that change: tests, routes, migrations, rows, tools, callers,
+  copies ("three places", "the 12 checks"). Name the things, or say "each" or
+  "every". A count goes stale with no edit near it.
+- No line numbers in a doc or comment. Name the file and a symbol (function, type,
+  key, heading): `backend/scadbuddy/render/solids.py` `wrapper_source`. A line number
+  drifts with every edit above it. Only a dated record (a plan, a spec, a measured
+  fact with its date) may keep one.
+- "Only", "every", "never", "always" and "the one" are claims about the whole repo.
+  Write one only when a test or a lint enforces it, and name that check.
+- State a fact once and link to it. Each copy is one more place a change must find.
+  A version or digest lives in its pin file; the text points at the pin.
+- A comment says what the code does now. History ("previously", "used to", "was
+  changed to", "this PR", "new:") goes in the commit message or the issue.
+- No "currently", "today", "now" or "as of" without the date and how it was
+  measured (#259).
+- No filler: no "note that", "it is worth noting", "importantly", no restating the
+  line below, and no hedge on a measured fact.
+
+The review lists new text that breaks these rules under `## Docs and comments`,
+and the gate's fixing job rewrites it.
 
 ## Known flakes
 

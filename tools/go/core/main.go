@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -40,6 +41,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
@@ -148,6 +150,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := devices.CheckEnv(lookupEnv); err != nil {
 		return err
 	}
+	retention, err := devices.RetentionFromEnv(lookupEnv)
+	if err != nil {
+		return err
+	}
 	trusted, err := front.ParseNetworks(env("SCADBUDDY_CORE_TRUSTED_PROXIES"))
 	if err != nil {
 		return fmt.Errorf("SCADBUDDY_CORE_TRUSTED_PROXIES: %w", err)
@@ -164,9 +170,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// (plan ruling P22).
 	areas := env("SCADBUDDY_CORE_AREAS")
 	libraryAreas := namesArea(areas, filamentpresets.Area) || namesArea(areas, unknowntrays.Area)
+	// The device calls' retention (#8251) is a Temporal activity: with the area devices and
+	// Temporal's address, core runs the devices worker and keeps its Schedule.
+	devicesArea := namesArea(areas, devices.Area)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
 			return err
@@ -209,7 +218,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return err
 		}
 		defer temporalClient.Close()
-		callers = map[string]areaRoutes{inventory.Caller: inventory.AreasWith(temporalx.Checker{Client: temporalClient})}
+		callers = maps.Clone(callerPackages)
+		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient})
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
@@ -271,14 +281,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// The kinds' cached tracking and life_basis come from the code's catalog, which a
 		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
 		// logged, and core serves on.
-		go func() {
-			changed, err := store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
-			if err != nil {
-				slog.Error("the kinds' tracking and life_basis were not refreshed", "error", err.Error())
-				return
-			}
-			slog.Info("the kinds' tracking and life_basis are refreshed", "changed", changed)
-		}()
+		go refreshKinds(ctx, func(ctx context.Context) (int, error) {
+			return store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
+		})
 		stopWorkers = append(stopWorkers, startWorker(ctx, "inventory", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.InventoryQueue, worker.Options{
 				Interceptors: []interceptor.WorkerInterceptor{record},
@@ -297,6 +302,31 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return w
 		}))
 	}
+	if devicesArea && temporal != nil {
+		sweep := &devices.CallRetention{Pool: pool, Keep: retention}
+		slog.Info("the device calls' retention runs", "retention", retention.String(), "queue", temporal.DevicesQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "devices", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.DevicesQueue, worker.Options{})
+			devices.RegisterRetention(w, sweep)
+			return w
+		}))
+		// The Schedule's keeper ends with ctx; the drain waits for it, so it never calls
+		// Temporal after the deferred temporalClient.Close.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			devices.KeepRetentionSchedule(ctx, temporalClient, temporal.DevicesQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if devicesArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
+			"so their uploads stay held")
+	}
 	return serve(ctx, servers, func(drain context.Context) {
 		for _, stop := range stopWorkers {
 			stop(drain)
@@ -313,6 +343,50 @@ func namesArea(areas, area string) bool {
 		}
 	}
 	return false
+}
+
+// refreshTries is how many times refreshKinds runs the refresh before it gives up.
+const refreshTries = 5
+
+// refreshRetry is how long refreshKinds waits after the first failed try. Each next wait
+// is twice the one before.
+var refreshRetry = time.Second
+
+// refreshKinds runs refresh, the start-time refresh of the kinds' cached tracking and
+// life_basis (#8731), and tries again after a failure, at most refreshTries times (#8743).
+// A failure at start can be transient: a pool that is not ready yet, or a deadlock victim of
+// a concurrent write. Each line names the tries and the time since the first try, so a slow
+// or failed refresh shows in the log. A try that succeeds is logged even when ctx ended
+// just after it, since the refresh committed. When ctx ends (core stops) after a failed try
+// or during a wait, it stops and logs nothing: a cancelled try is no failure of the refresh.
+func refreshKinds(ctx context.Context, refresh func(context.Context) (int, error)) {
+	start := time.Now()
+	wait := refreshRetry
+	for try := 1; ; try++ {
+		changed, err := refresh(ctx)
+		elapsed := time.Since(start).String()
+		if err == nil {
+			slog.Info("the kinds' tracking and life_basis are refreshed",
+				"changed", changed, "tries", try, "elapsed", elapsed)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if try == refreshTries {
+			slog.Error("the kinds' tracking and life_basis were not refreshed",
+				"error", err.Error(), "tries", try, "elapsed", elapsed)
+			return
+		}
+		slog.Warn("the kinds' tracking and life_basis refresh failed; it runs again",
+			"error", err.Error(), "try", try, "wait", wait.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // workerRetry is how long the worker waits before it asks Temporal again.
@@ -456,7 +530,10 @@ var areaPackages = []areaRoutes{
 
 // callerPackages are the packages whose areas are mounted for a caller of their own (the
 // key), not for the agent.
-var callerPackages = map[string]areaRoutes{inventory.Caller: inventory.Areas}
+var callerPackages = map[string]areaRoutes{
+	inventory.Caller:   inventory.Areas,
+	camerarelay.Caller: camerarelay.Areas,
+}
 
 // publicAreas is a package's public routes by area name, over the pool, with the KEKs.
 // newRouter serves each behind the one person-auth gate (internal/auth); an area may have

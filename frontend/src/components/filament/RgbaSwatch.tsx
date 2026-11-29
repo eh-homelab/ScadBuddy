@@ -6,6 +6,8 @@ import { cssRgba, parseRgba } from '../../lib/rgba'
 const SIZE = {
   sm: { px: 16, ring: 2, checker: 'bg-size-[6px_6px]' },
   md: { px: 20, ring: 2, checker: 'bg-size-[6px_6px]' },
+  /** #8758: a spool's row in a picker, so its colour is easy to judge at a glance. */
+  row: { px: 32, ring: 3, checker: 'bg-size-[8px_8px]' },
   lg: { px: 44, ring: 3, checker: 'bg-size-[8px_8px]' },
 } as const
 

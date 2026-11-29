@@ -40,6 +40,7 @@ from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool
 from tests.filament.pull_support import scheduled_pull
 from tests.filament.test_bambuddy_pull import BB, _filament
+from tests.filament.test_capture_unknown import _untyped_report
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -402,3 +403,23 @@ def test_an_assigned_spool_another_tray_holds_stays(pg_pool: PgPool) -> None:
     (trays,) = inventory.view(bb_assignments=[_assigned(121)]).trays
     flagged = next(t for t in trays.trays if t.ams_id == HT_A)
     assert flagged.mismatch == TrayMismatch(reported_type="PETG", reported_rgba=GREY)
+
+
+def test_a_spool_in_an_untyped_tray_stays_there(pg_pool: PgPool) -> None:
+    """#8668: grey PETG #28 is linked to a tray with no type set (#8661), and Bambuddy
+    assigns it to HT-A, which no spool holds and which agrees with it. The untyped tray
+    holds the spool, so D9 does not move it."""
+    printer = _printer(pg_pool)
+    grey = _spool(pg_pool, "PETG", GREY)
+    _link_bb(pg_pool, grey, 121)
+    report = _untyped_report()
+    report["ams"]["ams"].append({"id": str(HT_A), "tray": [_tray("PETG", GREY)]})
+    PrinterReportStore(pg_pool).put(str(printer), report, datetime.now(UTC))
+    inventory = FilamentInventory(pg_pool)
+    untyped = SeenTray(ams_id=2, tray_id=1, material="")
+    inventory.link(printer, 2, 1, grey, untyped, actor="migration")
+
+    assert inventory.reconcile_trays([_assigned(121)]) == []
+    assert _moves(pg_pool, grey) == []
+    (row,) = [r for r in inventory.rows() if r.spool.id == grey]
+    assert row.loaded is not None and (row.loaded.ams_id, row.loaded.tray_id) == (2, 1)

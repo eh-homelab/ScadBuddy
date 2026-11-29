@@ -91,14 +91,15 @@ That stays until a release key signs every build (the #8376 follow-up).
   then to `tasks` on a frame of its own), and posts `/api/v1/devices/heartbeat` every 30 s with
   `{"foreground": bool}` (a change of front sends one at once). It runs one
   `device.call_requested` at a time, and posts its events, uploads and result. After each
-  `subscribed` for `device:<id>` (every connect) and each `resync`, it reads
-  `GET /api/v1/devices/calls/open` (#8263), one read at a time (`CatchUpGate`), tried again
+  `subscribed` for `device:<id>` (every connect), each `resync`, and each accepted
+  heartbeat in front that follows none, one behind, or an accepted one in front a minute or more
+  before (core lists open calls only to a device in front, `front_at`, #8624), it reads `GET /api/v1/devices/calls/open` (#8263), one read at a time (`CatchUpGate`), tried again
   with backoff on a transient failure, and runs each call it has not seen yet. Listed calls run
   one after another: while a call runs, a listed call waits (it is not marked seen), and the
-  end of each call reads the list again. A call from the socket that comes while another runs
+  end of the running call reads the list again (only when a listed call waited). A call from the socket that comes while another runs
   still ends `busy`. The tests cover the pure parts (`Frame.Subscribed`, `OpenCallsOf`,
-  `CatchUpStepOf`, `CatchUpGate`); that `DeviceLink` starts a read on `subscribed`, on
-  `resync` and at a call's end is Android-only and is checked by hand on the phone. It hands
+  `CatchUpStepOf`, `CatchUpGate`, `CatchUpAfterBeat`); that `DeviceLink` starts a read on `subscribed`, on
+  `resync`, after such a heartbeat and at the end of a call a listed call waited for is Android-only and is checked by hand on the phone. It hands
   `task.changed` and `resync` to `TaskInbox`, and sends the `tasks` subscribe again and reads
   the list every 5 minutes. A 401, or close code 4401, ends the pairing.
 - Flow questions on the phone (#8574, spec
@@ -129,6 +130,13 @@ That stays until a release key signs every build (the #8376 follow-up).
     list. A task with `native` false, a `ui`, or a field `Fields` refuses opens
     `fallback_url` on the web view's own origin (`TaskForm.FallbackOf`). An answer keeps its
     `Idempotency-Key` across retries and takes a new one after a 422.
+  - #8787: a tag or code-photo read that matches (`TaskForm.OutcomeOf`), and an uploaded photo,
+    raise `TaskControl.Matched`; `TaskPage` then sends the answer by itself when
+    `TaskForm.AutoSends` says so (every required field filled, no confirm, no
+    `x-sb-autosubmit` false) and toasts "Sent S-36". A read with no match in a field that takes
+    spools opens the scan control's pick step: the read's code in its entry, Enter fills the
+    field, "Back to the scan" clears it. Core has no device route that lists spools, so the
+    step has no list.
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the

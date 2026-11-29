@@ -14,30 +14,41 @@ with a negative :func:`tray_spool_id`, of the tray's material and colour, with n
 weight tracked. Bambuddy's scheduler maps a queue item by type and colour, so the
 print draws from that tray.
 
-On a native run (#3818 tier A, plan 2026-10-18 D1) there is no inventory to pick from:
-every filled tray is a choice of its own (:func:`loaded_trays`), with the SB spool it
-holds (#6262: `filament/inventory.py` `FilamentInventory.trays`, which reads
-:func:`seen_trays`, or the background slice's `SbSpools`).
+On a native run (#3818 tier A, plan 2026-10-18 D1) every filled tray is a choice of its
+own (:func:`loaded_trays`), with the SB spool it holds (#6262: `filament/inventory.py`
+`FilamentInventory.trays`, which reads :func:`seen_trays`, or the background slice's
+`SbSpools`). After the trays come the SB spools no tray of the printer holds
+(:func:`other_options`, #8683), which a slice takes as they are and the run maps to the
+tray that holds each at send (:func:`held_tray_plan`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from scadbuddy.bambuddy.extruders import extruder_of, side_of, two_nozzles
+from scadbuddy.bambuddy.extruders import Side, extruder_of, side_of, track_switch, two_nozzles
 from scadbuddy.bambuddy.filaments import (
     FilamentOptions,
+    FilamentPlan,
     LoadedAt,
     SpoolOption,
     UnknownTray,
     colour_distance,
     family,
     normalise_colour,
+    spool_label,
 )
-from scadbuddy.bambuddy.models import AmsTray, PrinterStatus
+from scadbuddy.bambuddy.models import AmsTray, PrinterStatus, SlotChoice
 from scadbuddy.filament.colour import normalise_rgba, same_opacity
-from scadbuddy.filament.models import HeldSpool, HeldTrays, Spool
+from scadbuddy.filament.models import (
+    FilamentInventorySpool,
+    HeldSpool,
+    HeldTrays,
+    OtherSpool,
+    Spool,
+)
+from scadbuddy.printers.lan_models import AwaitedSpool
 from scadbuddy.spools.models import SeenTray, clean_tag_uid, clean_tray_uuid
 
 #: A tray's ``state`` is a bitfield, not an enum (ha-bambulab ``pybambu/const.py:321-328``
@@ -157,20 +168,19 @@ def _filled(tray: AmsTray) -> bool:
 
 
 def _loaded_untyped(ams_id: int, tray: AmsTray) -> bool:
-    """A tray of an AMS unit that holds a spool nobody set a type for (#8661): no
-    ``tray_type``, no RFID key, a presence bit that says a spool is there (``exists``
-    true, not only "not false": with no type, the state alone does not tell an empty
-    tray from a full one) and a loaded state (`spool_loaded`). `_filled` leaves it out,
-    because the paths that need a material (the print mapping, the SB tray resolution)
-    cannot use it. The external holders have no presence bit, so they never count."""
+    """A tray of an AMS unit that holds a spool with no type (#8661): no ``tray_type``, a
+    presence bit that says a spool is there (``exists`` true, not only "not false": with
+    no type, the state alone does not tell an empty tray from a full one) and a loaded
+    state (`spool_loaded`). The tray can have an RFID key (#8669): a third-party chip, or
+    a Bambu tag whose type the printer has not read yet. `_filled` leaves it out, because
+    the paths that need a material (the print mapping, the SB tray resolution) cannot use
+    it. The external holders have no presence bit, so they never count."""
     return (
         ams_id != EXTERNAL
         and not (tray.tray_type or "").strip()
         and tray.exists is True
         and tray.state is not None
         and spool_loaded(tray.state)
-        and clean_tray_uuid(tray.tray_uuid) is None
-        and clean_tag_uid(tray.tag_uid) is None
     )
 
 
@@ -181,10 +191,11 @@ def _untyped_colour(raw: str | None) -> str | None:
 
 
 def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
-    """Every loaded tray that has no type and no RFID key (`_loaded_untyped`), as
-    `seen_trays` writes a tray: material ``""``, its colour (none for ``00000000``), no
-    keys and no ``remain``. Capture reads these with `seen_trays` (`filament/capture.py`),
-    so an untyped spool is an unknown tray (#7143) and a spool linked to it stays in it."""
+    """Every loaded tray that has no type (`_loaded_untyped`), as `seen_trays` writes a
+    tray: material ``""``, its colour (none for ``00000000``), its RFID keys (cleaned, so
+    zeros are no key) and no ``remain``. Capture reads these with `seen_trays`
+    (:func:`occupied_trays`), so an untyped spool is an unknown tray (#7143), a spool
+    linked to it stays in it, and a spool bound to its tag holds it (#8669)."""
     found = sorted(
         ((ams_id, tray) for ams_id, tray in _trays(status) if _loaded_untyped(ams_id, tray)),
         key=lambda item: (item[0], item[1].id),
@@ -193,6 +204,8 @@ def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
         SeenTray(
             ams_id=ams_id,
             tray_id=tray.id,
+            tray_uuid=clean_tray_uuid(tray.tray_uuid),
+            tag_uid=clean_tag_uid(tray.tag_uid),
             material="",
             colour=normalise_colour(_untyped_colour(tray.tray_color)),
             tray_info_idx=(tray.tray_info_idx or "").strip() or None,
@@ -200,6 +213,15 @@ def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
         )
         for ams_id, tray in found
     ]
+
+
+def occupied_trays(status: PrinterStatus) -> list[SeenTray]:
+    """Every tray that holds a spool: :func:`seen_trays`, then :func:`untyped_trays`
+    (#8661). Capture reads it, and every read that decides which tray holds a spool reads
+    it too (#8668: the SB tray view's shelf, `FilamentInventory.rows`, `reconcile_trays`
+    and the manual link). The print mapping reads `seen_trays` alone: it needs a
+    material."""
+    return [*seen_trays(status), *untyped_trays(status)]
 
 
 def _loading(tray: AmsTray) -> bool:
@@ -492,8 +514,9 @@ def _from_spool(spool: Spool | HeldSpool) -> dict[str, Any]:
 
 def shelf_options(shelf: Sequence[Spool]) -> list[SpoolOption]:
     """The SB spools no tray holds (`TrayView.shelf`) as picker rows, each under its SB
-    number (``spool_id`` = ``sb_number``): for an untagged tray's question to name, never
-    a print choice. The link a person makes names the row's ``sb_spool_id``
+    number (``spool_id`` = ``sb_number``): for an untagged tray's question to name. The
+    print choices are :func:`other_options` (#8683). The link a person makes names the
+    row's ``sb_spool_id``
     (``PUT /printers/{id}/trays/{ams}/{tray}/spool``)."""
     return [
         SpoolOption(
@@ -503,6 +526,222 @@ def shelf_options(shelf: Sequence[Spool]) -> list[SpoolOption]:
         ).model_copy(update=_from_spool(spool))
         for spool in shelf
     ]
+
+
+def other_options(others: Sequence[OtherSpool], printer_id: int) -> list[SpoolOption]:
+    """A native run's print choices after this printer's trays (#8683): each SB spool
+    no tray of it holds, under its SB number (``spool_id`` = ``sb_number``), as on
+    Bambuddy's path (`filaments.build_options`). The spools loaded in another printer come
+    first, then the shelf, each band with most filament first (print-flow spec §5).
+
+    ``loaded`` names the other printer's tray. Its ``printer_id`` is a label only: that
+    printer's Bambuddy id when it has one other than ``printer_id``, else a negative id
+    of its own (one per registry printer), so a LAN-only printer's spool never reads as
+    loaded here, where a LAN-only printer is 0 (`printers.status.status_from_report`).
+    At send, the run maps each chosen spool to the tray of this printer that holds it
+    then (:func:`held_tray_plan`), and refuses one that none holds."""
+    labels: dict[str, int] = {}
+    options: list[SpoolOption] = []
+    for other in others:
+        place = other.loaded
+        loaded = None
+        if place is not None:
+            label = place.bambuddy_printer_id
+            if label is None or label == printer_id:
+                label = labels.setdefault(place.printer_id or "", -(len(labels) + 1))
+            loaded = LoadedAt(
+                printer_id=label,
+                printer_name=place.printer_name,
+                ams_id=place.ams_id,
+                tray_id=place.tray_id,
+            )
+        options.append(
+            SpoolOption(
+                spool_id=other.spool.number,
+                material=other.spool.material or "",
+                colour=normalise_colour(other.spool.rgba),
+                storage_location=other.storage_location,
+                loaded=loaded,
+            ).model_copy(update=_from_spool(other.spool))
+        )
+    options.sort(key=lambda option: (option.loaded is None, -(option.remaining_g or 0.0)))
+    return options
+
+
+def held_tray_plan(
+    plan: FilamentPlan,
+    held: HeldTrays | None,
+    status: PrinterStatus | None = None,
+    sides: Mapping[int, Side] | None = None,
+) -> FilamentPlan:
+    """``plan`` with each SB spool it names (a positive ``spool_id``, an SB number on a
+    native run, #8683) replaced by the tray of this printer that ``held`` says holds it
+    (:func:`tray_spool_id`), so ``ams_mapping`` gets tray ids only. A spool no tray holds
+    stays as it is: a slice takes its own presets, and the run refuses it
+    (:func:`unheld_numbers`). With ``sides`` (the slice's side per slot, at a start) and
+    the report ``status``, a tray that cannot feed the slot's side (:func:`feeds_side`)
+    does not count: the spool stays unheld."""
+    trays = {
+        tray.spool.number: tray_spool_id(tray.ams_id, tray.tray_id)
+        for tray in (held.trays if held is not None else [])
+        if tray.spool is not None
+    }
+
+    def mapped(slot: SlotChoice) -> SlotChoice:
+        found = trays.get(slot.spool_id) if slot.spool_id > 0 else None
+        if found is None or not feeds_side(found, sides_of(slot.slot_id, sides, status), status):
+            return slot
+        return slot.model_copy(update={"spool_id": found})
+
+    if not any(slot.spool_id in trays for slot in plan.slots):
+        return plan
+    return plan.model_copy(update={"slots": [mapped(slot) for slot in plan.slots]})
+
+
+def sides_of(
+    slot_id: int, sides: Mapping[int, Side] | None, status: PrinterStatus | None
+) -> Side | None:
+    """The side a tray must feed for slot ``slot_id`` at a start (#8683, the owner's
+    decision of 2026-11-29): the slice's (``sides``, `NozzlePlan` as the 3MF states it),
+    but none on a printer with one nozzle or with the Filament Track Switch, where any
+    tray reaches the nozzle (Bambuddy issue #2186, print-flow spec §4)."""
+    if not sides or status is None or not two_nozzles(status) or track_switch(status):
+        return None
+    return sides.get(slot_id)
+
+
+def feeds_side(spool_id: int, side: Side | None, status: PrinterStatus | None) -> bool:
+    """Whether tray ``spool_id`` (:func:`tray_spool_id`) feeds the nozzle ``side``: true
+    for no side, and for a tray whose extruder the report cannot tell, as the start
+    mapped it before."""
+    place = tray_of_spool_id(spool_id)
+    if side is None or place is None:
+        return True
+    found = side_of(extruder_of(*place, status))
+    return found is None or found == side
+
+
+def unheld_numbers(plan: FilamentPlan) -> list[int]:
+    """The SB numbers a native ``plan`` still names after :func:`held_tray_plan`: the
+    spools no tray of the printer holds, each once, in slot order."""
+    return list(dict.fromkeys(slot.spool_id for slot in plan.slots if slot.spool_id > 0))
+
+
+def side_word(side: Side) -> str:
+    """ "left" or "right", as a person names a nozzle."""
+    return "left" if side == "L" else "right"
+
+
+def not_loaded_refusal(number: int, printer_name: str | None, side: Side | None = None) -> str:
+    """The run's refusal for SB spool ``number``, which no tray of the printer holds
+    (#8683): the 422's detail, and the dialog's check before Print, word for word. With
+    ``side``, no tray on the nozzle the slice prints it from holds it."""
+    where = printer_name or "the printer"
+    if side is not None:
+        word = side_word(side)
+        return (
+            f"S-{number} is not loaded in {where}'s {word} AMS, which feeds the {word} nozzle"
+            " the slice prints it from. Load it into a tray there, then print."
+        )
+    return f"S-{number} is not loaded in {where}. Load it into a tray there, then print."
+
+
+def _same_filament(option: SpoolOption, tray: SpoolOption) -> bool:
+    """Whether ``tray`` (a :func:`loaded_trays` row) holds the material and colour of
+    ``option``, the tray a plan chose: what an untracked tray is judged by."""
+    return (
+        option.material.strip().casefold() == tray.material.strip().casefold()
+        and normalise_colour(option.colour) == normalise_colour(tray.colour)
+    )
+
+
+def spools_in_trays(
+    plan: FilamentPlan,
+    planned: Mapping[int, SpoolOption],
+    status: PrinterStatus,
+    held: HeldTrays | None,
+    sides: Mapping[int, Side] | None = None,
+) -> tuple[FilamentPlan, list[int]]:
+    """A native ``plan`` mapped to the trays of the printer as ``status`` reports them
+    now (#8683, ``force_colour_match`` on), and the slots no tray can take yet.
+
+    ``planned`` is each slot's choice as the run planned it (`PlatePlan.spools`). A slot
+    that names an SB spool by its number takes the tray that holds that spool now
+    (``held``). A slot that names a tray which held an SB spool when the run was planned
+    follows that spool, while ``held`` is read. Any other tray choice keeps its tray while
+    it holds the planned material and colour, else takes another tray that does. Only a
+    tray that feeds the slot's side counts (``sides``, :func:`sides_of`). A slot that no
+    tray can take keeps its id and is listed: the run waits for it. A slot with no
+    planned choice to compare stays as it is."""
+    trays = {
+        tray.spool.number: tray_spool_id(tray.ams_id, tray.tray_id)
+        for tray in (held.trays if held is not None else [])
+        if tray.spool is not None
+    }
+    now = loaded_trays(status, 0, None)
+    slots: list[SlotChoice] = []
+    waiting: list[int] = []
+    for slot in plan.slots:
+        option = planned.get(slot.slot_id)
+        side = sides_of(slot.slot_id, sides, status)
+        found: int | None
+        if slot.spool_id > 0:
+            found = trays.get(slot.spool_id)
+        elif option is None:
+            found = slot.spool_id
+        elif option.sb_number is not None and held is not None:
+            found = trays.get(option.sb_number)
+        else:
+            same = [
+                tray.spool_id
+                for tray in now
+                if _same_filament(option, tray) and feeds_side(tray.spool_id, side, status)
+            ]
+            found = slot.spool_id if slot.spool_id in same else next(iter(same), None)
+        if found is not None and not feeds_side(found, side, status):
+            found = None
+        if found is None:
+            waiting.append(slot.slot_id)
+            slots.append(slot)
+        else:
+            slots.append(slot.model_copy(update={"spool_id": found}))
+    return plan.model_copy(update={"slots": slots}), waiting
+
+
+def awaited_spool(
+    slot_id: int,
+    number: int | None,
+    option: SpoolOption | None,
+    row: FilamentInventorySpool | None,
+    printer_id: str,
+    side: Side | None = None,
+) -> AwaitedSpool:
+    """What a native run waits for in ``slot_id`` (#8683, :func:`spools_in_trays`): SB
+    spool ``number``, with where ``row`` (`FilamentInventory.rows`) says it is now (a
+    shelf's name, or another printer's tray), else the planned tray's material and
+    colour. ``side`` is the nozzle the tray must feed (:func:`sides_of`)."""
+    if number is None:
+        material = option.material if option is not None else ""
+        colour = (option.colour_word or option.colour) if option is not None else None
+        return AwaitedSpool(
+            slot_id=slot_id,
+            label=" ".join(part for part in (material, colour) if part),
+            side=side,
+        )
+    name = spool_label(option) if option is not None else None
+    loaded = row.loaded if row is not None else None
+    elsewhere = loaded is not None and loaded.printer_id != printer_id
+    stored = row.spool.names.location if row is not None and loaded is None else None
+    if row is None and option is not None and option.loaded is None:
+        stored = option.storage_location
+    return AwaitedSpool(
+        slot_id=slot_id,
+        sb_number=number,
+        label=f"S-{number} {name}" if name else f"S-{number}",
+        storage_location=stored,
+        loaded_in=(loaded.printer_name or "another printer") if elsewhere and loaded else None,
+        side=side,
+    )
 
 
 def tray_questions(

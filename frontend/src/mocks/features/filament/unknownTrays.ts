@@ -1,13 +1,14 @@
 import { HttpResponse, http } from 'msw'
 import type { UnknownSpoolCandidate, UnknownSpoolTray, UnknownSpoolTrays } from '../../../api/unknownTrays'
-import { inventoryRows, placeSpoolAtTray } from './index'
+import { effectiveEmptyWeight, inventoryRows, placeSpoolAtTray } from './index'
 import { H2C } from './seed'
 
 /**
  * #7143 — the unknown-spool routes (`tools/go/core/internal/unknowntrays`) over the filament
  * mock's spools: an unmatched tray on the H2C (AMS 0, slot 2, PLA red, no remain; `seedUnknownTray`), the ranked
  * candidates (unplaced first, then by number, at most 10), resolve and dismiss. A resolve
- * links the spool through `placeSpoolAtTray` and drops the tray. `seen_at` carries microseconds,
+ * links the spool through `placeSpoolAtTray` and drops the tray. A `reading_g` (#8760) is refused
+ * as the activity refuses it: no empty weight known, or a reading under it. `seen_at` carries microseconds,
  * as the server's does.
  */
 
@@ -34,6 +35,8 @@ function seededTray(): UnknownSpoolTray {
     remain_pct: null,
     first_seen_at: '2026-11-26T09:00:00.000000Z',
     seen_at: SEEN_AT,
+    // #8758: the AMS read no tag in the tray, as C2 on prod.
+    tag_read: false,
     candidates: [],
   }
 }
@@ -84,14 +87,15 @@ function candidates(): UnknownSpoolCandidate[] {
       place_id: spool.location_id ?? null,
       place_name: spool.names?.location ?? null,
       colour_distance: null,
+      empty_weight_g: effectiveEmptyWeight(spool.id),
     }))
     .sort((a, b) => Number(a.place_id !== null) - Number(b.place_id !== null) || a.number - b.number)
     .slice(0, MAX_CANDIDATES)
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MAX_NET_WEIGHT_G = 100000
-const BODY_KEYS = new Set(['spool_id', 'code', 'net_weight_g', 'seen_at'])
+const MAX_WEIGHT_G = 100000
+const BODY_KEYS = new Set(['spool_id', 'code', 'net_weight_g', 'reading_g', 'seen_at'])
 /** RFC 3339 with a zone, as Go's `time.RFC3339Nano` parse takes it. */
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/
 
@@ -106,9 +110,13 @@ function badBody(body: unknown): string | null {
   if (spool !== null && (typeof spool !== 'string' || !UUID.test(spool))) return 'spool_id: not a UUID'
   if (code !== null && (typeof code !== 'string' || code.trim() === '')) return 'code: not a spool code'
   if ((spool === null) === (code === null)) return 'give exactly one of spool_id and code'
-  const grams = fields.net_weight_g
-  if (typeof grams !== 'number') return 'net_weight_g: the field is required, as a number'
-  if (!(grams > 0 && grams <= MAX_NET_WEIGHT_G)) return `net_weight_g: more than 0 and at most ${MAX_NET_WEIGHT_G}`
+  for (const key of ['net_weight_g', 'reading_g']) {
+    const grams = fields[key] ?? null
+    if (grams === null) continue
+    if (typeof grams !== 'number') return `${key}: not a number`
+    if (!(grams > 0 && grams <= MAX_WEIGHT_G)) return `${key}: more than 0 and at most ${MAX_WEIGHT_G}`
+  }
+  if ((fields.net_weight_g ?? null) === null === ((fields.reading_g ?? null) === null)) return 'give exactly one of reading_g and net_weight_g, as a number'
   if (typeof fields.seen_at !== 'string') return 'seen_at: the field is required, as an RFC 3339 time'
   if (!RFC3339.test(fields.seen_at)) return 'seen_at: not an RFC 3339 time with a zone'
   return null
@@ -144,7 +152,7 @@ export const handlers = [
       pendingNext = false
       return problem(503, 'resolve_pending', 'The link did not answer in time, and it may still run. Read the list of unknown trays, then send it again if the tray is still there.')
     }
-    const body = sent as { spool_id?: string | null; code?: string | null; net_weight_g: number; seen_at: string }
+    const body = sent as { spool_id?: string | null; code?: string | null; net_weight_g?: number | null; reading_g?: number | null; seen_at: string }
     const tray = trays.find((one) => one.id === params.id)
     if (!tray || tray.seen_at !== body.seen_at) return problem(409, 'tray_changed', 'the tray changed or was resolved')
     const spools = inventoryRows(true).map((row) => row.spool)
@@ -152,6 +160,11 @@ export const handlers = [
     const spool = byId ? spools.find((one) => one.id === body.spool_id) : spools.find((one) => one.number === codeNumber(body.code ?? ''))
     if (!spool) return byId ? problem(404, 'spool_missing', 'That spool does not exist.') : problem(404, 'code_unknown', 'No spool has that code.')
     if (spool.archived_at) return problem(409, 'spool_archived', 'That spool is archived.')
+    if (body.reading_g != null) {
+      const empty = effectiveEmptyWeight(spool.id)
+      if (empty === null) return problem(422, 'no_empty_weight', 'The spool has no empty weight to take off the reading. Set its empty weight, or send the number as the filament left (net_weight_g).')
+      if (body.reading_g < empty) return problem(422, 'reading_below_empty', "The reading is below the spool's empty weight. Weigh the whole spool, as it goes into the AMS.")
+    }
     const resolved = placeSpoolAtTray(spool.id, tray.printer_id, tray.ams_id, tray.tray_id)
     if (!resolved) return problem(404, 'spool_missing', 'no such spool')
     trays = trays.filter((one) => one.id !== tray.id)

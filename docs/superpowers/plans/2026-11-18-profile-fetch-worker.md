@@ -184,6 +184,9 @@ and README "Intake worker (#6133)".
     and a new text field `email` (the account email, which the item's username lacks today).
 16. **One export at a time.** The worker sets `max_concurrent_activities=1`. The Deployment has
     one replica with strategy `Recreate`, so two browsers never share one login.
+    (Superseded in part by #8712: three workers and three browser pods, each pod with its
+    own sign-in, `RollingUpdate`; still one activity at a time per worker and one step at a
+    time per browser.)
 17. **CI tests the browser in the image, against a replica.** The driver test
     (`requires_chromium`) runs inside the built `profile-fetch` image with `--network none`
     against a local server that serves replica pages. These copy the structure `3dfp.mjs`
