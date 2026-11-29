@@ -381,11 +381,14 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
   in one pass and marks one it missed earlier ("missed in the last review").
 - The gate routes the findings. For an open same-repo PR it dispatches
   `review-remediate.yml` (on `main`'s copy) when the review lists Docs and comments
-  items or `mechanical` Blocking findings. An agent with no shell applies them, and
-  nothing runs git in its tree; it hands on plain copies of the named files. A
-  separate job, in a fresh checkout with git hooks off, copies in the content of the
-  files the findings name and nothing else, and pushes with the `RUNNER_APP` token.
-  That push starts CI and a new review. It runs only while the PR
+  items or `mechanical` Blocking findings. Its first job builds the allowed-file list
+  from git's index of the PR head: the exact paths the review names that are regular
+  files, none starting with `.git`. An agent with no shell, and no read of the
+  runner's temp folder, home or `/proc`, applies the fixes; nothing runs git in its
+  tree, and the job hands on plain copies of the allowed files only, from a copy of
+  the list the agent never saw. A separate job, in a fresh checkout with git hooks
+  off, copies in their content and pushes with the `RUNNER_APP` token. That push
+  starts CI and a new review. It runs only while the PR
   head is still the reviewed SHA, and at most twice per PR (commits with a
   `Review-Remediation:` trailer). A `decision` Blocking finding adds the `needs-human`
   label. On #8624 three rounds blocked only on stale text for about 5 h; in the two
