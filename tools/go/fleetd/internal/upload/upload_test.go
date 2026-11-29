@@ -32,6 +32,7 @@ type fakeCore struct {
 	refuse  map[string]bool // paths to answer 422
 	deny    error           // the answer to every begin, when set
 	begins  int
+	begun   []string // the path of each begin, in order
 }
 
 func newCore() *fakeCore {
@@ -69,6 +70,7 @@ func kindOf(path string) string {
 
 func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin) (registry.Began, error) {
 	f.begins++
+	f.begun = append(f.begun, b.Path)
 	if f.off {
 		return registry.Began{}, &registry.ProblemError{Status: 409, Reason: "uploads-off"}
 	}
@@ -816,6 +818,31 @@ func TestALastingCredentialRefusalSendsOneBeginAPass(t *testing.T) {
 	runOnce(u, ended, ended, ended)
 	if core.begins != 3 {
 		t.Fatalf("three passes sent %d begins, not one each", core.begins)
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
+	if fmt.Sprint(waits) != fmt.Sprint(want) {
+		t.Fatalf("the passes waited %v, not %v", waits, want)
+	}
+}
+
+// A live file goes first in a pass, so a credential refusal of the live file ends the pass
+// before any ended file's begin, and the next pass sends the live file again (#8967).
+func TestALiveFilesCredentialRefusalStopsTheEndedFilesBegins(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.deny = &registry.ProblemError{Status: 401, Reason: "signed_out"}
+	u := newUploader(core)
+	var waits []time.Duration
+	u.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	dir := t.TempDir()
+	var files []discover.File
+	for _, name := range []string{"scratchpad/a.txt", "scratchpad/b.txt"} {
+		files = append(files, file(t, dir, name, name, false, time.Hour))
+	}
+	files = append(files, file(t, dir, "scratchpad/live.txt", "live", true, 0))
+	runOnce(u, files, files, files)
+	if want := []string{"scratchpad/live.txt", "scratchpad/live.txt", "scratchpad/live.txt"}; fmt.Sprint(core.begun) != fmt.Sprint(want) {
+		t.Fatalf("three passes began %v, not only the live file once each", core.begun)
 	}
 	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second}
 	if fmt.Sprint(waits) != fmt.Sprint(want) {
