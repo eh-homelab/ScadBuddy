@@ -510,14 +510,15 @@ func shorten(t *testing.T, v *time.Duration, d time.Duration) {
 	t.Cleanup(func() { *v = old })
 }
 
-// A commit that waits longer than FileLockTimeout for the file's row (#8927) is a 409
-// file-busy, and the same upload commits once the row is free.
-func TestACommitThatWaitsForTheFilesRowIsBusy(t *testing.T) {
-	shorten(t, &fleet.FileLockTimeout, 200*time.Millisecond)
+// A commit whose file row another transaction holds (#8927) is a 409 file-busy at once,
+// with no wait for the row. A commit to another path is not stalled meanwhile: the busy
+// commit holds no slot. The same upload commits once the row is free.
+func TestACommitWhoseRowIsHeldIsBusyAtOnce(t *testing.T) {
 	f := newFilesAPI(t)
-	path := "scratchpad/busy.txt"
-	body := []byte("the notes")
+	path, other := "scratchpad/busy.txt", "scratchpad/other.txt"
+	body, otherBody := []byte("the notes"), []byte("other notes")
 	upload := f.stage(path, body, "text/plain")
+	otherUpload := f.stage(other, otherBody, "text/plain")
 
 	ctx := context.Background()
 	tx, err := f.pool.Begin(ctx)
@@ -529,9 +530,18 @@ func TestACommitThatWaitsForTheFilesRowIsBusy(t *testing.T) {
 		f.session, path); err != nil {
 		t.Fatal(err)
 	}
+	start := time.Now()
 	busy := f.commitNow(path, upload)
+	took := time.Since(start)
 	expect(t, busy.status, 409)
 	expect(t, busy.body["reason"], "file-busy")
+	if took >= fleet.FileCommitWait/2 {
+		t.Fatalf("the busy commit took %s; it must not wait for the row", took)
+	}
+	// The row of path is still held: a commit to another path gets the slot and commits.
+	expect(t, f.commitNow(other, otherUpload).status, 200)
+	got, _ := f.object("fleet/sessions/" + f.session + "/files/" + other)
+	expect(t, got, string(otherBody))
 
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)

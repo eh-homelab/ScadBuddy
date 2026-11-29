@@ -347,6 +347,16 @@ func (g target) uploader() string {
 // file is the file's row, made when there is none, locked FOR UPDATE, with the machine's
 // owner checked and the session's row on that machine there (404 unknown-session).
 func (g target) file(ctx context.Context, tx pgx.Tx, mediaType string) (fileState, error) {
+	return g.fileRow(ctx, tx, mediaType, false)
+}
+
+// fileNowait is file, but it never waits for the row: a row that another transaction holds
+// is an error with SQLSTATE 55P03 (lock_not_available) at once.
+func (g target) fileNowait(ctx context.Context, tx pgx.Tx, mediaType string) (fileState, error) {
+	return g.fileRow(ctx, tx, mediaType, true)
+}
+
+func (g target) fileRow(ctx context.Context, tx pgx.Tx, mediaType string, nowait bool) (fileState, error) {
 	if err := owns(ctx, tx, g.machineID, g.own); err != nil {
 		return fileState{}, err
 	}
@@ -370,14 +380,27 @@ func (g target) file(ctx context.Context, tx pgx.Tx, mediaType string) (fileStat
 		return fileState{}, httpx.WithReason(http.StatusNotFound,
 			"this machine has no row of that session: send the session first", "unknown-session")
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (session_id, path) DO NOTHING`,
-		g.session, g.machineID, g.path, g.kind, mediaType); err != nil {
-		return fileState{}, err
+	lock := `SELECT 1 FROM fleet_session_files WHERE session_id = $1 AND path = $2 FOR UPDATE`
+	have := false
+	if nowait {
+		lock += ` NOWAIT`
+		// Lock the row first: the insert below waits for another transaction's change to
+		// that row, and the row is there in almost every commit (its begin made it).
+		tag, err := tx.Exec(ctx, lock, g.session, g.path)
+		if err != nil {
+			return fileState{}, err
+		}
+		have = tag.RowsAffected() == 1
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_session_files WHERE session_id = $1 AND path = $2 FOR UPDATE`,
-		g.session, g.path); err != nil {
-		return fileState{}, err
+	if !have {
+		if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_files (session_id, machine_id, path, kind, media_type)
+			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (session_id, path) DO NOTHING`,
+			g.session, g.machineID, g.path, g.kind, mediaType); err != nil {
+			return fileState{}, err
+		}
+		if _, err := tx.Exec(ctx, lock, g.session, g.path); err != nil {
+			return fileState{}, err
+		}
 	}
 	rows, err := tx.Query(ctx, stateSelect+` WHERE f.session_id = $1 AND f.path = $2`, g.session, g.path)
 	if err != nil {
@@ -595,20 +618,22 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	return out, nil
 }
 
-// FileLockTimeout is how long a file's commit waits for another commit of the same file,
-// which only another core process can hold while FileCommitSlots has one slot. It is a var
-// so that a test can make it short; a test sets it before its server starts.
-var FileLockTimeout = 10 * time.Second
+// fileInsertLockTimeout bounds the one wait a file's commit can still have: its row is gone
+// (its begin made it), and another transaction inserts the same row. The row itself is taken
+// FOR UPDATE NOWAIT, so a commit never waits for another commit of the same file.
+const fileInsertLockTimeout = "1s"
 
 // FileCommitSlots caps the file commits that run at once in this process. A commit holds a
 // pool connection and the file's row lock while the store writes the object, and the store's
 // record takes a second connection from the same pool (poolMax in main.go). One slot keeps
 // file commits to two connections, so a burst of commits, to one path or to many, never
-// takes the whole pool. A commit waits for its slot without a connection.
+// takes the whole pool. A commit waits for its slot without a connection, and it holds the
+// slot only while it owns its row: a row that another commit holds is a 409 file-busy at
+// once, so one busy path never keeps the slot from other paths.
 var FileCommitSlots = make(chan struct{}, 1)
 
 // FileCommitWait is how long a file's commit waits for a slot in FileCommitSlots. A commit
-// that gets none is a 409 file-busy, as one that waits too long for the row lock. It is a
+// that gets none is a 409 file-busy, as one whose row another commit holds. It is a
 // var so that a test can make it short; a test sets it before its server starts.
 var FileCommitWait = 5 * time.Second
 
@@ -624,8 +649,8 @@ func fileBusy() error {
 // from before the overwrite until the row's update commits. There is one row per (session,
 // path), and one key (FileName) too, so two commits to one file never interleave: the
 // object, its store_blobs row and file_sha256 end as one commit's. A commit that waits longer
-// than FileCommitWait for a slot, or longer than FileLockTimeout for the row, is a 409
-// file-busy, and the upload stays good to commit again. When
+// than FileCommitWait for a slot, or whose row another commit holds, is a 409 file-busy, and
+// the upload stays good to commit again. When
 // the update fails after the overwrite, the row keeps the old SHA-256, so the next begin of
 // the new bytes is not answered recorded, and the upload runs again.
 func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, error) {
@@ -641,12 +666,11 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	}
 	var out fileState
 	err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)",
-			strconv.FormatInt(FileLockTimeout.Milliseconds(), 10)+"ms"); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", fileInsertLockTimeout); err != nil {
 			return err
 		}
 		// A row made here takes the upload's media type below, in this transaction.
-		s, err := g.file(ctx, tx, "application/octet-stream")
+		s, err := g.fileNowait(ctx, tx, "application/octet-stream")
 		if err != nil {
 			return err
 		}
