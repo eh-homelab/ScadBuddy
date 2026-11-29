@@ -98,9 +98,23 @@ func NewRegistry(baseURL string, token func() (string, error), opts ...Option) *
 // (by its newest host), and whether more wait.
 // A limit of 0 is core's default (50); core gives at most 200.
 func (r *Registry) Sessions(ctx context.Context, limit int) ([]Session, bool, error) {
+	return r.sessions(ctx, url.Values{}, limit)
+}
+
+// LiveSessions is Sessions with only the live hosts (core's ?live=true, #8926): limit counts
+// the sessions with a live host, a session with none is left out, and the order and each
+// session's LastSeen come from its live hosts alone.
+func (r *Registry) LiveSessions(ctx context.Context, limit int) ([]Session, bool, error) {
+	return r.sessions(ctx, url.Values{"live": {"true"}}, limit)
+}
+
+func (r *Registry) sessions(ctx context.Context, query url.Values, limit int) ([]Session, bool, error) {
 	route := "/sessions"
 	if limit > 0 {
-		route += "?limit=" + strconv.Itoa(limit)
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if len(query) > 0 {
+		route += "?" + query.Encode()
 	}
 	var out struct {
 		Sessions []Session `json:"sessions"`
@@ -114,24 +128,28 @@ func (r *Registry) Sessions(ctx context.Context, limit int) ([]Session, bool, er
 
 // ChatRegistry is r as fleetchat's Registry: the view of fleet_sessions and GET
 // /api/sessions. It copies only the fields fleetchat shows; a credential id that names no
-// credential is a Credential with that id alone. It leaves out each host that is not live,
-// and a session with no live host, so a page can hold fewer sessions than limit.
+// credential is a Credential with that id alone. It reads LiveSessions, so limit counts the
+// sessions with a live host. It still leaves out each host that is not live, and a session
+// with no live host. LastSeen is the newest live host's.
 func ChatRegistry(r *Registry) fleetchat.Registry { return chatRegistry{r} }
 
 type chatRegistry struct{ r *Registry }
 
 func (c chatRegistry) Sessions(ctx context.Context, limit int) ([]fleetchat.SessionInfo, bool, error) {
-	list, more, err := c.r.Sessions(ctx, limit)
+	list, more, err := c.r.LiveSessions(ctx, limit)
 	if err != nil {
 		return nil, false, err
 	}
 	out := make([]fleetchat.SessionInfo, 0, len(list))
 	for _, s := range list {
-		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle, LastSeen: s.LastSeen,
+		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle,
 			Hosts: make([]fleetchat.HostInfo, 0, len(s.Hosts))}
 		for _, h := range s.Hosts {
 			if !h.Live {
 				continue
+			}
+			if h.LastSeen.After(info.LastSeen) {
+				info.LastSeen = h.LastSeen
 			}
 			host := fleetchat.HostInfo{
 				Machine: fleetchat.MachineInfo{ID: h.Machine.ID, Hostname: h.Machine.Hostname, OS: h.Machine.OS,

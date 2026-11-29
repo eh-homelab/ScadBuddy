@@ -242,6 +242,66 @@ func TestTheSessionsListPages(t *testing.T) {
 	g.read("/sessions?limit=-1", 422)
 }
 
+// With ?live=true the list reads only the live hosts (#8926): limit counts the sessions with
+// a live host, so ended rows that a backfill wrote last never fill the page, and an ended
+// host sets neither the order nor a session's last_seen.
+func TestTheLiveSessionsListSkipsEndedRows(t *testing.T) {
+	g := newRegistry(t)
+	laptop := rotatorCredential(g.api, "laptop")
+	laptopID := strings.Repeat("1", 64)
+	put := func(path, body, token string) {
+		t.Helper()
+		if got := g.do("PUT", rotatorBase+path, body, bearer(token)); got.status != 200 {
+			t.Fatalf("PUT %s: %d %s", path, got.status, got.raw)
+		}
+	}
+	ended := object("config_dir", "/home/elan/.claude", "live", false)
+	g.write("/machines/"+machineID, machineBody(), 200)
+	put("/machines/"+laptopID, object("hostname", "laptop", "os", "linux", "os_user", "elan",
+		"service_version", "0.1.0"), laptop)
+
+	// alive runs on devbox only; mixed runs on devbox and has ended on the laptop; two
+	// sessions have ended everywhere.
+	alive, mixed := uuid(), uuid()
+	g.write(onMachine+alive, sessionBody(), 200)
+	g.write(onMachine+mixed, sessionBody(), 200)
+	put(hostPath(laptopID, mixed), ended, laptop)
+	for range 2 {
+		g.write(onMachine+uuid(), ended, 200)
+	}
+	// The ended rows are the newest, as after a backfill.
+	g.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '1 hour' WHERE live`)
+	g.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 hours' WHERE session_id = $1`, alive)
+	g.sql(`UPDATE fleet_session_hosts SET last_seen = now() WHERE NOT live`)
+
+	// The raw list counts every row: the ended sessions fill its page.
+	raw := g.read("/sessions?limit=2", 200).body
+	expect(t, raw["more"], true)
+	for _, s := range raw["sessions"].([]any) {
+		if s.(map[string]any)["session_id"] == alive {
+			t.Fatalf("the raw page holds %s ahead of the ended sessions: %v", alive, raw)
+		}
+	}
+
+	page := g.read("/sessions?live=true&limit=2", 200).body
+	expect(t, page["more"], false)
+	list := page["sessions"].([]any)
+	expect(t, len(list), 2)
+	first, second := list[0].(map[string]any), list[1].(map[string]any)
+	expect(t, first["session_id"], mixed)
+	expect(t, second["session_id"], alive)
+	host := onlyHost(t, first)
+	expect(t, host["live"], true)
+	expect(t, host["machine"].(map[string]any)["id"], machineID)
+	expect(t, first["last_seen"], host["last_seen"])
+	expect(t, second["last_seen"], onlyHost(t, second)["last_seen"])
+
+	page = g.read("/sessions?live=true&limit=1", 200).body
+	expect(t, page["more"], true)
+	expect(t, page["sessions"].([]any)[0].(map[string]any)["session_id"], mixed)
+	g.read("/sessions?live=maybe", 422)
+}
+
 func TestAClearedSessionLinksToTheOneBefore(t *testing.T) {
 	g := newRegistry(t)
 	g.write("/machines/"+machineID, machineBody(), 200)

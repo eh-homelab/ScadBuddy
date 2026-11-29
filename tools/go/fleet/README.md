@@ -98,6 +98,7 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   | Method | Route |
   |---|---|
   | `Sessions(ctx, limit)` | `GET /sessions?limit=` (`{"sessions", "more"}`; the most recently seen first, by the newest host; a `limit` of 0 sends none, core's 50; core gives at most 200) |
+  | `LiveSessions(ctx, limit)` | `GET /sessions?live=true&limit=` (as `Sessions`, with only the live hosts: `limit` counts the sessions with a live host, and the order and each `LastSeen` come from the live hosts, #8926) |
   | `Session(ctx, sessionID)` | `GET /sessions/{session_id}` (one `Session`, with all its hosts) |
 
   One session id can run on several machines at once. A `Session` is its id, handle,
@@ -115,8 +116,9 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
 
   `ChatRegistry(r)` is `r` as a `fleetchat.Registry`, the view of `fleet_sessions` and
   `GET /api/sessions`. It copies only the fields of `fleetchat.HostInfo`: not the account
-  uuid, `proc_start` or `previous_session_id`. It leaves out each host that is not live,
-  and a session with no live host. A credential id that names no credential
+  uuid, `proc_start` or `previous_session_id`. It reads `LiveSessions`, so `limit` counts
+  the sessions with a live host. It leaves out each host that is not live, and a session
+  with no live host. Its `LastSeen` is the newest live host's. A credential id that names no credential
   that still exists is a `CredentialInfo` with that id alone.
 
 - `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential from the
