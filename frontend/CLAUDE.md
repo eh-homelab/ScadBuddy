@@ -534,7 +534,11 @@ same way, `vite.config.ts`).
   `lib/flowInputs.ts` reads `widget`, `expects` and `kind`, `lib/scanRead.ts` parses a read and
   checks it on the device (vectors `test-fixtures/flows/scan-read-vectors.json`, which the backend's
   `tests/tasks/test_scan_read_vectors.py` runs too), and `lib/scanMisfit.ts` says why a code does
-  not fit. Tests fake the camera with `src/test/cameraStub.ts`.
+  not fit. Tests fake the camera with `src/test/cameraStub.ts`. A scan that matches (and an
+  uploaded photo) sends the answer by itself once every required field is filled, unless the
+  field has `x-sb-autosubmit` false (#8787, `lib/scanAutoSend.ts`: `useInputs` sets `auto`, and
+  `SchemaForm` submits with the note "Sent S-36"). A scan with no match in a field that takes
+  spools opens `IdentifySpool`'s exported `HandWay` under the field, with the read in its search.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's
