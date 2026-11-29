@@ -286,8 +286,9 @@ def _task(client: TestClient, schema: str = "{}") -> str:
     with _state(client).refs.pool.connection() as conn:
         conn.execute(
             "INSERT INTO workflow_definitions (id, name, version, created_by)"
-            " VALUES (%s, 'f', 1, '{}')",
-            (run,),
+            " VALUES (%s, %s, 1, '{}')",
+            # (name, version) is unique: a test that makes two tasks needs two names.
+            (run, f"f-{run}"),
         )
         conn.execute(
             "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
