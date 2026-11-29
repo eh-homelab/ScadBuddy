@@ -396,22 +396,33 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 // that comes after it: no frame came for a topic not followed.
 func followFonts(t *testing.T, s *streamAPI, sock *ws) {
 	t.Helper()
+	// The earlier "x" event may still be in the socket's pump when fonts is followed: the pump
+	// reads its subscription apart from the bus's last id, so it may send x once, ahead of the
+	// ack or ahead of the next event (#8889). Any other frame in between fails.
+	skipX := func(got string) string {
+		if strings.Contains(got, `"kind":"font.installed"`) && strings.Contains(got, `"data":{"family":"x"}`) {
+			return sock.text()
+		}
+		return got
+	}
 	sock.send(1, `{"type":"subscribe","topics":["fonts"]}`)
 	before := lastID(t, s)
 	want := `{"type":"subscribed","topics":["fonts"],"last":"` + before + `"}`
-	late := false
-	if got := sock.text(); got != want {
-		// The listener may not have heard the last event yet; then last is the one before,
-		// and that event comes to the socket after its subscribe, ahead of the next one.
+	x := false
+	got := sock.text()
+	if next := skipX(got); next != got {
+		got, x = next, true
+	}
+	if got != want {
+		// The listener may not have heard the last event yet; then last is the one before.
 		var ack map[string]any
 		_ = json.Unmarshal([]byte(got), &ack)
 		expect(t, ack["type"], "subscribed")
-		late = true
 	}
 	id := s.publish("font.installed", httpx.Field{Key: "family", Value: "y"})
-	got := sock.text()
-	if late && got == `{"type":"event","id":"`+before+`","kind":"font.installed","topics":["fonts"],"data":{"family":"x"}}` {
-		got = sock.text()
+	got = sock.text()
+	if !x {
+		got = skipX(got)
 	}
 	expect(t, got, `{"type":"event","id":"`+id+`","kind":"font.installed","topics":["fonts"],"data":{"family":"y"}}`)
 }
