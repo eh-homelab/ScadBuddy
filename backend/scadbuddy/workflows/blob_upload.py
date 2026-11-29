@@ -55,6 +55,8 @@ BEGIN_TIMEOUT = timedelta(seconds=45)
 PUT_HEARTBEAT = timedelta(seconds=60)
 RELEASE_TIMEOUT = timedelta(seconds=30)
 MIB = 1 << 20
+#: Room past a commit's last request, so it ends before the activity's own timeout.
+COMMIT_MARGIN_S = 30
 
 #: A passing failure of a begin or a commit (a 5xx past the client's budget, a timeout).
 CRUD_RETRY = RetryPolicy(
@@ -87,9 +89,9 @@ def put_timeout(size: int) -> timedelta:
 
 
 def commit_timeout(size: int) -> timedelta:
-    """`api_uploads.COMMIT_BUDGET` (120 s) and one whole request inside the client, plus a
-    request's margin."""
-    return timedelta(seconds=120 + 2 * wait_s(size))
+    """The client's budget (`api_uploads.COMMIT_BUDGET`, 120 s, plus one `wait_s`), one
+    whole last request that starts at its end (`wait_s`), and `COMMIT_MARGIN_S`."""
+    return timedelta(seconds=120 + 2 * wait_s(size) + COMMIT_MARGIN_S)
 
 
 def run_timeout(size: int) -> timedelta:
@@ -161,7 +163,8 @@ class BlobUpload:
             return await self._upload(upload)
         finally:
             # The spooled file, on the worker that holds it. A release that fails leaves the
-            # file to that worker's next start, which clears its spool.
+            # file to a later start's sweep (`api_uploads._sweep`), which removes it once it
+            # is older than `api_uploads.STALE_AFTER`.
             with suppress(ActivityError):
                 await workflow.execute_activity(
                     RELEASE_ACTIVITY,

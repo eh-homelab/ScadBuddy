@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import io
 import os
+import socket
 import uuid
 from pathlib import Path
 from typing import Any
@@ -478,7 +479,7 @@ async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
     `STALE_AFTER`."""
     root = tmp_path / "spool"
     first, second = Core().uploads(root), Core().uploads(root)
-    own = first.prepare("pod-a-1")
+    own = await first.prepare("pod-a-1")
     live = await asyncio.to_thread(api_uploads._spool, own, "piece", digest(BODY)[0], BODY)
     # A process gone for long: its folder and a file older than any upload can run.
     gone = root / "pod-z-9"
@@ -488,7 +489,7 @@ async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
     now = stale.stat().st_mtime + api_uploads.STALE_AFTER + 60
     os.utime(live, (now, now))
     os.utime(own, (now, now))
-    assert second.prepare("pod-b-2", now=now) == root / "pod-b-2"
+    assert await second.prepare("pod-b-2", now=now) == root / "pod-b-2"
     assert live.read_bytes() == BODY
     assert not stale.exists() and not gone.exists()
     # Each worker's activities read only its own folder.
@@ -501,11 +502,20 @@ async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
     await second.aclose()
 
 
-def test_a_process_id_is_never_a_path(tmp_path: Path) -> None:
+async def test_a_process_id_is_never_a_path(tmp_path: Path) -> None:
     uploads = Core().uploads(tmp_path / "spool")
     for process in ["", "..", "../x", "a/b", "/abs"]:
         with pytest.raises(ValueError):
-            uploads.prepare(process)
+            await uploads.prepare(process)
+
+
+@pytest.mark.parametrize(
+    "host", ["render_7.local", "a..b", "_", "", "render-0.scadbuddy-render.bambuddy"]
+)
+def test_any_host_name_gives_a_process_id(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    process = upload_process_id()
+    assert api_uploads.PROCESS_ID.fullmatch(process) is not None and ".." not in process
 
 
 async def test_a_put_heartbeats_while_its_request_waits_for_the_answer(

@@ -9,6 +9,7 @@ import contextlib
 import faulthandler
 import logging
 import os
+import re
 import signal
 import socket
 import time
@@ -1094,7 +1095,11 @@ def upload_process_id() -> str:
     """This process's id for its uploads (#8741): its own activity queue's suffix and its own
     folder of the spool. Only this process holds the bytes it spooled, so no other worker
     may run their activities, and the replicas may share the spool's root."""
-    return f"{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
+    # A host name may hold characters a folder or queue name should not (`_`, `..`): they
+    # become `-`, and with nothing left the random part stands alone.
+    host = re.sub(r"[^A-Za-z0-9.-]|\.{2,}", "-", socket.gethostname())[:100].strip(".-")
+    random = uuid.uuid4().hex[:12]
+    return f"{host}-{random}" if host else random
 
 
 async def run_worker(
@@ -1193,7 +1198,7 @@ async def _serve_render(
                 # Before the render worker polls and after it stops: its activities wait
                 # on these runs (#8741).
                 await uploading.enter_async_context(
-                    uploads.bind(
+                    await uploads.bind(
                         client,
                         workflow_queue=settings.temporal_task_queue_render,
                         process=upload_process_id(),
