@@ -62,7 +62,7 @@ var Kinds = map[string]int64{"tag_dump": 64 << 10, "scan_image": 12 << 20}
 
 // uploadMax is the most bytes one presigned upload of a render's piece or output holds
 // (#8584). The commit spools the staging object to a file under os.TempDir, never memory,
-// and at most stageSlots commits run at once, so 3 × 256 MiB fits core's 2 GiB /tmp
+// and at most stageSlots commits run at once, so stageSlots × uploadMax must fit core's 2 GiB /tmp
 // (eh-homelab/clusters scadbuddy.yaml `core-tmp`) beside the package mirrors. A larger
 // blob is refused upload_too_large, and the render worker stores it as before
 // (backend/scadbuddy/store/api_uploads.py).
@@ -74,6 +74,28 @@ const uploadMax = 256 << 20
 // piece and output (#8584) are the render worker's, which stores them through this area
 // rather than with the store's keys.
 var UploadKinds = map[string]int64{"tag_dump": Kinds["tag_dump"], "piece": uploadMax, "output": uploadMax}
+
+// CallerUploadKinds are the UploadKinds each named caller may begin; a caller it does not
+// name may begin defaultUploadKinds only. The render worker's credential is readable by the
+// template Python in its pod, so it gets its pieces and outputs and nothing else (#8584).
+var CallerUploadKinds = map[string][]string{"render": {"piece", "output"}}
+
+// defaultUploadKinds are the kinds a caller CallerUploadKinds does not name may begin: the
+// area's kinds before #8584.
+var defaultUploadKinds = []string{"tag_dump"}
+
+// uploadKindsOf is caller's UploadKinds, each with its limit.
+func uploadKindsOf(caller string) map[string]int64 {
+	names, ok := CallerUploadKinds[caller]
+	if !ok {
+		names = defaultUploadKinds
+	}
+	kinds := make(map[string]int64, len(names))
+	for _, name := range names {
+		kinds[name] = UploadKinds[name]
+	}
+	return kinds
+}
 
 // The fleet's kinds (#8612): a chunk of a Claude Code session's transcript, and a whole file
 // beside it (a pasted upload, a paste, a scratchpad or task output), which fleetd uploads in
@@ -264,7 +286,8 @@ func (b *Blobs) begin(r *http.Request, _ crud.Params) (any, error) {
 	if err := body.Err(); err != nil {
 		return nil, err
 	}
-	return b.BeginUpload(r.Context(), crud.ServiceOf(r).Caller, UploadKinds, kind, size, sum, mediaType)
+	caller := crud.ServiceOf(r).Caller
+	return b.BeginUpload(r.Context(), caller, uploadKindsOf(caller), kind, size, sum, mediaType)
 }
 
 // Upload is the answer to POST /uploads, and BeginUpload's. Its URL and headers are a bearer
@@ -279,7 +302,7 @@ func (b *Blobs) BeginUpload(ctx context.Context, caller string, kinds map[string
 	limit, ok := kinds[kind]
 	if !ok {
 		return upload{}, refused(http.StatusUnprocessableEntity, "kind_not_allowed",
-			fmt.Sprintf("no service may upload a blob of kind %q", kind))
+			fmt.Sprintf("this service may not upload a blob of kind %q", kind))
 	}
 	if size > limit {
 		return upload{}, refused(http.StatusRequestEntityTooLarge, "upload_too_large",
@@ -332,7 +355,8 @@ func unknownUpload() error {
 }
 
 func (b *Blobs) commit(r *http.Request, p crud.Params) (any, error) {
-	return b.CommitUpload(r.Context(), crud.ServiceOf(r).Caller, UploadKinds, p["upload_id"])
+	caller := crud.ServiceOf(r).Caller
+	return b.CommitUpload(r.Context(), caller, uploadKindsOf(caller), p["upload_id"])
 }
 
 // CommitUpload commits the upload id that BeginUpload gave caller for one of kinds: the

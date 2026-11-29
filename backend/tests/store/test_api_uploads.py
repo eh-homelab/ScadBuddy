@@ -55,7 +55,11 @@ class Core:
         #: Answers queued for the next begins, PUTs and commits; empty: the real answer.
         self.begin_answers: list[httpx.Response] = []
         self.put_answers: list[httpx.Response | Exception] = []
-        self.commit_answers: list[httpx.Response] = []
+        #: A commit answer that is an exception is a request that ran ``lost_after`` seconds
+        #: on the client's clock (``now``) and then lost its answer.
+        self.commit_answers: list[httpx.Response | Exception] = []
+        self.lost_after = 0.0
+        self.now = [0.0]
         self.staged: bytes | None = None
         self.named: dict[str, Any] | None = None
 
@@ -81,7 +85,11 @@ class Core:
         assert request.url.path == f"{BASE}/uploads/u{len(self.begins)}/commit"
         self.commits += 1
         if self.commit_answers:
-            return self.commit_answers.pop(0)
+            queued = self.commit_answers.pop(0)
+            if isinstance(queued, Exception):
+                self.now[0] += self.lost_after
+                raise queued
+            return queued
         ticket = self.begins[-1]
         if self.staged is None:
             return problem(409, "upload_not_received")
@@ -114,7 +122,7 @@ def uploads(core: Core) -> ApiUploads:
     """The client over ``core``, on a clock only its sleeps move (#6252): each sleep takes
     at least a second, so a retry budget ends after a few tries whatever the runner's speed."""
     transport = httpx.MockTransport(core)
-    now = [0.0]
+    now = core.now
 
     async def sleep(seconds: float) -> None:
         now[0] += max(seconds, 1.0)
@@ -224,6 +232,20 @@ async def test_an_upload_core_took_no_bytes_for_is_asked_for_again(
     backend = ApiUploadS3Backend(SETTINGS, uploads(core))
     await backend.upload("piece", b"bytes", name="n", scope=SCOPE)
     assert len(core.begins) == 2 and len(core.puts) == 2 and core.commits == 2
+    await backend.aclose()
+
+
+async def test_a_commit_whose_answer_was_lost_after_a_long_wait_is_sent_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The commit's own bound (two minutes and more) is longer than COMMIT_BUDGET: the budget
+    # still leaves room to send it again.
+    core, _ = Core(), Direct(monkeypatch)
+    core.commit_answers = [httpx.ReadTimeout("lost")]
+    core.lost_after = 125.0
+    backend = ApiUploadS3Backend(SETTINGS, uploads(core))
+    await backend.upload("piece", b"bytes", name="n", scope=SCOPE)
+    assert core.commits == 2 and len(core.begins) == 1
     await backend.aclose()
 
 
