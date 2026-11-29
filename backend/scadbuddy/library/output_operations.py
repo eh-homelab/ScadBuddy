@@ -165,9 +165,11 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         no ``model_3mf`` (an attempt that answers an earlier one's save, #8473, or a
         re-save of a quote's ``output_id``), the 3MF is read from the output's blob, and
         only when no copy of the output is in the library at all (#8896): a copy the user
-        moved out of the template folder counts, and stays where it is. Both steps may
-        run again: the event only tells open pages to read the outputs again, and
-        `file_output` finds the copy an earlier run filed, wherever it is now."""
+        moved out of the template folder counts, and stays where it is. So a quote's
+        ``output_id`` saved again files nothing while any row names the output, moved
+        or trashed; a retry of this operation's own save does the same (#8895). Both
+        steps may run again: the event only tells open pages to read the outputs again,
+        and `file_output` finds the copy an earlier run filed, wherever it is now."""
         emit(state.events, OutputEvent(kind="output.created", output_id=meta.id, slug=meta.slug))
         try:
             native = await components.get(PRINT_LIBRARY).serving_native()

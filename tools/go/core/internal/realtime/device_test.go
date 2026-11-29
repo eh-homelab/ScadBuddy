@@ -189,13 +189,18 @@ type taskTokens struct {
 	followed               []string
 	// onVisible, when set, runs at each TasksVisible read.
 	onVisible func()
+	// deadlines is each TasksVisible read's context deadline, in order.
+	deadlines []time.Time
 }
 
 var errRead = errors.New("the database did not answer")
 
-func (f *taskTokens) TasksVisible(_ context.Context, _ string, task string) (bool, error) {
+func (f *taskTokens) TasksVisible(ctx context.Context, _ string, task string) (bool, error) {
 	if f.onVisible != nil {
 		f.onVisible()
+	}
+	if d, ok := ctx.Deadline(); ok {
+		f.deadlines = append(f.deadlines, d)
 	}
 	if f.failing[task] {
 		return false, errRead
@@ -326,8 +331,8 @@ func TestTheKnownTasksCapLogsOnce(t *testing.T) {
 	}
 }
 
-// A resync's list read replaces the known tasks, but each task:<id> the socket follows stays
-// known, though the list read does not show it.
+// A resync's list read replaces the known tasks, but each task:<id> the socket follows that the
+// device may still read stays known, though the list read does not show it.
 func TestAResyncKeepsTheFollowedTaskTopics(t *testing.T) {
 	// taskA's topic is followed and the device may read it; taskD's topic is followed, but the
 	// device may no longer read it, so the resync does not make it known again.
@@ -355,5 +360,83 @@ func TestATaskTopicFollowedDuringAResyncStaysKnown(t *testing.T) {
 	x.learnTasks(context.Background(), true)
 	if !x.knownTasks[taskA] || !x.knownTasks[taskD] {
 		t.Fatalf("known after a resync: %v", x.knownTasks)
+	}
+}
+
+// Each task read a resync makes has a timeout of its own (#8905): one read that runs long does
+// not use up the time of the reads after it, which would count as failed reads.
+func TestEachResyncTaskReadHasItsOwnTimeout(t *testing.T) {
+	f := &taskTokens{visible: map[string]bool{taskA: true, taskD: true}}
+	f.onVisible = func() { time.Sleep(5 * time.Millisecond) }
+	x := deviceSession(t, f)
+	x.topics["tasks"], x.topics["task:"+taskA], x.topics["task:"+taskD] = true, true, true
+	x.learnTasks(context.Background(), true)
+	if len(f.deadlines) != 2 || !f.deadlines[1].After(f.deadlines[0]) {
+		t.Fatalf("deadlines %v, want a later one for the second read", f.deadlines)
+	}
+}
+
+// A resync that leaves the set with room clears knownFull, so a set that fills up again warns
+// again.
+func TestAResyncLetsAFullSetWarnAgain(t *testing.T) {
+	x := deviceSession(t, &taskTokens{})
+	x.topics["tasks"] = true
+	x.knownFull = true
+	x.learnTasks(context.Background(), true)
+	if x.knownFull {
+		t.Fatal("knownFull still set after a resync")
+	}
+}
+
+// A resync of a set that stays full keeps knownFull, so it logs no second warning (#8924).
+func TestAResyncOfAFullSetWarnsNoMore(t *testing.T) {
+	var out bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var ids []string
+	for i := range MaxKnownTasks + 2 {
+		ids = append(ids, fmt.Sprintf("t%d", i))
+	}
+	x := deviceSession(t, &taskTokens{followed: ids})
+	x.topics["tasks"] = true
+	ctx := context.Background()
+	x.learnTasks(ctx, false)
+	x.learnTasks(ctx, true)
+	x.learnTasks(ctx, true)
+	if !x.knownFull || len(x.knownTasks) != MaxKnownTasks {
+		t.Fatalf("knownFull %v, %d tasks known", x.knownFull, len(x.knownTasks))
+	}
+	if n := strings.Count(out.String(), "a device socket knows the most tasks it keeps"); n != 1 {
+		t.Fatalf("%d warnings: %s", n, out.String())
+	}
+}
+
+// A full set that has room after a resync, then fills up again, warns a second time (#8937).
+func TestAFullSetWithRoomAfterAResyncWarnsAgainWhenFull(t *testing.T) {
+	var out bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var ids []string
+	for i := range MaxKnownTasks + 2 {
+		ids = append(ids, fmt.Sprintf("t%d", i))
+	}
+	f := &taskTokens{followed: ids}
+	x := deviceSession(t, f)
+	x.topics["tasks"] = true
+	ctx := context.Background()
+	x.learnTasks(ctx, false)
+	// The list shrinks: the resync leaves the set with room.
+	f.followed = ids[:3]
+	x.learnTasks(ctx, true)
+	if x.knownFull || len(x.knownTasks) != 3 {
+		t.Fatalf("knownFull %v, %d tasks known", x.knownFull, len(x.knownTasks))
+	}
+	// It grows again: the set fills up and warns once more.
+	f.followed = ids
+	x.learnTasks(ctx, true)
+	if n := strings.Count(out.String(), "a device socket knows the most tasks it keeps"); n != 2 {
+		t.Fatalf("%d warnings: %s", n, out.String())
 	}
 }

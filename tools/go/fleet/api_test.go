@@ -24,7 +24,7 @@ const leakyCore = `{"sessions":[{"session_id":"0a1b2c3d-0000-4000-8000-000000000
 		"refresh_token":"sk-ant-ort01-leaked","email":"someone@example.com"},
 	"account_uuid":"11111111-2222-4333-8444-555555555555","oauth_token":"eyJhbGciOiJIUzI1NiJ9.e30.sig",
 	"last_rate_limit_at":"2026-11-26T10:00:00Z","last_reset_at":"2026-11-26T15:00:00Z",
-	"last_seen":"2026-11-26T12:00:00Z","machine":{"id":"` + machineID + `","hostname":"devbox","os":"linux",
+	"last_seen":"2026-11-26T12:00:00Z","live":true,"machine":{"id":"` + machineID + `","hostname":"devbox","os":"linux",
 		"os_user":"u","service_version":"0.1.0","last_seen":"2026-11-26T12:00:00Z","token_id":"tok-1",
 		"proof_name":"fleet-rotator.x"}}]}],"more":false}`
 
@@ -55,7 +55,7 @@ func TestSessionsRoute(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("GET /api/sessions: %d %s", res.StatusCode, body)
 	}
-	if len(asked) != 1 || asked[0] != "GET /api/v1/internal/crud/fleet/sessions?limit=5" {
+	if len(asked) != 1 || asked[0] != "GET /api/v1/internal/crud/fleet/sessions?limit=5&live=true" {
 		t.Errorf("core saw %v", asked)
 	}
 	var page fleetchat.SessionsPage

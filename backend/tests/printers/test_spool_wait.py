@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from temporalio.exceptions import ActivityError, RetryState, TimeoutType
 from temporalio.exceptions import TimeoutError as TemporalTimeoutError
+from temporalio.testing import ActivityEnvironment
 
 from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
@@ -25,7 +26,9 @@ from scadbuddy.filament.models import (
 )
 from scadbuddy.printers import spool_wait
 from scadbuddy.printers.models import PrinterRow
+from scadbuddy.printers.print_activities import LanActivities, LanDeps
 from scadbuddy.printers.spool_wait import spools_now
+from scadbuddy.printers.store import PrinterStore
 from scadbuddy.spools.models import SeenTray
 from scadbuddy.workflows.print_activities import PrintActivities
 from scadbuddy.workflows.print_models import LanSpoolsInput
@@ -156,6 +159,53 @@ async def test_a_lasting_failed_read_still_maps_a_plan_of_trays(
     assert checked.plan.slots[0].spool_id == tray
 
 
+class _Away:
+    """A LAN printer that cannot be reached."""
+
+    async def probe(self, timeout: float = 10.0) -> object:
+        raise OSError("no route to the printer")
+
+
+class _NoReport(LanActivities):
+    """``lan_spools`` with a printer that does not answer and no stored report."""
+
+    async def _printer(self, printer_id: str, *, then: str = ", then print again") -> Any:
+        return _row(), _Away()
+
+
+async def test_no_report_at_all_waits_for_each_sb_spool_unread() -> None:
+    """#8842: with no fresh report and no stored one, the first check does not hand the
+    start an unmapped plan, which ``_tray_mapped`` refuses with a 422 on a run with
+    ``force_colour_match`` on. Each SB slot waits ``unread``, as after a failed tray read,
+    so the run queues and reads again."""
+    tray = tray_spool_id(0, 0)
+    plan_input = LanSpoolsInput(
+        printer=PRINTER,
+        plan=FilamentPlan(
+            slots=[SlotChoice(slot_id=1, spool_id=12), SlotChoice(slot_id=2, spool_id=tray)]
+        ),
+        spools={1: SpoolOption(spool_id=12, material="PLA", sb_number=12)},
+    )
+    activities = _NoReport(
+        LanDeps(printers=cast(PrinterStore, None), settings_store=cast(Any, None))
+    )
+    checked = await ActivityEnvironment().run(activities.lan_spools, plan_input)
+    assert [(a.slot_id, a.sb_number, a.unread) for a in checked.awaiting] == [(1, 12, True)]
+    assert checked.plan == plan_input.plan
+
+
+async def test_no_report_at_all_with_a_plan_of_trays_waits_for_nothing() -> None:
+    tray = tray_spool_id(0, 0)
+    plan_input = LanSpoolsInput(
+        printer=PRINTER, plan=FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=tray)])
+    )
+    activities = _NoReport(
+        LanDeps(printers=cast(PrinterStore, None), settings_store=cast(Any, None))
+    )
+    checked = await ActivityEnvironment().run(activities.lan_spools, plan_input)
+    assert checked.awaiting == [] and checked.plan == plan_input.plan
+
+
 def _timed_out(kind: TimeoutType) -> ActivityError:
     error = ActivityError(
         "activity timed out",
@@ -187,7 +237,7 @@ class _Plans(PrintActivities):
         self.fails = fails
         self.reads = 0
 
-    async def _sb_spools(self, prepared: object) -> SbSpools | None:
+    async def _sb_spools(self, prepared: object, plan: object = None) -> SbSpools | None:
         self.reads += 1
         return None if self.reads <= self.fails else SbSpools()
 

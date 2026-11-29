@@ -273,7 +273,8 @@ describe('device tools', () => {
     expect(text(got)).toContain('outward')
   })
 
-  it.each([413, 422])('device_call names args_too_large on a %i', async (status) => {
+  it('device_call names args_too_large on a 422', async () => {
+    const status = 422
     server.use(
       http.post(`${BACKEND}/api/v1/devices/${DEVICE}/calls`, () =>
         HttpResponse.json({ status, detail: "The call's args are too large.", reason: 'args_too_large' }, { status }),

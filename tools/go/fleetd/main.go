@@ -1,7 +1,8 @@
 // Command fleetd is the fleet's machine service (#7987, spec
 // 2026-11-26-fleet-session-registry-and-rotator-design §6.6): it finds the live Claude Code
-// sessions on this machine and keeps core's session registry up to date. `fleetd scan`
-// prints what it would send and sends nothing.
+// sessions on this machine and keeps core's session registry up to date, and (#8612) sends
+// every session, live or ended, and uploads each one's transcripts and files to core's blob
+// store. `fleetd scan` prints what it would send and sends nothing.
 package main
 
 import (
@@ -28,6 +29,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/report"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/update"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/upload"
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/watch"
 )
 
@@ -60,7 +62,13 @@ type config struct {
 	ConfigDirs []string
 	Interval   time.Duration
 	Refresh    time.Duration
-	Telemetry  telemetryConfig
+	// BackfillRate caps the ended sessions' uploads, in bytes a second; 0 is no cap.
+	BackfillRate int64
+	// TmpRoot is /tmp/claude-<uid>, the sessions' scratchpads and task outputs.
+	TmpRoot string
+	// NoUpload forces the uploads off, whatever core's setting says.
+	NoUpload  bool
+	Telemetry telemetryConfig
 	// UpdateInterval and NoUpdate drive auto-update (#8588).
 	UpdateInterval time.Duration
 	NoUpdate       bool
@@ -106,13 +114,17 @@ func defaultAPI() string {
 
 const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for this machine.
 
-  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
   fleetd scan [--config-dir <dir>]...
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
-<config dir>/sessions: only the rows that changed, and all of them every --refresh
-(except a row core refused with 422, which waits until it changes).
+<config dir>/sessions: only the rows that changed, and every live row every --refresh
+(except a row core refused with 422, which waits until it changes). It also sends each
+ended session found under <config dir>/projects once. Uploads are off by default: only when core's setting fleet_session_files_upload is on at start, and
+--no-upload is not given, it uploads every session's transcripts and files (uploads,
+pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
+they are kept in plain text: the live sessions' first, then the rest at --backfill-rate.
 run also replaces itself with the newest signed fleetd release, checked every
 --update-interval, and restarts in place, unless --no-update is given or this is a dev build.
 run also reads each live session's transcript for credential events and sends them to
@@ -128,7 +140,10 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
 		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings → Access tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
-		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every row again, changed or not (a row core refused with 422 waits until it changes)")
+		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
+		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
+		set.StringVar(&cfg.TmpRoot, "tmp-root", discover.DefaultTmpRoot(), "Claude Code's temporary dir, which holds each session's scratchpad and task outputs")
+		set.BoolVar(&cfg.NoUpload, "no-upload", false, "upload no session files, whatever core's setting fleet_session_files_upload says")
 		set.StringVar(&cfg.Telemetry.Endpoint, "otel-endpoint", "", "OTLP/HTTP collector base URL for traces, metrics and logs (default $OTEL_EXPORTER_OTLP_ENDPOINT, else "+telemetryDefaultEndpoint+")")
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
 		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")
@@ -181,6 +196,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		if cfg.Refresh < cfg.Interval {
 			return cfg, errors.New("--refresh must not be shorter than --interval")
 		}
+		if cfg.BackfillRate < 0 {
+			return cfg, errors.New("--backfill-rate must not be negative")
+		}
 		if _, err := registry.CheckAPI(cfg.API); err != nil {
 			return cfg, err
 		}
@@ -226,7 +244,11 @@ func readMachine() (discover.Machine, error) {
 }
 
 func scanOptions(cfg config) discover.Options {
-	return discover.Options{ConfigDirs: cfg.ConfigDirs, ProcRoot: "/proc", GitTimeout: gitTimeout}
+	tmp := cfg.TmpRoot
+	if tmp == "" {
+		tmp = discover.DefaultTmpRoot()
+	}
+	return discover.Options{ConfigDirs: cfg.ConfigDirs, ProcRoot: "/proc", GitTimeout: gitTimeout, TmpRoot: tmp}
 }
 
 // dryRun is what `fleetd scan` prints.
@@ -291,7 +313,8 @@ func realMain(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "fleetd: reading the machine's id: %v\n", err)
 			return 1
 		}
-		if err := writeScan(stdout, m, discover.Scan(context.Background(), scanOptions(cfg))); err != nil {
+		found := discover.NewScanner(scanOptions(cfg)).Scan(context.Background())
+		if err := writeScan(stdout, m, found.Rows); err != nil {
 			fmt.Fprintf(stderr, "fleetd: %v\n", err)
 			return 1
 		}
@@ -345,6 +368,21 @@ func run(cfg config, stderr io.Writer) int {
 		}()
 	}
 	rep := report.New(client, m, cfg.Refresh)
+	scanner := discover.NewScanner(scanOptions(cfg))
+	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
+	// no begin that core answers 404 unknown-session.
+	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, Known: rep.Sent})
+	// The uploads run beside the scans, so a long backfill never holds the registry back;
+	// each pass takes the newest scan's files. They are off unless core's setting is on, read
+	// once at start (#8612); the scans and the registry rows run either way.
+	files := make(chan []discover.File, 1)
+	uploads := make(chan struct{})
+	go func() {
+		defer close(uploads)
+		if upload.Enabled(ctx, client.Settings, cfg.NoUpload, nil) {
+			up.Run(ctx, files)
+		}
+	}()
 	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
@@ -370,15 +408,23 @@ func run(cfg config, stderr io.Writer) int {
 			w.Ensure()
 		}
 		tel.scan(ctx, func(ctx context.Context) (report.Result, error) {
-			found := discover.Scan(ctx, scanOptions(cfg))
-			err := rep.Report(ctx, found)
+			found := scanner.Scan(ctx)
+			err := rep.Report(ctx, found.Rows)
+			latest(files, found.Files)
 			if rot != nil {
-				// The only sender: drop the rows not taken yet, then send these.
+				// The rotator tails live transcripts only. The only sender: drop the rows
+				// not taken yet, then send these.
+				var live []discover.Row
+				for _, r := range found.Rows {
+					if r.Live {
+						live = append(live, r)
+					}
+				}
 				select {
 				case <-rows:
 				default:
 				}
-				rows <- found
+				rows <- live
 			}
 			return rep.Last, err
 		})
@@ -387,8 +433,24 @@ func run(cfg config, stderr io.Writer) int {
 	cancel()
 	rotating.Wait()
 	updating.Wait()
+	<-uploads
 	slog.Info("fleetd: stopped")
 	return 0
+}
+
+// latest puts v in ch, a channel of one, in place of a value not taken yet.
+func latest[T any](ch chan T, v T) {
+	for {
+		select {
+		case ch <- v:
+			return
+		default:
+		}
+		select {
+		case <-ch:
+		default:
+		}
+	}
 }
 
 // loop calls scan at once, then every interval and shortly after each change, until ctx

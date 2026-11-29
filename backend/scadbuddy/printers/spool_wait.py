@@ -113,3 +113,19 @@ async def spools_now(
         awaited = awaited_spool(slot_id, number, option, found, row.id, side)
         awaiting.append(awaited.model_copy(update={"unread": slot_id in unread}))
     return LanSpools(plan=input.plan, awaiting=awaiting)
+
+
+def unread_spools(row: PrinterRow, input: LanSpoolsInput) -> LanSpools:
+    """``input.plan`` as it is when no report of the printer could be read (#8842): each
+    slot that names an SB spool waits ``unread``, to be read again on the next poll, as
+    after a failed read of the trays' SB spools (:func:`spools_now`). No one is asked to
+    load it. A plan of trays only waits for nothing."""
+    awaiting = []
+    for slot in input.plan.slots:
+        if slot.spool_id <= 0:
+            continue
+        option = input.spools.get(slot.slot_id)
+        side = sides_of(slot.slot_id, input.sides, None)
+        awaited = awaited_spool(slot.slot_id, slot.spool_id, option, None, row.id, side)
+        awaiting.append(awaited.model_copy(update={"unread": True}))
+    return LanSpools(plan=input.plan, awaiting=awaiting)

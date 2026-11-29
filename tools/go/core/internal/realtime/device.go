@@ -258,10 +258,25 @@ func (x *session) knowTask(ctx context.Context, id string) {
 	}
 }
 
+// taskReadTimeout bounds each task read a resync makes (taskVisible), apart from the list read.
+var taskReadTimeout = 5 * time.Second
+
+// taskListTimeout bounds the list read of learnTasks (TasksFollowed).
+const taskListTimeout = 5 * time.Second
+
+// taskVisible is one TasksVisible read for id with a timeout of its own, so a slow database
+// fails each read alone and not every read after the first that ran long.
+func (x *session) taskVisible(ctx context.Context, id string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, taskReadTimeout)
+	defer cancel()
+	return x.s.Devices.TasksVisible(ctx, x.who.device, id)
+}
+
 // learnTasks reads the open tasks a device socket that follows the tasks topic is told of by
 // its list read, as its known tasks: at the subscribe and at each resync. With reset (the
 // resync, in pump's own goroutine) they replace the known tasks, and each task:<id> the socket
-// follows stays known; without it (the subscribe, on the read goroutine) they are added, so a
+// follows stays known while the device may still read it (a failed read keeps one that was
+// known), each read with its own timeout; without it (the subscribe, on the read goroutine) they are added, so a
 // task pump learned meanwhile stays known. A failed read keeps what the socket knows.
 func (x *session) learnTasks(ctx context.Context, reset bool) {
 	if x.who.device == "" {
@@ -273,9 +288,9 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 	if !following {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	listCtx, cancel := context.WithTimeout(ctx, taskListTimeout)
 	defer cancel()
-	ids, err := x.s.Devices.TasksFollowed(ctx, x.who.device)
+	ids, err := x.s.Devices.TasksFollowed(listCtx, x.who.device)
 	if err != nil {
 		slog.WarnContext(ctx, "could not read a device's tasks", "error", err.Error())
 		return
@@ -295,7 +310,7 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 		x.mu.Unlock()
 		// A failed read keeps a task that was known before the resync.
 		for _, id := range topics {
-			if ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, id); ok && err == nil || err != nil && wasKnown[id] {
+			if ok, err := x.taskVisible(ctx, id); ok && err == nil || err != nil && wasKnown[id] {
 				kept = append(kept, id)
 			}
 		}
@@ -309,6 +324,8 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 				kept = append(kept, id)
 			}
 		}
+		// knownFull stays as it was while the set is rebuilt: a set that stays full does not
+		// warn again at each resync.
 		clear(x.knownTasks)
 		for _, id := range kept {
 			x.knowTask(ctx, id)
@@ -316,6 +333,10 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 	}
 	for _, id := range ids {
 		x.knowTask(ctx, id)
+	}
+	// A set with room again warns again once it fills up.
+	if len(x.knownTasks) < MaxKnownTasks {
+		x.knownFull = false
 	}
 	x.mu.Unlock()
 }

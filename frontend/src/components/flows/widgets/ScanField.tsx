@@ -68,7 +68,7 @@ export function ScanField({
   onChange: (next: string) => void
   /** #8787 — a scan named a row the field takes, by this code. */
   onMatch?: (code: string) => void
-  /** #8787 — whether the field holds typed text that is not its answer yet, so another field's read must not send the form without it. */
+  /** #8787 — whether the field holds typed text that is not its answer yet and not refused, so another field's read must not send the form without it. */
   onPending?: (pending: boolean) => void
   autoFocus?: boolean
   common?: Record<string, unknown>
@@ -83,7 +83,8 @@ export function ScanField({
   const latest = useRef(0)
   const input = useRef<HTMLInputElement>(null)
   const spools = takesSpools(expects)
-  const pending = text.trim() !== '' && text.trim() !== value
+  // #8828 — a code the field looked up and refused is no answer that is on its way: it does not hold another field's send.
+  const pending = text.trim() !== '' && text.trim() !== value && looked?.kind !== 'no'
   useEffect(() => {
     onPending?.(pending)
     // Only the flag's change matters; the callback is new on every draw.

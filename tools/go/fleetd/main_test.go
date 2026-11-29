@@ -37,6 +37,15 @@ func TestParse(t *testing.T) {
 	if err != nil || cfg.API != DefaultAPI || cfg.Interval != 10*time.Second || cfg.Refresh != 5*time.Minute {
 		t.Fatalf("run defaults: %+v %v", cfg, err)
 	}
+	if cfg.BackfillRate != 1<<20 || cfg.TmpRoot == "" {
+		t.Fatalf("upload defaults: %+v", cfg)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--backfill-rate", "0"}, &stderr); err != nil || cfg.BackfillRate != 0 {
+		t.Fatalf("no cap: %+v %v", cfg, err)
+	}
+	if _, err := parse([]string{"run", "--token-file", "/t", "--backfill-rate", "-1"}, &stderr); err == nil {
+		t.Fatal("a negative rate was accepted")
+	}
 	t.Setenv("FLEETD_API", "http://localhost:8000/api/v1")
 	t.Setenv("FLEETD_TOKEN_FILE", "/env/token")
 	cfg, err = parse([]string{"run"}, &stderr)
@@ -80,6 +89,17 @@ func TestParseRotateFlags(t *testing.T) {
 	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-rotate", "--state-dir", "/s"}, &stderr)
 	if err != nil || !cfg.NoRotate || cfg.StateDir != "/s" {
 		t.Fatalf("flags: %+v %v", cfg, err)
+	}
+}
+
+func TestParseNoUploadFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoUpload {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--no-upload"}, &stderr); err != nil || !cfg.NoUpload {
+		t.Fatalf("--no-upload: %+v %v", cfg, err)
 	}
 }
 

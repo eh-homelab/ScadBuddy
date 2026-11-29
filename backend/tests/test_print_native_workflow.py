@@ -1286,6 +1286,50 @@ async def test_a_print_during_a_spool_wait_asks_for_a_new_clear(
     assert _clear_waits(fake) == 2
 
 
+async def test_a_spool_loaded_while_another_print_runs_waits_for_it_then_one_clear(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8842: the spool wait ends while the printer runs another print. The run sends
+    nothing while it prints, waits for it to end (`_wait_busy`), then asks for one
+    cleared plate, as that print's plate is not clear, and starts on that one signal.
+    ``lan_require_plate_clear`` is off: the clear is the busy wait's own."""
+    reads = LoadedLater()
+    seen: dict[str, Any] = {}
+
+    async def load_during_a_print(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _awaiting_spools(fake)
+        busy(fake_lan)
+        await asyncio.sleep(1.0)
+        reads.loaded = True
+        await asyncio.sleep(1.5)
+        seen["sent_while_busy"] = len(fake_lan.project_files())
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        await _awaiting_clear(fake)
+        seen["sent_before_clear"] = len(fake_lan.project_files())
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(PLATE_CLEARED_SIGNAL, 0)
+
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        queue_when_busy=True,
+        sb_spools=reads,
+        during=load_during_a_print,
+    )
+    assert seen == {"sent_while_busy": 0, "sent_before_clear": 0}
+    assert run.status == "succeeded"
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert len(fake_lan.project_files()) == 1
+    assert _clear_waits(fake) == 1
+    # The clear it asked for is the busy wait's, after the spool wait: no spool named.
+    (clear,) = [update for update in fake.updates if update.lan_awaiting_clear]
+    assert clear.lan_queued is not None and clear.lan_awaiting_spools == []
+
+
 async def test_a_run_queued_for_spools_alone_asks_for_a_clear_once(
     client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
 ) -> None:

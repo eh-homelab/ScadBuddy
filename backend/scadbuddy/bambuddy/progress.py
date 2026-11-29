@@ -90,6 +90,10 @@ class LanRunControl(BaseModel):
     #: The spools the run waits for before its next print (#8683,
     #: ``PrintRunResult.lan_awaiting_spools``): no tray of the printer holds each yet.
     awaiting_spools: list[AwaitedSpool] = Field(default_factory=list)
+    #: The run waits for its spools, but the printer's trays could not be read, so no
+    #: spool is known to be missing (#8842: every awaited spool is ``unread``, and
+    #: ``awaiting_spools`` is empty). The reason then says `printers.progress.AWAITING_TRAY_READ`.
+    waiting_for_trays: bool = False
 
 
 class PrintProgress(BaseModel):

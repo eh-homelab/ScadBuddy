@@ -539,6 +539,7 @@ async def test_a_sequenced_run_names_its_controls() -> None:
         "queued_for_print": False,
         "printer_idle": False,
         "awaiting_spools": [],
+        "waiting_for_trays": False,
     }
     stopped = result.model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
@@ -585,6 +586,7 @@ async def test_a_run_waiting_for_its_spools_names_each_and_where_it_is() -> None
     progress = await _lan(_run(result), value).read("o" * 32)
     assert progress is not None and progress.lan_run is not None
     assert progress.lan_run.awaiting_spools == awaited and not progress.lan_run.queued
+    assert not progress.lan_run.waiting_for_trays
     assert [copy.waiting_reason for copy in progress.copies_detail] == [
         AWAITING_SPOOLS.format(
             spools="S-12 Bambu PLA Red (stored in A), S-13 PLA Blue (in X1C)", printer="H2C"
@@ -603,9 +605,18 @@ async def test_a_run_whose_trays_could_not_be_read_asks_no_one_to_load_a_spool()
     progress = await _lan(_run(result), value).read("o" * 32)
     assert progress is not None and progress.lan_run is not None
     assert progress.lan_run.awaiting_spools == []
+    # #8842: the strip says the trays are read again, as the reason does.
+    assert progress.lan_run.waiting_for_trays
     assert [copy.waiting_reason for copy in progress.copies_detail] == [
         AWAITING_TRAY_READ.format(printer="H2C")
     ]
+    # A known spool beside an unread one: the reason names it, and so does the strip.
+    known = AwaitedSpool(slot_id=2, sb_number=13, label="S-13 PLA Blue", storage_location="A")
+    both = result.model_copy(update={"lan_awaiting_spools": [unread, known]})
+    progress = await _lan(_run(both), value).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.awaiting_spools == [known]
+    assert not progress.lan_run.waiting_for_trays
 
 
 async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls() -> None:
@@ -636,6 +647,7 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         "queued_for_print": True,
         "printer_idle": False,
         "awaiting_spools": [],
+        "waiting_for_trays": False,
     }
     # Queued only for an ended print's plate (#6871): no print to wait for.
     plate = result.model_copy(update={"lan_queued": LanQueued(state="FINISH", job=None, place=1)})

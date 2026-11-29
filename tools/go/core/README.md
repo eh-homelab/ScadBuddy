@@ -269,7 +269,9 @@ socket frame, the typed kinds' fields, and the topic rules. The backend's
 
 The same area serves the session registry (`internal/fleet/registry.go`, #7985). Caller
 `fleet` reads `GET /sessions` (`?limit=`, as the inbox: the most recently seen session
-first, by its newest host, and `more`) and `GET /sessions/{session_id}` (404 reason
+first, by its newest host, and `more`; with `?live=true`, only the live hosts, so `limit`
+counts the sessions with a live host and the order and `last_seen` come from those hosts,
+#8926) and `GET /sessions/{session_id}` (404 reason
 `unknown-session`). One session id can run on several machines at once, so each session is
 its `session_id`, `handle`, `last_seen` (the newest host's) and `hosts`, one per machine,
 the most recently seen first: each host with its machine and its credential's `id`,
@@ -482,6 +484,11 @@ is the person's whose machine wrote it first (`fleet_session_owners.principal`: 
 token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
 of another principal is refused that session, its rows and its files, 403
 `session-of-another-person`; a machine of the same principal writes it, since a session moves.
+The migration gave `machine:<id>` to a session whose machine's token row was gone. No person is
+known for such a session, so every caller is refused it, the token that registers machine `<id>`
+again too (#8755). A machine id is not a secret (the registry lists it), so a registration does
+not prove whose session it was. An admin gives such a session to its person by hand, with the
+API's role: `UPDATE fleet_session_owners SET principal = '<person>' WHERE session_id = '<id>'`.
 
 ### A session's files (#8612)
 
@@ -518,7 +525,7 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 |---|---|---|
 | `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
-| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs` |
+| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
 
 Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
@@ -1059,7 +1066,7 @@ only while both switches are on, and only for a task it may read, or one its soc
 The socket knows the open tasks its list read shows (read at the `tasks` subscribe and at each
 resync), the open tasks it got a frame for, and each `task:<id>` it follows (at a resync, only one the device
 may still read, read again). So a known task's last
-frame still reaches the device after its run was deleted and its row is gone. A failed read refuses a task frame, but a known task stays known. A socket knows at most `MaxKnownTasks` tasks, and logs a warning once when it is full. Its socket closes with 4401 on
+frame still reaches the device after its run was deleted and its row is gone. A failed read refuses a task frame, but a known task stays known. A socket knows at most `MaxKnownTasks` tasks, and logs a warning once when it is full. It warns again only after a resync or a `tasks` subscribe leaves it with room and it fills up again. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is

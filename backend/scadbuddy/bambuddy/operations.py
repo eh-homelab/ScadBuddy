@@ -403,7 +403,7 @@ def bambuddy_kinds_over(
             # Read as the run's plan reads them (`workflows/print_activities.py`), so a
             # run of these choices resolves the same presets and queues this slice.
             assert route is not None
-            sb = await read_sb_spools(sb_spools, route.row, route.status)
+            sb = await read_sb_spools(sb_spools, route.row, route.status, body.filament_plan)
         own = await library()
         # The native library a native run's copy goes into: the API's own
         # (`NativeLibrary`) or, on the print worker, its internal routes (`RemoteLibrary`).

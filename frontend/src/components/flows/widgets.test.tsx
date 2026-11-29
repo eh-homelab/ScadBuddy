@@ -386,11 +386,27 @@ describe('a scan that matches sends the answer by itself (#8787)', () => {
 
   it('waits when another scan field holds typed text that is not taken yet', async () => {
     camera = installCamera('S-9')
+    // The shelf's text stays in its lookup: it is not taken and not refused.
+    server.use(
+      http.get('/api/v1/codes/:code', async ({ params }) => {
+        if (params.code === 'L-') await delay('infinite')
+      }),
+    )
     const { user, onSubmit } = draw({ spool: spool(), shelf: spool({ title: 'Shelf', expects: { kinds: ['location'] } }) }, { required: ['spool'] })
     await user.type(screen.getByRole('textbox', { name: /^Shelf/ }), 'L-')
     await user.click(screen.getAllByRole('button', { name: 'Scan' })[0]!)
     await waitFor(() => expect(screen.getByRole('textbox', { name: /^Spool/ })).toHaveValue('S-9'))
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('sends a matching read when another scan field holds a code it refused (#8828)', async () => {
+    camera = installCamera('S-9')
+    const { user, onSubmit } = draw({ spool: spool(), shelf: spool({ title: 'Shelf', expects: { kinds: ['location'] } }) }, { required: ['spool'] })
+    await user.type(screen.getByRole('textbox', { name: /^Shelf/ }), 'S-9{Enter}')
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    await user.click(screen.getAllByRole('button', { name: 'Scan' })[0]!)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9' }, { note: 'Sent S-9' }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
   })
 
   it('goes back to the scan from the picker and sends nothing', async () => {

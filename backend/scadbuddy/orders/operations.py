@@ -299,7 +299,7 @@ class PreviewSlicer:
         sb = None
         if lan:
             assert route is not None
-            sb = await read_sb_spools(reads, route.row, route.status)
+            sb = await read_sb_spools(reads, route.row, route.status, body.filament_plan)
         if file_id is not None:
             return await start_library_quote_preview(
                 file_id,

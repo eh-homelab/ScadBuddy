@@ -463,8 +463,8 @@ class PrintActivities:
                 source = await self._source(client, input.accepted.source, settings)
                 # The SB spool in each tray and their presets (#6262), as the dialog and
                 # its background slice read them: ``None`` off a native run.
-                sb = await heartbeating(self._sb_spools(input.accepted.prepared))
                 plan_now = input.input.request.filament_plan
+                sb = await heartbeating(self._sb_spools(input.accepted.prepared, plan_now))
                 if native and not plan_now.force_colour_match:
                     # #8683: with ``force_colour_match`` off, a chosen SB spool that no
                     # tray of the printer holds now cannot be mapped to a tray, so the run
@@ -499,7 +499,9 @@ class PrintActivities:
             raise raised_as(error, FAILED) from None
         return await asyncio.to_thread(plate_clear_of, planned, self.d.settings_store, settings)
 
-    async def _sb_spools(self, prepared: PreparedPlates) -> SbSpools | None:
+    async def _sb_spools(
+        self, prepared: PreparedPlates, plan: FilamentPlan | None = None
+    ) -> SbSpools | None:
         """The SB spool in each of a native run's trays and their presets (#6262), so its
         low-filament warnings judge the held spool's grams (#4551) and a start books
         against it; none for a run on Bambuddy's path, which plans on Bambuddy's
@@ -528,7 +530,7 @@ class PrintActivities:
         if row is None or report is None:
             return None
         status = report_status(row, report, now=datetime.now(UTC))
-        return await read_sb_spools(reads, row, status)
+        return await read_sb_spools(reads, row, status, plan)
 
     async def _sb_spools_again(
         self,
@@ -546,7 +548,7 @@ class PrintActivities:
             return sb
         for pause in spool_wait.TRAY_READ_RETRIES:
             await asyncio.sleep(pause)
-            again = await self._sb_spools(prepared)
+            again = await self._sb_spools(prepared, plan)
             if again is not None:
                 return again
         raise ApiError(

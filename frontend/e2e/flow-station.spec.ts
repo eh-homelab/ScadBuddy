@@ -44,7 +44,10 @@ test.describe('flow station (#8062)', () => {
     const box = page.locator('form').filter({ has: page.getByRole('textbox', { name: 'Scan a code' }) })
     await box.getByRole('button', { name: 'Scan' }).click()
     await expect(task.getByRole('textbox', { name: /^Spool/ })).toHaveValue('S-9')
-    await expect(task.getByLabel('Fits')).toBeVisible()
+    // The read matches the task's only required field, so the answer sends by itself (#8787)
+    // and the task closes. The field's "Fits" check can be gone before a test sees it (#8906).
+    await expect(page.getByRole('region', { name: 'Shelve the new spool' })).toHaveCount(0)
+    await expect(page.getByText('No open tasks here.')).toBeVisible()
   })
 
   test('an NFC read fills a task field from its own Scan button (#8550)', async ({ page }) => {

@@ -219,6 +219,8 @@ type Committed struct {
 	Key    string `json:"key"`
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
+	// MediaType is the upload's media type. Only CommitNamed sets it, and no answer carries it.
+	MediaType string `json:"-"`
 }
 
 func refused(status int, reason, detail string) error {
@@ -633,7 +635,8 @@ func (b *Blobs) remove(ctx context.Context, s3 *S3, staging string) {
 // reads the bucket finds them by name (#8612). An object already at that key that is the
 // upload's bytes is kept; one that is other bytes is a 409 store_object_mismatch, unless
 // overwrite, when the verified bytes replace it. Python's sweep of objects no row names reads
-// content keys only, so it never takes one of these.
+// content keys only, so it never takes one of these. hold locks by SHA-256, not by name, so a
+// caller that overwrites one name with other bytes serialises those commits itself.
 func (b *Blobs) CommitNamed(ctx context.Context, caller string, kinds map[string]int64, id, name string,
 	overwrite bool) (Committed, error) {
 	if len(id) > 1024 || !uploadIDPattern.MatchString(id) {
@@ -681,7 +684,7 @@ func (b *Blobs) CommitNamed(ctx context.Context, caller string, kinds map[string
 	}
 	release()
 	b.remove(ctx, store.S3, staging)
-	return Committed{Key: name, SHA256: t.SHA256, Size: t.Size}, nil
+	return Committed{Key: name, SHA256: t.SHA256, Size: t.Size, MediaType: t.MediaType}, nil
 }
 
 // placeNamed spools the staging object (spoolStaging) and PUTs its verified bytes at

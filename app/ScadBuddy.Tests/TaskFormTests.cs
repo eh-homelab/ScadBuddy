@@ -364,6 +364,45 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AnUnknownCodeInThePickStepDoesNotSend()
+	{
+		// #8828 — the code has a spool's shape, but core's lookup names nothing.
+		var spool = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		Assert.True(TaskForm.CodeFits("S-99999", spool));
+		var unknown = TaskForm.ScanOf("""{"code":null,"resolved":null,"fits":false}""")!;
+		Assert.False(TaskForm.PickFills(unknown));
+		// A found spool the field takes fills it; a found row it does not take does not.
+		Assert.True(TaskForm.PickFills(TaskForm.ScanOf("""{"code":"S-36","resolved":{"kind":"spool","name":"Gold"},"fits":true}""")!));
+		Assert.False(TaskForm.PickFills(TaskForm.ScanOf("""{"code":"L-29","resolved":{"kind":"location","name":"Shelf"},"fits":false}""")!));
+	}
+
+	[Fact]
+	public void APickStepCodeIsNoAnswerUntilALookupFillsIt()
+	{
+		var spools = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		// Outside the pick step, a typed code of the right shape is the answer; core checks it.
+		Assert.True(TaskForm.TypedIsAnswer("S-36", spools, picking: false));
+		Assert.False(TaskForm.TypedIsAnswer("L-29", spools, picking: false));
+		// In the pick step, before Enter, during the lookup and after a failed one, it is not:
+		// another field's match cannot send an unchecked code (#8828).
+		Assert.False(TaskForm.TypedIsAnswer("S-99999", spools, picking: true));
+		Assert.False(TaskForm.TypedIsAnswer("S-36", spools, picking: true));
+	}
+
+	[Fact]
+	public void APickedCodeIsLookedUpAsATagWithOneTextRecord()
+	{
+		// The body of core's task-scan test (taskmedia_test.go labelTag): one UTF-8 text record, no UID.
+		var tag = JsonNode.Parse(TaskForm.CodeTag("S-36"))!.AsObject();
+		Assert.Equal("", tag["uid"]!.GetValue<string>());
+		var record = Assert.Single(tag["records"]!.AsArray())!.AsObject();
+		// The API's NdefRecord shape, as DeviceProtocol.Dump writes a read tag's records (#8910).
+		Assert.Equal("text", record["record_type"]!.GetValue<string>());
+		Assert.Equal("utf-8", record["encoding"]!.GetValue<string>());
+		Assert.Equal("532d3336", record["data_hex"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void ASingleConfirmIsTheSendButton()
 	{
 		Assert.Equal("The plate is clear", TaskForm.SendText(TaskForm.Fields(Fixture("field-confirm").Schema)!));

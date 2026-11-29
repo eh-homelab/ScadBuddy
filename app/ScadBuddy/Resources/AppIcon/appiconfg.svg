@@ -1,7 +1,14 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no"?>
-<!-- The ScadBuddy logo (frontend/public/logo.svg), scaled into the adaptive icon's safe zone. -->
+<!-- The ScadBuddy logo (frontend/public/logo.svg), scaled into the adaptive icon's safe zone.
+     Android: "The 66x66 safe zone depicted is the area that is never clipped by a shaped mask
+     defined by an OEM", centred in the 108x108 dp layer
+     (https://developer.android.com/develop/ui/compose/system/icon_design_adaptive, figure 4).
+     The logo keeps inside a circle of 66 dp, the tighter reading for a round mask: radius
+     139 px here (66/108 of 228 px). Its farthest corner (the bottom layer's) sits about 38.4
+     logo units from the logo's centre (32, 32), so at scale 3.6 it is 138 px from the canvas
+     centre. The translate centres the logo: 228 - 32 * 3.6. -->
 <svg width="456" height="456" viewBox="0 0 456 456" version="1.1" xmlns="http://www.w3.org/2000/svg">
-  <g transform="translate(84 84) scale(4.5)">
+  <g transform="translate(112.8 112.8) scale(3.6)">
   <g fill="#F97316">
     <rect x="4" y="47" width="44" height="13" rx="3"/>
     <rect x="8" y="32" width="36" height="13" rx="3"/>

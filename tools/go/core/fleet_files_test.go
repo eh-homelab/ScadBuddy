@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/fleet"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
 )
@@ -387,4 +391,199 @@ func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
 	expect(t, got.body["reason"], "no_credential")
 	// The fleet token still reads no file.
 	expect(t, f.read("content", "?path=transcript.jsonl", bearer(f.fleetToken)).status, 403)
+}
+
+// stage begins a file's upload and PUTs its bytes, as fleetd does, and answers the upload id
+// for a commit later.
+func (f *filesAPI) stage(path string, body []byte, mediaType string) string {
+	f.t.Helper()
+	begin := f.rotator("POST", onMachine+f.session+"/files/uploads", object("path", path,
+		"size", len(body), "sha256", sum(body), "media_type", mediaType))
+	if begin.status != 200 || begin.body["recorded"] != false {
+		f.t.Fatalf("begin %s: %d %s", path, begin.status, begin.raw)
+	}
+	up := begin.body["upload"].(map[string]any)
+	req, _ := http.NewRequest("PUT", up["url"].(string), strings.NewReader(string(body)))
+	for k, v := range up["headers"].(map[string]any) {
+		req.Header.Set(k, v.(string))
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	res.Body.Close()
+	return up["upload_id"].(string)
+}
+
+// commitAsync commits a staged upload from any goroutine: it never calls t.Fatal.
+func (f *filesAPI) commitAsync(path, upload string) (int, error) {
+	req, err := http.NewRequest("POST", f.url+rotatorBase+onMachine+f.session+"/files/commits",
+		strings.NewReader(object("path", path, "upload_id", upload)))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+f.fleetToken)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	_, _ = io.ReadAll(res.Body)
+	return res.StatusCode, nil
+}
+
+// Two commits of other bytes to one path (#8753) end as one of them: the object, its
+// store_blobs row and the file's file_sha256 name the same bytes.
+func TestTwoCommitsToOneFileEndAsOne(t *testing.T) {
+	f := newFilesAPI(t)
+	path := "scratchpad/notes.txt"
+	one, two := []byte("the first machine's notes"), []byte("the second machine's notes, longer")
+	ids := []string{f.stage(path, one, "text/plain"), f.stage(path, two, "text/plain")}
+	var wg sync.WaitGroup
+	statuses := make([]int, len(ids))
+	errs := make([]error, len(ids))
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses[i], errs[i] = f.commitAsync(path, id)
+		}()
+	}
+	wg.Wait()
+	for i := range ids {
+		if errs[i] != nil || statuses[i] != 200 {
+			t.Fatalf("commit %d: %d %v", i, statuses[i], errs[i])
+		}
+	}
+	name := "fleet/sessions/" + f.session + "/files/" + path
+	obj, ok := f.object(name)
+	if !ok || (obj != string(one) && obj != string(two)) {
+		t.Fatalf("object: %q %v", obj, ok)
+	}
+	want := sum([]byte(obj))
+	expect(t, f.text(`SELECT file_sha256 FROM fleet_session_files WHERE session_id = $1 AND path = $2`,
+		f.session, path), want)
+	expect(t, f.text(`SELECT sha256 FROM store_blobs WHERE key = $1`, name), want)
+	expect(t, f.read("content", "?path="+path, cookie(f.cookie)).raw, obj)
+}
+
+// A file's commit records the upload's own media type (#8753), and a file sent again with
+// another type takes it: with new bytes at the commit, with the same bytes at the begin.
+func TestAFileKeepsTheMediaTypeItWasSentWith(t *testing.T) {
+	f := newFilesAPI(t)
+	path := "uploads/picture"
+	mediaType := func() string {
+		return f.text(`SELECT media_type FROM fleet_session_files WHERE session_id = $1 AND path = $2`, f.session, path)
+	}
+	png := []byte("\x89PNG not really")
+	// A begin that is never committed leaves its type; the commit records its own upload's.
+	f.stage(path, png, "text/plain")
+	expect(t, f.upload(path, 0, 0, png, "image/png").status, 200)
+	expect(t, mediaType(), "image/png")
+	expect(t, f.read("content", "?path="+path, cookie(f.cookie)).header.Get("Content-Type"), "image/png")
+
+	// New bytes with another type take that type at their commit.
+	webp := []byte("RIFF not really WEBP")
+	expect(t, f.upload(path, 0, 0, webp, "image/webp").status, 200)
+	expect(t, mediaType(), "image/webp")
+
+	// The same bytes with another type are recorded, and take that type.
+	again := f.upload(path, 0, 0, webp, "image/jpeg")
+	expect(t, again.status, 200)
+	expect(t, again.body["recorded"], true)
+	expect(t, mediaType(), "image/jpeg")
+}
+
+// commitNow commits a staged upload of path and answers the commit.
+func (f *filesAPI) commitNow(path, upload string) answer {
+	f.t.Helper()
+	return f.rotator("POST", onMachine+f.session+"/files/commits", object("path", path, "upload_id", upload))
+}
+
+// shorten sets *v to d for the test. It is called before newFilesAPI, so the new server's
+// handlers start after the write, and the old value comes back after that server closes.
+func shorten(t *testing.T, v *time.Duration, d time.Duration) {
+	t.Helper()
+	old := *v
+	*v = d
+	t.Cleanup(func() { *v = old })
+}
+
+// A commit whose file row another transaction holds (#8927) is a 409 file-busy at once,
+// with no wait for the row. A commit to another path is not stalled meanwhile: the busy
+// commit holds no slot. The same upload commits once the row is free.
+func TestACommitWhoseRowIsHeldIsBusyAtOnce(t *testing.T) {
+	f := newFilesAPI(t)
+	path, other := "scratchpad/busy.txt", "scratchpad/other.txt"
+	body, otherBody := []byte("the notes"), []byte("other notes")
+	upload := f.stage(path, body, "text/plain")
+	otherUpload := f.stage(other, otherBody, "text/plain")
+
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_session_files WHERE session_id = $1 AND path = $2 FOR UPDATE`,
+		f.session, path); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	busy := f.commitNow(path, upload)
+	took := time.Since(start)
+	expect(t, busy.status, 409)
+	expect(t, busy.body["reason"], "file-busy")
+	expect(t, busy.body["detail"], "another commit of that file is running: commit the upload again")
+	if took >= fleet.FileCommitWait/2 {
+		t.Fatalf("the busy commit took %s; it must not wait for the row", took)
+	}
+	// The row of path is still held: a commit to another path gets the slot and commits.
+	expect(t, f.commitNow(other, otherUpload).status, 200)
+	got, _ := f.object("fleet/sessions/" + f.session + "/files/" + other)
+	expect(t, got, string(otherBody))
+
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, f.commitNow(path, upload).status, 200)
+	obj, _ := f.object("fleet/sessions/" + f.session + "/files/" + path)
+	expect(t, obj, string(body))
+	expect(t, f.text(`SELECT file_sha256 FROM fleet_session_files WHERE session_id = $1 AND path = $2`,
+		f.session, path), sum(body))
+}
+
+// A commit that gets no slot in FileCommitSlots within FileCommitWait (#8927) is a 409
+// file-busy before it takes a pool connection, and the same upload commits once a slot is
+// free.
+func TestACommitWithNoFreeSlotIsBusy(t *testing.T) {
+	shorten(t, &fleet.FileCommitWait, 100*time.Millisecond)
+	f := newFilesAPI(t)
+	path := "scratchpad/slots.txt"
+	body := []byte("more notes")
+	upload := f.stage(path, body, "text/plain")
+
+	for range cap(fleet.FileCommitSlots) {
+		fleet.FileCommitSlots <- struct{}{}
+	}
+	freed := false
+	free := func() {
+		if !freed {
+			freed = true
+			for range cap(fleet.FileCommitSlots) {
+				<-fleet.FileCommitSlots
+			}
+		}
+	}
+	defer free()
+	busy := f.commitNow(path, upload)
+	expect(t, busy.status, 409)
+	expect(t, busy.body["reason"], "file-busy")
+	expect(t, busy.body["detail"], "another file commit is running on this server: commit the upload again")
+
+	free()
+	expect(t, f.commitNow(path, upload).status, 200)
+	obj, _ := f.object("fleet/sessions/" + f.session + "/files/" + path)
+	expect(t, obj, string(body))
 }

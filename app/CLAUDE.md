@@ -134,9 +134,13 @@ That stays until a release key signs every build (the #8376 follow-up).
     raise `TaskControl.Matched`; `TaskPage` then sends the answer by itself when
     `TaskForm.AutoSends` says so (every required field filled, no confirm, no
     `x-sb-autosubmit` false) and toasts "Sent S-36". A read with no match in a field that takes
-    spools opens the scan control's pick step: the read's code in its entry, Enter fills the
-    field, "Back to the scan" clears it. Core has no device route that lists spools, so the
-    step has no list.
+    spools opens the scan control's pick step: the read's code in its entry. Enter looks the
+    code up through `task-scan` (as a tag with one text record, `TaskForm.CodeTag`, #8828) and
+    fills the field only for a found row the field takes (`TaskForm.PickFills`); an unknown
+    code stays in the step and sends nothing. Until a lookup fills it, a code typed in the step
+    is not the field's answer (`TaskForm.TypedIsAnswer`), so another field's match cannot send
+    it, and a manual Send says to press Enter. "Back to the scan" clears it. Core has no device
+    route that lists spools, so the step has no list.
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the

@@ -39,10 +39,10 @@ type Credential struct {
 
 // Session is a session and the machines it runs on. One session id can run on several
 // machines at once: Hosts has one entry per machine, the most recently seen first, and
-// LastSeen is the newest host's.
+// LastSeen is the newest host's. Handle is nil for a session that fleet chat has not seen.
 type Session struct {
 	SessionID string    `json:"session_id"`
-	Handle    string    `json:"handle"`
+	Handle    *string   `json:"handle"`
 	LastSeen  time.Time `json:"last_seen"`
 	Hosts     []Host    `json:"hosts"`
 }
@@ -50,32 +50,38 @@ type Session struct {
 // Host is where a session runs on one machine: the machine, process, paths, git facts and
 // credential. A nil pointer is a fact the machine service did not send. Credential is nil
 // when CredentialID is nil or names no credential that still exists. PreviousSessionID is
-// the session of the same process on this machine before a /clear.
+// the session of the same process on this machine before a /clear. Live is false for a
+// session whose process has ended (#8612): such a row may have no PID, ProcStart or Cwd,
+// and ContinuedInSessionID names the session that continued it, if one did. ArchivedAt is
+// ScadBuddy's archive mark, which a person sets.
 type Host struct {
-	PID               int64       `json:"pid"`
-	ProcStart         string      `json:"proc_start"`
-	Cwd               string      `json:"cwd"`
-	ConfigDir         string      `json:"config_dir"`
-	TranscriptPath    *string     `json:"transcript_path"`
-	GitRemote         *string     `json:"git_remote"`
-	GitBranch         *string     `json:"git_branch"`
-	WorktreeRoot      *string     `json:"worktree_root"`
-	GitHead           *string     `json:"git_head"`
-	CCVersion         *string     `json:"cc_version"`
-	Kind              *string     `json:"kind"`
-	Entrypoint        *string     `json:"entrypoint"`
-	Name              *string     `json:"name"`
-	Status            *string     `json:"status"`
-	CredentialID      *string     `json:"credential_id"`
-	Credential        *Credential `json:"credential"`
-	AccountUUID       *string     `json:"account_uuid"`
-	LastRateLimitAt   *time.Time  `json:"last_rate_limit_at"`
-	LastResetAt       *time.Time  `json:"last_reset_at"`
-	LastSeen          time.Time   `json:"last_seen"`
-	PreviousSessionID *string     `json:"previous_session_id"`
-	CreatedAt         time.Time   `json:"created_at"`
-	UpdatedAt         time.Time   `json:"updated_at"`
-	Machine           Machine     `json:"machine"`
+	PID                  *int64      `json:"pid"`
+	ProcStart            *string     `json:"proc_start"`
+	Cwd                  *string     `json:"cwd"`
+	ConfigDir            string      `json:"config_dir"`
+	TranscriptPath       *string     `json:"transcript_path"`
+	GitRemote            *string     `json:"git_remote"`
+	GitBranch            *string     `json:"git_branch"`
+	WorktreeRoot         *string     `json:"worktree_root"`
+	GitHead              *string     `json:"git_head"`
+	CCVersion            *string     `json:"cc_version"`
+	Kind                 *string     `json:"kind"`
+	Entrypoint           *string     `json:"entrypoint"`
+	Name                 *string     `json:"name"`
+	Status               *string     `json:"status"`
+	CredentialID         *string     `json:"credential_id"`
+	Credential           *Credential `json:"credential"`
+	AccountUUID          *string     `json:"account_uuid"`
+	LastRateLimitAt      *time.Time  `json:"last_rate_limit_at"`
+	LastResetAt          *time.Time  `json:"last_reset_at"`
+	LastSeen             time.Time   `json:"last_seen"`
+	PreviousSessionID    *string     `json:"previous_session_id"`
+	Live                 bool        `json:"live"`
+	ContinuedInSessionID *string     `json:"continued_in_session_id"`
+	ArchivedAt           *time.Time  `json:"archived_at"`
+	CreatedAt            time.Time   `json:"created_at"`
+	UpdatedAt            time.Time   `json:"updated_at"`
+	Machine              Machine     `json:"machine"`
 }
 
 // Registry reads core's session registry, under the fleet caller's routes.
@@ -92,9 +98,23 @@ func NewRegistry(baseURL string, token func() (string, error), opts ...Option) *
 // (by its newest host), and whether more wait.
 // A limit of 0 is core's default (50); core gives at most 200.
 func (r *Registry) Sessions(ctx context.Context, limit int) ([]Session, bool, error) {
+	return r.sessions(ctx, url.Values{}, limit)
+}
+
+// LiveSessions is Sessions with only the live hosts (core's ?live=true, #8926): limit counts
+// the sessions with a live host, a session with none is left out, and the order and each
+// session's LastSeen come from its live hosts alone.
+func (r *Registry) LiveSessions(ctx context.Context, limit int) ([]Session, bool, error) {
+	return r.sessions(ctx, url.Values{"live": {"true"}}, limit)
+}
+
+func (r *Registry) sessions(ctx context.Context, query url.Values, limit int) ([]Session, bool, error) {
 	route := "/sessions"
 	if limit > 0 {
-		route += "?limit=" + strconv.Itoa(limit)
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	if len(query) > 0 {
+		route += "?" + query.Encode()
 	}
 	var out struct {
 		Sessions []Session `json:"sessions"`
@@ -108,21 +128,29 @@ func (r *Registry) Sessions(ctx context.Context, limit int) ([]Session, bool, er
 
 // ChatRegistry is r as fleetchat's Registry: the view of fleet_sessions and GET
 // /api/sessions. It copies only the fields fleetchat shows; a credential id that names no
-// credential is a Credential with that id alone.
+// credential is a Credential with that id alone. It reads LiveSessions, so limit counts the
+// sessions with a live host. It still leaves out each host that is not live, and a session
+// with no live host. LastSeen is the newest live host's.
 func ChatRegistry(r *Registry) fleetchat.Registry { return chatRegistry{r} }
 
 type chatRegistry struct{ r *Registry }
 
 func (c chatRegistry) Sessions(ctx context.Context, limit int) ([]fleetchat.SessionInfo, bool, error) {
-	list, more, err := c.r.Sessions(ctx, limit)
+	list, more, err := c.r.LiveSessions(ctx, limit)
 	if err != nil {
 		return nil, false, err
 	}
 	out := make([]fleetchat.SessionInfo, 0, len(list))
 	for _, s := range list {
-		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle, LastSeen: s.LastSeen,
+		info := fleetchat.SessionInfo{SessionID: s.SessionID, Handle: s.Handle,
 			Hosts: make([]fleetchat.HostInfo, 0, len(s.Hosts))}
 		for _, h := range s.Hosts {
+			if !h.Live {
+				continue
+			}
+			if h.LastSeen.After(info.LastSeen) {
+				info.LastSeen = h.LastSeen
+			}
 			host := fleetchat.HostInfo{
 				Machine: fleetchat.MachineInfo{ID: h.Machine.ID, Hostname: h.Machine.Hostname, OS: h.Machine.OS,
 					OSUser: h.Machine.OSUser, ServiceVersion: h.Machine.ServiceVersion, LastSeen: h.Machine.LastSeen},
@@ -140,7 +168,9 @@ func (c chatRegistry) Sessions(ctx context.Context, limit int) ([]fleetchat.Sess
 			}
 			info.Hosts = append(info.Hosts, host)
 		}
-		out = append(out, info)
+		if len(info.Hosts) > 0 {
+			out = append(out, info)
+		}
 	}
 	return out, more, nil
 }
