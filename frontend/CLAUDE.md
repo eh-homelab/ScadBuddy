@@ -61,7 +61,7 @@ same way, `vite.config.ts`).
   span from `lib/frontendFailures.ts`, with `scadbuddy.build` and the failing `/assets/` path
   as `scadbuddy.chunk`. A failure before the SDK loaded, or one the page reloads over, is
   kept in sessionStorage and sent by `startTracing` (`sendKeptFailures`). While the reload
-  runs (`staleChunks.ts` `isReloading`) `lazyRetry` keeps the page loading instead of
+  runs (`staleChunks.ts` `whenReloadGivesUp`) `lazyRetry` keeps the page loading instead of
   failing, for at most `RELOAD_WAIT_MS` (a "Stay on page" answer cancels the reload); then
   the chunk's error reaches the page boundary, which shows "ScadBuddy was updated…" for a
   chunk failure. Once the SDK is registered, a failure it does not sample is dropped, not kept. The

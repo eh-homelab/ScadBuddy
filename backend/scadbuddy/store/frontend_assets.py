@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import shutil
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import timedelta
@@ -88,11 +89,15 @@ def build_of(bundle: Path) -> Build | None:
     return Build(f"{KEY_PREFIX}{digest}", frozenset(files), frozenset(names & set(files)))
 
 
-async def publish(bundle: Path, content: ContentStore) -> None:
+async def publish(bundle: Path, content: ContentStore, *, stage_dir: Path | None = None) -> None:
     """Keep ``bundle``'s assets in the store for the other builds' pods, then remove the
     builds no start has touched for `RETENTION`, but never the `KEEP_NEWEST` touched
     last. Replicas may run it at once: a second
     put of the same build stores the same bytes under the same key.
+
+    The pack is staged in ``stage_dir`` (made if missing; the API passes its cache), not
+    beside the image's bundle, which the pod's user may not be able to write; with none,
+    in the system's temporary directory.
 
     A failure is logged, never raised: the shared copy helps the other pods, and this pod
     still serves its own build without it.
@@ -105,7 +110,10 @@ async def publish(bundle: Path, content: ContentStore) -> None:
         if stat is not None and stat.ref.backend == content.name:
             await content.touch(build.key)
         else:
-            async with staged_pack(bundle / ASSETS_DIR) as data:
+            if stage_dir is not None:
+                await asyncio.to_thread(stage_dir.mkdir, parents=True, exist_ok=True)
+            where = stage_dir if stage_dir is not None else Path(tempfile.gettempdir())
+            async with staged_pack(bundle / ASSETS_DIR, stage_dir=where) as data:
                 await content.put(
                     KIND,
                     data,
@@ -238,13 +246,20 @@ class SharedAssets:
                     await asyncio.to_thread(unpack_dir, data, directory, sha256=stat.ref.sha256)
                     return directory
                 except BlobMissingError:
+                    logger.info(
+                        "a stored frontend build's blob is gone; reading the list again",
+                        extra={"key": build.key},
+                        exc_info=True,
+                    )
                     self._builds.pop(build.key, None)
                     self._stats.pop(build.key, None)
                     if not await self._list():
-                        break
+                        return None
                 except Exception:
-                    break
-            logger.warning(
-                "could not read a stored frontend build", extra={"key": build.key}, exc_info=True
-            )
+                    logger.warning(
+                        "could not read a stored frontend build",
+                        extra={"key": build.key},
+                        exc_info=True,
+                    )
+                    return None
             return None

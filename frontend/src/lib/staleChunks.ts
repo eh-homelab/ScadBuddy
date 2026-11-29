@@ -13,19 +13,12 @@ export const RELOAD_WAIT_MS = 10_000
 let reloadGaveUp: Promise<unknown> | null = null
 
 /**
- * #8684 — true while the reload `installStaleChunkReload` started is under way. Vite then
- * resolves the failed import with `undefined`, so the page's loader throws a TypeError;
- * `lazyRetry` waits for the reload instead of handing that to the page's error boundary.
- */
-export function isReloading(): boolean {
-  return reloadGaveUp !== null
-}
-
-/**
- * The wait `lazyRetry` does while a reload is under way: a promise that settles, with
- * the failed chunk's error, only if the page is still alive after `RELOAD_WAIT_MS`. Then
- * the reload is off and the page's boundary shows that error ("ScadBuddy was updated").
- * Null when no reload is under way.
+ * #8684 — the wait `lazyRetry` does while the reload `installStaleChunkReload` started is
+ * under way (Vite then resolves the failed import with `undefined`, so the page's loader
+ * throws a TypeError, which the page's boundary never sees): a promise that settles, with
+ * the failed chunk's error, only if the page is still alive after `RELOAD_WAIT_MS`, or
+ * once the listener is removed. Then the reload is off and the page's boundary shows that
+ * error ("ScadBuddy was updated"). Null when no reload is under way.
  */
 export function whenReloadGivesUp(): Promise<unknown> | null {
   return reloadGaveUp
@@ -92,6 +85,7 @@ export function installStaleChunkReload(
 ): () => void {
   reloadGaveUp = null
   let timer: ReturnType<typeof setTimeout> | undefined
+  let giveUp: (() => void) | undefined
   const onPreloadError = (event: Event) => {
     if (isOptional(event)) return
     const error = (event as Event & { payload?: unknown }).payload
@@ -104,17 +98,21 @@ export function installStaleChunkReload(
     event.preventDefault()
     if (reloadGaveUp === null) {
       reloadGaveUp = new Promise((settle) => {
-        timer = setTimeout(() => {
+        giveUp = () => {
+          clearTimeout(timer)
+          giveUp = undefined
           reloadGaveUp = null
           settle(error)
-        }, waitMs)
+        }
+        timer = setTimeout(giveUp, waitMs)
       })
     }
     reload()
   }
   target.addEventListener('vite:preloadError', onPreloadError)
   return () => {
-    clearTimeout(timer)
+    // A page still waiting gets the failure now, not never.
+    giveUp?.()
     target.removeEventListener('vite:preloadError', onPreloadError)
   }
 }

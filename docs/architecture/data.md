@@ -103,7 +103,7 @@ The stored setting `store_backend` (seeded from the environment, default `local`
 `ContentStore` (`scadbuddy/store/content.py`) maps a logical key to a `BlobRef` (sha256,
 kind, backend, backend id, size; `scadbuddy/store/content_models.py` `BlobRef`), indexed in
 `store_blobs`. The kinds are `piece`, `snapshot`, `asset`, `font`, `slice`, `library`,
-`workspace`, `media`, `output`, `tag_dump` and `scan_image` (`content_models.py` `BlobKind`). A blob stays alive while a `blob_refs`
+`workspace`, `media`, `output`, `tag_dump`, `scan_image` and `frontend` (`content_models.py` `BlobKind`). A blob stays alive while a `blob_refs`
 row holds it (`scadbuddy/store/refs.py:22-30`); unreferenced blobs of the swept kinds are
 deleted after a grace period.
 
@@ -122,6 +122,7 @@ deleted after a grace period.
 | `customer-preview-<sha256>`, `customer-file-<sha256>`, `listing-media-<sha256>` | storefront uploads and listing media | `scadbuddy/orders/storefront/intake.py:74`, `scadbuddy/orders/storefront/order_page.py:163`, `scadbuddy/orders/storefront/listings.py:963` |
 | `workspace-<sha256>` | an agent workspace file | `scadbuddy/api/internal_workspace.py:43` |
 | `tag_dump-<sha256>` | a Bambu tag's raw dump (#7905), uploaded by a service through core's shared CRUD area `blobs` (#7958); swept unless its caller holds it | `tools/go/core/internal/blobstore` `IndexKey` |
+| `frontend-assets-<build id>` | one build's `assets/` as a zip (#8684), its files and storefront closure in the row's meta; kept by `publish` (not in `SWEPT_KINDS`), which removes one untouched for `RETENTION` unless it is among the `KEEP_NEWEST` touched last | `scadbuddy/store/frontend_assets.py` `publish` |
 | `scan_image-<sha256>` | a code scan's photo (#8155), a JPEG, PNG or WebP that core takes from the page and stores with `Blobs.Put`; held by its `code_scans` row (`code_scan`, the scan's id) until the scan is deleted, then swept | `tools/go/core/internal/scan` |
 
 Processes without store credentials (the slicer) get short-lived transfer URLs instead:

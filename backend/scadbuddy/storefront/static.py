@@ -13,8 +13,9 @@ An ``/assets/<file>`` outside that closure goes to ``other_build`` (#8684), whic
 API for a deployed build's storefront chunk (`api/crud_storefront.py` area ``assets``): during
 a rollout the page may name a chunk of the other build, which this pod's image lacks. The
 API answers only files of a build's storefront closure, so the rule above still holds for
-every build. A name the API refused is remembered for `MISS_TTL_S` (`MissingNames`), so
-guessed ``/assets/`` names do not each cost an API call.
+every build. A name the API refused is remembered for `MISS_TTL_S` (`MissingNames`), and
+one client gets at most `ratelimit.FALLBACK_MISSES` refused asks a minute
+(`ratelimit.FallbackMisses`), so guessed ``/assets/`` names do not each cost an API call.
 
 It never imports database code: the edge's process holds none (`test_edge.py`).
 """
@@ -102,7 +103,7 @@ async def _no_upload_origin() -> str | None:
     return None
 
 
-async def _no_other_build(name: str) -> Response | None:
+async def _no_other_build(name: str, scope: Scope) -> Response | None:
     return None
 
 
@@ -184,7 +185,7 @@ class StorefrontStatic:
         *,
         turnstile: Callable[[], Awaitable[bool]] = _turnstile_off,
         upload_origin: Callable[[], Awaitable[str | None]] = _no_upload_origin,
-        other_build: Callable[[str], Awaitable[Response | None]] = _no_other_build,
+        other_build: Callable[[str, Scope], Awaitable[Response | None]] = _no_other_build,
     ) -> None:
         self._turnstile = turnstile
         self._upload_origin = upload_origin
@@ -203,7 +204,9 @@ class StorefrontStatic:
             return
         other = self._other_build_name(scope)
         response = (
-            (await self._other_build(other) or _not_found()) if other else self._response(scope)
+            (await self._other_build(other, scope) or _not_found())
+            if other
+            else self._response(scope)
         )
         if response is None:
             path: str = scope["path"]

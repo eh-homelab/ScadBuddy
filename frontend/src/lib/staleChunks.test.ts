@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { installStaleChunkReload, isReloading, loadOptionalChunk } from './staleChunks'
+import { installStaleChunkReload, loadOptionalChunk, whenReloadGivesUp } from './staleChunks'
 
 const TRACING = /\/tracing-[\w-]+\.js/
 
@@ -128,11 +128,11 @@ describe('installStaleChunkReload', () => {
 
   it('says a reload is on its way, so a page waits for it instead of failing (#8684)', () => {
     load('old')
-    expect(isReloading()).toBe(false)
+    expect(whenReloadGivesUp()).toBeNull()
     preloadError(ORDER_PAGE)
-    expect(isReloading()).toBe(true)
+    expect(whenReloadGivesUp()).not.toBeNull()
     load('old')
-    expect(isReloading()).toBe(false)
+    expect(whenReloadGivesUp()).toBeNull()
   })
 
   it('stops waiting when the page is still here after the reload (#8684)', () => {
@@ -141,14 +141,26 @@ describe('installStaleChunkReload', () => {
       installed.splice(0).forEach((remove) => remove())
       installed.push(installStaleChunkReload(window, () => undefined, 'old', 1000))
       preloadError(ORDER_PAGE)
-      expect(isReloading()).toBe(true)
+      expect(whenReloadGivesUp()).not.toBeNull()
       vi.advanceTimersByTime(999)
-      expect(isReloading()).toBe(true)
+      expect(whenReloadGivesUp()).not.toBeNull()
       vi.advanceTimersByTime(1)
-      expect(isReloading()).toBe(false)
+      expect(whenReloadGivesUp()).toBeNull()
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('gives a waiting page the failure when the listener is removed (#8684)', async () => {
+    load('old')
+    preloadError(ORDER_PAGE)
+    const waiting = whenReloadGivesUp()
+    expect(waiting).not.toBeNull()
+    installed.splice(0).forEach((remove) => remove())
+    expect(whenReloadGivesUp()).toBeNull()
+    const stale = await waiting
+    expect(stale).toBeInstanceOf(TypeError)
+    expect((stale as TypeError).message).toBe(ORDER_PAGE)
   })
 
   it('keeps each failed chunk for the traces, with what was done about it (#8684)', () => {

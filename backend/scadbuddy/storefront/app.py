@@ -51,7 +51,12 @@ from scadbuddy.core.proxies import parse_cidr_list
 from scadbuddy.core.tracing import EXCLUDED_URLS, configure_tracing
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.storefront import StorefrontCrud
-from scadbuddy.storefront.ratelimit import RequestLimit, UploadAllowance
+from scadbuddy.storefront.ratelimit import (
+    FallbackMisses,
+    RequestLimit,
+    UploadAllowance,
+    scope_address,
+)
 from scadbuddy.storefront.routes import (
     Relayed,
     RequestsEnabled,
@@ -210,17 +215,21 @@ def create_app(settings: StorefrontSettings, *, crud: StorefrontCrud | None = No
             return await origin.get(client)
 
         missing = MissingNames()
+        misses = FallbackMisses()
 
-        async def other_build(name: str) -> Response | None:
+        async def other_build(name: str, scope: Scope) -> Response | None:
             # #8684: a rollout's other build's chunk, from the API's blob store. A file no
             # build has, or an API that cannot answer, is the 404 the page had before. A
-            # refused name is not asked again for a while; an unanswered one is.
-            if name in missing:
+            # refused name is not asked again for a while, nor any name for a client that
+            # had too many refused; an unanswered one is asked again.
+            address = scope_address(scope, app.state.trusted_proxies)
+            if name in missing or not misses.allowed(address):
                 return None
             try:
                 stream = await client.asset(name)
             except CrudRefusedError:
                 missing.add(name)
+                misses.note(address)
                 return None
             except CrudUnavailableError:
                 return None

@@ -16,8 +16,10 @@ from fastapi.testclient import TestClient
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Mount
+from starlette.types import Scope
 
 from scadbuddy.storefront.app import create_app
+from scadbuddy.storefront.ratelimit import FALLBACK_MISSES, FallbackMisses
 from scadbuddy.storefront.static import (
     IMMUTABLE,
     REVALIDATE,
@@ -296,7 +298,7 @@ def test_a_chunk_this_build_lacks_is_asked_of_the_other_builds(dist: Path) -> No
     """#8684: during a rollout the page may name the other build's chunk."""
     asked: list[str] = []
 
-    async def other_build(name: str) -> Response | None:
+    async def other_build(name: str, scope: Scope) -> Response | None:
         asked.append(name)
         return PlainTextResponse("/* old */") if name == OTHER_BUILD_CHUNK else None
 
@@ -341,6 +343,34 @@ def test_the_edge_relays_another_builds_chunk_from_the_api(
         asked = crud_mock["other_build"].call_count
         assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
         assert crud_mock["other_build"].call_count == asked
+
+
+def test_a_client_scanning_names_gets_only_so_many_asks(
+    dist: Path,
+    edge_env: None,  # noqa: F811
+    crud_mock: respx.Router,  # noqa: F811
+) -> None:
+    app = create_app(load(frontend_dir=dist))
+    with TestClient(app, base_url="https://testserver", client=CLIENT) as client:
+        for n in range(FALLBACK_MISSES + 3):
+            assert client.get(f"/assets/Guess-{n:06d}.js").status_code == 404
+        assert crud_mock["other_build"].call_count == FALLBACK_MISSES
+
+
+def test_the_fallback_limit_counts_each_client_and_forgets_after_the_window() -> None:
+    now = 0.0
+    misses = FallbackMisses(limit=2, max_clients=2, clock=lambda: now)
+    for _ in range(2):
+        misses.note("203.0.113.1")
+    assert not misses.allowed("203.0.113.1")
+    assert misses.allowed("203.0.113.2")
+    misses.note("203.0.113.2")
+    # The table is full of live clients: a new one shares the overflow bucket.
+    misses.note("203.0.113.3")
+    misses.note("203.0.113.4")
+    assert not misses.allowed("203.0.113.5")
+    now = 61.0
+    assert misses.allowed("203.0.113.1")
 
 
 def test_a_refused_name_is_remembered_for_a_while_and_only_so_many() -> None:

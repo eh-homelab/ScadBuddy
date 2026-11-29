@@ -72,7 +72,7 @@ describe('lazyRetry (#3241)', () => {
       const stale = new TypeError('Failed to fetch dynamically imported module: https://x.test/assets/OrderPage-Cq-4JpkE.js')
       Object.assign(event, { payload: stale })
       window.dispatchEvent(event)
-      expect(staleChunks.isReloading()).toBe(true)
+      expect(staleChunks.whenReloadGivesUp()).not.toBeNull()
       const load = vi.fn(async () => ({ default: (undefined as unknown as { Page: typeof Page }).Page }))
       const Lazy = lazyRetry(load)
       render(
@@ -87,7 +87,7 @@ describe('lazyRetry (#3241)', () => {
       )
       expect(await screen.findByText('loading')).toBeInTheDocument()
       expect(await screen.findByText('ScadBuddy was updated')).toBeInTheDocument()
-      expect(staleChunks.isReloading()).toBe(false)
+      expect(staleChunks.whenReloadGivesUp()).toBeNull()
     } finally {
       remove()
       sessionStorage.clear()

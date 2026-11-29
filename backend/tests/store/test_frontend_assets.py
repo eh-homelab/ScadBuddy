@@ -253,6 +253,21 @@ async def test_the_cache_drops_a_build_the_store_no_longer_holds(
     assert not (cache / old.key).exists()
 
 
+async def test_the_pack_is_staged_outside_the_images_bundle(
+    tmp_path: Path, content: ContentStore
+) -> None:
+    # The pod's user may not write beside the image's bundle (`/app/frontend`).
+    root = bundle(tmp_path / "dist", "a-1.js")
+    root.chmod(0o555)
+    try:
+        await publish(root, content, stage_dir=tmp_path / "cache" / "frontend-assets")
+    finally:
+        root.chmod(0o755)
+    built = build_of(root)
+    assert built is not None
+    assert content.index.get(built.key) is not None
+
+
 async def test_a_failed_publish_never_stops_the_start(
     tmp_path: Path, content: ContentStore, monkeypatch: pytest.MonkeyPatch, caplog: Any
 ) -> None:

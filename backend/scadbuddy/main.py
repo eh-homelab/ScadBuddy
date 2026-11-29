@@ -2767,7 +2767,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if state.frontend_assets is not None:
         frontend_content = output_content or state.store.content
         assert frontend_content is not None
-        await publish_frontend_assets(state.frontend_assets.bundle, frontend_content)
+        await publish_frontend_assets(
+            state.frontend_assets.bundle,
+            frontend_content,
+            stage_dir=state.frontend_assets.cache_dir,
+        )
         state.frontend_assets.attach(frontend_content)
         await state.frontend_assets.prune_cache()
     # From the store's construction to the `try` below, whose `finally` owns shutdown:
