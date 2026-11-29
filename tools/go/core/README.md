@@ -674,7 +674,8 @@ are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/of
 `/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
 `/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
 `…InvoiceLinesReplace`, `…InvoiceDelete` and `…InvoiceSetFile` (the blob key the API stored,
-R-K3-9), and their reads `GET /invoices` (`?supplier_id=&status=`) and `/invoices/{id}`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
+R-K3-9), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+`/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -1240,6 +1241,15 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
 - Inventory invoices: `InvoiceDelete` answers 200 with the draft as it was; the public route
   answers 204. `InvoiceSetFile` takes the key the API stored; Go has no `file_key` read, and
   a list is `{invoices}`.
+- Inventory invoice candidates: an answer is `{candidates: [{position, items, adopt}]}`, not
+  `uncosted` and `costed` spool lists. `items` are the items the line could be, by the
+  supplier's offer SKU, then the item's `mpn` property, then the item's name as whole words of
+  the description, then the line's `colour_code` against the item's `colour_code` property.
+  Bambu Studio's colour code table is a file in the API's image, not a table, so Go matches the
+  code itself and not its colour. `adopt` is every lot and unit of the line's item or a matched
+  item that no invoice line received, uncosted first; a unit's spool is named. Python matched
+  spools of any type by material and RGBA, and listed a spool on an invoice line (refused at
+  confirm); Go lists neither.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

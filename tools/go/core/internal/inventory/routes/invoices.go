@@ -11,19 +11,23 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
-// The invoice reads of K3 (#9006, plan Task 5): invoices, and one invoice with its lines.
-// Each read runs in a read-only transaction of its own.
+// The invoice reads of K3 (#9006, plan Tasks 5 and 6): invoices, one invoice with its
+// lines, and each line's candidates. Each read runs in a read-only transaction of its own.
 
 func invoiceRoutes(r *reads) []crud.Route {
 	return []crud.Route{
 		{Method: "GET", Path: "/invoices", Handle: wrap(r.invoiceList)},
 		{Method: "GET", Path: "/invoices/{invoice_id}", Handle: wrap(r.invoice)},
+		{Method: "GET", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.candidates)},
 	}
 }
 
 type (
 	invoiceList struct {
 		Invoices []wire.Invoice `json:"invoices"`
+	}
+	candidateList struct {
+		Candidates []wire.LineCandidates `json:"candidates"`
 	}
 )
 
@@ -57,3 +61,15 @@ func (s *reads) invoice(r *http.Request, p crud.Params) (any, error) {
 	return out, err
 }
 
+func (s *reads) candidates(r *http.Request, p crud.Params) (any, error) {
+	id, err := pathUUID(p, "invoice_id")
+	if err != nil {
+		return nil, err
+	}
+	var out []wire.LineCandidates
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.Candidates(r.Context(), tx, id)
+		return err
+	})
+	return candidateList{out}, err
+}
