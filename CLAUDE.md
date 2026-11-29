@@ -404,6 +404,33 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
 - Never commit `backend/openapi.json` or either `schema.d.ts`. An API change shows up
   as the `freshness` job's diff comment on the PR, not in the PR's own diff.
 
+## Writing docs and comments
+
+A doc or comment must stay true when the code near it changes. In the two weeks
+before #8757, half of the review's Blocking findings were docs or comments that a
+diff made false. Write so that the next change cannot do that:
+
+- No counts of things that change: tests, routes, migrations, rows, tools, callers,
+  copies ("three places", "the 12 checks"). Name the things, or say "each" or
+  "every". A count goes stale with no edit near it.
+- No line numbers in a doc or comment. Name the file and a symbol (function, type,
+  key, heading): `backend/scadbuddy/render/solids.py` `wrapper_source`. A line number
+  drifts with every edit above it. Only a dated record (a plan, a spec, a measured
+  fact with its date) may keep one.
+- "Only", "every", "never", "always" and "the one" are claims about the whole repo.
+  Write one only when a test or a lint enforces it, and name that check.
+- State a fact once and link to it. Each copy is one more place a change must find.
+  A version or digest lives in its pin file; the text points at the pin.
+- A comment says what the code does now. History ("previously", "used to", "was
+  changed to", "this PR", "new:") goes in the commit message or the issue.
+- No "currently", "today", "now" or "as of" without the date and how it was
+  measured (#259).
+- No filler: no "note that", "it is worth noting", "importantly", no restating the
+  line below, and no hedge on a measured fact.
+
+The review lists new text that breaks these rules under `## Docs and comments`,
+and the gate's fixing job rewrites it.
+
 ## Known flakes
 
 - Frontend vitest tests can time out when the machine is under heavy load (e.g.

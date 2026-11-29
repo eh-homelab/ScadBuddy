@@ -534,6 +534,14 @@ jobs:
                  this diff does not add or change is not a finding, and you do
                  not list it.
 
+               - Text this diff ADDS that breaks the root `CLAUDE.md` "Writing
+                 docs and comments" rules, even when it is true today: a count of
+                 things that change, a line number outside a dated plan or spec,
+                 an "only"/"every"/"never" claim no named check enforces, or
+                 history in a comment ("previously", "this PR"). Give the
+                 rewrite that keeps the meaning. Lines this diff does not add
+                 are out of scope for this rule.
+
                **Non-blocking** — judgment calls only: extra edge-case tests for
                branches beyond the change's core behaviour, naming, refactors,
                small performance gains, and speculative hardening against cases
