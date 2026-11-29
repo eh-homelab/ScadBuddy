@@ -158,7 +158,7 @@ jobs:
           # any line whose first non-whitespace char is '#', so keep this plain
           # text with no Markdown '#' headings.
           claude_args: |
-            --max-turns 50 --allowedTools "Edit,MultiEdit,Write,Read,Glob,Grep,LS,mcp__github__update_issue,mcp__github__create_issue,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*),Bash(ls:*),Bash(find:*)" --model "claude-sonnet-5"
+            --max-turns 50 --allowedTools "Edit,MultiEdit,Write,Read,Glob,Grep,LS,mcp__github__update_issue,mcp__github__create_issue,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*),Bash(ls:*),Bash(find:*)" --model "sonnet"
             --append-system-prompt 'This is ScadBuddy: a self-hosted OpenSCAD customizer that reproduces MakerWorld Parametric Model Maker inside Bambuddy. One container, one pod, one PVC. No database.
 
             Layout:
