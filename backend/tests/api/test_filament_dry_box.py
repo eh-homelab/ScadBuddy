@@ -86,6 +86,31 @@ def test_a_restore_into_a_taken_box_is_a_409(client: TestClient) -> None:
     assert client.get(f"{SPOOLS}/{old['id']}").json()["archived_at"] is not None
 
 
+def test_an_unplaced_restore_skips_the_taken_box_and_keeps_the_home(client: TestClient) -> None:
+    """#8707: a restore for a tray (`unplaced`) takes the spool out of its old place, so a
+    full box does not block it. Its home stays, and the box's spool stays in the box."""
+    old, new = _boxed_pair(client)
+    box = client.get(f"{SPOOLS}/{new['id']}").json()["location_id"]
+    done = client.post(f"{SPOOLS}/bulk-restore", json={"spool_ids": [old["id"]], "unplaced": True})
+    assert done.status_code == 200, done.text
+    assert done.json()["changed"] == [old["id"]]
+    restored = client.get(f"{SPOOLS}/{old['id']}").json()
+    assert restored["archived_at"] is None
+    assert restored["location_id"] is None
+    assert restored["home_location_id"] == box
+    assert client.get(f"{SPOOLS}/{new['id']}").json()["location_id"] == box
+
+
+def test_an_unplaced_restore_leaves_a_live_spool_in_its_place(client: TestClient) -> None:
+    """#8707: `unplaced` moves only the spools it restores; one already live stays put."""
+    _, new = _boxed_pair(client)
+    box = client.get(f"{SPOOLS}/{new['id']}").json()["location_id"]
+    done = client.post(f"{SPOOLS}/bulk-restore", json={"spool_ids": [new["id"]], "unplaced": True})
+    assert done.status_code == 200, done.text
+    assert done.json()["unchanged"] == [new["id"]]
+    assert client.get(f"{SPOOLS}/{new['id']}").json()["location_id"] == box
+
+
 def test_a_kind_flip_over_a_place_with_two_spools_is_a_422(client: TestClient) -> None:
     made = client.post("/api/v1/filament/catalog/location-kinds", json={"name": "Cabinet"})
     assert made.status_code == 201, made.text

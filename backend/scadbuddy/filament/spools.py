@@ -2028,13 +2028,20 @@ class FilamentSpoolStore:
         )
 
     def bulk_archive(
-        self, spool_ids: Sequence[UUID], archived: bool, *, actor: str
+        self,
+        spool_ids: Sequence[UUID],
+        archived: bool,
+        *,
+        actor: str,
+        unplaced: bool = False,
     ) -> m.SpoolsArchived:
         """Archive (``True``) or restore each spool named, in one transaction (#7151,
         R-7151-2): their open tags locked first, then the spools, each in id order, as
         every writer of bindings takes them. Each spool changed gets its own event and,
         archived, its binding closed, as `archive` does. A spool already so is
-        ``unchanged``; an id that names no spool is answered in ``not_found``."""
+        ``unchanged``; an id that names no spool is answered in ``not_found``. With
+        ``unplaced`` (a restore for a tray, #8707), each spool restored is first moved to
+        no place, so its old dry box cannot refuse it; its home stays."""
         wanted = sorted(set(spool_ids))
         changed: _Ids = []
         unchanged: _Ids = []
@@ -2055,6 +2062,8 @@ class FilamentSpoolStore:
                 if (row["archived_at"] is not None) == archived:
                     unchanged.append(row["id"])
                     continue
+                if unplaced and not archived:
+                    LocationStore.move_on(conn, row["id"], None, actor=actor)
                 self.update_on(conn, row["id"], m.SpoolPatch(archived=archived), actor=actor)
                 changed.append(row["id"])
         found = {row["id"] for row in rows}

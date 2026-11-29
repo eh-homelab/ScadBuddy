@@ -408,7 +408,8 @@ function SlotFinder({
     const run = ++restoreRun.current
     setBusy(true)
     setError(null)
-    const failed = await restoreSpool(spool.id)
+    // A plain restore (#8707): the spool goes to a print slot, not into a tray.
+    const failed = await restoreSpool(spool.id, { forTray: false })
     if (run !== restoreRun.current) return
     setBusy(false)
     if (failed !== null) return setError(failed)

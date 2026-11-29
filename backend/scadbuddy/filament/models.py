@@ -1922,6 +1922,21 @@ class SpoolIds(_In):
     spool_ids: list[UUID] = Field(min_length=1, max_length=BULK_IDS_MAX)
 
 
+class SpoolsRestore(SpoolIds):
+    """A bulk restore (#7151). ``unplaced`` (#8707) is for a caller that moves the spools
+    at once, as a link to a tray does: each spool it restores leaves its old place first
+    (a ``moved`` event to no place), so a dry box another spool holds does not block it.
+    Its home (``home_location_id``) stays."""
+
+    unplaced: bool = Field(
+        default=False,
+        description=(
+            "The caller moves the spools at once (a link to a tray): each spool restored "
+            "leaves its old place, so a full dry box is no `box_full`. Its home stays."
+        ),
+    )
+
+
 class SpoolBulkUpdate(SpoolIds):
     """A bulk edit (#7151, R-7151-1): ``patch`` on each spool named, all or none. The
     patch is a PATCH's, less ``archived`` (the archive routes do that), and sets at least
