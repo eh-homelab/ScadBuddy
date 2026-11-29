@@ -56,6 +56,9 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   location_not_found: 'That place is not there. Choose another place.',
   entity_not_found: 'Something this names is not there. It may have been merged or deleted.',
   operation_not_found: 'ScadBuddy has no record of that operation.',
+  supplier_not_found: 'That supplier is not there. It may have been deleted.',
+  offer_not_found: 'That offer is not there. It may have been deleted.',
+  price_not_found: 'That price is not there. It may have been deleted.',
   // 409
   kind_exists: 'An item kind already has that id. Choose another id.',
   kind_in_use: 'The kind has items or live child kinds, or it is built in, so it cannot change like that.',
@@ -70,6 +73,10 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   handler_not_built: 'ScadBuddy cannot do this step for this kind yet.',
   wrong_counting: 'This item is counted another way: use lots for an item counted in lots, and units for one counted in units.',
   recost_orders_moved: 'Orders kept taking from this lot while it was re-costed. Try again.',
+  supplier_exists: 'A supplier already has that name. Choose another name.',
+  supplier_archived: 'The supplier is archived. Restore the supplier first.',
+  offer_exists: 'This supplier already has an offer of this item with that SKU.',
+  price_from_invoice: 'This price came from an invoice. It goes with its invoice, so you cannot delete it alone.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',

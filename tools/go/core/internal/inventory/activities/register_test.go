@@ -9,13 +9,20 @@ import (
 	"go.temporal.io/sdk/worker"
 )
 
-// names are the 19 activities of K1 (plan Task 12), by name.
-var names = []string{
+// k1Names are the activities of K1 (plan Task 12), and purchasingNames K3's (#9006), by
+// name.
+var k1Names = []string{
 	"inventory.KindCreate", "inventory.KindUpdate", "inventory.KindArchive", "inventory.KindRestore",
 	"inventory.ItemCreate", "inventory.ItemUpdate", "inventory.ItemArchive", "inventory.ItemRestore",
 	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.LotUpdate", "inventory.LotAdjust",
 	"inventory.Take", "inventory.Count", "inventory.UnitUpdate", "inventory.UnitStatus",
 	"inventory.GiveBack", "inventory.Recost", "inventory.Repoint",
+}
+
+var purchasingNames = []string{
+	"inventory.SupplierCreate", "inventory.SupplierUpdate", "inventory.SupplierLinkBambuddy",
+	"inventory.OfferCreate", "inventory.OfferUpdate", "inventory.OfferArchive", "inventory.OfferRestore",
+	"inventory.PriceAdd", "inventory.PriceDelete",
 }
 
 // registry records what Register registers.
@@ -40,7 +47,7 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	r := &registry{}
 	Register(r, &Activities{})
 	got := slices.Clone(r.names)
-	want := slices.Clone(names)
+	want := slices.Concat(k1Names, purchasingNames)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

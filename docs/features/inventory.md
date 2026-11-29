@@ -92,7 +92,9 @@ publishes `handler_config.changed` and a subscriber writes `handler_config_histo
 
 The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
 `step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
-is `handler_not_built`. `unit_installed` and `filament_item_refused` stay.
+is `handler_not_built`. `unit_installed` stays. Since K3 (#9006) Go makes filament items and
+their offers, so it answers no `filament_item_refused`; Python's routes answer it until K3's
+forwarders replace them.
 
 The public contract only grew (R-K1-6). Kinds and items gain the class keys, `special_type`,
 `steps` and `incomplete_steps`. `tracking`, `life_basis`, `life_hours`, `life_months` and

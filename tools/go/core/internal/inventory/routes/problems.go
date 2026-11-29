@@ -17,16 +17,20 @@ import (
 // wrong_counting and recost_orders_moved (409); steps_invalid, class_changed, class_open,
 // class_invalid and bad_input (422). A steps_invalid answer lists problems: [{owner?, step,
 // handler, reason, missing?}]; a class_changed answer names the key it changes (owner, key,
-// from, to).
+// from, to). K3's purchasing codes (#9006): supplier_not_found, offer_not_found and
+// price_not_found (404); supplier_exists, supplier_archived, offer_exists and
+// price_from_invoice (409).
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
 	"location_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
+	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
-	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409, "filament_item_refused": 409,
+	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409,
 	"step_not_applicable": 409, "step_incomplete": 409, "handler_not_built": 409,
 	"wrong_counting": 409, "recost_orders_moved": 409,
+	"supplier_exists": 409, "supplier_archived": 409, "offer_exists": 409, "price_from_invoice": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,

@@ -666,7 +666,13 @@ builds a new worker. At shutdown core stops the worker within the drain's 20 s. 
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
 `…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`,
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
-`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
+`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
+the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
+restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,
+`…OfferUpdate`, `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
+are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
+`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
+`/offers/{id}/prices`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -1189,6 +1195,27 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   run. Where a list's string does not fit, the keyword is that string's keyword, as
   `best_match` names it, not `items`. A patch with more than one bad key names the first key
   in key order; Python names the first in the order sent.
+- Inventory purchasing (#9006, K3 layer 3): an item of the special type `filament_spool` is an
+  item like any other. Its special type's `requires_properties` (`rgba`, `diameter_mm`) are the
+  check, and `filament_item_refused` is gone from Go. An offer is for an item of any kind.
+- Inventory purchasing: an offer for an archived supplier, or the restore of its offer, is 409
+  `supplier_archived`; `inventory/offers.py` answered 404 `supplier_not_found`. A supplier's
+  `product_count` counts its unarchived offers of every item.
+- Inventory purchasing: a price is written plain (`"18"`), as `OfferPricePoint` writes it;
+  `purchasing_models.py` `PricePoint` wrote the column's four places (`"18.0000"`). A point
+  also has `offer_id`, `created_at`, `price_per_unit` and, for a filament offer, `price_per_kg`.
+  Points of one day and one write time are ordered by id, newest first.
+- Inventory purchasing: the price sheet has a row for each unarchived offer of every item,
+  ordered by the spool type's code, else the item's name. A row that is not filament has
+  `type_code` null, `type_label` the item's name, and its `change_pct` compares the prices
+  per unit.
+- Inventory purchasing: the stats also answer `received`, each kind's units (or the lots'
+  quantity) that the confirmed lines made. `spend` is `"0"` for a supplier with no line.
+- Inventory purchasing: a list is an object (`{suppliers}`, `{stats}`, `{offers}`, `{prices}`,
+  `{rows}`), and `archived=true` takes the archived rows too (Python's filament routes named it
+  `include_archived`). `PriceDelete` answers 200 with the point deleted; the public route
+  answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
+  `None`.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

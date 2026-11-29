@@ -1,0 +1,17 @@
+{
+  "prices": [
+    {
+      "created_at": "2026-11-26T12:00:00Z",
+      "currency": "USD",
+      "id": "00000000-0000-4000-8000-000000000001",
+      "invoice_id": null,
+      "invoice_line_id": null,
+      "offer_id": "00000000-0000-4000-8000-000000000002",
+      "on_date": "2026-11-20",
+      "price": "50",
+      "price_per_kg": "25",
+      "price_per_unit": "25",
+      "source": "manual"
+    }
+  ]
+}

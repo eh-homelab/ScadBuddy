@@ -1,0 +1,114 @@
+{
+  "rows": [
+    {
+      "change_pct": null,
+      "item_name": "PLA-BLUE",
+      "newest": {
+        "created_at": "2026-11-26T12:00:00Z",
+        "currency": "USD",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "invoice_id": null,
+        "invoice_line_id": null,
+        "offer_id": "00000000-0000-4000-8000-000000000002",
+        "on_date": "2026-11-01",
+        "price": "21",
+        "price_per_kg": "21",
+        "price_per_unit": "21",
+        "source": "manual"
+      },
+      "offer": {
+        "archived_at": null,
+        "created_at": "2026-11-26T12:00:00Z",
+        "id": "00000000-0000-4000-8000-000000000002",
+        "item_id": "00000000-0000-4000-8000-000000000003",
+        "item_name": "PLA-BLUE",
+        "latest_price": {
+          "created_at": "2026-11-26T12:00:00Z",
+          "currency": "USD",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "invoice_id": null,
+          "invoice_line_id": null,
+          "offer_id": "00000000-0000-4000-8000-000000000002",
+          "on_date": "2026-11-01",
+          "price": "21",
+          "price_per_kg": "21",
+          "price_per_unit": "21",
+          "source": "manual"
+        },
+        "note": null,
+        "pack_size": "1",
+        "pack_uom": "each",
+        "sku": "B",
+        "supplier_id": "00000000-0000-4000-8000-000000000004",
+        "supplier_name": "Bambu Lab",
+        "type_id": "00000000-0000-4000-8000-000000000003",
+        "updated_at": "2026-11-26T12:00:00Z",
+        "url": null
+      },
+      "previous": null,
+      "type_code": "PLA-BLUE",
+      "type_label": "Blue"
+    },
+    {
+      "change_pct": "-10.0",
+      "item_name": "PLA-RED",
+      "newest": {
+        "created_at": "2026-11-26T12:00:00Z",
+        "currency": "USD",
+        "id": "00000000-0000-4000-8000-000000000005",
+        "invoice_id": null,
+        "invoice_line_id": null,
+        "offer_id": "00000000-0000-4000-8000-000000000006",
+        "on_date": "2026-11-20",
+        "price": "18",
+        "price_per_kg": "18",
+        "price_per_unit": "18",
+        "source": "manual"
+      },
+      "offer": {
+        "archived_at": null,
+        "created_at": "2026-11-26T12:00:00Z",
+        "id": "00000000-0000-4000-8000-000000000006",
+        "item_id": "00000000-0000-4000-8000-000000000007",
+        "item_name": "PLA-RED",
+        "latest_price": {
+          "created_at": "2026-11-26T12:00:00Z",
+          "currency": "USD",
+          "id": "00000000-0000-4000-8000-000000000005",
+          "invoice_id": null,
+          "invoice_line_id": null,
+          "offer_id": "00000000-0000-4000-8000-000000000006",
+          "on_date": "2026-11-20",
+          "price": "18",
+          "price_per_kg": "18",
+          "price_per_unit": "18",
+          "source": "manual"
+        },
+        "note": null,
+        "pack_size": "1",
+        "pack_uom": "each",
+        "sku": "R",
+        "supplier_id": "00000000-0000-4000-8000-000000000004",
+        "supplier_name": "Bambu Lab",
+        "type_id": "00000000-0000-4000-8000-000000000007",
+        "updated_at": "2026-11-26T12:00:00Z",
+        "url": null
+      },
+      "previous": {
+        "created_at": "2026-11-26T12:00:00Z",
+        "currency": "USD",
+        "id": "00000000-0000-4000-8000-000000000008",
+        "invoice_id": null,
+        "invoice_line_id": null,
+        "offer_id": "00000000-0000-4000-8000-000000000006",
+        "on_date": "2026-11-01",
+        "price": "20",
+        "price_per_kg": "20",
+        "price_per_unit": "20",
+        "source": "manual"
+      },
+      "type_code": "PLA-RED",
+      "type_label": "Red"
+    }
+  ]
+}

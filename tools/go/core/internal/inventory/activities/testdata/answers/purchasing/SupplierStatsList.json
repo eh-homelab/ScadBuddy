@@ -1,0 +1,19 @@
+{
+  "stats": [
+    {
+      "archived": false,
+      "consumed_g": 50,
+      "received": [
+        {
+          "kind_id": "hardware",
+          "qty": "2"
+        }
+      ],
+      "remaining_g": 800,
+      "spend": "42.5",
+      "spool_count": 1,
+      "supplier_id": "00000000-0000-4000-8000-000000000001",
+      "supplier_name": "Shop"
+    }
+  ]
+}

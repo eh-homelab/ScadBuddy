@@ -170,10 +170,20 @@ func TestAnItemsNameIsUniqueInItsKindInAnyCase(t *testing.T) {
 	must(createItem(t, pool, s, wire.ItemInput{KindID: "ams_part", Name: "M3 nut"}))
 }
 
-func TestAFilamentItemIsRefused(t *testing.T) {
-	pool := testdb.New(t)
-	_, err := createItem(t, pool, itemStore(), wire.ItemInput{KindID: "filament", Name: "PLA Basic Red"})
-	refusal(t, err, 409, "filament_item_refused")
+// A filament item is an item like any other (#9006, K3): the required properties of its
+// special type are the check, as for a printer.
+func TestAFilamentItemNeedsItsSpecialsProperties(t *testing.T) {
+	pool, s := testdb.New(t), itemStore()
+	_, err := createItem(t, pool, s, wire.ItemInput{KindID: "filament", Name: "PLA Basic Red"})
+	r := refusal(t, err, 422, "missing_required_properties")
+	if got := fmt.Sprint(r.Fields["missing"]); got != "[diameter_mm rgba]" {
+		t.Fatalf("missing %s", got)
+	}
+	made := must(createItem(t, pool, s, wire.ItemInput{KindID: "filament", Name: "PLA Basic Red",
+		Properties: wire.PropertyPatch{"rgba": json.RawMessage(`"FF0000FF"`), "diameter_mm": json.RawMessage(`1.75`)}}))
+	if deref(made.SpecialType) != "filament_spool" || len(made.MissingProperties) != 0 {
+		t.Fatalf("%+v", made)
+	}
 }
 
 // No source is manual, and an empty or a null one is 422, as models.py ItemInput answers

@@ -118,8 +118,10 @@ func (f *fixture) refused(name string, status int, code string, params map[strin
 	if answer.Status != status || out["code"] != code {
 		f.t.Fatalf("%s: %d %s, want %d %s", name, answer.Status, answer.Body, status, code)
 	}
-	// bad_property_schema and the entity reference codes keep the entities' type.
-	entities := map[string]bool{"bad_property_schema": true, "bad_entity_ref": true, "unknown_entity_kind": true, "entity_not_found": true}
+	// bad_property_schema, the entity reference codes and the property codes keep the
+	// entities' type.
+	entities := map[string]bool{"bad_property_schema": true, "bad_entity_ref": true, "unknown_entity_kind": true, "entity_not_found": true,
+		"missing_required_properties": true, "bad_property_value": true}
 	if out["type"] != "https://scadbuddy.dev/problems/inventory/"+code && !entities[code] {
 		f.t.Fatalf("%s: type %v", name, out["type"])
 	}
@@ -650,7 +652,7 @@ func TestItemRefusals(t *testing.T) {
 	f.read("/items/"+missing, 404)
 	f.refused("inventory.ItemUpdate", 404, "item_not_found", p("item_id", missing), map[string]any{})
 	f.refused("inventory.ItemArchive", 404, "item_not_found", p("item_id", missing), nil)
-	f.refused("inventory.ItemCreate", 409, "filament_item_refused", nil, map[string]any{"kind_id": "filament", "name": "PLA"})
+	f.refused("inventory.ItemCreate", 422, "missing_required_properties", nil, map[string]any{"kind_id": "filament", "name": "PLA"})
 	f.refused("inventory.ItemCreate", 404, "kind_not_found", nil, map[string]any{"kind_id": "nope_kind", "name": "X"})
 }
 
@@ -757,16 +759,23 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		}
 	}
 	want := []string{"ItemKind", "KindList", "Item", "ItemList", "Lot", "LotList", "Unit", "UnitList", "MoveList", "KindSchema", "RecostResult", "ItemCreateMissingProperties", "ItemCreateBadPropertyValue", "KindCreateMadeID"}
-	for _, n := range names {
+	for _, n := range k1Names {
 		want = append(want, strings.TrimPrefix(n, "inventory."))
 	}
+	matchGolden(t, filepath.Join("testdata", "answers"), want, all)
+}
+
+// matchGolden compares each answer of want in all with its file in dir, or with -update
+// writes it there.
+func matchGolden(t *testing.T, dir string, want []string, all map[string]json.RawMessage) {
+	t.Helper()
 	for _, name := range want {
 		body, ok := all[name]
 		if !ok {
 			t.Errorf("no answer of %s was recorded", name)
 			continue
 		}
-		path := filepath.Join("testdata", "answers", name+".json")
+		path := filepath.Join(dir, name+".json")
 		got := normal(t, body)
 		if *update {
 			if err := os.WriteFile(path, got, 0o644); err != nil {
