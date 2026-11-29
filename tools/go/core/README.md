@@ -208,6 +208,9 @@ deletes the tray's row in one transaction.
   `no_ams_kind` and `tag_clash` (its detail is the activity's message); 404 `code_unknown` and
   `spool_missing`; 422 `no_empty_weight` and `reading_below_empty`. Any other type is a 500
   with no message.
+- Roll out the API before core, or with it. The API's `filament_resolve_unknown_tray` activity
+  takes `reading_g` since #8760. An older activity refuses core's body with `net_weight_g: null`
+  (a 500 with no message).
 - It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.

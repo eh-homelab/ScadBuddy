@@ -223,6 +223,8 @@ function UnknownSpoolForm({
   async function link(asFilament = false) {
     const chosen = target
     if (!ready || chosen === null) return
+    // Known to have no empty weight: the choice is already on screen, and the server would only refuse the reading.
+    if (!asFilament && chosen.emptyWeightG === null) return
     setBusy(true)
     setError(null)
     setOff(false)
@@ -312,7 +314,12 @@ function UnknownSpoolForm({
             <p className="border-l-2 border-primary pl-2 text-[13px]">
               {target.archived ? (
                 <>
-                  <span className="font-medium">{target.code}</span> is archived. Link spool restores it, then links it to this tray.
+                  <span className="font-medium">{target.code}</span> is archived.{' '}
+                  {target.emptyWeightG === null ? 'Link with the filament left' : 'Link spool'} restores it, then links it to this tray.
+                </>
+              ) : target.emptyWeightG === null ? (
+                <>
+                  Link with the filament left links <span className="font-medium">{target.code}</span> to this tray.
                 </>
               ) : (
                 <>
@@ -346,18 +353,17 @@ function UnknownSpoolForm({
           <div id={`${ids}-weight-help`} className="text-[13px] text-muted-foreground">
             <p>The whole spool as it goes into the AMS.</p>
             {target && typeof target.emptyWeightG === 'number' && <p>The empty spool weighs {target.emptyWeightG} g; it is taken off the reading.</p>}
-            {target && target.emptyWeightG === null && <p>ScadBuddy knows no empty weight for {target.code} yet.</p>}
           </div>
         </form>
-        {noEmpty && target && (
+        {target && (noEmpty || target.emptyWeightG === null) && (
           <div role="alert" className="flex flex-col gap-2 border-l-2 border-warn pl-2 text-[13px]">
             <p>
-              ScadBuddy knows no empty weight for <span className="font-medium">{target.code}</span>, so it cannot take the spool off {trimmedWeight} g. Link the number as the
+              ScadBuddy knows no empty weight for <span className="font-medium">{target.code}</span>, so it cannot take the spool off the reading. Link the number as the
               filament alone, or set the spool's empty weight first.
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <Button type="button" size="sm" variant="outline" disabled={!ready} onClick={() => void link(true)}>
-                Link with {trimmedWeight} g of filament
+                Link with {weightOk ? `${trimmedWeight} g` : 'the weight'} of filament
               </Button>
               <Link to={filamentLinks.spool(target.spoolId)} className="underline underline-offset-2">
                 Set the empty weight of {target.code}
@@ -397,7 +403,8 @@ function UnknownSpoolForm({
           <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             {gone ? 'Close dialog' : 'Cancel'}
           </Button>
-          <Button type="submit" form={formId} disabled={!ready}>
+          {/* Known to have no empty weight: only "Link with … g of filament" can link it. */}
+          <Button type="submit" form={formId} disabled={!ready || target?.emptyWeightG === null}>
             Link spool
           </Button>
         </div>

@@ -361,12 +361,13 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 - **The dialog's weight** (#8760) is "Weight on the scale (g)": the whole spool as it goes into
-  the AMS, sent as `reading_g`. When the person picks a spool, an empty field takes the reading
+  the AMS, sent as `reading_g` when an empty weight is known or could not be read. When the person picks a spool, an empty field takes the reading
   that the AMS's remain percent means: that share of the label weight plus the spool's empty
   weight. With no empty weight known it stays empty. A candidate's empty weight comes from the
-  list; a spool named in another way takes its effective insert's from the insert catalog. On 422
-  `no_empty_weight` the dialog offers "Link with … g of filament", which sends the number as
-  `net_weight_g`, and a link to the spool's page, where the person sets its insert.
+  list; a spool named in another way takes its effective insert's from the insert catalog. For a spool known to have no empty weight, the dialog offers "Link with … g of
+  filament" at once, turns "Link spool" off and sends no `reading_g`. It makes the same offer on 422 `no_empty_weight`
+  (a spool whose empty weight could not be read from the insert catalog). The choice sends the
+  number as `net_weight_g`, beside a link to the spool's page, where the person sets its insert.
 - **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
   `IdentifySpool`. The ranked candidates, if any, come first, under "Suggested". Below them, the person
   can name the spool in each way that the other dialogs have (#8758):
