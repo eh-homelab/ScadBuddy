@@ -56,6 +56,7 @@ from scadbuddy.spools.models import clean_tag_uid, clean_tray_uuid
 Conn = Connection[DictRow]
 Row = Mapping[str, Any]
 _Spools = list[m.Spool]
+_AwaitedTrays = list[m.AwaitedTray]
 _Events = list[m.SpoolEvent]
 _TagRows = list[m.TagRow]
 _Presets = list[m.EffectivePreset]
@@ -116,13 +117,29 @@ _AWAITING_HOME = (
 #: start, not stopped, whose result names the spool in ``lan_awaiting_spools`` (the
 #: plan's ``force_colour_match`` is on and no tray of its printer holds it yet). The run
 #: predicate is `bambuddy/runs.py` `_in_use`'s, so the read is ``print_runs_lan_waiting``'s.
-_AWAITED_ROWS = (
-    "FROM print_runs r,"
-    " jsonb_array_elements(COALESCE(r.result->'lan_awaiting_spools', '[]'::jsonb)) awaited"
+_AWAITED_SLOTS = (
+    "jsonb_array_elements(COALESCE(r.result->'lan_awaiting_spools', '[]'::jsonb)) awaited"
+)
+_AWAITING = (
     " WHERE r.status = 'succeeded' AND r.result->'lan_waiting' <> '[]'::jsonb"
-    " AND r.result->>'lan_stopped' IS NULL AND awaited->>'sb_number' IS NOT NULL"
+    " AND r.result->>'lan_stopped' IS NULL"
     # One whose trays could not be read is not known to be missing: nobody is asked.
     " AND COALESCE(awaited->>'unread', 'false') <> 'true'"
+)
+_AWAITED_ROWS = (
+    f"FROM print_runs r, {_AWAITED_SLOTS}{_AWAITING} AND awaited->>'sb_number' IS NOT NULL"
+)
+#: The tray colours a native print run waits for (#8841): the waiting runs' slots with no
+#: SB number, whose chosen tray no longer holds the material and colour planned. Each is
+#: one "Needs you" entry, the oldest first.
+_AWAITED_TRAYS = (
+    "SELECT r.id AS run_id, r.printer::text AS printer_id, p.name AS printer_name,"
+    " (awaited->>'slot_id')::int AS slot_id, awaited->>'label' AS label,"
+    " awaited->>'side' AS side, (awaited->>'since')::timestamptz AS since"
+    " FROM print_runs r LEFT JOIN printers p ON p.id = r.printer"
+    f" CROSS JOIN LATERAL {_AWAITED_SLOTS}{_AWAITING}"
+    " AND awaited->>'sb_number' IS NULL"
+    " ORDER BY since NULLS LAST, r.id, slot_id"
 )
 _AWAITED = f"number IN (SELECT (awaited->>'sb_number')::int {_AWAITED_ROWS})"
 #: When a run first waited for each awaited spool (``since``), the earliest per number.
@@ -688,6 +705,14 @@ class FilamentSpoolStore:
         only the spools a native print run waits for (#8683, `_AWAITED`), or only the
         others (``False``)."""
         return self._list(self._defaults(), include_archived, needs_type, awaiting_home, awaited)
+
+    def awaited_trays(self) -> _AwaitedTrays:
+        """The tray colours native print runs wait for (#8841, `_AWAITED_TRAYS`): a slot
+        whose chosen tray no longer holds the material and colour planned, with no SB
+        spool to name. The oldest wait first."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(_AWAITED_TRAYS).fetchall()
+        return [m.AwaitedTray.model_validate(row) for row in rows]
 
     def _list(
         self,

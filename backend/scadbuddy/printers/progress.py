@@ -23,14 +23,15 @@ so (`AWAITING_CLEAR`). A run queued on a busy printer (#6871, ``lan_queued``) ha
 started none, and says so (`QUEUED_BUSY`). A run that waits for its spools (#8683,
 ``lan_awaiting_spools``) names each and where it is (`AWAITING_SPOOLS`). The progress
 names the run's controls (`lan_control`, #4942): stop the rest, and say the plate is
-clear.
+clear. A queued run's place is read when the progress is read (#8908, `live_place`). The
+place in the result was read once, when the run checked the printer, and can be stale.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -281,6 +282,49 @@ def known_awaited(spools: list[AwaitedSpool]) -> list[AwaitedSpool]:
     return [spool for spool in spools if not spool.unread]
 
 
+#: A run's place among ScadBuddy's runs queued on its printer (#6871):
+#: `PrintRunStore.queue_place`, or the CRUD client's copy of it.
+QueuePlace = Callable[[str, str], Awaitable[int]]
+
+
+async def live_place(places: QueuePlace | None, run: PrintRun) -> int | None:
+    """``run``'s place in its printer's queue now (#8908), while it is queued on a busy
+    printer (``lan_queued``) with prints still to start and not stopped. ``None`` for any
+    other run, or when the place cannot be read. The place in the result
+    (``lan_queued.place``) was read once, when the run checked the printer: an older run
+    that started, stopped or went back into the queue since then does not change it. The
+    place is only said, and never orders a start, so a failed read is logged, not raised."""
+    result = run.result
+    if (
+        places is None
+        or run.status != "succeeded"
+        or result is None
+        or result.lan_queued is None
+        or not result.lan_waiting
+        or result.lan_stopped is not None
+        or run.printer is None
+    ):
+        return None
+    try:
+        return await places(run.printer, run.id)
+    except Exception as error:
+        logger.warning(
+            "a queued run's place could not be read", extra={"error": type(error).__name__}
+        )
+        return None
+
+
+async def with_live_place(places: QueuePlace | None, run: PrintRun) -> PrintRun:
+    """``run`` with its result's ``lan_queued.place`` read now (`live_place`, #8908): what
+    ``GET /print/runs/{run_id}`` answers. A run that is not queued comes back as it is."""
+    result = run.result
+    if result is None or result.lan_queued is None:
+        return run
+    place = await live_place(places, run)
+    queued = result.lan_queued.model_copy(update={"place": place})
+    return run.model_copy(update={"result": result.model_copy(update={"lan_queued": queued})})
+
+
 def lan_control(
     run: PrintRun, printing: bool | None = None, idle: bool = False
 ) -> LanRunControl | None:
@@ -315,8 +359,9 @@ class LanProgress:
     the LAN; ``None`` otherwise, and the Bambuddy route is read as before. ``latest``
     reads the newest run: a route's, read once already (`runs.given_run`), or a follow's
     `runs.RecentRuns`, which its newest-failure read shares, so a progress read adds no
-    query of ``print_runs`` (#4540 review). A database that does not answer reads as no
-    LAN print."""
+    query of ``print_runs`` (#4540 review). The one exception is a queued run's place:
+    ``places`` (`live_place`, #8908) counts the runs ahead of it at each read. A database
+    that does not answer reads as no LAN print."""
 
     def __init__(
         self,
@@ -326,8 +371,10 @@ class LanProgress:
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         max_age: timedelta = MAX_AGE,
+        places: QueuePlace | None = None,
     ) -> None:
         self.latest = latest
+        self.places = places
         self.printers = printers
         self.reports = reports
         self.now = now
@@ -367,6 +414,9 @@ class LanProgress:
         fresh = report is not None and now - report[1] <= self.max_age
         state = report[0].get("gcode_state") if fresh and report else None
         control = lan_control(run, printing_now(state), idle_now(state))
+        if control is not None and control.queued:
+            place = await live_place(self.places, run)
+            control = control.model_copy(update={"queue_place": place})
         plates = [
             ended_plate(plate, name)
             if plate.ended is not None

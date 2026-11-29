@@ -432,7 +432,12 @@ def _build_core(settings: Settings) -> AppState:
     recent_runs = RecentRuns(print_run_store)
     # A subject's ``print.run`` drops its kept run (#4541).
     events.add_listener(recent_runs.heard)
-    lan = LanProgress(recent_runs.latest, PrinterStore(pool, None), PrinterReportStore(pool))
+    lan = LanProgress(
+        recent_runs.latest,
+        PrinterStore(pool, None),
+        PrinterReportStore(pool),
+        places=print_run_store.queue_place,
+    )
 
     async def read_progress(meta: OutputMeta) -> PrintProgress | None:
         # The follow links archives too (#306), so a print nobody watches is found.

@@ -1562,9 +1562,9 @@ async def get_library_progress(
     if failed is not None:
         # Nothing was queued, so nothing of Bambuddy's is read (AC2).
         progress = from_failed_run(failed, bambuddy_url=queue_url(store.load()))
-    elif (progress := await lan_reads(registry, latest).read(key)) is None and (
-        sends := await links.last_run(subject)
-    ):
+    elif (
+        progress := await lan_reads(registry, latest, state.print_runs.store.queue_place).read(key)
+    ) is None and (sends := await links.last_run(subject)):
         # Only a print Bambuddy queued is read there; a LAN print's is its printer's
         # report, and a file never queued has none: neither builds a client (D3, AC2).
         async with client_for(store.load()) as client:

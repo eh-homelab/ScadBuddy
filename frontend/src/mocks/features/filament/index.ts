@@ -170,9 +170,17 @@ export function setMockAwaitedSpools(numbers: number[]) {
   awaitedNumbers = [...numbers]
 }
 
+/** #8841 — the tray colours a native print run waits for (`GET /awaited-trays`); none by default. */
+let awaitedTrays: S['AwaitedTray'][] = []
+
+export function setMockAwaitedTrays(trays: S['AwaitedTray'][]) {
+  awaitedTrays = trays.map((tray) => ({ ...tray }))
+}
+
 export function reset() {
   state = seed()
   awaitedNumbers = []
+  awaitedTrays = []
   tdfpCreates.clear()
   tdfpNext = TDFP_FIRST_NEW
   colourSyncs = []
@@ -2737,6 +2745,7 @@ export const handlers = [
   }),
 
   // -- spools --
+  http.get(`${BASE}/awaited-trays`, () => HttpResponse.json(awaitedTrays)),
   http.get(`${BASE}/spools`, ({ request }) => {
     const search = new URL(request.url).searchParams
     const needsType = search.get('needs_type')

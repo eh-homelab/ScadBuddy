@@ -1397,6 +1397,28 @@ class SpoolNames(BaseModel):
     location: str | None = None
 
 
+class AwaitedTray(BaseModel):
+    """A tray colour a native print run waits for (#8841, ``GET /filament/awaited-trays``):
+    the plan's ``force_colour_match`` is on, and the tray chosen for ``slot_id`` no longer
+    holds the material and colour planned. No SB spool is named, so it is not in
+    ``GET /filament/spools?awaited=true``. Loading that filament into a tray of the
+    printer that feeds ``side`` starts the run. It is the run's
+    ``PrintRunResult.lan_awaiting_spools`` entry with no ``sb_number``."""
+
+    run_id: str
+    printer_id: str | None = None
+    #: The printer's name in the registry; ``None`` for a printer no longer in it.
+    printer_name: str | None = None
+    slot_id: int
+    #: The planned material and colour, as a person reads them: "PLA red".
+    label: str
+    #: The nozzle the slice prints the slot from, when a tray on the other side cannot
+    #: feed it (``AwaitedSpool.side``): the filament must go into that side's AMS.
+    side: Literal["L", "R"] | None = None
+    #: When the run first waited for this slot; ``None`` for a wait recorded before it.
+    since: datetime | None = None
+
+
 class Spool(_Row):
     number: int
     type_id: UUID | None

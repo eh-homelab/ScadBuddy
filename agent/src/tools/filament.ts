@@ -900,6 +900,24 @@ const tools: Tool[] = [
   }),
 
   defineTool({
+    name: 'filament_awaited_trays',
+    label: 'List tray colours prints wait for',
+    description:
+      'The tray colours a native print run waits for (#8841), the oldest wait first: its plan forces the colour ' +
+      'match, and the tray chosen for a slot no longer holds the material and colour planned, so no SB spool is ' +
+      'named (the SB spools a run waits for are listed by filament_spool_list `awaited: true`). Each names the run ' +
+      '(`run_id`), its printer (`printer_id`, `printer_name`), the slot, the material and colour (`label`, such as ' +
+      '"PLA red"), the nozzle side whose AMS must hold it (`side`, `L` or `R`) and `since`. Loading that filament ' +
+      'into a tray of the printer starts the run. A wait whose trays could not be read is not listed.',
+    input: z.object({}),
+    risk: 'read',
+    source: SOURCE,
+    routes: ['GET /api/v1/filament/awaited-trays'],
+    handler: async (_input, { backend }) =>
+      json(await ok(backend.GET('/api/v1/filament/awaited-trays'), 'list the tray colours prints wait for')),
+  }),
+
+  defineTool({
     name: 'filament_spool_list',
     label: 'List filament spools',
     description:
@@ -909,7 +927,9 @@ const tools: Tool[] = [
       '`needs_type: true` lists only spools with no type yet, `false` only typed ones. Archived spools only ' +
       'with `include_archived`. `awaiting_home: true` lists only the spools that came out of a tray and are asked ' +
       'which spool goes into their home dry box (`home_location_id`, asked at `home_asked_at`); ask the user to ' +
-      'identify the spool, then answer with filament_spool_move `answers`. `q` keeps the spools whose number, brand, material, subtype, colour name, hex, ' +
+      'identify the spool, then answer with filament_spool_move `answers`. `awaited: true` lists only the spools a ' +
+      'native print run waits for (#8683), each with `awaited_since`; loading one into a tray of that printer starts ' +
+      'the run (filament_awaited_trays lists the tray colours a run waits for). `q` keeps the spools whose number, brand, material, subtype, colour name, hex, ' +
       "place, tray, type code, type's supplier SKU, one of the spool's or its type's property values (a lot, a GTIN) or open tag's UID or " +
       'tray UUID (from 4 hex digits; `:` and `-` are left out, so `04:A1:B2` finds tag `04A1B2…`) match it. ' +
       'A `key:value` token (such as `gtin:06975337041234`) also matches a property of that key whose whole value equals it; ' +
@@ -918,6 +938,7 @@ const tools: Tool[] = [
       include_archived: z.boolean().default(false),
       needs_type: z.boolean().optional(),
       awaiting_home: z.boolean().optional(),
+      awaited: z.boolean().optional(),
       q: searchQuery,
     }),
     risk: 'read',
@@ -929,9 +950,9 @@ const tools: Tool[] = [
       'GET /api/v1/filament/tags',
       ...SEARCH_ROUTES,
     ],
-    handler: async ({ include_archived, needs_type, awaiting_home, q }, { backend }) => {
+    handler: async ({ include_archived, needs_type, awaiting_home, awaited, q }, { backend }) => {
       const spools = await ok(
-        backend.GET('/api/v1/filament/spools', { params: { query: { include_archived, needs_type, awaiting_home } } }),
+        backend.GET('/api/v1/filament/spools', { params: { query: { include_archived, needs_type, awaiting_home, awaited } } }),
         'list the spools',
       )
       const tokens = parseSearch(q)

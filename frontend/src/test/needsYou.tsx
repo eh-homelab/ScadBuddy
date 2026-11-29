@@ -17,7 +17,7 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   const { grants, refresh: refreshGrants } = useGrantRequests()
   const { data: unknown, refresh: refreshUnknown } = useUnknownSpools()
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
-  const { spools: awaited, refresh: refreshAwaited } = useAwaitedSpools()
+  const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
   const counts = attention.counts
   const refreshAttention = attention.refresh
   const refresh = useCallback(() => {
@@ -31,9 +31,9 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   const items = useMemo(
     () =>
       counts || grants || unknown || homes || awaited
-        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [])
+        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays)
         : null,
-    [counts, grants, unknown, homes, awaited],
+    [counts, grants, unknown, homes, awaited, awaitedTrays],
   )
   const { open: answerSpool, dialog } = useUnknownSpoolDialog(items, refresh)
   const { open: answerHome, dialog: homeDialog } = useHomeReturnDialog(refresh)

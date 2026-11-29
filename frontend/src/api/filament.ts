@@ -9,6 +9,8 @@ type Schemas = components['schemas']
 type Query<Op extends keyof operations> = NonNullable<operations[Op]['parameters']['query']>
 
 export type Spool = Schemas['Spool']
+/** #8841 — a tray colour a native print run waits for: the tray chosen for a slot lost its planned material and colour. */
+export type AwaitedTray = Schemas['AwaitedTray']
 /** The spec lists a field the server always sends (it has a default) as optional; here it is required. */
 export type SpoolDetail = Schemas['SpoolDetail'] & Required<Pick<Schemas['SpoolDetail'], 'effective' | 'overridden' | 'names' | 'presets' | 'k_values' | 'low_stock' | 'in_use' | 'type_suppliers'>>
 export type SpoolCreate = Schemas['SpoolCreate-Input']
@@ -164,6 +166,9 @@ export const listSpools = (options: { includeArchived?: boolean; needsType?: boo
   request<Spool[]>(
     `${BASE}/spools${query({ include_archived: options.includeArchived || undefined, needs_type: options.needsType, awaiting_home: options.awaitingHome, awaited: options.awaited })}`,
   )
+
+/** #8841 — the tray colours native print runs wait for (no SB spool named), the oldest first. */
+export const listAwaitedTrays = () => request<AwaitedTray[]>(`${BASE}/awaited-trays`)
 
 export const getSpool = (id: string) => request<SpoolDetail>(`${BASE}/spools/${seg(id)}`)
 

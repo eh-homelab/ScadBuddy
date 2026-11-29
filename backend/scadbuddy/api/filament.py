@@ -1297,6 +1297,25 @@ async def list_spools(
     )
 
 
+@router.get(
+    "/awaited-trays",
+    response_model=list[m.AwaitedTray],
+    summary="List the tray colours print runs wait for",
+    description=(
+        "The tray colours a native print run waits for (#8841), the oldest wait first: its "
+        "`force_colour_match` is on, and the tray chosen for a slot no longer holds the "
+        "material and colour planned (`PrintRunResult.lan_awaiting_spools` entries with no "
+        "`sb_number`). Each names the run, its printer, the slot, the material and colour "
+        "(`label`), the nozzle side whose AMS must hold it (`side`) and `since`. Loading that "
+        "filament into a tray of the printer starts the run. A wait whose trays could not be "
+        "read (`unread`) is not listed. The SB spools a run waits for are "
+        "`GET /filament/spools?awaited=true`."
+    ),
+)
+async def list_awaited_trays(filament: FilamentDep) -> list[m.AwaitedTray]:
+    return await asyncio.to_thread(filament.spools.awaited_trays)
+
+
 @router.post(
     "/spools",
     response_model=m.Spool,

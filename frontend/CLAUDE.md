@@ -317,7 +317,15 @@ same way, `vite.config.ts`).
   `waiting_for_trays` while the trays cannot be read, #8842);
   `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
   `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
-  `awaited_since`). Mocks: `mocks/features/filament/index.ts` `setMockAwaitedSpools`.
+  `awaited_since`). A run that waits because a chosen tray lost its planned colour names no
+  SB spool (#8841): the same hook reads `GET /filament/awaited-trays`, and each slot is a
+  `spool-wait` item with `tray` in place of `spool` (`spoolWaitTitle`, `awaitedTrayTitle`:
+  the material and colour, the AMS side and the printer), keyed by run and slot. A failed
+  or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
+  `setMockAwaitedSpools`, `setMockAwaitedTrays`.
+  A queued run's place (#8908): `QueuedPanel` shows the progress's `lan_run.queue_place`,
+  counted at each read, and only before the first progress read the run's
+  `lan_queued.place`, which `GET /print/runs/{id}` also counts at the read.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in Filament → Locations' place form, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads

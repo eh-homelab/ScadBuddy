@@ -94,6 +94,10 @@ class LanRunControl(BaseModel):
     #: spool is known to be missing (#8842: every awaited spool is ``unread``, and
     #: ``awaiting_spools`` is empty). The reason then says `printers.progress.AWAITING_TRAY_READ`.
     waiting_for_trays: bool = False
+    #: A queued run's place among ScadBuddy's runs queued on its printer, from 1, read
+    #: when the progress is read (#8908, `printers.progress.live_place`). ``None`` for a
+    #: run that is not queued, or when the place could not be read.
+    queue_place: int | None = None
 
 
 class PrintProgress(BaseModel):
