@@ -199,6 +199,7 @@ describe('AiCredentialSection (#1000, #1093)', () => {
     const [refused, undecryptable, own] = await screen.findAllByTestId('ai-credential')
     expect(within(refused!).getByRole('button', { name: /^Reset / })).toBeEnabled()
     expect(within(refused!).getByRole('button', { name: /^Replace the key/ })).toBeDisabled()
+    expect(within(refused!).getByRole('button', { name: /^Delete / })).toBeDisabled()
     // Replace key is off on a shared row, so its warning sends the user to the fleet's side.
     expect(undecryptable).toHaveTextContent("cannot decrypt this key (it was saved under another encryption key, or in an old format). Replace it where the fleet's credentials are managed.")
     expect(own).toHaveTextContent('in an old format). Replace it.')

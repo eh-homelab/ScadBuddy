@@ -68,12 +68,29 @@ var Kinds = map[string]int64{"tag_dump": 64 << 10, "scan_image": 12 << 20}
 // (backend/scadbuddy/store/api_uploads.py).
 const uploadMax = 256 << 20
 
-// UploadKinds are the kinds a service may upload through a presigned URL (POST /uploads),
+// UploadKinds are the kinds a service may upload through area blobs' presigned URL (POST /uploads),
 // each with the most bytes one blob of it holds. A presigned upload reads no bytes at
 // begin, so a scan's photo, whose type Put reads from its bytes, is not one. A render's
 // piece and output (#8584) are the render worker's, which stores them through this area
 // rather than with the store's keys.
 var UploadKinds = map[string]int64{"tag_dump": Kinds["tag_dump"], "piece": uploadMax, "output": uploadMax}
+
+// The fleet's kinds (#8612): a chunk of a Claude Code session's transcript, and a whole file
+// beside it (a pasted upload, a paste, a scratchpad or task output), which fleetd uploads in
+// plain text. Only the fleet-rotator routes take them (internal/fleet), never area blobs, and
+// they are stored at readable keys (CommitNamed), not content keys. A commit streams the
+// object through a spooled file (placeNamed), as CommitUpload does.
+const (
+	TranscriptKind = "fleet_transcript"
+	FileKind       = "fleet_file"
+	// TranscriptChunkMax is the most bytes one transcript chunk holds.
+	TranscriptChunkMax = 8 << 20
+	// FileMax is the most bytes one session file holds.
+	FileMax = 32 << 20
+)
+
+// FleetKinds are the kinds the fleet-rotator's uploads take.
+var FleetKinds = map[string]int64{TranscriptKind: TranscriptChunkMax, FileKind: FileMax}
 
 const (
 	// urlTTL is how long an upload's URL may start (S3 checks the expiry when a request starts).
@@ -247,31 +264,43 @@ func (b *Blobs) begin(r *http.Request, _ crud.Params) (any, error) {
 	if err := body.Err(); err != nil {
 		return nil, err
 	}
-	limit, ok := UploadKinds[kind]
+	return b.BeginUpload(r.Context(), crud.ServiceOf(r).Caller, UploadKinds, kind, size, sum, mediaType)
+}
+
+// Upload is the answer to POST /uploads, and BeginUpload's. Its URL and headers are a bearer
+// credential.
+type Upload = upload
+
+// BeginUpload is an upload of size bytes of kind whose SHA-256 is sum, for caller: a
+// presigned PUT of its staging object, and an upload id only caller's CommitUpload takes.
+// kinds are the kinds this caller may upload, each with its limit. caller holds no newline.
+func (b *Blobs) BeginUpload(ctx context.Context, caller string, kinds map[string]int64, kind string,
+	size int64, sum, mediaType string) (Upload, error) {
+	limit, ok := kinds[kind]
 	if !ok {
-		return nil, refused(http.StatusUnprocessableEntity, "kind_not_allowed",
+		return upload{}, refused(http.StatusUnprocessableEntity, "kind_not_allowed",
 			fmt.Sprintf("no service may upload a blob of kind %q", kind))
 	}
 	if size > limit {
-		return nil, refused(http.StatusRequestEntityTooLarge, "upload_too_large",
+		return upload{}, refused(http.StatusRequestEntityTooLarge, "upload_too_large",
 			fmt.Sprintf("a %s blob is at most %d bytes, not %d", kind, limit, size))
 	}
-	store, err := b.s3Store(r.Context())
+	store, err := b.s3Store(ctx)
 	if err != nil {
-		return nil, err
+		return upload{}, err
 	}
-	if err := b.room(r.Context(), store, size); err != nil {
-		return nil, err
+	if err := b.room(ctx, store, size); err != nil {
+		return upload{}, err
 	}
 	nonce := make([]byte, 16)
 	_, _ = rand.Read(nonce)
 	t := ticket{
-		Caller: crud.ServiceOf(r).Caller, Kind: kind, SHA256: sum, Size: size, MediaType: mediaType,
+		Caller: caller, Kind: kind, SHA256: sum, Size: size, MediaType: mediaType,
 		Expires: b.Now().Add(urlTTL).Truncate(time.Second).UTC(), Nonce: hex.EncodeToString(nonce),
 	}
 	url, headers, err := b.presignPut(store.S3, StagingKey(store.S3.Prefix, t.Nonce), t, urlTTL)
 	if err != nil {
-		return nil, notConfigured(err.Error())
+		return upload{}, notConfigured(err.Error())
 	}
 	return upload{UploadID: t.sign(b.Keys.Current), URL: url, Headers: headers, ExpiresAt: crud.Time(t.Expires)}, nil
 }
@@ -303,24 +332,29 @@ func unknownUpload() error {
 }
 
 func (b *Blobs) commit(r *http.Request, p crud.Params) (any, error) {
-	ctx := r.Context()
-	id := p["upload_id"]
+	return b.CommitUpload(r.Context(), crud.ServiceOf(r).Caller, UploadKinds, p["upload_id"])
+}
+
+// CommitUpload commits the upload id that BeginUpload gave caller for one of kinds: the
+// blob is checked and indexed, and its key, SHA-256 and size are answered. Another caller's
+// upload, or one of a kind not in kinds, is a 404 upload_not_found.
+func (b *Blobs) CommitUpload(ctx context.Context, caller string, kinds map[string]int64, id string) (Committed, error) {
 	if len(id) > 1024 || !uploadIDPattern.MatchString(id) {
-		return nil, unknownUpload()
+		return Committed{}, unknownUpload()
 	}
 	t, err := openTicket(b.Keys, id)
-	if err != nil || t.Caller != crud.ServiceOf(r).Caller {
-		return nil, unknownUpload()
+	if err != nil || t.Caller != caller {
+		return Committed{}, unknownUpload()
 	}
-	if _, ok := UploadKinds[t.Kind]; !ok {
-		return nil, unknownUpload()
+	if _, ok := kinds[t.Kind]; !ok {
+		return Committed{}, unknownUpload()
 	}
 	if !b.Now().Before(t.Expires.Add(commitGrace)) {
-		return nil, refused(http.StatusGone, "upload_expired", "the upload expired; ask for another")
+		return Committed{}, refused(http.StatusGone, "upload_expired", "the upload expired; ask for another")
 	}
 	store, err := b.s3Store(ctx)
 	if err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	objectKey := ObjectKey(store.S3.Prefix, t.Kind, t.SHA256)
 	staging := StagingKey(store.S3.Prefix, t.Nonce)
@@ -331,14 +365,14 @@ func (b *Blobs) commit(r *http.Request, p crud.Params) (any, error) {
 	// of its own, so no transaction stays open across the store's requests.
 	release, err := b.hold(ctx, t.SHA256)
 	if err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	defer release()
 	if err := b.place(ctx, store, objectKey, staging, t); err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	if err := b.record(ctx, key, ref); err != nil {
-		return nil, err
+		return Committed{}, err
 	}
 	release()
 	b.remove(ctx, store.S3, staging)
@@ -568,4 +602,82 @@ func (b *Blobs) remove(ctx context.Context, s3 *S3, staging string) {
 	if err != nil {
 		slog.WarnContext(ctx, "could not delete an upload's staging object; the staging sweep removes it", "err", err)
 	}
+}
+
+// CommitNamed commits the upload id that BeginUpload gave caller for one of kinds, as
+// CommitUpload does, but stores the bytes at the readable key name under the store's prefix
+// (<prefix>/<name>) and indexes them under name, not under a content key: a consumer that
+// reads the bucket finds them by name (#8612). An object already at that key that is the
+// upload's bytes is kept; one that is other bytes is a 409 store_object_mismatch, unless
+// overwrite, when the verified bytes replace it. Python's sweep of objects no row names reads
+// content keys only, so it never takes one of these.
+func (b *Blobs) CommitNamed(ctx context.Context, caller string, kinds map[string]int64, id, name string,
+	overwrite bool) (Committed, error) {
+	if len(id) > 1024 || !uploadIDPattern.MatchString(id) {
+		return Committed{}, unknownUpload()
+	}
+	t, err := openTicket(b.Keys, id)
+	if err != nil || t.Caller != caller {
+		return Committed{}, unknownUpload()
+	}
+	if _, ok := kinds[t.Kind]; !ok {
+		return Committed{}, unknownUpload()
+	}
+	if !b.Now().Before(t.Expires.Add(commitGrace)) {
+		return Committed{}, refused(http.StatusGone, "upload_expired", "the upload expired; ask for another")
+	}
+	store, err := b.s3Store(ctx)
+	if err != nil {
+		return Committed{}, err
+	}
+	objectKey := store.S3.Prefix + "/" + name
+	staging := StagingKey(store.S3.Prefix, t.Nonce)
+	ref := Ref{SHA256: t.SHA256, Kind: t.Kind, Backend: backendS3, BackendID: objectKey, Size: t.Size}
+	release, err := b.hold(ctx, t.SHA256)
+	if err != nil {
+		return Committed{}, err
+	}
+	defer release()
+	// Both reads stream (held, spoolStaging): neither holds the object in memory.
+	there, err := b.held(ctx, store.S3, t.Kind, objectKey, t.SHA256, t.Size)
+	switch {
+	case errors.Is(err, ErrBlobMismatch):
+		if !overwrite {
+			return Committed{}, mismatched(ctx, t.Kind, t.SHA256)
+		}
+	case err != nil:
+		return Committed{}, err
+	}
+	if !there {
+		if err := b.placeNamed(ctx, store, objectKey, staging, t); err != nil {
+			return Committed{}, err
+		}
+	}
+	if err := b.record(ctx, name, ref); err != nil {
+		return Committed{}, err
+	}
+	release()
+	b.remove(ctx, store.S3, staging)
+	return Committed{Key: name, SHA256: t.SHA256, Size: t.Size}, nil
+}
+
+// placeNamed spools the staging object (spoolStaging) and PUTs its verified bytes at
+// objectKey, as place does for a content key. The staging object stays on every refusal.
+func (b *Blobs) placeNamed(ctx context.Context, store *Store, objectKey, staging string, t ticket) error {
+	file, found, err := b.spoolStaging(ctx, store.S3, staging, t)
+	switch {
+	case errors.Is(err, ErrBlobMismatch):
+		return refused(http.StatusUnprocessableEntity, "upload_mismatch",
+			"what was uploaded is not the size and sha256 asked for")
+	case err != nil:
+		return err
+	case !found:
+		return refused(http.StatusConflict, "upload_not_received", "nothing was uploaded for this upload")
+	}
+	defer func() {
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}()
+	_, err = b.putObject(ctx, store, objectKey, t.Kind, t.MediaType, t.SHA256, t.Size, file)
+	return err
 }

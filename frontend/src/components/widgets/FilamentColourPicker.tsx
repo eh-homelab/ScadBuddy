@@ -4,10 +4,11 @@ import { getInventory } from '../../api/filament'
 import type { FilamentInventorySpool } from '../../api/types'
 import { trayPlace } from '../../lib/filaments'
 import { spoolColour, spoolName, spoolValue } from '../../lib/filamentColour'
-import { readPickerFilters, writePickerFilters, type PickerFilters } from '../../lib/filamentPickerFilters'
+import { choicesOf, chosenOf, readPickerFilters, writePickerFilters, type PickerFilters } from '../../lib/filamentPickerFilters'
 import { ClearSwatch, Swatch } from '../print/Swatch'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { Button } from '@/components/ui/button'
+import { FilterChips } from '../filament/FilterChips'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -91,8 +92,8 @@ export function FilamentColourPicker({
   }
   if (state.spools.length === 0) return <p className="px-1 text-xs text-muted-foreground">ScadBuddy has no spools.</p>
 
-  const materials = [...new Set(state.spools.map(materialOf).filter((m): m is string => m !== null))].sort((a, b) => a.localeCompare(b))
-  const material = filters.material !== null && materials.includes(filters.material) ? filters.material : null
+  const materials = choicesOf(state.spools.map(materialOf))
+  const material = chosenOf(filters.material, materials)
   // A remembered tick means nothing while no spool is loaded, so it is not offered then.
   const anyLoaded = state.spools.some((row) => row.loaded)
   const loadedOnly = anyLoaded && filters.loadedOnly
@@ -112,20 +113,7 @@ export function FilamentColourPicker({
       <CommandInput placeholder="Search filaments" />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-2 py-1.5">
         {materials.length > 1 && (
-          <div role="group" aria-label="Material" className="flex flex-wrap gap-1">
-            {[null, ...materials].map((choice) => (
-              <Button
-                key={choice ?? ''}
-                type="button"
-                size="xs"
-                variant={choice === material ? 'secondary' : 'ghost'}
-                aria-pressed={choice === material}
-                onClick={() => setFilter({ material: choice })}
-              >
-                {choice ?? 'All'}
-              </Button>
-            ))}
-          </div>
+          <FilterChips label="Material" choices={materials} value={material} onChange={(choice) => setFilter({ material: choice })} />
         )}
         {anyLoaded && (
           <Label className="ml-auto cursor-pointer text-xs font-normal text-muted-foreground">

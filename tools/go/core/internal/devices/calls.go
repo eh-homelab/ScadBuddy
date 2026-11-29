@@ -174,7 +174,8 @@ func (s *Store) call(r *http.Request) (any, error) {
 		caps        []string
 		seen        *time.Time
 	)
-	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, last_seen_at FROM devices
+	// A call goes to a phone whose app is in front (front_at), not one only listening behind.
+	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, front_at FROM devices
 		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &seen)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, notFound("device")
@@ -194,8 +195,10 @@ func (s *Store) call(r *http.Request) (any, error) {
 	}
 	now := s.now()
 	deadline := now.Add(time.Duration(timeout) * time.Second)
+	// The call goes to the device in one device.call_requested event: args that would take it
+	// past bus.PayloadMax are refused here, never dropped by Publish after a 202.
 	if !bus.Fits("device.call_requested", requested("00000000-0000-0000-0000-000000000000", id, method, args, deadline)...) {
-		return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, "The call's args are too large.", "args_too_large")
+		return nil, argsTooLarge()
 	}
 	approve := method == "nfc.write" && kind != "person"
 	if approve && s.Keys == nil {
@@ -314,7 +317,7 @@ func (s *Store) expire(ctx context.Context, call string) (bool, error) {
 		var approval *string
 		err := tx.QueryRow(ctx, `UPDATE device_calls c SET ended_at = $2, outcome = CASE
 				WHEN c.sent_at IS NULL THEN 'denied'
-				WHEN d.revoked_at IS NULL AND d.last_seen_at > $3 THEN 'timeout'
+				WHEN d.revoked_at IS NULL AND d.front_at > $3 THEN 'timeout'
 				ELSE 'offline' END
 			FROM devices d WHERE c.id = $1::uuid AND d.id = c.device_id AND c.outcome IS NULL AND c.deadline <= $2
 			RETURNING c.outcome, c.device_id::text, c.approval_id::text`, call, now, now.Add(-OnlineWindow)).
@@ -536,8 +539,10 @@ func (s *Store) events(r *http.Request, d Device) (any, error) {
 		}
 		f = append(f, httpx.Field{Key: "topics", Value: []string{"device:" + d.ID, "device:call:" + id}},
 			httpx.Field{Key: "retention_seconds", Value: Retention})
+		// eventDataMax keeps every event under bus.PayloadMax (TestEventDataCapFitsTheEvent);
+		// this check stands behind it, so no event is dropped by Publish after a 204.
 		if !bus.Fits("device."+p.kind, f...) {
-			return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, "An event is too large.", "event_too_large")
+			return nil, httpx.WithReason(http.StatusUnprocessableEntity, "An event is too large.", "event_too_large")
 		}
 		fields = append(fields, f)
 	}
@@ -676,7 +681,7 @@ func (s *Store) confirm(r *http.Request) (any, error) {
 			return end(ctx, tx, id, "denied", map[string]any{"error": "approval_" + *decision}, now)
 		}
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1::uuid
-			AND revoked_at IS NULL AND last_seen_at > $2)`, c.DeviceID, now.Add(-OnlineWindow)).Scan(&online); err != nil {
+			AND revoked_at IS NULL AND front_at > $2)`, c.DeviceID, now.Add(-OnlineWindow)).Scan(&online); err != nil {
 			return err
 		}
 		if !online {
@@ -733,3 +738,50 @@ func (s *Store) sameInput(approved string, c *Call) bool {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// openMax bounds GET /api/v1/devices/calls/open. A call is open for at most MaxTimeout
+// seconds, so a device holds far fewer.
+const openMax = 100
+
+// Requested is one open call as GET /api/v1/devices/calls/open answers it: the fields of its
+// device.call_requested event.
+type Requested struct {
+	Call     string          `json:"call"`
+	Device   string          `json:"device"`
+	Method   string          `json:"method"`
+	Args     json.RawMessage `json:"args"`
+	Deadline crud.Time       `json:"deadline"`
+}
+
+// openCalls is the calling device's calls that were sent, have not ended and whose deadline
+// has not passed, the first sent first (#8263): a device whose socket was down catches up on
+// the device.call_requested events it missed. It only reads, so a device may ask again at any
+// time. It follows the call route's online rule: a call is sent only to an online device.
+// Today that rule (last_seen_at) always holds here, because Authenticate marks the device seen
+// in this same request; only revoked_at filters. The clause stays so that the rule moves with
+// the call route's: when that rule becomes front_at (#8624), it filters a device behind.
+func (s *Store) openCalls(r *http.Request, d Device) (any, error) {
+	now := s.now()
+	rows, err := s.Pool.Query(r.Context(), `SELECT c.id::text, c.device_id::text, c.method, c.args, c.deadline
+		FROM device_calls c JOIN devices d ON d.id = c.device_id
+		WHERE c.device_id = $1::uuid AND c.sent_at IS NOT NULL AND c.outcome IS NULL AND c.deadline > $2
+			AND d.revoked_at IS NULL AND d.last_seen_at > $3
+		ORDER BY c.sent_at, c.id LIMIT $4`, d.ID, now, now.Add(-OnlineWindow), openMax)
+	if err != nil {
+		return nil, err
+	}
+	out := []Requested{}
+	var (
+		q        Requested
+		deadline time.Time
+	)
+	_, err = pgx.ForEachRow(rows, []any{&q.Call, &q.Device, &q.Method, &q.Args, &deadline}, func() error {
+		q.Deadline, q.Args = crud.Time(deadline), slices.Clone(q.Args)
+		out = append(out, q)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"calls": out}, nil
+}

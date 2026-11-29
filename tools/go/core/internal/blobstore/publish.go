@@ -256,7 +256,13 @@ func (b *Blobs) stage(ctx context.Context, store *Store, kind, mediaType, sha st
 // upload PUTs body as kind's content object of sha256 and size, typed mediaType and private
 // when mediaType is set, as a commit PUTs it.
 func (b *Blobs) upload(ctx context.Context, store *Store, kind, mediaType, sha string, size int64, body *os.File) (Ref, error) {
-	objectKey := ObjectKey(store.S3.Prefix, kind, sha)
+	return b.putObject(ctx, store, ObjectKey(store.S3.Prefix, kind, sha), kind, mediaType, sha, size, body)
+}
+
+// putObject PUTs body, kind's blob of sha256 and size, at objectKey: upload's PUT, at any key
+// (CommitNamed's readable keys too).
+func (b *Blobs) putObject(ctx context.Context, store *Store, objectKey, kind, mediaType, sha string, size int64,
+	body *os.File) (Ref, error) {
 	ref := Ref{SHA256: sha, Kind: kind, Backend: backendS3, BackendID: objectKey, Size: size}
 	sum, _ := hex.DecodeString(sha)
 	headers := map[string]string{"x-amz-checksum-sha256": base64.StdEncoding.EncodeToString(sum)}

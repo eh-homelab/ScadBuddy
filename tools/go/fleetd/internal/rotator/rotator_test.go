@@ -1,0 +1,824 @@
+package rotator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+)
+
+// Every file here is under t.TempDir(): never the real ~/.claude, ~/.claude.json or
+// .credentials.json.
+
+const (
+	machineID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	sessionID = "11111111-1111-4111-8111-111111111111"
+	base      = "/api/v1/internal/crud/fleet-rotator"
+)
+
+// The tokens are fake; the tests check that no log line holds one.
+var (
+	oldLogin       = `{"accessToken":"old-access-tok","refreshToken":"old-refresh-tok","accountUuid":"acct-a"}`
+	oldRefreshed   = `{"accessToken":"old-access-tok2","refreshToken":"old-refresh-tok2","accountUuid":"acct-a"}`
+	newLogin       = `{"accessToken":"new-access-tok","refreshToken":"new-refresh-tok","accountUuid":"acct-b"}`
+	newRefreshed   = `{"accessToken":"new-access-tok2","refreshToken":"new-refresh-tok2","accountUuid":"acct-b"}`
+	thirdLogin     = `{"accessToken":"third-access-tok","refreshToken":"third-refresh-tok","accountUuid":"acct-c"}`
+	secretMarkers  = []string{"access-tok", "refresh-tok"}
+	clockStart     = time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC) // the fixture's limit resets 23:30Z
+	usageLimitLine = "testdata/rate_limit_usage_limit.jsonl"
+)
+
+type answer struct {
+	status int
+	reason string
+}
+
+type call struct {
+	key  string // "PUT /leases/old"
+	body map[string]any
+	raw  string
+}
+
+// fakeCore is core's fleet-rotator routes, in memory.
+type fakeCore struct {
+	t  *testing.T
+	mu sync.Mutex
+
+	calls  []call
+	fail   map[string][]answer // queued answers by key; a 0 status is a success
+	leases []string            // logins POST /leases hands out, in order: "new", "third"
+	// recoversAt, when set, answers POST /leases with no lease.
+	recoversAt string
+	missing    bool // every route answers 404 with no reason
+	events     map[string]bool
+	hooks      map[string]func() // run before answering a key
+}
+
+func newFake(t *testing.T) *fakeCore {
+	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){}}
+}
+
+var logins = map[string]string{"old": oldLogin, "new": newLogin, "third": thirdLogin}
+var accounts = map[string]string{"old": "acct-a", "new": "acct-b", "third": "acct-c"}
+
+func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	var body map[string]any
+	_ = json.Unmarshal(b, &body)
+	path := strings.TrimPrefix(r.URL.Path, base)
+	key := r.Method + " " + path
+	f.mu.Lock()
+	f.calls = append(f.calls, call{key, body, string(b)})
+	if r.Header.Get("Authorization") != "Bearer sbpat_test" {
+		f.t.Errorf("%s: Authorization %q", key, r.Header.Get("Authorization"))
+	}
+	hook := f.hooks[key]
+	var ans answer
+	if q := f.fail[key]; len(q) > 0 {
+		ans, f.fail[key] = q[0], q[1:]
+	}
+	missing := f.missing
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	w.Header().Set("Content-Type", "application/json")
+	if missing {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"detail":"Not Found"}`))
+		return
+	}
+	if ans.status != 0 {
+		w.WriteHeader(ans.status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "fake failure", "reason": ans.reason})
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case key == "POST /leases":
+		if f.recoversAt != "" || len(f.leases) == 0 {
+			var at any
+			if f.recoversAt != "" {
+				at = f.recoversAt
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"lease": nil, "recovers_at": at})
+			return
+		}
+		id := f.leases[0]
+		f.leases = f.leases[1:]
+		_, _ = fmt.Fprintf(w, `{"lease":{"credential":{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":"org-%s","email":"%s@example.com"},"lease_epoch":7,"login":%s},"recovers_at":null}`,
+			id, accounts[id], id, id, logins[id])
+	case key == "POST /events":
+		id, _ := body["entry_uuid"].(string)
+		dup := f.events[id]
+		f.events[id] = true
+		_ = json.NewEncoder(w).Encode(map[string]any{"duplicate": dup, "transition": nil, "cooled": []string{}})
+	case key == "POST /rotations":
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))
+	default:
+		_, _ = w.Write([]byte(`{"credential":{"id":"x","epoch":4}}`))
+	}
+}
+
+func (f *fakeCore) keys() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for _, c := range f.calls {
+		out = append(out, c.key)
+	}
+	return out
+}
+
+func (f *fakeCore) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = nil
+}
+
+func (f *fakeCore) bodies(key string) []call {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []call
+	for _, c := range f.calls {
+		if c.key == key {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (f *fakeCore) queue(key string, a ...answer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail[key] = append(f.fail[key], a...)
+}
+
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// env is one test's fake machine: a config dir, a state dir, a transcript and core.
+type env struct {
+	t          *testing.T
+	core       *fakeCore
+	clock      *clock
+	cfg, state string
+	transcript string
+	opts       Options
+	logs       *syncBuffer
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+func writeFile(t *testing.T, path, data string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(data), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newEnv makes the machine. With leased, fleetd's state holds the lease "old", whose login
+// is in the config dir.
+func newEnv(t *testing.T, leased bool) *env {
+	root := t.TempDir()
+	e := &env{t: t, core: newFake(t), clock: &clock{t: clockStart}, cfg: filepath.Join(root, "claude"),
+		state: filepath.Join(root, "state"), logs: &syncBuffer{}}
+	writeFile(t, filepath.Join(e.cfg, ".credentials.json"), `{"claudeAiOauth":`+oldLogin+`,"mcpOAuth":{"x":1}}`, 0o600)
+	writeFile(t, filepath.Join(e.cfg, ".claude.json"), `{"numStartups":3,"oauthAccount":{"accountUuid":"acct-a"}}`, 0o600)
+	e.transcript = filepath.Join(e.cfg, "projects", "-home-user-repo", sessionID+".jsonl")
+	writeFile(t, e.transcript, line(t, "testdata/assistant.jsonl", "00000000-0000-4000-8000-000000000099", clockStart.Add(-time.Hour)), 0o600)
+	if leased {
+		st := dirState{ConfigDir: e.cfg, Lease: &heldLease{Held: Held{"old", 1}, Epoch: 2,
+			Since: clockStart.Add(-time.Hour), AccountUUID: "acct-a"}}
+		if err := writeJSON(statePath(e.state, e.cfg), st); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv := httptest.NewServer(e.core)
+	t.Cleanup(srv.Close)
+	token := filepath.Join(root, "token")
+	writeFile(t, token, "sbpat_test\n", 0o600)
+	client, err := registry.New(srv.URL+"/api/v1", token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(e.logs, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(prev)
+		for _, m := range secretMarkers {
+			if strings.Contains(e.logs.String(), m) {
+				t.Errorf("a log line holds a token:\n%s", e.logs.String())
+			}
+		}
+	})
+	e.opts = Options{Core: &HTTPCore{Client: client, MachineID: machineID}, ConfigDirs: []string{e.cfg},
+		StateDir: e.state, Home: root, Now: e.clock.now}
+	return e
+}
+
+func (e *env) rotator() *Rotator {
+	e.t.Helper()
+	r, err := New(e.opts)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(r.Close)
+	return r
+}
+
+func (e *env) rows() []discover.Row {
+	return []discover.Row{{SessionID: sessionID, ConfigDir: e.cfg, TranscriptPath: e.transcript}}
+}
+
+// line is a fixture's real (redacted) transcript line with its uuid and timestamp set.
+func line(t *testing.T, fixture, uuid string, at time.Time) string {
+	t.Helper()
+	b, err := os.ReadFile(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(b), &m); err != nil {
+		t.Fatal(err)
+	}
+	m["uuid"], m["timestamp"] = uuid, at.UTC().Format(time.RFC3339Nano)
+	out, _ := json.Marshal(m)
+	return string(out) + "\n"
+}
+
+func (e *env) appendLine(fixture, uuid string, at time.Time) {
+	e.t.Helper()
+	f, err := os.OpenFile(e.transcript, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line(e.t, fixture, uuid, at)); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) login() string {
+	e.t.Helper()
+	b, err := claudecreds.ReadLogin(e.cfg)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return string(b)
+}
+
+func (e *env) setLogin(login string) {
+	e.t.Helper()
+	writeFile(e.t, filepath.Join(e.cfg, ".credentials.json"), `{"claudeAiOauth":`+login+`,"mcpOAuth":{"x":1}}`, 0o600)
+}
+
+func (e *env) state0() dirState {
+	e.t.Helper()
+	var st dirState
+	if err := readJSON(statePath(e.state, e.cfg), &st); err != nil {
+		e.t.Fatal(err)
+	}
+	return st
+}
+
+func (e *env) pending() []Held {
+	e.t.Helper()
+	var p []Held
+	if err := readJSON(pendingPath(e.state, e.cfg), &p); err != nil {
+		e.t.Fatal(err)
+	}
+	return p
+}
+
+func exists(p string) bool { _, err := os.Stat(p); return err == nil }
+
+func equalKeys(t *testing.T, got, want []string) {
+	t.Helper()
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+const (
+	limitUUID  = "00000000-0000-4000-8000-000000000001"
+	limitUUID2 = "00000000-0000-4000-8000-000000000011"
+)
+
+// start runs the first Step: the lease is checked and the login written back once.
+func (e *env) start(r *Rotator) {
+	e.t.Helper()
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+}
+
+func TestRateLimitRotatesInSpecOrder(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew", "PUT /leases/old"})
+	e.core.reset()
+
+	locks := []string{".oauth_refresh.lock", ".storage-write.lock"}
+	e.core.hooks["PUT /leases/old"] = func() {
+		// Step 3: inside Claude Code's locks, and before the file changes.
+		for _, l := range locks {
+			if !exists(filepath.Join(e.cfg, l)) {
+				t.Errorf("write-back without the lock %s", l)
+			}
+		}
+		if got := e.login(); got != oldLogin {
+			t.Errorf("the file changed before the write-back: %s", got)
+		}
+	}
+	e.core.hooks["DELETE /leases/old"] = func() {
+		// Step 5: the file holds the new login and the locks are released.
+		for _, l := range locks {
+			if exists(filepath.Join(e.cfg, l)) {
+				t.Errorf("the old lease was released while %s was held", l)
+			}
+		}
+		if got := e.login(); got != newLogin {
+			t.Errorf("the old lease was released before the new login went in: %s", got)
+		}
+	}
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /events", "POST /leases", "PUT /leases/old", "DELETE /leases/old", "POST /rotations"})
+
+	ev := e.core.bodies("POST /events")[0].body
+	want := map[string]any{"machine_id": machineID, "entry_uuid": limitUUID, "session_id": sessionID,
+		"credential_id": "old", "epoch": float64(4), "kind": "rate_limit", "until": "2026-10-24T23:30:00Z",
+		"reset_source": "epoch"}
+	for k, v := range want {
+		if ev[k] != v {
+			t.Errorf("event %s = %v, want %v", k, ev[k], v)
+		}
+	}
+	if !strings.HasPrefix(ev["reason"].(string), "rate_limit (usage_limit_reached): You've hit your session limit") {
+		t.Errorf("event reason %q", ev["reason"])
+	}
+	lease := e.core.bodies("POST /leases")[0].body
+	if lease["config_dir"] != e.cfg || fmt.Sprint(lease["replacing"]) != "map[credential_id:old lease_epoch:1]" {
+		t.Errorf("lease body %v", lease)
+	}
+	if got := e.core.bodies("PUT /leases/old")[0].body; fmt.Sprint(got["login"]) != fmt.Sprint(jsonOf(t, oldLogin)) || got["lease_epoch"] != float64(1) {
+		t.Errorf("write-back body %v", got)
+	}
+	del := e.core.bodies("DELETE /leases/old")
+	if len(del) != 1 {
+		t.Fatalf("releases %v", del)
+	}
+	rot := e.core.bodies("POST /rotations")[0].body
+	if rot["from_credential_id"] != "old" || rot["to_credential_id"] != "new" || rot["config_dir"] != e.cfg {
+		t.Errorf("rotation body %v", rot)
+	}
+
+	// The file: only claudeAiOauth changed, mode 0600.
+	b, _ := os.ReadFile(filepath.Join(e.cfg, ".credentials.json"))
+	if !strings.Contains(string(b), `"mcpOAuth":{"x":1}`) {
+		t.Errorf(".credentials.json lost a key: %s", b)
+	}
+	if fi, _ := os.Stat(filepath.Join(e.cfg, ".credentials.json")); fi.Mode().Perm() != 0o600 {
+		t.Errorf(".credentials.json mode %v", fi.Mode().Perm())
+	}
+	cj, _ := os.ReadFile(filepath.Join(e.cfg, ".claude.json"))
+	var home map[string]any
+	_ = json.Unmarshal(cj, &home)
+	if fmt.Sprint(home["oauthAccount"]) != "map[accountUuid:acct-b emailAddress:new@example.com organizationUuid:org-new]" || home["numStartups"] != float64(3) {
+		t.Errorf(".claude.json %s", cj)
+	}
+	st := e.state0()
+	if st.Lease == nil || st.Lease.CredentialID != "new" || st.Lease.LeaseEpoch != 7 || st.Next != nil {
+		t.Errorf("state %+v", st)
+	}
+	if fi, _ := os.Stat(statePath(e.state, e.cfg)); fi.Mode().Perm() != 0o600 {
+		t.Errorf("state mode %v", fi.Mode().Perm())
+	}
+}
+
+func jsonOf(t *testing.T, s string) any {
+	var v any
+	if err := json.Unmarshal([]byte(s), &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestWriteBackFailureKeepsFileAndOldLease(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("PUT /leases/old", answer{status: 503})
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /events", "POST /leases", "PUT /leases/old", "DELETE /leases/new"})
+	if got := e.login(); got != oldLogin {
+		t.Errorf("the file changed: %s", got)
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" || st.Next != nil {
+		t.Errorf("state %+v", st)
+	}
+	if p := e.pending(); len(p) != 0 {
+		t.Errorf("pending %v", p)
+	}
+	if exists(filepath.Join(e.cfg, ".storage-write.lock")) {
+		t.Error("a lock was left")
+	}
+}
+
+func TestPendingReleaseIsRetried(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("PUT /leases/old", answer{status: 503})
+	e.core.queue("DELETE /leases/new", answer{status: 503})
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	if p := e.pending(); len(p) != 1 || p[0] != (Held{"new", 7}) {
+		t.Fatalf("pending %v", p)
+	}
+	if fi, _ := os.Stat(pendingPath(e.state, e.cfg)); fi.Mode().Perm() != 0o600 {
+		t.Errorf("pending mode %v", fi.Mode().Perm())
+	}
+
+	// At start, a new process releases it before anything else.
+	e.core.reset()
+	e.core.queue("DELETE /leases/new", answer{status: 503})
+	r2 := e.rotator()
+	r2.Step(context.Background(), e.rows())
+	if k := e.core.keys(); len(k) == 0 || k[0] != "DELETE /leases/new" {
+		t.Fatalf("start calls %v", k)
+	}
+	if len(e.pending()) != 1 {
+		t.Fatal("a failed release left the pending file")
+	}
+	// The next scan releases it, then a rotation may ask again (a minute after the last).
+	e.core.reset()
+	e.clock.add(RotateEvery)
+	r2.Step(context.Background(), e.rows())
+	if k := e.core.keys(); len(k) == 0 || k[0] != "DELETE /leases/new" {
+		t.Fatalf("scan calls %v", k)
+	}
+	if exists(pendingPath(e.state, e.cfg)) {
+		t.Error("the pending file is still there")
+	}
+	// r2 never saw the rate limit (its tail started at the end), so it does not rotate.
+	if got := e.login(); got != oldLogin {
+		t.Errorf("the file changed: %s", got)
+	}
+	// The original process, which saw the limit, releases what it still has pending before
+	// it asks for another lease, then rotates.
+	e.core.reset()
+	r.Step(context.Background(), e.rows())
+	k := e.core.keys()
+	if len(k) == 0 || k[0] != "DELETE /leases/new" || !contains(k, "POST /leases") || e.login() != thirdLogin {
+		t.Fatalf("calls %v, login %s", k, e.login())
+	}
+}
+
+func contains(s []string, v string) bool {
+	for _, x := range s {
+		if x == v {
+			return true
+		}
+	}
+	return false
+}
+
+func TestRefreshRacingRotationIsWrittenBack(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	r := e.rotator()
+	e.start(r)
+	// Claude Code is refreshing the old login: it holds .oauth_refresh.lock and writes the
+	// refreshed tokens just before it lets go. The rotation waits for it, then writes the
+	// refreshed login back, not the one fleetd saw last.
+	lock := filepath.Join(e.cfg, ".oauth_refresh.lock")
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(300 * time.Millisecond)
+		e.setLogin(oldRefreshed)
+		_ = os.Remove(lock)
+	}()
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	<-done
+	wb := e.core.bodies("PUT /leases/old")
+	if len(wb) != 1 || fmt.Sprint(wb[0].body["login"]) != fmt.Sprint(jsonOf(t, oldRefreshed)) {
+		t.Fatalf("write-backs %v", wb)
+	}
+	if got := e.login(); got != newLogin {
+		t.Fatalf("file %s", got)
+	}
+	// A refresh of the new login after the rotation is written back to the new row.
+	e.core.reset()
+	time.Sleep(10 * time.Millisecond)
+	e.setLogin(newRefreshed)
+	r.Step(context.Background(), e.rows())
+	wb = e.core.bodies("PUT /leases/new")
+	if len(wb) != 1 || fmt.Sprint(wb[0].body["login"]) != fmt.Sprint(jsonOf(t, newRefreshed)) || wb[0].body["lease_epoch"] != float64(7) {
+		t.Fatalf("write-backs after the rotation %v (calls %v)", wb, e.core.keys())
+	}
+	// No change, no write-back.
+	e.core.reset()
+	r.Step(context.Background(), e.rows())
+	if contains(e.core.keys(), "PUT /leases/new") {
+		t.Error("wrote back with no change")
+	}
+}
+
+func TestAtMostOneRotationAMinute(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	if e.login() != newLogin {
+		t.Fatal("no first rotation")
+	}
+	// The new login is limited too, 15 s after it went in.
+	e.clock.add(20 * time.Second)
+	e.core.reset()
+	e.appendLine(usageLimitLine, limitUUID2, e.clock.now().Add(-5*time.Second))
+	r.Step(context.Background(), e.rows())
+	if contains(e.core.keys(), "POST /leases") {
+		t.Fatalf("rotated twice in a minute: %v", e.core.keys())
+	}
+	if ev := e.core.bodies("POST /events"); len(ev) != 1 || ev[0].body["credential_id"] != "new" {
+		t.Fatalf("events %v", ev)
+	}
+	e.clock.add(41 * time.Second)
+	e.core.reset()
+	r.Step(context.Background(), e.rows())
+	if !contains(e.core.keys(), "POST /leases") || e.login() != thirdLogin {
+		t.Fatalf("no second rotation after a minute: %v", e.core.keys())
+	}
+}
+
+func TestNoUsableLoginWaitsForRecoversAt(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.recoversAt = clockStart.Add(30 * time.Minute).Format("2006-01-02T15:04:05.999999")
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /leases")); n != 1 {
+		t.Fatalf("leases asked %d", n)
+	}
+	for i := 0; i < 5; i++ {
+		e.clock.add(5 * time.Minute)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /leases")); n != 1 {
+		t.Fatalf("asked again before recovers_at: %d", n)
+	}
+	e.core.mu.Lock()
+	e.core.recoversAt, e.core.leases = "", []string{"new"}
+	e.core.mu.Unlock()
+	e.clock.add(5 * time.Minute)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /leases")); n != 2 || e.login() != newLogin {
+		t.Fatalf("no rotation at recovers_at: %d %v", n, e.core.keys())
+	}
+}
+
+func TestMissingRoutesLoggedOnceAndRetried(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.missing = true
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.appendLine("testdata/billing_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	for i := 0; i < 4; i++ {
+		e.clock.add(time.Minute)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := strings.Count(e.logs.String(), "rotator routes not on this server yet"); n != 1 {
+		t.Fatalf("logged %d times:\n%s", n, e.logs.String())
+	}
+	// Once core has the routes, the lease is checked and the event goes out.
+	e.core.mu.Lock()
+	e.core.missing = false
+	e.core.mu.Unlock()
+	e.clock.add(10 * time.Minute)
+	e.core.reset()
+	r.Step(context.Background(), e.rows())
+	if ev := e.core.bodies("POST /events"); len(ev) != 1 || ev[0].body["kind"] != "permanent" {
+		t.Fatalf("events %v (calls %v)", ev, e.core.keys())
+	}
+}
+
+func TestEventsAreSentAgainAndDeduplicated(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("POST /events", answer{status: 503}, answer{status: 0})
+	e.appendLine("testdata/billing_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.clock.add(retryMin)
+	r.Step(context.Background(), e.rows())
+	ev := e.core.bodies("POST /events")
+	if len(ev) != 2 || ev[0].raw != ev[1].raw {
+		t.Fatalf("events %v", ev)
+	}
+	// The same entry again (a resend after a lost answer) is core's duplicate: nothing breaks.
+	e.appendLine("testdata/billing_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	if ev = e.core.bodies("POST /events"); len(ev) != 3 || len(e.core.events) != 1 {
+		t.Fatalf("events %d, stored %d", len(ev), len(e.core.events))
+	}
+	if !strings.Contains(ev[0].body["reason"].(string), "billing_error: Credit balance is too low") {
+		t.Errorf("reason %q", ev[0].body["reason"])
+	}
+	if contains(e.core.keys(), "POST /leases") {
+		t.Error("a permanent failure rotated")
+	}
+	// A refusal (422) is not sent again.
+	e.core.reset()
+	e.core.queue("POST /events", answer{status: 422, reason: "credential-refused"})
+	e.appendLine("testdata/billing_error.jsonl", limitUUID2, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.clock.add(time.Hour)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /events")); n != 1 {
+		t.Fatalf("a refused event was sent %d times", n)
+	}
+}
+
+func TestTransientEventsAreDropped(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	e.appendLine("testdata/server_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	e.appendLine("testdata/assistant.jsonl", limitUUID2, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	if k := e.core.keys(); len(k) != 0 {
+		t.Fatalf("calls %v", k)
+	}
+}
+
+func TestPlainRateLimitUsesTheDefaultCooldown(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	e.appendLine("testdata/rate_limit_plain_429.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	ev := e.core.bodies("POST /events")
+	if len(ev) != 1 || ev[0].body["reset_source"] != "default" || ev[0].body["until"] != clockStart.Add(DefaultCooldown).Format(time.RFC3339) {
+		t.Fatalf("events %v", ev)
+	}
+}
+
+func TestLeaseStaleAtStartLeasesAgain(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	e.core.queue("POST /leases/old/renew", answer{status: 409, reason: "lease-stale"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew", "POST /leases", "POST /rotations"})
+	if b := e.core.bodies("POST /leases")[0].body; b["replacing"] != nil {
+		t.Errorf("lease body %v", b)
+	}
+	if e.login() != newLogin {
+		t.Fatalf("file %s", e.login())
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "new" {
+		t.Errorf("state %+v", st)
+	}
+}
+
+func TestLeaseStaleWithAnotherAccountLeavesTheLogin(t *testing.T) {
+	e := newEnv(t, true)
+	e.setLogin(`{"accessToken":"person-access-tok","accountUuid":"acct-z"}`)
+	e.core.queue("POST /leases/old/renew", answer{status: 409, reason: "lease-stale"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/old/renew"})
+	if !strings.Contains(e.login(), "acct-z") {
+		t.Fatal("a person's login was overwritten")
+	}
+}
+
+func TestDirWithALoginFleetdDidNotLeaseIsLeftAlone(t *testing.T) {
+	e := newEnv(t, false)
+	e.core.leases = []string{"new"}
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	e.clock.add(time.Minute)
+	r.Step(context.Background(), e.rows())
+	if k := e.core.keys(); len(k) != 0 {
+		t.Fatalf("calls %v", k)
+	}
+	if e.login() != oldLogin {
+		t.Fatal("the login was overwritten")
+	}
+}
+
+func TestDirWithNoLoginGetsALease(t *testing.T) {
+	e := newEnv(t, false)
+	if err := os.Remove(filepath.Join(e.cfg, ".credentials.json")); err != nil {
+		t.Fatal(err)
+	}
+	e.core.leases = []string{"new"}
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases", "POST /rotations"})
+	if e.login() != newLogin {
+		t.Fatal("no login installed")
+	}
+	if fi, _ := os.Stat(filepath.Join(e.cfg, ".credentials.json")); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode %v", fi.Mode().Perm())
+	}
+}
+
+func TestNoRotateSendsEventsOnly(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	e.opts.NoRotate = true
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /events"})
+	if e.login() != oldLogin {
+		t.Fatal("the login changed with --no-rotate")
+	}
+}
+
+func TestResumeAfterAStopMidRotation(t *testing.T) {
+	for _, renamed := range []bool{true, false} {
+		t.Run(fmt.Sprint("renamed=", renamed), func(t *testing.T) {
+			e := newEnv(t, true)
+			st := e.state0()
+			st.Next = &heldLease{Held: Held{"new", 7}, Epoch: 3, AccountUUID: "acct-b"}
+			st.NextLogin = loginHash([]byte(newLogin))
+			if err := writeJSON(statePath(e.state, e.cfg), st); err != nil {
+				t.Fatal(err)
+			}
+			if renamed {
+				e.setLogin(newLogin)
+			}
+			r := e.rotator()
+			r.Step(context.Background(), e.rows())
+			k := e.core.keys()
+			want, keep := "DELETE /leases/new", "old"
+			if renamed {
+				want, keep = "DELETE /leases/old", "new"
+			}
+			if len(k) == 0 || k[0] != want {
+				t.Fatalf("calls %v", k)
+			}
+			if got := e.state0(); got.Lease == nil || got.Lease.CredentialID != keep || got.Next != nil {
+				t.Fatalf("state %+v", got)
+			}
+		})
+	}
+}

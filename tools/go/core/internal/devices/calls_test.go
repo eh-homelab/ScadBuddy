@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -396,6 +397,69 @@ func TestWriteTooLargeToApproveRefused(t *testing.T) {
 		`{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"`+text+`"}]}}`), 202)
 }
 
+// A call goes to its device in one device.call_requested event, which bus.Publish would drop
+// past bus.PayloadMax. So args that would not fit in it are refused with 422 before a call
+// is made, never accepted with a 202 the device then never hears.
+func TestCallArgsMustFitTheEvent(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	sock := h.pods[0].device(d)
+	write := func(text string) answer {
+		return h.do("POST", "/api/v1/devices/"+d.id+"/calls", me,
+			`{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"`+text+`"}]}}`)
+	}
+	for name, text := range map[string]string{
+		"args near the body's limit": strings.Repeat("x", 3900),
+		// The parsed form is what is sent. Go's encoding/json writes each '<' as a six-byte
+		// escape (a backslash, then u003c), so 700 bytes posted are 4200 sent.
+		"args that grow when parsed": strings.Repeat("<", 700),
+	} {
+		got := write(text)
+		expectStatus(t, got, 422)
+		if got.body["reason"] != "args_too_large" {
+			t.Errorf("%s: %s", name, got.raw)
+		}
+	}
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_requested'`), 0)
+	// The largest that fits reaches the device whole.
+	got := write(strings.Repeat("x", 3000))
+	expectStatus(t, got, 202)
+	sent := requestedOn(t, sock, got.body["call_id"].(string))["args"].(map[string]any)
+	expect(t, sent["records"].([]any)[0].(map[string]any)["text"], any(strings.Repeat("x", 3000)))
+}
+
+// A posted event's data is at most 1 KiB, which keeps the whole event under bus.PayloadMax:
+// the largest data a device may post is logged whole, never dropped by bus.Publish.
+func TestEventDataCapFitsTheEvent(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	call := h.start(me, d, `{"method":"nfc.read"}`)
+	data := func(n int) string {
+		// {"a":"…","b":"…"} with n bytes in all: two keys, and text that is not ASCII. "a"
+		// holds 100 U+2028 LINE SEPARATOR runes, 3 bytes each in UTF-8.
+		head := `{"a":"` + strings.Repeat(string(rune(0x2028)), 100) + `","b":"`
+		return head + strings.Repeat("y", n-len(head)-2) + `"}`
+	}
+	expect(t, len(data(eventDataMax)), eventDataMax)
+	expectStatus(t, h.post(d, call, "events", `{"events":[{"kind":"tag_found","data":`+data(eventDataMax+1)+`}]}`), 422)
+	expectStatus(t, h.post(d, call, "events", `{"events":[{"kind":"tag_found","data":`+data(eventDataMax)+`},
+		{"kind":"tag_progress","data":`+data(eventDataMax)+`}]}`), 204)
+	v := h.view(me, call)
+	expect(t, strings.Join(kinds(v), ","), "device.call_requested,device.tag_found,device.tag_progress")
+	var want map[string]any
+	if err := json.Unmarshal([]byte(data(eventDataMax)), &want); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range v.body["events"].([]any)[1:] {
+		got := e.(map[string]any)["data"].(map[string]any)
+		expect(t, got["a"], want["a"])
+		expect(t, got["b"], want["b"])
+	}
+}
+
 // An approval shows a URI's scheme and host in full, the host in punycode, and cuts only
 // the rest.
 func TestAnApprovalShowsTheHostInPunycode(t *testing.T) {
@@ -411,6 +475,25 @@ func TestAnApprovalShowsTheHostInPunycode(t *testing.T) {
 	expect(t, shown, `nfc.write on "Pixel": 1 record; 1. url "https://xn--bcher-kva.example:8443/`+strings.Repeat("p", 79)+`…"`)
 }
 
+// A call goes only to a phone in front: one only listening behind is 409 offline.
+func TestAPhoneBehindIsNotOnlineForCalls(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	h.clock.add(2 * time.Minute)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":false}`), 204)
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+	expectStatus(t, got, 409)
+	expect(t, got.body["error"], any("offline"))
+	if online, _ := h.store.Online(context.Background(), d.id); online {
+		t.Fatal("a phone behind is online for calls")
+	}
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	got = h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+	if got.status != 200 && got.status != 202 {
+		t.Fatalf("a call to a phone in front: %d %s", got.status, got.raw)
+	}
+}
+
 // Args under the table's 4 KiB whose device.call_requested event is over the bus's
 // PayloadMax are refused: bus.Publish would drop the event, and the call would be lost.
 func TestCallArgsTooLargeForTheBus(t *testing.T) {
@@ -422,7 +505,7 @@ func TestCallArgsTooLargeForTheBus(t *testing.T) {
 		t.Fatalf("the args are %d bytes, want under %d", len(args), argsMax)
 	}
 	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", me, `{"method":"nfc.write","args":`+args+`}`)
-	expectStatus(t, got, 413)
+	expectStatus(t, got, 422)
 	expect(t, got.body["reason"], any("args_too_large"))
 	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
 	// The check comes before the publish: no event of the call was logged.

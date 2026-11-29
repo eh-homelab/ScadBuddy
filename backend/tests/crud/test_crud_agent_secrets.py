@@ -1238,11 +1238,17 @@ def test_the_agent_still_uses_a_shared_row(agent: Agent, tables: PgPool) -> None
     assert _secrets(tables)[shared["id"]] == API_KEY + "b"
 
 
-def test_the_agents_cooldown_of_a_shared_row_with_no_until_ends(tables: PgPool) -> None:
+def test_the_agents_cooldown_of_a_shared_row_with_no_until_ends(
+    agent: Agent, tables: PgPool
+) -> None:
     """The store takes a cooling_down with no until (the route refuses one). On a row whose
-    scope is both, the agent's caller's cooldown still ends within the hour (#8640)."""
+    scope is both, the agent's caller's cooldown gets the hour. On the agent's own row, the
+    NULL fails ai_credentials_cooldown_check (#8640)."""
     shared = _fleet(tables, {"kind": "anthropic_api_key", "secret": API_KEY + "n", "scope": "both"})
+    own = _created(agent, {"kind": "anthropic_api_key", "secret": API_KEY})
     event = store.Event(kind="cooling_down", reason="429")
+    with pytest.raises(psycopg.errors.CheckViolation), tables.connection() as conn:
+        store.record_event(conn, own["id"], 0, event, agent=True)
     with tables.connection() as conn:
         recorded = store.record_event(conn, shared["id"], 0, event, agent=True)
         found = conn.execute(

@@ -730,7 +730,9 @@ class Settings(BaseSettings):
     core_crud_url: str | None = None
     # SCADBUDDY_CAMERA_EDGE_WHEP_URL (camera live view): the live edge's cluster-internal
     # WHEP URL (MediaMTX's WebRTC port, :8889), which the API proxies the browser's WHEP to.
-    # SCADBUDDY_CAMERA_EDGE_HLS_URL: its LL-HLS URL (:8888). The edge's read user,
+    # SCADBUDDY_CAMERA_EDGE_HLS_URL: its LL-HLS URL (:8888). Each is a comma list with one
+    # URL per edge pod, the same pods in the same order (`camera_edges`, #8713): the proxy
+    # sends each printer to one of them (`api/camera.py` `edge_order`). The edge's read user,
     # SCADBUDDY_CAMERA_EDGE_READ_USER and _PASS, goes on every proxied call as HTTP Basic
     # auth. Unless all four are set, there is no live view.
     camera_edge_whep_url: str | None = None
@@ -769,11 +771,30 @@ class Settings(BaseSettings):
     def _camera_edge_urls_are_http(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None or not value.strip():
             return None
-        parts = urlsplit(value)
-        if parts.scheme not in {"http", "https"} or not parts.netloc:
-            name = f"SCADBUDDY_{str(info.field_name).upper()}"
-            raise ValueError(f"{name} must be an http(s) URL, not {value!r}")
+        for url in value.split(","):
+            parts = urlsplit(url.strip())
+            if parts.scheme not in {"http", "https"} or not parts.netloc:
+                name = f"SCADBUDDY_{str(info.field_name).upper()}"
+                raise ValueError(f"{name} must be a comma list of http(s) URLs, not {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def _camera_edges_pair(self) -> Settings:
+        whep, hls = self.camera_edges(hls=False), self.camera_edges(hls=True)
+        if whep and hls and len(whep) != len(hls):
+            raise ValueError(
+                "SCADBUDDY_CAMERA_EDGE_WHEP_URL and SCADBUDDY_CAMERA_EDGE_HLS_URL must name the"
+                f" same edge pods, one URL each: {len(whep)} WHEP URLs, {len(hls)} HLS URLs"
+            )
+        return self
+
+    def camera_edges(self, *, hls: bool) -> tuple[str, ...]:
+        """The live edge pods' HLS or WHEP URLs, in order, with no trailing ``/``; none when
+        unset. Entry ``n`` of both lists is the same pod."""
+        value = self.camera_edge_hls_url if hls else self.camera_edge_whep_url
+        if value is None:
+            return ()
+        return tuple(url.strip().rstrip("/") for url in value.split(","))
 
     @field_validator("camera_edge_read_user")
     @classmethod
@@ -1200,12 +1221,13 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             " deployment runs the `scadbuddy-print` worker."
         ),
         "camera_edge_whep_url": (
-            "Where the API reaches the live camera edge's WHEP port inside the cluster: the"
-            " deployment's Service. Unset, the camera dialog offers no live view."
+            "Where the API reaches the live camera edge's WHEP port inside the cluster: one"
+            " URL per edge pod, which the deployment names. Unset, the camera dialog offers"
+            " no live view."
         ),
         "camera_edge_hls_url": (
-            "The live camera edge's LL-HLS port inside the cluster, beside its WHEP URL: the"
-            " deployment's Service."
+            "The live camera edge's LL-HLS port inside the cluster, beside its WHEP URL: one"
+            " URL per edge pod, in the same order."
         ),
         "camera_edge_read_user": (
             "The live camera edge's read user, which the edge's own pod is given too; the"
