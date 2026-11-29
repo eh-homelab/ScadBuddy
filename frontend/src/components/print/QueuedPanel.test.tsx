@@ -252,7 +252,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, queue_place: queuePlace },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, waiting_for_trays: false, queue_place: queuePlace },
     })
     const { rerender } = render(
       <MemoryRouter>
