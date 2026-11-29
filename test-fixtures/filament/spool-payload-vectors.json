@@ -1,5 +1,5 @@
 {
-  "comment": "#8648: a spool label's QR payload. frontend/src/components/filament/spoolPayloadVectors.test.ts checks labelSheet.ts spoolPayload against this file, and backend/tests/filament/test_spool_payload_vectors.py checks labels.py spool_payload, so the browser's label sheet and the labels file (POST /filament/labels, PDF and PNG) write the same payload. A case gives the label base (null for none), the spool's id and number, and the payload: <base>/x/S-<n>, or scadbuddy:spool:<id> with no base or an address over 84 bytes.",
+  "comment": "#8648: a spool label's QR payload. frontend/src/components/filament/spoolPayloadVectors.test.ts checks labelSheet.ts spoolPayload against this file, and backend/tests/filament/test_spool_payload_vectors.py checks labels.py spool_payload, so the browser's label sheet and the labels file (POST /filament/labels, PDF and PNG) write the same payload. A case gives the label base (null or empty for none), the spool's id and number, and the payload: <base>/x/S-<n>, or scadbuddy:spool:<id> with no base, an empty base or an address over 84 bytes.",
   "cases": [
     {
       "name": "a base gives the address of the spool code",
@@ -18,6 +18,13 @@
     {
       "name": "no base keeps the old payload",
       "base": null,
+      "id": "0b7f6a3e-2c1d-4e5f-8a9b-0c1d2e3f4a5b",
+      "number": 36,
+      "payload": "scadbuddy:spool:0b7f6a3e-2c1d-4e5f-8a9b-0c1d2e3f4a5b"
+    },
+    {
+      "name": "an empty base keeps the old payload",
+      "base": "",
       "id": "0b7f6a3e-2c1d-4e5f-8a9b-0c1d2e3f4a5b",
       "number": 36,
       "payload": "scadbuddy:spool:0b7f6a3e-2c1d-4e5f-8a9b-0c1d2e3f4a5b"
