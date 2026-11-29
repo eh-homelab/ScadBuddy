@@ -91,33 +91,38 @@ type Swept struct {
 	Holds int64 `json:"holds"`
 }
 
-// sweepBatch deletes at most $2 calls that ended before $1 (or are still open with a deadline
-// before $1), their reads and their holds. A call another transaction holds locked (one being
-// ended now) is skipped: the next sweep takes it. The reads CTE counts the reads in the
-// statement's snapshot on purpose: the reads go by the call's ON DELETE CASCADE, which no
-// RETURNING can see, and a read that waits for a consumer's FOR SHARE lock is still deleted
-// and counted. The kept CTE writes each tag read's hold of its device read's blob, as
-// (tag_read, <tag read id>; the holder kind of internal/tagreads, which imports this package),
-// in case the row has none: one written before the migration's insert triggers, which hold
-// the blob of every tag read inserted since, from any writer. The named CTE fills such a row's empty device_blob_key, which the keep trigger
-// allows once. A tag read that holds and names the blob already is not changed. The locked CTE
-// takes the reads' row locks first, before kept and named touch blob_refs or a tag read: a
-// consumer takes FOR SHARE on the read before it writes those rows, so both lock in the same
-// order, and a consumer's second post cannot deadlock with the sweep.
-const sweepBatch = `WITH old AS (
-	SELECT id FROM device_calls
+// A batch is three statements in one transaction, so its locks come in a set order.
+//
+// lockCalls picks at most $2 calls that ended before $1 (or are still open with a deadline
+// before $1) and locks them. A call another transaction holds locked (one being ended now) is
+// skipped: the next sweep takes it.
+const lockCalls = `SELECT coalesce(array_agg(id::text), '{}') FROM (SELECT id FROM device_calls
 	WHERE (ended_at IS NOT NULL AND ended_at < $1) OR (outcome IS NULL AND deadline < $1)
-	ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED),
-locked AS (SELECT id, blob_key FROM device_reads WHERE call_id IN (SELECT id FROM old) FOR UPDATE),
-reads AS (SELECT count(*) AS n FROM device_reads WHERE call_id IN (SELECT id FROM old)),
+	ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED) old`
+
+// lockReads then locks those calls' reads, in full, before the sweep writes a hold or a tag
+// read: a consumer takes FOR SHARE on the read before it writes those rows, so both lock in the
+// same order, and a consumer cannot deadlock with the sweep.
+const lockReads = `SELECT id FROM device_reads WHERE call_id = ANY($1::text[]::uuid[]) FOR UPDATE`
+
+// sweepBatch then deletes the calls $1, their reads and their holds. The reads CTE counts the
+// reads on purpose: they go by the call's ON DELETE CASCADE, which no RETURNING can see. The
+// kept CTE writes each tag read's hold of its device read's blob, as (tag_read, <tag read id>;
+// the holder kind of internal/tagreads, which imports this package), in case the row has none:
+// one written before the migration's insert triggers, which hold the blob of every tag read
+// inserted since, from any writer. The named CTE fills such a row's empty device_blob_key,
+// which the keep trigger allows once. A tag read that holds and names the blob already is not
+// changed.
+const sweepBatch = `WITH reads AS (SELECT count(*) AS n FROM device_reads WHERE call_id = ANY($1::text[]::uuid[])),
 kept AS (INSERT INTO blob_refs (key, holder_kind, holder_id)
 	SELECT r.blob_key, 'tag_read', t.id::text FROM filament_tag_reads t
-	JOIN locked r ON r.id = t.device_read_id ON CONFLICT DO NOTHING RETURNING 1),
-named AS (UPDATE filament_tag_reads t SET device_blob_key = r.blob_key FROM locked r
-	WHERE r.id = t.device_read_id AND t.device_blob_key IS NULL RETURNING 1),
+	JOIN device_reads r ON r.id = t.device_read_id WHERE r.call_id = ANY($1::text[]::uuid[])
+	ON CONFLICT DO NOTHING RETURNING 1),
+named AS (UPDATE filament_tag_reads t SET device_blob_key = r.blob_key FROM device_reads r
+	WHERE r.id = t.device_read_id AND r.call_id = ANY($1::text[]::uuid[]) AND t.device_blob_key IS NULL RETURNING 1),
 holds AS (DELETE FROM blob_refs WHERE holder_kind = '` + Holder + `'
-	AND holder_id IN (SELECT id::text FROM old) RETURNING 1),
-calls AS (DELETE FROM device_calls WHERE id IN (SELECT id FROM old) RETURNING 1)
+	AND holder_id = ANY($1::text[]) RETURNING 1),
+calls AS (DELETE FROM device_calls WHERE id = ANY($1::text[]::uuid[]) RETURNING 1)
 SELECT (SELECT count(*) FROM calls), (SELECT n FROM reads), (SELECT count(*) FROM holds)`
 
 // Sweep deletes every call older than the retention, a batch per transaction, until a batch
@@ -219,7 +224,15 @@ func (r *CallRetention) batch(ctx context.Context, cutoff time.Time, size int, t
 			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL lock_timeout = %d", batchLockWait.Milliseconds())); err != nil {
 				return err
 			}
-			return tx.QueryRow(ctx, sweepBatch, cutoff, size).Scan(&got.Calls, &got.Reads, &got.Holds)
+			got = Swept{}
+			var ids []string
+			if err := tx.QueryRow(ctx, lockCalls, cutoff, size).Scan(&ids); err != nil || len(ids) == 0 {
+				return err
+			}
+			if _, err := tx.Exec(ctx, lockReads, ids); err != nil {
+				return err
+			}
+			return tx.QueryRow(ctx, sweepBatch, ids).Scan(&got.Calls, &got.Reads, &got.Holds)
 		})
 		var pg *pgconn.PgError
 		if errors.As(err, &pg) && (pg.Code == "40P01" || pg.Code == "40001" || pg.Code == "55P03") {
@@ -234,6 +247,12 @@ func (r *CallRetention) batch(ctx context.Context, cutoff time.Time, size int, t
 func (r *CallRetention) Activity(ctx context.Context) (Swept, error) {
 	got, err := r.Sweep(ctx)
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// A large backlog can outlast one attempt; its committed batches stand, and the
+			// next attempt goes on from there.
+			slog.WarnContext(ctx, "a device retention attempt ended on its deadline; the next attempt goes on",
+				"calls", got.Calls, "reads", got.Reads, "holds", got.Holds)
+		}
 		return got, err
 	}
 	if got.Calls > 0 {
