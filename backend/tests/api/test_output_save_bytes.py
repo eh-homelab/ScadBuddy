@@ -29,6 +29,7 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.print_library.component import PRINT_LIBRARY
+from scadbuddy.print_library.filing import file_output
 from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.print_library.store import NativeFile
 from scadbuddy.store.content_models import StoreFullError
@@ -313,11 +314,21 @@ def test_a_quote_saved_again_after_a_move_files_no_second_copy(
         return row
 
     monkeypatch.setattr(native, "stage", recorded)
+    # #8939: the skip is `announce_and_file`'s own `rows_for_output` guard, not
+    # `file_output`'s check: `file_output` is never reached.
+    filings: list[object] = []
+
+    async def filing(*args: Any, **kwargs: Any) -> object:
+        filings.append(args)
+        return await file_output(*args, **kwargs)
+
+    monkeypatch.setattr("scadbuddy.library.output_operations.file_output", filing)
 
     again = client.portal.call(kind.run, body, {})
 
     assert again["id"] == first["id"]
     assert staged == []
+    assert filings == []
     assert [row.id for row in native.rows.rows_for_output(first["id"])] == [filed.id]
     assert native.rows.files(filed.folder_id) == []
     moved = native.rows.file(filed.id)
