@@ -2754,19 +2754,32 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   checks all three. `deploy.reusable.yml` pins the recorder and the edge in eh-homelab/clusters
   `applications/scadbuddy-camera/` to each build's `sha-<7>@sha256:<digest>` (#7997), both
   containers of each. It never moves the relay. The relay's pin moves by hand, in a reviewed
-  clusters PR, only when the relay's code or MediaMTX changes (spec §6.1): each relay restart
-  is a gap of about 10 to 30 s in every printer's recording (the spec's estimate, §6.9).
+  clusters PR, only when the relay's code or MediaMTX changes (spec §6.1): a restart of the
+  relay that leads moves the lease (below), a short gap in every printer's recording (the
+  standby's next lease call, 2 s, plus the printer's RTSPS reconnect; not measured on prod).
 - **Two containers per pod.** Each pod runs its image twice: MediaMTX
   (`args: [mediamtx, /etc/mediamtx/mediamtx.yml]`) and the controller (the default command,
   `python -m scadbuddy.camera.relay`, `.recorder` or `.edge`). The controller
   drives MediaMTX's control API on `127.0.0.1:9997`, and MediaMTX's hooks run `curl` against
   the controller on `127.0.0.1:9091`, so the two must share the pod. The control API and the
   metrics (`127.0.0.1:9998`) listen on localhost only (`deploy/camera/*.yml`).
-- **`scadbuddy-camera-relay`.** One replica, strategy `Recreate`, on the node pool that
-  reaches the printer LAN (spec §6.8). ServiceAccount `scadbuddy-camera-relay` (CRUD caller
+- **`scadbuddy-camera-relay`.** Three replicas (#8717), on the node pool that reaches the
+  printer LAN (spec §6.8). ServiceAccount `scadbuddy-camera-relay` (CRUD caller
   `camera-relay`, `auth/exchange.py` `SERVICE_ACCOUNTS`). A Service on port 8554 (RTSP)
-  for the recorders. It is the only part that holds printers' access codes, in memory only;
-  it gives them to MediaMTX through the control API, never through a file.
+  for the recorders, the edge and Bambuddy. Each printer still has one camera client: one
+  relay holds the relay lease (core's `POST …/crud/camera-relay/lease`, area `relay-lease`,
+  `tools/go/core/internal/camerarelay`, table `camera_relay_leases`, 20 s) and is the only one
+  that reads the access codes and pulls the printers, reports feed states and exports
+  `scadbuddy_camera_relay_pulling`. Each other relay puts one regex path that reads the
+  leader's pod (its IP from the lease) on 8554 on demand with the relay read user, so any
+  relay the Service picks serves every printer. A leader whose last answered lease call was
+  sent 15 s ago, or that lost the lease, deletes its pulls first, even while a reconcile holds
+  the relay's lock; on SIGTERM it deletes them, then releases the lease (`camera/relay.py`
+  `Leadership`). So the relays may roll
+  (`RollingUpdate`) and need relay-to-relay 8554 in their NetworkPolicy, and core needs
+  `relay-lease` in `SCADBUDDY_CORE_AREAS`: without it the lease call fails, and no relay
+  leads or gets ready. The leader holds the printers' access codes, in memory only; it gives
+  them to MediaMTX through the control API, never through a file. A standby reads no code.
 - **`scadbuddy-camera-recorder`.** Three replicas with pod anti-affinity, so one node's loss
   leaves the standbys. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
   readiness probe below and `minReadySeconds: 30`, and keep a PodDisruptionBudget with
@@ -2781,8 +2794,12 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
 - **The three environment sets.**
   - Relay controller: `SCADBUDDY_API_INTERNAL_URL`, `SCADBUDDY_SERVICE_TOKEN_FILE` (a projected
     ServiceAccount token, audience `scadbuddy`; or `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`
-    outside Kubernetes), `SCADBUDDY_LOG_LEVEL`, and `SCADBUDDY_CAMERA_MEDIAMTX_API_URL`
-    (default `http://127.0.0.1:9997`) (`camera/settings.py` `RelaySettings`).
+    outside Kubernetes), `SCADBUDDY_LOG_LEVEL`, `SCADBUDDY_CAMERA_MEDIAMTX_API_URL`
+    (default `http://127.0.0.1:9997`), and for the lease (#8717) `SCADBUDDY_CAMERA_RELAY_POD_IP`
+    (required: the downward API's `status.podIP`), `SCADBUDDY_CAMERA_RELAY_NAME` (default: the
+    pod's hostname), `SCADBUDDY_CAMERA_RELAY_READ_USER` and `SCADBUDDY_CAMERA_RELAY_READ_PASS`
+    (the relay read secret, which a standby's MediaMTX reads the leader with)
+    (`camera/settings.py` `RelaySettings`).
   - Recorder controller: the same, plus `SCADBUDDY_CAMERA_S3_ENDPOINT`,
     `SCADBUDDY_CAMERA_S3_BUCKET`, `SCADBUDDY_CAMERA_S3_PREFIX`,
     `SCADBUDDY_CAMERA_S3_ACCESS_KEY`, `SCADBUDDY_CAMERA_S3_SECRET_KEY` (the bucket's camera
@@ -2900,7 +2917,9 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   exits 2. Later, each lease call adds a sample: while the offset is more than 2 s,
   `/healthz` answers 503 and every feed report carries an `error` that names it.
 - **Metrics.** `/metrics` on each controller's 9090: the relay's
-  `scadbuddy_camera_relay_pulling` and `scadbuddy_camera_relay_reconnects_total`, the
+  `scadbuddy_camera_relay_pulling` and `scadbuddy_camera_relay_reconnects_total` (the leader's
+  only: a standby exports no per-printer series) and `scadbuddy_camera_relay_leading` (1 on
+  the relay that holds the lease), the
   recorders' `scadbuddy_camera_segments_indexed_total`, `_upload_lag_seconds`,
   `_backlog_bytes`, `_leader` and `_last_segment_age_seconds`, and the edge's
   `scadbuddy_camera_viewers` (MediaMTX readers of each printer's live path: one per WebRTC

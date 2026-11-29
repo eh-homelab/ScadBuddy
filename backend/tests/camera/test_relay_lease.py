@@ -1,0 +1,415 @@
+"""The relay lease (#8717): one relay pulls the printers; the others read it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from prometheus_client import REGISTRY
+from pydantic import SecretStr
+
+from scadbuddy.auth.service_credentials import ServiceAuth
+from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError
+from scadbuddy.camera.relay import (
+    LEASE,
+    STANDBY_PATH,
+    Leadership,
+    Relay,
+    leader_source,
+)
+from scadbuddy.crud.client import CrudClient, CrudUnavailableError
+from tests.camera.support import FakeMtx, Token
+from tests.camera.test_relay import CRUD, FakeApi, source
+
+P1 = "5d0c8f1e-0000-4000-8000-0000000071aa"
+P2 = "5d0c8f1e-0000-4000-8000-0000000071bb"
+
+
+class LeaseApi(FakeApi):
+    """`FakeApi` with core's lease: one holder, no expiry unless a test clears it."""
+
+    def __init__(self, sources: list[dict[str, Any]]) -> None:
+        super().__init__(sources)
+        self.holder: tuple[str, str] | None = None
+        self.lease_calls: list[str] = []
+        #: The next lease calls that answer 503.
+        self.lease_failures = 0
+        #: While set, a lease call waits for it.
+        self.lease_gate: asyncio.Event | None = None
+        self.printer_reads = 0
+        #: What a release sees, by `on_release`, when it lands.
+        self.on_release: Callable[[], set[str]] | None = None
+        self.paths_at_release: list[set[str]] = []
+
+    async def answer(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == LEASE:
+            body = json.loads(request.content)
+            self.lease_calls.append(body["action"])
+            if self.lease_gate is not None:
+                await self.lease_gate.wait()
+            if self.lease_failures > 0:
+                self.lease_failures -= 1
+                return httpx.Response(503, headers=CRUD, json={"detail": "down"})
+            me = (body["holder"], body["address"])
+            held = False
+            if body["action"] == "release":
+                if self.on_release is not None:
+                    self.paths_at_release.append(self.on_release())
+                if self.holder is not None and self.holder[0] == me[0]:
+                    self.holder = None
+            elif self.holder is None or self.holder[0] == me[0]:
+                self.holder, held = me, True
+            who, where = self.holder or (None, None)
+            return httpx.Response(
+                200, headers=CRUD, json={"held": held, "holder": who, "address": where}
+            )
+        if path.endswith("/printers") or "/printers/" in path:
+            self.printer_reads += 1
+        return self.handle(request)
+
+    def client(self) -> CrudClient:
+        return CrudClient(
+            "http://api",
+            "camera-relay",
+            ServiceAuth(Token()),
+            transport=httpx.MockTransport(self.answer),
+            unavailable_budget=0.0,
+        )
+
+
+def standby_relay(api: LeaseApi, mtx: FakeMtx) -> Relay:
+    return Relay(
+        api.client(),
+        mtx.client(),
+        retry_min=0.01,
+        retry_max=0.02,
+        leading=False,
+        leader_source=lambda address: leader_source(address, "reader", SecretStr("pw")),
+    )
+
+
+def series(name: str, **labels: str) -> float | None:
+    return REGISTRY.get_sample_value(name, labels)
+
+
+def test_the_leader_source_reads_every_path_of_the_leader() -> None:
+    assert leader_source("10.42.5.102", "reader", SecretStr("p@ss")) == (
+        "rtsp://reader:p%40ss@10.42.5.102:8554/$G1"
+    )
+    assert (
+        leader_source("fd00::7", "reader", SecretStr("pw")) == "rtsp://reader:pw@[fd00::7]:8554/$G1"
+    )
+
+
+async def test_the_relay_that_holds_the_lease_pulls_and_the_other_reads_it() -> None:
+    api = LeaseApi([source(P1), source(P2)])
+    mtx_a, mtx_b = FakeMtx(), FakeMtx()
+    a, b = standby_relay(api, mtx_a), standby_relay(api, mtx_b)
+    lease_a = Leadership(api.client(), a, "relay-a", "10.42.5.102")
+    lease_b = Leadership(api.client(), b, "relay-b", "10.42.6.7")
+    await lease_a.step()
+    reads = api.printer_reads
+    await lease_b.step()
+    assert a.leading() and not b.leading()
+    assert set(mtx_a.paths) == {P1, P2}
+    assert mtx_a.paths[P1]["source"].startswith("rtsps://bblp:")
+    # The standby holds one path, from the leader, on demand, and read no printer or code.
+    assert mtx_b.paths == {
+        STANDBY_PATH: {"source": "rtsp://reader:pw@10.42.5.102:8554/$G1", "sourceOnDemand": True}
+    }
+    assert api.printer_reads == reads
+    assert a.ready() and b.ready()
+    assert b.wanted() == set()
+    await a.flushed()
+    assert api.states(P1) == ["retrying"]
+    await b.aclose()
+    await a.aclose()
+
+
+async def test_a_standby_ignores_the_change_stream_and_the_hooks() -> None:
+    api = LeaseApi([source(P1)])
+    api.holder = ("relay-a", "10.0.0.1")
+    mtx = FakeMtx()
+    b = standby_relay(api, mtx)
+    await Leadership(api.client(), b, "relay-b", "10.0.0.2").step()
+    await b.reconcile_all()
+    await b.reconcile(P1)
+    await b.restart(P1)
+    await b.on_hook(P1, "ready")
+    await b.check_silence(0.0)
+    assert set(mtx.paths) == {STANDBY_PATH}
+    assert api.printer_reads == 0
+    assert api.feeds == []
+    await b.aclose()
+
+
+async def test_a_leader_that_loses_the_lease_stops_pulling_and_reports_nothing() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+    await a.on_hook(P1, "ready")
+    await a.flushed()
+    assert series("scadbuddy_camera_relay_pulling", printer=P1) == 1
+    assert series("scadbuddy_camera_relay_leading") == 1
+    posted = len(api.feeds)
+    # Another relay took the lease (it expired while this one could not reach the API).
+    api.holder = ("relay-b", "10.0.0.2")
+    await lease.step()
+    assert not a.leading()
+    assert set(mtx.paths) == {STANDBY_PATH}
+    assert mtx.paths[STANDBY_PATH]["source"].endswith("@10.0.0.2:8554/$G1")
+    # No per-printer series and no feed report from a standby: the leader's stand.
+    assert series("scadbuddy_camera_relay_pulling", printer=P1) is None
+    assert series("scadbuddy_camera_relay_leading") == 0
+    await a.flushed()
+    assert len(api.feeds) == posted
+    # A late hook of the deleted pull reports nothing either.
+    await a.on_hook(P1, "not_ready")
+    await a.flushed()
+    assert len(api.feeds) == posted
+    await a.aclose()
+
+
+async def test_the_new_leader_drops_its_standby_path_before_it_pulls() -> None:
+    api = LeaseApi([source(P1)])
+    api.holder = ("relay-a", "10.0.0.1")
+    mtx = FakeMtx()
+    b = standby_relay(api, mtx)
+    lease = Leadership(api.client(), b, "relay-b", "10.0.0.2")
+    await lease.step()
+    assert set(mtx.paths) == {STANDBY_PATH}
+    api.holder = None
+    await lease.step()
+    assert b.leading()
+    assert set(mtx.paths) == {P1}
+    deleted = mtx.calls.index(("delete", STANDBY_PATH))
+    assert deleted < mtx.calls.index(("add", P1))
+    await b.aclose()
+
+
+async def test_a_leader_that_cannot_reach_the_api_stops_at_lead_for() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, clock=lambda: now[0])
+    await lease.step()
+    assert a.leading()
+    api.lease_failures = 100
+    now[0] = 114.0
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    # 14 s after the last held answer was sent: it still leads.
+    assert a.leading() and P1 in mtx.paths
+    # At 15 s the call gets no time at all: it is cut, and the relay stops pulling.
+    now[0] = 115.0
+    with pytest.raises(TimeoutError):
+        await lease.step()
+    assert not a.leading()
+    assert mtx.paths == {}
+    assert not a.ready()
+    await a.aclose()
+
+
+async def test_a_lease_call_that_hangs_is_cut_at_lead_for() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    await lease.step()
+    api.lease_gate = asyncio.Event()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(lease.step(), 2.0)
+    assert not a.leading()
+    assert mtx.paths == {}
+    await a.aclose()
+
+
+async def test_a_standby_whose_call_fails_keeps_its_leader() -> None:
+    api = LeaseApi([])
+    api.holder = ("relay-a", "10.0.0.1")
+    mtx = FakeMtx()
+    b = standby_relay(api, mtx)
+    lease = Leadership(api.client(), b, "relay-b", "10.0.0.2")
+    await lease.step()
+    api.lease_failures = 1
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert b.ready() and set(mtx.paths) == {STANDBY_PATH}
+    await b.aclose()
+
+
+async def test_a_standby_follows_a_new_leader_and_drops_a_pull_it_finds() -> None:
+    api = LeaseApi([])
+    api.holder = ("relay-a", "10.0.0.1")
+    # A controller restart that lost the lease finds its MediaMTX still pulling P1.
+    mtx = FakeMtx({P1: {"source": "rtsps://bblp:x@10.0.0.5:322/streaming/live/1"}})
+    b = standby_relay(api, mtx)
+    lease = Leadership(api.client(), b, "relay-b", "10.0.0.2")
+    await lease.step()
+    assert set(mtx.paths) == {STANDBY_PATH}
+    api.holder = ("relay-c", "10.0.0.3")
+    await lease.step()
+    assert mtx.paths[STANDBY_PATH]["source"].endswith("@10.0.0.3:8554/$G1")
+    await b.aclose()
+
+
+async def test_an_address_that_is_no_ip_names_no_leader() -> None:
+    api = LeaseApi([])
+    api.holder = ("relay-a", "rtsp://evil/")
+    mtx = FakeMtx()
+    b = standby_relay(api, mtx)
+    await Leadership(api.client(), b, "relay-b", "10.0.0.2").step()
+    assert mtx.paths == {}
+    assert not b.ready()
+    await b.aclose()
+
+
+async def test_release_deletes_the_pulls_before_it_gives_the_lease_up() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+    assert P1 in mtx.paths
+    api.on_release = lambda: set(mtx.paths)
+    await lease.release()
+    assert api.paths_at_release == [set()]
+    assert api.holder is None
+    await a.aclose()
+
+
+async def test_a_lead_blocked_on_the_relay_lock_stops_at_lead_for() -> None:
+    # The review of #8727: a reconcile that waits on the API holds the lock; a lead that
+    # waits for it must not outlive the lease.
+    api = LeaseApi([source(P1)])
+    # A controller restart that took the lease finds its MediaMTX still pulling P1.
+    mtx = FakeMtx({P1: {"source": "rtsps://bblp:x@10.0.0.5:322/streaming/live/1"}})
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    await a._lock.acquire()
+    step = asyncio.create_task(lease.step())
+    for _ in range(100):
+        await asyncio.sleep(0.02)
+        if P1 not in mtx.paths:
+            break
+    # The lock is still held, and by `LEAD_FOR` the relay leads nothing.
+    assert not step.done()
+    assert not a.leading()
+    assert P1 not in mtx.paths
+    a._lock.release()
+    with pytest.raises(TimeoutError):
+        await step
+    assert mtx.paths == {}
+    await a.aclose()
+
+
+async def test_a_synced_leader_renews_while_a_reconcile_holds_the_lock() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=0.3)
+    await lease.step()
+    async with a._lock:
+        await asyncio.wait_for(lease.step(), 1.0)
+    assert a.leading() and P1 in mtx.paths
+    await a.aclose()
+
+
+async def test_a_failing_step_on_a_standby_deletes_a_stray_pull() -> None:
+    api = LeaseApi([])
+    api.holder = ("relay-a", "10.0.0.1")
+    mtx = FakeMtx()
+    b = standby_relay(api, mtx)
+    lease = Leadership(api.client(), b, "relay-b", "10.0.0.2")
+    await lease.step()
+    # A put that passed its lead check landed after `follow` deleted the paths.
+    mtx.paths[P1] = {"source": "rtsps://bblp:x@10.0.0.5:322/streaming/live/1"}
+    api.lease_failures = 1
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert set(mtx.paths) == {STANDBY_PATH}
+    await b.aclose()
+
+
+async def test_release_keeps_the_lease_when_the_pulls_are_not_deleted() -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+    mtx.fail = True
+    with pytest.raises(MediaMtxError):
+        await lease.release()
+    assert "release" not in api.lease_calls
+    assert api.holder == ("relay-a", "10.0.0.1")
+    await a.aclose()
+
+
+async def test_release_gives_the_lease_up_when_mediamtx_has_exited() -> None:
+    # The kubelet stops MediaMTX and the controller together; MediaMTX may go first.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    gone = [False]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if gone[0]:
+            raise httpx.ConnectError("refused", request=request)
+        return mtx.handle(request)
+
+    a = Relay(
+        api.client(),
+        MediaMtx("http://mtx", transport=httpx.MockTransport(handle)),
+        leading=False,
+        leader_source=lambda address: leader_source(address, "reader", SecretStr("pw")),
+    )
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+    gone[0] = True
+    await lease.release()
+    assert api.lease_calls[-1] == "release"
+    assert api.holder is None
+    await a.aclose()
+
+
+async def test_a_timeout_inside_lead_is_not_the_lead_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+
+    async def lead() -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(a, "lead", lead)
+    with pytest.raises(TimeoutError):
+        await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    await a.aclose()
+
+
+async def test_the_keeper_steps_again_at_the_lead_deadline() -> None:
+    # A fast failing call at 14 s must not leave the leader pulling until the next tick.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, clock=lambda: now[0])
+    assert lease.next_wait(2.0) == 2.0
+    await lease.step()
+    assert lease.next_wait(2.0) == 2.0
+    now[0] = 114.0
+    assert lease.next_wait(2.0) == 1.0
+    now[0] = 116.0
+    assert lease.next_wait(2.0) == 0.0
+    await a.aclose()

@@ -278,7 +278,8 @@ CRUD_AREAS: dict[CrudCaller, list[str]] = {
     "intake": ["sources"],
     "profile-fetch": ["runs"],
     "camera": ["printers", "changes"],
-    "camera-relay": ["printers", "changes"],
+    # #8717: core answers `relay-lease`, the relays' lease (tools/go/core/internal/camerarelay).
+    "camera-relay": ["printers", "changes", "relay-lease"],
     "fleet": ["changes", "fleet"],
     # #6949 K1: scadbuddy-core answers the area `inventory`, the inventory's reads; its
     # writes are Temporal activities, not routes (tools/go/core/README.md).
