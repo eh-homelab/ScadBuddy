@@ -316,6 +316,9 @@ sealed class ScanControl : TaskControl
 	readonly ContentView found = new();
 	readonly VerticalStackLayout picker = new() { Spacing = 8, IsVisible = false };
 	string? value;
+	// A code the pick step refused, and why: it is not the answer until the entry changes.
+	string? refused;
+	string? refusedWhy;
 	bool picking;
 	bool looking;
 
@@ -332,6 +335,7 @@ sealed class ScanControl : TaskControl
 		{
 			// A typed code is the answer only once it is whole (Enter, or leaving the entry).
 			value = null;
+			refused = null;
 			found.Content = null;
 			Show(null);
 		};
@@ -385,6 +389,7 @@ sealed class ScanControl : TaskControl
 		var text = code.Text?.Trim() ?? "";
 		if (text.Length == 0 || value is not null) return;
 		var canonical = TaskForm.CanonicalCode(text);
+		if (canonical == refused) return;
 		if (!TaskForm.CodeFits(canonical, Expects))
 		{
 			Show(Misfit);
@@ -448,6 +453,8 @@ sealed class ScanControl : TaskControl
 	/// <summary>
 	/// #8828 — Enter in the pick step. The code has the right shape, but only core knows if a row
 	/// has it: look it up as a read is, and fill the field only for a found row the field takes.
+	/// A refused code is not the field's value until the entry changes, so another field's match
+	/// cannot send it.
 	/// </summary>
 	async Task Pick(string typed)
 	{
@@ -463,7 +470,10 @@ sealed class ScanControl : TaskControl
 				Fill(result);
 				return;
 			}
-			Show(result.Code is not null ? Misfit : Unknown);
+			value = null;
+			refused = typed;
+			refusedWhy = result.Code is not null ? Misfit : Unknown;
+			Show(refusedWhy);
 		}
 		catch (Exception error)
 		{
@@ -486,6 +496,7 @@ sealed class ScanControl : TaskControl
 		get
 		{
 			var text = code.Text?.Trim() ?? "";
+			if (refused is not null && TaskForm.CanonicalCode(text) == refused) return refusedWhy;
 			return value is null && text.Length > 0 && !TaskForm.CodeFits(text, Expects) ? Misfit : null;
 		}
 	}
