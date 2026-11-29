@@ -92,6 +92,8 @@ func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
 	bare := unknown(t, pool, 0, 0, "PLA", "#FF0000FF")
 	tagged := unknown(t, pool, 0, 1, "PLA", "#00FF00FF")
 	exec(t, pool, `UPDATE filament_unknown_trays SET tag_uid = '04A1B2C3' WHERE id = $1`, tagged)
+	uuidOnly := unknown(t, pool, 0, 2, "PLA", "#0000FFFF")
+	exec(t, pool, `UPDATE filament_unknown_trays SET tray_uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90' WHERE id = $1`, uuidOnly)
 	got, err := List(context.Background(), pool)
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +102,7 @@ func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
 	for _, tray := range got.Trays {
 		read[tray.ID] = tray.TagRead
 	}
-	if read[bare] || !read[tagged] {
+	if read[bare] || !read[tagged] || !read[uuidOnly] {
 		t.Errorf("tag_read %v", read)
 	}
 }
