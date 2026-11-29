@@ -684,10 +684,10 @@ describe('IdentifySpool (#7167)', () => {
       }
     })
 
-    /** Holds both property-text routes until `release`; a held read then falls through to the mock's answer. */
     /** The kind routes whose property texts `HandWay` reads: `holdPropertyTexts` holds them, and the failing-read test fails them. */
     const HELD_TEXTS = ['/api/v1/entity-kinds/spool/properties', '/api/v1/entity-kinds/spool_type/properties']
 
+    /** Holds the `HELD_TEXTS` routes until `release`; a held read then falls through to the mock's answer. */
     function holdPropertyTexts() {
       let release!: () => void
       const held = new Promise<void>((resolve) => (release = resolve))
@@ -748,7 +748,7 @@ describe('IdentifySpool (#7167)', () => {
       const release = holdPropertyTexts()
       let answered = 0
       const listen = ({ request }: { request: Request }) => {
-        // Only the two reads `holdPropertyTexts` holds, not an entity's own properties route.
+        // Only the reads `holdPropertyTexts` holds, not an entity's own properties route.
         if (HELD_TEXTS.includes(new URL(request.url).pathname)) answered += 1
       }
       server.events.on('response:mocked', listen)
