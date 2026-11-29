@@ -51,6 +51,17 @@ Then open a flow task the phone's owner may answer (a confirm, an enum, a scan b
 code, a photo, an entity), answer each from the phone, and read the run: each answer is there
 with `answered_by` "… via device …".
 
+The scan pick step's wiring has no unit test (`ScanControl.HoldsRead`, `TaskPage.AutoSend`;
+only `TaskForm.HoldsRead` is tested), so check it by hand on a task with two scan fields, one
+that takes spools and one that does not:
+
+1. In the spool field, read a tag with no match, so the pick step opens. Type an unknown code
+   (for example `S-99999`) and press Enter. The field says "No spool has that code…".
+2. Read a matching code in the other field. If the spool field is optional, the answer sends
+   by itself ("Sent …") without the refused code (#8940). If it is required, nothing sends.
+3. Type a new code in the spool field and do not press Enter, then read the other field again.
+   Nothing sends: a code that no lookup has checked holds the read (#8828).
+
 ## The published APK
 
 `build-app.yml` (#8376) runs on every push to main that changes `app/` (not only a
