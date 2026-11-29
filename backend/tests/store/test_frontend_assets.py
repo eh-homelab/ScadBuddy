@@ -26,12 +26,14 @@ from scadbuddy.store.content import ContentStore
 from scadbuddy.store.frontend_assets import (
     KEEP_NEWEST,
     KIND,
+    LIST_EVERY_S,
     RETENTION,
     SharedAssets,
     build_of,
     publish,
 )
 from scadbuddy.store.index import Pool
+from scadbuddy.storefront.static import MISS_TTL_S, MissingNames
 from tests.support.store import local_content
 
 pytestmark = pytest.mark.requires_postgres
@@ -237,6 +239,68 @@ async def test_a_blob_gone_from_the_store_reads_the_list_again(
     # Gone from the list: a later ask reads neither the blob nor the list.
     monkeypatch.setattr(frontend_assets, "LIST_EVERY_S", 3600.0)
     assert await shared.path("a-1.js") is None
+
+
+async def test_a_refused_name_is_served_within_the_bound_once_its_build_is_published(
+    tmp_path: Path, content: ContentStore
+) -> None:
+    """#8817: the edge's memory of a refused name and the API's list floor add up to the
+    bound that `MISS_TTL_S` states, not more."""
+    now = 0.0
+
+    def clock() -> float:
+        return now
+
+    root = bundle(tmp_path / "new", "b-1.js")
+    await publish(root, content)
+    shared = SharedAssets(root, tmp_path / "cache", clock=clock)
+    shared.attach(content)
+    edge = MissingNames(clock=clock)
+
+    async def edge_serves(name: str) -> bool:
+        # The edge's `other_build`: a remembered name is not asked; a refused one is kept.
+        if name in edge:
+            return False
+        if await shared.path(name, storefront=True) is None:
+            edge.add(name)
+            return False
+        return True
+
+    # The API reads the list for a guessed name; another pod then publishes its build.
+    assert await shared.path("Guess-000000.js") is None
+    await publish(bundle(tmp_path / "old", "a-1.js", storefront=("a-1.js",)), content)
+    # Asked within the floor, the API refuses from its last list, and the edge keeps that.
+    now = LIST_EVERY_S / 2
+    assert not await edge_serves("a-1.js")
+    now = LIST_EVERY_S / 2 + MISS_TTL_S / 2
+    assert not await edge_serves("a-1.js")
+    now = LIST_EVERY_S + MISS_TTL_S
+    assert await edge_serves("a-1.js")
+
+
+async def test_guessed_names_cost_one_list_read_per_floor(
+    tmp_path: Path, content: ContentStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 0.0
+    root = bundle(tmp_path / "dist", "a-1.js")
+    await publish(root, content)
+    shared = SharedAssets(root, tmp_path / "cache", clock=lambda: now)
+    shared.attach(content)
+    reads = 0
+    stats = content.index.stats
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reads
+        reads += 1
+        return stats(*args, **kwargs)
+
+    monkeypatch.setattr(content.index, "stats", counting)
+    for n in range(20):
+        assert await shared.path(f"Guess-{n:06d}.js") is None
+    assert reads == 1
+    now = LIST_EVERY_S
+    assert await shared.path("Guess-999999.js") is None
+    assert reads == 2
 
 
 async def test_the_cache_drops_a_build_the_store_no_longer_holds(
