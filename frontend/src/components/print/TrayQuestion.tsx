@@ -87,6 +87,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
   const otherRun = useRef(0)
   useEffect(() => {
     otherRun.current += 1
+    setSaving(false)
     return () => {
       otherRun.current += 1
     }
@@ -164,9 +165,11 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
         if (target.native) {
           const link = { spool_id: spool.id }
           await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+          if (run !== otherRun.current) return
           onAssigned(link)
         } else {
           await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          if (run !== otherRun.current) return
           onAssigned()
         }
       } catch (cause) {

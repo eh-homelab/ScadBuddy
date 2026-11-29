@@ -264,6 +264,28 @@ describe('TrayQuestion on the native path', () => {
         const { link, onAssigned } = await startRestore('tray')
         expect(link).not.toHaveBeenCalled()
         expect(onAssigned).not.toHaveBeenCalled()
+        // The superseded run leaves the new tray's buttons usable (#8777).
+        expect(screen.getByTestId('tray-decline')).toBeEnabled()
+      })
+
+      it.each(['unmount', 'tray'] as const)('calls onAssigned for nothing when the link ends after a %s (#8777)', async (change) => {
+        let release: () => void = () => {}
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const link = vi.spyOn(api, 'linkTraySpool').mockImplementation(async () => {
+          await gate
+          return placed
+        })
+        const onAssigned = vi.fn()
+        const props = { native: { printer }, spools: [], onAssigned, onDecline: vi.fn() }
+        const view = renderPage(<TrayQuestion {...props} tray={{ ...tray, candidates: [] }} />)
+        await typeCode(view.user, 'S-2')
+        await view.user.click(await screen.findByRole('button', { name: 'Link S-2' }))
+        await waitFor(() => expect(link).toHaveBeenCalled())
+        if (change === 'unmount') view.unmount()
+        else view.rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates: [] }} />)
+        release()
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(onAssigned).not.toHaveBeenCalled()
       })
     })
 
