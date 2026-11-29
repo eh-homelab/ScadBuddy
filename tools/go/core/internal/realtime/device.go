@@ -261,6 +261,9 @@ func (x *session) knowTask(ctx context.Context, id string) {
 // taskReadTimeout bounds each task read a resync makes (taskVisible), apart from the list read.
 var taskReadTimeout = 5 * time.Second
 
+// taskListTimeout bounds the list read of learnTasks (TasksFollowed).
+const taskListTimeout = 5 * time.Second
+
 // taskVisible is one TasksVisible read for id with a timeout of its own, so a slow database
 // fails each read alone and not every read after the first that ran long.
 func (x *session) taskVisible(ctx context.Context, id string) (bool, error) {
@@ -285,7 +288,7 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 	if !following {
 		return
 	}
-	listCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	listCtx, cancel := context.WithTimeout(ctx, taskListTimeout)
 	defer cancel()
 	ids, err := x.s.Devices.TasksFollowed(listCtx, x.who.device)
 	if err != nil {
@@ -321,15 +324,19 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 				kept = append(kept, id)
 			}
 		}
+		// knownFull stays as it was while the set is rebuilt: a set that stays full does not
+		// warn again at each resync.
 		clear(x.knownTasks)
-		// A full set warns again once it fills up after the resync.
-		x.knownFull = false
 		for _, id := range kept {
 			x.knowTask(ctx, id)
 		}
 	}
 	for _, id := range ids {
 		x.knowTask(ctx, id)
+	}
+	// A set with room again warns again once it fills up.
+	if len(x.knownTasks) < MaxKnownTasks {
+		x.knownFull = false
 	}
 	x.mu.Unlock()
 }
