@@ -92,8 +92,9 @@ jobs:
           [ "$(jq -r .isCrossRepository <<<"$pr")" = false ] || skip "PR #$PR_NUMBER is from a fork."
           [ "$(jq -r .headRefOid <<<"$pr")" = "$HEAD_SHA" ] || skip "PR #$PR_NUMBER has moved past $HEAD_SHA; its new head gets its own review."
 
+          # One output line per matching commit: a whole message has many lines.
           runs="$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
-            --jq '.[].commit.message | select(test("(?m)^Review-Remediation: "))' | grep -c . || true)"
+            --jq '.[].commit.message | select(test("(?m)^Review-Remediation: ")) | "x"' | wc -l)"
           [ "$runs" -lt "$MAX_RUNS" ] || skip "PR #$PR_NUMBER already has $runs remediation commits (the cap is $MAX_RUNS)."
 
           mkdir -p "$RUNNER_TEMP/review"
@@ -349,7 +350,16 @@ jobs:
           # its own review. The token goes in a header, not the URL.
           auth="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
           echo "::add-mask::$auth"
-          git -c core.hooksPath=/dev/null \
+          if git -c core.hooksPath=/dev/null \
             -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
-            push "https://github.com/${REPO}.git" "${SHA}:refs/heads/${BRANCH}"
-          echo "::notice::Pushed ${SHA} to ${BRANCH}; CI and a new review run on it."
+            push "https://github.com/${REPO}.git" "${SHA}:refs/heads/${BRANCH}"; then
+            echo "::notice::Pushed ${SHA} to ${BRANCH}; CI and a new review run on it."
+            exit 0
+          fi
+          remote="$(git ls-remote "https://github.com/${REPO}.git" "refs/heads/${BRANCH}" | cut -f1)"
+          if [ -n "$remote" ] && [ "$remote" != "$HEAD_SHA" ]; then
+            echo "::notice::${BRANCH} moved to ${remote} while the agent worked; its new head gets its own review."
+            exit 0
+          fi
+          echo "::error::The push of ${SHA} to ${BRANCH} failed."
+          exit 1
