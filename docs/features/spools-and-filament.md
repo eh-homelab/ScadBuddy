@@ -420,10 +420,10 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   the print dialog's pickers use too. A restore that a ScadBuddy tray link follows (this dialog,
   and `TrayQuestion` on a native printer) sends `unplaced: true` (#8707): the spool leaves its old
   place first (a `moved` event to no place), so a dry box that another spool holds now does not
-  refuse it with `box_full`. Its home stays. If the link then fails, the text says that the spool
-  has no place now. `TrayQuestion` on Bambuddy's path records the tray in Bambuddy only, and the
-  slot picker's "Restore and use" links no tray, so both are a plain restore, back into the old
-  place.
+  refuse it with `box_full`. Its home stays. If `TrayQuestion`'s native link then fails and the
+  spool had a place, its text says that the spool has no place now. `TrayQuestion` on Bambuddy's
+  path records the tray in Bambuddy only, and the slot picker's "Restore and use" links no tray,
+  so both are a plain restore, back into the old place.
 
 ### The print dialog's spool pickers (#8703)
 
