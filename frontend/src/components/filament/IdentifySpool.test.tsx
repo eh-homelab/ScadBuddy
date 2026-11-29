@@ -765,7 +765,7 @@ describe('IdentifySpool (#7167)', () => {
         http.post('/api/v1/filament/tags/reads', async ({ request }) => {
           const body = (await request.clone().json()) as { read_id?: string }
           if (!body.read_id) return undefined
-          return HttpResponse.json({ tag: null, spool: null, decoded: null, draft: null, next: 'bind_or_create' })
+          return HttpResponse.json({ tag: null, spool: null, decoded: null, draft: null, next: 'none' })
         }),
       )
       const { user, onIdentified } = show()
@@ -774,6 +774,22 @@ describe('IdentifySpool (#7167)', () => {
       expect(await screen.findByText('This tag has no serial number. Pick the spool by hand.')).toBeInTheDocument()
       expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
       expect(identified(onIdentified)).toHaveLength(0)
+    })
+
+    it('names the spool whose code a tag with no serial number holds, when the phone reads it', async () => {
+      server.use(
+        http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+          const body = (await request.clone().json()) as { read_id?: string }
+          if (!body.read_id) return undefined
+          return HttpResponse.json({ tag: null, spool: null, decoded: null, draft: null, next: 'open_code', resolved: { kind: 'spool', code: 'S-7', id: spoolId(7), name: null, archived: false } })
+        }),
+      )
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
+      await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
+      expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(7) })
+      expect(screen.queryByText('This tag has no serial number. Pick the spool by hand.')).toBeNull()
     })
 
     it('names the spool whose label the phone scans, through the code decoder', async () => {

@@ -41,7 +41,10 @@ function ReadTagLine({ tray }: { tray: UnknownSpoolTray }) {
   })
   useEffect(() => {
     const read = () => again.current()
-    const timer = setInterval(read, REREAD_MS)
+    // A hidden tab reads nothing; `shown` catches up when the tab shows again.
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') read()
+    }, REREAD_MS)
     const shown = () => {
       if (document.visibilityState === 'visible') read()
     }
