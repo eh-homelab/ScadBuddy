@@ -51,7 +51,7 @@ export function awayText(away: readonly Device[], behind: boolean): string {
 /**
  * The person's phones for `methods`, read now and polled (fast while a pairing code shows).
  * `hidden` while the list is not read yet, and where core does not serve the devices routes
- * (404). A call goes only to a phone whose app is in front (#8574): those are `usable`, and
+ * (404). A call goes only to a phone core says is `callable` (#8574, #8772): those are `usable`, and
  * `device` is the chosen one (the first by default). `away` are the paired phones that could
  * read once their app is open; `behind` says they are all online with the app behind.
  */
@@ -62,8 +62,8 @@ export function usePhones(methods: readonly DeviceMethod[]) {
   const missing = devices.error instanceof ApiError && devices.error.status === 404
   const list = devices.data ?? []
   const able = (one: Device) => methods.some((method) => one.capabilities.includes(method))
-  const usable = list.filter((one) => one.in_front && able(one))
-  const away = list.filter((one) => !one.in_front && able(one))
+  const usable = list.filter((one) => one.callable && able(one))
+  const away = list.filter((one) => !one.callable && able(one))
   return {
     hidden: missing || !devices.data,
     devices: devices.data,

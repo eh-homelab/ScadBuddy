@@ -184,8 +184,10 @@ export const deviceTools = [
     description:
       "The user's paired devices (the ScadBuddy phone app), newest first: each one's `id`, `name`, `model`, " +
       "`app_version`, `capabilities` (the methods device_call may call on it: nfc.read, nfc.write, code.scan, " +
-      'camera.capture), `online` (whether core would send it a call now) and `last_seen_at`, with any other field core gives. Call device_call only on ' +
-      'an online device and a method it lists. A device goes offline when the app is in the back; a call to it then is 409 `offline`. ' +
+      'camera.capture), `callable` (whether core would send it a call now), `online` (its socket is up, the app in front or behind), ' +
+      '`in_front` and `last_seen_at`, with any other field core gives. Call device_call only on a device whose `callable` is true, ' +
+      'and a method it lists. A device can be `online` with `callable` false while its app listens in the back; a call to it then is ' +
+      '409 `offline`. ' +
       "The device tools act for a person: only a person's own session, or a flow run a person started, reaches their devices.",
     input: z.object({}),
     risk: 'read',
@@ -208,7 +210,7 @@ export const deviceTools = [
     name: 'device_call',
     label: 'Call a paired device',
     description:
-      "Call a method of the user's paired device (device_list: an online device and one of its `capabilities`). " +
+      "Call a method of the user's paired device (device_list: a device whose `callable` is true, and one of its `capabilities`). " +
       'nfc.read reads a tag the user holds to the phone; code.scan scans a code; camera.capture takes a photo; ' +
       'each waits up to timeout_s for the user and answers `{call_id, outcome, result, events, read}`: `events` ' +
       'are what the device saw on the way (tag_found, tag_progress, tag_lost), `result` holds `read_id`, and ' +

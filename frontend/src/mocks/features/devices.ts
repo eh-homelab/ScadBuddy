@@ -23,6 +23,7 @@ export const PHONE: Device = {
   last_seen_at: '2026-11-27T09:59:40Z',
   online: true,
   in_front: true,
+  callable: true,
   expires_at: '2026-11-27T10:59:40Z',
   hard_cap_at: '2026-12-27T08:00:00Z',
   tasks_enabled: true,
@@ -39,6 +40,7 @@ export const OLD_PHONE: Device = {
   last_seen_at: '2026-11-26T18:12:00Z',
   online: false,
   in_front: false,
+  callable: false,
   expires_at: '2026-11-26T19:12:00Z',
   hard_cap_at: '2026-12-20T08:00:00Z',
   tasks_enabled: true,
@@ -150,7 +152,7 @@ export const handlers = [
   http.post(`${BASE}/:id/calls`, async ({ params, request }) => {
     const device = devices.find((one) => one.id === params.id)
     if (!device) return problem(404, 'No such device')
-    if (!device.in_front) return problem(409, 'The device is offline', { error: 'offline', reason: 'offline' })
+    if (!device.callable) return problem(409, 'The device is offline', { error: 'offline', reason: 'offline' })
     const body = (await request.json()) as { method: DeviceMethod; args?: Record<string, unknown>; timeout_s?: number }
     if (!device.capabilities.includes(body.method)) return problem(422, 'The device did not announce this method')
     const id = `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`

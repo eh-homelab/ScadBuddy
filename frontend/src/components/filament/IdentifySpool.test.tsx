@@ -811,7 +811,7 @@ describe('IdentifySpool (#7167)', () => {
     })
 
     it('says to open the app when the paired phone has it behind', async () => {
-      setDevices([{ ...PHONE, in_front: false }])
+      setDevices([{ ...PHONE, in_front: false, callable: false }])
       const { user } = show()
       await user.click(screen.getByRole('radio', { name: SCAN }))
       expect(await screen.findByText(`${PHONE.name} is online with the app behind. Open the ScadBuddy app on the phone to tap tags and scan codes with it here.`)).toBeInTheDocument()
