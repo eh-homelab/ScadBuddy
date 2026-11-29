@@ -31,7 +31,7 @@ var Codes = map[string]int{
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,
 	"class_invalid": 422, "bad_input": 422, "bad_limit": 422,
-	"missing_required_properties": 422, "bad_property_value": 422,
+	"missing_required_properties": 422, "bad_property_value": 422, "relation_target_refused": 422,
 	// 500: an activity that Temporal closed without an answer (an operation's error only).
 	"inventory_activity_failed": 500,
 }
