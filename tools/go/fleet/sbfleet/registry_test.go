@@ -228,7 +228,11 @@ func TestChatRegistryLastSeenOnALivePage(t *testing.T) {
 	}
 	// Core sends the hosts most recently seen first (#8969): the 13:00 laptop, then devbox.
 	// The fixture's own order, devbox first, checks that the newest host wins in any order.
-	laptop := strings.TrimSuffix(strings.SplitN(session, hostJSON+",", 2)[1], "]}")
+	parts := strings.SplitN(session, hostJSON+",", 2)
+	if len(parts) != 2 {
+		t.Fatal("the fixture does not list devbox's host first")
+	}
+	laptop := strings.TrimSuffix(parts[1], "]}")
 	newestFirst := strings.Replace(session, hostJSON+","+laptop, laptop+","+hostJSON, 1)
 	if newestFirst == session {
 		t.Fatal("the fixture's hosts were not swapped")
