@@ -326,24 +326,27 @@ func advisory(pool *pgxpool.Pool, pid int32) (granted, waiting []string, err err
 	return granted, waiting, rows.Err()
 }
 
-// TestTheEventLogLockIsTakenFirst checks the lock order (core/pg_events.py "Lock order"): a
-// write waits for the event log before it takes its key's lock or runs, as set_actor does.
-func TestTheEventLogLockIsTakenFirst(t *testing.T) {
+// TestTheKeyLockIsTakenFirst checks the lock order (#8834): a write takes its key's lock
+// before the event log's, as Python's idempotent_write does, so the two orders cannot
+// deadlock on a hashtext collision. A write that waits on its key holds no lock, so every
+// other publisher can still take the event log.
+func TestTheKeyLockIsTakenFirst(t *testing.T) {
 	pool := setup(t)
 	ctx := context.Background()
+	w := req("k", `{}`)
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(5999710890064498260)`); err != nil {
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`,
+		lockClass, w.Caller+"\x1f"+w.Key); err != nil {
 		t.Fatal(err)
 	}
-	pids := make(chan int32, 1)
 	done := make(chan error, 1)
 	var runs atomic.Int32
 	go func() {
-		_, err := Write(ctx, pool, req("k", `{}`), func(tx pgx.Tx) (int, any, error) {
+		_, err := Write(ctx, pool, w, func(tx pgx.Tx) (int, any, error) {
 			runs.Add(1)
 			var pid int32
 			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
@@ -360,39 +363,53 @@ func TestTheEventLogLockIsTakenFirst(t *testing.T) {
 		})
 		done <- err
 	}()
-	// Find the writer: the session that waits for the event log.
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var pid int32
+	// Find the writer: the session that waits for an advisory lock that is not the event log.
+	var pid int32
+	for deadline := time.Now().Add(10 * time.Second); ; {
 		err := pool.QueryRow(ctx, `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
 			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			AND classid = x'53434144'::bigint::oid AND objid = x'45564E54'::bigint::oid AND objsubid = 1
 			LIMIT 1`).Scan(&pid)
 		if err == nil {
-			pids <- pid
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the write never waited for the event log")
+			t.Fatal("the write never waited for its key")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	pid := <-pids
 	granted, waiting, err := advisory(pool, pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(granted) != 0 || !reflect.DeepEqual(waiting, []string{"event_log"}) {
-		t.Fatalf("while it waits for the event log, the write holds %v and waits for %v", granted, waiting)
+	if len(granted) != 0 || !reflect.DeepEqual(waiting, []string{"key"}) {
+		t.Fatalf("while it waits for its key, the write holds %v and waits for %v", granted, waiting)
 	}
 	if runs.Load() != 0 {
-		t.Fatal("the write ran before it held the event log")
+		t.Fatal("the write ran before it held its key")
+	}
+	// Meanwhile another transaction takes the event log: the waiting write does not hold it.
+	other, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var free bool
+	if err := other.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(5999710890064498260)`).Scan(&free); err != nil {
+		t.Fatal(err)
+	}
+	if !free {
+		t.Fatal("the event log's lock is held while the write waits for its key")
+	}
+	if err := other.Rollback(ctx); err != nil {
+		t.Fatal(err)
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if runs.Load() != 1 {
+		t.Fatalf("the write ran %d times, want 1", runs.Load())
 	}
 }
 
