@@ -54,8 +54,11 @@ interface Target {
   spoolId: string
   code: string
   labelWeightG: number | null
-  /** The spool's effective empty weight (its insert's, else its type's); null when none is known (#8760). */
-  emptyWeightG: number | null
+  /**
+   * The spool's effective empty weight (its insert's, else its type's); null when none is known
+   * (#8760); undefined when the insert catalog could not be read, so the dialog cannot tell.
+   */
+  emptyWeightG: number | null | undefined
   /** Link spool restores it first, because the resolve refuses an archived spool (409 `spool_archived`). */
   archived: boolean
   from: 'suggested' | 'other'
@@ -141,7 +144,7 @@ function UnknownSpoolForm({
   /** Counts the picks, so a spool named while the empty weights load does not lose to an earlier one. */
   const picks = useRef(0)
   /** The insert types' empty weights by id, read once, when `IdentifySpool` first names a spool. */
-  const inserts = useRef<Promise<Map<string, number | null>> | null>(null)
+  const inserts = useRef<Promise<Map<string, number | null> | null> | null>(null)
 
   // Only state setters, a ref and the kept `tray`, so `IdentifySpool` gets one stable callback.
   const choose = useCallback(
@@ -154,7 +157,7 @@ function UnknownSpoolForm({
       // weight plus the empty spool. With no empty weight known it stays empty.
       setWeight((now) => {
         if (now !== '' && now !== prefilled.current) return now
-        const reading = prefillReading(tray.remain_pct, next.labelWeightG, next.emptyWeightG)
+        const reading = prefillReading(tray.remain_pct, next.labelWeightG, next.emptyWeightG ?? null)
         prefilled.current = reading === null ? null : String(reading)
         return prefilled.current ?? ''
       })
@@ -176,18 +179,22 @@ function UnknownSpoolForm({
     [tray, choose],
   )
 
-  /** A named spool's effective empty weight, from its effective insert; null when none is known or the catalog cannot be read. */
-  const emptyWeightOf = useCallback(async (spool: Spool): Promise<number | null> => {
+  /**
+   * A named spool's effective empty weight, from its effective insert: null when none is known,
+   * undefined when the catalog cannot be read (the server may still know one).
+   */
+  const emptyWeightOf = useCallback(async (spool: Spool): Promise<number | null | undefined> => {
     const insert = spool.effective?.insert_type_id ?? null
     if (insert === null) return null
     inserts.current ??= listCatalog('insert-types', { includeArchived: true }).then(
       (rows) => new Map(rows.map((row) => [row.id, row.empty_weight_g ?? null])),
       () => {
         inserts.current = null
-        return new Map()
+        return null
       },
     )
-    return (await inserts.current).get(insert) ?? null
+    const weights = await inserts.current
+    return weights === null ? undefined : (weights.get(insert) ?? null)
   }, [])
 
   const identified = useCallback(
@@ -338,7 +345,7 @@ function UnknownSpoolForm({
           />
           <div id={`${ids}-weight-help`} className="text-[13px] text-muted-foreground">
             <p>The whole spool as it goes into the AMS.</p>
-            {target && target.emptyWeightG !== null && <p>The empty spool weighs {target.emptyWeightG} g; it is taken off the reading.</p>}
+            {target && typeof target.emptyWeightG === 'number' && <p>The empty spool weighs {target.emptyWeightG} g; it is taken off the reading.</p>}
             {target && target.emptyWeightG === null && <p>ScadBuddy knows no empty weight for {target.code} yet.</p>}
           </div>
         </form>

@@ -2132,7 +2132,8 @@ const tools: Tool[] = [
     description:
       'The loaded trays that no spool is linked to (#7143). A row is one tray: its `id`, printer, `slot`, place, ' +
       '`material`, `colour_rgba`, `remain_pct` and `seen_at`. `candidates` are the spools that may be in it, ranked ' +
-      'by ScadBuddy: spools with no place first, then the same material, then the nearest colour. ' +
+      'by ScadBuddy: spools with no place first, then the same material, then the nearest colour. Each has its ' +
+      '`empty_weight_g`, the empty spool that a `reading_g` is taken off (null when ScadBuddy knows none). ' +
       '`made_from_tags` lists the spools that capture made from RFID tags in the last 24 hours. ScadBuddy refuses a ' +
       'print to a printer that has a row here (422 `unknown_spool_loaded`). To fix a row, ask the user which spool is ' +
       "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is. An empty `material` " +

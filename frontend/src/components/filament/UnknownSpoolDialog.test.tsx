@@ -174,6 +174,16 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(posts[0]).toMatchObject({ spool_id: spoolId(1) })
   })
 
+  it('says nothing of the empty weight when the insert catalog cannot be read (#8766 review)', async () => {
+    server.use(http.get('/api/v1/filament/catalog/insert-types', () => problem(503, 'unavailable', 'down')))
+    const { dialog } = await show()
+    await byCode(dialog, 'S-1')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(within(dialog).queryByText(/knows no empty weight/)).toBeNull()
+    expect(within(dialog).queryByText(/The empty spool weighs/)).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
+  })
+
   it('offers to read the number as the filament left when the spool has no empty weight (#8760)', async () => {
     const posts = recorded()
     const { tray, dialog, onResolved } = await show()

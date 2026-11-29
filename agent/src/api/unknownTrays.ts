@@ -17,6 +17,8 @@ export interface UnknownSpoolCandidate {
   place_id: string | null
   place_name: string | null
   colour_distance: number | null
+  /** The spool's effective empty weight (its insert's, else its type's), taken off a `reading_g` (#8760); null when none is known. */
+  empty_weight_g?: number | null
 }
 
 export interface UnknownSpoolTray {
