@@ -8,10 +8,17 @@
 -- Each rule writes one row of `inventory_k3_report`. No rule stops the migration: a row
 -- that a rule cannot place is named in its report row.
 --
--- `item_id` on a spool type and `unit_id` on a spool stay nullable. A spool with no type
--- has no item for its unit. The spool and type writers outside purchasing
--- (`filament/spools.py`, `types.py`, `capture.py`, `bambuddy_pull.py`) do not make an item
--- or a unit until K4 and K5.
+-- Python still writes spools and spool types (`filament/spools.py`, `types.py`,
+-- `capture.py`, `bambuddy_pull.py`, `csv_import.py`) and may not write a stock table, so
+-- triggers keep the back-fill's rules in the writer's transaction (R-K3-11, #9006). A new
+-- spool type gets its item with the properties `rgba` and `diameter_mm` (R-K3-12), and a
+-- change of its code, colour name, brand, archive, colour or diameter goes to the item. A
+-- writer that sets `item_id` or `unit_id` itself (Go's `filament.receive`) gets no second
+-- item or unit. A spool gets its unit when it is made with a type or first gets one; a
+-- type change moves the unit and its moves to the new item; a spool whose type is cleared,
+-- or that is deleted, loses its unit. A spool type's `item_id` is never null, and a spool
+-- has a `unit_id` exactly when it has a type. K4 moves the spool writers to Go and drops
+-- these triggers.
 
 -- No purchasing, spool or stock write may commit while the rows move. A pod of the
 -- previous build waits here.
@@ -27,27 +34,25 @@ CREATE TABLE inventory_k3_report (
     detail jsonb NOT NULL DEFAULT '[]'
 );
 
--- The system actor of every row this migration writes.
-CREATE TEMP TABLE inventory_k3_actor ON COMMIT DROP AS
-SELECT '{"kind": "provider", "principal": "inventory_k3_migration"}'::jsonb AS actor;
-
--- The shop's currency (`orders_currency`, default USD) and its minor units in one major
--- unit. The exponent is `orders/currency.py` `minor_exponent`: these codes are its
+-- The shop's minor units in one major unit, for its currency (`orders_currency`, default
+-- USD). The exponent is `orders/currency.py` `minor_exponent`: these codes are its
 -- exceptions, and every other code has 2.
-CREATE TEMP TABLE inventory_k3_shop ON COMMIT DROP AS
-SELECT c.currency, 10::numeric ^ CASE
-        WHEN c.currency IN (
-            'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX',
-            'UYI', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
-            'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XDR', 'XPD', 'XPT', 'XSU', 'XTS',
-            'XUA', 'XXX'
-        ) THEN 0
-        WHEN c.currency IN ('BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND') THEN 3
-        WHEN c.currency IN ('CLF', 'UYW') THEN 4
-        ELSE 2
-    END AS minor
-FROM (SELECT upper(coalesce(
-    (SELECT value #>> '{}' FROM settings WHERE name = 'orders_currency'), 'USD')) AS currency) c;
+CREATE FUNCTION inventory_shop_minor_units() RETURNS numeric
+LANGUAGE sql STABLE AS $$
+    SELECT 10::numeric ^ CASE
+            WHEN c.currency IN (
+                'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'PYG', 'RWF', 'UGX',
+                'UYI', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
+                'XAG', 'XAU', 'XBA', 'XBB', 'XBC', 'XBD', 'XDR', 'XPD', 'XPT', 'XSU', 'XTS',
+                'XUA', 'XXX'
+            ) THEN 0
+            WHEN c.currency IN ('BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND') THEN 3
+            WHEN c.currency IN ('CLF', 'UYW') THEN 4
+            ELSE 2
+        END
+    FROM (SELECT upper(coalesce(
+        (SELECT value #>> '{}' FROM settings WHERE name = 'orders_currency'), 'USD')) AS currency) c
+$$;
 
 -- 1. The generic names (R-K3-2). Each index and constraint whose name starts with the old
 -- table name gets the new one. Every foreign key follows the rename by itself.
@@ -90,39 +95,87 @@ $$;
 -- its code). Its name is the type's name as a code resolves it (`codes/resolve.py`
 -- `NAME_SQL`): the code and the colour name. An unarchived item's name is unique in its
 -- kind (`items_kind_name`), so a type whose name an older type or a filament item has
--- takes its code ` (T-<number>)` after the name, and `item_names_changed` names it.
+-- takes its code ` (T-<number>)` after the name, and `item_names_changed` names it. The
+-- back-fill makes the items oldest type first, so an older type keeps the plain name. The
+-- trigger `filament_spool_types_item` (below) uses the same functions.
 ALTER TABLE filament_spool_types ADD COLUMN item_id uuid UNIQUE REFERENCES items (id);
 
-CREATE TEMP TABLE inventory_k3_types ON COMMIT DROP AS
-SELECT t.id, t.number, t.archived_at, t.created_at, t.updated_at,
-    coalesce(b.name, '') AS manufacturer,
-    coalesce(nullif(btrim(concat_ws(' ', t.code, t.colour_name)), ''), 'T-' || t.number) AS display,
-    NULL::text AS name
-FROM filament_spool_types t
-LEFT JOIN filament_brands b ON b.id = t.brand_id;
+-- A type's name before the clash rule: its code and colour name, else its code.
+CREATE FUNCTION filament_type_item_display(t filament_spool_types) RETURNS text
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT coalesce(nullif(btrim(concat_ws(' ', t.code, t.colour_name)), ''), 'T-' || t.number)
+$$;
 
-UPDATE inventory_k3_types k SET name = CASE
-    WHEN k.archived_at IS NULL AND (
-        EXISTS (
-            SELECT 1 FROM inventory_k3_types o
-            WHERE o.archived_at IS NULL AND lower(left(o.display, 180)) = lower(left(k.display, 180))
-                AND (o.created_at, o.id) < (k.created_at, k.id)
-        )
-        OR EXISTS (
+-- The item's name: the display cut to 180 characters, with ` (T-<number>)` after it when
+-- the type is unarchived and another unarchived filament item has that name.
+CREATE FUNCTION filament_type_item_name(t filament_spool_types) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT CASE
+        WHEN t.archived_at IS NULL AND EXISTS (
             SELECT 1 FROM items i
-            WHERE i.kind_id = 'filament' AND i.archived_at IS NULL
-                AND lower(i.name) = lower(left(k.display, 180))
-        )
-    ) THEN left(k.display, 180) || ' (T-' || k.number || ')'
-    ELSE left(k.display, 180)
-END;
+            WHERE i.kind_id = 'filament' AND i.archived_at IS NULL AND i.id <> t.id
+                AND lower(i.name) = lower(left(filament_type_item_display(t), 180))
+        ) THEN left(filament_type_item_display(t), 180) || ' (T-' || t.number || ')'
+        ELSE left(filament_type_item_display(t), 180)
+    END
+$$;
 
-INSERT INTO items (id, kind_id, name, manufacturer, number, archived_at, created_at, updated_at)
-SELECT id, 'filament', name, manufacturer, number, archived_at, created_at, updated_at
-FROM inventory_k3_types;
+-- The item's manufacturer: the type's brand name, else ''.
+CREATE FUNCTION filament_type_item_manufacturer(t filament_spool_types) RETURNS text
+LANGUAGE sql STABLE AS $$
+    SELECT coalesce((SELECT b.name FROM filament_brands b WHERE b.id = t.brand_id), '')
+$$;
 
-UPDATE filament_spool_types t SET item_id = t.id
-FROM inventory_k3_types k WHERE k.id = t.id;
+-- Make a type's item, with the type's id and number. It returns the item's id.
+CREATE FUNCTION filament_type_make_item(t filament_spool_types) RETURNS uuid
+LANGUAGE sql VOLATILE AS $$
+    INSERT INTO items (id, kind_id, name, manufacturer, number, archived_at, created_at,
+        updated_at)
+    VALUES (t.id, 'filament', filament_type_item_name(t), filament_type_item_manufacturer(t),
+        t.number, t.archived_at, t.created_at, t.updated_at)
+    RETURNING id
+$$;
+
+-- The special type `filament_spool` needs the item properties `rgba` and `diameter_mm`
+-- (#7950, R-K3-12). They mirror the type's columns on the entity `item:<id>`, as `actor`;
+-- a value that is the same is not written again, so it publishes no history event.
+CREATE FUNCTION filament_type_item_properties(t filament_spool_types, item uuid, actor jsonb)
+RETURNS void
+LANGUAGE sql VOLATILE AS $$
+    INSERT INTO entities (kind, ref) VALUES ('item', item::text)
+    ON CONFLICT (kind, ref) DO NOTHING;
+    INSERT INTO entity_properties (entity_id, key, value, source, updated_by)
+    SELECT e.id, p.key, p.value, 'spool_type', actor
+    FROM entities e
+    CROSS JOIN (VALUES ('rgba', to_jsonb(t.rgba)), ('diameter_mm', to_jsonb(t.diameter_mm)))
+        AS p (key, value)
+    WHERE e.kind = 'item' AND e.ref = item::text
+    ON CONFLICT (entity_id, key) DO UPDATE
+    SET value = EXCLUDED.value, source = EXCLUDED.source, updated_at = clock_timestamp(),
+        updated_by = EXCLUDED.updated_by
+    WHERE entity_properties.value IS DISTINCT FROM EXCLUDED.value;
+$$;
+
+CREATE TEMP TABLE inventory_k3_types ON COMMIT DROP AS
+SELECT t.id, filament_type_item_display(t) AS display, NULL::text AS name
+FROM filament_spool_types t;
+
+-- One statement per type, so each type's clash check sees the items made before it.
+DO $$
+DECLARE
+    t filament_spool_types;
+BEGIN
+    FOR t IN SELECT * FROM filament_spool_types ORDER BY created_at, id LOOP
+        PERFORM filament_type_item_properties(t, filament_type_make_item(t),
+            '{"kind": "provider", "principal": "inventory_k3_migration"}');
+    END LOOP;
+END
+$$;
+
+UPDATE filament_spool_types SET item_id = id;
+ALTER TABLE filament_spool_types ALTER COLUMN item_id SET NOT NULL;
+
+UPDATE inventory_k3_types k SET name = i.name FROM items i WHERE i.id = k.id;
 
 INSERT INTO inventory_k3_report (rule, count, detail)
 SELECT 'types_made_items', count(*), '[]' FROM inventory_k3_types;
@@ -138,44 +191,51 @@ FROM inventory_k3_types WHERE name <> display;
 -- label grams, in the shop's minor units; the type's label grams when the spool has
 -- none), the line and the day it came. With no `cost_per_kg` the cost is unknown. The spool stays the
 -- source of grams, place and archive until K4, so the unit has no place; an archived
--- spool's unit is `retired`. One `receive` move per unit at that cost.
+-- spool's unit is `retired`. One `receive` move per unit at that cost. The trigger
+-- `filament_spools_unit` (below) uses the same function.
 ALTER TABLE filament_spools ADD COLUMN unit_id uuid UNIQUE REFERENCES stock_units (id);
 
-CREATE TEMP TABLE inventory_k3_spools ON COMMIT DROP AS
-SELECT s.id AS spool_id, gen_random_uuid() AS unit_id, t.item_id, s.invoice_line_id,
-    s.created_at, s.archived_at,
-    round(s.cost_per_kg * coalesce(s.label_weight_g, t.label_weight_g) / 1000 * c.minor, 6)
-        AS cost_minor
-FROM filament_spools s
-JOIN filament_spool_types t ON t.id = s.type_id
-CROSS JOIN inventory_k3_shop c;
+-- Make a typed spool's unit and its receive move, as `actor`. It returns the unit's id.
+CREATE FUNCTION filament_spool_make_unit(s filament_spools, actor jsonb) RETURNS uuid
+LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    item uuid;
+    cost numeric;
+    unit uuid := gen_random_uuid();
+BEGIN
+    SELECT t.item_id,
+        round(s.cost_per_kg * coalesce(s.label_weight_g, t.label_weight_g) / 1000
+            * inventory_shop_minor_units(), 6)
+    INTO STRICT item, cost
+    FROM filament_spool_types t WHERE t.id = s.type_id;
+    INSERT INTO stock_units (id, item_id, status, cost_minor, cost_unknown, origin,
+        invoice_line_id, retired_at, received_at, created_by)
+    VALUES (unit, item,
+        CASE WHEN s.archived_at IS NULL THEN 'in_stock' ELSE 'retired' END,
+        coalesce(cost, 0), cost IS NULL,
+        CASE WHEN s.invoice_line_id IS NULL THEN 'opening' ELSE 'invoice_line' END,
+        s.invoice_line_id, s.archived_at, s.created_at, actor);
+    INSERT INTO stock_moves (at, item_id, unit_id, kind, qty, unit_cost_minor, amount_minor,
+        cost_unknown, reason, actor)
+    VALUES (s.created_at, item, unit, 'receive', 1, coalesce(cost, 0), coalesce(cost, 0),
+        cost IS NULL, 'inventory K3: a spool became a unit', actor);
+    RETURN unit;
+END
+$$;
 
-INSERT INTO stock_units (id, item_id, status, cost_minor, cost_unknown, origin,
-    invoice_line_id, retired_at, received_at, created_by)
-SELECT k.unit_id, k.item_id,
-    CASE WHEN k.archived_at IS NULL THEN 'in_stock' ELSE 'retired' END,
-    coalesce(k.cost_minor, 0), k.cost_minor IS NULL,
-    CASE WHEN k.invoice_line_id IS NULL THEN 'opening' ELSE 'invoice_line' END,
-    k.invoice_line_id, k.archived_at, k.created_at, a.actor
-FROM inventory_k3_spools k CROSS JOIN inventory_k3_actor a;
-
-INSERT INTO stock_moves (at, item_id, unit_id, kind, qty, unit_cost_minor, amount_minor,
-    cost_unknown, reason, actor)
-SELECT k.created_at, k.item_id, k.unit_id, 'receive', 1, coalesce(k.cost_minor, 0),
-    coalesce(k.cost_minor, 0), k.cost_minor IS NULL,
-    'inventory K3: a spool became a unit', a.actor
-FROM inventory_k3_spools k CROSS JOIN inventory_k3_actor a;
-
-UPDATE filament_spools s SET unit_id = k.unit_id
-FROM inventory_k3_spools k WHERE k.spool_id = s.id;
+UPDATE filament_spools s
+SET unit_id = filament_spool_make_unit(s,
+    '{"kind": "provider", "principal": "inventory_k3_migration"}')
+WHERE s.type_id IS NOT NULL;
 
 INSERT INTO inventory_k3_report (rule, count, detail)
-SELECT 'spools_made_units', count(*), '[]' FROM inventory_k3_spools;
+SELECT 'spools_made_units', count(*), '[]' FROM filament_spools WHERE unit_id IS NOT NULL;
 
 INSERT INTO inventory_k3_report (rule, count, detail)
 SELECT 'spools_with_no_cost', count(*),
-    coalesce(jsonb_agg(jsonb_build_object('spool', spool_id) ORDER BY spool_id), '[]')
-FROM inventory_k3_spools WHERE cost_minor IS NULL;
+    coalesce(jsonb_agg(jsonb_build_object('spool', s.id) ORDER BY s.id), '[]')
+FROM filament_spools s JOIN stock_units u ON u.id = s.unit_id
+WHERE u.cost_unknown;
 
 -- A spool with no type has no item, so it gets no unit.
 INSERT INTO inventory_k3_report (rule, count, detail)
@@ -395,3 +455,132 @@ COMMENT ON VIEW filament_supplier_products IS
     'Inventory K3 (#9006, R-K3-2): the filament offers in the old shape, read only. Drop after K3''s release (#9011).';
 COMMENT ON VIEW filament_price_points IS
     'Inventory K3 (#9006, R-K3-2): the filament offer prices in the old shape, read only. Drop after K3''s release (#9011).';
+
+-- 11. The spool writers keep the rules (R-K3-11). A spool has a unit exactly when it has a
+-- type. The triggers come after the back-fill, so it fires none of them. No trigger
+-- function writes the table its trigger is on: each sets its own row's `NEW`, or writes
+-- `items`, the entity tables and the stock tables, so none fires another of these triggers.
+ALTER TABLE filament_spools ADD CONSTRAINT filament_spools_unit_when_typed
+    CHECK ((type_id IS NULL) = (unit_id IS NULL));
+
+-- The actor of a trigger's stock rows: `scadbuddy.actor` when the writer set an object,
+-- else the trigger's own provider actor.
+CREATE FUNCTION filament_stock_trigger_actor() RETURNS jsonb
+LANGUAGE sql STABLE AS $$
+    SELECT CASE WHEN jsonb_typeof(scadbuddy_actor()) = 'object' THEN scadbuddy_actor()
+        ELSE '{"kind": "provider", "principal": "filament_stock_trigger"}'::jsonb END
+$$;
+
+-- A new spool type gets its item, unless the writer made it first and set `item_id` (Go's
+-- `filament.receive` does that for a proposed type, and writes its properties). An edit of
+-- its code, colour name, brand, archive, colour or diameter goes to the item and its
+-- properties. The type stays the item's source until K5.
+CREATE FUNCTION filament_spool_types_item() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        NEW.item_id := filament_type_make_item(NEW);
+    ELSE
+        UPDATE items SET name = filament_type_item_name(NEW),
+            manufacturer = filament_type_item_manufacturer(NEW),
+            archived_at = NEW.archived_at, updated_at = now()
+        WHERE id = NEW.item_id;
+    END IF;
+    PERFORM filament_type_item_properties(NEW, NEW.item_id, filament_stock_trigger_actor());
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER filament_spool_types_item_insert
+BEFORE INSERT ON filament_spool_types
+FOR EACH ROW WHEN (NEW.item_id IS NULL)
+EXECUTE FUNCTION filament_spool_types_item();
+CREATE TRIGGER filament_spool_types_item_update
+BEFORE UPDATE OF code, colour_name, brand_id, archived_at, rgba, diameter_mm
+ON filament_spool_types
+FOR EACH ROW
+WHEN (OLD.code IS DISTINCT FROM NEW.code OR OLD.colour_name IS DISTINCT FROM NEW.colour_name
+    OR OLD.brand_id IS DISTINCT FROM NEW.brand_id
+    OR OLD.archived_at IS DISTINCT FROM NEW.archived_at
+    OR OLD.rgba IS DISTINCT FROM NEW.rgba OR OLD.diameter_mm IS DISTINCT FROM NEW.diameter_mm)
+EXECUTE FUNCTION filament_spool_types_item();
+
+-- Refuse to drop a spool's unit that holds more than its receive move, or (`keep_bought`)
+-- that an invoice line bought. A dropped unit leaves the lines that adopt it.
+CREATE FUNCTION filament_spool_unit_droppable(spool uuid, unit uuid, keep_bought boolean)
+RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM stock_moves WHERE unit_id = unit AND kind <> 'receive') THEN
+        RAISE EXCEPTION 'spool % has stock moves besides its receive, so it keeps its unit', spool
+            USING ERRCODE = 'P0001';
+    END IF;
+    IF keep_bought AND EXISTS (
+        SELECT 1 FROM stock_units WHERE id = unit AND invoice_line_id IS NOT NULL
+    ) THEN
+        RAISE EXCEPTION 'spool % was bought on an invoice line, so its type cannot be cleared',
+            spool USING ERRCODE = 'P0001';
+    END IF;
+END
+$$;
+
+CREATE FUNCTION filament_spool_drop_unit(unit uuid) RETURNS void
+LANGUAGE sql AS $$
+    UPDATE invoice_lines SET adopt_ids = array_remove(adopt_ids, unit)
+    WHERE adopt_ids @> ARRAY[unit];
+    DELETE FROM stock_moves WHERE unit_id = unit;
+    DELETE FROM stock_units WHERE id = unit;
+$$;
+
+-- A spool made with a type, or first typed, gets its unit, unless the writer made it first
+-- and set `unit_id` (Go's `filament.receive` does that). A type change moves the unit
+-- and its moves to the new type's item. A cleared type drops the unit after the row
+-- update (`filament_spools_unit_after`), when no row names it.
+CREATE FUNCTION filament_spools_unit() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    item uuid;
+BEGIN
+    IF NEW.type_id IS NULL THEN
+        IF TG_OP = 'UPDATE' AND OLD.unit_id IS NOT NULL THEN
+            PERFORM filament_spool_unit_droppable(OLD.id, OLD.unit_id, true);
+            NEW.unit_id := NULL;
+        END IF;
+    ELSIF NEW.unit_id IS NULL THEN
+        NEW.unit_id := filament_spool_make_unit(NEW, filament_stock_trigger_actor());
+    ELSIF TG_OP = 'UPDATE' AND NEW.unit_id = OLD.unit_id THEN
+        SELECT item_id INTO STRICT item FROM filament_spool_types WHERE id = NEW.type_id;
+        UPDATE stock_units SET item_id = item WHERE id = OLD.unit_id;
+        UPDATE stock_moves SET item_id = item WHERE unit_id = OLD.unit_id;
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER filament_spools_unit_insert
+BEFORE INSERT ON filament_spools
+FOR EACH ROW WHEN (NEW.type_id IS NOT NULL AND NEW.unit_id IS NULL)
+EXECUTE FUNCTION filament_spools_unit();
+CREATE TRIGGER filament_spools_unit_update
+BEFORE UPDATE OF type_id ON filament_spools
+FOR EACH ROW WHEN (OLD.type_id IS DISTINCT FROM NEW.type_id)
+EXECUTE FUNCTION filament_spools_unit();
+
+-- Drop the unit of a spool whose type was cleared, or that was deleted. A deleted spool's
+-- unit goes even when an invoice line bought it: the line keeps its own record.
+CREATE FUNCTION filament_spools_unit_after() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        PERFORM filament_spool_unit_droppable(OLD.id, OLD.unit_id, false);
+    END IF;
+    PERFORM filament_spool_drop_unit(OLD.unit_id);
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER filament_spools_unit_cleared
+AFTER UPDATE OF type_id ON filament_spools
+FOR EACH ROW WHEN (OLD.unit_id IS NOT NULL AND NEW.unit_id IS NULL)
+EXECUTE FUNCTION filament_spools_unit_after();
+CREATE TRIGGER filament_spools_unit_deleted
+AFTER DELETE ON filament_spools
+FOR EACH ROW WHEN (OLD.unit_id IS NOT NULL)
+EXECUTE FUNCTION filament_spools_unit_after();

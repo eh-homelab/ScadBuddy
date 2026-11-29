@@ -554,12 +554,14 @@ func TestAnItemCodeResolvesAsPythonsDoes(t *testing.T) {
 
 func TestATypeCodeNeverNamesAnItem(t *testing.T) {
 	h := newHarness(t)
-	_, typeNumber := h.spoolType("10102", nil)
+	typeID, typeNumber := h.spoolType("10102", nil)
 	_, itemNumber := h.item(false)
 	if r, err := Resolve(context.Background(), h.pool, "T-"+jsonInt(itemNumber)); err != nil || r != nil {
 		t.Errorf("T with an item's number: %+v, %v", r, err)
 	}
-	if r, err := Resolve(context.Background(), h.pool, "I-"+jsonInt(typeNumber)); err != nil || r != nil {
+	// A spool type's own filament item has the type's id and number (#9006, R-K3-11), so
+	// I with a type's number names that item and no other.
+	if r, err := Resolve(context.Background(), h.pool, "I-"+jsonInt(typeNumber)); err != nil || r == nil || r.ID != typeID {
 		t.Errorf("I with a type's number: %+v, %v", r, err)
 	}
 }
