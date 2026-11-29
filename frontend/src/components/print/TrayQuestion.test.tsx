@@ -1,6 +1,6 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../../api/client'
 import { getSpool } from '../../api/filament'
 import type { FilamentSpool, SpoolOption, UnknownTray } from '../../api/types'
@@ -345,6 +345,13 @@ describe('TrayQuestion on the native path', () => {
 
     it("restores an archived spool before Bambuddy's path records it, and a candidate pick replaces it", async () => {
       const assign = vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3 })
+      // #8840 review: Bambuddy's path leaves ScadBuddy's place alone, so its restore is a plain one.
+      const restores: unknown[] = []
+      const listen = async ({ request }: { request: Request }) => {
+        if (request.url.endsWith('/filament/spools/bulk-restore')) restores.push(await request.clone().json())
+      }
+      server.events.on('request:start', listen)
+      onTestFinished(() => void server.events.removeListener('request:start', listen))
       const onAssigned = vi.fn()
       const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
       await user.click(screen.getByRole('button', { name: 'Find another spool' }))
@@ -360,6 +367,7 @@ describe('TrayQuestion on the native path', () => {
       await waitFor(() => expect(onAssigned).toHaveBeenCalled())
       expect(assign).toHaveBeenCalledWith(1, 3, 3, 19)
       expect((await getSpool(spoolId(19))).archived_at).toBeNull()
+      expect(restores).toEqual([{ spool_ids: [spoolId(19)] }])
     })
   })
 

@@ -417,10 +417,13 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
   fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
   The restore and its error text are `frontend/src/lib/spoolRestore.ts` `restoreSpool`, which
-  the print dialog's pickers use too. A restore for a tray (this dialog and `TrayQuestion`)
-  sends `unplaced: true` (#8707): the spool leaves its old place first (a `moved` event to no
-  place), so a dry box that another spool holds now does not refuse it with `box_full`. Its
-  home stays. The slot picker's "Restore and use" is a plain restore, back into the old place.
+  the print dialog's pickers use too. A restore that a ScadBuddy tray link follows (this dialog,
+  and `TrayQuestion` on a native printer) sends `unplaced: true` (#8707): the spool leaves its old
+  place first (a `moved` event to no place), so a dry box that another spool holds now does not
+  refuse it with `box_full`. Its home stays. If the link then fails, the text says that the spool
+  has no place now. `TrayQuestion` on Bambuddy's path records the tray in Bambuddy only, and the
+  slot picker's "Restore and use" links no tray, so both are a plain restore, back into the old
+  place.
 
 ### The print dialog's spool pickers (#8703)
 
