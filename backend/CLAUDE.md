@@ -3337,13 +3337,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   would be, and its capture read back (`Payments._take_approval`): by the same sweep after
   its captures (`read_approvals` over `approvals_due`, the open and failed requests
   `APPROVAL_READ_FIRST_MINUTES` after they opened, doubled per read up to a day, for
-  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run; migration
+  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run, the fewest reads first, then the
+  earliest due; migration
   `…_payment_approval_reads.sql`), and by the storefront's return page (`/o?token=<PayPal
   order>`, edge `POST /pay/return`, CRUD area `pay-return`, `Payments.settle_return`): only
   a submitted storefront order's request (`storefront_request_by_ref`, checked before any
   claim or call), at most once in `APPROVAL_RETURN_COOLDOWN_SECONDS` (`claim_approval_read`),
-  each provider call tried `RETURN_TRIES` times under its idempotent key, the page answered
-  after `RETURN_BUDGET_SECONDS` while the work goes on. `GET /payments/providers/{id}/webhook`
+  the approval's read and its capture each tried `RETURN_TRIES` times (the capture under its
+  idempotent key), the capture read back once, the page answered after
+  `RETURN_BUDGET_SECONDS` while the work goes on. `GET /payments/providers/{id}/webhook`
   is Settings' webhook address: the storefront's (else the back office's) origin and
   `/api/v1/payments/webhooks/<id>`, beside the URL PayPal holds for the stored webhook id
   (`registered_webhook_url`). Each

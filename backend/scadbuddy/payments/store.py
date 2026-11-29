@@ -267,7 +267,9 @@ def approvals_due(
     """#8676: claim the open or failed requests of ``providers`` (those that capture) whose
     approval read is due: `APPROVAL_READ_FIRST_MINUTES` after the request opened or its
     last read, doubled for each read, at most a day, for `APPROVAL_READ_GIVE_UP_DAYS`.
-    Oldest first. As `captures_due`: taken ``FOR UPDATE SKIP LOCKED`` with
+    The requests with the fewest reads go first, then the one due longest, so a request
+    that just opened (the payer who just approved) never waits behind old requests that
+    are on their daily read. As `captures_due`: taken ``FOR UPDATE SKIP LOCKED`` with
     ``approval_tried_at`` stamped and the read counted as it is taken, so two runs never
     read one request at once and a read that dies still backs off."""
     if not providers:
@@ -281,7 +283,10 @@ def approvals_due(
         "  AND COALESCE(approval_tried_at, created_at) <= clock_timestamp() - LEAST("
         "   %s * interval '1 minute' * power(2, LEAST(approval_reads, 16)),"
         "   interval '1 day')"
-        "  ORDER BY created_at, id LIMIT %s FOR UPDATE SKIP LOCKED)"
+        # Fewer reads is a shorter backoff; with the same reads, the earlier last read
+        # (or open) is the earlier due time.
+        "  ORDER BY approval_reads, COALESCE(approval_tried_at, created_at), id"
+        "  LIMIT %s FOR UPDATE SKIP LOCKED)"
         f" RETURNING {_VIEW}",
         (list(providers), APPROVAL_READ_GIVE_UP_DAYS, APPROVAL_READ_FIRST_MINUTES, limit),
     ).fetchall()
