@@ -252,11 +252,12 @@ func (r *CallRetention) batch(ctx context.Context, cutoff time.Time, size int, t
 func (r *CallRetention) Activity(ctx context.Context) (Swept, error) {
 	got, err := r.Sweep(ctx)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// A large backlog can outlast one attempt; its committed batches stand, and the
-			// next attempt goes on from there.
-			slog.WarnContext(ctx, "a device retention attempt ended on its deadline; the next attempt goes on",
-				"calls", got.Calls, "reads", got.Reads, "holds", got.Holds)
+		if cause := ctx.Err(); cause != nil {
+			// A large backlog can outlast one attempt (its deadline), or the attempt can be
+			// cancelled (a lost heartbeat, a drain); its committed batches stand, and the next
+			// attempt goes on from there.
+			slog.WarnContext(ctx, "a device retention attempt ended before it was done; the next attempt goes on",
+				"cause", cause.Error(), "calls", got.Calls, "reads", got.Reads, "holds", got.Holds)
 		}
 		return got, err
 	}
