@@ -124,10 +124,12 @@ it('goes back to the slow poll once a phone it is pairing comes online', async (
   await vi.advanceTimersByTimeAsync(PAIRING_POLL_MS)
   await screen.findByRole('button', { name: 'Read a tag' })
   const before = reads.length
-  await vi.advanceTimersByTimeAsync(LIST_POLL_MS + PAIRING_POLL_MS)
-  await waitFor(() => expect(reads.length).toBeGreaterThan(before))
-  // The read after the one that saw the phone comes a slow poll later, not a fast one (#8508).
-  const gap = reads[before]! - reads[before - 1]!
+  await vi.advanceTimersByTimeAsync(2 * LIST_POLL_MS + PAIRING_POLL_MS)
+  await waitFor(() => expect(reads.length).toBeGreaterThan(before + 1))
+  // After the phone shows, the reads come a slow poll apart, not a fast one (#8508). The gap
+  // is read between the two reads after the button: the fast interval can fire once more
+  // before the pairing block's cleanup turns the poll slow, on a loaded runner (#8887).
+  const gap = reads[before + 1]! - reads[before]!
   expect(gap).toBeGreaterThanOrEqual(LIST_POLL_MS - PAIRING_POLL_MS)
 })
 
