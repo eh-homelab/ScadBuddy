@@ -136,14 +136,17 @@ fleetd version
    the session or the machine (`session-of-another-person`, `machine-of-another-person`,
    `machine-of-a-proof`, `machine-of-unknown-owner`). A 401, and any other 403 (no reason,
    `out_of_scope`, or `machine-of-another-proof` until core moves the machine to a new token),
-   is about the credential: fleetd tries the file again at the next pass.
+   is about the credential: fleetd tries the file again at the next pass. Every other file
+   of the pass sends the same credential, so such an answer ends the pass, for a live file
+   or an ended one, and the next pass waits, as after a failed pass.
    A 409 `file-busy` (core got no row lock or commit slot in time) is transient, as a 5xx and
    a 429 are: fleetd tries it again at once and at the next pass. A failed upload of an ended
    session's file is logged and tried at a next pass, or after 10 minutes when core refused
    it for good. A live file core refused for good is logged once and not read again until its
    size, mtime or inode changes, or until its session ends: then it waits the 10 minutes of an
    ended file. Only a live file's failure that core did not refuse for good
-   (or a failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes.
+   (or a refusal of the credential, or a failure of the whole pass) makes the next pass
+   wait, from 5 s up to 5 minutes.
 
 Core's answers:
 
