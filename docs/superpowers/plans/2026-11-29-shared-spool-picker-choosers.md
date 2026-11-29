@@ -18,6 +18,7 @@ Each is also on eh-homelab/ScadBuddy#8756.
 - `ScanField.tsx` (`kind: spool`) is done already: #8787 (PR #8790) opens `HandWay` with the read in its search when a scan names no spool. No change here.
 - `NewTag.tsx`: the ranked `TagCandidates` stay on top, with their reasons. `HandWay` replaces the "Bind to a spool" search box and its list. No scan or NFC way: the scan page already reads the tag, and a second reader would race it.
 - `SpoolMatchPicker.tsx`: `HandWay` in a dialog (the popover is too small for its filters), `multiple` mode, `narrow` to the line's `candidates`, at most `quantity` ticked. A used-up (archived) candidate is listed with "Show archived" and is never restored: it takes the cost only and stays archived (#6707).
+- `HandWay`'s multi-select mode keeps no ticks of its own: the caller owns `selected`. `SpoolMatchPicker` drops a ticked id that is no longer one of the line's candidates (Task 1 review, 2026-11-29).
 - `LedgerTab.tsx`: the spool filter becomes a button that opens `HandWay` in a dialog, with `allowArchived` (an archived spool has a ledger). The URL keeps `spool=<number>`. A Clear button removes it.
 
 ## Global Constraints
@@ -63,7 +64,7 @@ Each is also on eh-homelab/ScadBuddy#8756.
 - Consumes: Task 1's `multiple`.
 - Keeps: `SpoolMatchPicker`'s props and its trigger button's name and text.
 
-- [ ] Tests: the dialog lists only the line's candidates; ticking up to `quantity` works and the rest disable; a used-up candidate shows under "Show archived" with "used up" and its pick calls no restore; "replaces <cost>/kg" stays visible for a costed spool (in the row or in a line under the list).
+- [ ] Tests: a ticked id that is not among the candidates is dropped from `value`; the dialog lists only the line's candidates; ticking up to `quantity` works and the rest disable; a used-up candidate shows under "Show archived" with "used up" and its pick calls no restore; "replaces <cost>/kg" stays visible for a costed spool (in the row or in a line under the list).
 - [ ] Implement: a Dialog holding `HandWay` with `narrow` (candidate ids), `allowArchived`, `multiple`.
 - [ ] Run the test file(s) that render it; eslint, typecheck. Commit.
 
