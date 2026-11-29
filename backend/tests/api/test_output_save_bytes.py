@@ -5,7 +5,10 @@ outputs-in-Postgres spec 2026-11-23 §6.6), and a store with no room fails the s
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +27,9 @@ from scadbuddy.library.output_rows import OUTPUT_HOLDER
 from scadbuddy.library.outputs import hold_parts
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
+from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.print_library.component import PRINT_LIBRARY
+from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.store.content_models import StoreFullError
 from scadbuddy.store.index import Pool
 from tests.api.conftest import PNG_BYTES, wait_for_job
@@ -257,6 +262,77 @@ def test_a_save_that_stopped_before_its_filing_is_filed_by_the_next_attempt(
     native = _state(client).components.get(PRINT_LIBRARY).native
     assert native is not None
     assert [row.output_id for row in native.rows.filed_rows_for_output(output_id)] == [output_id]
+
+
+def _quote_save(client: TestClient) -> tuple[dict[str, Any], NativeLibrary]:
+    """An `output_create` request that names its output id, as a quote's does (#5390),
+    for a finished job of a new template, and the native library it files into."""
+    created = client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    body = {
+        "slug": slug,
+        "job_id": _finished_job(client, slug),
+        "index": 0,
+        "inputs": None,
+        "name": None,
+        "output_id": uuid.uuid4().hex,
+    }
+    native = _state(client).components.get(PRINT_LIBRARY).native
+    assert native is not None
+    return body, native
+
+
+def test_a_quote_saved_again_after_a_move_files_no_second_copy(
+    native_s3_client: TestClient,
+) -> None:
+    """#8896: the second save of one quote's output id, after the user moved the filed
+    copy out of the template folder, finds that copy by the output's id. It files
+    nothing, and the moved copy stays where the user put it."""
+    client = native_s3_client
+    body, native = _quote_save(client)
+    kind = _state(client).components.get(OPERATIONS).kinds["output_create"]
+    assert client.portal is not None
+    first = client.portal.call(kind.run, body, {})
+    assert first["id"] == body["output_id"]
+    [filed] = native.rows.rows_for_output(first["id"])
+    assert filed.filed and filed.folder_id is not None
+    gifts = native.rows.create_folder("Gifts", None).id
+    client.portal.call(partial(native.update_file, filed.id, folder_id=gifts, filed=False))
+
+    again = client.portal.call(kind.run, body, {})
+
+    assert again["id"] == first["id"]
+    assert [row.id for row in native.rows.rows_for_output(first["id"])] == [filed.id]
+    assert native.rows.files(filed.folder_id) == []
+    moved = native.rows.file(filed.id)
+    assert moved is not None and moved.folder_id == gifts and not moved.filed
+
+
+def test_a_quote_saved_again_after_its_copy_was_deleted_files_one(
+    native_s3_client: TestClient,
+) -> None:
+    """#8896: with the output's copy deleted from the library (trashed, then purged), no
+    copy of the output exists, so the next save of the quote's output id files one."""
+    client = native_s3_client
+    body, native = _quote_save(client)
+    kind = _state(client).components.get(OPERATIONS).kinds["output_create"]
+    assert client.portal is not None
+    first = client.portal.call(kind.run, body, {})
+    [filed] = native.rows.rows_for_output(first["id"])
+    assert [row.id for row in client.portal.call(native.trash, [filed.id])] == [filed.id]
+    cutoff = datetime.now(UTC) + timedelta(seconds=1)
+    assert client.portal.call(native.purge, filed.id, cutoff)
+    assert native.rows.rows_for_output(first["id"]) == []
+
+    again = client.portal.call(kind.run, body, {})
+
+    assert again["id"] == first["id"]
+    [refiled] = native.rows.rows_for_output(first["id"])
+    assert refiled.id != filed.id and refiled.filed and refiled.deleted_at is None
+    assert refiled.folder_id == filed.folder_id
 
 
 def test_thumbnail_store_full_is_507_and_changes_nothing(
