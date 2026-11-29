@@ -43,8 +43,10 @@ FROM device_reads r WHERE r.id = t.device_read_id;
 -- Every writer of a tag read from a device read, an older core during a deploy included, now
 -- names and holds the read's blob in the insert itself. The BEFORE trigger takes FOR SHARE on
 -- the read, as core does, so the sweep's delete of the read waits for the insert, and fills
--- device_blob_key; it finds nothing when the sweep took the read first. The AFTER trigger
--- holds the named blob as (`tag_read`, <id>). A row core wrote with both already is not
+-- device_blob_key. The trigger's lock is there for writers that take none (an older core);
+-- core's own lock comes first, in its transaction, and stays: it orders core's other writes
+-- (a second post's hold) before the sweep too. The BEFORE trigger finds nothing when the sweep
+-- took the read first. The AFTER trigger holds the named blob as (`tag_read`, <id>). A row core wrote with both already is not
 -- changed. A conflicting insert (a second post) inserts nothing and fires no AFTER trigger.
 CREATE FUNCTION filament_tag_reads_device_blob() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN

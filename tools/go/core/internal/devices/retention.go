@@ -69,7 +69,7 @@ func RetentionFromEnv(lookupEnv func(string) (string, bool)) (time.Duration, err
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(raw))
 	if err != nil || d < minRetention {
-		return 0, fmt.Errorf("%s must be a Go duration of at least 1h (168h), not %q", RetentionEnv, raw)
+		return 0, fmt.Errorf("%s must be a Go duration of at least 1h (the default is 168h), not %q", RetentionEnv, raw)
 	}
 	return d, nil
 }
