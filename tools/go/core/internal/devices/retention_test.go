@@ -65,6 +65,28 @@ func TestRetentionDeletesAnOldCallAndReleasesItsUpload(t *testing.T) {
 	expect(t, h.count(`SELECT count(*) FROM devices WHERE id = $1::uuid`, d.id), 1)
 }
 
+// Before the API has applied the retention's migration, the sweep deletes nothing. Once the
+// migration is in the ledger, it sweeps.
+func TestRetentionWaitsForItsMigration(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	old, _ := h.readCall("", d)
+	h.endedAgo(old, 8*day)
+	h.sql(`DELETE FROM scadbuddy_migrations WHERE id = $1`, RetentionMigration)
+	got, err := h.retention().Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{})
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid`, old), 1)
+	h.sql(`INSERT INTO scadbuddy_migrations (id) VALUES ($1)`, RetentionMigration)
+	got, err = h.retention().Sweep(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, got, Swept{Calls: 1, Reads: 1, Holds: 1})
+}
+
 // A tag read made from a call's read that holds none of the read's blob (an older core wrote
 // it, or the migration's backfill ran before it) gets that hold from the sweep that deletes
 // the call, so the bytes stay with the history row.

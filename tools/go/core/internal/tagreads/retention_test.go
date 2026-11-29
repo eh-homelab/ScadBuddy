@@ -213,6 +213,34 @@ func (h *harness) postWhileSwept(read, call string) sweptAnswer {
 	return <-done
 }
 
+// A core that serves before the API has applied the retention's migration (no
+// device_blob_key column yet) still records a device tag read and its hold. Once the
+// migration is applied, a second post of the read names the blob.
+func TestADeviceTagReadBeforeTheRetentionMigration(t *testing.T) {
+	pool, rest := testdb.Migrated(t, devices.RetentionMigration)
+	h := newHarnessOn(t, pool)
+	h.who = ada
+	read, key, _ := h.uidOnlyDeviceRead()
+	status, answer := h.post(map[string]any{"read_id": read})
+	if status != http.StatusOK || answer["tag_read_id"] == nil {
+		t.Fatalf("before the migration: %d %v", status, answer)
+	}
+	row := answer["tag_read_id"].(string)
+	if n := h.one("SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read' AND holder_id = $2",
+		key, row); n != int64(1) {
+		t.Fatalf("the tag read holds its device blob %v times", n)
+	}
+	rest()
+	// The migration's backfill names it; a second post finds it named and changes nothing.
+	if got := h.one("SELECT device_blob_key FROM filament_tag_reads WHERE id = $1::uuid", row); got != key {
+		t.Errorf("after the migration: device_blob_key = %v", got)
+	}
+	status, answer = h.post(map[string]any{"read_id": read})
+	if status != http.StatusOK || answer["tag_read_id"] != row {
+		t.Fatalf("after the migration: %d %v", status, answer)
+	}
+}
+
 // The migration 20261128T2057Z_device_call_retention gives a tag read written before #8251
 // from a device read the hold of that read's blob, as (tag_read, <id>). A tag read with no
 // device read gets none, and a hold already in place is kept once.

@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 )
 
 // recordIn is what one MIFARE read records.
@@ -290,17 +292,14 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 	}
 	var id string
 	// A device read makes one row: a second post of it answers the first row, and adds no
-	// second hold. The row names the device read's blob key (device_blob_key) when it holds
-	// that blob, so the key stays after the sweep deletes the device_reads row; it is null when
-	// the sweep took the read first.
+	// second hold.
 	err := tx.QueryRow(ctx, `INSERT INTO filament_tag_reads
  (tag_id, source, actor, uid, tray_uuid, tag_type, records, dump_key, decoded, image_key, image_media_type,
-  location_lat, location_lon, location_accuracy_m, location_at, device_read_id, device_blob_key)
- VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16::uuid, $17)
+  location_lat, location_lon, location_accuracy_m, location_at, device_read_id)
+ VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14, $15, $16::uuid)
  ON CONFLICT (device_read_id) WHERE device_read_id IS NOT NULL DO NOTHING RETURNING id::text`,
 		row.tagID, row.source, row.actor, text(row.uid), text(row.tray), row.tagType, records,
-		text(row.dumpKey), decoded, imageKey, imageType, lat, lon, accuracy, at, text(row.scan.deviceRead),
-		deviceBlob).Scan(&id)
+		text(row.dumpKey), decoded, imageKey, imageType, lat, lon, accuracy, at, text(row.scan.deviceRead)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The first row holds its dump. This post's dump has the same bytes, so its Put found
 		// the same content key: nothing new to hold. The same read finds the same tag (its
@@ -316,9 +315,7 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
  ON CONFLICT DO NOTHING`, deviceBlob, holderKind, id); err != nil {
 				return "", err
 			}
-			// And its name of that blob, if it has none (the keep trigger allows that one fill).
-			if _, err := tx.Exec(ctx, `UPDATE filament_tag_reads SET device_blob_key = $2
- WHERE id = $1::uuid AND device_blob_key IS NULL`, id, deviceBlob); err != nil {
+			if err := nameBlob(ctx, tx, id, deviceBlob); err != nil {
 				return "", err
 			}
 		}
@@ -336,7 +333,26 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 			return "", err
 		}
 	}
+	if deviceBlob != nil {
+		if err := nameBlob(ctx, tx, id, deviceBlob); err != nil {
+			return "", err
+		}
+	}
 	return id, nil
+}
+
+// nameBlob writes the device read's blob key, which the row holds, in its device_blob_key when
+// that is empty, so the key stays after the sweep deletes the device_reads row (the keep
+// trigger allows that one fill). Before the API has applied the migration that adds the
+// column, it writes nothing: the sweep fills it later.
+func nameBlob(ctx context.Context, tx pgx.Tx, id string, blob any) error {
+	applied, err := devices.MigrationApplied(ctx, tx, devices.RetentionMigration)
+	if err != nil || !applied {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE filament_tag_reads SET device_blob_key = $2
+ WHERE id = $1::uuid AND device_blob_key IS NULL`, id, blob)
+	return err
 }
 
 func lock(ctx context.Context, tx pgx.Tx, sql string, arg string) (*tagRow, error) {

@@ -859,7 +859,11 @@ deadlock or a serialization race, is tried again, at most 3 tries in all, and th
 heartbeats before each try and every 15 s while it runs. In the same transaction, a batch writes
 the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one an
 older core wrote during a deploy, say), and fills such a row's empty `device_blob_key` (below),
-so no tag read loses its only hold or its name of the blob.
+so no tag read loses its only hold or its name of the blob. A batch locks its reads first, in
+the order a consumer does (the read, then the rows it writes), so a consumer and the sweep
+cannot deadlock. Until the API has applied migration `20261128T2057Z_device_call_retention` (it
+is in `scadbuddy_migrations`), a sweep deletes nothing and logs that it waits, and a tag read
+writes no `device_blob_key`, so a core that starts before the API's migration still serves.
 
 A consumer of a read holds the bytes under its own row, so the read's bytes stay after the
 call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in

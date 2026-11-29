@@ -47,6 +47,10 @@ const (
 	batchLockWait = 20 * time.Second
 	// beatEvery is how often a batch heartbeats while its statement runs.
 	beatEvery = 15 * time.Second
+	// RetentionMigration is the migration that adds filament_tag_reads.device_blob_key and
+	// lets the keep trigger fill it. Until the API has applied it, the sweep deletes nothing
+	// and a tag read writes no device_blob_key, so a core that starts first still serves.
+	RetentionMigration = "20261128T2057Z_device_call_retention"
 
 	// RetentionActivity is the sweep's activity.
 	RetentionActivity = "devices.sweep_retention"
@@ -96,19 +100,21 @@ type Swept struct {
 // (tag_read, <tag read id>; the holder kind of internal/tagreads, which imports this package),
 // in case the row has none: one an older core wrote, or one written before the migration's
 // backfill ran. The named CTE fills such a row's empty device_blob_key, which the keep trigger
-// allows once. A tag read that holds and names the blob already is not changed.
+// allows once. A tag read that holds and names the blob already is not changed. The locked CTE
+// takes the reads' row locks first, before kept and named touch blob_refs or a tag read: a
+// consumer takes FOR SHARE on the read before it writes those rows, so both lock in the same
+// order, and a consumer's second post cannot deadlock with the sweep.
 const sweepBatch = `WITH old AS (
 	SELECT id FROM device_calls
 	WHERE (ended_at IS NOT NULL AND ended_at < $1) OR (outcome IS NULL AND deadline < $1)
 	ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED),
+locked AS (SELECT id, blob_key FROM device_reads WHERE call_id IN (SELECT id FROM old) FOR UPDATE),
 reads AS (SELECT count(*) AS n FROM device_reads WHERE call_id IN (SELECT id FROM old)),
 kept AS (INSERT INTO blob_refs (key, holder_kind, holder_id)
 	SELECT r.blob_key, 'tag_read', t.id::text FROM filament_tag_reads t
-	JOIN device_reads r ON r.id = t.device_read_id
-	WHERE r.call_id IN (SELECT id FROM old) ON CONFLICT DO NOTHING RETURNING 1),
-named AS (UPDATE filament_tag_reads t SET device_blob_key = r.blob_key FROM device_reads r
-	WHERE r.id = t.device_read_id AND r.call_id IN (SELECT id FROM old) AND t.device_blob_key IS NULL
-	RETURNING 1),
+	JOIN locked r ON r.id = t.device_read_id ON CONFLICT DO NOTHING RETURNING 1),
+named AS (UPDATE filament_tag_reads t SET device_blob_key = r.blob_key FROM locked r
+	WHERE r.id = t.device_read_id AND t.device_blob_key IS NULL RETURNING 1),
 holds AS (DELETE FROM blob_refs WHERE holder_kind = '` + Holder + `'
 	AND holder_id IN (SELECT id::text FROM old) RETURNING 1),
 calls AS (DELETE FROM device_calls WHERE id IN (SELECT id FROM old) RETURNING 1)
@@ -128,6 +134,14 @@ func (r *CallRetention) Sweep(ctx context.Context) (Swept, error) {
 	}
 	cutoff := now().UTC().Add(-r.Keep)
 	var total Swept
+	applied, err := MigrationApplied(ctx, r.Pool, RetentionMigration)
+	if err != nil {
+		return total, err
+	}
+	if !applied {
+		slog.WarnContext(ctx, "the device retention waits for the API's migration", "migration", RetentionMigration)
+		return total, nil
+	}
 	for {
 		got, err := r.batch(ctx, cutoff, batch, total)
 		if err != nil {
@@ -141,6 +155,18 @@ func (r *CallRetention) Sweep(ctx context.Context) (Swept, error) {
 			return total, nil
 		}
 	}
+}
+
+// Querier is what MigrationApplied reads with: a pool or a transaction.
+type Querier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// MigrationApplied says whether the API's ledger, scadbuddy_migrations, lists the migration id.
+func MigrationApplied(ctx context.Context, q Querier, id string) (bool, error) {
+	var applied bool
+	err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)", id).Scan(&applied)
+	return applied, err
 }
 
 // heartbeat records the sweep's progress when it runs as the activity.
