@@ -47,7 +47,7 @@ public sealed class DeviceLink
 	static readonly TimeSpan TasksEvery = TimeSpan.FromMinutes(5);
 	CancellationTokenSource? link;
 	RunningCall? running;
-	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
+	// The open link's catch-up: a call that ends while a listed call waited starts it, so a listed call that waited runs next.
 	Action? catchUpNow;
 	// Whether a listed call waits for the running one: only then does the call's end read the list.
 	bool listedWaiting;
