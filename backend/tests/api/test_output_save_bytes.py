@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 import scadbuddy.library.output_operations as output_operations
 from scadbuddy.api import outputs as outputs_api
 from scadbuddy.api.deps import STATE_ATTR, AppState
+from scadbuddy.core import events
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.output_bytes import OutputBytes
@@ -219,6 +220,43 @@ def test_create_run_files_from_staged_3mf(
     assert [row.output_id for row in native.rows.filed_rows_for_output(output_id)] == [output_id]
     assert downloads == []
     assert not (_state(client).paths.root / "outputs" / slug).exists()
+
+
+def test_a_save_that_stopped_before_its_filing_is_filed_by_the_next_attempt(
+    native_s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8473: an attempt that saved the output and stopped before its announcement and
+    filing leaves an output the next attempt answers; that attempt announces it and files
+    it from the output's blob, once."""
+    client = native_s3_client
+    created = client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    job_id = _finished_job(client, slug)
+    emit = events.emit
+    calls = 0
+
+    def stopped_first(*args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the save")
+        emit(*args)
+
+    monkeypatch.setattr("scadbuddy.library.output_operations.emit", stopped_first)
+    saved = client.post(f"/api/v1/models/{slug}/outputs", json={"job_id": job_id}, headers=press())
+    monkeypatch.undo()
+
+    assert saved.status_code == 201, saved.text
+    assert calls == 2
+    output_id = saved.json()["id"]
+    listed = client.get(f"/api/v1/models/{slug}/outputs").json()
+    assert [item["id"] for item in listed] == [output_id]
+    native = _state(client).components.get(PRINT_LIBRARY).native
+    assert native is not None
+    assert [row.output_id for row in native.rows.filed_rows_for_output(output_id)] == [output_id]
 
 
 def test_thumbnail_store_full_is_507_and_changes_nothing(
