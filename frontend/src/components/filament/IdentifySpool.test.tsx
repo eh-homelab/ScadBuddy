@@ -1042,6 +1042,41 @@ describe('HandWay pickAgain (#8756)', () => {
   })
 })
 
+describe('HandWay pickAgain by keyboard (#8756)', () => {
+  beforeEach(() => resetMockState())
+
+  it('calls onIdentified again with the picked spool on Space', async () => {
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<HandWay onIdentified={onIdentified} pickAgain />)
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    const row = await within(list).findByRole('radio', { name: /S-1\b/ })
+    await user.click(row)
+    expect(onIdentified).toHaveBeenCalledTimes(1)
+    row.focus()
+    await user.keyboard(' ')
+    expect(onIdentified).toHaveBeenCalledTimes(2)
+    expect(onIdentified.mock.calls[1]![0]?.id).toBe(spoolId(1))
+  })
+
+  it('calls onIdentified once, for the new spool only, on ArrowDown', async () => {
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<HandWay onIdentified={onIdentified} pickAgain />)
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    const row = await within(list).findByRole('radio', { name: /S-1\b/ })
+    await user.click(row)
+    onIdentified.mockClear()
+    row.focus()
+    // Radix clicks the row that took focus only while the arrow key is held (next frame), so hold it: keyDown now, keyUp after.
+    await user.keyboard('{ArrowDown>}')
+    await waitFor(() => expect(onIdentified).toHaveBeenCalledTimes(1))
+    const next = onIdentified.mock.calls[0]![0]
+    await user.keyboard('{/ArrowDown}')
+    expect(onIdentified).toHaveBeenCalledTimes(1)
+    expect(next?.id).not.toBe(spoolId(1))
+    expect(document.activeElement).toHaveAttribute('value', next.id)
+  })
+})
+
 describe('HandWay with several spools (#8756)', () => {
   beforeEach(() => resetMockState())
 
