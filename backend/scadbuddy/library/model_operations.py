@@ -140,16 +140,23 @@ def model_kinds(state: AppState) -> list[OperationKind]:
                     " ScadBuddy's library: delete the model once the run has ended",
                     run_id=running[0],
                 )
-        return {}
+        # The outputs the run forgets when an earlier attempt deleted the model (#8473).
+        return {"output_ids": await asyncio.to_thread(state.outputs.ids_for, request["slug"])}
 
     async def delete_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
-        await models_api.delete_template(
-            request["slug"],
-            request["force"],
-            state,
-            # Absent from a delete started before #5117.
-            delete_inbox_copies=request.get("delete_inbox_copies", False),
-        )
+        slug = request["slug"]
+        # Absent from a delete started before #5117.
+        inbox = request.get("delete_inbox_copies", False)
+        if not await asyncio.to_thread(state.catalogue.exists, slug):
+            # The check found the model, so a delete got there first: this operation's
+            # earlier attempt, which then failed before its answer (#8473). The model is
+            # gone, as asked. The steps after its delete run again over the outputs the
+            # check read, and the answer is the delete's.
+            await models_api.forget_deleted_template(
+                slug, checked.get("output_ids", []), state, delete_inbox_copies=inbox
+            )
+            return {}
+        await models_api.delete_template(slug, request["force"], state, delete_inbox_copies=inbox)
         return {}
 
     async def source_put_check(request: dict[str, Any]) -> dict[str, Any]:
@@ -316,7 +323,9 @@ def model_kinds(state: AppState) -> list[OperationKind]:
         kind("model_import", import_check, import_run),
         kind("model_patch", patch_check, patch_run),
         kind("model_duplicate", duplicate_check, duplicate_run),
-        kind("model_delete", delete_check, delete_run),
+        # #8473: a model an earlier attempt deleted is the answer (`delete_run`), and the
+        # steps after the delete may run again.
+        kind("model_delete", delete_check, delete_run, run_attempts=3),
         # A save parse-checks the source and may clone the checkouts it includes.
         kind("model_source_put", source_put_check, source_put_run, run_timeout=PIN_TIMEOUT),
         kind("model_source_patch", source_patch_check, source_patch_run, run_timeout=PIN_TIMEOUT),

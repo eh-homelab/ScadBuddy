@@ -677,6 +677,8 @@ class LanActivities:
             layer_inspect=input.layer_inspect,
             md5=input.uploaded.md5,
             nozzle_mapping=nozzle_mapping,
+            calibrations=input.calibrations,
+            dual_nozzle=len(printer.nozzles) > 1,
         )
         return project_file_command(file, str(secrets.randbelow(10**9))), warnings, picks
 

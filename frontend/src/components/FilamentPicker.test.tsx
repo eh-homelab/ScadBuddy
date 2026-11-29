@@ -715,6 +715,27 @@ describe('FilamentPicker · Find another spool (#8703)', () => {
     }
   })
 
+  it('reads nothing again when the picker is gone before a restore ends (#8765)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/spools/bulk-restore', async () => {
+        await gate
+        answered = true
+        return HttpResponse.json({ changed: [spoolId(19)], unchanged: [], not_found: [] })
+      }),
+    )
+    const { user, onReread, unmount } = show(inventory)
+    await typeCode(user, 'S-19')
+    await user.click(await screen.findByRole('button', { name: 'Restore and use' }))
+    unmount()
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(onReread).not.toHaveBeenCalled()
+  })
+
   it('says why a restore failed, and reads nothing again', async () => {
     server.use(http.post('/api/v1/filament/spools/bulk-restore', () => HttpResponse.json({ title: 'Error', status: 500, detail: 'boom' }, { status: 500 })))
     const { user, onReread } = show(inventory)

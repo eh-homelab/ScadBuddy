@@ -16,6 +16,7 @@ import respx
 import trimesh
 from fastapi.testclient import TestClient
 
+from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.bambuddy import print_source
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.library.output_rows import OutputBlobs, output_blob_key
@@ -254,6 +255,36 @@ def test_a_repeated_upload_is_one_model(client: TestClient, paths: DataPaths) ->
     again = upload(client, key=key)
     assert first.status_code == again.status_code == 201, again.text
     assert again.json()["slug"] == first.json()["slug"] == "carrot"
+    assert [m["slug"] for m in client.get("/api/v1/models").json() if m["origin"] == "mine"] == [
+        "carrot"
+    ]
+    assert not (paths.model_dir("carrot-2")).exists()
+
+
+def test_a_create_that_failed_after_its_commit_is_one_model(
+    client: TestClient, paths: DataPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8473: the attempt after one that made the model and then failed (its answer
+    lost) finds the model that same source made and answers it, not a 409."""
+    catalogue = getattr(client.app.state, STATE_ATTR).catalogue  # type: ignore[attr-defined]
+    create = catalogue.create
+    calls = 0
+
+    def made_then_lost(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        made = create(*args, **kwargs)
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the commit")
+        return made
+
+    monkeypatch.setattr(catalogue, "create", made_then_lost)
+    created = upload(client)
+
+    assert created.status_code == 201, created.text
+    assert calls == 2
+    assert created.json()["slug"] == "carrot"
+    assert created.json()["mesh_source"]["kind"] == "upload"
     assert [m["slug"] for m in client.get("/api/v1/models").json() if m["origin"] == "mine"] == [
         "carrot"
     ]

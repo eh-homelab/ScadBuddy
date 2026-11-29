@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -1572,6 +1573,18 @@ async def delete_template(
     output_ids = await asyncio.to_thread(
         _delete_model, slug, state.catalogue, state.render, state.outputs, force
     )
+    await forget_deleted_template(slug, output_ids, state, delete_inbox_copies=delete_inbox_copies)
+
+
+async def forget_deleted_template(
+    slug: str, output_ids: Sequence[str], state: AppState, *, delete_inbox_copies: bool
+) -> None:
+    """What goes after a model's delete (:func:`delete_template`): the records of its
+    outputs ``output_ids`` and of the model, then the announcement. Each step forgets
+    only what is still there, so the steps may run again: a ``model_delete`` attempt
+    after an earlier one deleted the model runs them with the outputs its check read
+    (#8473)."""
+    output_ids = list(output_ids)
     # Its outputs went with it; so do their Bambuddy upload records (#455) and print
     # links (#306). Bambuddy's own files and archives are left alone, as a single
     # output's delete leaves them unless asked. Best effort, like the rest of the

@@ -373,9 +373,9 @@ export const printPath = z
       "row). 'bambuddy' queues it through Bambuddy's queue even where it would go over the LAN: it files " +
       'under a Bambuddy project and takes every `options` field, the calibrations (bed_levelling, flow_cali, ' +
       "nozzle_offset_cali, vibration_cali) and timelapse among them; the printer must link a Bambuddy printer. " +
-      "'native' asks for the LAN and is refused when the run would not go over it. Over the LAN only what the " +
-      "LAN start does passes (flow_cali 'off', bed_levelling and nozzle_offset_cali 'auto', no vibration_cali); " +
-      "any other calibration value in `options` is refused (422): only Bambuddy's queue takes it.",
+      "'native' asks for the LAN and is refused when the run would not go over it. The LAN start sends all four " +
+      'calibrations too: each from `options`, else the remembered choice, else the default (bed_levelling, ' +
+      "flow_cali and nozzle_offset_cali 'auto', vibration_cali on).",
   )
 
 /**
@@ -1745,8 +1745,9 @@ export const printTools: Tool[] = [
       "get_print_choices lists in `lan_printers` for that `printer`) the print goes to the printer with no " +
       'Bambuddy call, as the print dialog sends it: spools are its loaded trays, by the negative `spool_id`s ' +
       'get_print_filaments gives them, there is no project (a `project_id` is refused; `folder_id` names one ' +
-      "of ScadBuddy's own folders, list_print_projects with `native`) and no queue item. " +
-      '`path: "bambuddy"` queues such a print through Bambuddy instead, with a project, calibrations and timelapse. ' +
+      "of ScadBuddy's own folders, list_print_projects with `native`) and no queue item; the calibrations and " +
+      'timelapse in `options` still go to the printer. `path: "bambuddy"` queues such a print through Bambuddy ' +
+      'instead, with a project. ' +
       'The run slices and queues in the background: this waits for it and answers with the run and its ' +
       '`result` (warnings, queue item ids; over the LAN, `path: "native"` and a `follow` handle instead), or ' +
       'hands back the still-running run to poll with get_print_run. Then follow the print with ' +

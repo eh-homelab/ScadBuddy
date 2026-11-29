@@ -1,4 +1,5 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import { getSpool } from '../../api/filament'
@@ -6,6 +7,7 @@ import type { FilamentSpool, SpoolOption, UnknownTray } from '../../api/types'
 import { howFull, linkKey, linkOf, useDeclinedTrays } from '../../lib/trays'
 import { spoolId } from '../../mocks/features/filament/seed'
 import { resetMockState } from '../../mocks/handlers'
+import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
 import { TrayQuestion } from './TrayQuestion'
 
@@ -223,6 +225,46 @@ describe('TrayQuestion on the native path', () => {
       await user.click(screen.getByRole('button', { name: 'Link S-2' }))
       await waitFor(() => expect(onAssigned).toHaveBeenCalledWith({ spool_id: spoolId(2) }))
       expect(link).toHaveBeenCalledWith(printer, 3, 3, { spool_id: spoolId(2) })
+    })
+
+    describe('a restore that ends late (#8765)', () => {
+      /** An archived spool named by code, its restore held until `release`. */
+      async function startRestore(change: 'unmount' | 'tray') {
+        let release: () => void = () => {}
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        let answered = false
+        server.use(
+          http.post('/api/v1/filament/spools/bulk-restore', async () => {
+            await gate
+            answered = true
+            return HttpResponse.json({ changed: [spoolId(19)], unchanged: [], not_found: [] })
+          }),
+        )
+        const link = vi.spyOn(api, 'linkTraySpool').mockResolvedValue(placed)
+        const onAssigned = vi.fn()
+        const props = { native: { printer }, spools: [], onAssigned, onDecline: vi.fn() }
+        const view = renderPage(<TrayQuestion {...props} tray={{ ...tray, candidates: [] }} />)
+        await typeCode(view.user, 'S-19')
+        await view.user.click(await screen.findByRole('button', { name: 'Link S-19' }))
+        if (change === 'unmount') view.unmount()
+        else view.rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates: [] }} />)
+        release()
+        await waitFor(() => expect(answered).toBe(true))
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        return { link, onAssigned }
+      }
+
+      it('links nothing after the question is gone', async () => {
+        const { link, onAssigned } = await startRestore('unmount')
+        expect(link).not.toHaveBeenCalled()
+        expect(onAssigned).not.toHaveBeenCalled()
+      })
+
+      it('links nothing after the question became another tray', async () => {
+        const { link, onAssigned } = await startRestore('tray')
+        expect(link).not.toHaveBeenCalled()
+        expect(onAssigned).not.toHaveBeenCalled()
+      })
     })
 
     it('refuses a spool that a tray holds', async () => {
