@@ -205,12 +205,12 @@ QUEUED_PLATE = (
     "Queued: {printer} holds a print that has ended. Nothing is sent to it until someone"
     " says its plate is clear."
 )
-#: A queued run's first print once its printer reads idle (#6871, a restart, say): the
-#: report no longer names the print before, but the plate may still hold it.
 #: The next print while the run waits for its spools (#8683, ``lan_awaiting_spools``):
 #: the plan's ``force_colour_match`` is on and no tray of the printer holds each. One
 #: `awaited_text` per spool follows it.
 AWAITING_SPOOLS = "Waiting for {spools} to be loaded into {printer}."
+#: A queued run's first print once its printer reads idle (#6871, a restart, say): the
+#: report no longer names the print before, but the plate may still hold it.
 QUEUED_IDLE = (
     "Queued: {printer} reads idle, but its plate may still hold the print before. Clear"
     " it if so: nothing is sent to it until someone says its plate is clear."
