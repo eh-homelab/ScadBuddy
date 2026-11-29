@@ -69,8 +69,11 @@ def _rows() -> list[FilamentInventorySpool]:
 
 
 class _Reads:
-    def __init__(self, rows: list[FilamentInventorySpool]) -> None:
+    def __init__(
+        self, rows: list[FilamentInventorySpool], links: dict[int, int] | None = None
+    ) -> None:
         self.listed = rows
+        self.links = links or {}
 
     async def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
         return TrayView(trays=[], shelf=[])
@@ -82,7 +85,7 @@ class _Reads:
         return self.listed
 
     async def bb_to_sb(self, ids: Sequence[int]) -> dict[int, int]:
-        return {}
+        return {bb: self.links[bb] for bb in ids if bb in self.links}
 
 
 def _row() -> PrinterRow:
@@ -95,7 +98,7 @@ def _row() -> PrinterRow:
 async def test_a_large_inventory_is_bounded_and_keeps_the_spools_the_plan_names() -> None:
     rows = _rows()
     # The plan names the spool with the least filament left on the shelf: past the bound.
-    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=SPOOLS)])
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=SPOOLS)], ids="sb")
     sb = await read_sb_spools(_Reads(rows), _row(), fts_status(), plan)
     assert sb is not None
     numbers = [other.spool.number for other in sb.others]
@@ -117,3 +120,25 @@ def test_an_inventory_within_the_bound_is_kept_whole_in_its_order() -> None:
     assert [o.spool.number for o in other_spools(rows, PRINTER, limit=OTHER_SPOOLS_MAX)] == list(
         range(1, 11)
     )
+
+
+async def test_a_bb_plan_keeps_the_sb_spools_its_ids_link_to() -> None:
+    """#8933: a ``"bb"`` plan names Bambuddy spool ids. The bound keeps the SB spool each
+    links to, never the SB spool whose number equals the Bambuddy id."""
+    rows = _rows()
+    # Bambuddy spool 1500 links to SB spool SPOOLS, past the bound.
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=1500)])
+    sb = await read_sb_spools(_Reads(rows, {1500: SPOOLS}), _row(), fts_status(), plan)
+    assert sb is not None
+    numbers = {other.spool.number for other in sb.others}
+    assert SPOOLS in numbers and 1500 not in numbers
+    assert len(numbers) == OTHER_SPOOLS_MAX + 1
+
+
+async def test_a_bb_plan_with_no_link_keeps_nothing_past_the_bound() -> None:
+    rows = _rows()
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=1500)])
+    sb = await read_sb_spools(_Reads(rows), _row(), fts_status(), plan)
+    assert sb is not None
+    numbers = {other.spool.number for other in sb.others}
+    assert 1500 not in numbers and len(numbers) == OTHER_SPOOLS_MAX

@@ -1168,6 +1168,24 @@ class PoolSbSpoolReads:
         return await asyncio.to_thread(self._inventory.bb_to_sb, ids)
 
 
+async def _plan_numbers(reads: SbSpoolReads, plan: FilamentPlan | None, printer: str) -> set[int]:
+    """The SB spool numbers ``plan`` names, which the bound of `read_sb_spools` keeps
+    (#8933). A ``"bb"`` plan names Bambuddy spool ids: they are mapped to their linked SB
+    spools' numbers (as `sb_plan` does), never kept as SB numbers. A mapping that cannot
+    be read is logged by its type and keeps none: the bound then applies to them too."""
+    named = [slot.spool_id for slot in plan.slots if slot.spool_id > 0] if plan else []
+    if plan is None or plan.ids == "sb" or not named:
+        return set(named)
+    try:
+        return set((await reads.bb_to_sb(named)).values())
+    except Exception as error:
+        logger.warning(
+            "a native plan could not map its Bambuddy spool ids; the bound keeps none of them",
+            extra={"printer": printer, "error": type(error).__name__},
+        )
+        return set()
+
+
 async def read_sb_spools(
     reads: SbSpoolReads | None,
     row: PrinterRow | None,
@@ -1210,7 +1228,7 @@ async def read_sb_spools(
             extra={"printer": row.id, "error": type(error).__name__},
         )
         rows = []
-    keep = {slot.spool_id for slot in plan.slots if slot.spool_id > 0} if plan else set()
+    keep = await _plan_numbers(reads, plan, row.id)
     others = _others_of(held, rows, row.id, limit=m.OTHER_SPOOLS_MAX, keep=keep)
     # Each row carries its effective presets, so no second read names them.
     shown = {other.spool.number for other in others}
