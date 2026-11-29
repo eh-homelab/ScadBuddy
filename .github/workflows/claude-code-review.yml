@@ -300,9 +300,10 @@ jobs:
           # Read-only tools plus `Bash(gh:*)`, which is what lets the review
           # post its own comment now that tag mode is unavailable. No build or
           # test tooling: this job reviews, it does not run the suite — ci.yml
-          # already did, on the same SHA.
+          # already did, on the same SHA. `opus` is Claude Code's alias for the
+          # newest Opus model, so the review moves to a new Opus with no edit here.
           claude_args: |
-            --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "claude-opus-5-5"
+            --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "opus"
 
           # Grant the action's GitHub App token actions: read so it installs the
           # github_ci MCP server for CI status checks (mirrors the job permission).
@@ -357,17 +358,34 @@ jobs:
             denials of `for`/`sed` commands ended the review with no summary,
             #6570).
 
-            Review this pull request for ScadBuddy — a self-hosted OpenSCAD
-            customizer that reproduces MakerWorld's Parametric Model Maker
-            inside Bambuddy. One container: a Python 3.12 / FastAPI backend that
-            shells out to `openscad`, a React 19 + Vite frontend it serves as a
-            static bundle, and `.scad` models. No database; models and outputs
-            are files on a PVC.
+            Review this pull request for ScadBuddy, a self-hosted OpenSCAD
+            customizer that sends multi-colour 3MFs to printers. Bambuddy is an
+            optional integration, not a core dependency. The parts:
+            - The CRUD API (Python 3.12 / FastAPI in `backend/`, moving route by
+              route to Go in `tools/go/core`, which shares the API's database
+              role while the move lasts). It is the only service with SQL
+              access to Postgres.
+            - Workers on Temporal: render, print and projects (Python
+              activities) and Rust workers in `workers/rust`, plus the other Go
+              CLIs in `tools/go`. They reach data only through the CRUD API's
+              routes, with service credentials.
+            - The agent service (`agent/`, TypeScript, Claude Agent SDK) and
+              `agent-durable/` (Python).
+            - A React 19 + Vite frontend (`frontend/`), and an Android app
+              (`app/`, .NET MAUI).
+            - Bytes (renders, 3MFs, images) are in the blob store; Postgres holds
+              state only.
 
-            **Read `docs/superpowers/specs/2026-09-22-scadbuddy-design.md` first**
-            and treat it as the contract. Its §3 "Verified facts" were measured
-            against one specific OpenSCAD build; a change that contradicts a
-            measured fact is a finding, not a preference.
+            **Read the root `CLAUDE.md`, and the `CLAUDE.md` of each area this
+            diff touches, first.** Their rules are repo rules: a change that
+            breaks one is a finding. **Then read
+            `docs/superpowers/specs/2026-09-22-scadbuddy-design.md`** and treat
+            it as the contract. Its §3 "Verified facts" were measured against
+            one specific OpenSCAD build; a change that contradicts a measured
+            fact is a finding, not a preference. Where the spec and the code on
+            `main` disagree, the code wins: `docs/architecture/README.md` "Drift
+            from specs" lists the known cases, and code that matches a listed
+            drift is not a finding.
 
             Focus on these areas:
 
@@ -396,7 +414,37 @@ jobs:
                  Bambuddy's pre-slice check reads that and ignores `paint_color`
                  (§3). `Metadata/slice_info.config` must NOT be written.
 
-            4. **Dockerfile and CI**
+            4. **Go (`tools/go`) and Rust (`workers/rust`)**
+               - Errors are returned or handled, never dropped; a context is
+                 passed down and its cancellation is honoured.
+               - A route that has both a Python and a Go copy behaves the same in
+                 both: a change to one copy that the other lacks is a finding.
+
+            5. **Temporal workflows**
+               - Workflow code is deterministic: no wall clock, randomness,
+                 network or file I/O outside activities. A change to a running
+                 workflow's command sequence needs a version gate or a replay
+                 history that proves it is safe.
+               - Activities are idempotent under retry: a retried activity must
+                 not write twice or lose an earlier attempt's result.
+               - Transient external failures are retried, not given one attempt.
+
+            6. **Data and trust boundaries** (root `CLAUDE.md`)
+               - Only the CRUD service (the API and `tools/go/core`) has SQL
+                 access. A new database client, a
+                 read or write of another service's tables, or a cross grant is
+                 a finding. So is untrusted code (template Python, `openscad`,
+                 agent tools, plugin code) in a pod that holds a database secret.
+               - New data that crosses services goes through a CRUD route that
+                 requires a service credential.
+               - A migration is a NEW file. Editing, renaming or removing a
+                 merged migration is a finding.
+               - Images move as blobs and `{name, mediaType}` pointers, never as
+                 base64 inside JSON, text or prompts.
+               - `backend/openapi.json` and both `schema.d.ts` files are never
+                 committed.
+
+            7. **Dockerfile and CI**
                - Layer order still lets the dependency layers cache.
                - Nothing runs as root in the shipped stage.
                - CI runs on GitHub-hosted `ubuntu-latest`, deliberately: this repo
@@ -412,22 +460,22 @@ jobs:
                - Every `run:` block is `bash -e`, so a no-match `grep` ABORTS the
                  step. Any grep in a change gate needs `|| true`.
 
-            5. **Secrets and Bambuddy integration**
-               - The Bambuddy API key stays server-side; it must never reach a
-                 browser payload or a log line (§7).
+            8. **Secrets**
+               - API keys, service credentials and S3 keys stay server-side. They
+                 must never reach a browser payload or a log line (§7).
                - No hardcoded credentials, hosts or tokens.
 
-            6. **Tests**
+            9. **Tests**
                - Integration tests that need a real `openscad` are marked
                  `requires_openscad`; unit tests must not silently depend on the
                  binary being present.
                - A test that stubs the very call under test proves nothing — say
                  so when you see one.
 
-            7. **Shell scripts**
+            10. **Shell scripts**
                - ShellCheck compliance, `set -euo pipefail`, quoted expansions.
 
-            8. **Feedback Standards: classify every finding**
+            11. **Feedback Standards: classify every finding**
                Every finding is either **Blocking** or **Non-blocking**. Only
                Blocking findings gate the merge or become `pr-feedback` issues,
                so classify deliberately — a Blocking finding must be worth
@@ -462,7 +510,11 @@ jobs:
                  copy in that one finding. A copy found only on a later push
                  costs the author another full round. Raise each such claim once;
                  when the author has fixed it, do not grade the wording of the
-                 fix on a later push.
+                 fix on a later push. Give the exact replacement text in the fix,
+                 so one commit clears it. Plans in `docs/superpowers/plans/`
+                 record what was planned on their date: a copy in a plan that
+                 this diff does not add or change is not a finding, and you do
+                 not list it.
 
                **Non-blocking** — judgment calls only: extra edge-case tests for
                branches beyond the change's core behaviour, naming, refactors,
@@ -511,6 +563,11 @@ jobs:
                costs the author a full extra round. Before you post, go through
                the diff a second time: every function it changes, every caller
                of a changed signature or contract, and every sentence it adds.
+               For every file, function, route, setting or table the diff
+               renames, moves or deletes, grep docs, comments and every
+               `CLAUDE.md` for the old name, and raise every stale copy in this
+               pass. A stale copy found only on a later push is the most common
+               cause of an extra round.
                On a re-review, the whole diff is in scope, not only the new
                commits. If you raise a Blocking finding on code the last review
                already saw, say so in one clause ("missed in the last review"),
@@ -533,7 +590,10 @@ jobs:
 
             Under `## Blocking`, give each finding a short title, the file and
             line, the problem and the fix. Under `## Non-blocking`, one line per
-            finding. Do not put findings anywhere else in the document. The
+            finding. Do not put findings anywhere else in the document. List
+            defects only: never write what you checked or found correct, in any
+            section. An empty section holds only `None.`, and a verification
+            note under `## Blocking` reads as a finding to the merge gate. The
             optional `Unverified:` line goes directly after `## Non-blocking`.
             **The last line of that document MUST be exactly this HTML comment,
             copied verbatim:**
@@ -764,7 +824,7 @@ jobs:
           # Same tools, model and deny list as the review step: this is the same
           # reviewer continuing, not a new one with more reach.
           claude_args: |
-            --resume ${{ steps.review.outputs.session_id }} --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "claude-opus-5-5"
+            --resume ${{ steps.review.outputs.session_id }} --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "opus"
           additional_permissions: |
             actions: read
           settings: |
