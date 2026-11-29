@@ -13,8 +13,10 @@ import (
 // longer exists is named by its id alone.
 func TestChatRegistry(t *testing.T) {
 	gone := `,{"pid":9,"proc_start":"2","cwd":"/w","config_dir":"/c","credential_id":"c-gone","credential":null,
-		"last_seen":"2026-11-26T08:00:00Z","machine":{"id":"m3","hostname":"h3","last_seen":"2026-11-26T08:00:00Z"}}]}`
-	body := `{"sessions":[` + strings.TrimSuffix(sessionJSON, "]}") + gone + `],"more":true}`
+		"last_seen":"2026-11-26T08:00:00Z","live":true,
+		"machine":{"id":"m3","hostname":"h3","last_seen":"2026-11-26T08:00:00Z"}}`
+	body := `{"sessions":[` + strings.TrimSuffix(sessionJSON, "]}") + gone + "," + endedHostJSON + `]},` +
+		endedSessionJSON + `],"more":true}`
 	r, f := newRegistry(t, 200, body)
 	list, more, err := ChatRegistry(r).Sessions(context.Background(), 7)
 	if err != nil {
@@ -23,11 +25,17 @@ func TestChatRegistry(t *testing.T) {
 	if got := f.last(t); got.Query != "limit=7" {
 		t.Fatalf("core saw %+v", got)
 	}
-	if !more || len(list) != 1 || len(list[0].Hosts) != 3 || list[0].Handle != "0a1b2c3d" {
+	// The ended host and the session with no live host are left out.
+	if !more || len(list) != 1 || len(list[0].Hosts) != 3 || *list[0].Handle != "0a1b2c3d" {
 		t.Fatalf("read %+v", list)
 	}
+	for _, h := range list[0].Hosts {
+		if h.Machine.ID == "m4" {
+			t.Errorf("an ended host is in the view: %+v", h)
+		}
+	}
 	h := list[0].Hosts[0]
-	if h.Machine.Hostname != "devbox" || h.PID != 4242 || h.Cwd != "/home/u/repo" || *h.GitBranch != "main" ||
+	if h.Machine.Hostname != "devbox" || *h.PID != 4242 || *h.Cwd != "/home/u/repo" || *h.GitBranch != "main" ||
 		*h.CCVersion != "2.1.332" || h.Credential == nil || h.Credential.Last4 != "wxyz" ||
 		h.Credential.Kind != "claude_oauth_token" || h.LastRateLimitAt == nil {
 		t.Fatalf("host %+v", h)
@@ -54,7 +62,8 @@ const hostJSON = `{"pid":4242,"proc_start":"97360477",
 	"entrypoint":"cli","name":null,"status":"busy","credential_id":"c1",
 	"credential":{"id":"c1","name":"Main","kind":"claude_oauth_token","last4":"wxyz"},
 	"account_uuid":null,"last_rate_limit_at":"2026-11-26T10:00:00Z","last_reset_at":null,
-	"last_seen":"2026-11-26T12:00:00.5Z","previous_session_id":"` + other + `",
+	"last_seen":"2026-11-26T12:00:00.5Z","previous_session_id":"` + other + `","live":true,
+	"continued_in_session_id":null,"archived_at":null,
 	"created_at":"2026-11-26T09:00:00Z","updated_at":"2026-11-26T12:00:00Z",
 	"machine":{"id":"m1","hostname":"devbox","os":"linux","os_user":"u","service_version":"0.1.0",
 		"first_seen":"2026-11-20T00:00:00Z","last_seen":"2026-11-26T12:00:00Z",
@@ -66,11 +75,43 @@ const sessionJSON = `{"session_id":"` + sid + `","handle":"0a1b2c3d","last_seen"
 	"transcript_path":null,"git_remote":null,"git_branch":null,"worktree_root":null,"git_head":null,
 	"cc_version":null,"kind":null,"entrypoint":null,"name":null,"status":null,"credential_id":null,
 	"credential":null,"account_uuid":null,"last_rate_limit_at":null,"last_reset_at":null,
-	"last_seen":"2026-11-26T11:00:00Z","previous_session_id":null,
+	"last_seen":"2026-11-26T11:00:00Z","previous_session_id":null,"live":true,
 	"created_at":"2026-11-26T09:00:00Z","updated_at":"2026-11-26T11:00:00Z",
 	"machine":{"id":"m2","hostname":"laptop","os":"linux","os_user":"u","service_version":"0.1.0",
 		"first_seen":"2026-11-20T00:00:00Z","last_seen":"2026-11-26T11:00:00Z",
 		"created_at":"2026-11-20T00:00:00Z","updated_at":"2026-11-26T11:00:00Z"}}]}`
+
+// endedHostJSON is a host row of a session whose process has ended on that machine: core
+// sends null for its pid, proc_start and cwd.
+const endedHostJSON = `{"pid":null,"proc_start":null,"cwd":null,"config_dir":"/home/u/.claude",
+	"last_seen":"2026-11-26T07:00:00Z","live":false,"continued_in_session_id":"` + other + `",
+	"archived_at":"2026-11-26T09:30:00Z","machine":{"id":"m4","hostname":"old","last_seen":"2026-11-26T07:00:00Z"}}`
+
+// endedSessionJSON is a session that has ended on its only machine and that fleet chat
+// never saw: core sends null for its handle.
+const endedSessionJSON = `{"session_id":"` + other + `","handle":null,"last_seen":"2026-11-26T07:00:00Z",
+	"hosts":[` + endedHostJSON + `]}`
+
+// TestRegistryEndedSession: an ended row reads its nulls as nil and Live as false, never as
+// pid 0, an empty cwd or an empty handle.
+func TestRegistryEndedSession(t *testing.T) {
+	r, _ := newRegistry(t, 200, endedSessionJSON)
+	s, err := r.Session(context.Background(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Handle != nil || len(s.Hosts) != 1 {
+		t.Fatalf("read %+v", s)
+	}
+	h := s.Hosts[0]
+	if h.Live || h.PID != nil || h.ProcStart != nil || h.Cwd != nil {
+		t.Errorf("ended host %+v; want live false and a nil pid, proc_start and cwd", h)
+	}
+	if h.ContinuedInSessionID == nil || *h.ContinuedInSessionID != other || h.ArchivedAt == nil ||
+		!h.ArchivedAt.Equal(time.Date(2026, 11, 26, 9, 30, 0, 0, time.UTC)) {
+		t.Errorf("ended host %+v", h)
+	}
+}
 
 func TestRegistrySession(t *testing.T) {
 	r, f := newRegistry(t, 200, sessionJSON)
@@ -82,12 +123,13 @@ func TestRegistrySession(t *testing.T) {
 	if got.Method != "GET" || got.Path != base+"/sessions/"+sid || got.Auth != "Bearer tok" {
 		t.Fatalf("core saw %+v", got)
 	}
-	if s.SessionID != sid || s.Handle != "0a1b2c3d" || len(s.Hosts) != 2 ||
+	if s.SessionID != sid || s.Handle == nil || *s.Handle != "0a1b2c3d" || len(s.Hosts) != 2 ||
 		!s.LastSeen.Equal(time.Date(2026, 11, 26, 12, 0, 0, 500_000_000, time.UTC)) {
 		t.Fatalf("read %+v", s)
 	}
 	h := s.Hosts[0]
-	if h.PID != 4242 || h.Machine.Hostname != "devbox" || h.PreviousSessionID == nil || *h.PreviousSessionID != other {
+	if !h.Live || *h.PID != 4242 || h.Machine.Hostname != "devbox" || h.PreviousSessionID == nil ||
+		*h.PreviousSessionID != other || h.ContinuedInSessionID != nil || h.ArchivedAt != nil {
 		t.Fatalf("host %+v", h)
 	}
 	if h.Credential == nil || h.Credential.Last4 != "wxyz" || h.Credential.Name == nil || *h.Credential.Name != "Main" {
@@ -100,7 +142,7 @@ func TestRegistrySession(t *testing.T) {
 		t.Fatalf("a null read as a value: %+v", h)
 	}
 	laptop := s.Hosts[1]
-	if laptop.Machine.ID != "m2" || laptop.PID != 7 || laptop.Cwd != "/home/u/laptop" || laptop.Credential != nil {
+	if laptop.Machine.ID != "m2" || *laptop.PID != 7 || *laptop.Cwd != "/home/u/laptop" || laptop.Credential != nil {
 		t.Fatalf("second host %+v", laptop)
 	}
 }
