@@ -220,10 +220,10 @@ describe('the scan page (#7273)', () => {
     await user.click(screen.getByRole('button', { name: 'Scan' }))
     await screen.findByRole('button', { name: 'Scanning — hold a tag to the phone' })
     stub.tap({ serialNumber: '04:10:20:30:40:50:60', records: [] })
-    const search = await screen.findByRole('searchbox', { name: 'Bind to a spool' })
+    const search = await screen.findByRole('searchbox', { name: 'Find a spool' })
     await user.type(search, 'Teal')
-    const matches = await screen.findByRole('list', { name: 'Spools found' })
-    await user.click(within(matches).getByRole('button', { name: /#6/ }))
+    const matches = await screen.findByRole('radiogroup', { name: 'Spools' })
+    await user.click(await within(matches).findByRole('radio', { name: /Teal/ }))
     expect(await screen.findByRole('region', { name: 'Spool #6' })).toBeInTheDocument()
     const tag = (await listTags()).find((one) => one.tag_uid === '04102030405060')!
     expect(tag.spool_number).toBe(6)

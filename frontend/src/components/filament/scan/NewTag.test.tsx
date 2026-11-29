@@ -90,7 +90,39 @@ describe('NewTag (#7273)', () => {
     renderPage(<NewTag uid={uid} records={[]} result={result} onBound={() => {}} />)
     expect(screen.getByRole('link', { name: 'Make the spool by hand' })).toHaveAttribute('href', filamentLinks.newSpool)
     expect(screen.queryByRole('button', { name: 'Create a spool from this tag' })).toBeNull()
-    expect(screen.getByRole('searchbox', { name: 'Bind to a spool' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Bind to a spool' })).toBeInTheDocument()
+    expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toBeInTheDocument()
+  })
+
+  it('binds a picked spool through the shared list, and keeps the list after a failed bind (#8756)', async () => {
+    const uid = '04:01:02:03:04:05:0b'
+    const result = { ...(await postTagRead({ uid, records: [] })), candidates: [{ spool_id: '11111111-1111-4111-8111-111111111111', number: 41, reasons: ['same_material'] }] } as TagReadResult
+    const bodies: Record<string, unknown>[] = []
+    let refuse = true
+    server.use(
+      http.post('*/api/v1/filament/tags/reads', async ({ request }) => {
+        bodies.push((await request.clone().json()) as Record<string, unknown>)
+        if (!refuse) return undefined
+        refuse = false
+        return HttpResponse.json({ type: 'about:blank', title: 'Conflict', status: 409, detail: 'spool is archived' }, { status: 409 })
+      }),
+    )
+    const bound = vi.fn<(next: TagReadResult) => void>()
+    const { user } = renderPage(<NewTag uid={uid} records={[]} result={result} onBound={bound} />)
+    expect(screen.getByRole('heading', { name: 'Is it one of these spools?' })).toBeInTheDocument()
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    const radios = await within(list).findAllByRole('radio')
+    expect(radios.length).toBeGreaterThan(1)
+    await user.click(radios[0]!)
+    expect(await screen.findByRole('alert')).toHaveTextContent('spool is archived')
+    expect(bound).not.toHaveBeenCalled()
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]!.bind_spool_id).toEqual(expect.any(String))
+    expect(within(screen.getByRole('radiogroup', { name: 'Spools' })).getAllByRole('radio').length).toBe(radios.length)
+    await user.click(screen.getAllByRole('radio')[1]!)
+    await waitFor(() => expect(bound).toHaveBeenCalledOnce())
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1]!.bind_spool_id).not.toBe(bodies[0]!.bind_spool_id)
   })
 
   it('a new tag spool shows the required fields and sends them with the create (#7703)', async () => {

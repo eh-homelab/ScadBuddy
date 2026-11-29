@@ -1,17 +1,17 @@
-import { LinkIcon, PlusIcon, SearchIcon } from 'lucide-react'
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import { LinkIcon, PlusIcon } from 'lucide-react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../../api/client'
-import { listSpools, postTagRead, type DecodedSpool, type NdefRecord, type Spool, type TagReadResult } from '../../../api/filament'
+import { postTagRead, type DecodedSpool, type NdefRecord, type Spool, type TagReadResult } from '../../../api/filament'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { DefinedFields } from '../../entities/DefinedFields'
+import { HandWay } from '../IdentifySpool'
 import { RgbaSwatch } from '../RgbaSwatch'
 import { PhotoButtons, type HeldPhotos } from './PhotoButtons'
 import { TagCandidates } from './TagCandidates'
 import { candidatesOf } from './candidates'
 import { useSpoolFromTag } from './useSpoolFromTag'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 
 const FORMAT_NAMES: Record<DecodedSpool['format'], string> = { openspool: 'OpenSpool', opentag3d: 'OpenTag3D' }
 
@@ -96,19 +96,7 @@ export function DecodedFields({ decoded }: { decoded: DecodedSpool }) {
   )
 }
 
-/** A spool's material and subtype. */
-const materialOf = (spool: Spool) => [spool.names?.material, spool.names?.subtype].filter(Boolean).join(' ')
-
 const reasonOf = (cause: unknown, fallback: string) => (cause instanceof ApiError ? cause.detail : fallback)
-
-/** Every word of the search is in the spool's number, material, brand or colour name. */
-function matches(spool: Spool, words: string[]): boolean {
-  const text = [`#${spool.number}`, spool.names?.material, spool.names?.subtype, spool.names?.brand, spool.effective?.colour_name ?? spool.colour_name]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
-  return words.every((word) => text.includes(word))
-}
 
 export interface NewTagProps {
   uid: string
@@ -123,37 +111,18 @@ export interface NewTagProps {
 /**
  * #7273 screen 3 — a tag no spool holds: what it says, the label photos (held until a spool
  * exists), the spools it may belong to (#8633), "Create a spool from this tag" from the read's
- * draft, and a search to bind it to a spool.
+ * draft, and the shared "Pick by hand" list to bind it to a spool (#8756).
  */
 export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagProps) {
-  const searchId = useId()
+  const headingId = useId()
   const [binding, setBinding] = useState(false)
   const [bindError, setBindError] = useState<string | null>(null)
-  const [spools, setSpools] = useState<Spool[] | null>(null)
-  const [search, setSearch] = useState('')
   // #7703 and the kept spool of a failed bind (`made`): the next tap binds it, and makes none.
   const { schema, defined, setDefined, fieldErrors, made, busy: making, error: makeError, create: makeAndBind } = useSpoolFromTag(uid, records, result.draft)
   const busy = binding || making
   // #8633: the spools core ranks for an unbound Bambu tag.
   const candidates = useMemo(() => candidatesOf(result), [result])
   const error = bindError ?? makeError
-
-  useEffect(() => {
-    let live = true
-    listSpools().then(
-      (rows) => live && setSpools(rows),
-      () => live && setSpools([]),
-    )
-    return () => {
-      live = false
-    }
-  }, [])
-
-  const found = useMemo(() => {
-    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
-    if (!spools || words.length === 0) return []
-    return spools.filter((spool) => matches(spool, words)).slice(0, 8)
-  }, [spools, search])
 
   async function create() {
     setBindError(null)
@@ -162,6 +131,7 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
   }
 
   async function choose(spool: Pick<Spool, 'id' | 'number'>) {
+    if (busy) return
     setBinding(true)
     setBindError(null)
     try {
@@ -197,45 +167,11 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
           {error}
         </p>
       )}
-      <section aria-labelledby={`${searchId}-label`} className="flex flex-col gap-2">
-        <label id={`${searchId}-label`} htmlFor={searchId} className="font-medium">
+      <section aria-labelledby={headingId} className="flex flex-col gap-2">
+        <h2 id={headingId} className="font-medium">
           Bind to a spool
-        </label>
-        <div className="relative">
-          <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-          <Input
-            id={searchId}
-            type="search"
-            placeholder="Number, material, brand or colour"
-            autoComplete="off"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            className="h-11 pl-9 text-base"
-          />
-        </div>
-        {search.trim() && spools && found.length === 0 && <p className="text-muted-foreground">No spool matches.</p>}
-        {found.length > 0 && (
-          <ul aria-label="Spools found" className="flex flex-col divide-y divide-border rounded-lg border border-border">
-            {found.map((spool) => {
-              const rgba = spool.effective?.rgba ?? spool.rgba
-              const colour = spool.effective?.colour_name ?? spool.colour_name
-              return (
-                <li key={spool.id}>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void choose(spool)}
-                    className="flex min-h-12 w-full items-center gap-3 px-3 py-2 text-left hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
-                  >
-                    {rgba ? <RgbaSwatch rgba={rgba} /> : <span className="size-5" aria-hidden="true" />}
-                    <span className="tabular-nums font-medium">#{spool.number}</span>
-                    <span className="min-w-0 truncate text-muted-foreground">{[materialOf(spool), spool.names?.brand, colour].filter(Boolean).join(', ')}</span>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-        )}
+        </h2>
+        <HandWay onIdentified={(spool) => spool && void choose(spool)} />
       </section>
     </div>
   )
