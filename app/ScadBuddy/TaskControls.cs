@@ -524,7 +524,7 @@ sealed class ScanControl : TaskControl
 		get
 		{
 			var text = code.Text?.Trim() ?? "";
-			if (refused is not null && TaskForm.CanonicalCode(text) == refused) return refusedWhy;
+			if (Refused) return refusedWhy;
 			if (value is not null || text.Length == 0) return null;
 			if (!TaskForm.CodeFits(text, Expects)) return Misfit;
 			// A pick-step code not looked up yet (or whose lookup failed) does not send.
