@@ -215,3 +215,26 @@ func TestRegistryErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// On the page core's ?live=true sends, every host is live, and the session's last_seen is its
+// newest live host's (#8954). The view keeps every host and takes LastSeen from the newest
+// one, though it is not the first.
+func TestChatRegistryLastSeenOnALivePage(t *testing.T) {
+	session := strings.ReplaceAll(sessionJSON, `"last_seen":"2026-11-26T11:00:00Z"`, `"last_seen":"2026-11-26T13:00:00Z"`)
+	session = strings.Replace(session, `"handle":"0a1b2c3d","last_seen":"2026-11-26T12:00:00.5Z"`,
+		`"handle":"0a1b2c3d","last_seen":"2026-11-26T13:00:00Z"`, 1)
+	if session == sessionJSON || strings.Contains(session, `"live":false`) {
+		t.Fatal("the fixture is not an all-live page with a newer second host")
+	}
+	r, _ := newRegistry(t, 200, `{"sessions":[`+session+`],"more":false}`)
+	list, _, err := ChatRegistry(r).Sessions(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || len(list[0].Hosts) != 2 {
+		t.Fatalf("read %+v", list)
+	}
+	if want := time.Date(2026, 11, 26, 13, 0, 0, 0, time.UTC); !list[0].LastSeen.Equal(want) {
+		t.Errorf("LastSeen %v, want the newest live host's %v", list[0].LastSeen, want)
+	}
+}
