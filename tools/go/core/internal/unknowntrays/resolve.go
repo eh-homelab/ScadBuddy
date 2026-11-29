@@ -30,7 +30,7 @@ const (
 
 	// maxWeightG bounds a weight sent, net or gross: the weighing's own bound.
 	maxWeightG = 100000
-	// bodyLimit bounds the body: four short fields.
+	// bodyLimit bounds the body, whose fields are all short.
 	bodyLimit = 64 << 10
 )
 

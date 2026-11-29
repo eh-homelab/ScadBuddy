@@ -1161,10 +1161,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   database secret). In one transaction it takes the tray's advisory lock, the row `FOR UPDATE`,
   then `FilamentInventory.link_on`'s own locks (G9: the lock order stays in Python), links the
   spool, books the first weight and deletes the row. Only a spool with no event beyond `created`,
-  `edited`, `moved`, `tag_bound` and `tag_unbound` takes the typed net weight as its label weight
+  `edited`, `moved`, `tag_bound` and `tag_unbound` takes the filament (`reading_g` less the spool's effective empty weight, `empty_weight.effective_on`, or `net_weight_g` as sent; #8760) as its label weight
   (D4); the `weighed` event is booked either way. Each failure is a non-retryable
   `ApplicationError` whose `type` is `tray_changed`, `code_unknown`, `spool_archived`,
-  `no_ams_kind`, `spool_missing` or `tag_clash`. It publishes no event. The Go routes (list,
+  `no_ams_kind`, `spool_missing`, `tag_clash`, `no_empty_weight` or `reading_below_empty`. It publishes no event. The Go routes (list,
   resolve, dismiss, and the print worker's block read) are `tools/go/core/internal/unknowntrays`
   (`tools/go/core/README.md`). Go's resolve route checks the body and starts the activity through
   core's workflow `LibraryRun` (`internal/libraryrun`, #8489), one attempt with a 30 s timeout.
