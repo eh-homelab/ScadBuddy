@@ -9,6 +9,7 @@ import contextlib
 import faulthandler
 import logging
 import os
+import re
 import signal
 import socket
 import time
@@ -1090,11 +1091,22 @@ def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
     return ApiUploads(crud, spool)
 
 
+#: The longest host part of `upload_process_id`: `api_uploads.PROCESS_ID` takes 201
+#: characters, and the `-` and the random part take 13 of them.
+UPLOAD_HOST_MAX = 188
+
+
 def upload_process_id() -> str:
     """This process's id for its uploads (#8741): its own activity queue's suffix and its own
     folder of the spool. Only this process holds the bytes it spooled, so no other worker
-    may run their activities, and the replicas may share the spool's root."""
-    return f"{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
+    may run their activities, and the replicas may share the spool's root. The host part
+    keeps only what `api_uploads.PROCESS_ID` takes: other characters become `-`, it starts
+    with a letter or digit and it is cut to fit, and an empty one leaves the random part
+    alone."""
+    random = uuid.uuid4().hex[:12]
+    host = re.sub(r"[^A-Za-z0-9.-]", "-", socket.gethostname())
+    host = re.sub(r"\.{2,}", ".", host).lstrip(".-")[:UPLOAD_HOST_MAX]
+    return f"{host}-{random}" if host else random
 
 
 async def run_worker(
