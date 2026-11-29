@@ -26,6 +26,7 @@ type Row struct {
 	PlaceID    *string
 	PlaceName  *string
 	PlaceNo    *int
+	TagRead    bool
 }
 
 // SpoolRow is one spool with its effective values (its own, else its type's).

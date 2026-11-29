@@ -165,7 +165,9 @@ Outside `ci.yml`:
 | `link-check.yml` | weekly, dispatch | lychee over `docs/`, `README.md`, every `CLAUDE.md` and `SKILL.md` |
 | `ghcr-cleanup.yml` | monthly | prunes untagged versions of the `scadbuddy` package only (`ghcr-cleanup.yml:63`) |
 | `release-drafter.yml` | push to main, PRs | drafts the release notes and labels PRs by title |
-| `claude.yml`, `issue-intake.yml`, `pr-follow-up-issues.yml` | comments, issues, a label | the `@claude` bot, issue triage, follow-up issues |
+| `claude.yml`, `issue-intake.yml` | comments, issues | the `@claude` bot, issue triage |
+| `pr-follow-up-issues.yml` | a merge, a label | files a PR's open review findings as one `pr-feedback` issue |
+| `review-remediate.yml` | dispatch by the merge gate | applies a review's docs and mechanical fixes to the PR branch (#8757) |
 | `vendor-autofix.yml` | Dependabot gomod PRs | regenerates `vendor/` |
 | `cancel-pr-workflows.yml` | PR closed | cancels its runs |
 

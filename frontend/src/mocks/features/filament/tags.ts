@@ -4,6 +4,7 @@ import { parseRgba } from '../../../lib/rgba'
 // `same_records`'s rule is the page's own `sameRecords`.
 import { ndefMessageBytes, recordsSha256, sameRecords } from '../../../lib/webNfc'
 import { newId } from '../../newId'
+import { MOCK_UID } from '../devices'
 import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagOf, tagRowOf, type ChipRead } from './index'
 
 type S = components['schemas']
@@ -431,7 +432,9 @@ export const handlers = [
   }),
   http.post(`${BASE}/tags/reads`, async ({ request }) => {
     const body = (await request.json()) as S['TagReadIn']
-    const found = readOn(cleanTagUid(body.uid), body.records ?? [], 'phone', body.bind_spool_id, body)
+    // #8758: a paired phone's read (`read_id`) is the mock phone's tag (`devices.ts` `MOCK_UID`), as core loads it.
+    const uid = body.read_id ? MOCK_UID : body.uid
+    const found = readOn(cleanTagUid(uid), body.records ?? [], 'phone', body.bind_spool_id, body)
     return found instanceof Response ? found : HttpResponse.json(found)
   }),
 ]
