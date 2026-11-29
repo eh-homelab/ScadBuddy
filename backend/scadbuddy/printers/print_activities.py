@@ -101,7 +101,7 @@ from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.nozzle_mapping import choose_nozzles, read_rack_plan
 from scadbuddy.printers.progress import lan_ended, shows
 from scadbuddy.printers.reports import PrinterReportStore, report_status
-from scadbuddy.printers.spool_wait import TrayReads, spools_now
+from scadbuddy.printers.spool_wait import TrayReads, spools_now, unread_spools
 from scadbuddy.printers.status import print_error_text, status_from_report
 from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, PrinterStore
 from scadbuddy.rack.rank import rack_serials
@@ -439,8 +439,10 @@ class LanActivities:
                 if not input.wait or not checked.awaiting:
                     return checked.model_copy(update={"printed": printed})
             elif not input.wait:
-                # Nothing read: the start reads the printer again and maps what it can.
-                return LanSpools(plan=input.plan)
+                # Nothing read: each SB slot waits unread, to be read again, as a failed
+                # read of the trays' SB spools does. A plan of trays only goes on, and the
+                # start reads the printer again and maps it.
+                return unread_spools(row, input)
             report = None
             activity.heartbeat()
             await asyncio.sleep(self.d.wait_poll)
