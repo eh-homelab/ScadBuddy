@@ -574,8 +574,9 @@ class Payments:
         (PayPal's ``token``). The request that holds it, of a provider that captures, is
         read at the provider at most once in `payments.APPROVAL_RETURN_COOLDOWN_SECONDS`:
         an approval found is recorded and captured, and the capture read back, so the
-        page can say the money arrived. A provider that does not answer is asked again
-        (`RETURN_TRIES`); what is still not told is left to the webhook and the sweeps.
+        page can say the money arrived. The approval's read and its capture are asked again
+        when the provider does not answer (`RETURN_TRIES`); the capture's read-back is asked
+        once; what is still not told is left to the webhook and the sweeps.
         None when no request of a submitted storefront order holds the reference: any
         other is never claimed and its provider never called. The answer is the request as
         ScadBuddy now has it, never what the browser was told."""
