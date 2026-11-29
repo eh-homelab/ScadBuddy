@@ -25,6 +25,12 @@ var purchasingNames = []string{
 	"inventory.PriceAdd", "inventory.PriceDelete",
 }
 
+// invoiceNames are K3's invoice writes (#9006, plan Task 5).
+var invoiceNames = []string{
+	"inventory.InvoiceCreate", "inventory.InvoiceUpdate", "inventory.InvoiceLinesReplace", "inventory.InvoiceDelete",
+	"inventory.InvoiceSetFile",
+}
+
 // registry records what Register registers.
 type registry struct{ names []string }
 
@@ -47,7 +53,7 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	r := &registry{}
 	Register(r, &Activities{})
 	got := slices.Clone(r.names)
-	want := slices.Concat(k1Names, purchasingNames)
+	want := slices.Concat(k1Names, purchasingNames, invoiceNames)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

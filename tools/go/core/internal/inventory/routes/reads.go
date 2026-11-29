@@ -60,7 +60,7 @@ func Reads(pool *pgxpool.Pool, temporal store.Temporal) []crud.Route {
 		{Method: "GET", Path: "/lots/{lot_id}", Handle: wrap(r.lot)},
 		{Method: "GET", Path: "/units/{unit_id}", Handle: wrap(r.unit)},
 		{Method: "GET", Path: "/moves", Handle: wrap(r.moveList)},
-	}, purchasingRoutes(r)...)
+	}, append(purchasingRoutes(r), invoiceRoutes(r)...)...)
 }
 
 type reads struct {

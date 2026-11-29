@@ -672,7 +672,9 @@ restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…
 `…OfferUpdate`, `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
 are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
 `/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
-`/offers/{id}/prices`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
+`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`…InvoiceLinesReplace`, `…InvoiceDelete` and `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9), and their reads `GET /invoices` (`?supplier_id=&status=`) and `/invoices/{id}`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -1216,6 +1218,28 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   `include_archived`). `PriceDelete` answers 200 with the point deleted; the public route
   answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
   `None`.
+- Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
+  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
+  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
+  `quantity`; the two are the same for a line of packs of 1 received as billed.
+- Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
+  `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
+  another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
+  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
+  `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
+- Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
+  the line's item when it names one; with no `item_id` the offer's item is the line's, and
+  with no `pack_size` the offer's pack. Python checked only that the product existed.
+- Inventory invoices: a `proposed_item` names its kind as `kind` (as the K3 migration wrote
+  the filament ones). A filament one carries its `spool_type` (Go checks only `code`, `rgba`,
+  `label_weight_g` and no `properties`; the confirm checks the rest), any other its `name` and
+  its kinds' required property keys. Its `offer` takes no supplier or item.
+- Inventory invoices: `InvoiceDelete` answers 200 with the draft as it was; the public route
+  answers 204. `InvoiceSetFile` takes the key the API stored; Go has no `file_key` read, and
+  a list is `{invoices}`.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

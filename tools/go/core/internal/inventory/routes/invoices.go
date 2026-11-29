@@ -1,0 +1,59 @@
+package routes
+
+import (
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+)
+
+// The invoice reads of K3 (#9006, plan Task 5): invoices, and one invoice with its lines.
+// Each read runs in a read-only transaction of its own.
+
+func invoiceRoutes(r *reads) []crud.Route {
+	return []crud.Route{
+		{Method: "GET", Path: "/invoices", Handle: wrap(r.invoiceList)},
+		{Method: "GET", Path: "/invoices/{invoice_id}", Handle: wrap(r.invoice)},
+	}
+}
+
+type (
+	invoiceList struct {
+		Invoices []wire.Invoice `json:"invoices"`
+	}
+)
+
+func (s *reads) invoiceList(r *http.Request, _ crud.Params) (any, error) {
+	supplier, err := queryUUID(r, "supplier_id")
+	if err != nil {
+		return nil, err
+	}
+	status := r.URL.Query().Get("status")
+	if status != "" && status != "draft" && status != "confirmed" {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "status"}, Msg: "Input should be 'draft' or 'confirmed'"})
+	}
+	var out []wire.Invoice
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.Invoices(r.Context(), tx, supplier, status)
+		return err
+	})
+	return invoiceList{out}, err
+}
+
+func (s *reads) invoice(r *http.Request, p crud.Params) (any, error) {
+	id, err := pathUUID(p, "invoice_id")
+	if err != nil {
+		return nil, err
+	}
+	var out wire.InvoiceDetail
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.InvoiceGet(r.Context(), tx, id)
+		return err
+	})
+	return out, err
+}
+

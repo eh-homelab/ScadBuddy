@@ -59,6 +59,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   supplier_not_found: 'That supplier is not there. It may have been deleted.',
   offer_not_found: 'That offer is not there. It may have been deleted.',
   price_not_found: 'That price is not there. It may have been deleted.',
+  invoice_not_found: 'That invoice is not there. It may have been deleted.',
   // 409
   kind_exists: 'An item kind already has that id. Choose another id.',
   kind_in_use: 'The kind has items or live child kinds, or it is built in, so it cannot change like that.',
@@ -77,6 +78,9 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   supplier_archived: 'The supplier is archived. Restore the supplier first.',
   offer_exists: 'This supplier already has an offer of this item with that SKU.',
   price_from_invoice: 'This price came from an invoice. It goes with its invoice, so you cannot delete it alone.',
+  invoice_exists: 'This supplier already has an invoice with that number.',
+  invoice_confirmed: 'This invoice is confirmed. You can change only its note and its file.',
+  import_run_changed: 'Another import changed this invoice since you read it. Read it again, then try again.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',
@@ -88,6 +92,11 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   bad_limit: 'Ask for 1 to 5000 rows.',
   bad_input: 'Some of the values are not correct. Check them and try again.',
   bad_property_value: 'A property value does not fit its key.',
+  bad_invoice_ref: 'The invoice names a supplier, item or offer that is not there or cannot be used.',
+  bad_proposed_item: 'A new item on a line is missing what its kind needs.',
+  mixed_line_tax: 'Give a tax on every line, or on no line.',
+  invoice_math: 'The invoice amounts cannot be worked out. Check the tax and the line amounts.',
+  invoice_out_of_range: 'A line amount or the invoice total is too large.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
 }
