@@ -97,7 +97,7 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: "*"
           claude_args: |
-            --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),mcp__github__create_issue,mcp__github__add_issue_comment,mcp__github__update_issue,mcp__github__search_issues" --model "claude-opus-5-5"
+            --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),mcp__github__create_issue,mcp__github__add_issue_comment,mcp__github__update_issue,mcp__github__search_issues" --model "opus"
 
           prompt: |
             REPO: ${{ github.repository }}

@@ -957,7 +957,7 @@ jobs:
           # closed with no verdict. Must match the review step's allowed_bots.
           allowed_bots: "*"
           claude_args: |
-            --allowedTools "Read,Glob,Grep,LS,Bash(gh:*),Bash(jq:*)" --model "claude-sonnet-5-5"
+            --allowedTools "Read,Glob,Grep,LS,Bash(gh:*),Bash(jq:*)" --model "sonnet"
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"outstanding_findings":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"severity":{"type":"string"},"fix_kind":{"type":"string","enum":["mechanical","decision"]}},"required":["title","fix_kind"]}},"addressed_count":{"type":"integer"},"docs_count":{"type":"integer"},"non_blocking_count":{"type":"integer"},"reason":{"type":"string"}},"required":["verdict","reason","docs_count"]}'
           prompt: |
             REPO: ${{ github.repository }}
