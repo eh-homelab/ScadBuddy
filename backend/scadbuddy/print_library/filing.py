@@ -20,16 +20,19 @@ from scadbuddy.store.bambuddy import folder_name
 async def file_output(
     native: NativeLibrary, meta: OutputMeta, model_3mf: Path, title: str
 ) -> NativeFile:
-    """The output's filed copy. Idempotent per output (I5): an activity retry finds the
-    row the first attempt made and uploads nothing. The upload holds no lock and no row
-    connection; the check, the folder and the insert are one short transaction
+    """The output's copy in the library. An output has at most one (#8896): any row that
+    names it, by its ``output_id``, is the answer and nothing is uploaded. That is the
+    copy filed here, one the user moved (``filed`` cleared) or put in a chosen folder
+    (`put_in_folder`, #4507), or one in the trash (#4120); a moved copy stays where the
+    user put it. A copy is filed only when no row names the output, as after its last
+    copy is purged from the trash. So an activity retry or a re-save of the output (a
+    quote's ``output_id``, #5390) files nothing twice. The upload holds no lock and no
+    row connection; the check, the folder and the insert are one short transaction
     (`NativeLibraryStore.file_for_output`), and an attempt that overlapped one that filed
-    first releases its own upload. Only a filed copy counts: one put in a folder of the
-    user's choosing (`put_in_folder`, #4507) or moved (``filed`` cleared) is the user's,
-    so it never stands in for the template folder's."""
-    # If retries after a move show up in practice: a marker telling a moved copy from a
-    # chosen-folder copy would let a moved one count again.
-    existing = await asyncio.to_thread(native.rows.filed_rows_for_output, meta.id)
+    first releases its own upload."""
+    # Lock-free, so it only saves an upload in the common case; `file_for_output`'s
+    # locked check is the one that counts.
+    existing = await asyncio.to_thread(native.rows.rows_for_output, meta.id)
     if existing:
         return existing[0]
     data = await asyncio.to_thread(model_3mf.open, "rb")

@@ -285,7 +285,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   again on the next report. The
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
-- **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
+- **A loaded tray with no type** (#8661) is an unknown spool too. This is a spool that
   nobody set a type for on the printer: the report has no `tray_type` (with or without an RFID key, see the next bullet), but the
   presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
   (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and the colour
@@ -299,7 +299,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
   RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
   is not asked again. A report that shows the tray empty in between unloads the spool, so a
-  swap does not hide. Every read that decides which tray holds a spool reads the untyped tray
+  swap does not hide. These reads see the untyped tray
   as capture does (`occupied_trays`, #8668): the shelf of the SB tray view, a spool's tray on
   the spools page (`FilamentInventory.rows`), the tray reconcile and the manual link
   (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for
@@ -421,10 +421,10 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   the print dialog's pickers use too. A restore that a ScadBuddy tray link follows (this dialog,
   and `TrayQuestion` on a native printer) sends `unplaced: true` (#8707): the spool leaves its old
   place first (a `moved` event to no place), so a dry box that another spool holds now does not
-  refuse it with `box_full`. Its home stays. If the link then fails, the text says that the spool
-  has no place now. `TrayQuestion` on Bambuddy's path records the tray in Bambuddy only, and the
-  slot picker's "Restore and use" links no tray, so both are a plain restore, back into the old
-  place.
+  refuse it with `box_full`. Its home stays. If `TrayQuestion`'s native link then fails and the
+  spool had a place, its text says that the spool has no place now. `TrayQuestion` on Bambuddy's
+  path records the tray in Bambuddy only, and the slot picker's "Restore and use" links no tray,
+  so both are a plain restore, back into the old place.
 
 ### The print dialog's spool pickers (#8703)
 

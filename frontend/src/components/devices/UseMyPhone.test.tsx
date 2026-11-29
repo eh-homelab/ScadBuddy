@@ -57,10 +57,19 @@ it('offers the pairing code when no phone is online', async () => {
 })
 
 it('offers no call to a phone whose app is behind, as core sends it none (#8574)', async () => {
-  setDevices([{ ...PHONE, in_front: false }])
+  setDevices([{ ...PHONE, in_front: false, callable: false }])
   renderPage(<UseMyPhone />)
   expect(await screen.findByText(`${PHONE.name} is online with the app behind. Open the ScadBuddy app on the phone to use it here, or pair another phone.`)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
+})
+
+// #8772: the list's `callable` is core's call rule, so the page offers a call by it, not by
+// `online` or `in_front`. Core can send this state: the app said it was in front a moment
+// ago (so a call goes through), but its socket is down now (so it is not `in_front`).
+it('offers a call to a phone core says is callable, while its socket is down', async () => {
+  setDevices([{ ...PHONE, online: false, in_front: false, callable: true }])
+  renderPage(<UseMyPhone />)
+  expect(await screen.findByRole('button', { name: 'Read a tag' })).toBeInTheDocument()
 })
 
 it('says so when the phone finishes without a stored read', async () => {
@@ -88,7 +97,7 @@ it('says why the code decoder read nothing', async () => {
 })
 
 it('lets the person choose between two online phones', async () => {
-  setDevices([PHONE, { ...OLD_PHONE, online: true, in_front: true }])
+  setDevices([PHONE, { ...OLD_PHONE, online: true, in_front: true, callable: true }])
   renderPage(<UseMyPhone />)
   expect(await screen.findByRole('combobox', { name: 'Phone' })).toHaveTextContent(PHONE.name)
 })
@@ -115,10 +124,12 @@ it('goes back to the slow poll once a phone it is pairing comes online', async (
   await vi.advanceTimersByTimeAsync(PAIRING_POLL_MS)
   await screen.findByRole('button', { name: 'Read a tag' })
   const before = reads.length
-  await vi.advanceTimersByTimeAsync(LIST_POLL_MS + PAIRING_POLL_MS)
-  await waitFor(() => expect(reads.length).toBeGreaterThan(before))
-  // The read after the one that saw the phone comes a slow poll later, not a fast one (#8508).
-  const gap = reads[before]! - reads[before - 1]!
+  await vi.advanceTimersByTimeAsync(2 * LIST_POLL_MS + PAIRING_POLL_MS)
+  await waitFor(() => expect(reads.length).toBeGreaterThan(before + 1))
+  // After the phone shows, the reads come a slow poll apart, not a fast one (#8508). The gap
+  // is read between the two reads after the button: the fast interval can fire once more
+  // before the pairing block's cleanup turns the poll slow, on a loaded runner (#8887).
+  const gap = reads[before + 1]! - reads[before]!
   expect(gap).toBeGreaterThanOrEqual(LIST_POLL_MS - PAIRING_POLL_MS)
 })
 

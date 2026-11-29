@@ -100,6 +100,8 @@ Core's answers:
   older core pod answers so during a rollout. fleetd stops that scan, logs it once, and
   tries again at the next scan.
 - **404 `unknown-machine`**: fleetd registers the machine again, then sends the row again.
+  If core refuses that registration, fleetd stops the scan as for a failed machine send. The
+  row is not taken as refused, so the next scan registers the machine and sends it.
 - **422 on a session's row**: core refuses the row as it is. fleetd logs it once and does
   not send that row again until the row changes (or the session goes and comes back).
 - **Any other failure**: fleetd logs it and sends the row again at the next scan.

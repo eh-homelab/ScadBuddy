@@ -2,17 +2,18 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { listSpools } from '../../api/filament'
+import { bulkArchiveSpools, listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { resolvePendingOnce, resolveWritesOff, seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
+import { resolvePendingOnce, resolveWritesOff, seedUnknownTray, type SeededTrayKind } from '../../mocks/features/filament/unknownTrays'
 import type { PrinterRow } from '../../api/types'
 import { amsSent, setAmsLoaded, setAmsTrayNow } from '../../mocks/features/printerAmsSlots'
 import { initialPrinters, setLanLinked } from '../../mocks/features/printers'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
+import { NO_MATERIAL } from '../../lib/unknownSpools'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { UnknownSpoolDialog } from './UnknownSpoolDialog'
@@ -33,8 +34,8 @@ function recorded() {
 const problem = (status: number, code: string | null, detail: string) =>
   HttpResponse.json({ title: detail, status, detail, ...(code ? { code } : {}) }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 
-async function show(change: Partial<UnknownSpoolTray> = {}) {
-  seedUnknownTray()
+async function show(change: Partial<UnknownSpoolTray> = {}, kind?: SeededTrayKind) {
+  seedUnknownTray(kind)
   const listed = (await listUnknownTrays()).trays[0]!
   const tray = { ...listed, ...change }
   const refresh = vi.fn()
@@ -191,7 +192,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const alert = within(dialog).getByRole('alert')
     expect(alert).toHaveTextContent('ScadBuddy knows no empty weight for S-6, so it cannot take the spool off the reading.')
     expect(within(alert).getByRole('link', { name: 'Set the empty weight of S-6' })).toHaveAttribute('href', `/filament/spools/${spoolId(6)}`)
-    expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent('Link with the filament left links S-6 to this tray.')
+    expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent('Link with … g of filament links S-6 to this tray.')
     // Enter in the field submits the form: the guard sends nothing, and Link spool cannot be clicked.
     await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500{Enter}')
     expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
@@ -200,6 +201,18 @@ describe('UnknownSpoolDialog (#7143)', () => {
     await userEvent.click(within(alert).getByRole('button', { name: 'Link with 500 g of filament' }))
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
     expect(posts).toEqual([{ spool_id: spoolId(6), net_weight_g: 500, seen_at: tray.seen_at }])
+  })
+
+  it('names the filament button for an archived spool known to have no empty weight (#8880)', async () => {
+    await bulkArchiveSpools([spoolId(6)], true)
+    const { dialog } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
+    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-6{Enter}')
+    await waitFor(() =>
+      expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent(
+        'S-6 is archived. Link with … g of filament restores it, then links it to this tray.',
+      ),
+    )
   })
 
   it('still sends the reading when the insert catalog cannot be read, and offers the choice on a 422 (#8832)', async () => {
@@ -549,7 +562,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
         const before = (await listSpools({ includeArchived: true })).map((spool) => spool.id)
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Make a spool from this tag' }))
         // A spool made from a tag has no insert, so no empty weight: the number is linked as the filament (#8760).
-        await within(dialog).findByText(/Link with the filament left links/)
+        await within(dialog).findByText(/Link with … g of filament links/)
         await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '1000')
         expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Link with 1000 g of filament' }))
@@ -599,6 +612,16 @@ describe('UnknownSpoolDialog (#7143)', () => {
       setLanLinked(h2cRow.id)
       setAmsLoaded(null)
       setAmsTrayNow(null)
+    })
+
+    it('offers it for a Bambu tag whose type the AMS has not read yet (#8819)', async () => {
+      const { tray, dialog } = await show({ printer_id: h2cRow.id }, 'untyped-tag')
+      expect(tray.material).toBe('')
+      expect(tray.tag_read).toBe(false)
+      // The dialog says the tray has no type and names no material (#8661).
+      expect(within(dialog).getByText(`${NO_MATERIAL}.`)).toBeInTheDocument()
+      expect(within(dialog).queryByText('The printer reports')).toBeNull()
+      expect(await within(dialog).findByRole('button', { name: 'Read the tag again' })).toBeEnabled()
     })
 
     it('asks, then sends the AMS slot refresh, and says what happens next', async () => {

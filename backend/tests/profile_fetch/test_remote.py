@@ -99,7 +99,7 @@ async def test_login_signs_the_service_in_once(service: Service) -> None:
 
 
 async def test_closing_the_remote_keeps_the_browser(service: Service) -> None:
-    """#8712: a worker's client closes only its own connection. With three browser pods
+    """#8712: a worker's client closes only its own connection. With several browser pods
     behind one Service, a ``DELETE /session`` would close whichever browser it reached, which
     another worker's export may be using."""
     seen: list[str] = []
@@ -329,6 +329,22 @@ async def test_an_encoded_answer_is_refused() -> None:
         lambda r: httpx.Response(200, content=b"{}", headers={"Content-Encoding": "gzip"})
     )
     assert error.kind == "browser"
+
+
+async def test_an_answer_the_worker_refuses_closes_no_browser() -> None:
+    """#8810: an encoded answer fails the step ``browser`` in the worker itself, and the
+    worker sends no ``DELETE /session``: behind one Service it would close whichever pod's
+    browser it reached, not the one that answered."""
+    seen: list[tuple[str, str]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, content=b"{}", headers={"Content-Encoding": "gzip"})
+
+    error = await _export_from(answer)
+    assert error.kind == "browser"
+    assert ("POST", "/export") in seen, seen
+    assert all(method != "DELETE" for method, _ in seen), seen
 
 
 async def test_an_answer_that_is_not_utf8_is_refused() -> None:

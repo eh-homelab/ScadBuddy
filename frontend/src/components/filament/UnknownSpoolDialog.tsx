@@ -315,11 +315,11 @@ function UnknownSpoolForm({
               {target.archived ? (
                 <>
                   <span className="font-medium">{target.code}</span> is archived.{' '}
-                  {target.emptyWeightG === null ? 'Link with the filament left' : 'Link spool'} restores it, then links it to this tray.
+                  {target.emptyWeightG === null ? 'Link with … g of filament' : 'Link spool'} restores it, then links it to this tray.
                 </>
               ) : target.emptyWeightG === null ? (
                 <>
-                  Link with the filament left links <span className="font-medium">{target.code}</span> to this tray.
+                  Link with … g of filament links <span className="font-medium">{target.code}</span> to this tray.
                 </>
               ) : (
                 <>
