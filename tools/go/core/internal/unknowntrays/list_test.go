@@ -85,6 +85,26 @@ func TestListNamesPrinterSlotAndPlace(t *testing.T) {
 	}
 }
 
+// #8758: a tray whose report gave a tag says so; one with none offers "Read the tag again".
+func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
+	pool := testdb.New(t)
+	printer(t, pool)
+	bare := unknown(t, pool, 0, 0, "PLA", "#FF0000FF")
+	tagged := unknown(t, pool, 0, 1, "PLA", "#00FF00FF")
+	exec(t, pool, `UPDATE filament_unknown_trays SET tag_uid = '04A1B2C3' WHERE id = $1`, tagged)
+	got, err := List(context.Background(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{}
+	for _, tray := range got.Trays {
+		read[tray.ID] = tray.TagRead
+	}
+	if read[bare] || !read[tagged] {
+		t.Errorf("tag_read %v", read)
+	}
+}
+
 func TestListLeavesOutArchivedSpoolsAndGivesEmptyArrays(t *testing.T) {
 	pool := testdb.New(t)
 	printer(t, pool)

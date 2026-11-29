@@ -13,6 +13,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { IdentifySpool, type Pinned, type PinnedSpool } from './IdentifySpool'
+import { ReadTagAgain } from './ReadTagAgain'
 import { RgbaSwatch } from './RgbaSwatch'
 import { UnknownSpoolAreaOff } from './UnknownSpoolAreaOff'
 
@@ -104,7 +105,7 @@ export function UnknownSpoolDialog({
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl">
+      <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl lg:max-w-4xl xl:max-w-6xl">
         <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} />
       </DialogContent>
     </Dialog>
@@ -255,14 +256,14 @@ function UnknownSpoolForm({
           {tray.material ? (
             <>
               <span>The printer reports</span>
-              {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="sm" />}
+              {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="lg" />}
               <span className="font-medium text-foreground">{tray.material}</span>
               <span>and no spool is linked to it.</span>
             </>
           ) : (
             // #8661: a loaded tray that nobody set a type for on the printer.
             <>
-              {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="sm" />}
+              {tray.colour_rgba && <RgbaSwatch rgba={tray.colour_rgba} size="lg" />}
               <span className="font-medium text-foreground">{NO_MATERIAL}.</span>
               <span>No spool is linked to the tray.</span>
             </>
@@ -270,6 +271,7 @@ function UnknownSpoolForm({
         </DialogDescription>
       </DialogHeader>
       <div className="flex min-w-0 flex-col gap-5">
+        <ReadTagAgain tray={tray} />
         <IdentifySpool onIdentified={identified} nfc={nfc} allowArchived pinned={pinned} />
         {/* Mounted always, so a screen reader announces each new target when it is filled in. */}
         <div role="status" aria-label="What happens" aria-live="polite">

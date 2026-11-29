@@ -116,7 +116,7 @@ export function TrayQuestion({ tray, spools, onAssigned, onDecline, ...target }:
     <>
       <RgbaSwatch
         rgba={spool.rgba ?? spool.colour ?? '#000000'}
-        size="sm"
+        size="row"
         gramsLeft={spool.remaining_g}
         labelWeight={spool.label_weight_g}
       />
