@@ -3,9 +3,10 @@
 A change that crosses the Python-Go line (an order item's fulfil, accept or unfulfil, a
 lot's re-cost, a printer merge) starts its workflow on the ``library`` queue before it
 commits anything; only the workflow's own activities commit (`workflows/order_stock.py`).
-`StockStarter.start_and_wait` starts it with Use Existing and Allow Duplicate Failed Only,
-so the same id attaches to a run that is still open, starts again after a run that failed,
-and reads the answer of a run that succeeded. It waits up to ``wait`` seconds for the end:
+`StockStarter.astart_and_wait` (and `start_and_wait`) starts it with Use Existing and Allow
+Duplicate Failed Only, so the same id attaches to a run that is still open, starts again
+after a run that failed, and reads the answer of a run that succeeded. It waits up to
+``wait`` seconds for the end:
 
 - the workflow's answer is `Done`;
 - a run still open is `WorkflowAccepted`, which the route answers with 202;
@@ -14,9 +15,11 @@ and reads the answer of a run that succeeded. It waits up to ``wait`` seconds fo
 - a start that cannot reach Temporal is 503 ``inventory_unavailable``, and nothing was
   written; any other failure is a 500.
 
-The stores call it from a worker thread (`asyncio.to_thread`, a route's thread pool), so
-it runs the start on the app's own event loop (`bind`) with
-`asyncio.run_coroutine_threadsafe`."""
+A route awaits `astart_and_wait` on the event loop (#8795): its sync checks run in a
+worker thread first, and the wait holds no worker thread. Sync store code with no route
+around it (`PrinterStore.ensure_bambuddy`, the tests' direct calls) calls
+`start_and_wait` from a worker thread, which runs the start on the app's own event loop
+(`bind`) with `asyncio.run_coroutine_threadsafe` and blocks that thread while it waits."""
 
 from __future__ import annotations
 
@@ -83,6 +86,10 @@ class StockStarter(Protocol):
     def bind(self, loop: asyncio.AbstractEventLoop) -> None: ...
 
     def start_and_wait(
+        self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
+    ) -> Done | WorkflowAccepted: ...
+
+    async def astart_and_wait(
         self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
     ) -> Done | WorkflowAccepted: ...
 

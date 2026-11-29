@@ -125,17 +125,31 @@ def test_the_worker_store_overrides_every_method_that_merges_rows() -> None:
     """A row merge moves another service's rows (#4625): each PrinterStore method that
     merges is the API's, so the worker's store overrides it. Since #6949 K1 Task 16 a
     merge goes through `_link` and `_ensure_tx` (the merge whose stock moves first, through
-    `MergePrinter`), and `merge_commit` is its workflow's step."""
+    `MergePrinter`), and `merge_commit` is its workflow's step. The async forms (#8795)
+    reach them through `_link` and `_ensure_written` too."""
     merging = {
         name
         for name, method in inspect.getmembers(PrinterStore, inspect.isfunction)
         if not name.startswith("_")
         and any(
             call in inspect.getsource(method)
-            for call in ("self._merge(", "self._ensure_locked(", "self._link(", "self._ensure_tx(")
+            for call in (
+                "self._merge(",
+                "self._ensure_locked(",
+                "self._link(",
+                "self._link,",
+                "self._ensure_tx(",
+                "self._ensure_written",
+            )
         )
     }
-    assert merging >= {"ensure_bambuddy_written", "link_bambuddy", "merge_commit"}
+    assert merging >= {
+        "ensure_bambuddy_written",
+        "aensure_bambuddy_written",
+        "link_bambuddy",
+        "alink_bambuddy",
+        "merge_commit",
+    }
     assert merging <= set(vars(RemotePrinterStore))
 
 
