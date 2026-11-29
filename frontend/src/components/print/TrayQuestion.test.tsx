@@ -1,8 +1,8 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { api } from '../../api/client'
-import { getSpool } from '../../api/filament'
+import { api, ApiError } from '../../api/client'
+import { bulkArchiveSpools, getSpool } from '../../api/filament'
 import type { FilamentSpool, SpoolOption, UnknownTray } from '../../api/types'
 import { howFull, linkKey, linkOf, useDeclinedTrays } from '../../lib/trays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -270,6 +270,21 @@ describe('TrayQuestion on the native path', () => {
       await user.click(screen.getByRole('button', { name: 'Link S-2' }))
       await waitFor(() => expect(onAssigned).toHaveBeenCalledWith({ spool_id: spoolId(2) }))
       expect(link).toHaveBeenCalledWith(printer, 3, 3, { spool_id: spoolId(2) })
+    })
+
+    it('says the spool has no place now when the native link fails after its restore (#8856)', async () => {
+      // S-1 sits on a shelf; archived, a restore for a tray takes it out of that place.
+      await bulkArchiveSpools([spoolId(1)], true)
+      vi.spyOn(api, 'linkTraySpool').mockRejectedValue(new ApiError(409, 'the tray changed'))
+      const onAssigned = vi.fn()
+      const { user } = renderPage(<TrayQuestion native={{ printer }} tray={{ ...tray, candidates: [] }} spools={[]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+      await typeCode(user, 'S-1')
+      await user.click(await screen.findByRole('button', { name: 'Link S-1' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('S-1 is restored and has no place now, but it is not linked to the tray. the tray changed')
+      expect(onAssigned).not.toHaveBeenCalled()
+      const spool = await getSpool(spoolId(1))
+      expect(spool.archived_at).toBeNull()
+      expect(spool.location_id).toBeNull()
     })
 
     describe('a restore that ends late (#8765)', () => {
