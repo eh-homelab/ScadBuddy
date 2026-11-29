@@ -93,24 +93,39 @@ def _owner(text: str) -> str | None:
     return owner
 
 
+def check_device_assertion(
+    key: bytes, header: str, route: str, task_id: str, now: float
+) -> DeviceAnswerer | str:
+    """The answerer ``header`` asserts for task ``task_id`` through ``route`` at ``now``, or
+    why it asserts none: ``malformed``, ``other_task``, ``expired``, ``too_long``, ``bad_owner``
+    or ``bad_mac`` (a wrong route's label or another key gives ``bad_mac`` too). The reason
+    never holds a part of the header."""
+    parts = header.split(".")
+    if len(parts) != 5:
+        return "malformed"
+    device, task, owner_text, expiry_text, mac = parts
+    if not _UUID.match(device) or not _DIGITS.match(expiry_text):
+        return "malformed"
+    if task != task_id:
+        return "other_task"
+    expiry = int(expiry_text)
+    if expiry < now:
+        return "expired"
+    if expiry > now + MAX_LIFETIME_S:
+        return "too_long"
+    owner = _owner(owner_text)
+    if owner is None:
+        return "bad_owner"
+    want = _mac(key, route, device, task, owner, expiry_text)
+    if not hmac.compare_digest(mac.encode("ascii", "replace"), want.encode("ascii")):
+        return "bad_mac"
+    return DeviceAnswerer(owner=owner, device_id=device)
+
+
 def verify_device_assertion(
     key: bytes, header: str, route: str, task_id: str, now: float
 ) -> DeviceAnswerer | None:
     """The answerer ``header`` asserts for task ``task_id`` through ``route`` at ``now``, or
     None when it is not one of core's, names another task or route, or has expired."""
-    parts = header.split(".")
-    if len(parts) != 5:
-        return None
-    device, task, owner_text, expiry_text, mac = parts
-    if not _UUID.match(device) or task != task_id or not _DIGITS.match(expiry_text):
-        return None
-    expiry = int(expiry_text)
-    if expiry < now or expiry > now + MAX_LIFETIME_S:
-        return None
-    owner = _owner(owner_text)
-    if owner is None:
-        return None
-    want = _mac(key, route, device, task, owner, expiry_text)
-    if not hmac.compare_digest(mac.encode("ascii", "replace"), want.encode("ascii")):
-        return None
-    return DeviceAnswerer(owner=owner, device_id=device)
+    checked = check_device_assertion(key, header, route, task_id, now)
+    return None if isinstance(checked, str) else checked

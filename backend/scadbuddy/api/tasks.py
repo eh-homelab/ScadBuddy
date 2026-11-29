@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from typing import Annotated, Any, Final, Literal
@@ -35,7 +36,7 @@ from scadbuddy.auth.device_assertion import (
     DEVICE_ASSERTION_HEADER,
     ROUTE_ANSWER,
     DeviceAnswerer,
-    verify_device_assertion,
+    check_device_assertion,
 )
 from scadbuddy.auth.models import Anonymous, Caller
 from scadbuddy.codes.parse import parse_code
@@ -196,12 +197,29 @@ def device_answerer(
     of its own (core forwards none), and a valid assertion for this task and ``route`` (the
     serving route's label, `auth/device_assertion.py`). Anything else answers as it would
     without the header."""
-    if header is None or not isinstance(caller, Anonymous):
+    if header is None:
+        return None
+    if not isinstance(caller, Anonymous):
+        _refused(route, "not_anonymous")
         return None
     key = auth.device_assertion_key()
     if key is None:
+        _refused(route, "no_key")
         return None
-    return verify_device_assertion(key, header, route, task_id, time.time())
+    checked = check_device_assertion(key, header, route, task_id, time.time())
+    if isinstance(checked, str):
+        _refused(route, checked)
+        return None
+    return checked
+
+
+logger = logging.getLogger(__name__)
+
+
+def _refused(route: str, reason: str) -> None:
+    """A device assertion that answers as no device (#8792): the route and why, never the
+    header, a task id or an owner."""
+    logger.warning("a device assertion was refused on %s: %s", route, reason)
 
 
 def _fits(answer: dict[str, Any]) -> bool:
