@@ -28,7 +28,8 @@ import (
 // call's events. Device events are opaque to Python's model (no typed kind), so the topics
 // and the frame's data are the event's own fields. A device may also follow the task topics
 // tasks and task:<id> while it may answer tasks (#8574): their task.changed frames are ids only,
-// and each is sent to a device only for a task it may read (taskFrameAllowed).
+// and each is sent to a device only for a task it may read or was already told of
+// (taskFrameAllowed).
 
 // DeviceTokens is the devices area as the socket uses it (devices.Store).
 type DeviceTokens interface {
@@ -44,7 +45,13 @@ type DeviceTokens interface {
 	// setting device_task_answers and the device's own switch, and, for a task id, that the
 	// device may read that task. task "" asks for the setting and the switch only.
 	TasksVisible(ctx context.Context, device, task string) bool
+	// TasksFollowed is the ids of the open tasks the device follows now: the tasks its list
+	// read shows. It is empty when the device may not read tasks.
+	TasksFollowed(ctx context.Context, device string) ([]string, error)
 }
+
+// MaxKnownTasks is the most task ids one device socket keeps as known (knownTasks).
+const MaxKnownTasks = 256
 
 // DevicePath is the socket's route for a paired device.
 const DevicePath = "/api/v1/devices/ws"
@@ -162,7 +169,13 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 		if t.Str != "tasks" {
 			task = strings.TrimPrefix(t.Str, "task:")
 		}
-		return x.s.Devices.TasksVisible(ctx, x.who.device, task)
+		ok := x.s.Devices.TasksVisible(ctx, x.who.device, task)
+		if ok && task != "" {
+			x.mu.Lock()
+			x.knowTask(task)
+			x.mu.Unlock()
+		}
+		return ok
 	}
 	if t.Kind == 's' && callTopic.MatchString(t.Str) {
 		if x.s.Devices == nil {
@@ -175,10 +188,13 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 	return ValidTopic(t)
 }
 
-// taskFrameAllowed says whether a device socket may get e's frame: a task.changed frame
-// only while the device may read that task now (the setting, its switch, its owner and its
-// places, read at each frame), so the tasks topic tells it of no other task and a setting
-// turned off stops the frames at once. Any other event, and a person's socket, pass.
+// taskFrameAllowed says whether a device socket may get e's frame. A task.changed frame goes
+// only while the setting and the device's switch are on (read at each frame), so a setting
+// turned off stops the frames at once. For a task the socket does not know (knownTasks), the
+// device must also read that task now (its owner and its places), so the tasks topic tells it
+// of no other task. For a known task the setting and the switch are enough: the device was
+// told of it, and a task whose run was deleted has no row, but its last frame must still
+// reach the device. Any other event, and a person's socket, pass.
 func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 	if x.who.device == "" || e == nil || e.Kind != "task.changed" {
 		return true
@@ -187,9 +203,62 @@ func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 	if id == "" {
 		return false
 	}
+	x.mu.Lock()
+	task := id
+	if x.knownTasks[id] {
+		task = ""
+	}
+	x.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return x.s.Devices.TasksVisible(ctx, x.who.device, id)
+	if !x.s.Devices.TasksVisible(ctx, x.who.device, task) {
+		return false
+	}
+	// Only an open task's deletion is announced (tasks/store.py delete_for_run_in), so the
+	// socket keeps only the open tasks it was told of.
+	x.mu.Lock()
+	if e.Text("state") == "open" {
+		x.knowTask(id)
+	} else {
+		delete(x.knownTasks, id)
+	}
+	x.mu.Unlock()
+	return true
+}
+
+// knowTask adds id to the tasks this socket was told of, while there is room. x.mu is held.
+func (x *session) knowTask(id string) {
+	if len(x.knownTasks) < MaxKnownTasks {
+		x.knownTasks[id] = true
+	}
+}
+
+// learnTasks reads the open tasks a device socket that follows the tasks topic is told of by
+// its list read, as its known tasks: at the subscribe and at each resync. A failed read keeps
+// what the socket knows.
+func (x *session) learnTasks(ctx context.Context) {
+	if x.who.device == "" {
+		return
+	}
+	x.mu.Lock()
+	following := x.topics["tasks"]
+	x.mu.Unlock()
+	if !following {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ids, err := x.s.Devices.TasksFollowed(ctx, x.who.device)
+	if err != nil {
+		slog.WarnContext(ctx, "could not read a device's tasks", "error", err.Error())
+		return
+	}
+	x.mu.Lock()
+	clear(x.knownTasks)
+	for _, id := range ids {
+		x.knowTask(id)
+	}
+	x.mu.Unlock()
 }
 
 // topicShaped says whether t is a topic this socket may name in a check: a check reads no
