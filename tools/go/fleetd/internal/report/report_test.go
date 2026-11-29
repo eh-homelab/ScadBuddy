@@ -178,6 +178,35 @@ func TestARefusedReRegisterIsNotTheSessionsRefusal(t *testing.T) {
 	}
 }
 
+// #8885: a re-register that fails for a reason other than a 422 (here a 503) stops the scan
+// too, as a failed machine send does: the next row waits for the next scan, which registers
+// the machine and sends both rows.
+func TestATransientReRegisterFailureStopsTheScan(t *testing.T) {
+	reg := &fakeRegistry{}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	_ = r.Report(context.Background(), rows("busy", "busy"))
+	reg.take()
+
+	down := &registry.ProblemError{Status: 503}
+	reg.sessionErr = []error{registry.ErrUnknownMachine}
+	reg.machineErr = []error{down}
+	if err := r.Report(context.Background(), rows("idle", "idle")); !errors.Is(err, down) {
+		t.Fatalf("err %v, want the machine's 503", err)
+	}
+	if got := reg.take(); len(got) != 2 || got[0].kind != "session" || got[1].kind != "machine" {
+		t.Fatalf("%+v, want one session, then the machine, and no second row", got)
+	}
+
+	if err := r.Report(context.Background(), rows("idle", "idle")); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.take()
+	if len(got) != 3 || got[0].kind != "machine" || got[1].kind != "session" || got[2].kind != "session" {
+		t.Fatalf("%+v, want the machine, then both rows", got)
+	}
+}
+
 func TestRouteMissingBacksOff(t *testing.T) {
 	reg := &fakeRegistry{machineErr: []error{registry.ErrRouteMissing, registry.ErrRouteMissing}}
 	c := &clock{time.Unix(1_800_000_000, 0)}
