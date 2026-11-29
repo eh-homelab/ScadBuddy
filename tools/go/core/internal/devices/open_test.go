@@ -21,6 +21,14 @@ func (h *harness) openOf(d paired) []string {
 	return out
 }
 
+// inFront sends d's foreground heartbeat. Open calls go only to a device in front (front_at,
+// #8624). Each test that lists calls sends this beat itself, so it does not rest on the claim
+// setting front_at. A test that moves the clock OnlineWindow or more past this beat must beat again.
+func (h *harness) inFront(d paired) {
+	h.t.Helper()
+	expectStatus(h.t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+}
+
 func expectIDs(t *testing.T, got []string, want ...string) {
 	t.Helper()
 	if len(got) != len(want) {
@@ -39,6 +47,7 @@ func TestOpenCallsOldestFirst(t *testing.T) {
 	h := newHarness(t, auth.Enforce)
 	me := h.person("user:i#me")
 	d := h.pair(me)
+	h.inFront(d)
 	expectIDs(t, h.openOf(d))
 	first := h.start(me, d, `{"method":"nfc.read","args":{},"timeout_s":60}`)
 	h.clock.add(time.Second)
@@ -61,6 +70,9 @@ func TestOpenCallsOnlyTheDevicesOwn(t *testing.T) {
 	h := newHarness(t, auth.Enforce)
 	me, you := h.person("user:i#me"), h.person("user:i#you")
 	mine, other, yours := h.pair(me), h.pair(me), h.pair(you)
+	for _, d := range []paired{mine, other, yours} {
+		h.inFront(d)
+	}
 	call := h.start(me, mine, `{"method":"nfc.read","args":{},"timeout_s":60}`)
 	yourCall := h.start(you, yours, `{"method":"nfc.read","args":{},"timeout_s":60}`)
 	expectIDs(t, h.openOf(mine), call)
@@ -72,6 +84,7 @@ func TestOpenCallsOnlyTheDevicesOwn(t *testing.T) {
 func TestOpenCallsLeaveEndedAndExpired(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pair("")
+	h.inFront(d)
 	done := h.start("", d, `{"method":"nfc.read","args":{},"timeout_s":60}`)
 	expectStatus(t, h.post(d, done, "result", `{"outcome":"error","error":"no_tag"}`), 204)
 	short := h.start("", d, `{"method":"code.scan","args":{},"timeout_s":5}`)
@@ -92,6 +105,7 @@ func TestOpenCallsLeaveUnsent(t *testing.T) {
 	h := newHarness(t, auth.Enforce)
 	me := h.person("user:i#me")
 	d := h.pair(me)
+	h.inFront(d)
 	h.start(h.assistant("user:i#me"), d, `{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"hi"}]}}`)
 	expectIDs(t, h.openOf(d))
 }
