@@ -100,7 +100,7 @@ The queue option names are `bed_levelling`, `flow_cali`, `nozzle_offset_cali` (`
 ## 4. Stopping, and starting again
 
 `POST /printers/1/print/stop` stops within seconds. The printer then sits in `FAILED`
-with `print_error 0x0300400C` until the next job starts: `POST /printers/1/hms/clear`, the
+with `print_error 0x0300400C`: `POST /printers/1/hms/clear`, the
 MQTT `clean_print_error` (even with the code and subtask id) and the `uiop` dialog close
 all answer success and change nothing.
 
