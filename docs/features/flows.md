@@ -83,7 +83,7 @@ the answer is still the type's value:
 
 | `x-sb-widget` | Type | The control |
 |---|---|---|
-| `scan` | string | a code, typed or scanned; the field looks it up and shows its name |
+| `scan` | string | a code, typed, or read by its Scan button; the field checks it and shows the row's name |
 | `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`) |
 | `entity` | string | a pick of a row, with `kind`: `library_file` (the value is the file's id), `location` or `spool` (the value is its code, such as `S-9`) |
 | `weight` | number | a weight in grams |
@@ -98,6 +98,30 @@ unknown `x-sb-widget` is logged and draws the plain control of the type. A widge
 it does not fit, `kind` on a field that is not an `entity`, and `expects` on one that is not
 a `scan` are refused when the prompt opens (`widget_problems`). The inputs of a flow refuse
 all three keys.
+
+**The Scan button** (#8550, `frontend/src/components/flows/widgets/ScanButton.tsx`). Each
+`scan` field, each `entity` field of kind `spool` or `location`, and the station's scan box
+have a Scan button. It offers what the device has. The camera reads QR codes on the device
+with the browser's `BarcodeDetector`; iOS Safari has none, and the frame inside Bambuddy
+gets no camera, so there the scanner says that the camera cannot read codes. NFC reads a tag
+through Web NFC, which the ScadBuddy app's web view gives the page too. The button shows only
+when the device has one of the two. A scanner that types the code and presses Enter (a
+keyboard wedge) works in the field as before. An `entity` field of kind `library_file` keeps
+its picker only.
+
+**The check on the device.** A read, typed or scanned, is checked at once against the field's
+`expects`, with no request (`frontend/src/lib/scanRead.ts`). The read can be a code (`S-36`,
+`s36`, `L-07`, folded as `GET /codes/{code}` folds it), the address of a label
+(`<origin>/x/<code>`), or the old spool label `scadbuddy:spool:<uuid>`. The field fills with
+the code and shows a check mark, or the reason, such as "L-29 is a place; this field wants
+spool S-36". The field names its own `expects`, which the screen already holds. Then
+`GET /codes/{code}` gives the row's name, and the name (and a spool's colour) shows under the
+field in place of the code. A code that names nothing, or an archived row, is refused then.
+An old spool label holds no number: it passes a `kinds` check at once, and a `codes` check
+after one read of the spool. Text that is no spool or place code (a type's code, a barcode)
+is looked up first, as before. The server stays the authority on the answer. The rule's cases
+are `test-fixtures/flows/scan-read-vectors.json`, which the browser's test and
+`backend/tests/tasks/test_scan_read_vectors.py` (the rule of `answer_check.py`) both run.
 
 **Context blocks.** An item of `context` with one key that names a block is checked and
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):
@@ -120,14 +144,17 @@ shows the open tasks at that location's code, oldest first, over
 `GET /api/v1/tasks?place=<code>`, and it follows `tasks:<code>`, so a task that opens or is
 answered elsewhere appears or goes at once. A scan field at the top keeps the focus. A code
 scanned there goes to the one task that waits for it (`GET /api/v1/tasks?code=`); when more
-than one waits, the person chooses. Only a scan field with `expects` makes its task wait for
+than one waits, the person chooses. A read of the scan box's Scan button (camera or NFC) goes
+the same way; a label's address or an old spool label gives its code first. Only a scan field with `expects` makes its task wait for
 a code, so a station or `/x/<code>` offers only those fields. The page is an
 ordinary signed-in session, so each answer is the signed-in person's own.
 
 **Scan to answer.** `/x/<code>`, the address of a label's QR, shows the open task that
 waits for the code before it opens the place or spool, with the code in the task's scan
 field. `tasks.expects` holds the entries (`kind:<kind>`, `code:<CODE>`) that the list by
-code reads.
+code reads. A spool label's QR holds `<label base>/x/S-<n>` since #8550, as a place label's
+holds `/x/L-<n>`. The scan page (`/scan`) opens `/x/<code>` when a read names a spool or place
+that a task waits for.
 
 **The schema.** A prompt's `schema` is the subset of a flow's `inputs.json`
 (`backend/scadbuddy/core/input_schema.py` `schema_problems`,

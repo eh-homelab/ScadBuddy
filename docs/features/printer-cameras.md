@@ -78,8 +78,8 @@ flowchart LR
   MediaMTX's runtime list (`Relay.check_silence`). When it has not changed for 30 s, the relay
   restarts the pull, as `camera.reconnect` does. While the source stays silent, the wait
   doubles after each restart, up to 5 min, and goes back to 30 s once bytes come.
-- **The recorders** (`python -m scadbuddy.camera.recorder`, `camera/recorder.py`) run as two
-  pods. Each MediaMTX reads every recorded printer from the relay with the read user and
+- **The recorders** (`python -m scadbuddy.camera.recorder`, `camera/recorder.py`) run as three
+  pods (eh-homelab/clusters `applications/scadbuddy-camera/camera-recorder.yaml`). Each MediaMTX reads every recorded printer from the relay with the read user and
   writes fMP4 segments under `/segments`. MediaMTX's `runOnRecordSegmentComplete` hook calls
   the controller. For each printer, the recorder that holds the lease (`camera_leases`,
   20 s, renewed every 5 s) is the leader. The leader puts each segment in the bucket, oldest
@@ -97,8 +97,8 @@ flowchart LR
   arrives: a lost hook's file waits `ADOPT_AGE` (12 s), then an upload pass (5 s) and at most
   `INDEX_EVERY` (8 s) of puts. `/v3/paths/list` is read at most once per half tick: the
   stall checks in that time share the read, including one still in flight. Each release adds one to `scadbuddy_camera_stall_releases_total`.
-  When both recorders cannot index (the bucket is down, or the API answers the lease route but fails the index route), they hand the lease back
-  and forth every 25 to 30 s (a leader releases at its sixth stalled tick, and the other
+  When no recorder can index (the bucket is down, or the API answers the lease route but fails the index route), they hand the lease back
+  and forth every 25 to 30 s (a leader releases at its sixth stalled tick, and another
   recorder takes the lease at its next tick), and that counter shows it in the "Stall
   releases" panel of the dashboard's "Cameras" row (#7998, #8187). If the API
   does not answer at all, no lease moves: the leader stops leading after `LEASE_SECONDS`,
@@ -109,7 +109,9 @@ flowchart LR
   `sourceOnDemandCloseAfter: 10s`), and never puts an unchanged path again, so a resync cuts no
   viewer. Its MediaMTX serves WebRTC (WHEP) on 8889, LL-HLS on 8888 and WebRTC media on UDP
   8189, behind the edge read user. The edge holds no access code and no bucket key. It sets
-  `scadbuddy_camera_viewers`.
+  `scadbuddy_camera_viewers`. It runs several pods (#8713); every pod puts every printer's
+  path, and the proxy sends each printer's viewers to one of them (below). Each pod offers
+  browsers a WebRTC address of its own, since a pod knows only its own ICE sessions.
 - **Changes.** The controllers follow a filtered change stream
   (`GET …/crud/camera[-relay]/changes`, `camera/follow.py`). On `resync` they read the full
   list again; they never act on a stale row.
@@ -190,7 +192,18 @@ Otherwise the dialog keeps the MJPEG view.
   browser header (no cookie, no `Authorization`). Routes:
   - `POST /api/v1/camera/live/{printer_id}/whep` (an SDP offer, `application/sdp`, 64 KiB at
     most), and `PATCH`/`DELETE …/whep/{session}`. The edge's `Location` is rewritten to the
-    API's path; any other `Location` is dropped.
+    API's path, with the pod's index in front of the session (`e<index>-<session>`); any
+    other `Location` is dropped. A session with an index goes to that pod only; an index past
+    the configured pods is a 404 that reaches no edge.
+  - **One pod per printer** (#8713). `SCADBUDDY_CAMERA_EDGE_WHEP_URL` and `_HLS_URL` are comma
+    lists, one URL per edge pod. A WHEP or HLS session, and an HLS muxer's playlists and
+    segments, exist on one MediaMTX only, so every request of a printer goes to the first pod
+    of `edge_order(printer)`: the indexes sorted by `sha256(printer, index)`, the same on every
+    API pod with no shared state. A request that does not connect (a pod that is not Ready has
+    no DNS record) goes to the next pod in that order; one that connected is never sent again.
+    When a pod goes, its printers' players restart on the next pod: hls.js gets
+    `camera-live-session-ended` and starts again at `index.m3u8`, and WebRTC falls back to
+    HLS. When it comes back, those printers move back to it, with one more restart.
   - `GET …/hls/{name}` (LL-HLS). It passes the query keys `_HLS_msn`, `_HLS_part`,
     `_HLS_skip`, `session` and `cookieCheck`, and no others. The name is
     `[A-Za-z0-9_-]{1,128}.(m3u8|mp4|m4s)`. A 302 to a path of the same printer is rewritten into
@@ -234,7 +247,8 @@ Otherwise the dialog keeps the MJPEG view.
   So a viewer who closes the dialog costs the relay about 50 s of one RTSP client.
 - **Metrics.** `scadbuddy_camera_viewers{printer}` counts MediaMTX readers of the printer's
   edge path: one per WebRTC session, one for the whole HLS muxer. It is not a count of people.
-  The "Live viewers" panel in the "Cameras" row shows it.
+  Each edge pod reports its own readers (a `pod` label per series), so a printer's total is
+  the sum over the pods. The "Live viewers" panel in the "Cameras" row shows it.
 
 ### MediaMTX facts (v1.21.4)
 
