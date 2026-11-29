@@ -901,13 +901,16 @@ async def _lan_controls(runs: PrintCommands, cards: PrintersNow) -> dict[str, La
     for printer, run in waiting.items():
         state = states.get(printer)
         control = lan_control(run, printing_now(state), idle_now(state))
-        if control is None:
-            continue
-        if control.queued:
-            # Counted now, as the progress counts it (#8908).
-            place = await live_place(runs.store.queue_place, run)
-            control = control.model_copy(update={"queue_place": place})
-        controls[printer] = control
+        if control is not None:
+            controls[printer] = control
+    # A queued run's place is counted now, as the progress counts it (#8908), each printer's
+    # at once; `live_place` never raises.
+    queued = [printer for printer, control in controls.items() if control.queued]
+    places = await asyncio.gather(
+        *(live_place(runs.store.queue_place, waiting[printer]) for printer in queued)
+    )
+    for printer, place in zip(queued, places, strict=True):
+        controls[printer] = controls[printer].model_copy(update={"queue_place": place})
     return controls
 
 

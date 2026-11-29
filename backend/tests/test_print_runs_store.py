@@ -392,6 +392,17 @@ async def test_a_newer_runs_shown_place_is_read_when_it_is_shown(
     gone = await with_live_place(unreadable, newer)
     assert gone.result is not None and gone.result.lan_queued is not None
     assert gone.result.lan_queued.place is None
+    # A stopped run is in no queue: it shows no place, whatever it stored, and none is read.
+    stopped = newer.model_copy(
+        update={
+            "result": newer.result.model_copy(
+                update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
+            )
+        }
+    )
+    shown_stopped = await with_live_place(unreadable, stopped)
+    assert shown_stopped.result is not None and shown_stopped.result.lan_queued is not None
+    assert shown_stopped.result.lan_queued.place is None
 
 
 async def test_a_queued_runs_place_counts_the_printers_runs_waiting_before_it(
