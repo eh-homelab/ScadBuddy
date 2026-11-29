@@ -109,9 +109,9 @@ async def _seed(projection: JobProjection, job: Job) -> Job:
 async def _accept_as_the_activity(remote: RemoteJobProjection, job: Job) -> Job:
     """An accept as `render_accept` sends it under `pipelines.ACCEPT_RETRY`: a read
     timeout (``transport``) fails the attempt, and the next attempt sends the accept
-    again, which finds the row by its workflow ids. Only the last attempt's error is
-    raised. On a loaded runner one round trip to the server on this test's loop can
-    pass `ACCEPT_TIMEOUT` before the route's own code runs (#8561: the route's patched
+    again, which finds the row by its workflow ids. Any other error is raised at once, and so
+    is the last attempt's error. On a loaded runner one round trip to the server on this test's
+    loop can pass `ACCEPT_TIMEOUT` before the route's own code runs (#8561: the route's patched
     accept answered 2.6 s after the request, job 140902346012). That timeout is a lost
     answer, and production sends the accept again; a test of a resend does the same, so
     the lost answer is one more resend that must write nothing new."""
