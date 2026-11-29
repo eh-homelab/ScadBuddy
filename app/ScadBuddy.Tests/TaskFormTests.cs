@@ -284,6 +284,51 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void APhotoFieldKnowsWhatItAttachesTo()
+	{
+		// #9003: a fixed entity, a scan field, or the task.
+		var fields = TaskForm.Fields(Schema("""
+			{"s":{"type":"string","x-sb-widget":"scan","title":"Spool"},
+			 "fixed":{"type":"string","x-sb-widget":"photo","attach_to":"spool:abc","role":"label"},
+			 "by":{"type":"string","x-sb-widget":"photo","attach_to":{"field":"s"}},
+			 "plain":{"type":"string","x-sb-widget":"photo"}}
+			"""))!;
+		var fixedPhoto = fields.Single(f => f.Name == "fixed");
+		var byField = fields.Single(f => f.Name == "by");
+		var plain = fields.Single(f => f.Name == "plain");
+		Assert.Equal(("spool:abc", (string?)null, true), (fixedPhoto.AttachTo, fixedPhoto.AttachField, fixedPhoto.Attached));
+		Assert.Equal(((string?)null, "s", true), (byField.AttachTo, byField.AttachField, byField.Attached));
+		Assert.False(plain.Attached);
+		Assert.Equal("&field=fixed", TaskForm.PhotoQuery(fixedPhoto, "S-3"));
+		Assert.Equal("&field=by&source=S-3", TaskForm.PhotoQuery(byField, "S-3"));
+	}
+
+	[Fact]
+	public void APhotoThatAttachesToAScanFieldWaitsForItsCode()
+	{
+		var fields = TaskForm.Fields(Schema("""
+			{"s":{"type":"string","x-sb-widget":"scan","title":"Spool"},
+			 "p":{"type":"string","x-sb-widget":"photo","attach_to":{"field":"s"}}}
+			""", """["s","p"]"""))!;
+		var photo = fields.Single(f => f.Name == "p");
+		var empty = new Dictionary<string, JsonNode?> { ["s"] = null, ["p"] = null };
+		Assert.Equal("Scan Spool first: the photo goes on what it names.", TaskForm.PhotoWaits(fields, empty, photo));
+		Assert.Null(TaskForm.PhotoWaits(fields, new Dictionary<string, JsonNode?> { ["s"] = "S-3", ["p"] = null }, photo));
+		// #8787: the photo still sends the answer once every required field is filled.
+		var both = new Dictionary<string, JsonNode?> { ["s"] = "S-3", ["p"] = "a1" };
+		Assert.True(TaskForm.AutoSends(fields, both, photo));
+		Assert.False(TaskForm.AutoSends(fields, new Dictionary<string, JsonNode?> { ["s"] = "S-3", ["p"] = null }, fields[0]));
+	}
+
+	[Fact]
+	public void TheEntitysPhotosAreRead()
+	{
+		var photos = TaskForm.PhotosOf("""{"entity":"spool:abc","photos":[{"id":"a2","filename":"label.jpg"},{"id":"","filename":"x"}]}""");
+		Assert.Equal([("a2", "label.jpg")], photos);
+		Assert.Null(TaskForm.PhotosOf("[]"));
+	}
+
+	[Fact]
 	public void TheWebScreenIsOnTheSetOrigin()
 	{
 		Assert.Equal("https://sb.example/station/L-7", TaskForm.FallbackOf("https://sb.example", "/station/L-7"));

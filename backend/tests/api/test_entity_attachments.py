@@ -280,8 +280,8 @@ def test_a_run_that_committed_then_failed_adds_one_row(
 DEVICE = "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11"
 
 
-def _task(client: TestClient) -> str:
-    """An open task of a run of its own."""
+def _task(client: TestClient, schema: str = "{}") -> str:
+    """An open task of a run of its own, asking ``schema`` (JSON)."""
     run = str(uuid.uuid4())
     with _state(client).refs.pool.connection() as conn:
         conn.execute(
@@ -295,9 +295,9 @@ def _task(client: TestClient) -> str:
             (run, run, run, run),
         )
         row = conn.execute(
-            "INSERT INTO tasks (id, run_id, title, schema) VALUES (%s, %s, 'Photo?', '{}')"
+            "INSERT INTO tasks (id, run_id, title, schema) VALUES (%s, %s, 'Photo?', %s)"
             " RETURNING id",
-            (str(uuid.uuid4()), run),
+            (str(uuid.uuid4()), run, schema),
         ).fetchone()
     assert row is not None
     return str(row["id"])
@@ -330,3 +330,39 @@ def test_a_device_photo_of_a_task_is_the_owners(
     assert added.status_code == 200, added.text
     by = added.json()["created_by"]
     assert (by["kind"], by["principal"]) == ("browser", "alice" if valid else None)
+
+
+def test_a_device_photo_for_the_entity_a_task_attaches_to(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9003: core sends a phone's photo for a field with `attach_to` to that entity, naming
+    the task; the attachment is the owner's only while the task attaches there."""
+    key = bytes(32)
+    monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
+    supplier = _supplier(client)
+    schema = (
+        '{"type": "object", "properties": {"shot": {"type": "string",'
+        f' "x-sb-widget": "photo", "attach_to": "{supplier}"}}}}}}'
+    )
+    task = _task(client, schema)
+    elsewhere = _task(client)
+
+    def send(asked: str, entity: str) -> Any:
+        header = mint_device_assertion(
+            key, ROUTE_PHOTO, DEVICE, asked, "alice", int(time.time()) + 60
+        )
+        return client.post(
+            f"/api/v1/entities/{entity}/attachments?task={asked}",
+            files={"file": ("photo.png", png(), "image/png")},
+            data={"role": "label"},
+            headers={**press(), DEVICE_ASSERTION_HEADER: header},
+        )
+
+    added = send(task, supplier)
+    assert added.status_code == 200, added.text
+    assert added.json()["created_by"]["principal"] == "alice"
+    assert added.json()["entity"] == supplier
+    refused = send(elsewhere, supplier)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["type"] == PROBLEMS + "task_does_not_attach_here"
+    assert send(task, _supplier(client)).status_code == 403

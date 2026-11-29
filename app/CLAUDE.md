@@ -155,6 +155,12 @@ That stays until a release key signs every build (the #8376 follow-up).
     a looked-up, refused code does not (`TaskForm.HoldsRead`, as the web, #8940). "Back to the
     scan" clears it. Core has no device
     route that lists spools, so the step has no list.
+  - #9003: a photo field with `attach_to` (`FieldSpec.AttachTo`, `AttachField`) uploads through
+    `task-photo` with `field` and, for a field, `source` (the scan field's code;
+    `TaskForm.PhotoQuery`), and offers the entity's photos from `task-photos` (`TaskForm.PhotosOf`)
+    with their bytes from `task-image` with `field`. `PhotoControl` waits while
+    `TaskForm.PhotoWaits` says so ("Scan … first"), and follows the scan field's `Edited` event
+    (`TaskPage`); a new code drops the photo. A picked photo raises `Matched` as an upload does.
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the

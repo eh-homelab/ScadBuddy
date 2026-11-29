@@ -25,6 +25,7 @@ public sealed class TaskInbox
 	const string PhotoPath = "/api/v1/devices/task-photo";
 	const string ScanPath = "/api/v1/devices/task-scan";
 	const string ImagePath = "/api/v1/devices/task-image";
+	const string PhotosPath = "/api/v1/devices/task-photos";
 
 	// A photo on a slow link takes longer than the shared client's 30 s.
 	static readonly HttpClient Uploads = new() { Timeout = TimeSpan.FromMinutes(2) };
@@ -219,18 +220,42 @@ public sealed class TaskInbox
 		}
 	}
 
-	/// <summary>Uploads a photo for a photo field and answers its attachment id. It throws with a message the person can read.</summary>
-	public async Task<string> UploadPhoto(string id, byte[] photo, string mediaType)
+	/// <summary>
+	/// Uploads a photo for a photo field and answers its attachment id. With <c>attach_to</c>
+	/// (#9003) core keeps it on that entity; <paramref name="source"/> is the code its scan field
+	/// holds. It throws with a message the person can read.
+	/// </summary>
+	public async Task<string> UploadPhoto(string id, FieldSpec field, string? source, byte[] photo, string mediaType)
 	{
 		var p = await DeviceLink.Instance.PairingNow() ?? throw new InvalidOperationException("This phone is not paired.");
-		using var request = DeviceLink.Request(p, HttpMethod.Post, $"{PhotoPath}?id={Uri.EscapeDataString(id)}");
+		using var request = DeviceLink.Request(p, HttpMethod.Post, $"{PhotoPath}?id={Uri.EscapeDataString(id)}{TaskForm.PhotoQuery(field, source)}");
 		request.Content = new ByteArrayContent(photo);
 		request.Content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
 		using var reply = await Uploads.SendAsync(request);
 		if (reply.StatusCode == HttpStatusCode.Unauthorized) DeviceLink.Instance.Ended(p, null);
+		if ((int)reply.StatusCode == 422 && field.AttachField is not null)
+			throw new InvalidOperationException("The photo was not kept: the code in the field it goes on names nothing that field takes.");
 		if (!reply.IsSuccessStatusCode) throw new InvalidOperationException($"The photo was not taken: ScadBuddy answered {(int)reply.StatusCode}.");
 		return TaskForm.AttachmentOf(await reply.Content.ReadAsStringAsync()) ?? throw new InvalidOperationException("ScadBuddy's answer named no photo.");
 	}
+
+	/// <summary>#9003 — the photos of the entity a photo field attaches to, newest first; empty when they could not be read.</summary>
+	public async Task<List<(string Id, string Filename)>> Photos(string id, FieldSpec field, string? source)
+	{
+		var p = await DeviceLink.Instance.PairingNow();
+		if (p is null) return [];
+		try
+		{
+			using var request = DeviceLink.Request(p, HttpMethod.Get, $"{PhotosPath}?id={Uri.EscapeDataString(id)}{TaskForm.PhotoQuery(field, source)}");
+			using var reply = await Uploads.SendAsync(request);
+			return reply.IsSuccessStatusCode ? TaskForm.PhotosOf(await reply.Content.ReadAsStringAsync()) ?? [] : [];
+		}
+		catch (Exception) { return []; }
+	}
+
+	/// <summary>#9003 — the bytes of one photo of the entity a photo field attaches to, or null.</summary>
+	public Task<byte[]?> FieldImage(string id, string attachment, FieldSpec field, string? source) =>
+		ImageAt($"{ImagePath}?id={Uri.EscapeDataString(id)}&attachment={Uri.EscapeDataString(attachment)}{TaskForm.PhotoQuery(field, source)}");
 
 	/// <summary>Sends what the phone read for a scan or entity field: a tag's dump, or a photo of a code. It throws with a message the person can read.</summary>
 	public async Task<ScanResult> Scan(string id, string field, string? tagDump, byte[]? image, string? mediaType)
@@ -251,13 +276,16 @@ public sealed class TaskInbox
 	}
 
 	/// <summary>An image block's bytes, or null.</summary>
-	public async Task<byte[]?> Image(string id, string attachment)
+	public Task<byte[]?> Image(string id, string attachment) =>
+		ImageAt($"{ImagePath}?id={Uri.EscapeDataString(id)}&attachment={Uri.EscapeDataString(attachment)}");
+
+	async Task<byte[]?> ImageAt(string path)
 	{
 		var p = await DeviceLink.Instance.PairingNow();
 		if (p is null) return null;
 		try
 		{
-			using var request = DeviceLink.Request(p, HttpMethod.Get, $"{ImagePath}?id={Uri.EscapeDataString(id)}&attachment={Uri.EscapeDataString(attachment)}");
+			using var request = DeviceLink.Request(p, HttpMethod.Get, path);
 			using var reply = await Uploads.SendAsync(request);
 			return reply.IsSuccessStatusCode ? await reply.Content.ReadAsByteArrayAsync() : null;
 		}

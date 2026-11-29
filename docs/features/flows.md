@@ -84,7 +84,7 @@ the answer is still the type's value:
 | `x-sb-widget` | Type | The control |
 |---|---|---|
 | `scan` | string | a code, typed, or read by its Scan button; the field checks it and shows the row's name |
-| `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`) |
+| `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`), or of the entity its `attach_to` names (#9003) |
 | `entity` | string | a pick of a row, with `kind`: `library_file` (the value is the file's id), `location` or `spool` (the value is its code, such as `S-9`) |
 | `weight` | number | a weight in grams |
 | `confirm` | boolean | a large yes or no |
@@ -98,6 +98,30 @@ unknown `x-sb-widget` is logged and draws the plain control of the type. A widge
 it does not fit, `kind` on a field that is not an `entity`, and `expects` on one that is not
 a `scan` are refused when the prompt opens (`widget_problems`). The inputs of a flow refuse
 all three keys.
+
+**A photo on an entity** (#9003). A `photo` or `file` field may have `attach_to`, and then
+its upload attaches to that entity, not to the task. `attach_to` is a fixed entity
+(`"spool:<id>"`, of a kind that takes files: not an order's entity, not a task), or
+`{"field": "<name>"}`, a `scan` field, or an `entity` field of kind `spool` or `location`, of
+the same schema: the upload attaches to the row whose code that field holds. An optional
+`role` (`^[a-z_]{1,32}$`, such as `label`) is the attachment's role; without it the role is
+`photo` for a photo and `other` for a file (a task's own upload keeps `answer`). The field
+also offers the entity's image attachments to pick, beside "Take a photo". The answer is
+still an attachment id, so a later prompt shows it with an `image` block,
+`{"entity": "<kind>:<id>", "attachment_id": <value>}`. `widget_problems` refuses `attach_to`
+on any other widget, a fixed entity of another kind, a `field` that names no such field, and
+`role` without `attach_to`. A `prompt` call from before this change replays by the old rules
+(`flow_tools.PROMPT_ATTACH_PATCH`). The answer route checks that the entity exists and takes
+files (the rule of `POST /entities/{ref}/attachments`), that a `field`'s code names a row in
+use of a kind that field takes, and that the attachment is one of that entity's
+(`answer_check.py`). On the web and in the app, a field that attaches to a scan field cannot
+take a photo until that field holds a code, and says so under the control ("Scan Spool
+first: the photo goes on what it names."); a new code there empties the photo. The phone
+uploads through core's `task-photo` with `field` and `source` (the code), and lists the
+entity's photos through `task-photos` (`tools/go/core/README.md`); core resolves the code,
+and sends Python the upload with `?task=<id>` and the task's assertion, which Python checks
+against the task's schema (`attach_allows`). A picked photo, like an uploaded one, may send
+the answer by itself (#8787).
 
 **The Scan button** (#8550, `frontend/src/components/flows/widgets/ScanButton.tsx`). Each
 `scan` field, each `entity` field of kind `spool` or `location`, and the station's scan box
@@ -125,7 +149,8 @@ are `test-fixtures/flows/scan-read-vectors.json`, which the browser's test and
 
 **A read that matches sends itself** (#8787). A scan (the Scan button's camera or NFC, a
 scanner's Enter, or the station's scan box) that names a row the field takes fills the field.
-An uploaded photo in a `photo` field does the same. The answer then sends by itself, but only
+An uploaded photo in a `photo` field does the same, and so does a photo picked from the
+entity's photos (#9003). The answer then sends by itself, but only
 when every required field is filled, every value parses, and the form has no `confirm`
 button (that button is its own Send). A field that is left with Tab does not send. A property
 with `"x-sb-autosubmit": false` opts out: its read waits for Send. Any field may have the key;

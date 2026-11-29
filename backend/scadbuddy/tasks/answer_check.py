@@ -13,8 +13,16 @@ from psycopg.rows import DictRow
 
 from scadbuddy.codes.parse import Code, format_code, parse_code
 from scadbuddy.codes.resolve import PREFIXES, resolve
+from scadbuddy.entities.refs import BadEntityRef, EntityRef
+from scadbuddy.entities.registry import EntityStore
 from scadbuddy.tasks.models import AnswerProblem
-from scadbuddy.tasks.widgets import Expects, scan_fields
+from scadbuddy.tasks.widgets import (
+    ATTACHABLE_KINDS,
+    Expects,
+    attach_to,
+    scan_fields,
+    source_kinds,
+)
 
 _FILE_WIDGETS = ("photo", "file")
 #: The entity fields whose answer is a code: their control is a scan field (#8062 R5).
@@ -115,19 +123,59 @@ def scan_and_file_problems(
         )
         if not live:
             problems.append(AnswerProblem(field=name, message="names no library file in use"))
+    properties = schema.get("properties")
     for name in _file_fields(schema):
         value = answer.get(name)
         if not isinstance(value, str):
             continue
+        prop = properties[name] if isinstance(properties, dict) else None
+        target = attach_to(prop)
+        if target is None:
+            entity: str | None = f"task:{task_id}"
+            refused = "is not a file of this task"
+        else:
+            entity = _attach_entity(conn, schema, answer, target.ref, target.source)
+            refused = "is not a file of the entity it attaches to"
+            if entity is None:
+                problems.append(AnswerProblem(field=name, message="has no entity to attach to"))
+                continue
         attachment = _uuid(value)
         held = (
             None
             if attachment is None
             else conn.execute(
                 "SELECT 1 FROM entity_attachments WHERE subject = %s AND id = %s",
-                (f"task:{task_id}", attachment),
+                (entity, attachment),
             ).fetchone()
         )
         if held is None:
-            problems.append(AnswerProblem(field=name, message="is not a file of this task"))
+            problems.append(AnswerProblem(field=name, message=refused))
     return problems
+
+
+def _attach_entity(
+    conn: Connection[DictRow],
+    schema: dict[str, Any],
+    answer: dict[str, Any],
+    ref: str | None,
+    source: str | None,
+) -> str | None:
+    """#9003 — the entity a photo or file field attaches to, when it exists and takes files
+    (the rule of `/entities/{ref}/attachments`: a registered kind whose files are not the
+    order routes'): the fixed ``ref``, or what the answer's ``source`` field names, if that
+    field may name its kind and the row is in use. None otherwise."""
+    if ref is not None:
+        try:
+            parsed = EntityRef.parse(ref)
+        except BadEntityRef:
+            return None
+        if parsed.kind not in ATTACHABLE_KINDS or not EntityStore(None).exists(conn, parsed):
+            return None
+        return str(parsed)
+    value = answer.get(source) if source is not None else None
+    code = parse_code(value) if isinstance(value, str) else None
+    kinds = source_kinds(schema, source) if source is not None else None
+    found = resolve(conn, code) if code is not None and kinds else None
+    if found is None or found.archived or kinds is None or found.kind not in kinds:
+        return None
+    return f"{found.kind}:{found.id}"

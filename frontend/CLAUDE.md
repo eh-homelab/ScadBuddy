@@ -556,6 +556,11 @@ same way, `vite.config.ts`).
   field has `x-sb-autosubmit` false (#8787, `lib/scanAutoSend.ts`: `useInputs` sets `auto`, and
   `SchemaForm` submits with the note "Sent S-36"). A scan with no match in a field that takes
   spools opens `IdentifySpool`'s exported `HandWay` under the field, with the read in its search.
+  A photo or file field with `attach_to` (#9003, `flowInputs.ts` `attachTo` and `role`) uploads to
+  that entity and offers its image attachments to pick (`UploadField`); one that attaches to a scan
+  or entity field (`inputsForm.tsx` `attachSource`) looks the field's code up (`GET /codes/{code}`)
+  and stays off, saying "Scan … first", until it names a row the field takes; another code empties
+  the answer. A picked photo, like an upload, may send the answer by itself.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's

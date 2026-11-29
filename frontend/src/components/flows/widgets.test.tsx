@@ -420,3 +420,68 @@ describe('a scan that matches sends the answer by itself (#8787)', () => {
     expect(onSubmit).not.toHaveBeenCalled()
   })
 })
+
+describe('a photo field that attaches to an entity (#9003)', () => {
+  const photo = (attach_to: unknown, more: Record<string, unknown> = {}) => ({ 'x-sb-widget': 'photo', type: 'string', title: 'Label photo', attach_to, ...more })
+  const image = (id: string, entity: string) => ({ id, entity, kind: 'image', role: 'label', filename: `${id}.jpg`, media_type: 'image/jpeg' })
+
+  it('uploads to the fixed entity with its role and offers its photos to pick', async () => {
+    // jsdom's FormData does not reach msw, so the role sent is not read here.
+    const sent: string[] = []
+    server.use(
+      http.get('/api/v1/entities/:ref/attachments', () =>
+        HttpResponse.json({ attachments: [image('old', 'spool:s1'), { ...image('pdf', 'spool:s1'), kind: 'document' }] }),
+      ),
+      http.post('/api/v1/entities/:ref/attachments', ({ params }) => {
+        sent.push(decodeURIComponent(String(params['ref'])))
+        return HttpResponse.json(image('new', 'spool:s1'))
+      }),
+    )
+    const { user, onSubmit } = draw({ shot: photo('spool:s1', { role: 'label' }), note: { type: 'string', title: 'Note' } }, { required: ['note'] })
+    const offered = await screen.findByRole('radio', { name: 'old.jpg' })
+    expect(screen.queryByRole('radio', { name: 'pdf.jpg' })).not.toBeInTheDocument()
+    await user.click(offered)
+    expect(offered).toHaveAttribute('aria-checked', 'true')
+    await user.type(screen.getByLabelText(/Note/), 'ok')
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ shot: 'old', note: 'ok' })
+    await user.upload(screen.getByLabelText(/Label photo/), new File(['jpg'], 'label.jpg', { type: 'image/jpeg' }))
+    await waitFor(() => expect(sent).toEqual(['spool:s1']))
+    expect(await screen.findByRole('radio', { name: 'new.jpg' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('waits for the scan field, then uploads to what it names and sends by itself', async () => {
+    const sent: string[] = []
+    server.use(
+      http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'spool', id: 's9', code: 'S-9', name: null, archived: false })),
+      http.get('/api/v1/entities/:ref/attachments', () => HttpResponse.json({ attachments: [] })),
+      http.post('/api/v1/entities/:ref/attachments', ({ params }) => {
+        sent.push(decodeURIComponent(String(params['ref'])))
+        return HttpResponse.json(image('a1', 'spool:s9'))
+      }),
+    )
+    const { user, onSubmit } = draw(
+      { spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } }, shot: photo({ field: 'spool' }) },
+      { required: ['spool', 'shot'] },
+    )
+    expect(screen.getByText('Scan Spool first: the photo goes on what it names.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Label photo/)).toBeDisabled()
+    await user.type(screen.getByLabelText(/^Spool/), 'S-9{Enter}')
+    await waitFor(() => expect(screen.getByLabelText(/Label photo/)).toBeEnabled())
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.upload(screen.getByLabelText(/Label photo/), new File(['jpg'], 'label.jpg', { type: 'image/jpeg' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9', shot: 'a1' }, { note: 'Sent the photo' }))
+    expect(sent).toEqual(['spool:s9'])
+  })
+
+  it('holds the upload while the code names a row the scan field does not take', async () => {
+    server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'location', id: 'l2', code: 'L-2', name: 'Shelf', archived: false })))
+    const { user } = draw({ box: { 'x-sb-widget': 'scan', type: 'string', title: 'Box', expects: { kinds: ['spool'] } }, shot: photo({ field: 'box' }) })
+    await user.type(screen.getByLabelText(/^Box/), 'L-2')
+    await user.tab()
+    // The scan field takes no place, so it holds no code: the photo waits for one.
+    expect(await screen.findByText(/L-2 is a place/)).toBeInTheDocument()
+    expect(screen.getByText('Scan Box first: the photo goes on what it names.')).toBeInTheDocument()
+    expect(screen.getByLabelText(/Label photo/)).toBeDisabled()
+  })
+})

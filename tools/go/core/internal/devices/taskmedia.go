@@ -26,6 +26,7 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
@@ -35,13 +36,100 @@ var photoMax = blobstore.Kinds["scan_image"]
 // photoRole is the role a task photo's attachment is kept under.
 const photoRole = "answer"
 
-// taskPhoto is POST /api/v1/devices/task-photo?id=: a JPEG, PNG or WebP photo for a task the
-// device follows, kept as an attachment of task:<id>. It answers {attachment_id}; any answer
-// of Python's but its 200 comes back as it is.
+// photosMax is the most photos task-photos lists, newest first.
+const photosMax = 50
+
+// target is where a photo or file field's upload goes (#9003): its entity ("task:<id>" with
+// no attach_to), the attachment's role, and whether the field has an attach_to.
+type target struct {
+	entity, role string
+	attached     bool
+}
+
+// uploadField is the photo or file field of t's schema the query names, or the one such field
+// when the query names none (an app from before #9003). ok false when there is none.
+func uploadField(t DeviceTask, field string) (map[string]any, bool) {
+	props, _ := t.Schema["properties"].(map[string]any)
+	isUpload := func(raw any) (map[string]any, bool) {
+		prop, _ := raw.(map[string]any)
+		w, _ := prop["x-sb-widget"].(string)
+		return prop, w == "photo" || w == "file"
+	}
+	if field != "" {
+		return isUpload(props[field])
+	}
+	var found map[string]any
+	for _, raw := range props {
+		if prop, ok := isUpload(raw); ok {
+			if found != nil {
+				return nil, false
+			}
+			found = prop
+		}
+	}
+	return found, found != nil
+}
+
+// attachTarget is where an upload for field of t goes (tasks/widgets.py attach_to): the task,
+// a fixed entity, or the row source (a code) names when the field attaches to a scan or entity
+// field and that field takes the row. The answer route checks the same again.
+func (s *Store) attachTarget(ctx context.Context, t DeviceTask, field, source string) (target, error) {
+	prop, ok := uploadField(t, field)
+	if !ok {
+		return target{}, invalid("field_not_upload", "That field of the task takes no photo or file.")
+	}
+	role, _ := prop["role"].(string)
+	switch to := prop["attach_to"].(type) {
+	case string:
+		if role == "" {
+			role = defaultRole(prop)
+		}
+		return target{entity: to, role: role, attached: true}, nil
+	case map[string]any:
+		name, _ := to["field"].(string)
+		want, ok := fieldExpects(t.Schema, name)
+		if !ok {
+			return target{}, invalid("field_not_upload", "That field of the task attaches to no scan field.")
+		}
+		if role == "" {
+			role = defaultRole(prop)
+		}
+		res, err := codes.Resolve(ctx, s.Pool, strings.TrimSpace(source))
+		if err != nil {
+			return target{}, err
+		}
+		if strings.TrimSpace(source) == "" || res == nil || res.Archived || !want.take(res) {
+			return target{}, invalid("attach_source_unresolved",
+				"Scan the field this photo goes on first: it names nothing the field takes yet.")
+		}
+		return target{entity: res.Kind + ":" + res.ID, role: role, attached: true}, nil
+	}
+	return target{entity: "task:" + t.ID, role: photoRole}, nil
+}
+
+// defaultRole is an attached upload's role when its field names none: photo for a photo.
+func defaultRole(prop map[string]any) string {
+	if prop["x-sb-widget"] == "photo" {
+		return "photo"
+	}
+	return "other"
+}
+
+// taskPhoto is POST /api/v1/devices/task-photo?id=&field=&source=: a JPEG, PNG or WebP photo
+// for a task the device follows, kept as an attachment of task:<id>, or of the entity the
+// field's attach_to names (#9003; source is the code its scan field holds). It answers
+// {attachment_id}; any answer of Python's but its 200 comes back as it is.
 func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
-	t, err := s.followedTask(r.Context(), d, r.URL.Query().Get("id"))
+	q := r.URL.Query()
+	t, err := s.followedTask(r.Context(), d, q.Get("id"))
 	if err != nil {
 		return nil, err
+	}
+	to := target{entity: "task:" + t.ID, role: photoRole}
+	if _, has := uploadField(t, q.Get("field")); has || q.Get("field") != "" {
+		if to, err = s.attachTarget(r.Context(), t, q.Get("field"), q.Get("source")); err != nil {
+			return nil, err
+		}
 	}
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -61,17 +149,25 @@ func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 		return nil, err
 	}
 	_, _ = part.Write(body)
-	_ = w.WriteField("role", photoRole)
+	_ = w.WriteField("role", to.role)
 	if err := w.Close(); err != nil {
 		return nil, err
 	}
 	if r.Header.Get("Idempotency-Key") == "" {
 		// The same photo of the same task from the same device again is the same attachment.
-		sum := sha256.Sum256(append([]byte(d.ID+"\n"+t.ID+"\n"), body...))
+		seed := d.ID + "\n" + t.ID + "\n"
+		if to.attached {
+			seed += to.entity + "\n"
+		}
+		sum := sha256.Sum256(append([]byte(seed), body...))
 		r.Header.Set("Idempotency-Key", "device-photo-"+hex.EncodeToString(sum[:16]))
 	}
-	reply, err := s.python(r, d, t.ID, RoutePhoto, http.MethodPost,
-		"/api/v1/entities/"+url.PathEscape("task:"+t.ID)+"/attachments", w.FormDataContentType(), form.Bytes())
+	path := "/api/v1/entities/" + url.PathEscape(to.entity) + "/attachments"
+	if to.attached {
+		// Python checks the assertion against the task, and that it attaches here.
+		path += "?task=" + url.QueryEscape(t.ID)
+	}
+	reply, err := s.python(r, d, t.ID, RoutePhoto, http.MethodPost, path, w.FormDataContentType(), form.Bytes())
 	if err != nil || reply.Status != http.StatusOK {
 		return reply, err
 	}
@@ -82,6 +178,52 @@ func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 		return reply, nil
 	}
 	return map[string]any{"attachment_id": added.ID}, nil
+}
+
+// Photo is one image attachment task-photos lists.
+type Photo struct {
+	ID        string    `json:"id"`
+	Filename  string    `json:"filename"`
+	MediaType string    `json:"media_type"`
+	Role      string    `json:"role"`
+	CreatedAt crud.Time `json:"created_at"`
+}
+
+// taskPhotos is GET /api/v1/devices/task-photos?id=&field=&source=: the image attachments of
+// the entity a photo field's attach_to names (#9003), newest first, for the phone to offer
+// beside "Take a photo". 422 field_not_attached for a field with no attach_to.
+func (s *Store) taskPhotos(r *http.Request, d Device) (any, error) {
+	ctx := r.Context()
+	q := r.URL.Query()
+	t, err := s.followedTask(ctx, d, q.Get("id"))
+	if err != nil {
+		return nil, err
+	}
+	to, err := s.attachTarget(ctx, t, q.Get("field"), q.Get("source"))
+	if err != nil {
+		return nil, err
+	}
+	if !to.attached {
+		return nil, invalid("field_not_attached", "That field keeps its photo on the task: it offers no photos.")
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT id::text, filename, media_type, role, created_at
+		FROM entity_attachments WHERE subject = $1 AND kind = 'image'
+		ORDER BY created_at DESC, id DESC LIMIT $2`, to.entity, photosMax)
+	if err != nil {
+		return nil, err
+	}
+	photos, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Photo, error) {
+		var p Photo
+		err := row.Scan(&p.ID, &p.Filename, &p.MediaType, &p.Role, &p.CreatedAt)
+		return p, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if photos == nil {
+		photos = []Photo{}
+	}
+	return map[string]any{"entity": to.entity, "photos": photos}, nil
 }
 
 func extension(mediaType string) string {
@@ -310,15 +452,30 @@ func cleanUID(s string) string {
 }
 
 // taskImage is GET /api/v1/devices/task-image?id=&attachment=: the bytes of an attachment
-// that an image block of the task's context names, else 404.
+// that an image block of the task's context names, else 404. With field= (and source=), an
+// attachment of the entity that photo field's attach_to names (#9003): Python serves only an
+// attachment of that entity.
 func (s *Store) taskImage(r *http.Request, d Device) (any, error) {
-	t, err := s.followedTask(r.Context(), d, r.URL.Query().Get("id"))
+	q := r.URL.Query()
+	t, err := s.followedTask(r.Context(), d, q.Get("id"))
 	if err != nil {
 		return nil, err
 	}
-	attachment := r.URL.Query().Get("attachment")
+	attachment := q.Get("attachment")
 	entity := ""
+	if q.Get("field") != "" {
+		to, err := s.attachTarget(r.Context(), t, q.Get("field"), q.Get("source"))
+		if err != nil {
+			return nil, err
+		}
+		if to.attached {
+			entity = to.entity
+		}
+	}
 	for _, block := range t.Context {
+		if entity != "" {
+			break
+		}
 		m, _ := block.(map[string]any)
 		img, _ := m["image"].(map[string]any)
 		if id, _ := img["attachment_id"].(string); len(m) == 1 && id != "" && id == attachment {
