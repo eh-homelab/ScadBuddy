@@ -286,14 +286,17 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 	if reset {
 		x.mu.Lock()
 		var topics []string
+		wasKnown := map[string]bool{}
 		for t := range x.topics {
 			if id, ok := strings.CutPrefix(t, "task:"); ok {
 				topics = append(topics, id)
+				wasKnown[id] = x.knownTasks[id]
 			}
 		}
 		x.mu.Unlock()
+		// A failed read keeps a task that was known before the resync.
 		for _, id := range topics {
-			if ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, id); ok && err == nil {
+			if ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, id); ok && err == nil || err != nil && wasKnown[id] {
 				kept = append(kept, id)
 			}
 		}
