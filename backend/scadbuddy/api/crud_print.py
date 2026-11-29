@@ -1839,8 +1839,9 @@ SETTLE_PRINT_USES_ROUTE = "POST /filament/print-uses/settle"
     description=(
         "The SB spool each of `seen` (the printer's trays, from its stored report) holds,"
         " as the API's own inventory reads them (#6262). The trays only: `shelf` is"
-        " always empty, since a plan's choices are the trays. A read, sent as a `POST` so"
-        " the trays' RFID keys stay out of the URL."
+        " always empty: a native plan reads the SB spools no tray holds through"
+        " `…/filament/rows` (#8683). A read, sent as a `POST` so the trays' RFID keys"
+        " stay out of the URL."
     ),
 )
 async def filament_trays(body: TraysAsk, filament: FilamentDep) -> TrayView:

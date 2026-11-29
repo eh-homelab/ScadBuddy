@@ -36,6 +36,7 @@ from scadbuddy.bambuddy.dispatch import (
     wait_slice,
 )
 from scadbuddy.bambuddy.errors import UNAVAILABLE_PROBLEM, UpstreamAnswer
+from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.output_reader import OutputNaming, OutputReader, invalid_meta, require
 from scadbuddy.bambuddy.part_settings import normalised
 from scadbuddy.bambuddy.preview import reusable_slice
@@ -110,6 +111,11 @@ from scadbuddy.workflows.print_models import (
 from scadbuddy.workflows.printing import CLIENT_ACCEPTING, UNWAITED
 
 logger = logging.getLogger(__name__)
+
+#: The pauses before a native plan reads the SB spools in its trays again, when it names
+#: an SB spool and ``force_colour_match`` is off (#8683): a CRUD call that blinked (a
+#: deploy, a dropped connection) answers on a later try.
+SB_READ_RETRIES = (0.5, 2.0)
 
 #: Seconds ``print_finish`` gives remembering the project, well under its 60 s timeout:
 #: an attempt that timed out would be retried without limit (review #1061).
@@ -462,16 +468,18 @@ class PrintActivities:
                 # The SB spool in each tray and their presets (#6262), as the dialog and
                 # its background slice read them: ``None`` off a native run.
                 sb = await heartbeating(self._sb_spools(input.accepted.prepared))
-                if native and not input.input.request.filament_plan.force_colour_match:
+                plan_now = input.input.request.filament_plan
+                if native and not plan_now.force_colour_match:
                     # #8683: with ``force_colour_match`` off, a chosen SB spool that no
                     # tray of the printer holds now cannot be mapped to a tray, so the run
                     # is refused before upload. With it on (the default) the run queues
                     # and waits for the spool (`printers/spool_wait.py`).
                     status_now = input.accepted.prepared.printer_status
-                    refused = native_not_loaded(
-                        held_tray_plan(input.input.request.filament_plan, sb),
-                        status_now.name if status_now is not None else None,
+                    name = status_now.name if status_now is not None else None
+                    sb = await heartbeating(
+                        self._sb_spools_again(input.accepted.prepared, plan_now, sb, name)
                     )
+                    refused = native_not_loaded(held_tray_plan(plan_now, sb), name)
                     if refused:
                         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, " ".join(refused))
                 planned = await heartbeating(
@@ -504,7 +512,9 @@ class PrintActivities:
         (`AmsTray.tray_uuid` is excluded). Read now, deliberately: a spool weighed since
         the dialog read it may give the run a warning the dialog did not show, and the
         run's warnings are what is left to print with. One that cannot be read plans on
-        the trays alone, as before: never the run's failure (`read_sb_spools`)."""
+        the trays alone, as before: never the run's failure (`read_sb_spools`), but for
+        a plan that names an SB spool with ``force_colour_match`` off, which reads again
+        and then refuses with a 503 (`_sb_spools_again`, #8683)."""
         reads, printers, reports = self.d.sb_spools, self.d.printers, self.d.reports
         if not prepared.lan_start or reads is None or printers is None or reports is None:
             return None
@@ -523,6 +533,31 @@ class PrintActivities:
             return None
         status = report_status(row, report, now=datetime.now(UTC))
         return await read_sb_spools(reads, row, status)
+
+    async def _sb_spools_again(
+        self,
+        prepared: PreparedPlates,
+        plan: FilamentPlan,
+        sb: SbSpools | None,
+        printer_name: str | None,
+    ) -> SbSpools | None:
+        """``sb``, else, for a plan that names an SB spool (#8683, ``force_colour_match``
+        off), the read tried again after `SB_READ_RETRIES`. A read that still fails is not
+        "not loaded": it refuses the run with a 503 that says the trays could not be read
+        and nothing was sent, so a person can try again."""
+        if sb is not None or not any(slot.spool_id > 0 for slot in plan.slots):
+            return sb
+        for pause in SB_READ_RETRIES:
+            await asyncio.sleep(pause)
+            again = await self._sb_spools(prepared)
+            if again is not None:
+                return again
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            f"ScadBuddy could not read which SB spool is in each tray of"
+            f" {printer_name or 'the printer'}, so the spools chosen cannot be mapped to"
+            " trays. Nothing was sent; try again.",
+        )
 
     @activity.defn(name="print_slice_start")
     async def slice_start(self, input: SliceStartInput) -> SliceStarted:

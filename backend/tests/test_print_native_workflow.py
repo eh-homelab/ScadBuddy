@@ -1143,6 +1143,46 @@ async def test_a_plate_clear_waits_for_the_confirmation(
     assert waits[0].lan[0].ended == "done" and waits[0].lan_waiting == [1, 1]
 
 
+async def test_a_later_plates_spool_wait_asks_for_no_second_clear(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8683 (review of 8819ec6): with ``lan_require_plate_clear`` on, a later copy whose
+    spool is loaded only after the plate was said clear starts on that one signal. The
+    printer still reads ``FINISH`` from the copy before, and the plate was cleared for it
+    already, so the read after the spool wait asks for no second clear."""
+    reads = LoadedLater()
+    reads.loaded = True
+
+    async def clear_then_load(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        sequence = client.get_workflow_handle(lan_sequence_id("run-1"))
+        await _awaiting_clear(fake)
+        # The second copy's spool comes out of its tray before the plate is cleared.
+        reads.loaded = False
+        await sequence.signal(PLATE_CLEARED_SIGNAL, 1)
+        async with asyncio.timeout(60):
+            while not any(update.lan_awaiting_spools for update in fake.updates):
+                await asyncio.sleep(0.1)
+        reads.loaded = True
+
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        copies=2,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        sb_spools=reads,
+        during=clear_then_load,
+    )
+    assert run.status == "succeeded"
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert len(fake_lan.project_files()) == 2
+    assert sum(update.lan_awaiting_clear for update in fake.updates) == 1
+
+
 async def test_a_run_without_the_setting_never_waits_for_a_clear(
     client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
 ) -> None:

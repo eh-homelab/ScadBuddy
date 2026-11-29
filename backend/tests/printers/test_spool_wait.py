@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
@@ -14,11 +15,20 @@ from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
 from scadbuddy.bambuddy.trays import tray_spool_id
-from scadbuddy.filament.models import FilamentInventorySpool, Spool, TrayHolder, TrayView
+from scadbuddy.core.problems import ApiError
+from scadbuddy.filament.models import (
+    FilamentInventorySpool,
+    SbSpools,
+    Spool,
+    TrayHolder,
+    TrayView,
+)
 from scadbuddy.printers import spool_wait
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.spool_wait import spools_now
 from scadbuddy.spools.models import SeenTray
+from scadbuddy.workflows import print_activities as workflow_activities
+from scadbuddy.workflows.print_activities import PrintActivities
 from scadbuddy.workflows.print_models import LanSpoolsInput
 from scadbuddy.workflows.printing import _lan_failed
 from tests.bambuddy.test_extruders import fts_status
@@ -168,3 +178,44 @@ def test_only_the_spool_waits_bound_says_no_tray_held_them() -> None:
     assert bound.message.startswith("No tray of the printer held the spools")
     read = _lan_failed(_timed_out(TimeoutType.START_TO_CLOSE), "spools", 1, 1)
     assert "No tray of the printer held" not in read.message
+
+
+class _Plans(PrintActivities):
+    """Only `_sb_spools_again` runs: the reads it makes are counted, the first ``fails``
+    answering ``None`` (a failed read)."""
+
+    def __init__(self, fails: int) -> None:
+        self.fails = fails
+        self.reads = 0
+
+    async def _sb_spools(self, prepared: object) -> SbSpools | None:
+        self.reads += 1
+        return None if self.reads <= self.fails else SbSpools()
+
+
+async def test_colour_match_off_reads_the_trays_again_then_maps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(workflow_activities, "SB_READ_RETRIES", (0.0, 0.0))
+    plans = _Plans(fails=1)
+    got = await plans._sb_spools_again(cast(Any, None), _input().plan, None, "H2C")
+    assert got == SbSpools() and plans.reads == 2
+
+
+async def test_colour_match_off_with_trays_that_cannot_be_read_is_no_not_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read that keeps failing is a 503 that says so, never "S-12 is not loaded"."""
+    monkeypatch.setattr(workflow_activities, "SB_READ_RETRIES", (0.0, 0.0))
+    with pytest.raises(ApiError) as refused:
+        await _Plans(fails=99)._sb_spools_again(cast(Any, None), _input().plan, None, "H2C")
+    assert refused.value.status == 503
+    assert "could not read" in str(refused.value.detail)
+    assert "not loaded" not in str(refused.value.detail)
+
+
+async def test_a_plan_of_trays_reads_nothing_again() -> None:
+    plans = _Plans(fails=99)
+    trays = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=tray_spool_id(0, 0))])
+    assert await plans._sb_spools_again(cast(Any, None), trays, None, "H2C") is None
+    assert plans.reads == 0

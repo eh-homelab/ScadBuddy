@@ -1563,7 +1563,9 @@ class LanSequenceWorkflow(_PlateStarts):
         ``spool_wait``), once a tray of the printer holds each: until then the result
         names them (``lan_awaiting_spools``). A run that waited reads the printer again,
         as its first check did, and waits it out while it is busy: another run may have
-        printed meanwhile. The result it returns names no spool."""
+        printed meanwhile, whatever ``lan_queue_when_busy`` says. It asks for a cleared
+        plate there only before the run's first start. The result it returns names no
+        spool."""
         waited = list(result.lan_awaiting_spools)
         while True:
             self.step = "spools"
@@ -1579,7 +1581,12 @@ class LanSequenceWorkflow(_PlateStarts):
             self._stop_if_cancelled()
             await self._lan_spools(planned, plate, input.request.filament_plan, wait=True)
             self.step = "start"
-            busy = await self._lan_check(planned, accepted.run.id, plate_clear=planned.plate_clear)
+            # The ended plate is judged only before this run's first start: for a later
+            # one the plate was said clear already, and the printer still reads FINISH
+            # from the print before until the next starts (review of 8819ec6).
+            busy = await self._lan_check(
+                planned, accepted.run.id, plate_clear=planned.plate_clear and not result.lan
+            )
             if busy is not None:
                 result = await self._wait_busy(
                     input,
