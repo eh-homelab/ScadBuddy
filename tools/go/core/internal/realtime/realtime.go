@@ -427,7 +427,7 @@ func (x *session) pump(ctx context.Context) string {
 		if resync {
 			// The device reads its list again: frames for tasks opened in the lost events
 			// were not seen.
-			x.learnTasks(ctx)
+			x.learnTasks(ctx, true)
 		}
 		if d != dropped {
 			dropped = d
@@ -603,8 +603,9 @@ func (x *session) frame(ctx context.Context, m message) error {
 	x.mu.Unlock()
 	if slices.Contains(accepted, "tasks") {
 		// Read with the topic already followed and before the ack, so each task the device's
-		// list read shows is known, or its frame comes after (taskFrameAllowed).
-		x.learnTasks(ctx)
+		// list read shows is known, or its frame comes after (taskFrameAllowed). The ids are
+		// added: pump may have learned a task since the read.
+		x.learnTasks(ctx, false)
 	}
 	if len(accepted) > 0 {
 		ack := bus.Object("type", "subscribed", "topics", bus.Strings(accepted))

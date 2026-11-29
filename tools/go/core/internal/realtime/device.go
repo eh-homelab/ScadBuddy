@@ -28,8 +28,8 @@ import (
 // call's events. Device events are opaque to Python's model (no typed kind), so the topics
 // and the frame's data are the event's own fields. A device may also follow the task topics
 // tasks and task:<id> while it may answer tasks (#8574): their task.changed frames are ids only,
-// and each is sent to a device only for a task it may read or was already told of
-// (taskFrameAllowed).
+// and each is sent to a device only for a task it may read, or one it was already told of whose
+// row is gone (taskFrameAllowed).
 
 // DeviceTokens is the devices area as the socket uses it (devices.Store).
 type DeviceTokens interface {
@@ -241,9 +241,11 @@ func (x *session) knowTask(id string) {
 }
 
 // learnTasks reads the open tasks a device socket that follows the tasks topic is told of by
-// its list read, as its known tasks: at the subscribe and at each resync. A failed read keeps
-// what the socket knows.
-func (x *session) learnTasks(ctx context.Context) {
+// its list read, as its known tasks: at the subscribe and at each resync. With reset (the
+// resync, in pump's own goroutine) they replace the known tasks; without it (the subscribe, on
+// the read goroutine) they are added, so a task pump learned meanwhile stays known. A failed
+// read keeps what the socket knows.
+func (x *session) learnTasks(ctx context.Context, reset bool) {
 	if x.who.device == "" {
 		return
 	}
@@ -261,7 +263,9 @@ func (x *session) learnTasks(ctx context.Context) {
 		return
 	}
 	x.mu.Lock()
-	clear(x.knownTasks)
+	if reset {
+		clear(x.knownTasks)
+	}
 	for _, id := range ids {
 		x.knowTask(id)
 	}
