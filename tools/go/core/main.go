@@ -637,6 +637,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// Naming label-printing twice mounts it once.
 	labelsMounted := false
 	devicesNamed := false
+	// Naming fleet-files twice mounts it once.
+	transcriptsMounted := false
 	for name := range strings.SplitSeq(areas, ",") {
 		switch name = strings.TrimSpace(name); name {
 		case "":
@@ -666,6 +668,23 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, secrets.RotatorRoutes(pool, keys)...)
 			for _, p := range secrets.FleetLoginRoutes(pool, keys) {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
+		case fleet.FilesArea:
+			// fleetd's session files and their readers (#8612), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. The writes take the machine's
+			// fleet token too, as the registry's do; the reads take a transcripts token.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if transcriptsMounted {
+				break
+			}
+			transcriptsMounted = true
+			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
+			for _, p := range tr.Public() {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
 			}

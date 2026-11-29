@@ -1,5 +1,6 @@
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { SwitchField } from '../../../components/settings/form'
 import { NEW_TAB } from '../../../lib/embed'
 import { safeHttpUrl } from '../../../lib/safeUrl'
 import { FieldRow } from '../controls'
@@ -16,7 +17,7 @@ export const order = 20
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
- * (#8539), and the Temporal UI (#668).
+ * (#8539), whether fleetd uploads session files (#8612), and the Temporal UI (#668).
  */
 export function Component() {
   const form = useBackendSettings(id, (s) => fieldsOf(id, s))
@@ -101,6 +102,19 @@ export function Component() {
           />
         </FieldRow>
       </Advanced>
+      <FieldRow
+        id="setting-fleet_session_files_upload"
+        {...docOf(form.settings, 'fleet_session_files_upload')}
+        error={errors.fleet_session_files_upload}
+      >
+        <SwitchField
+          id="setting-fleet_session_files_upload"
+          label="Upload session transcripts and files"
+          userOnly={false}
+          checked={value('fleet_session_files_upload') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_session_files_upload', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.

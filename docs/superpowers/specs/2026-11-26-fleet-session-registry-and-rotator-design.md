@@ -192,7 +192,13 @@ Where the accounts live:
   or a `fleet`-scope token:
   - `PUT /machines/{id}`: register or refresh the machine (hostname, OS, user, service version).
   - `PUT /machines/{machine_id}/sessions/{session_id}`: write this machine's row for a session
-    (§6.3).
+    (§6.3), live or ended (`live: false`, #8612).
+  - `GET /machines/{machine_id}/files`, `POST /machines/{machine_id}/sessions/{session_id}/files/uploads`
+    and `…/files/commits`: upload a session's transcripts and files to the blob store through
+    its presigned uploads, and read back where each upload stands, never a byte (§6.4, #8612;
+    `tools/go/core/README.md` "A session's files"). Both writes are 409 `uploads-off` while
+    the setting `fleet_session_files_upload` is off (§6.4).
+  - `GET /settings`: `{session_files_upload: bool}` and nothing else, read only (§6.4).
   - `POST /leases`: lease the best usable `claude_login` row with scope `fleet` for this machine
     (priority order, no cooldown, not disabled, not leased elsewhere), and reveal it. With none
     free, share the best usable one with no lease (below). Only
@@ -302,6 +308,44 @@ to a working one. a lease should be optional"):
     the row is disabled only as the agent's rules allow.
   - `server_error` and the like: ignored.
 - Each event names the session, the machine and the credential in use at that time.
+- **Every session and its whole transcript leave the machine (owner, 2026-11-28; #8612).** The
+  service sends a registry row for every session it finds, live or not: the ended ones from
+  `projects/*/*.jsonl` (`live: false`, the cwd from the transcript's start), and a
+  `{"type":"continued-in","continuedInSessionId":…}` entry (written when a session is archived in
+  claude.ai, seen 2026-11-28) as the row's `continued_in_session_id`. It uploads each session's
+  transcript, its subagents' (`projects/*/<session>/subagents/agent-<id>.jsonl`), its pasted
+  uploads (`uploads/<session>/`), the pastes its prompts named (`paste-cache/<hash>.txt`, which
+  `history.jsonl` links to the session by `pastedContents[].contentHash`; a transcript names no
+  paste), and its scratchpad and task outputs (`/tmp/claude-<uid>/<project slug>/<session>/`
+  `scratchpad/` and `tasks/`). Never `file-history/`.
+- The bytes go through the blob API (presigned upload, then commit; the service holds no S3
+  credential) and are stored **in plain text** at readable keys, all of one session under one
+  prefix `fleet/sessions/<session>/` (so deleting or exporting a session is one prefix): its
+  transcript as `fleet/sessions/<session>/transcript/<generation>/<offset>.jsonl`, a subagent's
+  as `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl`, each chunk
+  ending on a line so each object is JSONL, and files as `fleet/sessions/<session>/files/<path>`
+  with their media type.
+- Uploads are off by default (owner, 2026-11-28: "default to off. have it read the setting on
+  startup"). The setting `fleet_session_files_upload` (Settings → Administration) turns them on.
+  fleetd reads `session_files_upload` at start (`GET …/fleet-rotator/settings`); core also
+  refuses uploads while it is off (409 `uploads-off`, read on every upload and commit), so
+  turning it off stops them at once. Core keeps each transcript's uploaded offset and each chunk's SHA-256 and length,
+  checks each commit against them, and takes a chunk once per (file, generation, offset). A
+  transcript that shrank or was rewritten starts a new generation. The service sends only bytes
+  past core's offset, live sessions first, at a capped rate, and resumes from core's offsets
+  after a restart.
+- An ended session is no agent of fleet chat: only a live row makes its `fleet_agents` row, so
+  ended sessions take no handle and add nothing to the agents' list or their liveness. A
+  session is the person's whose machine wrote it first (`fleet_session_owners`); another
+  person's machine is refused it, and the same person's machines share it.
+- Who reads: the session's person, signed in themselves or with an access token of scope
+  `transcripts`, and the services that person granted (a grant row; none by default). A file is
+  served as an inert attachment (a sandbox CSP, `nosniff`, an inert media type only). The service's `fleet` token writes and never reads back. Anyone who can read the
+  bucket reads them too, and they may hold secrets from tool output: nothing is scrubbed
+  (`docs/security/trust-boundaries.md`).
+- ScadBuddy keeps its own archive mark on the row (`archived_at`), which a person sets and
+  clears; Claude Code writes none on the machine (`~/.claude` diffed before and after an archive,
+  2026-11-28), and the service neither sends nor reads it.
 
 ### 6.5 The reset parser
 

@@ -63,7 +63,7 @@ func (l *logins) person(principal string) string {
 	return "__Host-scadbuddy_session=" + token
 }
 
-func cookie(c string) func(*http.Request) {
+func personCookie(c string) func(*http.Request) {
 	return func(r *http.Request) {
 		r.Header.Del("Authorization")
 		r.Header.Set("Cookie", c)
@@ -80,7 +80,7 @@ func loginOf(account, tail string) string {
 // add adds a fleet login as a person does, and answers its id.
 func (l *logins) add(login string) string {
 	l.t.Helper()
-	got := l.do("POST", fleetLoginsPath, object("kind", "claude_login", "secret", login), cookie(l.cookie))
+	got := l.do("POST", fleetLoginsPath, object("kind", "claude_login", "secret", login), personCookie(l.cookie))
 	if got.status != 200 {
 		l.t.Fatalf("add a fleet login: %d %s", got.status, got.raw)
 	}
@@ -360,7 +360,7 @@ func TestAReadOrWriteTokenReachesNoLeaseRoute(t *testing.T) {
 func TestAPersonAddsAFleetLoginTheAgentNeverReveals(t *testing.T) {
 	l := newLogins(t)
 	login := loginOf(accountA, "person-AAAA")
-	got := l.do("POST", fleetLoginsPath, object("kind", "claude_login", "secret", login, "name", "spark"), cookie(l.cookie))
+	got := l.do("POST", fleetLoginsPath, object("kind", "claude_login", "secret", login, "name", "spark"), personCookie(l.cookie))
 	expect(t, got.status, 200)
 	row := got.body["credential"].(map[string]any)
 	expect(t, []any{row["kind"], row["scope"], row["name"], row["account_uuid"]}, []any{"claude_login", "fleet", "spark", accountA})
@@ -370,10 +370,10 @@ func TestAPersonAddsAFleetLoginTheAgentNeverReveals(t *testing.T) {
 	expect(t, l.audits("fleet.add"), 1)
 	// Another kind is a fleet login when its scope is fleet or both; scope agent is not one.
 	both := l.do("POST", fleetLoginsPath, object("kind", "claude_oauth_token", "secret", "sk-ant-oat01-shared-token-1234",
-		"scope", "both"), cookie(l.cookie))
+		"scope", "both"), personCookie(l.cookie))
 	expect(t, both.status, 200)
 	agent := l.do("POST", fleetLoginsPath, object("kind", "claude_oauth_token", "secret", "sk-ant-oat01-agent-token-1234",
-		"scope", "agent"), cookie(l.cookie))
+		"scope", "agent"), personCookie(l.cookie))
 	expect(t, agent.status, 422)
 
 	// The agent's reveal of every credential opens the `both` row, never the login.
