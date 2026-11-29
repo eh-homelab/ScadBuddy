@@ -196,7 +196,9 @@ async def test_no_report_at_all_waits_for_each_sb_spool_unread() -> None:
 
 async def test_no_report_at_all_keeps_a_tray_slot_and_waits_only_for_the_sb_slot() -> None:
     """#8932: a first check with no report, on a plan of a tray slot and an SB slot. The
-    tray slot keeps its tray and waits for nothing; only the SB slot waits ``unread``."""
+    tray slot keeps its tray and waits for nothing; only the SB slot waits ``unread``.
+    Unlike the test above, the tray slot comes first and its tray is not at ``(0, 0)``: the
+    slot order and the tray's place do not change which slot waits."""
     tray = tray_spool_id(1, 3)
     plan_input = LanSpoolsInput(
         printer=PRINTER,
