@@ -174,7 +174,8 @@ func (s *Store) call(r *http.Request) (any, error) {
 		caps        []string
 		seen        *time.Time
 	)
-	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, last_seen_at FROM devices
+	// A call goes to a phone whose app is in front (front_at), not one only listening behind.
+	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, front_at FROM devices
 		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &seen)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, notFound("device")
@@ -316,7 +317,7 @@ func (s *Store) expire(ctx context.Context, call string) (bool, error) {
 		var approval *string
 		err := tx.QueryRow(ctx, `UPDATE device_calls c SET ended_at = $2, outcome = CASE
 				WHEN c.sent_at IS NULL THEN 'denied'
-				WHEN d.revoked_at IS NULL AND d.last_seen_at > $3 THEN 'timeout'
+				WHEN d.revoked_at IS NULL AND d.front_at > $3 THEN 'timeout'
 				ELSE 'offline' END
 			FROM devices d WHERE c.id = $1::uuid AND d.id = c.device_id AND c.outcome IS NULL AND c.deadline <= $2
 			RETURNING c.outcome, c.device_id::text, c.approval_id::text`, call, now, now.Add(-OnlineWindow)).
@@ -680,7 +681,7 @@ func (s *Store) confirm(r *http.Request) (any, error) {
 			return end(ctx, tx, id, "denied", map[string]any{"error": "approval_" + *decision}, now)
 		}
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1::uuid
-			AND revoked_at IS NULL AND last_seen_at > $2)`, c.DeviceID, now.Add(-OnlineWindow)).Scan(&online); err != nil {
+			AND revoked_at IS NULL AND front_at > $2)`, c.DeviceID, now.Add(-OnlineWindow)).Scan(&online); err != nil {
 			return err
 		}
 		if !online {
@@ -755,16 +756,16 @@ type Requested struct {
 // openCalls is the calling device's calls that were sent, have not ended and whose deadline
 // has not passed, the first sent first (#8263): a device whose socket was down catches up on
 // the device.call_requested events it missed. It only reads, so a device may ask again at any
-// time. It follows the call route's online rule: a call is sent only to an online device.
-// Today that rule (last_seen_at) always holds here, because Authenticate marks the device seen
-// in this same request; only revoked_at filters. The clause stays so that the rule moves with
-// the call route's: when that rule becomes front_at (#8624), it filters a device behind.
+// time. It follows the call route's online rule (#8624): a call goes only to a device whose
+// app said it was in front in the last OnlineWindow (front_at), and that is not revoked. A
+// device behind (front_at null or older) gets an empty list, even though this request moves
+// its last_seen_at. The app reads the list again after its next foreground heartbeat.
 func (s *Store) openCalls(r *http.Request, d Device) (any, error) {
 	now := s.now()
 	rows, err := s.Pool.Query(r.Context(), `SELECT c.id::text, c.device_id::text, c.method, c.args, c.deadline
 		FROM device_calls c JOIN devices d ON d.id = c.device_id
 		WHERE c.device_id = $1::uuid AND c.sent_at IS NOT NULL AND c.outcome IS NULL AND c.deadline > $2
-			AND d.revoked_at IS NULL AND d.last_seen_at > $3
+			AND d.revoked_at IS NULL AND d.front_at > $3
 		ORDER BY c.sent_at, c.id LIMIT $4`, d.ID, now, now.Add(-OnlineWindow), openMax)
 	if err != nil {
 		return nil, err

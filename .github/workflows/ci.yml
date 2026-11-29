@@ -137,6 +137,8 @@ jobs:
       run_rust: ${{ steps.lanes.outputs.rust }}
       run_image: ${{ steps.lanes.outputs.image }}
       run_android: ${{ steps.lanes.outputs.android }}
+      run_frontend: ${{ steps.lanes.outputs.frontend }}
+      run_agent: ${{ steps.lanes.outputs.agent }}
       docs_only: ${{ steps.lanes.outputs.docs_only }}
     steps:
       - uses: actions/checkout@v7
@@ -202,8 +204,11 @@ jobs:
             echo "app=$app"
           } | tee -a "$GITHUB_OUTPUT"
 
-      # Which path-selected lanes this change needs (select-lanes.sh): no Python job
-      # runs on a change with no Python in it, no Rust job on one with no Rust. A
+      # Which path-selected lanes this change needs (select-lanes.sh): a unit or
+      # integration job runs only when its language's code or dependencies changed
+      # (no Python job on a change with no Python in it, no Rust job on one with no
+      # Rust). The e2e jobs (`frontend-e2e`, the `image` job's container smoke and
+      # real-backend suite) run on every change but a docs-only one. A
       # push, the schedule, a dispatch, or a diff that cannot be read selects every
       # lane. `CI Summary` re-derives the same answer from its own checkout, so a
       # skipped lane job is accepted only where this change really does not need it.
@@ -506,7 +511,7 @@ jobs:
   frontend:
     name: Frontend lint, typecheck, build
     needs: layout
-    if: ${{ needs.layout.outputs.frontend == 'true' && needs.layout.outputs.docs_only != 'true' }}
+    if: ${{ needs.layout.outputs.frontend == 'true' && needs.layout.outputs.run_frontend == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -574,7 +579,7 @@ jobs:
   frontend-unit:
     name: Frontend unit tests (${{ matrix.shard }}/3)
     needs: layout
-    if: ${{ needs.layout.outputs.frontend == 'true' && needs.layout.outputs.docs_only != 'true' }}
+    if: ${{ needs.layout.outputs.frontend == 'true' && needs.layout.outputs.run_frontend == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -814,7 +819,7 @@ jobs:
   agent:
     name: Agent lint, typecheck, test, build, image
     needs: layout
-    if: ${{ needs.layout.outputs.agent == 'true' && needs.layout.outputs.docs_only != 'true' }}
+    if: ${{ needs.layout.outputs.agent == 'true' && needs.layout.outputs.run_agent == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -1175,7 +1180,8 @@ jobs:
   image:
     name: Image build, backend checks, container smoke, real-backend e2e
     needs: layout
-    if: ${{ needs.layout.outputs.image == 'true' && needs.layout.outputs.run_image == 'true' }}
+    # E2E: every change but a docs-only one. Only ruff and mypy follow the `backend` lane.
+    if: ${{ needs.layout.outputs.image == 'true' && needs.layout.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
     # Build, lint, mypy, the container smoke and the real-backend e2e; the backend
     # suite is `backend-pytest` (#1167), the slicer image `slicer-image` (#3821).
@@ -1247,12 +1253,15 @@ jobs:
       # openscad is. `--no-sync` because the venv was already synced during the
       # build: without it every `uv run` reinstalls the project package first.
       - name: ruff check
+        if: ${{ needs.layout.outputs.run_backend == 'true' }}
         run: docker run --rm -w /app/backend scadbuddy:ci-test uv run --frozen --no-sync ruff check .
 
       - name: ruff format --check
+        if: ${{ needs.layout.outputs.run_backend == 'true' }}
         run: docker run --rm -w /app/backend scadbuddy:ci-test uv run --frozen --no-sync ruff format --check .
 
       - name: mypy
+        if: ${{ needs.layout.outputs.run_backend == 'true' }}
         run: docker run --rm -w /app/backend scadbuddy:ci-test uv run --frozen --no-sync mypy
 
       # The backend suite runs in `backend-pytest`, eight jobs of its own (#1167, #6783).
@@ -3366,6 +3375,10 @@ jobs:
           if [ "$has_agent_durable" = true ] && [ "$(lane agent_durable)" = true ]; then need_agent_durable=true; fi
           need_rust=$(lane rust)
           need_android=$(lane android)
+          need_frontend=false
+          if [ "$has_frontend" = true ] && [ "$(lane frontend)" = true ]; then need_frontend=true; fi
+          need_agent=false
+          if [ "$has_agent" = true ] && [ "$(lane agent)" = true ]; then need_agent=true; fi
           # A docs-only change (select-lanes.sh `docs_only`) needs only `markdown`.
           not_docs=true
           if [ "$(lane docs_only)" = true ]; then not_docs=false; fi
@@ -3385,13 +3398,14 @@ jobs:
           assert "Detect layout"                          "$LAYOUT_RESULT"   true
           assert "Workflow and Dockerfile lint"           "$LINT_RESULT"     "$not_docs"
           assert "Markdown lint"                          "$MARKDOWN_RESULT" true
-          assert "Frontend lint, typecheck, build"        "$FRONTEND_RESULT" "$(need "$has_frontend")"
-          assert "Frontend unit tests (every shard)"      "$FRONTEND_UNIT_RESULT" "$(need "$has_frontend")"
+          assert "Frontend lint, typecheck, build"        "$FRONTEND_RESULT" "$(need "$need_frontend")"
+          assert "Frontend unit tests (every shard)"      "$FRONTEND_UNIT_RESULT" "$(need "$need_frontend")"
           assert "Frontend Playwright (every shard)"      "$FRONTEND_E2E_RESULT" "$(need "$has_e2e")"
           assert "Frontend Playwright shards cover the suite" "$FRONTEND_E2E_SPLIT_RESULT" "$(need "$has_e2e")"
-          assert "Agent lint, typecheck, test, build, image" "$AGENT_RESULT" "$(need "$has_agent")"
+          assert "Agent lint, typecheck, test, build, image" "$AGENT_RESULT" "$(need "$need_agent")"
           assert "Agent-durable lint, test, image"        "$AGENT_DURABLE_RESULT" "$need_agent_durable"
-          assert "Image build, backend checks, container smoke, real-backend e2e" "$IMAGE_RESULT" "$need_image"
+          # E2E, so required on every change but a docs-only one.
+          assert "Image build, backend checks, container smoke, real-backend e2e" "$IMAGE_RESULT" "$(need "$has_image")"
           assert "Profile-fetch image build and driver tests" "$PROFILE_FETCH_IMAGE_RESULT" "$need_image"
           assert "Camera images build and smoke"          "$CAMERA_IMAGE_RESULT" "$need_image"
           assert "CUPS image build and smoke"             "$CUPS_IMAGE_RESULT" "$need_image"

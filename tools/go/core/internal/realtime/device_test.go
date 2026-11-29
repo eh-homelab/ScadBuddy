@@ -42,6 +42,8 @@ func (tokens) Live(_ context.Context, authorization string) (string, bool, error
 
 func (tokens) CallVisible(context.Context, string, string) bool { return true }
 
+func (tokens) TasksVisible(context.Context, string) bool { return true }
+
 // deviceServer is a socket with one live device token, under mode.
 func deviceServer(t *testing.T, mode auth.Mode) *httptest.Server {
 	t.Helper()
@@ -137,8 +139,8 @@ func TestDevicePathPlainGetGoesOn(t *testing.T) {
 	}
 }
 
-// A device token follows its own topic only: another device's, or any realtime topic, is
-// refused.
+// A device token follows its own topic (and the task topics, while TasksVisible holds):
+// another device's, or any other realtime topic, is refused.
 func TestRealtimeDeviceOwnTopicOnly(t *testing.T) {
 	server := deviceServer(t, auth.Observe)
 	conn, read, status := dialAt(t, server, DevicePath, token)

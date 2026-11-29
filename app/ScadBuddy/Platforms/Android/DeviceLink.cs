@@ -47,8 +47,10 @@ public sealed class DeviceLink
 	static readonly TimeSpan TasksEvery = TimeSpan.FromMinutes(5);
 	CancellationTokenSource? link;
 	RunningCall? running;
-	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
+	// The open link's catch-up: a call that ends while a listed call waited starts it, so a listed call that waited runs next.
 	Action? catchUpNow;
+	// Whether a listed call waits for the running one: only then does the call's end read the list.
+	bool listedWaiting;
 	// The calls already run: a call is never run twice, even if its frame comes again, or both
 	// its frame and the open-calls list bring it. The socket gives no replay (its subscribe takes
 	// no "since", and a "check" tells only that a topic changed), so after each "subscribed" for
@@ -166,11 +168,15 @@ public sealed class DeviceLink
 
 	async Task Heartbeat(Pairing p, CancellationToken stop)
 	{
+		// When the last accepted beat was sent (Environment.TickCount64), if it was a foreground
+		// one; null before the first, or after a beat behind (DeviceProtocol.CatchUpAfterBeat).
+		long? lastFront = null;
 		while (!stop.IsCancellationRequested)
 		{
 			CancellationToken woken;
 			bool inFront;
 			lock (gate) { woken = nap.Token; inFront = front; }
+			var sent = Environment.TickCount64;
 			try
 			{
 				using var request = Request(p, HttpMethod.Post, "/api/v1/devices/heartbeat");
@@ -181,6 +187,20 @@ public sealed class DeviceLink
 					Ended(p, null);
 					return;
 				}
+				// Core lists open calls only to a device in front: the beat that puts it in front
+				// reads them, as a subscribed read may have come first and found none (#8624).
+				// With no catchUpNow yet (Socket has not started), no subscribed came yet either:
+				// its read comes after this beat, so the order of Open's two starts does not matter.
+				// A beat that failed or was refused moves nothing, so after the network dropped
+				// for a minute or more, the next accepted beat reads too.
+				var sinceLastFront = lastFront is { } at ? TimeSpan.FromMilliseconds(sent - at) : (TimeSpan?)null;
+				if (DeviceProtocol.CatchUpAfterBeat(sinceLastFront, inFront, (int)answer.StatusCode))
+				{
+					Action? now;
+					lock (gate) now = catchUpNow;
+					now?.Invoke();
+				}
+				if (answer.IsSuccessStatusCode) lastFront = inFront ? sent : null;
 			}
 			catch (Exception) when (!stop.IsCancellationRequested)
 			{
@@ -199,7 +219,7 @@ public sealed class DeviceLink
 	{
 		// One per link: a read of the open calls left running by a dropped socket still frees it.
 		var catchUp = new CatchUpGate();
-		// A call that ends reads the list again, so the listed calls run one after another.
+		// A call that ends while a listed call waited reads the list again, so the listed calls run one after another.
 		Action again = () => CatchUp(p, catchUp, stop);
 		lock (gate) catchUpNow = again;
 		try { await Dial(p, catchUp, stop); }
@@ -370,7 +390,11 @@ public sealed class DeviceLink
 		lock (gate)
 		{
 			if (seen.Contains(call.Call)) return;
-			if (listed && running is not null) return;
+			if (listed && running is not null)
+			{
+				listedWaiting = true;
+				return;
+			}
 			seen.Enqueue(call.Call);
 			if (seen.Count > 64) seen.Dequeue();
 			if (running is null)
@@ -422,7 +446,8 @@ public sealed class DeviceLink
 		lock (gate)
 		{
 			if (running == run) running = null;
-			next = catchUpNow;
+			next = listedWaiting ? catchUpNow : null;
+			listedWaiting = false;
 		}
 		run.Cancel.Dispose();
 		// A listed call that waited for this one runs now.

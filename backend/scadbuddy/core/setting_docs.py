@@ -131,6 +131,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " that started the run, `sessions` for any session that a person owns, or"
             " `token:<id>` for one MCP token and its sessions. Only a person can change this.",
         ),
+        "device_task_answers": SettingDoc(
+            "Paired phones may answer flow questions",
+            "A paired phone reads and answers the flow questions its owner may answer, from"
+            " notifications and its own screens. Each phone can also be turned off on the"
+            " Devices page.",
+        ),
         # -- Projects & files ----------------------------------------------------------
         "library_folder_id": SettingDoc(
             "Inbox folder, for sends without a project",
@@ -399,6 +405,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "How long Service credentials keeps a credential after it expired or was revoked."
             " 1 to 3650 days, or 0 to keep every one. Empty is the default: a day for the"
             " 15-minute credentials the services exchange, 30 days for the agent's.",
+        ),
+        "fleet_session_files_upload": SettingDoc(
+            "Upload fleet session files",
+            "On, each machine's fleet service uploads its Claude Code sessions' transcripts"
+            " and files to the blob store. They are stored in plain text and may hold secrets"
+            " from tool output. Off, the API refuses every upload at once. The fleet service"
+            " reads this when it starts.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",

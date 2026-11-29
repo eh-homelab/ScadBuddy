@@ -107,6 +107,14 @@ func (p photo) tooLarge() bool {
 		int64(p.Width)*int64(p.Height) > maxPixels
 }
 
+// Codes is every code in a photo, or the reason there are none it could read (image_unreadable,
+// image_too_large; "" when it holds none): the decode POST /scan/codes runs, for the devices
+// area's task scan (#8574), which keeps no scan row.
+func Codes(ctx context.Context, body []byte) ([]Code, string) {
+	_, codes, failure := decode(ctx, body)
+	return codes, failure
+}
+
 // decode is every code in body, or the reason there are none it could read ("" when the
 // photo was read and holds none). The pixels are bounded before they are decoded.
 func decode(ctx context.Context, body []byte) (photo, []Code, string) {

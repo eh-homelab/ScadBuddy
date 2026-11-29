@@ -130,10 +130,10 @@ Summary**, which needs every job except `lfs-fixtures` and `dispatch-review`
 | layout | `layout` (`:99`) | reads the changed paths and picks the lanes | root `CLAUDE.md` |
 | lint | `lint` (`:199`) | actionlint, hadolint, shellcheck, the `lint-*.sh` scripts and every `.github/scripts/*.test.sh`, including the deploy workflow's shell tests (`:317`, `:322`) | root `CLAUDE.md` "Workflow/Dockerfile lint" |
 | markdown | `markdown` (`:457`) | markdownlint-cli2 over `docs/**/*.md` and each `CLAUDE.md` and `AGENTS.md` outside `vendor/` (`.markdownlint-cli2.jsonc`); on a docs-only change (`docs_only`, `select-lanes.sh`) the only job that checks it | root `CLAUDE.md` "CI and caching rules" |
-| frontend | `frontend` (`:447`), `frontend-unit` (`:515`), `frontend-e2e` (`:575`), `frontend-e2e-split` (`:696`) | typecheck, vitest, Playwright shards | [`frontend/CLAUDE.md`](../../frontend/CLAUDE.md) |
-| agent | `agent` (`:747`) | the agent's tests; builds the `agent` (`:850`), `sandbox` (`:899`) and `playwright-mcp` (#7027) targets | [`agent/CLAUDE.md`](../../agent/CLAUDE.md) |
+| frontend | `frontend` (`:447`), `frontend-unit` (`:515`), `frontend-e2e` (`:575`), `frontend-e2e-split` (`:696`) | lint, typecheck, build and vitest when lane `frontend` selects them (frontend code or deps, the backend's API spec, `models/`, `test-fixtures/`); the Playwright shards on every change but a docs-only one | [`frontend/CLAUDE.md`](../../frontend/CLAUDE.md) |
+| agent | `agent` (`:747`) | the agent's tests; builds the `agent` (`:850`), `sandbox` (`:899`) and `playwright-mcp` (#7027) targets; only when lane `agent` selects it (agent code or deps, the backend's API spec, `plugins/`, the Dockerfile) | [`agent/CLAUDE.md`](../../agent/CLAUDE.md) |
 | agent_durable | `agent-durable` (`:936`) | builds the `agent-durable` target (`:1012`) | [`agent-durable/CLAUDE.md`](../../agent-durable/CLAUDE.md) |
-| image | `image` (`:1045`) | builds `test` and `runtime`, backend checks, a container smoke test, the real-backend e2e | [`backend/CLAUDE.md`](../../backend/CLAUDE.md) |
+| image | `image` (`:1045`) | builds `test` and `runtime`, a container smoke test, the real-backend e2e, on every change but a docs-only one; the backend checks (ruff, mypy) only when lane `backend` selects them | [`backend/CLAUDE.md`](../../backend/CLAUDE.md) |
 | backend | `lfs-fixtures` (`:1411`), `backend-pytest` (`:1443`), `backend-pytest-split` (`:1693`) | pytest in groups against Postgres and Temporal | [`backend/CLAUDE.md`](../../backend/CLAUDE.md) |
 | models | `models` (`:1797`) | `verify-models.sh` over the changed templates on the `base` stage | [`models/CLAUDE.md`](../../models/CLAUDE.md) |
 | go | `go-select` (`:1941`), `go` (`:1964`, calls `go-module-ci.yml`) | gofmt, vet, build, `test -race`, vendor drift, CLI images | [`tools/go/CLAUDE.md`](../../tools/go/CLAUDE.md) |
@@ -165,7 +165,9 @@ Outside `ci.yml`:
 | `link-check.yml` | weekly, dispatch | lychee over `docs/`, `README.md`, every `CLAUDE.md` and `SKILL.md` |
 | `ghcr-cleanup.yml` | monthly | prunes untagged versions of the `scadbuddy` package only (`ghcr-cleanup.yml:63`) |
 | `release-drafter.yml` | push to main, PRs | drafts the release notes and labels PRs by title |
-| `claude.yml`, `issue-intake.yml`, `pr-follow-up-issues.yml` | comments, issues, a label | the `@claude` bot, issue triage, follow-up issues |
+| `claude.yml`, `issue-intake.yml` | comments, issues | the `@claude` bot, issue triage |
+| `pr-follow-up-issues.yml` | a merge, a label | files a PR's open review findings as one `pr-feedback` issue |
+| `review-remediate.yml` | dispatch by the merge gate | applies a review's docs and mechanical fixes to the PR branch (#8757) |
 | `vendor-autofix.yml` | Dependabot gomod PRs | regenerates `vendor/` |
 | `cancel-pr-workflows.yml` | PR closed | cancels its runs |
 

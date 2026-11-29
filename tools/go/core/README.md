@@ -332,6 +332,108 @@ refusal is a 403 with no body and no upgrade, what Starlette sends when Python c
 another caller's CRUD route stays 401, as Python's guard answers it. The bootstrap proofs keep
 working until #8367 retires them for machines.
 
+A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
+with `live: false` is a session whose process has ended, which fleetd found only by its
+transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
+the value the session's last live row sent, so the facts of its last process stay. A live row
+is still written whole. An ended row leaves `last_seen` as it was. A row's `archived_at` is
+ScadBuddy's own archive mark; no session `PUT` writes it, and the registry reads answer `live`,
+`continued_in_session_id` and `archived_at`.
+
+A registry session is no fleet chat agent (migration `20261128T1745Z_fleet_session_owners`): it
+is a row of `fleet_session_owners`, which the first session `PUT` makes, and only a live row
+makes the session's `fleet_agents` row (its handle, as before, with 409 `handle-taken`). An ended
+row makes none, so it adds nothing to fleet chat's agents, their `last_seen` or the handle
+space, and never meets `handle-taken`; the registry reads answer its `handle` as null. A session
+is the person's whose machine wrote it first (`fleet_session_owners.principal`: the fleet
+token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
+of another principal is refused that session, its rows and its files, 403
+`session-of-another-person`; a machine of the same principal writes it, since a session moves.
+
+### A session's files (#8612)
+
+Area `fleet-files` † (`internal/fleet/files.go`) holds every Claude Code session's transcript and
+the files beside it, which fleetd uploads. **The bytes are stored in plain text** in the blob
+store's bucket, at readable keys, so a consumer reads the bucket as it is (for example DuckDB's
+`read_json_auto('s3://<bucket>/<prefix>/fleet/sessions/<session>/transcript/**/*.jsonl')` for one
+session, `…/fleet/sessions/*/transcript/**/*.jsonl` for all). Everything of one session is under one
+prefix, `fleet/sessions/<session>/`, so deleting or exporting a session is one prefix, and the
+whole feature is `fleet/sessions/`. Anyone who can
+read the bucket, or who holds a presigned URL of an object, reads them, and they may hold secrets
+from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provider's.
+
+| Path in a session | Kind | Object key, under the store's prefix |
+|---|---|---|
+| `transcript.jsonl` | transcript | `fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl` |
+| `subagents/agent-<id>.jsonl` | transcript | `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
+| `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/sessions/<session>/files/<path>` |
+
+A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
+of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
+`FileMax`; a commit holds the object in memory), with its media type. The machine is not in the
+key, since a session moves: `fleet_session_files` keeps one row per session and path, with the
+machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
+(migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
+`fleet_transcript` and `fleet_file`, indexed under their readable key (`Blobs.CommitNamed`), which
+Python's unrecorded sweep never takes (it reads content keys only) and no sweep collects.
+
+Caller `fleet-rotator` (its `fleet` token, or a bootstrap proof) writes, under
+`/api/v1/internal/crud/fleet-rotator/machines/{machine_id}`, only for a session that machine has a
+row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
+| `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
+| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs` |
+
+Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
+"Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
+every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
+not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
+`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
+`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
+credential). A 404 (area `fleet-files` not served) means off.
+
+A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
+next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
+starts that next generation; the old generation's objects stay. A file whose bytes changed
+replaces its object, and its generation counts the changes.
+
+The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read the files of a session that
+is theirs (`fleet_session_owners.principal`), whichever machine wrote a file last. A reader is the person,
+signed in themselves; an access token of theirs of scope `transcripts` (`auth.TranscriptsScope`,
+Settings → Access tokens), which reaches these routes and nothing else, in every mode; or a service
+credential whose caller the person granted. A grant is a row of `fleet_transcript_grants`; there is
+none by default. Everyone else is 403 `not_granted`: the agent and the fleet chat server unless
+granted, a `read` or `write` token, and anyone signed out. A `fleet` token is 403 `out_of_scope`
+here: it writes and never reads back. A session that is not the reader's person's is a 404
+(`unknown-file`) or missing from the list.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/fleet/sessions?machine_id=&session_id=&updated_since=&after=&limit=` | `{sessions: [{session_id, files: [{path, kind, media_type, machine_id, generation, uploaded_bytes, file_sha256, updated_at}]}], more}`, by session id after `after` (a session id), at most `limit` (100, at most 500) |
+| `GET /api/v1/fleet/sessions/{session_id}/files/urls?path=` | `{session_id, file, objects: [{offset, size, sha256, key, url, expires_at}]}`: a presigned GET of each object of the file's current generation, good for 10 minutes. A URL is a bearer credential for its object |
+| `GET /api/v1/fleet/sessions/{session_id}/files/content?path=&offset=` | the bytes and `X-Fleet-Generation`; a transcript from `offset` (416 `offset-past-end` past what core holds), so a consumer follows it as it grows and sees the generation change when it starts over |
+
+Every file is served inert on the API's origin, since its bytes are other sessions' and tools'
+text (#8612's security review): `Content-Disposition: attachment`,
+`Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`. A
+transcript is `application/x-ndjson`; a file is its stored media type only when that is one of
+`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `text/plain`, `application/json`,
+`application/x-ndjson` and `application/pdf` (`files.go` `inertTypes`), else
+`application/octet-stream`. The type fleetd gave is stored as given and never answered
+otherwise. A presigned GET carries the same type and `attachment` as S3's signed
+`response-content-type` and `response-content-disposition` overrides (`blobstore.Served`).
+
+A person, signed in themselves (class `person`; a token or a service is 403 `not_a_person`), also
+sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
+`{archived}` (on a machine of theirs, else 404 `unknown-session`), and manages the grants:
+`GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
+`fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
+The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
+
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
 hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`; no caller is granted that scope
 yet. Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
@@ -687,18 +789,29 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
 | `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
-| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s. 403 `no_delegation` |
+| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
-| `POST /api/v1/devices/heartbeat` | device | none | 204. The app sends it every 30 s while it is in front |
-| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`), 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
+| `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
+| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
 | `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id). Nothing releases the hold yet (#8251). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
-| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule; today (`last_seen_at`) that rule always holds, because the request itself marks the device seen, so only a revoked device is filtered. It only reads. The app reads it after each `subscribed` for `device:<id>` and each `resync`, because the socket gives no replay |
+| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule (#8624): only a device not revoked whose `front_at` is under 75 s old gets its calls. A device behind (`front_at` null or older) gets an empty list, though the request itself moves its `last_seen_at`. It only reads. The app reads it after each `subscribed` for `device:<id>`, each `resync`, and each accepted foreground heartbeat after which core may have seen it behind before (no accepted foreground beat on that link, one behind, or the last accepted foreground beat a minute or more before), because the socket gives no replay |
 | `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error` |
 | `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks}` |
 | `GET /api/v1/devices/reads/{id}/blob` | as the read above | `?on_behalf_of=` for a delegate | the bytes, with their media type and `nosniff` (scriptless) |
+| `PATCH /api/v1/devices/{id}` | person (the owner) | `{tasks_enabled?, places?}` (places: at most 20, each 1..100 chars, no control character) | the device as the list shows it. 404 for another person's device, 422 for a bad place |
+| `GET /api/v1/devices/tasks` | device | | `{tasks: [DeviceTask]}`: the open tasks the device follows (assignee none or its owner; place none or in its `places`, or any place when `places` is empty), oldest first, each `TaskQuestion` plus `native` and `fallback_url`. 403 `device_tasks_off` when `device_task_answers` or the device's `tasks_enabled` is off |
+| `GET /api/v1/devices/task?id=` | device | | one followed task, plus `context_view` (an entity card per `entity` block, else null). 404 `task_not_found` |
+| `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
+| `POST /api/v1/devices/task-photo?id=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`). 422 `not_a_photo` |
+| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits}`, `fits` against the field's `expects`. 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `GET /api/v1/devices/task-image?id=&attachment=` | device | | the bytes of an attachment an `image` block of that task names (label `device-image`), with `nosniff`. 404 `image_not_found` |
+
+A call goes only to a device whose last foreground heartbeat (`front_at`) is under 75 s
+(`OnlineWindow`) old: the call's 409 `offline`, `confirm`'s check before it sends an approved
+call, and the deadline's `timeout` or `offline` all read `front_at`, not `last_seen_at` (#8574).
 
 A call is `{id, device_id, method, args, caller_kind, outcome, created_at, deadline, sent_at,
 ended_at, pending_action_id}`. `caller_kind` is `person` (a session cookie, or no one with auth
@@ -708,8 +821,8 @@ person in `on_behalf_of`) or `flow` (the projects worker's credential, likewise)
 that the person asked (the agent's CRUD calls carry no turn principal), so the grant is the
 check. By default only
 the device's owner, and the owner's assistant and flows, may call it. `outcome` is null while the
-call is open, then `done`, `error`, `offline` (the device had gone at the deadline), `timeout` (it
-was online at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
+call is open, then `done`, `error`, `offline` (the device had gone, or gone behind, at the deadline), `timeout` (it
+was in front at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
 at its deadline: a timer on the pod that took it, and every read of the call. `events` are the
 call's `device.*` events from the event log, oldest first (`{id, kind, at, data}`), at most 1000.
 
@@ -743,8 +856,9 @@ The same server serves it, but only a live device token opens it, checked before
 every mode, `off` and `observe` too: no credential, a person's credential, or a bad, revoked or
 expired device token is 401 with no body (403 when `devices` is not named). So that path, and
 the other device-token paths, may be public away from home, while `/api/v1/ws` stays behind the
-SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows only
-`device:<its id>`; any other topic is an `unknown topics` error. Its socket closes with 4401 on
+SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows
+`device:<its id>`, and `tasks` and `task:<id>` while the setting `device_task_answers` and its own
+`tasks_enabled` are on (#8574); any other topic is an `unknown topics` error. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is

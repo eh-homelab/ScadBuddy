@@ -269,6 +269,7 @@ same way, `vite.config.ts`).
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
   name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
   with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the net weight, "Link spool";
+  "Read the tag again", `ReadTagAgain.tsx`, #8758, sends the AMS slot refresh for a tray whose report gave no tag;
   "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
   `unknown_spool`, beside the agent requests, the flow grants and the pairings. Four places open the
@@ -283,15 +284,15 @@ same way, `vite.config.ts`).
   verdict e2e is `e2e/unknown-spool.spec.ts` (the mock tray: `unknownTrays.ts` `UNKNOWN_TRAY_SEED_KEY`).
 - Devices (#7905, spec `docs/superpowers/specs/2026-11-27-devices-design.md`, plan Task 9): `api/devices.ts`
   (Go core's `/devices` routes, typed by hand because Python's spec has none; the decoders' bodies and answers are the spec's `TagReadIn`/`TagReadResult` and `api/scan.ts` `CodeScan`), `pages/DevicesPage.tsx` at `/devices`
-  (nav "Devices": each paired phone online or offline, its methods, its idle expiry and pairing end, Revoke),
+  (nav "Devices": each paired phone online, online with the app behind (`in_front` false: core sends it no call, #8574) or offline, its methods, its idle expiry and pairing end, Revoke),
   and `components/devices/`: `AddDevice` (`POST /devices/pairings`; the code as `scadbuddy://pair?url=<encoded>`,
   a QR code and a tap link, moved onto `window.location`'s host by `onThisHost`; `USER_ONLY`, as the code is a
   credential), `DeviceCall` (starts one call, follows `device:call:<id>` with `useSubscription`, reads
   `GET /devices/calls/{id}` on each `'resync'` for the events in log order, polls while the socket is down and past the deadline,
   and gives the parent the result's `read_id`) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
-  `code.scan` on an online phone, then the read to `POST /filament/tags/reads {read_id}` or
-  `POST /scan/codes {read_id}`; the pairing button when no phone is online; nothing on a 404. Mocks
-  `src/mocks/features/devices.ts` (`PHONE` online, `OLD_PHONE` offline; a call plays its events 400 ms apart
+  `code.scan` on a phone whose app is in front (`in_front`), then the read to `POST /filament/tags/reads {read_id}` or
+  `POST /scan/codes {read_id}`; the pairing button when no phone is in front; nothing on a 404. Mocks
+  `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a device in front and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
@@ -302,9 +303,12 @@ same way, `vite.config.ts`).
   (`components/filament/useHomeReturnDialog.tsx`, `NeedsYou.answerHome`); the spool page's "Dry box"
   banner opens the same `HomeReturnDialog`. Each place row of the Locations tab that is not a tray
   (a dry box included) has a "Print label" link to the place label (`LocationTree.tsx`). The person always names the spool that goes in, through
-  `components/filament/IdentifySpool.tsx` (Scan tag only where Web NFC is; a code field always, with
-  "Use camera" where `window.BarcodeDetector` exists, else "Take a photo" through `api/scan.ts`, which
-  a 404 hides; Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  `components/filament/IdentifySpool.tsx` (#8758: one "Scan a label, barcode or tag" way,
+  `identify/SpoolScanWay.tsx`, where every reader listens at once and the newest read wins: the
+  phone app first, `identify/PhoneRow.tsx` "Tap on my phone" and "Scan on my phone", or "Pair a
+  phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
+  every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
+  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
   an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
   the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a

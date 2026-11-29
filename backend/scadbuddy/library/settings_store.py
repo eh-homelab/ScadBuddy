@@ -516,6 +516,11 @@ class StoredSettings(BambuddyIds):
     #: (`auth/service_credentials.py` `EXCHANGE_RETENTION`, `LIFETIME`); ``0`` keeps
     #: every one. Stored only: the auth sweep reads it.
     service_credential_retention_days: int | None = None
+    #: #8612: whether fleetd uploads each Claude Code session's transcripts and files to
+    #: the blob store. Off by default. Stored only: core reads the row on every upload and
+    #: commit (`tools/go/core/internal/fleet/files.go` `UploadSetting`, 409 `uploads-off`
+    #: while off), and fleetd reads it at start.
+    fleet_session_files_upload: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -533,6 +538,9 @@ class StoredSettings(BambuddyIds):
     print_auto_import_skip_printers: list[int] | None = None
     #: Who besides a person may answer a flow's question (#7471); ``None`` is nobody.
     flow_answerers: list[str] | None = None
+    #: #8574: whether a paired phone may read and answer the flow questions its owner may
+    #: answer. On by default. Stored only: core reads the row (`devices/tasks.go`).
+    device_task_answers: bool = True
     #: The LAN-only printers (registry ids, #4699 phase 4) whose prints the watcher leaves
     #: alone: a printer with no Bambuddy link has no Bambuddy id to name.
     print_auto_import_skip_lan_printers: list[str] | None = None
@@ -875,6 +883,8 @@ class SettingsPatch(BaseModel):
     #: #8539: days an ended service credential's row is kept, 0 (every one) to ten years;
     #: ``null`` puts back the defaults (a day exchanged, 30 days sealed).
     service_credential_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
+    fleet_session_files_upload: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -895,6 +905,9 @@ class SettingsPatch(BaseModel):
     #: #7471: who besides a person may answer a flow's question; ``null`` puts it back to
     #: people only. A person's to change (`api/settings.py`). A repeat is kept once.
     flow_answerers: list[AnswererRule] | None = Field(default=None, max_length=MAX_ANSWERERS)
+    #: #8574: whether a paired phone may answer its owner's flow questions; ``null`` puts
+    #: back the default (on). A person's to change (`api/settings.py`).
+    device_task_answers: bool | None = None
     print_auto_import_skip_lan_printers: (
         list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None
     ) = Field(default=None, max_length=200)
