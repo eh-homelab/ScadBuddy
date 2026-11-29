@@ -305,7 +305,12 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for
   another tray. The print mapping still uses only trays with a type (`seen_trays`, `_filled`):
   it needs a material. A spool made from a tray (`…/new-spool`) needs one too.
-- **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
+- **A loaded tray with no type and an RFID key** (#8669) is a third-party chip, or a Bambu tag
+  whose type the printer has not read yet. A spool bound to the tag holds the tray. When no spool
+  holds it, the tray gets a row with its keys and the material `""`, never a spool with no
+  material. When a later report shows the type, capture makes the tag's spool as below and
+  deletes the row.
+- **A tray with an RFID key** and a type gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`
   (D5), and the page shows one toast for each new one.

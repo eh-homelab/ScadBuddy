@@ -354,6 +354,22 @@ def test_a_spool_in_an_untyped_tray_is_not_on_the_shelf(pg_pool: PgPool) -> None
     assert [spool.id for spool in view.shelf] == [free]
 
 
+def test_a_spool_whose_tag_an_untyped_tray_reports_is_not_on_the_shelf(pg_pool: PgPool) -> None:
+    """#8669: another printer's untyped tray reports the tag of a bound spool. The tag
+    holds the tray, so the spool is not on the shelf."""
+    inventory = FilamentInventory(pg_pool)
+    own, other = _printer(pg_pool), _printer(pg_pool)
+    bound, free = _spool(pg_pool), _spool(pg_pool)
+    FilamentSpoolStore(pg_pool).bind_tag(bound, tray_uuid=UUID_A, kind="bambu_mifare", actor="ann")
+    with pg_pool.connection() as conn:
+        # `PrinterReportStore.put` stores a report only for a LAN printer.
+        conn.execute("UPDATE printers SET lan_host = '10.0.0.9' WHERE id = %s", (other,))
+    report = _untyped_report(tray_uuid=UUID_A)
+    PrinterReportStore(pg_pool).put(str(other), report, datetime.now(UTC))
+    view = inventory.trays(own, [])
+    assert [spool.id for spool in view.shelf] == [free]
+
+
 def test_an_unknown_spool_or_printer_is_a_lookup_error(pg_pool: PgPool) -> None:
     inventory = FilamentInventory(pg_pool)
     with pytest.raises(LookupError):

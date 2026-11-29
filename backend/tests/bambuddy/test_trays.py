@@ -304,12 +304,22 @@ def test_a_loaded_tray_with_no_type_is_an_untyped_tray() -> None:
         {"exists": False},  # the presence bit says no spool: it wins
         {"exists": None},  # no presence bit: the state alone does not tell
         {"state": 0},  # no SPOOL bit
-        {"tray_uuid": UUID_A},  # an RFID key: not an untagged spool
         {"tray_type": "PLA"},  # a type: `seen_trays` reads it
     ],
 )
-def test_an_untyped_tray_needs_the_bit_a_loaded_state_and_no_key(extra: dict[str, object]) -> None:
+def test_an_untyped_tray_needs_the_bit_and_a_loaded_state(extra: dict[str, object]) -> None:
     assert untyped_trays(_native_status(_untyped(**extra))) == []
+
+
+def test_an_untyped_tray_with_an_rfid_key_keeps_its_keys() -> None:
+    """#8669: a third-party chip, or a Bambu tag whose type the printer has not read yet.
+    The tray holds a spool, so it is untyped with its keys, so a spool bound to its tag
+    holds it. It has no ``remain``, and the paths that need a material leave it out."""
+    status = _native_status(_untyped(tray_uuid=UUID_A, tag_uid="0102030405060708", remain=40))
+    (seen,) = untyped_trays(status)
+    assert (seen.tray_uuid, seen.tag_uid) == (UUID_A, "0102030405060708")
+    assert seen.material == "" and seen.remain is None
+    assert seen_trays(status) == [] and loaded_trays(status, 1, "Garage") == []
 
 
 def test_an_untyped_tray_keeps_a_colour_set_on_the_printer() -> None:
