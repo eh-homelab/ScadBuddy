@@ -26,9 +26,9 @@ behaviour, so decide the path first.
 | You need | Path |
 |---|---|
 | Print now, printer idle | LAN, section 1 |
-| Bed levelling, flow dynamics, nozzle offset or vibration calibration **forced on** | LAN, section 1, with `options` (`"on"` for the three-way ones, `vibration_cali: true`). The LAN start sends all four since #8725; the default is `auto` for the three-way ones and vibration on. Not yet measured on the H2C. Bambuddy's queue (section 3, `path: "bambuddy"`) takes them too |
+| Bed levelling, flow dynamics, nozzle offset or vibration calibration **forced on** | LAN, section 1, with `options` (`"on"` for the three-way ones, `vibration_cali: true`). The LAN start sends all four since #8725; the default is `auto` for the three-way ones and vibration on. Measured on the H2C on 2026-11-29 (OTA 01.03.00.00): the default start and the all-`on` start were both taken, and each stage list queued nozzle offset (39), flow dynamics (8), bed levelling (1) and the vibration sweep (3). Bambuddy's queue (section 3, `path: "bambuddy"`) takes them too |
 | Several plates, each started once the bed is cleared | Bambuddy queue. LAN has no queue; a send to a busy printer is refused |
-| The printer sits in `FAILED` after a stop | Bambuddy queue, section 4 |
+| The printer sits in `FAILED` after a stop | LAN, section 1: the printer takes a new start (section 4) |
 
 ## 1. LAN path
 
@@ -100,20 +100,23 @@ The queue option names are `bed_levelling`, `flow_cali`, `nozzle_offset_cali` (`
 ## 4. Stopping, and starting again
 
 `POST /printers/1/print/stop` stops within seconds. The printer then sits in `FAILED`
-with `print_error 0x0300400C`, and stays there: `POST /printers/1/hms/clear`, the MQTT
-`clean_print_error` (even with the code and subtask id) and the `uiop` dialog close all
-answer success and change nothing. A `project_file` sent by hand with zero
-`project_id`/`task_id`/`subtask_id`, which is what ScadBuddy also sends, was refused
-`ERROR STATE` three times in that state. Bambuddy's queue dispatch, which sends
-non-zero ids, was accepted a minute later. So after a stop, queue the next job in
-Bambuddy; do not fight the state.
+with `print_error 0x0300400C` until the next job starts: `POST /printers/1/hms/clear`, the
+MQTT `clean_print_error` (even with the code and subtask id) and the `uiop` dialog close
+all answer success and change nothing.
+
+A new start clears it. On 2026-11-29 (OTA 01.03.00.00), a `project_file` with zero
+`project_id`/`task_id`/`subtask_id`, the command ScadBuddy sends, was taken from `FAILED`
+(`print_error 0x0300400C` still set) and was `PREPARE` 1.8 s later. On an older firmware
+the same start was refused `ERROR STATE` three times in that state, and only Bambuddy's
+queue dispatch, which sends non-zero ids, was taken. So after a stop, send the next job
+over the LAN; if the printer answers `ERROR STATE`, queue it in Bambuddy (section 3).
 
 ## Troubleshooting
 
 | Symptom | Meaning | Do |
 |---|---|---|
 | `Slot N has no spool chosen` (422) | positive spool ids on a LAN printer | use negative tray ids |
-| `refused the print: ERROR STATE` (502) | printer busy, or `FAILED` after a stop | wait for FINISH and a cleared bed; after a stop use the queue |
+| `refused the print: ERROR STATE` (502) | printer busy (on older firmware, also `FAILED` after a stop) | wait for FINISH and a cleared bed; after a stop, queue it in Bambuddy |
 | HMS `0703_8012` at a filament load, `mapping` has `65535` | HT tray in the plan | stop, re-plan with a regular AMS slot |
 | `relative position of the model and the prime tower` (422 from the slicer) | `no_sparse_layers: true` with objects inside 96 mm of the tower | set it `false` or shrink the plate |
 | HTTP 500 `Workflow Task in failed state`, transport dropped | reply lost, run probably alive | printer status, then forensics; no blind resend |

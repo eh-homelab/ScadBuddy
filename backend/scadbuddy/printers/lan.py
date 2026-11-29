@@ -206,8 +206,18 @@ def calibration_fields(calibrations: LanCalibrations, *, dual_nozzle: bool) -> d
     (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/virtual_printer/manager.py#L132-L155).
     OpenBambuAPI shows only the bools, and spells bed levelling ``bed_levelling``
     (https://github.com/Doridian/OpenBambuAPI/blob/cc383a2c96576a9f53391c879acfb8dca5c534e4/mqtt.md#L842).
-    This sends the key that Bambu Studio sends. Not yet measured on the H2C (#8725; #4978
-    measures the AMS mapping in the same way)."""
+    This sends the key that Bambu Studio sends.
+
+    Measured on the H2C (OTA 01.03.00.00, AHB 02.04.11.98) on 2026-11-29, as #4978
+    measured the AMS mapping: a one-colour sliced file from the printer's ``/cache``,
+    ``ams_mapping`` [9], ``dual_nozzle`` true. The default start (``auto``, ``auto``,
+    ``auto``, vibration on) was ``PREPARE`` at 1.8 s and ``RUNNING`` at 3.7 s, with ``stg``
+    [79, 29, 13, 74, 72, 4, 54, 39, 8, 14, 1, 3]. The all-``on`` start (``bed_leveling``
+    true, ``auto_bed_leveling`` 1, ``flow_cali`` true, ``extrude_cali_flag`` 1,
+    ``nozzle_offset_cali`` 1) was ``PREPARE`` at 1.8 s, with ``stg``
+    [29, 13, 74, 72, 4, 54, 39, 8, 14, 1, 3]. Both stage lists queue nozzle offset (39),
+    flow dynamics (8), bed levelling (1) and the vibration sweep (3). Each was stopped at
+    once."""
     return {
         "bed_leveling": calibrations.bed_levelling == "on",
         "auto_bed_leveling": CALIBRATION_WIRE[calibrations.bed_levelling],
