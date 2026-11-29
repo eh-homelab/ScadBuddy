@@ -42,11 +42,13 @@ test.describe('flow station (#8062)', () => {
     const task = page.getByRole('region', { name: 'Shelve the new spool' })
     await expect(task).toBeVisible()
     const box = page.locator('form').filter({ has: page.getByRole('textbox', { name: 'Scan a code' }) })
+    const answered = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/answer'))
     await box.getByRole('button', { name: 'Scan' }).click()
     // The read matches the task's only required field, so the answer sends by itself (#8787)
     // and the task closes. The filled field and its "Fits" check can be gone before a test
-    // sees them (#8906, #8952), so only what lasts is checked. The task closes only when
-    // the answer was sent: a read that did not fill the field sends nothing.
+    // sees them (#8906, #8952), so the test checks the answer the read sent (#8965): the
+    // label's address `s-09` goes as its canonical code.
+    expect((await answered).postDataJSON()).toEqual({ answer: { spool: 'S-9' } })
     await expect(page.getByRole('region', { name: 'Shelve the new spool' })).toHaveCount(0)
     await expect(page.getByText('No open tasks here.')).toBeVisible()
   })
