@@ -625,7 +625,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     it('asks for no AMS view of a tray whose tag the AMS read', async () => {
       const sent = requests()
       const { dialog } = await show({ printer_id: h2cRow.id, tag_read: true })
-      await within(dialog).findByLabelText('Net weight (g)')
+      await within(dialog).findByLabelText('Weight on the scale (g)')
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(sent.filter((one) => one.endsWith('/ams'))).toEqual([])
     })
