@@ -1246,10 +1246,14 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   supplier's offer SKU, then the item's `mpn` property, then the item's name as whole words of
   the description, then the line's `colour_code` against the item's `colour_code` property.
   Bambu Studio's colour code table is a file in the API's image, not a table, so Go matches the
-  code itself and not its colour. `adopt` is every lot and unit of the line's item or a matched
-  item that no invoice line received, uncosted first; a unit's spool is named. Python matched
-  spools of any type by material and RGBA, and listed a spool on an invoice line (refused at
-  confirm); Go lists neither.
+  code itself and not its colour. `adopt` is one list, uncosted first, with `costed` on each
+  entry: every lot and unit of the line's item or a matched item that no invoice line
+  received, and what the matcher of the item's special type finds (`store/candidates.go`
+  `adoptMatchers`). For `filament_spool` that is Python's spool match: every spool, archived
+  ones too, whose effective material and RGBA are the line's spool type's or its proposed
+  type's, untyped spools and spools of other types included; a spool on an invoice line is
+  costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
+  only `spool_id`.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

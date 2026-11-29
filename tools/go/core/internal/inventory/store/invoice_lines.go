@@ -181,7 +181,47 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 		}
 		r.adopt = append(r.adopt, strings.ToLower(id))
 	}
+	if err := checkAdopt(ctx, tx, r.adopt); err != nil {
+		return r, err
+	}
 	return r, nil
+}
+
+// adoptRowsSQL is each id of $1 that names a lot, a unit or a spool, with that row's
+// invoice line.
+const adoptRowsSQL = `SELECT id::text, invoice_line_id::text FROM stock_lots WHERE id = ANY($1::uuid[])
+    UNION ALL SELECT id::text, invoice_line_id::text FROM stock_units WHERE id = ANY($1::uuid[])
+    UNION ALL SELECT id::text, invoice_line_id::text FROM filament_spools WHERE id = ANY($1::uuid[])`
+
+// checkAdopt checks that each adopted id names a lot, a unit or a spool, and that no
+// invoice line has it: bad_invoice_ref otherwise.
+func checkAdopt(ctx context.Context, tx pgx.Tx, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	type row struct{ id, line *string }
+	rows, err := collect(ctx, tx, func(r pgx.Row) (row, error) {
+		var out row
+		err := r.Scan(&out.id, &out.line)
+		return out, err
+	}, adoptRowsSQL, ids)
+	if err != nil {
+		return err
+	}
+	lines := map[string]*string{}
+	for _, r := range rows {
+		lines[*r.id] = r.line
+	}
+	for _, id := range ids {
+		line, ok := lines[id]
+		if !ok {
+			return badRef("adopt_ids names no lot, unit or spool: %s", id)
+		}
+		if line != nil {
+			return badRef("adopt_ids names stock that an invoice line has: %s", id)
+		}
+	}
+	return nil
 }
 
 // checkProposed checks a proposed item and gives it as it is stored. Its kind must exist
@@ -204,13 +244,7 @@ func checkProposed(ctx context.Context, tx pgx.Tx, p wire.ProposedItem) ([]byte,
 	if string(p.SpoolType) == "null" {
 		p.SpoolType = nil
 	}
-	special := ""
-	for _, k := range set.chain(p.KindID) {
-		if k.Special != "" {
-			special = k.Special
-		}
-	}
-	if special == filamentSpecial {
+	if set.special(p.KindID) == filamentSpecial {
 		if p.SpoolType == nil || p.Name != nil {
 			return nil, badProposed("an item of kind %q is proposed by its spool_type, which names it", p.KindID)
 		}

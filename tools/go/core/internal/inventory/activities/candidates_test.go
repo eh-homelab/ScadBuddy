@@ -60,7 +60,7 @@ func TestCandidatesSplitUncostedAndCosted(t *testing.T) {
 	// Uncosted first; an archived spool was still bought (#6707), so it is listed, marked.
 	same(t, spoolsOf(adoptOf(cs[0])), bare+"/false/false", gone+"/false/true", priced+"/true/false")
 	for _, a := range adoptOf(cs[0]) {
-		if a["item_id"] != typeID || a["unit_id"] == nil || a["lot_id"] != nil {
+		if a["item_id"] != typeID || a["unit_id"] == nil || a["lot_id"] != nil || a["invoice_line_id"] != nil {
 			t.Fatalf("%v", a)
 		}
 	}
@@ -73,8 +73,7 @@ func TestAMissingInvoiceHasNoCandidatesAnswer(t *testing.T) {
 	f.read("/invoices/nope/candidates", 422)
 }
 
-// test_a_proposed_type_matches_by_material_and_rgba: Go matches no spool type by material
-// and colour. A line that proposes an item finds the items its description names.
+// A line that proposes an item of any kind finds the items its description names.
 func TestAProposedItemFindsItsItemByName(t *testing.T) {
 	f := newFixture(t)
 	sid := supplier(f, "Shop")
@@ -109,28 +108,135 @@ func TestATypeCostDoesNotMakeASpoolCosted(t *testing.T) {
 	same(t, spoolsOf(adoptOf(candidatesOf(f, id(invoice))[0])), bare+"/false/false")
 }
 
-// test_a_spool_linked_to_an_invoice_line_is_costed: Go does not list it. Stock that an
-// invoice line received, this one or another, is not adoptable (plan Task 6).
+// Stock that an invoice line received, this one or another, is not adoptable by the base
+// rules (plan Task 6): a lot of a line.
 func TestStockOnAnotherLineIsNotAdoptable(t *testing.T) {
 	f := newFixture(t)
 	sid := supplier(f, "Shop")
-	typeID := spoolType(f, "PLA-WHT", "White", 1000)
-	invoice := draft(f, invoiceBody(sid, "lines", []any{map[string]any{"description": "PLA white", "quantity": 1,
-		"unit_price": "40", "item_id": typeID}}))
-	unitSpool(f, typeID, id(linesOf(invoice)[0]), false)
 	other := draft(f, invoiceBody(sid, "number", "O", "lines", []any{map[string]any{"description": "PLA", "quantity": 1,
-		"unit_price": "40", "item_id": typeID}}))
-	unitSpool(f, typeID, id(linesOf(other)[0]), false)
+		"unit_price": "40"}}))
 	ream := item(f, "general_consumable", "A4 ream")
 	f.call("inventory.ReceiveLot", 201, p("item_id", ream), map[string]any{"qty": "5", "unit_cost_minor": "500"})
 	exec(f, `UPDATE stock_lots SET origin = 'invoice_line', invoice_line_id = $1::uuid`, id(linesOf(other)[0]))
 	bought := draft(f, invoiceBody(sid, "number", "R", "lines", []any{map[string]any{"description": "Paper", "quantity": 1,
 		"unit_price": "4", "item_id": ream}}))
-	if got := adoptOf(candidatesOf(f, id(invoice))[0]); len(got) != 0 {
-		t.Fatalf("%v", got)
-	}
 	if got := adoptOf(candidatesOf(f, id(bought))[0]); len(got) != 0 {
 		t.Fatalf("%v", got)
+	}
+}
+
+// test_a_spool_linked_to_an_invoice_line_is_costed: a spool on an invoice line is listed
+// as costed, with its line; the confirm refuses it (#6700, R-6700-3).
+func TestASpoolLinkedToAnInvoiceLineIsCosted(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Shop")
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	invoice := draft(f, invoiceBody(sid, "lines", []any{map[string]any{"description": "PLA white", "quantity": 1,
+		"unit_price": "40", "item_id": typeID}}))
+	lineID := id(linesOf(invoice)[0])
+	linked := unitSpool(f, typeID, lineID, false)
+	got := adoptOf(candidatesOf(f, id(invoice))[0])
+	if len(got) != 1 || got[0]["spool_id"] != linked || got[0]["costed"] != true || got[0]["invoice_line_id"] != lineID {
+		t.Fatalf("%v", got)
+	}
+}
+
+// looseSpool is a spool with no type: its own material and colour, and no unit.
+func looseSpool(f *fixture, material, rgba string) string {
+	f.t.Helper()
+	var spool string
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO filament_spools (material_id, rgba) VALUES ($1::uuid, $2)
+		RETURNING id::text`, material, rgba).Scan(&spool); err != nil {
+		f.t.Fatal(err)
+	}
+	return spool
+}
+
+func materialOf(f *fixture, typeID string) string {
+	f.t.Helper()
+	var material string
+	if err := f.pool.QueryRow(context.Background(), `SELECT material_id::text FROM filament_spool_types WHERE id = $1::uuid`,
+		typeID).Scan(&material); err != nil {
+		f.t.Fatal(err)
+	}
+	return material
+}
+
+func proposedType(code string, kv ...any) map[string]any {
+	st := map[string]any{"code": code, "rgba": "#FF0000FF", "label_weight_g": 1000}
+	for i := 0; i+1 < len(kv); i += 2 {
+		st[kv[i].(string)] = kv[i+1]
+	}
+	return map[string]any{"kind": "filament", "spool_type": st}
+}
+
+// test_a_proposed_type_matches_by_material_and_rgba: a line of a spool type, or one that
+// proposes one, finds every spool of the same effective material and RGBA, by number:
+// spools of other types and spools with no type too, but no spool of another colour.
+func TestAProposedTypeMatchesByMaterialAndRgba(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	material := materialOf(f, typeID)
+	match := unitSpool(f, typeID, "", false)
+	translucent := spoolType(f, "PLA-WHT-T", "White", 1000)
+	exec(f, `UPDATE filament_spool_types SET material_id = $2::uuid, rgba = '#FFFFFF80' WHERE id = $1::uuid`, translucent, material)
+	unitSpool(f, translucent, "", false)
+	sibling := spoolType(f, "PLA-RED", "Red", 1000)
+	exec(f, `UPDATE filament_spool_types SET material_id = $2::uuid WHERE id = $1::uuid`, sibling, material)
+	theirs := unitSpool(f, sibling, "", false)
+	loose := looseSpool(f, material, "#FF0000FF")
+	looseSpool(f, material, "#00FF00FF")
+	invoice := draft(f, invoiceBody(supplier(f, "Shop"), "lines", []any{
+		map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "40",
+			"proposed_item": proposedType("PLA-NEW", "material_id", material)},
+		map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "40", "item_id": typeID},
+	}))
+	for _, c := range candidatesOf(f, id(invoice)) {
+		same(t, spoolsOf(adoptOf(c)), match+"/false/false", theirs+"/false/false", loose+"/false/false")
+		for _, a := range adoptOf(c) {
+			if a["spool_id"] == loose && (a["item_id"] != nil || a["unit_id"] != nil) {
+				t.Fatalf("%v", a)
+			}
+			if a["spool_id"] == theirs && a["item_id"] != sibling {
+				t.Fatalf("%v", a)
+			}
+		}
+	}
+}
+
+// test_a_proposed_type_that_names_its_material_matches_that_material: a material_name
+// matches by its key; a name no material has matches nothing.
+func TestAProposedTypeThatNamesItsMaterialMatchesThatMaterial(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	match := unitSpool(f, typeID, "", false)
+	invoice := draft(f, invoiceBody(supplier(f, "Shop"), "lines", []any{
+		map[string]any{"description": "a", "quantity": 1, "unit_price": "20",
+			"proposed_item": proposedType("PLA-NEW", "material_name", "pla pla-wht")},
+		map[string]any{"description": "b", "quantity": 1, "unit_price": "20",
+			"proposed_item": proposedType("XYZ-NEW", "material_name", "Unobtainium")},
+	}))
+	cs := candidatesOf(f, id(invoice))
+	same(t, spoolsOf(adoptOf(cs[0])), match+"/false/false")
+	if got := adoptOf(cs[1]); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// adopt_ids may name a spool, as a lot or a unit: one that exists and that no invoice line
+// has.
+func TestALineAdoptsASpoolByItsID(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Shop")
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	loose := looseSpool(f, materialOf(f, typeID), "#FF0000FF")
+	invoice := draft(f, invoiceBody(sid, "lines", []any{map[string]any{"description": "PLA", "quantity": 2,
+		"unit_price": "20", "item_id": typeID, "adopt_ids": []string{loose}}}))
+	same(t, linesOf(invoice)[0]["adopt_ids"].([]any), loose)
+	linked := unitSpool(f, typeID, id(linesOf(invoice)[0]), false)
+	for _, adopt := range []string{linked, noID} {
+		f.refused("inventory.InvoiceLinesReplace", 422, "bad_invoice_ref", p("invoice_id", id(invoice)), map[string]any{"lines": []any{
+			map[string]any{"description": "PLA", "quantity": 2, "unit_price": "20", "item_id": typeID, "adopt_ids": []string{adopt}}}})
 	}
 }
 

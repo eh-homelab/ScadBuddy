@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -11,14 +13,15 @@ import (
 )
 
 // Candidates (#9006 K3, plan Task 6; spec 2026-11-21 §6.7): per line, the items it could be
-// and the stock it could adopt instead of receiving new stock. No rule is for one kind
-// only. The match order is the supplier's offer SKU, then the item's mpn property, then the
+// and the stock it could adopt instead of receiving new stock. The base rules are for every
+// kind. The match order is the supplier's offer SKU, then the item's mpn property, then the
 // item's name in the line's description, then the line's colour_code against the item's
 // colour_code property. Bambu Studio's colour code table is a file of the API's image
 // (filament/colour_codes.py), not a table, so Go does not turn a code into a colour: an
 // item carries its code as a property. An item matched once is listed once, by its first
 // match. Adoptable stock is each lot and unit of the line's item or a matched item with no
-// invoice line, uncosted first.
+// invoice line, uncosted first. A special type may add the stock its own rule finds
+// (adoptMatchers, R-K3-13): the base code has no kind branch.
 
 // matchSQL are the queries of each match, in order: $1 the supplier, $2 the value. Each
 // gives an unarchived item and the supplier's unarchived offer of it, if it has one.
@@ -57,7 +60,7 @@ func propertyMatch(key string) string {
 // adoptSQL is the stock of the items $1 that no invoice line received: a unit (with its
 // spool, which is costed by its own cost too) or a lot. A unit is archived when it is not in
 // stock or its spool is archived; a lot when it holds nothing.
-const adoptSQL = `SELECT unit_id, lot_id, item_id, spool_id, costed, archived FROM (
+const adoptSQL = `SELECT unit_id, lot_id, item_id, spool_id, costed, archived, NULL::text FROM (
     SELECT u.id::text AS unit_id, NULL::text AS lot_id, u.item_id::text AS item_id, s.id::text AS spool_id,
         (NOT u.cost_unknown OR s.cost_per_kg IS NOT NULL) AS costed,
         (u.status <> 'in_stock' OR s.archived_at IS NOT NULL) AS archived, u.received_at AS at, u.id AS id
@@ -67,6 +70,96 @@ const adoptSQL = `SELECT unit_id, lot_id, item_id, spool_id, costed, archived FR
     SELECT NULL, l.id::text, l.item_id::text, NULL, NOT l.cost_unknown, l.on_hand <= 0, l.received_at, l.id
     FROM stock_lots l WHERE l.item_id = ANY($1::uuid[]) AND l.invoice_line_id IS NULL
 ) a ORDER BY costed, at, id`
+
+func scanAdoptable(r pgx.Row) (wire.Adoptable, error) {
+	var a wire.Adoptable
+	err := r.Scan(&a.UnitID, &a.LotID, &a.ItemID, &a.SpoolID, &a.Costed, &a.Archived, &a.InvoiceLineID)
+	return a, err
+}
+
+// adoptMatcher finds the stock of a special type that a line may adopt: for the line's item
+// (itemID) or for the item it proposes (proposed). Its answer comes first in the line's
+// adoptable stock, uncosted first, and wins over the base rows of the same spool.
+type adoptMatcher func(ctx context.Context, q Querier, itemID *string, proposed *wire.ProposedItem) ([]wire.Adoptable, error)
+
+// adoptMatchers are the matchers by special type id.
+var adoptMatchers = map[string]adoptMatcher{filamentSpecial: filamentSpools}
+
+// filamentKeySQL is a spool type's (material_id, rgba) by its item id.
+const filamentKeySQL = `SELECT material_id::text, rgba FROM filament_spool_types WHERE item_id = $1::uuid`
+
+// materialByKeySQL is catalog.py find_by_key for materials: the material whose name or alias
+// has the name's key (key_sql), archived or not.
+const materialByKeySQL = `SELECT material_id::text FROM filament_material_names
+    WHERE key = upper(regexp_replace(replace($1, '+', 'PLUS'), '[^[:alnum:]]', '', 'g')) AND key <> '' LIMIT 1`
+
+// spoolsByKeySQL is invoices.py candidates' spool match: every spool, archived ones too,
+// whose effective material (its own, else its type's) and RGBA (its own, else its type's)
+// are $1 and $2, by number. Costed is a spool's own cost_per_kg or an invoice line; a type's
+// cost is a default, not a purchase.
+const spoolsByKeySQL = `SELECT s.unit_id::text, NULL::text, t.item_id::text, s.id::text,
+    (s.cost_per_kg IS NOT NULL OR s.invoice_line_id IS NOT NULL), s.archived_at IS NOT NULL, s.invoice_line_id::text
+FROM filament_spools s LEFT JOIN filament_spool_types t ON t.id = s.type_id
+WHERE coalesce(s.material_id, t.material_id) = $1::uuid AND coalesce(s.rgba, t.rgba) = $2
+ORDER BY s.number`
+
+// filamentSpools is the matcher of filament_spool (R-K3-13): the spools whose effective
+// material and colour are the line's spool type's, or the proposed spool type's (its
+// material_id, else the material its material_name names). Untyped spools and spools of
+// other types are listed too, as invoices.py candidates lists them. A key with no material
+// finds nothing.
+func filamentSpools(ctx context.Context, q Querier, itemID *string, proposed *wire.ProposedItem) ([]wire.Adoptable, error) {
+	var material, rgba *string
+	switch {
+	case itemID != nil:
+		err := q.QueryRow(ctx, filamentKeySQL, *itemID).Scan(&material, &rgba)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	case proposed != nil:
+		var st struct {
+			MaterialID   *string `json:"material_id"`
+			MaterialName *string `json:"material_name"`
+			RGBA         *string `json:"rgba"`
+		}
+		if json.Unmarshal(proposed.SpoolType, &st) != nil {
+			return nil, nil
+		}
+		material, rgba = st.MaterialID, st.RGBA
+		if material == nil && st.MaterialName != nil {
+			err := q.QueryRow(ctx, materialByKeySQL, *st.MaterialName).Scan(&material)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if material == nil || rgba == nil || !uuidText.MatchString(*material) {
+		return nil, nil
+	}
+	found, err := collect(ctx, q, scanAdoptable, spoolsByKeySQL, *material, *rgba)
+	if err != nil {
+		return nil, err
+	}
+	// Uncosted first, each half by number.
+	slices.SortStableFunc(found, func(a, b wire.Adoptable) int { return boolOrder(a.Costed, b.Costed) })
+	return found, nil
+}
+
+func boolOrder(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return 1
+	}
+	return -1
+}
 
 // Candidates is each line's candidates, by position: invoice_not_found.
 func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCandidates, error) {
@@ -81,16 +174,21 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 		return nil, err
 	}
 	type line struct {
-		position            int
-		description         string
-		sku, colour, itemID *string
+		position                  int
+		description               string
+		sku, colour, itemID, kind *string
+		proposed                  []byte
 	}
 	lines, err := collect(ctx, q, func(r pgx.Row) (line, error) {
 		var l line
-		err := r.Scan(&l.position, &l.description, &l.sku, &l.colour, &l.itemID)
+		err := r.Scan(&l.position, &l.description, &l.sku, &l.colour, &l.itemID, &l.kind, &l.proposed)
 		return l, err
-	}, `SELECT position, description, sku, colour_code, item_id::text FROM invoice_lines WHERE invoice_id = $1::uuid
-		ORDER BY position`, invoiceID)
+	}, `SELECT l.position, l.description, l.sku, l.colour_code, l.item_id::text, i.kind_id, l.proposed_item
+		FROM invoice_lines l LEFT JOIN items i ON i.id = l.item_id WHERE l.invoice_id = $1::uuid ORDER BY l.position`, invoiceID)
+	if err != nil {
+		return nil, err
+	}
+	set, err := loadKinds(ctx, q)
 	if err != nil {
 		return nil, err
 	}
@@ -126,6 +224,31 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 				}
 			}
 		}
+		// The special type's matcher, for the line's item or the item it proposes.
+		var proposed *wire.ProposedItem
+		special := ""
+		if l.kind != nil {
+			special = set.special(*l.kind)
+		} else if l.proposed != nil {
+			proposed = &wire.ProposedItem{}
+			if err := json.Unmarshal(l.proposed, proposed); err != nil {
+				return nil, err
+			}
+			special = set.special(proposed.KindID)
+		}
+		spools := map[string]bool{}
+		if match, ok := adoptMatchers[special]; ok {
+			found, err := match(ctx, q, l.itemID, proposed)
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range found {
+				if a.SpoolID != nil {
+					spools[*a.SpoolID] = true
+				}
+			}
+			c.Adopt = append(c.Adopt, found...)
+		}
 		items := []string{}
 		if l.itemID != nil {
 			items = append(items, *l.itemID)
@@ -134,14 +257,17 @@ func Candidates(ctx context.Context, q Querier, invoiceID string) ([]wire.LineCa
 			items = append(items, match.ItemID)
 		}
 		if len(items) > 0 {
-			if c.Adopt, err = collect(ctx, q, func(r pgx.Row) (wire.Adoptable, error) {
-				var a wire.Adoptable
-				err := r.Scan(&a.UnitID, &a.LotID, &a.ItemID, &a.SpoolID, &a.Costed, &a.Archived)
-				return a, err
-			}, adoptSQL, items); err != nil {
+			base, err := collect(ctx, q, scanAdoptable, adoptSQL, items)
+			if err != nil {
 				return nil, err
 			}
+			for _, a := range base {
+				if a.SpoolID == nil || !spools[*a.SpoolID] {
+					c.Adopt = append(c.Adopt, a)
+				}
+			}
 		}
+		slices.SortStableFunc(c.Adopt, func(a, b wire.Adoptable) int { return boolOrder(a.Costed, b.Costed) })
 		out = append(out, c)
 	}
 	return out, nil

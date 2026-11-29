@@ -101,7 +101,7 @@ type InvoiceLine struct {
 	PackSize      string        `json:"pack_size"`
 	ReceivedUnits *string       `json:"received_units"`
 	ProposedItem  *ProposedItem `json:"proposed_item"`
-	AdoptIDs      []string      `json:"adopt_ids"`
+	AdoptIDs      []string      `json:"adopt_ids"` // lot, unit or spool ids, as InvoiceLineInput's
 	ReceivedAt    *string       `json:"received_at"`
 	BilledUnits   string        `json:"billed_units"`
 	FreeUnits     string        `json:"free_units"`
@@ -136,7 +136,10 @@ type ProposedItem struct {
 
 // InvoiceLineInput is a line as a person or the import sends it. Kind is stock (the
 // default), expense or asset. A line names an item or proposes one, not both. PackSize is
-// the offer's when absent, else 1; an offer with no item names the line's item.
+// the offer's when absent, else 1; an offer with no item names the line's item. Each
+// AdoptIDs entry names a lot, a unit or a spool (an Adoptable's lot_id, unit_id or
+// spool_id) that no invoice line has: the stock the line takes instead of receiving new
+// stock.
 type InvoiceLineInput struct {
 	Description   string        `json:"description"`
 	SKU           *string       `json:"sku"`
@@ -210,16 +213,23 @@ type ItemMatch struct {
 	By      string  `json:"by"`
 }
 
-// Adoptable is a lot or a unit a line could take instead of receiving new stock: of the
-// line's item or of a matched item, with no invoice line. SpoolID is a unit's spool.
-// Costed says its cost is known; Archived that it is no longer in stock.
+// Adoptable is a lot, a unit or a spool a line could take instead of receiving new stock.
+// A lot or a unit is of the line's item or of a matched item, with no invoice line. A spool
+// is what the matcher of the item's special type finds (store adoptMatchers): for a
+// filament item, every spool of the same effective material and colour, archived ones,
+// untyped ones and ones of other types too. ItemID is null for a spool with no type, and
+// UnitID for a spool with no unit. SpoolID is the unit's spool. Costed says its cost is
+// known: a spool's own cost_per_kg or its invoice line, a lot's or a unit's cost. Archived
+// says it is no longer in stock. InvoiceLineID is the line a spool was costed by; the
+// confirm refuses such a spool.
 type Adoptable struct {
-	UnitID   *string `json:"unit_id"`
-	LotID    *string `json:"lot_id"`
-	ItemID   string  `json:"item_id"`
-	SpoolID  *string `json:"spool_id"`
-	Costed   bool    `json:"costed"`
-	Archived bool    `json:"archived"`
+	UnitID        *string `json:"unit_id"`
+	LotID         *string `json:"lot_id"`
+	ItemID        *string `json:"item_id"`
+	SpoolID       *string `json:"spool_id"`
+	Costed        bool    `json:"costed"`
+	Archived      bool    `json:"archived"`
+	InvoiceLineID *string `json:"invoice_line_id"`
 }
 
 // LineCandidates is what one line, by position, could be and could adopt.
