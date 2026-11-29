@@ -1335,7 +1335,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`TEMPLATES`, SB's 50 x 25 mm roll, the 2 x 1 in roll `roll_2x1in` (50.8 x 25.4 mm, #7170) and Bambuddy's six; `LabelTemplateChoice`, the stored-only
   setting `filament_label_template` and the PDF body's `template`). `label_printing.py` (#7170) holds three stored-only settings for printing labels through CUPS: `filament_label_server_url`, `filament_label_queue` and `filament_label_job_options`. Only a person changes the server (`api/settings.py` `LABEL_PRINTER`, 403 `person_only`). Go's `internal/labelprint` reads `filament_label_server_url` by name; the Labels page reads and saves the queue and the job options. Also in the PDF code: `labels.py` `pdf_labels`
   (the labels from SB's rows; a code label (a place, spool type, item or kind, #7169) needs `label_base_url`, else 409 `no_label_base`,
-  never the request's host) and `label_pdf.py` (ReportLab: the browser label's lines and a vector
+  never the request's host; a spool label's QR is `spool_payload`, `<label base>/x/S-<n>`, else
+  `scadbuddy:spool:<id>` with no base or over 84 bytes, as the browser's `labelSheet.ts`
+  `spoolPayload` writes it, both pinned by `test-fixtures/filament/spool-payload-vectors.json`,
+  #8648) and `label_pdf.py` (ReportLab: the browser label's lines and a vector
   QR code; its text in `label_fonts.py`, below). Routes `GET /filament/label-templates` and `POST
   /filament/labels` (route `render_labels`: the file as the body, at most 100 labels; in
   `NOT_NUDGED`). The labels as PNG (#7216, plan
