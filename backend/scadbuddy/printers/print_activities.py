@@ -48,6 +48,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import IO, Any, Protocol
+from uuid import UUID
 
 import aiomqtt
 from fastapi import status
@@ -60,8 +61,16 @@ from scadbuddy.bambuddy.filaments import FilamentWarning
 from scadbuddy.bambuddy.models import PrinterStatus
 from scadbuddy.bambuddy.output_reader import BlobMissingAnswerError, SlicedBlobs
 from scadbuddy.bambuddy.runs import PrintRunError
+from scadbuddy.bambuddy.trays import (
+    held_tray_plan,
+    not_loaded_refusal,
+    seen_trays,
+    sides_of,
+    unheld_numbers,
+)
 from scadbuddy.core.heartbeat import heartbeating
 from scadbuddy.core.problems import ApiError
+from scadbuddy.filament.models import HeldTrays
 from scadbuddy.filament.print_uses import PrintUses, slot_uses
 from scadbuddy.filament.unknown_tray_rows import (
     UNKNOWN_SPOOL_LOADED,
@@ -81,11 +90,18 @@ from scadbuddy.printers.lan import (
 )
 from scadbuddy.printers.lan_command_models import LanCommandInput, LanCommandReply, tries
 from scadbuddy.printers.lan_commands import refusal
-from scadbuddy.printers.lan_models import LanReport, LanStarted, ProjectFile, busy_with
+from scadbuddy.printers.lan_models import (
+    BUSY_STATES,
+    LanReport,
+    LanStarted,
+    ProjectFile,
+    busy_with,
+)
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.nozzle_mapping import choose_nozzles, read_rack_plan
 from scadbuddy.printers.progress import lan_ended, shows
-from scadbuddy.printers.reports import PrinterReportStore
+from scadbuddy.printers.reports import PrinterReportStore, report_status
+from scadbuddy.printers.spool_wait import TrayReads, spools_now
 from scadbuddy.printers.status import print_error_text, status_from_report
 from scadbuddy.printers.store import KekMissingError, NoAccessCodeError, PrinterStore
 from scadbuddy.rack.rank import rack_serials
@@ -111,6 +127,7 @@ from scadbuddy.workflows.print_models import (
     LAN_PROBE_TIMEOUT,
     LAN_READ_PAUSE,
     LAN_REFUSED,
+    LAN_SPOOLS_ACTIVITY,
     LAN_START_WAIT,
     LAN_UNSURE,
     LAN_UPLOAD_ACTIVITY,
@@ -119,6 +136,8 @@ from scadbuddy.workflows.print_models import (
     LanCheck,
     LanCheckInput,
     LanPrintInput,
+    LanSpools,
+    LanSpoolsInput,
     LanUploaded,
     LanUploadInput,
     LanWaitInput,
@@ -153,13 +172,15 @@ def _failed(
     )
 
 
-def _refused(detail: str) -> ApplicationError:
+def _refused(detail: str, *, status_code: int = status.HTTP_502_BAD_GATEWAY) -> ApplicationError:
     """The printer refused this start, so this attempt prints nothing: ``LAN_REFUSED``
     (#6871). Whether the run printed nothing is the workflow's to say (`NOTHING_SENT`):
-    an earlier, unsure attempt may have started."""
+    an earlier, unsure attempt may have started. A start ScadBuddy refuses itself before
+    it sends the printer anything (#8683, a 422) is said the same way."""
+    title = "Bad Gateway" if status_code == status.HTTP_502_BAD_GATEWAY else "Print refused"
     return ApplicationError(
         detail,
-        PrintRunError(status=status.HTTP_502_BAD_GATEWAY, title="Bad Gateway", detail=detail),
+        PrintRunError(status=status_code, title=title, detail=detail),
         type=LAN_REFUSED,
         non_retryable=True,
     )
@@ -246,6 +267,12 @@ class LanDeps:
     #: The printer's unknown trays (#7143): the API's Postgres in-process, the CRUD route
     #: on the print worker; ``None`` blocks nothing.
     unknown_trays: UnknownSpoolReads | None = None
+    #: The SB spool in each of the printer's trays (#8683, `filament/inventory.py`
+    #: `SbSpoolReads`): the API's Postgres in-process, the CRUD route on the print worker.
+    #: A plan that names an SB spool is mapped to the tray that holds it at the start,
+    #: and ``lan_spools`` waits for one no tray holds; ``None`` maps nothing, so such a
+    #: plan is refused at the start and waits for good.
+    sb_spools: TrayReads | None = None
 
 
 class LanActivities:
@@ -382,6 +409,42 @@ class LanActivities:
             )
             return None
 
+    @activity.defn(name=LAN_SPOOLS_ACTIVITY)
+    async def lan_spools(self, input: LanSpoolsInput) -> LanSpools:
+        """The run's plan mapped to the trays that hold its spools now, or the spools no
+        tray holds yet (#8683, `spool_wait.spools_now`). Without ``wait``, from the
+        printer's fresh report (its stored one when it cannot be reached). With ``wait``,
+        it polls the stored report until a tray holds every one, heartbeating each read;
+        the workflow bounds the wait."""
+        row, lan = await self._printer(input.printer)
+        report: tuple[dict[str, Any], datetime] | None = None
+        printed = False
+        if not input.wait:
+            try:
+                fresh = await lan.probe(timeout=LAN_PROBE_TIMEOUT)
+                report = (fresh.print, fresh.received_at)
+            except CertificateMismatchError as error:
+                raise _failed(str(error), status_code=status.HTTP_409_CONFLICT) from None
+            except (OSError, aiomqtt.MqttError, TimeoutError, ConnectionError):
+                logger.info("the printer was not read for its spools", extra={"printer": row.id})
+        while True:
+            if report is None and self.d.reports is not None:
+                report = await asyncio.to_thread(self.d.reports.get, input.printer)
+            if report is not None:
+                printed = printed or report[0].get("gcode_state") in BUSY_STATES
+                printer = report_status(row, report, now=datetime.now(UTC))
+                checked = await spools_now(
+                    self.d.sb_spools, row, printer, input, describe=not input.wait
+                )
+                if not input.wait or not checked.awaiting:
+                    return checked.model_copy(update={"printed": printed})
+            elif not input.wait:
+                # Nothing read: the start reads the printer again and maps what it can.
+                return LanSpools(plan=input.plan)
+            report = None
+            activity.heartbeat()
+            await asyncio.sleep(self.d.wait_poll)
+
     @activity.defn(name=LAN_PRINT_ACTIVITY)
     async def lan_print(self, input: LanPrintInput) -> LanStarted:
         """Start the uploaded plate and wait up to `LanDeps.start_wait` for the printer to
@@ -432,6 +495,7 @@ class LanActivities:
                     status_code=status.HTTP_409_CONFLICT,
                 )
         await self._refuse_unknown(row)
+        input = await self._tray_mapped(row, printer, input)
         command, warnings, picks = await self._command(row, printer, input)
         try:
             started = await self._taken(row, lan, input, command, error_before)
@@ -444,6 +508,40 @@ class LanActivities:
         await self._save_picks(row, input, picks)
         await self._save_uses(input, started.started_at)
         return self._named(started.model_copy(update={"warnings": warnings}), input)
+
+    async def _tray_mapped(
+        self, row: PrinterRow, printer: PrinterStatus, input: LanPrintInput
+    ) -> LanPrintInput:
+        """``input`` with each SB spool its plan names mapped to the tray that holds it
+        now (#8683), from the report this start read: ``ams_mapping`` takes tray ids
+        only. A spool that no tray on its slot's side holds (``input.sides``), or trays
+        that cannot be read, refuse the start with a 422 that names the spool, and the
+        side when one counts."""
+        if not any(slot.spool_id > 0 for slot in input.plan.slots):
+            return input
+        held: HeldTrays | None = None
+        if self.d.sb_spools is not None:
+            try:
+                held = await self.d.sb_spools.trays(UUID(row.id), seen_trays(printer))
+            except Exception as error:
+                # Its type only: on the print worker it is a CRUD call's error.
+                logger.warning(
+                    "the SB spools in the trays could not be read before a LAN start",
+                    extra={"printer": row.id, "error": type(error).__name__},
+                )
+        # Only a tray that feeds the nozzle the slice prints the slot from (#8683, the
+        # owner's decision of 2026-11-29): a spool on the other side is not loaded.
+        plan = held_tray_plan(input.plan, held, printer, input.sides)
+        side_of_number = {
+            slot.spool_id: sides_of(slot.slot_id, input.sides, printer) for slot in plan.slots
+        }
+        refused = [
+            not_loaded_refusal(number, row.name, side_of_number.get(number))
+            for number in unheld_numbers(plan)
+        ]
+        if refused:
+            raise _refused(" ".join(refused), status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
+        return input.model_copy(update={"plan": plan})
 
     async def _refuse_unknown(self, row: PrinterRow) -> None:
         """Refuse the start while the printer holds an unknown tray (#7143). A read that
@@ -762,4 +860,11 @@ class LanActivities:
         )
 
     def all(self) -> list[Callable[..., Any]]:
-        return [self.lan_upload, self.lan_check, self.lan_print, self.lan_wait, self.lan_command]
+        return [
+            self.lan_upload,
+            self.lan_check,
+            self.lan_spools,
+            self.lan_print,
+            self.lan_wait,
+            self.lan_command,
+        ]

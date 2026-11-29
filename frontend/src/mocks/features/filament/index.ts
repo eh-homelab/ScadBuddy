@@ -163,8 +163,16 @@ export function locationExists(id: string): boolean {
 /** #7169 — the spool types, archived ones too, for the inventory mock's `nextItemNumber`. */
 export const mockTypes = (): readonly { number: number }[] => state.types
 
+/** #8683 — the SB numbers a native print run waits for (`GET /spools?awaited=true`); none by default. */
+let awaitedNumbers: number[] = []
+
+export function setMockAwaitedSpools(numbers: number[]) {
+  awaitedNumbers = [...numbers]
+}
+
 export function reset() {
   state = seed()
+  awaitedNumbers = []
   tdfpCreates.clear()
   tdfpNext = TDFP_FIRST_NEW
   colourSyncs = []
@@ -2733,10 +2741,12 @@ export const handlers = [
     const search = new URL(request.url).searchParams
     const needsType = search.get('needs_type')
     const awaitingHome = search.get('awaiting_home')
+    const awaited = search.get('awaited')
     return HttpResponse.json(
       listed(flag(request, 'include_archived'))
         .filter((row) => needsType === null || (needsType === 'true') === !row.type_id)
         .filter((row) => awaitingHome === null || (awaitingHome === 'true') === awaitsHome(row))
+        .filter((row) => awaited === null || (awaited === 'true') === awaitedNumbers.includes(row.number))
         .map(view),
     )
   }),

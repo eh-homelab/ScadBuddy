@@ -1447,6 +1447,8 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
             # A run queued on a busy printer says its place (#6871).
             runs=print_runs,
             unknown_trays=unknown_trays,
+            # A plan's SB spools mapped to the trays that hold them at the start (#8683).
+            sb_spools=sb_spools,
         )
     )
     return PrintWorkerDeps(

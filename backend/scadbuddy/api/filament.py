@@ -1274,7 +1274,11 @@ def _no_spool(spool_id: UUID) -> ApiError:
         "dry box (#7167: `home_asked_at` set when a spool that went into its tray from a "
         "live dry box came out of it, no place since, and the home still a live dry box); "
         "answer one "
-        "with `POST /filament/spools/{id}/move` and `answers`. `false` keeps the others."
+        "with `POST /filament/spools/{id}/move` and `answers`. `false` keeps the others. "
+        "`awaited=true` keeps only the spools a native print run waits for (#8683: its "
+        "`force_colour_match` is on and no tray of its printer holds the spool yet, "
+        "`PrintRunResult.lan_awaiting_spools`); loading one into a tray of that printer "
+        "starts the run. `false` keeps the others."
     ),
 )
 async def list_spools(
@@ -1282,12 +1286,14 @@ async def list_spools(
     include_archived: bool = False,
     needs_type: bool | None = None,
     awaiting_home: bool | None = None,
+    awaited: bool | None = None,
 ) -> list[m.Spool]:
     return await asyncio.to_thread(
         filament.spools.list,
         include_archived=include_archived,
         needs_type=needs_type,
         awaiting_home=awaiting_home,
+        awaited=awaited,
     )
 
 

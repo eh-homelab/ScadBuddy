@@ -183,7 +183,8 @@ class SpoolOption(BaseModel):
     label_weight_g: int | None = None
     #: Not a spool: what is in a filled tray Bambuddy has no spool for (#2164,
     #: ``trays.tray_option``), under a negative id, with no weight tracked. On a native
-    #: run every choice is one (``trays.loaded_trays``, #3818).
+    #: run every tray of the printer is one (``trays.loaded_trays``, #3818); the SB spools
+    #: no tray of it holds follow under their numbers (``trays.other_options``, #8683).
     tray_only: bool | None = None
     #: The tray, as a person reads it ("AMS-A slot 1", "HT-A", "External"), on a native
     #: run's tray choices only.
@@ -329,13 +330,14 @@ class FilamentOptions(BaseModel):
     #: rows of ``shelf``.
     trays: list[UnknownTray] = Field(default_factory=list)
     #: A native run's SB spools no tray holds (#4504, #6262, `trays.shelf_options`): what
-    #: its ``trays`` questions' ``candidates`` name. Never a print choice, so never in
-    #: ``spools``; empty on the Bambuddy path. Each row's ``spool_id`` is the SB spool's
-    #: number (``sb_number``); a client links a row by its ``sb_spool_id``
-    #: (``PUT /printers/{id}/trays/{ams}/{tray}/spool``).
+    #: its ``trays`` questions' ``candidates`` name; empty on the Bambuddy path. Each
+    #: row's ``spool_id`` is the SB spool's number (``sb_number``); a client links a row
+    #: by its ``sb_spool_id`` (``PUT /printers/{id}/trays/{ams}/{tray}/spool``). The same
+    #: spools are print choices in ``spools`` too (#8683), after the trays.
     shelf: list[SpoolOption] = Field(default_factory=list)
     #: Where ``spools`` came from: Bambuddy's inventory, or (a native run, #3818) the
-    #: printer's loaded trays with the SB spool each holds (#6262).
+    #: printer's loaded trays with the SB spool each holds (#6262), then the SB spools no
+    #: tray of it holds (#8683).
     source: Literal["inventory", "trays"] = "inventory"
 
 
@@ -923,6 +925,12 @@ def _slot_warnings(
     """``shared``: the other slots with known grams printing from ``option``."""
     found: list[FilamentWarning] = []
     label = spool_label(option)
+    # A native run's spool by its SB number too (#8683), as the run's refusal names it.
+    away = (
+        f"S-{option.sb_number} {label}"
+        if options.source == "trays" and option.sb_number is not None
+        else label
+    )
 
     if option.loaded is None:
         found.append(
@@ -930,7 +938,7 @@ def _slot_warnings(
                 kind="not-loaded",
                 slot_id=slot.slot_id,
                 message=(
-                    f"Load {label} into the printer before this prints"
+                    f"Load {away} into the printer before this prints"
                     + (
                         f" — it is stored in {option.storage_location}."
                         if option.storage_location
@@ -945,7 +953,7 @@ def _slot_warnings(
                 kind="not-loaded",
                 slot_id=slot.slot_id,
                 message=(
-                    f"{label} is loaded in {option.loaded.printer_name or 'another printer'}, "
+                    f"{away} is loaded in {option.loaded.printer_name or 'another printer'}, "
                     f"not in {options.printer_name or 'the chosen printer'} — move it into an "
                     "AMS slot there first."
                 ),
@@ -1216,7 +1224,8 @@ async def gather_plate_options(
     ``trays_from`` (a native run, #3818 tier A, plan 2026-10-18 D1) replaces the inventory,
     the printer and its inventory-remain with the printer's loaded trays from its LAN
     report, with ``held`` (#6262: the inventory's `TrayView`, or the background slice's
-    `SbSpools`, no shelf) naming the SB spool in each and the shelf it has; no client is
+    `SbSpools`) naming the SB spool in each, the shelf the tray questions name, and the
+    SB spools no tray holds (``others``, #8683), offered after the trays; no client is
     needed then, and none is read. Without ``held`` the trays are shown alone.
 
     ``printer_reads`` are ``printer_id``'s printer and inventory-remain when the caller
@@ -1293,7 +1302,7 @@ async def _tray_plate_options(
     held: HeldTrays | None,
 ) -> list[FilamentOptions]:
     # Here, not at the top: `trays` builds its choices from this module's models.
-    from scadbuddy.bambuddy.trays import loaded_trays, tray_questions
+    from scadbuddy.bambuddy.trays import loaded_trays, other_options, tray_questions
 
     answers = await asyncio.gather(
         *(
@@ -1308,7 +1317,11 @@ async def _tray_plate_options(
     # The report's own id: the Bambuddy printer's when the row links one, else 0
     # (`printers.status.status_from_report`); every tray is loaded "here".
     here = printer_id if printer_id is not None else status.id
-    options = loaded_trays(status, here, status.name, held)
+    # This printer's trays first, then the SB spools no tray of it holds (#8683): those
+    # loaded in another printer, then the shelf (print-flow spec §5).
+    options = loaded_trays(status, here, status.name, held) + other_options(
+        held.others if held is not None else [], here
+    )
     # Shelf ids are SB spool numbers, the same on every plate of one answer.
     questions, shelf = tray_questions(status, held)
     return [
