@@ -139,7 +139,9 @@ That stays until a release key signs every build (the #8376 follow-up).
     fills the field only for a found row the field takes (`TaskForm.PickFills`); an unknown
     code stays in the step and sends nothing. Until a lookup fills it, a code typed in the step
     is not the field's answer (`TaskForm.TypedIsAnswer`), so another field's match cannot send
-    it, and a manual Send says to press Enter. "Back to the scan" clears it. Core has no device
+    it, and a manual Send says to press Enter. Such a code holds another field's matched read;
+    a looked-up, refused code does not (`TaskForm.HoldsRead`, as the web, #8940). "Back to the
+    scan" clears it. Core has no device
     route that lists spools, so the step has no list.
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.

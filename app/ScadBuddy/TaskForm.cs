@@ -426,6 +426,14 @@ public static class TaskForm
 	public static bool TypedIsAnswer(string canonical, JsonObject? expects, bool picking) =>
 		!picking && CodeFits(canonical, expects);
 
+	/// <summary>
+	/// #8940 — whether a control's own problem holds another field's matched read, as the web's
+	/// <c>autoSends</c> does: any problem holds it (a code that does not fit, a pick-step code not
+	/// looked up yet), but a code that was looked up and refused does not. That field answers
+	/// nothing, and a manual Send still shows why it was refused.
+	/// </summary>
+	public static bool HoldsRead(string? problem, bool refused) => problem is not null && !refused;
+
 	/// <summary>#8828 — what a manual Send says for a pick-step code not looked up yet.</summary>
 	public const string PickNotLookedUp = "Press Enter to look this code up first.";
 
