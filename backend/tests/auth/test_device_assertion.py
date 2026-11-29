@@ -8,6 +8,7 @@ from typing import Any
 
 from scadbuddy.auth.device_assertion import (
     DeviceAnswerer,
+    check_device_assertion,
     device_assertion_key,
     mint_device_assertion,
     verify_device_assertion,
@@ -62,3 +63,23 @@ def test_a_misshapen_assertion_is_refused() -> None:
 
 def test_the_answerer_names_the_device() -> None:
     assert DeviceAnswerer(owner="alice", device_id="d-1").by == "alice via device d-1"
+
+
+def test_a_refusal_names_its_reason() -> None:
+    """#8792: the answer route logs why an assertion answers as no device."""
+    good = VECTORS["good"][0]
+    header, route, task = good["header"], good["route"], good["task"]
+    reasons = {
+        "malformed": check_device_assertion(KEY, "a.b.c.d", route, task, NOW),
+        "other_task": check_device_assertion(KEY, header, route, "other", NOW),
+        "expired": check_device_assertion(KEY, header, route, task, NOW + 3600),
+        "too_long": check_device_assertion(KEY, header, route, task, NOW - 3600),
+        "bad_mac": check_device_assertion(bytes(32), header, route, task, NOW),
+    }
+    for want, got in reasons.items():
+        assert got == want
+    wrong_route = "device-photo" if route != "device-photo" else "device-answer"
+    assert check_device_assertion(KEY, header, wrong_route, task, NOW) == "bad_mac"
+    owner = header.split(".")
+    owner[2] = "%%"
+    assert check_device_assertion(KEY, ".".join(owner), route, task, NOW) == "bad_owner"
