@@ -122,7 +122,7 @@ func (s *Store) claim(r *http.Request) (any, error) {
 			return gone
 		}
 		if err := tx.QueryRow(r.Context(), `INSERT INTO devices (owner, name, model, app_version, capabilities,
-			created_at, last_seen_at) VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id::text`,
+			created_at, last_seen_at, front_at) VALUES ($1, $2, $3, $4, $5, $6, $6, $6) RETURNING id::text`,
 			owner, name, model, version, capabilities, now).Scan(&out.DeviceID); err != nil {
 			return err
 		}

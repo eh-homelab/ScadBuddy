@@ -850,6 +850,34 @@ func TestAnEmptyPatchIsNotChecked(t *testing.T) {
 	}
 }
 
+// A patch's "properties": null sends no patch (models.py InventoryItemPatch, #8256): it
+// removes no key, and with no other field the item is not written.
+func TestAPropertiesNullPatchSendsNothing(t *testing.T) {
+	pool := testdb.New(t)
+	_, s, _ := tagged(t, pool)
+	made := must(createItem(t, pool, s, wire.ItemInput{KindID: "tagged", Name: "Bolt",
+		Properties: props(t, map[string]any{"material": "PLA", "diameter_mm": 1.75})}))
+	var p wire.InventoryItemPatch
+	if err := json.Unmarshal([]byte(`{"properties": null}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	var before, after string
+	q := `SELECT updated_at::text FROM items WHERE id = $1::uuid`
+	if err := pool.QueryRow(context.Background(), q, made.ID).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	must(updateItem(t, pool, s, made.ID, p))
+	if err := pool.QueryRow(context.Background(), q, made.ID).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatal(`"properties": null wrote the item`)
+	}
+	if got := storedProps(t, pool, made.ID); got["material"] != `"PLA"` || got["diameter_mm"] != "1.75" {
+		t.Fatalf("stored %v", got)
+	}
+}
+
 func TestArchiveAndRestoreAreNotChecked(t *testing.T) {
 	pool := testdb.New(t)
 	s, made := plainItem(t, pool)

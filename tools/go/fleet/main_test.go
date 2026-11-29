@@ -34,7 +34,7 @@ func TestConfig(t *testing.T) {
 		}
 		want := config{
 			Listen: ":8080", CoreURL: "http://core:8080", CredentialFile: "/run/token",
-			MaxText: 16777216, PageSize: 50, MaxPageSize: 200, SessionTimeout: 24 * time.Hour,
+			MaxText: 16777216, PageSize: 50, MaxPageSize: 200,
 		}
 		if c != want {
 			t.Errorf("got %+v, want %+v", c, want)
@@ -44,13 +44,14 @@ func TestConfig(t *testing.T) {
 		c, err := parseConfig(nil, env(map[string]string{
 			"FLEETCHAT_LISTEN": ":9000", "FLEETCHAT_CORE_URL": "http://core", "FLEETCHAT_CREDENTIAL_FILE": "/t",
 			"FLEETCHAT_MAX_TEXT": "1024", "FLEETCHAT_PAGE_SIZE": "10", "FLEETCHAT_MAX_PAGE_SIZE": "20",
-			"FLEETCHAT_SESSION_TIMEOUT": "30m",
+			// Ignored since #8714 (no MCP session is kept), so an old manifest still starts.
+			"FLEETCHAT_SESSION_TIMEOUT": "24h",
 		}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := config{Listen: ":9000", CoreURL: "http://core", CredentialFile: "/t",
-			MaxText: 1024, PageSize: 10, MaxPageSize: 20, SessionTimeout: 30 * time.Minute}
+			MaxText: 1024, PageSize: 10, MaxPageSize: 20}
 		if c != want {
 			t.Errorf("got %+v, want %+v", c, want)
 		}
@@ -88,10 +89,8 @@ func TestConfig(t *testing.T) {
 		"a proof and a fixed one": {[]string{"-core-url", "http://core", "-service-token-file", "/a", "-credential-file", "/t"}, nil},
 		"core URL not http":       {[]string{"-core-url", "core:8080", "-credential-file", "/t"}, nil},
 		"bad env number":          {[]string{"-core-url", "http://core", "-credential-file", "/t"}, map[string]string{"FLEETCHAT_MAX_TEXT": "lots"}},
-		"bad env duration":        {[]string{"-core-url", "http://core", "-credential-file", "/t"}, map[string]string{"FLEETCHAT_SESSION_TIMEOUT": "5"}},
 		"zero max text":           {[]string{"-core-url", "http://core", "-credential-file", "/t", "-max-text", "0"}, nil},
 		"page over max":           {[]string{"-core-url", "http://core", "-credential-file", "/t", "-page-size", "300"}, nil},
-		"negative timeout":        {[]string{"-core-url", "http://core", "-credential-file", "/t", "-session-timeout", "-1s"}, nil},
 		"bad flag":                {[]string{"-core-url", "http://core", "-credential-file", "/t", "-page-size", "x"}, nil},
 		"github key without ids":  {[]string{"-core-url", "http://core", "-credential-file", "/t", "-github-app-key-file", "/k"}, nil},
 		"github ids without key":  {[]string{"-core-url", "http://core", "-credential-file", "/t", "-github-app-id", "1", "-github-installation-id", "2"}, nil},

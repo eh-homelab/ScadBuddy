@@ -23,6 +23,12 @@ BlobKind = Literal[
     "scan_image",
     # #8684: one deployed build's hashed frontend assets (`store/frontend_assets.py`).
     "frontend",
+    #: fleetd's session files (#8612): a transcript chunk and a whole file, which core stores
+    #: at readable keys, one prefix per session (`fleet/sessions/<session>/…`), never
+    #: content keys, and which no sweep collects (`tools/go/core/internal/fleet/files.go`).
+    "fleet_transcript",
+    "fleet_file",
+    "webhook",
 ]
 #: What a put stores: bytes, or a seekable file read from its start, which is hashed and
 #: uploaded a chunk at a time rather than held whole (#503).
@@ -58,6 +64,8 @@ def blob_digest(data: BlobData) -> tuple[str, int]:
 #: and a code scan's photo (#8155, held `(code_scan, <scan id>)` by core's
 #: `tools/go/core/internal/scan` until the scan is deleted; a paired device's upload of
 #: either kind is held `(device_call, <call id>)` by `tools/go/core/internal/devices`, #8244)
+#: and a payment webhook delivery's sealed body and headers (#8675, held
+#: `(payment_webhook_delivery, <delivery id>)` until the retention prune deletes its row)
 #: by `blob_refs` and grace.
 #: Assets have `AssetStore.sweep`; fonts and library files are skipped here:
 #: `print_library/sweep.py` `sweep_library` purges their trash and collects the blobs no
@@ -71,6 +79,7 @@ SWEPT_KINDS: tuple[BlobKind, ...] = (
     "output",
     "tag_dump",
     "scan_image",
+    "webhook",
 )
 
 

@@ -102,11 +102,7 @@ from scadbuddy.bambuddy.models import (
     SlotChoice,
 )
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan, PlanInput, plan_for, plan_inputs
-from scadbuddy.bambuddy.options import (
-    LAN_CALIBRATION_PROBLEM,
-    PrintOptions,
-    lan_calibration_refusal,
-)
+from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.part_settings import (
     PartSettings,
     PartSettingsMap,
@@ -2921,27 +2917,13 @@ LAN_PATH_REFUSAL = (
 )
 
 
-def asked_path_problem(
-    request: PrintRunRequest, native: bool, *, linked: bool = False
-) -> RunRefusalError | None:
+def asked_path_problem(request: PrintRunRequest, native: bool) -> RunRefusalError | None:
     """Why a run whose route is ``native`` (or not) refuses ``request`` (#5352): it asked
-    for the LAN and would not go over it, or it goes over the LAN and its own options set
-    a calibration only Bambuddy's queue takes (:func:`lan_calibration_problem`, #5602).
-    ``linked`` is whether the route's row links a Bambuddy printer. ``None`` when
-    neither."""
+    for the LAN and would not go over it. ``None`` when it did not. A run over the LAN
+    takes every calibration (#8725, `options.lan_calibrations`)."""
     if request.path == "native" and not native:
         return RunRefusalError(LAN_PATH_REFUSAL)
-    refusal = lan_calibration_refusal(request.options) if native else None
-    return None if refusal is None else lan_calibration_problem(refusal, linked=linked)
-
-
-def lan_calibration_problem(refusal: str, *, linked: bool) -> RunRefusalError:
-    """The 422 of :func:`~scadbuddy.bambuddy.options.lan_calibration_refusal`, typed
-    ``LAN_CALIBRATION_PROBLEM`` (#5602). ``bambuddy_linked`` says whether the row links a
-    Bambuddy printer, so `path: "bambuddy"` could take the print: the print route names
-    that path to a caller of the API only then. A row Bambuddy does not reach refuses it
-    (`_not_on_bambuddy`)."""
-    return RunRefusalError(refusal, type_=LAN_CALIBRATION_PROBLEM, bambuddy_linked=linked)
+    return None
 
 
 def asked_path_refusal(request: PrintRunRequest, native: bool) -> str | None:
@@ -3137,10 +3119,6 @@ async def prepare_run(
     if native is not None:
         if request.project_id is not None:
             raise RunRefusalError(NATIVE_PROJECT_REFUSAL)
-        refusal = lan_calibration_refusal(request.options)
-        if refusal is not None:
-            assert route is not None  # a native run is a registry row's (`RunRoute.printer`)
-            raise lan_calibration_problem(refusal, linked=route.printer_id is not None)
         if request.folder_id is not None:
             await require_native_folder(native, request.folder_id)
     elif request.folder_id is not None:

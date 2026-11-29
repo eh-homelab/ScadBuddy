@@ -6,13 +6,22 @@
 #   backend        the backend's pytest shards and their LFS fixtures
 #   agent_durable  the `agent-durable` job
 #   rust           the `rust` and `slicer-image` jobs
-#   image          the app image: build, ruff and mypy, container smoke, real-backend
-#                  e2e and the bambuddy-fs live mount; every backend change, plus the
-#                  frontend and Go trees that run against it; and the
-#                  `profile-fetch-image`, `camera-image` and `cups-image` jobs (#6625,
-#                  #7328, deploy/cups/)
+#   image          the `profile-fetch-image`, `camera-image` and `cups-image` jobs
+#                  (#6625, #7328, deploy/cups/): every backend change, plus the
+#                  frontend and Go trees that run against it. The `image` job itself
+#                  is e2e (container smoke, real-backend Playwright, the bambuddy-fs
+#                  live mount) and runs on every change but a docs-only one; only its
+#                  ruff and mypy steps follow the `backend` lane.
 #   android        the `android` job: the phone app's build (app/, #7905). It selects
 #                  on its own wiring only, not on the Dockerfile, which it never reads.
+#   frontend       the `frontend` and `frontend-unit` jobs: frontend/ and what its
+#                  lint, typecheck, build and unit tests read (the backend's API spec,
+#                  models/, test-fixtures/, the storefront edge test). The msw
+#                  Playwright suite (`frontend-e2e`) is e2e and runs on every change
+#                  but a docs-only one.
+#   agent          the `agent` job: agent/ and what its tests and images read (the
+#                  backend's API spec, plugins/, frontend/src/agent and /api,
+#                  models/, test-fixtures/, workers/playwright-mcp/, the design spec).
 #   docs_only      every changed path is a Markdown file under docs/, or a CLAUDE.md
 #                  or AGENTS.md in any directory but a vendor/ tree, and none is a doc a
 #                  test reads (`read_by_tests`): the lint, frontend, agent, models,
@@ -25,11 +34,12 @@
 #
 # Each lane also selects on the shared build inputs (Dockerfile, .dockerignore) and
 # on its own wiring (ci.yml, this script, changed-paths.sh), as select-go.sh does.
-# The android lane is the exception: the app builds with no image, so it selects on
-# app/ and its wiring only, never on the Dockerfile or .dockerignore.
+# The android and frontend lanes are the exceptions: their jobs build no image, so
+# they select on their own trees and wiring only, never on the Dockerfile or
+# .dockerignore.
 set -euo pipefail
 
-lanes=(backend agent_durable rust image android)
+lanes=(backend agent_durable rust image android frontend agent)
 if [ "${1:-}" = all ]; then
   for lane in "${lanes[@]}"; do echo "$lane=true"; done
   echo "docs_only=false"
@@ -42,7 +52,12 @@ backend="^(backend/|models/|deploy/camera/|deploy/grafana/|deploy/security/|test
 # backend/scadbuddy/migrations_agent/ (#5299). The job also checks the backend's harness pin.
 agent_durable="^(agent-durable/|agent/|backend/scadbuddy/migrations_agent/|backend/(pyproject\.toml|uv\.lock)$|\.github/scripts/(uv-git-pin|harness-pin)(\.test)?\.sh$|$wiring)"
 rust="^(workers/rust/|$wiring)"
-android="^(app/|\.github/workflows/ci\.yml$|\.github/scripts/(select-lanes|changed-paths)(\.test)?\.sh$)"
+ci_wiring='\.github/workflows/ci\.yml$|\.github/scripts/(select-lanes|changed-paths)(\.test)?\.sh$'
+android="^(app/|$ci_wiring)"
+# The backend files that make the API spec `pnpm gen:api` exports (not its tests).
+api_spec='backend/(scadbuddy/|scripts/|pyproject\.toml$|uv\.lock$)'
+frontend="^(frontend/|models/|test-fixtures/|$api_spec|backend/tests/storefront/|scripts/gen-api-request-defaults\.mjs$|tools/go/core/internal/inventory/routes/problems\.go$|$ci_wiring)"
+agent="^(agent/|plugins/|frontend/src/(agent|api)/|models/|test-fixtures/|$api_spec|scripts/gen-api-request-defaults\.mjs$|workers/playwright-mcp/|docs/superpowers/specs/2026-09-22-scadbuddy-design\.md$|$wiring)"
 image_extra='^(frontend/|deploy/cups/|scripts/gen-api-request-defaults\.mjs$|tools/go/|go\.work(\.sum)?$|vendor/|\.github/scripts/(bambuddy-fs-live|fonts-probe)\.sh$)'
 
 docs='^(docs/.+\.md|(.+/)?(CLAUDE|AGENTS)\.md)$'
@@ -61,6 +76,8 @@ echo "agent_durable=$(pick "$agent_durable")"
 echo "rust=$(pick "$rust")"
 if [ "$b" = true ]; then echo "image=true"; else echo "image=$(pick "$image_extra")"; fi
 echo "android=$(pick "$android")"
+echo "frontend=$(pick "$frontend")"
+echo "agent=$(pick "$agent")"
 if [ -n "$paths" ] && [ -z "$code" ]; then
   echo "docs_only=true"
 else

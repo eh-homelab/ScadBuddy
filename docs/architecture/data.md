@@ -103,7 +103,8 @@ The stored setting `store_backend` (seeded from the environment, default `local`
 `ContentStore` (`scadbuddy/store/content.py`) maps a logical key to a `BlobRef` (sha256,
 kind, backend, backend id, size; `scadbuddy/store/content_models.py` `BlobRef`), indexed in
 `store_blobs`. The kinds are `piece`, `snapshot`, `asset`, `font`, `slice`, `library`,
-`workspace`, `media`, `output`, `tag_dump`, `scan_image` and `frontend` (`content_models.py` `BlobKind`). A blob stays alive while a `blob_refs`
+`workspace`, `media`, `output`, `tag_dump`, `scan_image`, `frontend`, `fleet_transcript`,
+`fleet_file` and `webhook` (`content_models.py` `BlobKind`). A blob stays alive while a `blob_refs`
 row holds it (`scadbuddy/store/refs.py:22-30`); unreferenced blobs of the swept kinds are
 deleted after a grace period.
 
