@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { getSpool, listSpools } from '../../api/filament'
+import { bulkArchiveSpools, getSpool, listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -200,6 +200,18 @@ describe('UnknownSpoolDialog (#7143)', () => {
     await userEvent.click(within(alert).getByRole('button', { name: 'Link with 500 g of filament' }))
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
     expect(posts).toEqual([{ spool_id: spoolId(6), net_weight_g: 500, seen_at: tray.seen_at }])
+  })
+
+  it('names the filament button for an archived spool known to have no empty weight (#8880)', async () => {
+    await bulkArchiveSpools([spoolId(6)], true)
+    const { dialog } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
+    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-6{Enter}')
+    await waitFor(() =>
+      expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent(
+        'S-6 is archived. Link with … g of filament restores it, then links it to this tray.',
+      ),
+    )
   })
 
   it('still sends the reading when the insert catalog cannot be read, and offers the choice on a 422 (#8832)', async () => {
