@@ -333,6 +333,108 @@ refusal is a 403 with no body and no upgrade, what Starlette sends when Python c
 another caller's CRUD route stays 401, as Python's guard answers it. The bootstrap proofs keep
 working until #8367 retires them for machines.
 
+A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
+with `live: false` is a session whose process has ended, which fleetd found only by its
+transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
+the value the session's last live row sent, so the facts of its last process stay. A live row
+is still written whole. An ended row leaves `last_seen` as it was. A row's `archived_at` is
+ScadBuddy's own archive mark; no session `PUT` writes it, and the registry reads answer `live`,
+`continued_in_session_id` and `archived_at`.
+
+A registry session is no fleet chat agent (migration `20261128T1745Z_fleet_session_owners`): it
+is a row of `fleet_session_owners`, which the first session `PUT` makes, and only a live row
+makes the session's `fleet_agents` row (its handle, as before, with 409 `handle-taken`). An ended
+row makes none, so it adds nothing to fleet chat's agents, their `last_seen` or the handle
+space, and never meets `handle-taken`; the registry reads answer its `handle` as null. A session
+is the person's whose machine wrote it first (`fleet_session_owners.principal`: the fleet
+token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
+of another principal is refused that session, its rows and its files, 403
+`session-of-another-person`; a machine of the same principal writes it, since a session moves.
+
+### A session's files (#8612)
+
+Area `fleet-files` † (`internal/fleet/files.go`) holds every Claude Code session's transcript and
+the files beside it, which fleetd uploads. **The bytes are stored in plain text** in the blob
+store's bucket, at readable keys, so a consumer reads the bucket as it is (for example DuckDB's
+`read_json_auto('s3://<bucket>/<prefix>/fleet/sessions/<session>/transcript/**/*.jsonl')` for one
+session, `…/fleet/sessions/*/transcript/**/*.jsonl` for all). Everything of one session is under one
+prefix, `fleet/sessions/<session>/`, so deleting or exporting a session is one prefix, and the
+whole feature is `fleet/sessions/`. Anyone who can
+read the bucket, or who holds a presigned URL of an object, reads them, and they may hold secrets
+from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provider's.
+
+| Path in a session | Kind | Object key, under the store's prefix |
+|---|---|---|
+| `transcript.jsonl` | transcript | `fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl` |
+| `subagents/agent-<id>.jsonl` | transcript | `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
+| `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/sessions/<session>/files/<path>` |
+
+A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
+of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
+`FileMax`; a commit holds the object in memory), with its media type. The machine is not in the
+key, since a session moves: `fleet_session_files` keeps one row per session and path, with the
+machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
+(migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
+`fleet_transcript` and `fleet_file`, indexed under their readable key (`Blobs.CommitNamed`), which
+Python's unrecorded sweep never takes (it reads content keys only) and no sweep collects.
+
+Caller `fleet-rotator` (its `fleet` token, or a bootstrap proof) writes, under
+`/api/v1/internal/crud/fleet-rotator/machines/{machine_id}`, only for a session that machine has a
+row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
+| `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
+| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs` |
+
+Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
+"Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
+every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
+not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
+`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
+`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
+credential). A 404 (area `fleet-files` not served) means off.
+
+A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
+next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
+starts that next generation; the old generation's objects stay. A file whose bytes changed
+replaces its object, and its generation counts the changes.
+
+The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read the files of a session that
+is theirs (`fleet_session_owners.principal`), whichever machine wrote a file last. A reader is the person,
+signed in themselves; an access token of theirs of scope `transcripts` (`auth.TranscriptsScope`,
+Settings → Access tokens), which reaches these routes and nothing else, in every mode; or a service
+credential whose caller the person granted. A grant is a row of `fleet_transcript_grants`; there is
+none by default. Everyone else is 403 `not_granted`: the agent and the fleet chat server unless
+granted, a `read` or `write` token, and anyone signed out. A `fleet` token is 403 `out_of_scope`
+here: it writes and never reads back. A session that is not the reader's person's is a 404
+(`unknown-file`) or missing from the list.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/fleet/sessions?machine_id=&session_id=&updated_since=&after=&limit=` | `{sessions: [{session_id, files: [{path, kind, media_type, machine_id, generation, uploaded_bytes, file_sha256, updated_at}]}], more}`, by session id after `after` (a session id), at most `limit` (100, at most 500) |
+| `GET /api/v1/fleet/sessions/{session_id}/files/urls?path=` | `{session_id, file, objects: [{offset, size, sha256, key, url, expires_at}]}`: a presigned GET of each object of the file's current generation, good for 10 minutes. A URL is a bearer credential for its object |
+| `GET /api/v1/fleet/sessions/{session_id}/files/content?path=&offset=` | the bytes and `X-Fleet-Generation`; a transcript from `offset` (416 `offset-past-end` past what core holds), so a consumer follows it as it grows and sees the generation change when it starts over |
+
+Every file is served inert on the API's origin, since its bytes are other sessions' and tools'
+text (#8612's security review): `Content-Disposition: attachment`,
+`Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`. A
+transcript is `application/x-ndjson`; a file is its stored media type only when that is one of
+`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `text/plain`, `application/json`,
+`application/x-ndjson` and `application/pdf` (`files.go` `inertTypes`), else
+`application/octet-stream`. The type fleetd gave is stored as given and never answered
+otherwise. A presigned GET carries the same type and `attachment` as S3's signed
+`response-content-type` and `response-content-disposition` overrides (`blobstore.Served`).
+
+A person, signed in themselves (class `person`; a token or a service is 403 `not_a_person`), also
+sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
+`{archived}` (on a machine of theirs, else 404 `unknown-session`), and manages the grants:
+`GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
+`fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
+The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
+
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
 hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`; no caller is granted that scope
 yet. Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
