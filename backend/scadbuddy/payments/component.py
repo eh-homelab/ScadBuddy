@@ -16,6 +16,7 @@ from scadbuddy.library.settings_store import settings_kek
 from scadbuddy.orders.component import ORDERS, OrdersComponent
 from scadbuddy.payments.bank import BankLinks
 from scadbuddy.payments.credentials import PaymentCredentials
+from scadbuddy.payments.deliveries import WebhookDeliveries
 from scadbuddy.payments.registry import providers
 from scadbuddy.payments.service import Payments
 
@@ -26,6 +27,7 @@ class PaymentsComponent:
         self.orders = orders
         self._service: Payments | None = None
         self._bank: BankLinks | None = None
+        self._deliveries: WebhookDeliveries | None = None
 
     @property
     def service(self) -> Payments:
@@ -40,6 +42,20 @@ class PaymentsComponent:
                 lambda: self.core.settings.storefront_public_url,
             )
         return self._service
+
+    @property
+    def deliveries(self) -> WebhookDeliveries:
+        """#8675: every inbound webhook delivery, sealed under the KEK; its bytes in the
+        blob store, read from ``core.store`` on each call (set in the lifespan)."""
+        if self._deliveries is None:
+            settings = self.core.settings
+            self._deliveries = WebhookDeliveries(
+                self.orders.store,
+                settings_kek(settings.secret_key_file),
+                lambda: self.core.store.content,
+                previous_kek=settings_kek(settings.secret_key_previous_file),
+            )
+        return self._deliveries
 
     @property
     def bank(self) -> BankLinks:

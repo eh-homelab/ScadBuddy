@@ -813,3 +813,49 @@ func TestATypedIDOfKAndDigitsIsRefused(t *testing.T) {
 	}
 	must(createKind(t, pool, k, wire.KindInput{ID: "kit", Name: "Kit", ParentID: ptr("part")}))
 }
+
+// #8731: a refresh at start rewrites a stale copy from the catalog and writes no row that
+// already matches.
+func TestRefreshDerivedFixesAStaleCopyAndLeavesAMatchingOne(t *testing.T) {
+	ctx := context.Background()
+	pool, k := testdb.New(t), kindStore()
+	must(createKind(t, pool, k, wire.KindInput{ID: "vise", Name: "Vise", ParentID: ptr("durable"), Tracking: ptr("unit")}))
+	must(createKind(t, pool, k, wire.KindInput{
+		ID: "lens", Name: "Lens", ParentID: ptr("part"),
+		Steps: model.Steps{"life": {Handler: "life.hours", Params: map[string]any{"hours": 500, "source": "manual"}}},
+	}))
+	// The first refresh makes every kind match the catalog, so the next one counts only
+	// the copy this test makes stale.
+	must(RefreshDerived(ctx, pool, k.Cat))
+	vise := getKind(t, pool, k, "vise")
+	if vise.Tracking != "unit" {
+		t.Fatalf("vise tracks %s", vise.Tracking)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE item_kinds SET tracking = 'lot' WHERE id = 'vise'`); err != nil {
+		t.Fatal(err)
+	}
+	xmin := func(id string) string {
+		var x string
+		if err := pool.QueryRow(ctx, `SELECT xmin::text FROM item_kinds WHERE id = $1`, id).Scan(&x); err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	lensBefore := xmin("lens")
+	changed := must(RefreshDerived(ctx, pool, k.Cat))
+	if changed != 1 {
+		t.Fatalf("the refresh wrote %d rows; want 1 (vise)", changed)
+	}
+	if got := getKind(t, pool, k, "vise"); got.Tracking != "unit" || got.LifeBasis != vise.LifeBasis {
+		t.Fatalf("vise after the refresh: %s %s", got.Tracking, got.LifeBasis)
+	}
+	if got := xmin("lens"); got != lensBefore {
+		t.Fatalf("the refresh wrote lens, which matched (xmin %s, then %s)", lensBefore, got)
+	}
+	if got := getKind(t, pool, k, "lens"); got.Tracking != "unit" || got.LifeBasis != "hours" {
+		t.Fatalf("lens after the refresh: %s %s", got.Tracking, got.LifeBasis)
+	}
+	if changed := must(RefreshDerived(ctx, pool, k.Cat)); changed != 0 {
+		t.Fatalf("a second refresh wrote %d rows; want 0", changed)
+	}
+}

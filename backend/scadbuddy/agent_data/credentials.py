@@ -206,8 +206,9 @@ NOT_SHARED = "scope <> 'both'"
 #: The agent's caller's cooldown on a row whose scope is both ends within this (#8587). A
 #: cooldown that names a later time would take the row from the fleet like a disable; an
 #: honest agent only tries the row again sooner. Go's sharedCooldownMax is the same.
-#: A cooldown with no ``until`` (the route refuses one, the store does not) ends then too:
-#: ``LEAST`` skips the NULL, so the row never stays cooling down for good (#8640).
+#: A cooldown with no ``until`` (the route refuses one) gets that hour too: ``LEAST`` skips
+#: the NULL. On any other row, and from the fleet's caller, which writes ``until`` as given,
+#: the NULL fails ``ai_credentials_cooldown_check`` (#8640).
 SHARED_COOLDOWN_MAX = "interval '1 hour'"
 _UNTIL = "%(until)s::timestamptz"
 _AGENTS_UNTIL = (

@@ -687,3 +687,38 @@ func TestTheRegistryHoldsToFleetdsVectors(t *testing.T) {
 		}
 	}
 }
+
+// A session whose process has ended (#8612) is a row with live false: it may name no
+// process, keeps what its live rows sent, and records the session it continued in.
+func TestAnEndedSessionKeepsWhatItsLiveRowsSent(t *testing.T) {
+	g := newRegistry(t)
+	g.write("/machines/"+machineID, machineBody(), 200)
+	ended := uuid()
+	// A session fleetd found only in projects/: no pid, no procStart, no cwd.
+	g.write(onMachine+ended, object("config_dir", "/home/elan/.claude", "live", false,
+		"transcript_path", "/home/elan/.claude/projects/x/"+ended+".jsonl"), 200)
+	host := onlyHost(t, g.read("/sessions/"+ended, 200).body)
+	expect(t, host["live"], false)
+	expect(t, host["pid"], nil)
+	expect(t, host["cwd"], nil)
+	// A live row is still whole: it needs its process.
+	g.write(onMachine+uuid(), sessionBody("pid", nil), 422)
+
+	session := uuid()
+	g.write(onMachine+session, sessionBody(), 200)
+	next := uuid()
+	g.write(onMachine+session, object("config_dir", "/home/elan/.claude", "live", false,
+		"continued_in_session_id", next), 200)
+	host = onlyHost(t, g.read("/sessions/"+session, 200).body)
+	expect(t, host["live"], false)
+	expect(t, host["pid"], float64(4242))
+	expect(t, host["cwd"], "/home/elan/repos/ScadBuddy")
+	expect(t, host["git_branch"], "feat/registry")
+	expect(t, host["continued_in_session_id"], next)
+	// Live again (a resume): the row is whole again, and the link stays only if sent.
+	g.write(onMachine+session, sessionBody(), 200)
+	host = onlyHost(t, g.read("/sessions/"+session, 200).body)
+	expect(t, host["live"], true)
+	expect(t, host["continued_in_session_id"], nil)
+	expect(t, host["archived_at"], nil)
+}

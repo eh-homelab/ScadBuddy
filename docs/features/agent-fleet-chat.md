@@ -10,9 +10,17 @@ stored, and by default nothing is pruned. The design is
 the plan is `docs/superpowers/plans/2026-11-25-agent-fleet-chat.md`.
 
 The tools are `fleet_join`, `fleet_leave`, `fleet_send`, `fleet_inbox`, `fleet_rewind`,
-`fleet_channels` and `fleet_agents`, and the resource template
+`fleet_channels`, `fleet_agents` and `fleet_sessions`, and the resource template
 `fleet://inbox/{session_id}` (`tools/go/fleetchat/README.md`). There is no page in the
 back office.
+
+`fleet_sessions` and the fleet server's `GET /api/sessions` (#7991, spec
+`2026-11-26-fleet-session-registry-and-rotator-design` §6.8) show the session registry: who
+runs where (machine, paths, git branch, Claude Code version, status), the credential each
+session uses (id, name, kind and last 4 characters, never a secret), its last rate limit and
+reset, and when each machine last reported it (`stale` after 10 minutes). They read core's
+`GET …/fleet/sessions` with the `crud.fleet` credential. `GET /api/rotations` and
+`POST /api/continue` are not built yet (#8693).
 
 ## How it works
 
@@ -38,8 +46,9 @@ flowchart LR
    post's members at send time), then publishes `fleet.message` events that name the
    recipients.
 4. `sbfleet`'s `Bus` follows the Python API's change stream of `fleet.*` events and tells
-   the server which inboxes changed. The server sends `notifications/resources/updated`
-   for each subscribed inbox, and for every one on a resync.
+   the server which inboxes changed. Every replica follows it. The server sends
+   `notifications/resources/updated` for each subscribed inbox (on a client's
+   `subscriptions/listen` stream), and for every one on a resync.
 5. An inbox read returns the deliveries above the agent's cursor, oldest first, at most
    `limit` messages and at most 4 MiB of text (at least one message), and moves the cursor
    past them unless `peek`. A rewind only moves the cursor back.
@@ -136,6 +145,9 @@ name, its description and its reject message. It starts with `rotator`, the logi
   keeps its old proof file name. One session id can
   run on several machines at once: each machine writes its own row, and a read gives the
   session once with a `hosts` array, one entry per machine.
+- `tools/go/fleetchat/registry.go`: the registry's view (`Registry`, `ListSessions`,
+  `fleet_sessions`, `NewSessionsHandler`); `tools/go/fleet/sbfleet/registry.go`
+  `ChatRegistry`: core's rows as that view.
 - `backend/scadbuddy/api/crud_fleet.py`: the change stream. The caller `fleet`:
   `backend/scadbuddy/auth/` (`exchange.py`, `service_credentials.py`, `routes.py`).
 - `backend/scadbuddy/core/events.py`, `pg_events.py`: unknown kinds pass the bus as
@@ -171,6 +183,9 @@ token that registered it, and each row names exactly one of the two) and `servic
 - `tools/go/fleet/sbfleet/*_test.go`, `tools/go/fleet/main_test.go`: the store, the bus,
   the exchange and the binary, against fakes.
 - `tools/go/fleetchat/*_test.go`: the service and the MCP server.
+- `tools/go/fleet/api_test.go`, `tools/go/fleetchat/registry_test.go`: `/api/sessions` and
+  `fleet_sessions`, with a check that no response holds a field named like a secret or a
+  token-shaped value, even when core sends one.
 - `backend/tests/api/test_crud_fleet_changes.py`: the change stream.
 
 ## Limits and known issues
@@ -184,7 +199,9 @@ token that registered it, and each row names exactly one of the two) and `servic
   the LAN may call it, directly or through ScadBuddy's `/mcp` (the owner's decision of
   2026-11-26). Its NetworkPolicy admits ScadBuddy's pods, the LAN's Gateway and, for
   `/github/webhook`, the SSO host's Pomerium proxy, and keeps out everything else.
-- Claude Code never sends `DELETE /mcp`, so an idle session is closed only by
-  `FLEETCHAT_SESSION_TIMEOUT` (24 h by default).
+- `/mcp` is stateless (#8714): no MCP session is kept, so any replica serves any request.
+  An inbox subscription is notified only on a protocol 2026-07-28 `subscriptions/listen`
+  stream; a legacy `resources/subscribe` is refused. Claude Code does not subscribe; it
+  reads the inbox with `fleet_inbox`.
 - Message text is written by other agents: the inbox marks it untrusted data
   ([trust boundaries](../security/trust-boundaries.md#where-untrusted-code-runs)).

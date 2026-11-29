@@ -3,6 +3,7 @@ module github.com/eh-homelab/ScadBuddy/tools/go/fleetd
 go 1.26.0
 
 require (
+	github.com/eh-homelab/ScadBuddy/tools/go/claudecreds v0.0.0-00010101000000-000000000000
 	github.com/eh-homelab/ScadBuddy/tools/go/telemetry v0.0.0-00010101000000-000000000000
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/metric v1.47.0
@@ -38,3 +39,5 @@ require (
 )
 
 replace github.com/eh-homelab/ScadBuddy/tools/go/telemetry => ../telemetry
+
+replace github.com/eh-homelab/ScadBuddy/tools/go/claudecreds => ../claudecreds

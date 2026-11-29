@@ -13,16 +13,21 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/telemetry"
 )
 
-// The device path (#8244): a paired device holds this socket with its device token
-// (Authorization: Bearer sbdev_…) to hear its calls. The token is checked in every auth
-// mode, before the gate, so a revoked or expired one is refused even where the host runs
-// observe. A device follows only its own topic, device:<id>. Its socket closes with
+// The device path (#8244): a paired device holds the socket at DevicePath with its device
+// token (Authorization: Bearer sbdev_…) to hear its calls. Only devices use that path, and
+// only it may be public away from home: Path stays behind the SSO host's login. On
+// DevicePath the token is checked in every auth mode, never by the gate, so a handshake with
+// no token, with a person's credential, or with a revoked or expired token is refused even
+// where the host runs observe or off. Path refuses a device token. A device follows its own
+// topic, device:<id>, and the task topics tasks and task:<id> while device_task_answers and
+// its own tasks_enabled are on (#8574); any other topic is refused. Its socket closes with
 // SignedOut on device.revoked for it, and when its token is no longer live (read at each
 // keepalive and at each resync).
 //
 // A person's page follows device:call:<id> for a call of a device it owns, to see the
 // call's events. Device events are opaque to Python's model (no typed kind), so the topics
-// and the frame's data are the event's own fields.
+// and the frame's data are the event's own fields. A device may also follow the task topics
+// tasks and task:<id> while it may answer tasks (#8574): their task.changed frames are ids only.
 
 // DeviceTokens is the devices area as the socket uses it (devices.Store).
 type DeviceTokens interface {
@@ -34,7 +39,13 @@ type DeviceTokens interface {
 	Live(ctx context.Context, authorization string) (string, bool, error)
 	// CallVisible says whether principal may follow the call's events.
 	CallVisible(ctx context.Context, call, principal string) bool
+	// TasksVisible says whether the device may follow the task topics now (#8574): the
+	// setting device_task_answers and the device's own switch.
+	TasksVisible(ctx context.Context, device string) bool
 }
+
+// DevicePath is the socket's route for a paired device.
+const DevicePath = "/api/v1/devices/ws"
 
 const (
 	devicePrefix = "sbdev_"
@@ -55,21 +66,30 @@ func deviceBearer(r *http.Request) bool {
 	return strings.EqualFold(scheme, "bearer") && strings.HasPrefix(strings.TrimSpace(token), devicePrefix)
 }
 
-// openDevice serves a device's handshake: its token first, in every mode.
+// openDevice serves a handshake on DevicePath: a live device token first, in every mode.
 func (s *Socket) openDevice(w http.ResponseWriter, r *http.Request) {
-	telemetry.SetRoute(r.Context(), Path)
+	telemetry.SetRoute(r.Context(), DevicePath)
 	if s.Devices == nil {
 		refuse(w)
+		return
+	}
+	if !deviceBearer(r) {
+		unauthorized(w)
 		return
 	}
 	authorization := r.Header.Get("Authorization")
 	id, err := s.Devices.DeviceOf(r.Context(), authorization)
 	if err != nil {
-		w.Header().Set("Content-Length", "0")
-		w.WriteHeader(http.StatusUnauthorized)
+		unauthorized(w)
 		return
 	}
 	s.accepted(w, r, caller{device: id, authorization: authorization})
+}
+
+// unauthorized refuses a handshake with 401 and no body.
+func unauthorized(w http.ResponseWriter) {
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusUnauthorized)
 }
 
 // deviceEvent says whether e is a devices area event: opaque, of namespace device.
@@ -115,11 +135,27 @@ func (x *session) deviceLive(ctx context.Context) bool {
 	return ok && id == x.who.device
 }
 
-// topicAllowed says whether this socket may follow t: a device its own topic only; a person
+// taskTopic says whether t is one of the task topics a device may follow (#8574): the list
+// of every task, or one task. Never a place's list: a device's own places filter its reads.
+func taskTopic(t bus.Value) bool {
+	return t.Kind == 's' && (t.Str == "tasks" || strings.HasPrefix(t.Str, "task:") && ValidTopic(t))
+}
+
+// topicAllowed says whether this socket may follow t: a device its own topic and, while it
+// may answer tasks, the task topics; a person
 // the realtime topics, and the topic of a call whose device it owns or that it made.
 func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 	if x.who.device != "" {
-		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device
+		if t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device {
+			return true
+		}
+		if !taskTopic(t) {
+			return false
+		}
+		// Read at each subscribe: a setting turned off refuses the next one.
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return x.s.Devices.TasksVisible(ctx, x.who.device)
 	}
 	if t.Kind == 's' && callTopic.MatchString(t.Str) {
 		if x.s.Devices == nil {
@@ -138,7 +174,7 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 // another person's call tells nothing (devices TestCheckOfAnotherCallTellsNothing).
 func (x *session) topicShaped(t bus.Value) bool {
 	if x.who.device != "" {
-		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device
+		return t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device || taskTopic(t)
 	}
 	return ValidTopic(t) || t.Kind == 's' && callTopic.MatchString(t.Str)
 }
