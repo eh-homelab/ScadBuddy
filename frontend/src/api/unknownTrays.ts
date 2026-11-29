@@ -43,6 +43,11 @@ export interface UnknownSpoolTray {
    * as it is: never parse it into a `Date`, which keeps milliseconds only (a false `tray_changed`).
    */
   seen_at: string
+  /**
+   * #8758: the report gave the tray a tag (its `tag_uid` or `tray_uuid`). A tray with none offers
+   * "Read the tag again". An older core leaves it out, read as no tag.
+   */
+  tag_read?: boolean
   candidates: UnknownSpoolCandidate[]
 }
 
