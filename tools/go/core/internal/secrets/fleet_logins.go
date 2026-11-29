@@ -126,11 +126,6 @@ const leaseTTL = "24 hours"
 // leaseFree is a row no machine holds now: never leased, released, or its lease ended.
 const leaseFree = "(leased_to IS NULL OR lease_expires_at IS NULL OR lease_expires_at <= now())"
 
-// leasedBy is whether the row (alias c) has a live lease to the machine the parameter names.
-func leasedBy(param string) string {
-	return "COALESCE(c.leased_to = " + param + " AND c.lease_expires_at > now(), false)"
-}
-
 // useLive is a shared use (alias u) that has not ended: its machine sent a registry PUT
 // (fleet_machines.last_seen; fleetd sends one every 5 minutes) or made a call on the use in the
 // last 15 minutes.
@@ -185,8 +180,7 @@ func (h holding) names(id string, epoch *int64) bool {
 // disabled, not cooling down, no login of its account cooling down, sealed under the current
 // KEK): a free one (held by no machine, an ended lease is free, and in no live shared use) is
 // leased to the dir; else the dir shares the one fewest other dirs hold, with no lease (mode
-// shared, a fleet_login_uses row), never one its machine leases in another dir (#8611). So a
-// machine holds a row as a lease or as shared uses, never both. With none it answers recovers_at, the soonest one is usable
+// shared, a fleet_login_uses row). With none it answers recovers_at, the soonest one is usable
 // again, or null when none recovers on its own. With holds_sha256 (an adoption: the dir already
 // holds a login, and this is the SHA-256 of its refresh token), see adopt: it never reveals.
 func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
@@ -308,17 +302,15 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				return err
 			}
 			if got == nil {
-				// No login is free: share a working one. Never one this machine leases in another
-				// dir (#8611): a machine holds a row as a lease or as uses, never both, so POST
-				// /events may tell them apart by machine. One no machine leases comes first, since
-				// a shared use writes back only to a row with no live lease (leased-elsewhere);
-				// then by priority, then the one fewest other dirs hold. FOR SHARE waits for a
-				// lease being taken of it now, and keeps a free pick from leasing it.
+				// No login is free: share a working one. One no machine leases comes first, since a
+				// shared use writes back only to a row with no live lease (leased-elsewhere); then
+				// by priority, then the one fewest other dirs hold. FOR SHARE waits for a lease
+				// being taken of it now, and keeps a free pick from leasing it.
 				mode = "shared"
 				if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
-					WHERE `+usable+` AND c.id <> ALL($3::text[]) AND NOT `+leasedBy("$4")+`
+					WHERE `+usable+` AND c.id <> ALL($3::text[])
 					ORDER BY (CASE WHEN `+leaseFree+` THEN 0 ELSE 1 END), priority, `+holders+`, id
-					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip, machine); err != nil {
+					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip); err != nil {
 					return err
 				}
 			}
@@ -435,9 +427,7 @@ func holdings(ctx context.Context, tx pgx.Tx, machine, dir string) ([]holding, e
 // adopt takes a fleet login for a dir that already holds one (owner's security rule, 2026-11-28:
 // an adoption never reveals). holds is the SHA-256 of the refresh token the dir holds. Core opens
 // each fleet login that is not disabled and takes the one whose stored refresh token has that
-// hash: a lease when it is free, else a shared use. No match is 409 not-held; a match the machine
-// leases in another dir is 409 leased-by-this-machine (a machine never shares a row it leases,
-// #8611). A dir that already
+// hash: a lease when it is free, else a shared use. No match is 409 not-held. A dir that already
 // holds a lease or use is answered that one. The caller answers no login.
 func adopt(ctx context.Context, tx pgx.Tx, r *http.Request, kek *seal.KEK, machine, dir, holds string,
 	held []holding) (string, *row, error) {
@@ -476,17 +466,10 @@ func adopt(ctx context.Context, tx pgx.Tx, r *http.Request, kek *seal.KEK, machi
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM ai_credentials WHERE id = $1 FOR UPDATE`, match.ID); err != nil {
 		return "", nil, err
 	}
-	var free, leasedHere bool
-	if err := tx.QueryRow(ctx, `SELECT `+leaseFree+` AND NOT `+usedNow+`, `+leasedBy("$2")+` FROM ai_credentials c
-		WHERE c.id = $1`, match.ID, machine).Scan(&free, &leasedHere); err != nil {
+	var free bool
+	if err := tx.QueryRow(ctx, `SELECT `+leaseFree+` AND NOT `+usedNow+` FROM ai_credentials c
+		WHERE c.id = $1`, match.ID).Scan(&free); err != nil {
 		return "", nil, err
-	}
-	if leasedHere {
-		// The machine leases the row in another dir: it is never also given a shared use of it
-		// (#8611), so POST /events may tell a lease from a use by machine.
-		return "", nil, httpx.WithReason(http.StatusConflict,
-			"this machine leases that login in another config dir: release that lease, or lease without holds_sha256",
-			"leased-by-this-machine")
 	}
 	mode := "shared"
 	if free {
@@ -984,16 +967,18 @@ var fleetKinds = map[string]string{
 // (a live shared use). A rate limit cools every other login of the row's account too, by the
 // same later-wins rule: from a shared use too, since a usage limit is the account's. A shared
 // use's permanent failure disables the row only from the stored login (else 409 stale-copy).
-// The body names no config dir: the lease or use is read per machine. That is right because a
-// machine holds a row as a lease or as shared uses, never both (lease and adopt never give a
-// machine a use of a row it leases, nor a lease of a row it uses; #8611).
+// A machine may lease a row in one config dir and share it in another (#8611), so the body
+// names its config_dir: that dir's lease takes the lease rules, its live use the shared rules,
+// and neither is 409 not-leased. Without config_dir (an older fleetd) a machine with any live
+// use of the row takes the shared rules, even if it also leases it: that fails closed.
 func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "machine_id", "entry_uuid", "session_id", "credential_id", "epoch",
-		"kind", "reason", "until", "reset_source", "holds_sha256")
+		"kind", "reason", "until", "reset_source", "holds_sha256", "config_dir")
 	if err != nil {
 		return nil, err
 	}
 	machine := readMachine(b)
+	dir := b.OptText("config_dir", 1, 4096, absolutePath)
 	entry := b.UUID("entry_uuid")
 	session := b.OptUUID("session_id")
 	id := b.Text("credential_id", 1, credentialIDMax)
@@ -1048,10 +1033,12 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 			rowEpoch     int64
 			account      *string
 		)
-		err := tx.QueryRow(ctx, `SELECT COALESCE(lease_expires_at > now() AND leased_to = $2, false),
+		// With config_dir ($3) only that dir's lease or use counts; without it, the machine's.
+		err := tx.QueryRow(ctx, `SELECT COALESCE(lease_expires_at > now() AND leased_to = $2
+				AND ($3::text IS NULL OR lease_dir = $3), false),
 			EXISTS (SELECT 1 FROM fleet_login_uses u WHERE u.credential_id = c.id AND u.machine_id = $2
-				AND `+useLive+`), epoch, account_uuid
-			FROM ai_credentials c WHERE id = $1 AND `+fleetLogin+` FOR UPDATE`, id, machine).Scan(
+				AND ($3::text IS NULL OR u.config_dir = $3) AND `+useLive+`), epoch, account_uuid
+			FROM ai_credentials c WHERE id = $1 AND `+fleetLogin+` FOR UPDATE`, id, machine, dir).Scan(
 			&leases, &uses, &rowEpoch, &account)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return unknownLogin()
@@ -1064,7 +1051,7 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 				"the machine neither leases nor uses that login, so it records no event on it", "not-leased")
 		}
 		if _, err := tx.Exec(ctx, `UPDATE fleet_login_uses SET last_seen = now() WHERE credential_id = $1
-			AND machine_id = $2`, id, machine); err != nil {
+			AND machine_id = $2 AND ($3::text IS NULL OR config_dir = $3)`, id, machine, dir); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO fleet_credential_events (entry_uuid, machine_id, session_id,
@@ -1077,10 +1064,11 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 			out.Duplicate = true
 			return nil
 		}
-		if kind == "permanent" && !leases {
+		if kind == "permanent" && uses {
 			// A shared use's permanent failure disables the row only from the stored login: the
 			// row's current epoch, and holds_sha256 the stored refresh token's SHA-256. A stale
-			// copy (another machine refreshed the login since) is recorded, and disables nothing.
+			// copy (another dir refreshed the login since) is recorded, and disables nothing. A
+			// use wins over the same machine's lease when no config_dir names the dir (#8611).
 			fresh := epoch == rowEpoch && holdsSHA != nil
 			if fresh {
 				was, err := s.storedLogin(ctx, tx, id)

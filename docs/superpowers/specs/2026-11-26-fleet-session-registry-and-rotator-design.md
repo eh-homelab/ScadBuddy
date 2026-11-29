@@ -236,7 +236,7 @@ to a working one. a lease should be optional"):
   recovers_at}`. First it prefers a free usable login: scope `fleet` or `both`, not disabled, not
   cooling down (nor its account), no live lease, and no live shared use. That is an exclusive
   lease as before, `mode: "lease"`. Else it picks a usable login that other dirs lease or use,
-  but not one the same machine leases (one no machine leases first, then priority, then fewest
+  the same machine's other dirs too (one no machine leases first, then priority, then fewest
   holders), with no lease: `mode:
   "shared"`, `shared: {credential, epoch, login}`, a `fleet_login_uses` row (machine, dir,
   credential, since, last_seen) and the audit `fleet.reveal-shared`. Else `mode: null` and
@@ -261,14 +261,16 @@ to a working one. a lease should be optional"):
 - `POST /leases` with `holds_sha256` adopts a dir that already holds a login: the SHA-256 of
   its refresh token, never the token. Core takes the row whose stored refresh token has that
   hash, leased when free, else shared, cooling down or not, and answers no login: an adoption
-  never reveals. No match is 409 `not-held`, and fleetd leaves the dir alone. A match the same
-  machine leases in another dir is 409 `leased-by-this-machine`. Asked again, a
+  never reveals. No match is 409 `not-held`, and fleetd leaves the dir alone. Asked again, a
   held row that is disabled or cooling down is answered with no login and its `recovers_at`,
   so an adopted cooling row is not revealed until it is usable (#8611).
-- A machine holds a row as a lease or as shared uses, never both (#8611): a row in a live shared
-  use is not free to lease, and the shared pick and an adoption skip a row the machine leases.
-- `POST /events` takes an event for a login the machine leases or uses. It names no config
-  dir, so core reads the lease or the use by machine; the rule above makes that exact. Cooldowns stay
+- A machine may lease a row in one config dir and share it in another (#8611): a lease is
+  optional, so a machine with more dirs than free logins gets a shared use for each extra dir.
+- `POST /events` takes an event for a login the machine leases or uses, with an optional
+  `config_dir`. With it, core decides by that dir: the dir's live lease of the row takes the
+  lease rules, its live shared use the shared rules, and neither is 409 `not-leased`. Without it
+  (an older fleetd), a machine with any live shared use of the row takes the shared rules, even
+  if it also leases the row (fail closed); else the lease rules. Cooldowns stay
   account-wide: a shared use's `rate_limit` cools the account too. A shared use's `permanent`
   disables the row only when its `epoch` is the row's current one and its `holds_sha256` is the
   stored refresh token's hash; otherwise it is recorded and answered 409 `stale-copy`.
