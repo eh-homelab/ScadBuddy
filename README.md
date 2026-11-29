@@ -2756,12 +2756,12 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   `camera-relay`, `auth/exchange.py` `SERVICE_ACCOUNTS`). A Service on port 8554 (RTSP)
   for the recorders. It is the only part that holds printers' access codes, in memory only;
   it gives them to MediaMTX through the control API, never through a file.
-- **`scadbuddy-camera-recorder`.** Two replicas with pod anti-affinity, so one node's loss
-  leaves the standby. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
+- **`scadbuddy-camera-recorder`.** Three replicas with pod anti-affinity, so one node's loss
+  leaves the standbys. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
   readiness probe below and `minReadySeconds: 30`, and keep a PodDisruptionBudget with
-  `minAvailable: 1`: the standby holds what the index has not reached, so one pod down leaves
-  no gap. Without the readiness probe, Kubernetes counts a new recorder available at once and
-  stops the other one before the new one holds any video. ServiceAccount `scadbuddy-camera` (CRUD caller
+  `maxUnavailable: 1`: each standby holds what the index has not reached, so one pod down
+  leaves no gap. Without the readiness probe, Kubernetes counts a new recorder available at
+  once and stops another one before the new one holds any video. ServiceAccount `scadbuddy-camera` (CRUD caller
   `camera`). Both containers mount one `emptyDir` at `/segments` with `sizeLimit` =
   `SCADBUDDY_CAMERA_DISK_MAX_BYTES` + 25% (2.5 GiB for the default 2 GiB): the recorder's cap
   counts finished segments only, and MediaMTX writes one open segment per printer beside
@@ -2795,11 +2795,16 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   (`MTX_AUTHINTERNALUSERS_0_*`), the recorder controllers and the edge controller
   (`SCADBUDDY_CAMERA_RELAY_READ_USER`/`_PASS`). It allows reading the relay's paths over
   RTSP and nothing else.
-- **`scadbuddy-camera-edge` (live view, #7330).** One replica, strategy `Recreate`. It pulls
+- **`scadbuddy-camera-edge` (live view, #7330).** Several pods, each with its own MediaMTX
+  (#8713; eh-homelab/clusters runs a StatefulSet of three). It pulls
   from the relay only while someone watches, and serves WebRTC (WHEP) on 8889 and LL-HLS on
   8888 to the API's proxy. Browsers never reach its HTTP ports: `GET`/`POST`/`PATCH`/`DELETE`
   `/api/v1/camera/live/{printer_id}/…` on the API's origin forwards each call
-  (`api/camera.py`). ServiceAccount `scadbuddy-camera-edge` (CRUD caller `camera`,
+  (`api/camera.py`). A WHEP or HLS session lives on one pod, so the proxy sends every request
+  of one printer to one pod: the first of `edge_order` (rendezvous hashing over the pod
+  indexes, alike on every API pod), else the next one when it does not connect. A WHEP
+  session's URL names its pod (`…/whep/e<index>-<session>`). A pod's loss costs its viewers
+  one restart of the player on the printer's next pod. ServiceAccount `scadbuddy-camera-edge` (CRUD caller `camera`,
   `auth/exchange.py` `SERVICE_ACCOUNTS`). Its controller (`python -m scadbuddy.camera.edge`)
   puts one on-demand path per recorded printer in its MediaMTX
   (`source: rtsp://<read user>@<relay>/<printer id>`, `sourceOnDemand: true`,
@@ -2824,17 +2829,23 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   - `MTX_WEBRTCADDITIONALHOSTS`: the host name or address a browser can reach on UDP 8189
     (a comma list). WebRTC media does not pass the API. Without a reachable address the
     player falls back to LL-HLS after 6 s ([MediaMTX WebRTC](https://mediamtx.org/docs/features/webrtc-specific-features)).
+    Each pod needs an address of its own: MediaMTX knows only its own ICE sessions, so a
+    browser's UDP that reaches another pod is dropped. In eh-homelab/clusters each pod has a
+    LoadBalancer Service of its own, and names it from its `apps.kubernetes.io/pod-index`
+    label.
   - The API's four variables (all needed for `camera_live`; with one unset, the live
     routes whose own URL, or the user or password, is unset answer 503 `camera-edge-unset`, and
     `camera_live` is false, so the dialog keeps the MJPEG view):
-    `SCADBUDDY_CAMERA_EDGE_WHEP_URL` (the edge Service on 8889),
-    `SCADBUDDY_CAMERA_EDGE_HLS_URL` (on 8888), `SCADBUDDY_CAMERA_EDGE_READ_USER` and
+    `SCADBUDDY_CAMERA_EDGE_WHEP_URL` (each edge pod on 8889, a comma list),
+    `SCADBUDDY_CAMERA_EDGE_HLS_URL` (each on 8888, the same pods in the same order; the API
+    refuses to start when the two lists differ in length), `SCADBUDDY_CAMERA_EDGE_READ_USER` and
     `SCADBUDDY_CAMERA_EDGE_READ_PASS` (the edge read secret). They are bootstrap fields;
     the Settings view shows the password as `set`, never its value.
   - Lifetime of a pull (measured 2026-11-25, v1.21.4, by the real-MediaMTX e2e): the edge
     config sets `hlsMuxerCloseAfter: 10s`. The relay's reader of the edge is gone about
     50 s after the last HLS request (48.5 s measured; 69.2 s with the default 60 s). All
-    viewers of a printer share one pull from the relay, and the printer sees no extra client.
+    viewers of a printer share one pull from the relay (they reach one edge pod), and the
+    printer sees no extra client.
 - **No database and no key.** All three controllers refuse to start when
   `SCADBUDDY_DATABASE_URL`, `PGPASSWORD`, `PGPASSFILE`, `SCADBUDDY_SECRET_KEY_FILE` or
   `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` is set (exit 2, #5295; `camera/settings.py`).

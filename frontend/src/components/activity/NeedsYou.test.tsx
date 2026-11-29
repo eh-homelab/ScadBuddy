@@ -68,7 +68,7 @@ describe('NeedsYouSection (#6399)', () => {
     // Another client links the tray: the next read no longer lists it.
     server.use(http.get('/api/v1/filament/unknown-trays', () => HttpResponse.json({ trays: [], made_from_tags: [] })))
     window.dispatchEvent(new Event('focus'))
-    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent('This tray is not waiting any more.'))
+    expect(await within(dialog).findByText(/This tray is not waiting any more./)).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Unknown spool' })).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Close dialog' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())

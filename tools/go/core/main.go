@@ -55,6 +55,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/history"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/activities"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
@@ -267,6 +268,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
 		record := activities.Record(pool, tel.Meter())
+		// The kinds' cached tracking and life_basis come from the code's catalog, which a
+		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
+		// logged, and core serves on.
+		go refreshKinds(ctx, func(ctx context.Context) (int, error) {
+			return store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
+		})
 		stopWorkers = append(stopWorkers, startWorker(ctx, "inventory", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.InventoryQueue, worker.Options{
 				Interceptors: []interceptor.WorkerInterceptor{record},
@@ -301,6 +308,50 @@ func namesArea(areas, area string) bool {
 		}
 	}
 	return false
+}
+
+// refreshTries is how many times refreshKinds runs the refresh before it gives up.
+const refreshTries = 5
+
+// refreshRetry is how long refreshKinds waits after the first failed try. Each next wait
+// is twice the one before.
+var refreshRetry = time.Second
+
+// refreshKinds runs refresh, the start-time refresh of the kinds' cached tracking and
+// life_basis (#8731), and tries again after a failure, at most refreshTries times (#8743).
+// A failure at start can be transient: a pool that is not ready yet, or a deadlock victim of
+// a concurrent write. Each line names the tries and the time since the first try, so a slow
+// or failed refresh shows in the log. A try that succeeds is logged even when ctx ended
+// just after it, since the refresh committed. When ctx ends (core stops) after a failed try
+// or during a wait, it stops and logs nothing: a cancelled try is no failure of the refresh.
+func refreshKinds(ctx context.Context, refresh func(context.Context) (int, error)) {
+	start := time.Now()
+	wait := refreshRetry
+	for try := 1; ; try++ {
+		changed, err := refresh(ctx)
+		elapsed := time.Since(start).String()
+		if err == nil {
+			slog.Info("the kinds' tracking and life_basis are refreshed",
+				"changed", changed, "tries", try, "elapsed", elapsed)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if try == refreshTries {
+			slog.Error("the kinds' tracking and life_basis were not refreshed",
+				"error", err.Error(), "tries", try, "elapsed", elapsed)
+			return
+		}
+		slog.Warn("the kinds' tracking and life_basis refresh failed; it runs again",
+			"error", err.Error(), "try", try, "wait", wait.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // workerRetry is how long the worker waits before it asks Temporal again.
@@ -453,8 +504,8 @@ type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Pub
 
 // publicPackages are the packages with public areas.
 // Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
-// adds its routes itself.
-var publicPackages = []publicAreas{scan.PublicAreas, devices.Routes}
+// adds its routes itself. Nor is area devices: its task answers go to Python (next).
+var publicPackages = []publicAreas{scan.PublicAreas}
 
 // mirrorBlobs is the blob store as area package-mirrors calls it (packages.Blobs): a
 // publish to a key that names a blob is packages.ErrStale.
@@ -625,6 +676,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// Naming label-printing twice mounts it once.
 	labelsMounted := false
 	devicesNamed := false
+	// Naming fleet-files twice mounts it once.
+	transcriptsMounted := false
 	for name := range strings.SplitSeq(areas, ",") {
 		switch name = strings.TrimSpace(name); name {
 		case "":
@@ -646,6 +699,23 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
+		case fleet.FilesArea:
+			// fleetd's session files and their readers (#8612), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. The writes take the machine's
+			// fleet token too, as the registry's do; the reads take a transcripts token.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if transcriptsMounted {
+				break
+			}
+			transcriptsMounted = true
+			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
+			for _, p := range tr.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case blobstore.Area:
 			// A shared area (#7958): any caller whose scopes hold crud.blobs.
 			if keys == nil {
@@ -715,8 +785,22 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			streamOf()
 			socket = true
 		case devices.Area:
+			if devicesNamed {
+				break
+			}
 			devicesNamed = true
-			mountPublic(name)
+			// A device's task answer and photo go on to Python as its owner (#8574).
+			env := lookupEnv
+			if env == nil {
+				env = os.LookupEnv
+			}
+			store := devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)
+			store.Upstream = next
+			store.Decode = scanCodes
+			for _, p := range store.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case unknowntrays.Area, unknowntrays.Read:
 			// Its CRUD route is the print worker's, not the agent's (areaPackages mounts on
 			// the agent), so it has a case of its own.
@@ -763,6 +847,16 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		return sock, nil
 	}
 	return handler, nil
+}
+
+// scanCodes is the code texts a photo holds, for a device's task scan (devices.Store.Decode).
+func scanCodes(ctx context.Context, body []byte) ([]string, string) {
+	found, failure := scan.Codes(ctx, body)
+	texts := make([]string, 0, len(found))
+	for _, c := range found {
+		texts = append(texts, c.Text)
+	}
+	return texts, failure
 }
 
 // publicFront serves a request from the public routes only where its path is canonical and

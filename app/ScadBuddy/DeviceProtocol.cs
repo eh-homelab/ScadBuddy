@@ -127,6 +127,27 @@ public static class DeviceProtocol
 	/// <summary>The heartbeat's body: whether the app is in front, the only time core sends it an NFC call.</summary>
 	public static string Heartbeat(bool foreground) => new JsonObject { ["foreground"] = foreground }.ToJsonString();
 
+	/// <summary>
+	/// A foreground beat accepted this long ago or longer may have left core's front_at stale:
+	/// core lists open calls only while front_at is under 75 s old (OnlineWindow). This is under
+	/// 75 s by a margin, and over the 30 s between beats, so a regular beat reads nothing.
+	/// </summary>
+	public static readonly TimeSpan FrontStaleAfter = TimeSpan.FromSeconds(60);
+
+	/// <summary>
+	/// Whether a heartbeat's answer starts a read of the open calls. Core lists the open calls
+	/// only to a device in front (front_at, #8624). The socket's <c>subscribed</c> (on a resume,
+	/// or a reconnect after the network dropped) can come before the next foreground beat, and
+	/// its read then gets an empty list. So an accepted (2xx) foreground beat reads again when
+	/// core may have seen the device behind before it: no foreground beat was accepted on this
+	/// link yet, the last accepted beat was behind, or the last accepted foreground beat is
+	/// <see cref="FrontStaleAfter"/> old or older (failed beats between do not count).
+	/// <paramref name="sinceLastFront"/> is the time since the last accepted beat when it was a
+	/// foreground one, else null.
+	/// </summary>
+	public static bool CatchUpAfterBeat(TimeSpan? sinceLastFront, bool foreground, int status) =>
+		status is >= 200 and < 300 && foreground && (sinceLastFront is not { } since || since >= FrontStaleAfter);
+
 	static readonly string[] TaskStates = ["open", "answered", "cancelled", "expired"];
 
 	/// <summary>
@@ -143,6 +164,11 @@ public static class DeviceProtocol
 			var type = o?["type"]?.GetValue<string>();
 			if (type == "ping") return Frame.Ping;
 			if (type == "resync") return Frame.Resync;
+			// The answer that names the device's own topic: the socket now hears its calls, so
+			// the app reads the calls sent before it (#8263). A "tasks" answer is not one.
+			if (type == "subscribed")
+				return o!["topics"] is JsonArray topics && topics.Any(t => t is JsonValue v && v.TryGetValue<string>(out var s) && s == "device:" + deviceId)
+					? Frame.Subscribed : Frame.Ignored;
 			if (type != "event" || o!["data"] is not JsonObject data) return Frame.Ignored;
 			var kind = o["kind"]?.GetValue<string>();
 			if (kind == "task.changed")
@@ -156,10 +182,7 @@ public static class DeviceProtocol
 			if (data["device"]?.GetValue<string>() != deviceId || call is null || !Uuid.IsMatch(call)) return Frame.Ignored;
 			if (kind is "device.call_done" or "device.call_failed") return new CallEnded(call);
 			if (kind != "device.call_requested") return Frame.Ignored;
-			var method = data["method"]?.GetValue<string>();
-			if (method is null || !Methods.Contains(method)) return Frame.Ignored;
-			if (data["args"] is not JsonObject args || !TryTime(data["deadline"]?.GetValue<string>(), out var deadline)) return Frame.Ignored;
-			return new CallRequest(call, method, (JsonObject)args.DeepClone(), deadline);
+			return RequestOf(data, deviceId) ?? Frame.Ignored;
 		}
 		catch (InvalidOperationException)
 		{
@@ -167,6 +190,85 @@ public static class DeviceProtocol
 			return Frame.Ignored;
 		}
 	}
+
+	/// <summary>
+	/// A device.call_requested's fields (<c>call</c>, <c>device</c>, <c>method</c>, <c>args</c>,
+	/// <c>deadline</c>) as a call for this device, or null when they are not one.
+	/// </summary>
+	static CallRequest? RequestOf(JsonObject data, string deviceId)
+	{
+		var call = data["call"]?.GetValue<string>();
+		if (data["device"]?.GetValue<string>() != deviceId || call is null || !Uuid.IsMatch(call)) return null;
+		var method = data["method"]?.GetValue<string>();
+		if (method is null || !Methods.Contains(method)) return null;
+		if (data["args"] is not JsonObject args || !TryTime(data["deadline"]?.GetValue<string>(), out var deadline)) return null;
+		return new CallRequest(call, method, (JsonObject)args.DeepClone(), deadline);
+	}
+
+	/// <summary>
+	/// The device route that lists its open calls: sent, not ended, before their deadline, the
+	/// first sent first (core's devices <c>openCalls</c>, #8263).
+	/// </summary>
+	public const string OpenCallsPath = "/api/v1/devices/calls/open";
+
+	/// <summary>
+	/// The calls of an open-calls answer (<c>{"calls": [...]}</c>), in its order, or null when the
+	/// answer is not one. An item that is not a call for this device is left out, as a frame would be.
+	/// </summary>
+	public static List<CallRequest>? OpenCallsOf(string answer, string deviceId)
+	{
+		try
+		{
+			if (JsonNode.Parse(answer) is not JsonObject o || o["calls"] is not JsonArray calls) return null;
+			var found = new List<CallRequest>();
+			foreach (var item in calls)
+			{
+				try
+				{
+					if (item is JsonObject data && RequestOf(data, deviceId) is { } call) found.Add(call);
+				}
+				catch (InvalidOperationException)
+				{
+					// A field of another JSON type: this item only is left out.
+				}
+			}
+			return found;
+		}
+		catch (JsonException)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>How many times the app reads the open calls before it waits for the next trigger.</summary>
+	public const int CatchUpTries = 5;
+
+	/// <summary>What the app does with an answer of the open-calls route.</summary>
+	public enum CatchUpStep { Use, Retry, Ended, GiveUp }
+
+	/// <summary>
+	/// The next step after try <paramref name="attempt"/> (from 0) of the open-calls read.
+	/// <paramref name="status"/> is the HTTP status, or null when no answer came (offline, a
+	/// timeout). A 401 ends the pairing, as on the socket and the heartbeat. No answer, 408, 429
+	/// and 5xx are tried again, at most <see cref="CatchUpTries"/> times in all. Any other answer
+	/// (a 404 from a core without the route) is given up: the socket still brings new calls.
+	/// <paramref name="parsed"/> says whether a 2xx answer's body was a list of calls.
+	/// </summary>
+	public static CatchUpStep CatchUpStepOf(int? status, bool parsed, int attempt)
+	{
+		if (status is >= 200 and < 300)
+		{
+			// A body that is not a list of calls (a proxy's page) is tried again.
+			if (parsed) return CatchUpStep.Use;
+		}
+		else if (status == 401) return CatchUpStep.Ended;
+		else if (status is not (null or 408 or 429 or >= 500)) return CatchUpStep.GiveUp;
+		return attempt + 1 < CatchUpTries ? CatchUpStep.Retry : CatchUpStep.GiveUp;
+	}
+
+	/// <summary>The wait after failed try <paramref name="attempt"/> (from 0): 1 s, 2 s, 4 s, 8 s, then at most 15 s.</summary>
+	public static TimeSpan CatchUpWait(int attempt) =>
+		TimeSpan.FromSeconds(Math.Min(15, 1 << Math.Clamp(attempt, 0, 4)));
 
 	static bool TryTime(string? text, out DateTimeOffset at) =>
 		DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out at);
@@ -368,6 +470,39 @@ public static class DeviceProtocol
 	static string Cut(string text, int max) => text.Length <= max ? text : text[..max];
 }
 
+/// <summary>
+/// One read of the open calls at a time, per socket: a request while a read runs makes that
+/// read run once more when it ends, so a resync during a read is never lost and the reads do
+/// not pile up.
+/// </summary>
+public sealed class CatchUpGate
+{
+	readonly object gate = new();
+	bool running, again;
+
+	/// <summary>True when the caller starts a read now; false when one runs, which then reads once more.</summary>
+	public bool Request()
+	{
+		lock (gate)
+		{
+			if (running) { again = true; return false; }
+			running = true;
+			return true;
+		}
+	}
+
+	/// <summary>The read ended: true when it reads again (a request came during it); false frees the gate.</summary>
+	public bool Next()
+	{
+		lock (gate)
+		{
+			if (again) { again = false; return true; }
+			running = false;
+			return false;
+		}
+	}
+}
+
 /// <summary>A pairing: the origin it belongs to, the device's id, its token and its hard cap.</summary>
 public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt);
 
@@ -377,10 +512,14 @@ public abstract record Frame
 	public static readonly Frame Ignored = new IgnoredFrame();
 	public static readonly Frame Ping = new PingFrame();
 	public static readonly Frame Resync = new ResyncFrame();
+	public static readonly Frame Subscribed = new SubscribedFrame();
 }
 
 /// <summary>Core lost track of what the socket follows: the device reads its state again.</summary>
 public sealed record ResyncFrame : Frame;
+
+/// <summary>Core follows the device's own topic for this socket: the device reads its open calls.</summary>
+public sealed record SubscribedFrame : Frame;
 
 /// <summary>task.changed: a task the device may follow moved to <paramref name="State"/>.</summary>
 public sealed record TaskChange(string TaskId, string State) : Frame;

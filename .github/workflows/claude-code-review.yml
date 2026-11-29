@@ -300,9 +300,10 @@ jobs:
           # Read-only tools plus `Bash(gh:*)`, which is what lets the review
           # post its own comment now that tag mode is unavailable. No build or
           # test tooling: this job reviews, it does not run the suite — ci.yml
-          # already did, on the same SHA.
+          # already did, on the same SHA. `opus` is Claude Code's alias for the
+          # newest Opus model, so the review moves to a new Opus with no edit here.
           claude_args: |
-            --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "claude-opus-5-5"
+            --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "opus"
 
           # Grant the action's GitHub App token actions: read so it installs the
           # github_ci MCP server for CI status checks (mirrors the job permission).
@@ -314,9 +315,10 @@ jobs:
           # `permissions.deny` in `settings` always beats --allowedTools, so it
           # holds regardless of what a future claude_args change might add.
           # Auto-fixing is not lost: rendered manifests and generated runners are
-          # already fixed up by their own App-token jobs, and anything else the
-          # review finds is meant to land as a human commit or a `pr-feedback`
-          # issue (that is precisely what the merge gate below measures).
+          # already fixed up by their own App-token jobs, the gate below sends
+          # Docs and comments items and `mechanical` Blocking findings to
+          # review-remediate.yml, and the rest lands as a human commit or a
+          # `pr-feedback` issue (that is what the merge gate below measures).
           settings: |
             {
               "permissions": {
@@ -357,17 +359,34 @@ jobs:
             denials of `for`/`sed` commands ended the review with no summary,
             #6570).
 
-            Review this pull request for ScadBuddy — a self-hosted OpenSCAD
-            customizer that reproduces MakerWorld's Parametric Model Maker
-            inside Bambuddy. One container: a Python 3.12 / FastAPI backend that
-            shells out to `openscad`, a React 19 + Vite frontend it serves as a
-            static bundle, and `.scad` models. No database; models and outputs
-            are files on a PVC.
+            Review this pull request for ScadBuddy, a self-hosted OpenSCAD
+            customizer that sends multi-colour 3MFs to printers. Bambuddy is an
+            optional integration, not a core dependency. The parts:
+            - The CRUD API (Python 3.12 / FastAPI in `backend/`, moving route by
+              route to Go in `tools/go/core`, which shares the API's database
+              role while the move lasts). It is the only service with SQL
+              access to Postgres.
+            - Workers on Temporal: render, print and projects (Python
+              activities) and Rust workers in `workers/rust`, plus the other Go
+              CLIs in `tools/go`. They reach data only through the CRUD API's
+              routes, with service credentials.
+            - The agent service (`agent/`, TypeScript, Claude Agent SDK) and
+              `agent-durable/` (Python).
+            - A React 19 + Vite frontend (`frontend/`), and an Android app
+              (`app/`, .NET MAUI).
+            - Bytes (renders, 3MFs, images) are in the blob store; Postgres holds
+              state only.
 
-            **Read `docs/superpowers/specs/2026-09-22-scadbuddy-design.md` first**
-            and treat it as the contract. Its §3 "Verified facts" were measured
-            against one specific OpenSCAD build; a change that contradicts a
-            measured fact is a finding, not a preference.
+            **Read the root `CLAUDE.md`, and the `CLAUDE.md` of each area this
+            diff touches, first.** Their rules are repo rules: a change that
+            breaks one is a finding. **Then read
+            `docs/superpowers/specs/2026-09-22-scadbuddy-design.md`** and treat
+            it as the contract. Its §3 "Verified facts" were measured against
+            one specific OpenSCAD build; a change that contradicts a measured
+            fact is a finding, not a preference. Where the spec and the code on
+            `main` disagree, the code wins: `docs/architecture/README.md` "Drift
+            from specs" lists the known cases, and code that matches a listed
+            drift is not a finding.
 
             Focus on these areas:
 
@@ -396,7 +415,37 @@ jobs:
                  Bambuddy's pre-slice check reads that and ignores `paint_color`
                  (§3). `Metadata/slice_info.config` must NOT be written.
 
-            4. **Dockerfile and CI**
+            4. **Go (`tools/go`) and Rust (`workers/rust`)**
+               - Errors are returned or handled, never dropped; a context is
+                 passed down and its cancellation is honoured.
+               - A route that has both a Python and a Go copy behaves the same in
+                 both: a change to one copy that the other lacks is a finding.
+
+            5. **Temporal workflows**
+               - Workflow code is deterministic: no wall clock, randomness,
+                 network or file I/O outside activities. A change to a running
+                 workflow's command sequence needs a version gate or a replay
+                 history that proves it is safe.
+               - Activities are idempotent under retry: a retried activity must
+                 not write twice or lose an earlier attempt's result.
+               - Transient external failures are retried, not given one attempt.
+
+            6. **Data and trust boundaries** (root `CLAUDE.md`)
+               - Only the CRUD service (the API and `tools/go/core`) has SQL
+                 access. A new database client, a
+                 read or write of another service's tables, or a cross grant is
+                 a finding. So is untrusted code (template Python, `openscad`,
+                 agent tools, plugin code) in a pod that holds a database secret.
+               - New data that crosses services goes through a CRUD route that
+                 requires a service credential.
+               - A migration is a NEW file. Editing, renaming or removing a
+                 merged migration is a finding.
+               - Images move as blobs and `{name, mediaType}` pointers, never as
+                 base64 inside JSON, text or prompts.
+               - `backend/openapi.json` and both `schema.d.ts` files are never
+                 committed.
+
+            7. **Dockerfile and CI**
                - Layer order still lets the dependency layers cache.
                - Nothing runs as root in the shipped stage.
                - CI runs on GitHub-hosted `ubuntu-latest`, deliberately: this repo
@@ -412,26 +461,29 @@ jobs:
                - Every `run:` block is `bash -e`, so a no-match `grep` ABORTS the
                  step. Any grep in a change gate needs `|| true`.
 
-            5. **Secrets and Bambuddy integration**
-               - The Bambuddy API key stays server-side; it must never reach a
-                 browser payload or a log line (§7).
+            8. **Secrets**
+               - API keys, service credentials and S3 keys stay server-side. They
+                 must never reach a browser payload or a log line (§7).
                - No hardcoded credentials, hosts or tokens.
 
-            6. **Tests**
+            9. **Tests**
                - Integration tests that need a real `openscad` are marked
                  `requires_openscad`; unit tests must not silently depend on the
                  binary being present.
                - A test that stubs the very call under test proves nothing — say
                  so when you see one.
 
-            7. **Shell scripts**
+            10. **Shell scripts**
                - ShellCheck compliance, `set -euo pipefail`, quoted expansions.
 
-            8. **Feedback Standards: classify every finding**
-               Every finding is either **Blocking** or **Non-blocking**. Only
-               Blocking findings gate the merge or become `pr-feedback` issues,
-               so classify deliberately — a Blocking finding must be worth
-               stopping the merge for.
+            11. **Feedback Standards: classify every finding**
+               Every finding goes in one of three sections: **Blocking**,
+               **Docs and comments**, or **Non-blocking**. Only Blocking
+               findings gate the merge, so classify deliberately: a Blocking
+               finding must be worth stopping the merge for. A Docs and comments
+               finding does not gate. The merge gate sends it to an agent that
+               pushes the fix to this branch. Anything still open at merge is
+               filed as a `pr-feedback` issue.
 
                **Blocking** — only these:
                - Correctness bugs a caller or user can actually hit.
@@ -446,23 +498,49 @@ jobs:
                  repo rules enumerated above.
                - A missing test ONLY when this PR adds or changes behaviour and
                  NO test exercises that behaviour at all.
-               - Accuracy: a comment, docstring, doc, README or CLAUDE.md
+
+               End each Blocking finding with a line that says what kind of fix
+               it needs, exactly one of:
+               - `**Fix kind:** mechanical`: one obvious fix that you can state
+                 in full, local to the files the finding names, with no choice
+                 between designs (a missing guard, a wrong constant, a missing
+                 test for the stated behaviour). An agent applies it.
+               - `**Fix kind:** decision`: the fix needs a design, security or
+                 product choice, or touches code beyond the named files. A
+                 person decides it.
+
+               **Docs and comments** — accuracy, and nothing else:
+               - A comment, docstring, doc, README or CLAUDE.md
                  statement that is false *because of this diff*. Two shapes, both
-                 Blocking: text this diff ADDS that does not match the code or
+                 in this section: text this diff ADDS that does not match the code or
                  config it describes (a diagram that says "reads" where the grant
                  also writes), and text this diff LEAVES that still describes what
                  it changed (a comment above a changed limit that quotes the old
-                 total). Put it in the original PR, not a follow-up: that is the
-                 cheapest time to fix it. Blocking only when the correct text
-                 is unambiguous. This is about a false claim, never phrasing:
-                 wording, tone and style stay out of Blocking. The claim is the
+                 total). Raise it only when the correct text is unambiguous. A
+                 statement whose correct text needs a decision (the code or the
+                 doc could be the wrong one) is a Blocking finding with
+                 `**Fix kind:** decision`. This is about a false claim, never
+                 phrasing: wording, tone and style stay out. The claim is the
                  unit, not the line: before you raise one, grep the repo for
                  every copy of it (other comments, other files, docs, CLAUDE.md),
                  including in lines this diff does not change, and list every
                  copy in that one finding. A copy found only on a later push
                  costs the author another full round. Raise each such claim once;
                  when the author has fixed it, do not grade the wording of the
-                 fix on a later push.
+                 fix on a later push. Give each one the file and line, the false
+                 text and the exact replacement text, so an agent can apply it
+                 with no other context. Plans in `docs/superpowers/plans/`
+                 record what was planned on their date: a copy in a plan that
+                 this diff does not add or change is not a finding, and you do
+                 not list it.
+
+               - Text this diff ADDS that breaks the root `CLAUDE.md` "Writing
+                 docs and comments" rules, even when it is true today: a count of
+                 things that change, a line number outside a dated plan or spec,
+                 an "only"/"every"/"never" claim no named check enforces, or
+                 history in a comment ("previously", "this PR"). Give the
+                 rewrite that keeps the meaning. Lines this diff does not add
+                 are out of scope for this rule.
 
                **Non-blocking** — judgment calls only: extra edge-case tests for
                branches beyond the change's core behaviour, naming, refactors,
@@ -511,29 +589,40 @@ jobs:
                costs the author a full extra round. Before you post, go through
                the diff a second time: every function it changes, every caller
                of a changed signature or contract, and every sentence it adds.
+               For every file, function, route, setting or table the diff
+               renames, moves or deletes, grep docs, comments and every
+               `CLAUDE.md` for the old name, and list every stale copy under
+               `## Docs and comments` in this pass.
                On a re-review, the whole diff is in scope, not only the new
                commits. If you raise a Blocking finding on code the last review
                already saw, say so in one clause ("missed in the last review"),
                so the author knows their new commits did not cause it.
 
-               Every finding, in either section, must be clearly actionable.
+               Every finding, in any section, must be clearly actionable.
                When unsure whether something is Blocking, ask whether merging
-               as-is would let a user, the data, or the gate actually be hurt,
-               or leave a statement this diff made false; if not, it is
-               Non-blocking.
+               as-is would let a user, the data, or the gate actually be hurt;
+               if not, it is Non-blocking. A statement this diff made false
+               goes under `## Docs and comments`.
 
             ## Output
 
             Write your review as a single Markdown document with exactly these
-            two sections, in this order, each present even when empty (write
+            three sections, in this order, each present even when empty (write
             `None.` under an empty one):
 
                 ## Blocking
+                ## Docs and comments
                 ## Non-blocking
 
             Under `## Blocking`, give each finding a short title, the file and
-            line, the problem and the fix. Under `## Non-blocking`, one line per
-            finding. Do not put findings anywhere else in the document. The
+            line, the problem, the fix and its `**Fix kind:**` line. Under
+            `## Docs and comments`, one bullet per false claim: the file and
+            line, the false text and the replacement text. Under
+            `## Non-blocking`, one line per finding. Do not put findings
+            anywhere else in the document. List
+            defects only: never write what you checked or found correct, in any
+            section. An empty section holds only `None.`, and a verification
+            note under `## Blocking` reads as a finding to the merge gate. The
             optional `Unverified:` line goes directly after `## Non-blocking`.
             **The last line of that document MUST be exactly this HTML comment,
             copied verbatim:**
@@ -577,7 +666,9 @@ jobs:
             this branch — those tools are denied and attempting them only wastes the run.
             A push from this job would make the PR head bot-authored, which gates every
             required check behind manual workflow approval and blocks the PR entirely.
-            Report what should change; a human makes the change.
+            Report what should change. The merge gate sends Docs and comments items and
+            `mechanical` Blocking findings to a separate fixing job; a person makes the
+            rest.
 
       # ── Why the step failed, in Claude's own words ─────────────────────────
       # Without this the ONLY thing a failed run says is "result is_error:true"
@@ -764,7 +855,7 @@ jobs:
           # Same tools, model and deny list as the review step: this is the same
           # reviewer continuing, not a new one with more reach.
           claude_args: |
-            --resume ${{ steps.review.outputs.session_id }} --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "claude-opus-5-5"
+            --resume ${{ steps.review.outputs.session_id }} --allowedTools "Read,Glob,Grep,LS,Bash(git:*),Bash(gh:*),Bash(shellcheck:*),Bash(jq:*),Bash(yq:*)" --model "opus"
           additional_permissions: |
             actions: read
           settings: |
@@ -866,8 +957,8 @@ jobs:
           # closed with no verdict. Must match the review step's allowed_bots.
           allowed_bots: "*"
           claude_args: |
-            --allowedTools "Read,Glob,Grep,LS,Bash(gh:*),Bash(jq:*)" --model "claude-sonnet-5-5"
-            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"outstanding_findings":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"severity":{"type":"string"}},"required":["title"]}},"addressed_count":{"type":"integer"},"non_blocking_count":{"type":"integer"},"reason":{"type":"string"}},"required":["verdict","reason"]}'
+            --allowedTools "Read,Glob,Grep,LS,Bash(gh:*),Bash(jq:*)" --model "sonnet"
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"outstanding_findings":{"type":"array","items":{"type":"object","properties":{"title":{"type":"string"},"severity":{"type":"string"},"fix_kind":{"type":"string","enum":["mechanical","decision"]}},"required":["title","fix_kind"]}},"addressed_count":{"type":"integer"},"docs_count":{"type":"integer"},"non_blocking_count":{"type":"integer"},"reason":{"type":"string"}},"required":["verdict","reason","docs_count"]}'
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.inputs.pr_number }}
@@ -899,9 +990,11 @@ jobs:
                - Also read review bodies:
                  `gh api --paginate repos/${{ github.repository }}/pulls/${{ github.event.inputs.pr_number }}/reviews`.
             2. Extract the actionable findings from that summary. ONLY findings under its
-               `## Blocking` section are actionable. Findings under `## Non-blocking` never
-               fail the gate and need no `pr-feedback` issue — ignore them entirely and do
-               not list them in `outstanding_findings`. If the summary has no `## Blocking`
+               `## Blocking` section are actionable. Findings under `## Docs and comments`
+               and `## Non-blocking` never fail the gate and need no `pr-feedback` issue
+               now: do not list them in `outstanding_findings`. Count the bullets under
+               `## Docs and comments` (0 when it is `None.` or absent) as `docs_count`;
+               the gate sends those to an agent that fixes them. If the summary has no `## Blocking`
                section (an older-format review), treat a finding as actionable only if it
                is a correctness bug, security issue, data-loss / crash-consistency gap,
                CI / merge-gate integrity problem, verified-fact / spec §3 violation, or a
@@ -926,7 +1019,9 @@ jobs:
               not substitute for one, however recent or however thorough it looks.
 
             Return the structured result: `verdict`, `outstanding_findings` (the untracked
-            Blocking findings only, each a short `title` + `severity`), `addressed_count`
+            Blocking findings only, each a short `title`, `severity`, and `fix_kind`: the
+            finding's own `**Fix kind:**` line, `mechanical` or `decision`; when the
+            finding has no such line, `decision`), `docs_count`, `addressed_count`
             (Blocking findings tracked by an issue), `non_blocking_count` (how many
             Non-blocking findings the summary lists, for the log only), and a one-paragraph
             `reason`.
@@ -1062,6 +1157,9 @@ jobs:
       # merge gate. Note which token that step uses and why — the App token used
       # for the comment cannot do this; see the step's own comment.
       statuses: write
+      # actions: write so the gate can dispatch review-remediate.yml, which
+      # applies the review's Docs and comments and mechanical Blocking fixes.
+      actions: write
     steps:
       # Root cause of the original 403 ("Resource not accessible by integration"):
       # org policy caps the default GITHUB_TOKEN's issue-comment write, regardless of
@@ -1140,6 +1238,10 @@ jobs:
           REVIEW_ERROR: ${{ needs.claude-review-run.outputs.review_error }}
           GATE_ERROR: ${{ needs.claude-review-run.outputs.gate_error }}
           GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          # Dispatches review-remediate.yml. A workflow_dispatch from
+          # GITHUB_TOKEN does start the run (dispatch is the one event that
+          # token may trigger), and the job grants it actions: write.
+          DISPATCH_TOKEN: ${{ github.token }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.inputs.pr_number }}
@@ -1302,38 +1404,76 @@ jobs:
 
           VERDICT="$(printf '%s' "$VERDICT_JSON" | jq -r '.verdict')"
           REASON="$(printf '%s' "$VERDICT_JSON" | jq -r '.reason // ""')"
-          FINDINGS="$(printf '%s' "$VERDICT_JSON" | jq -r '.outstanding_findings[]? | "- [\(.severity // "?")] \(.title)"' || true)"
+          FINDINGS="$(printf '%s' "$VERDICT_JSON" | jq -r '.outstanding_findings[]? | "- [\(.severity // "?")] [\(.fix_kind // "decision")] \(.title)"' || true)"
+          DOCS_COUNT="$(printf '%s' "$VERDICT_JSON" | jq -r '.docs_count // 0')"
+          MECHANICAL="$(printf '%s' "$VERDICT_JSON" | jq -r '[.outstanding_findings[]? | select(.fix_kind == "mechanical")] | length')"
+          DECISION="$(printf '%s' "$VERDICT_JSON" | jq -r '[.outstanding_findings[]? | select(.fix_kind != "mechanical")] | length')"
 
           echo "Verdict: $VERDICT"
           echo "Reason:  $REASON"
+          echo "Docs and comments findings: $DOCS_COUNT; mechanical Blocking: $MECHANICAL; decision Blocking: $DECISION"
           echo "Outstanding findings:"
           printf '%s\n' "$FINDINGS" | sed 's/^/  /' || true
 
-          if [ "$VERDICT" = "pass" ]; then
-            echo "All blocking review findings are addressed (fixed in branch or tracked in a pr-feedback issue). Merge gate passes."
-            pass "All blocking review findings are addressed (fixed in this branch or tracked in a \`pr-feedback\` issue). Non-blocking findings do not gate the merge."
+          # ── Route the findings (#8757) ──────────────────────────────────────
+          # Docs and comments findings never gate. They, and Blocking findings
+          # the review marked `mechanical`, go to review-remediate.yml, which
+          # applies them on this branch and pushes with the App token, so CI and
+          # a new review run on the fix. That workflow re-checks the PR (open,
+          # same repo, head still this SHA) and caps its own pushes per PR.
+          # Blocking findings that need a decision get `needs-human`. Each part is
+          # best-effort: a failure here warns and never changes the verdict.
+          pr_meta="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json state,isCrossRepository \
+            --jq '"\(.state) \(.isCrossRepository)"' 2>/dev/null || true)"
+          ROUTED=""
+          if [ "$DOCS_COUNT" -gt 0 ] || [ "$MECHANICAL" -gt 0 ]; then
+            if [ "$pr_meta" != "OPEN false" ]; then
+              echo "No remediation run: the PR is not an open same-repo PR (${pr_meta:-unknown})."
+            elif GH_TOKEN="$DISPATCH_TOKEN" gh workflow run review-remediate.yml --repo "$REPO" --ref main \
+                -f pr_number="$PR_NUMBER" -f head_sha="$HEAD_SHA"; then
+              echo "Dispatched review-remediate.yml for ${HEAD_SHA}."
+              ROUTED="An agent is applying the review's fixes (${DOCS_COUNT} docs and comments, ${MECHANICAL} mechanical) to this branch; its push starts a new review."
+            else
+              echo "::warning::Could not dispatch review-remediate.yml; the fixes are filed at merge instead."
+            fi
+          fi
+          if [ "$DECISION" -gt 0 ] && [ "${pr_meta%% *}" = "OPEN" ]; then
+            gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label needs-human >/dev/null \
+              || echo "::warning::Could not add the needs-human label."
           fi
 
           # A PR merged before its review finished can no longer take a fix on
-          # its branch, so file the findings instead of waiting for someone to
-          # apply the label by hand. The label must be applied with the App
-          # token: a label added by GITHUB_TOKEN does not trigger
-          # pr-follow-up-issues.yml. Only when the classifier named outstanding
-          # BLOCKING findings: those are all it lists, and pr-follow-up-issues.yml
-          # files only Blocking findings, so a label with none would file nothing.
+          # its branch, and pr-follow-up-issues.yml's run at merge saw an older
+          # review. So file what this review left open: apply the label that
+          # starts it. The label must be applied with the App token: a label
+          # added by GITHUB_TOKEN does not trigger pr-follow-up-issues.yml.
+          NB_COUNT="$(printf '%s' "$VERDICT_JSON" | jq -r '.non_blocking_count // 0')"
           merged_at="$(gh pr view "$PR_NUMBER" --repo "$REPO" --json mergedAt --jq '.mergedAt // empty' 2>/dev/null || true)"
-          if [ -n "$merged_at" ] && [ -n "$FINDINGS" ]; then
+          LABELLED=""
+          if [ -n "$merged_at" ] && { [ -n "$FINDINGS" ] || [ "$DOCS_COUNT" -gt 0 ] || [ "$NB_COUNT" -gt 0 ]; }; then
             [ -n "${APP_TOKEN:-}" ] || echo "::warning::No App token; the label below will not trigger pr-follow-up-issues.yml."
             if gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label claude-make-follow-up-issues >/dev/null; then
               echo "PR was merged at ${merged_at}; applied 'claude-make-follow-up-issues' to file the outstanding findings."
-              fail "This PR was merged before its blocking review findings were addressed, so the \`claude-make-follow-up-issues\` label was applied automatically to file them as \`pr-feedback\` issues.
+              LABELLED=yes
+            else
+              echo "::warning::PR is merged but applying 'claude-make-follow-up-issues' failed; apply it by hand."
+            fi
+          fi
+
+          if [ "$VERDICT" = "pass" ]; then
+            echo "All blocking review findings are addressed (fixed in branch or tracked in a pr-feedback issue). Merge gate passes."
+            pass "All blocking review findings are addressed (fixed in this branch or tracked in a \`pr-feedback\` issue). Docs and comments and Non-blocking findings do not gate the merge; what is still open at merge is filed as one \`pr-feedback\` issue.${ROUTED:+
+
+          $ROUTED}"
+          fi
+
+          if [ -n "$LABELLED" ]; then
+            fail "This PR was merged before its blocking review findings were addressed, so the \`claude-make-follow-up-issues\` label was applied automatically to file them as \`pr-feedback\` issues.
 
           **Why:** ${REASON:-_no reason provided_}
 
           **Outstanding findings**
           ${FINDINGS:-_none listed_}"
-            fi
-            echo "::warning::PR is merged but applying 'claude-make-follow-up-issues' failed; apply it by hand."
           fi
 
           echo "::error::Merge gate failed: blocking review findings are neither fixed in this branch nor tracked in a pr-feedback issue. Push a fix, or apply the 'claude-make-follow-up-issues' label to file them — the gate re-evaluates on the next dispatch."
@@ -1344,7 +1484,9 @@ jobs:
           **Outstanding findings**
           ${FINDINGS:-_none listed_}
 
-          Push a fix, or apply the \`claude-make-follow-up-issues\` label to file them as \`pr-feedback\` issues. Non-blocking findings in the review do not gate the merge; the label files them too only when a person applies it."
+          Findings marked \`decision\` need a person: push a fix, or apply the \`claude-make-follow-up-issues\` label to file them as \`pr-feedback\` issues. Docs and comments and Non-blocking findings do not gate the merge.${ROUTED:+
+
+          $ROUTED}"
 
       # ── THIS is the merge gate ──────────────────────────────────────────────
       #

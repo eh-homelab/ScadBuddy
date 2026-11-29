@@ -781,15 +781,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   Bambuddy), and `native` is refused when the run would not go over the LAN
   (`LAN_PATH_REFUSAL`). Every reader that takes the request passes it: the dialog's
   checks (`dialog_route` `asked`), the background and quote slices (`slice_route`
-  `asked`, `SliceQuoteRequest.path`) and the analyzers (`AnalysisRequest.path`). A
-  native run refuses a request whose own `options` ask a calibration value the LAN start
-  cannot honour (`options.lan_calibration_refusal`, 422): it sends `flow_cali` false and no
-  field for the other three, so `flow_cali` `"off"` and `bed_levelling`/`nozzle_offset_cali`
-  `"auto"` pass (`LAN_CALIBRATIONS`), and any `vibration_cali` is refused. Its type is
-  `LAN_CALIBRATION_PROBLEM`, with `bambuddy_linked`; for a caller that is not the page
-  (`api/printing.py` `asked_by_api`; an order print's operation records it as `api`), on
-  a row that links a Bambuddy printer, the print route adds `LAN_CALIBRATION_API_HINT`,
-  which names `path` (#5602). An order print
+  `asked`, `SliceQuoteRequest.path`) and the analyzers (`AnalysisRequest.path`). The LAN
+  start sends all four calibrations (#8725, `printers/lan.py` `calibration_fields`, keys
+  from Bambuddy's `start_print`, cited there): the run's resolved options (the request's,
+  else the remembered choice), else Bambuddy's default (`options.lan_calibrations`: bed
+  levelling, flow dynamics and nozzle offset `auto`, vibration on), carried to `lan_print`
+  in `LanPrintInput.calibrations`. No route refuses a calibration. An order print
   with `path` `bambuddy` of a quote sliced over the LAN slices again (orders spec §5.4). A
   native run passes `client=None` (`bambuddy/client.py` `maybe_client`), reads printer
   state from the LAN report (`printers/reports.py`), and its filaments are the loaded
@@ -1247,8 +1244,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   read user `MTX_AUTHINTERNALUSERS_0_*`; the collector `ViewersCollector` reads MediaMTX's path
   list at each scrape into `scadbuddy_camera_viewers`, a `GaugeMetricFamily` that
   `lint-dashboard.sh` reads too; `EdgeSettings`) and
-  `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, two pods: leases,
-  upload before index, handover from the standby's buffer, the disk cap, the clock check
+  `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, three pods: leases,
+  upload before index, handover from a standby's buffer, the disk cap, the clock check
   against the API's `Date` header: uvicorn refreshes it once a second, so a sample is Date + 1 s
   against the middle of the call, ±1 s plus latency; the smallest of the last three samples more
   than 2 s off refuses the start with exit 2 (three samples at start), and later fails
@@ -1273,7 +1270,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `deploy/camera/`; the images are the Dockerfile's `camera-relay`, `camera-recorder` and
   `camera-edge`. The browser's side is `api/camera.py` (`GET /printers/{id}/camera`, `POST
   …/camera/reconnect`, the proxy `/camera/live/{printer_id}/whep` and `/hls/{name}`, which
-  adds the edge read user's Basic auth and forwards no browser header), set by
+  adds the edge read user's Basic auth and forwards no browser header; the two URLs are comma
+  lists, one per edge pod, `Settings.camera_edges`, and `edge_order` sends each printer to one
+  pod, #8713), set by
   `camera_edge_whep_url`, `camera_edge_hls_url`, `camera_edge_read_user` and
   `camera_edge_read_pass` (`Settings.camera_edge_ready()`: `PrinterNow.camera_live` is true only
   with all four); the player is `frontend/src/components/prints/LivePlayer.tsx`.
@@ -3374,6 +3373,22 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `clock_timestamp()` (`PaymentCredentials.now`), never a replica's clock. A reconnect
   clears it; Settings shows it
   (`components/settings/WebhookError.tsx`). No route, log, problem or audit row carries a secret.
+  Every delivery to a provider ScadBuddy offers is kept (#8675, `payments/deliveries.py`,
+  migration `…_payment_webhook_deliveries.sql`), whatever the route answered: a row of
+  `payment_webhook_deliveries` (provider, time, body length, the signature's verdict
+  `WebhookReceipt`, the answer, the event id and its `payment_events` row) and, as a `webhook`
+  blob held `(payment_webhook_delivery, <id>)`, the exact body and every header in order,
+  sealed under the KEK (`seal_secret_bytes`, AAD `payment_webhook_deliveries:<id>:<provider>`).
+  The row is written first, `pending`; a delivery whose signature did not hold is counted and
+  written under the provider's transaction lock, so at most `UNVERIFIED_PER_HOUR` of them keep
+  a body (`limited` past it). No KEK, the local store, a failed or slow put
+  (`STORE_TIMEOUT_S`), a 413 or a provider not connected keep the row with no payload and say
+  why (`payload_missing`); keeping never changes the answer. The activity sweep prunes rows
+  past the stored setting `payment_webhook_retention_days` (30) with their holds. `GET
+  /payments/webhook-deliveries`, `…/{id}` (the headers) and `…/{id}/body` (the bytes) are
+  gated in the handler: a person's own session, or an agent's when the stored setting
+  `payment_webhook_readers` (only a person changes it) is `people_and_agents`; else 403
+  `person_only`.
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by
