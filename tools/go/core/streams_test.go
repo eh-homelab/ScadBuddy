@@ -359,7 +359,7 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 
 	id := s.publish("model.updated", httpx.Field{Key: "slug", Value: "a"})
 	expect(t, sock.text(), `{"type":"event","id":"`+id+`","kind":"model.updated","topics":["models","model:a"],"data":{"slug":"a"}}`)
-	// Not followed: no frame. The next one shows nothing came between.
+	// Not followed when published: x may still reach the socket once, after fonts is followed (followFonts); no other frame comes between.
 	s.publish("font.installed", httpx.Field{Key: "family", Value: "x"})
 	followFonts(t, s, sock)
 
@@ -393,7 +393,7 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 }
 
 // followFonts follows fonts, with the last event heard in its ack, and reads the font event
-// that comes after it: no frame came for a topic not followed.
+// that comes after it, past at most one frame for the earlier "x" event: no other frame came between.
 func followFonts(t *testing.T, s *streamAPI, sock *ws) {
 	t.Helper()
 	// The earlier "x" event may still be in the socket's pump when fonts is followed: the pump
