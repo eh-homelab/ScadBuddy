@@ -34,6 +34,11 @@ def font_kinds(state: AppState) -> list[OperationKind]:
             "font_install",
             no_check,
             answered_as_routes(install_run),
+            # #8473: an install run again rewrites the same files, a family that resolves
+            # answers with no download, and the store's copy is kept under the family's
+            # key. A retry may repeat `FontInstalled`, which only tells open pages to read
+            # the fonts again.
+            run_attempts=3,
             queue="library",
             run_timeout=FONT_INSTALL_TIMEOUT,
             where="the installed fonts",
