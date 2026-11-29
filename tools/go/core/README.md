@@ -374,7 +374,7 @@ from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provid
 
 A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
 of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
-`FileMax`; a commit holds the object in memory), with its media type. The machine is not in the
+`FileMax`; a commit streams it through a spooled file, as area `blobs`' does), with its media type. The machine is not in the
 key, since a session moves: `fleet_session_files` keeps one row per session and path, with the
 machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
 (migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
@@ -439,12 +439,15 @@ sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessi
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
-hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`; no caller is granted that scope
-yet. Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
+hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
+scope (#8584, `auth/service_credentials.py` `SCOPES`): it stores its pieces and outputs here
+(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
 `{upload_id, url, headers, expires_at}`: the caller PUTs exactly the bytes to `url` with `headers`,
 then `POST /uploads/{upload_id}/commit` answers `{key, sha256, size}`, the blob indexed in
 `store_blobs` under its kind (again, the same answer). The kinds are an allowlist with a size each
-(`blobstore.UploadKinds`): only `tag_dump`, 64 KiB. Core's own `Put` also stores `scan_image`, 12 MiB
+(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output`, 256 MiB each
+(`uploadMax`: the commit spools a blob to a file under `/tmp`, at most 3 commits at once, inside
+core's 2 GiB `core-tmp`). Core's own `Put` also stores `scan_image`, 12 MiB
 (a code scan's photo, #8155: a 12 MP phone JPEG is 3 to 6 MiB and a phone's PNG screenshot under
 10 MiB, and `Put` holds the whole blob in memory), and a presigned upload refuses it
 (`kind_not_allowed`): `Put` reads a photo's type from its bytes, a presigned PUT reads none. Only `store_backend` `s3` takes uploads: core reads the store's settings as
@@ -456,12 +459,14 @@ goes to the upload's own staging object, `<prefix>/staging/<32 random hex>` (the
 staging form, `store/s3.py` `staging_key`), never to the content key. The commit holds the
 object's stage lock shared (`blob-object:s3:<sha256>`, a session lock on a connection of its own
 outside the pool, at most 3 at once, a slot waited for at most 10 s; 6 tries of 5 s, then 503
-`store_busy`, as `StageHold`). It reads the content object: one that is there is never written, as
+`store_busy`, as `StageHold`). Each of its reads streams and is hashed as it goes; none holds a blob
+in memory. It reads the content object: one that is there is never written, as
 `store/s3.py` `upload` does not, and one that is not the key's bytes is a 409
 `store_object_mismatch` (only a repair fixes it; Python's `_verified` answers 403 `ref_mismatch`), with nothing indexed (a row that named it stays as it was) and the staging
 object kept, so the commit goes through once the object is repaired. Otherwise it reads the staging
-object (at most the kind's limit), checks its size and SHA-256, and PUTs those verified bytes to the
-content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
+object into a temporary file (at most one byte past the upload's size; a file it cannot write, such as
+on a full `/tmp`, is 503 `store_busy`, the staging object kept), checks its size and SHA-256,
+and PUTs that file's verified bytes to the content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
 commit of the upload took it) sends it back to the content object. Then it writes the row as
 Python's `BlobIndex.put` does, with `verified_at`, as `mark_verified_in` sets it (`backend/tests/fixtures/blob-upload-vectors.json`,
 which both sides' tests check), and deletes the staging object. One left behind (no commit, or a PUT
@@ -801,7 +806,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
 | `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id). Nothing releases the hold yet (#8251). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
-| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule; today (`last_seen_at`) that rule always holds, because the request itself marks the device seen, so only a revoked device is filtered. It only reads. The app reads it after each `subscribed` for `device:<id>` and each `resync`, because the socket gives no replay |
+| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule (#8624): only a device not revoked whose `front_at` is under 75 s old gets its calls. A device behind (`front_at` null or older) gets an empty list, though the request itself moves its `last_seen_at`. It only reads. The app reads it after each `subscribed` for `device:<id>`, each `resync`, and each accepted foreground heartbeat after which core may have seen it behind before (no accepted foreground beat on that link, one behind, or the last accepted foreground beat a minute or more before), because the socket gives no replay |
 | `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error` |
 | `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks}` |
 | `GET /api/v1/devices/reads/{id}/blob` | as the read above | `?on_behalf_of=` for a delegate | the bytes, with their media type and `nosniff` (scriptless) |

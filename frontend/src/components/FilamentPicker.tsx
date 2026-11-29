@@ -398,6 +398,7 @@ function SlotFinder({
   const restoreRun = useRef(0)
   useEffect(() => {
     restoreRun.current += 1
+    setBusy(false)
     return () => {
       restoreRun.current += 1
     }

@@ -1,5 +1,5 @@
 import { RotateCwIcon } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, ApiError } from '../../api/client'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { useAsync } from '../../lib/useAsync'
@@ -23,17 +23,44 @@ import { Button } from '@/components/ui/button'
  * RFID reader (`refreshable`). It is off while the printer is out of touch, prints, or the AMS is
  * busy, and while an extruder is loaded (the route refuses a tag read then). It asks first, as
  * Settings does. After it, the AMS reads the tag; when a Bambu tag is read, capture names the
- * spool on the next report, and the tray leaves the list.
+ * spool on the next report, and the tray leaves the list. A tray with a tag asks for no AMS view.
+ * While the dialog is open, the view is read again every 10 s and when the tab shows again, so
+ * the line follows a loaded hotend or a print.
  */
 export function ReadTagAgain({ tray }: { tray: UnknownSpoolTray }) {
+  return tray.tag_read ? null : <ReadTagLine tray={tray} />
+}
+
+const REREAD_MS = 10_000
+
+function ReadTagLine({ tray }: { tray: UnknownSpoolTray }) {
   const ams = useAsync(() => api.printerAms(tray.printer_id), [tray.printer_id])
+  const again = useRef(ams.refresh)
+  useEffect(() => {
+    again.current = ams.refresh
+  })
+  useEffect(() => {
+    const read = () => again.current()
+    // A hidden tab reads nothing; `shown` catches up when the tab shows again.
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') read()
+    }, REREAD_MS)
+    const shown = () => {
+      if (document.visibilityState === 'visible') read()
+    }
+    document.addEventListener('visibilitychange', shown)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', shown)
+    }
+  }, [])
   const commands = usePrinterCommand(tray.printer_id)
   const [asking, setAsking] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ text: string; warn: boolean } | null>(null)
   const view = ams.data
   const slot = view?.units.find((u) => u.ams_id === tray.ams_id)?.slots.find((s) => s.tray_id === tray.tray_id)
-  if (tray.tag_read || !view || !slot?.refreshable) return null
+  if (!view || !slot?.refreshable) return null
 
   const anyLoaded = (view.tray_now != null && view.tray_now !== 255) || view.units.some((u) => u.slots.some((s) => s.loaded))
   const locked = busy || !view.connected || view.printing || view.ams_busy || anyLoaded

@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 
 from scadbuddy.api.filament import actor, nudge_after_write
 from scadbuddy.auth.component import CallerDep
-from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_label
+from scadbuddy.bambuddy.trays import EXTERNAL, occupied_trays, seen_trays, tray_label
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.idempotency import (
     MaybeIdempotencyKey,
@@ -95,14 +95,20 @@ async def _row(printers: PrintersDep, printer_id: str) -> PrinterRow:
     return row
 
 
-async def _tray(printers: PrintersDep, row: PrinterRow, ams_id: int, tray_id: int) -> SeenTray:
+async def _tray(
+    printers: PrintersDep, row: PrinterRow, ams_id: int, tray_id: int, *, typed: bool
+) -> SeenTray:
+    """The tray as ``row``'s latest report shows it filled. With ``typed`` (a spool made
+    from the tray needs its material), `seen_trays`; else `occupied_trays`, as capture
+    reads it, so a link takes an untyped tray too (#8668)."""
     report = await asyncio.to_thread(printers.reports.get, row.id)
     if report is None:
         raise ApiError(
             status.HTTP_409_CONFLICT,
             f"{row.name} has not reported its trays over the LAN yet",
         )
-    found = seen_trays(report_status(row, report, now=datetime.now(UTC)))
+    status_now = report_status(row, report, now=datetime.now(UTC))
+    found = seen_trays(status_now) if typed else occupied_trays(status_now)
     tray = next((t for t in found if (t.ams_id, t.tray_id) == (ams_id, tray_id)), None)
     if tray is None:
         raise ApiError(
@@ -137,7 +143,8 @@ def _written[T](printer_id: str, write: Callable[[], T]) -> T:
         "holds the tray until the tray's material or colour (alpha included) changes. An "
         "RFID tray's spool is the one its tag names; a tagged tray's tag is bound to the "
         "spool (one on no spool, or on an archived one, is taken), and a spool that held "
-        "another tag is rebound to the tray's. 404 for an unknown printer or spool; 409 "
+        "another tag is rebound to the tray's. A tray that holds a spool with no type set "
+        "is filled too (#8668). 404 for an unknown printer or spool; 409 "
         "when the printer has not reported the tray filled, the tray's tag is on another "
         "spool, or its two keys name two different tags. Writes ScadBuddy; while "
         "`filament_sync.tags` pushes (`sb_to_bb` or `two_way`), the spool refresh then pushes "
@@ -155,7 +162,7 @@ async def put_tray_spool(
 ) -> m.Spool:
     _known_slot(ams_id, tray_id)
     row = await _row(printers, printer_id)
-    tray = await _tray(printers, row, ams_id, tray_id)
+    tray = await _tray(printers, row, ams_id, tray_id, typed=False)
     who = actor(caller)
     return await asyncio.to_thread(
         _written,
@@ -235,7 +242,7 @@ async def new_tray_spool(
     if replay is not None:
         return JSONResponse(replay.body, status_code=replay.status)
     row = await _row(printers, printer_id)
-    tray = await _tray(printers, row, ams_id, tray_id)
+    tray = await _tray(printers, row, ams_id, tray_id, typed=True)
     printer = UUID(row.id)
 
     def write() -> Replay:

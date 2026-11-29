@@ -47,9 +47,9 @@ from scadbuddy.bambuddy.models import PrinterStatus
 from scadbuddy.bambuddy.trays import (
     EXTERNAL,
     loading_trays,
+    occupied_trays,
     place_label,
     seen_trays,
-    untyped_trays,
 )
 from scadbuddy.filament import ledger, prints, tags
 from scadbuddy.filament import models as m
@@ -177,13 +177,6 @@ def _status(row: PrinterRow, report: Mapping[str, Any], at: datetime) -> Printer
     )
 
 
-def _loaded(status: PrinterStatus) -> list[SeenTray]:
-    """The trays capture reads as loaded: `seen_trays`, and the trays with a spool that no
-    one set a type for (`untyped_trays`, #8661). A spool linked to an untyped tray stays in
-    it, and an untyped tray that no spool holds is an unknown tray."""
-    return [*seen_trays(status), *untyped_trays(status)]
-
-
 def touched(
     conn: Conn,
     printer_id: str,
@@ -207,7 +200,7 @@ def touched(
     }
     row = PrinterStore.read_on(conn, printer_id)
     if row is not None:
-        for seen in _loaded(_status(row, report, seen_at)):
+        for seen in occupied_trays(_status(row, report, seen_at)):
             holder, _ = FilamentInventory.holder_on(conn, UUID(printer_id), seen)
             if holder is not None:
                 found.add(holder)
@@ -422,7 +415,7 @@ def reconcile(
         return CaptureResult()
     printer = UUID(printer_id)
     status = _status(row, report, seen_at)
-    filled = {(t.ams_id, t.tray_id): t for t in _loaded(status)}
+    filled = {(t.ams_id, t.tray_id): t for t in occupied_trays(status)}
     loading = loading_trays(status)
     places, current, _ = _holders(conn, printer_id)
     LocationStore.hang_orphans_on(conn, printer)
@@ -602,7 +595,7 @@ def note_unknown(
         return UnknownTrayResult()
     printer = UUID(printer_id)
     status = _status(row, report, seen_at)
-    filled = {(t.ams_id, t.tray_id): t for t in _loaded(status)}
+    filled = {(t.ams_id, t.tray_id): t for t in occupied_trays(status)}
     loading = loading_trays(status)
     places, _, _ = _holders(conn, printer_id)
     units = {unit.id for unit in status.ams}
