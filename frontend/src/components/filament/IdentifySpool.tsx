@@ -13,6 +13,7 @@ import { reasonOf } from './identify/reason'
 import { SpoolScanWay } from './identify/SpoolScanWay'
 import { usable } from './identify/usable'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
@@ -287,6 +288,10 @@ const productOf = (spool: Spool) => [spool.names?.brand, spool.names?.material, 
  * the spools and both property reads have settled, one shown spool is named. That decision is made
  * once, and never after an edit of the box or a filter. A task's scan field opens it too, for a
  * read with no match (#8787, `flows/widgets/ScanField.tsx`).
+ *
+ * With `multiple` (#8756) each row is a checkbox and `selected` holds the ticked ids. A row past
+ * `max` is off unless ticked. The list calls `multiple.onChange`, never `onIdentified`, and
+ * names no spool by itself after a scan.
  */
 export function HandWay({
   onIdentified,
@@ -294,12 +299,14 @@ export function HandWay({
   fromScan = false,
   allowArchived = false,
   narrow,
+  multiple,
 }: {
   onIdentified: OnIdentified
   initialSearch?: string
   fromScan?: boolean
   allowArchived?: boolean
   narrow?: (spool: Spool) => boolean
+  multiple?: { selected: readonly string[]; max: number; onChange: (next: string[]) => void }
 }) {
   const [showArchived, setShowArchived] = useState(false)
   const [loaded, setSpools] = useState<Spool[] | null>(null)
@@ -396,21 +403,22 @@ export function HandWay({
   // A pick that the list read again does not hold (an archived spool, once "Show archived" is
   // off) is cleared. A spool restored since then is in the new list, so its pick stays.
   useEffect(() => {
-    if (picked === null || spools === null || spools.some((one) => one.id === picked)) return
+    if (multiple || picked === null || spools === null || spools.some((one) => one.id === picked)) return
     setPicked(null)
     onIdentified(null)
-  }, [spools, picked, onIdentified])
+  }, [spools, picked, onIdentified, multiple])
 
   const settled = (spools !== null || error !== null) && properties !== null && typeProperties !== null
   const looking = fromScan && !settled
   useEffect(() => {
     if (decided.current || !settled) return
     decided.current = true
+    if (multiple) return
     const only = found.length === 1 ? found[0]! : null
     if (!only) return
     setPicked(only.id)
     onIdentified(only)
-  }, [settled, found, onIdentified])
+  }, [settled, found, onIdentified, multiple])
 
   /** After an edit of the box or a filter, the scan names no spool by itself. */
   const edited = () => {
@@ -469,6 +477,24 @@ export function HandWay({
       <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
         {spools !== null && !looking && filtered && found.length > 0 ? `${found.length} of ${spools.length} spools match.` : ''}
       </p>
+      {multiple ? (
+        <div role="group" aria-label="Spools" className={`grid ${LIST_CLASS}`}>
+          {!looking &&
+            found.map((spool) => {
+              const on = multiple.selected.includes(spool.id)
+              const id = `${ids}-${spool.id}`
+              const next = on ? multiple.selected.filter((one) => one !== spool.id) : [...multiple.selected, spool.id]
+              return (
+                <SpoolRow
+                  key={spool.id}
+                  spool={spool}
+                  id={id}
+                  control={<Checkbox id={id} checked={on} disabled={!on && multiple.selected.length >= multiple.max} onCheckedChange={() => multiple.onChange(next)} />}
+                />
+              )
+            })}
+        </div>
+      ) : (
       <RadioGroup
         aria-label="Spools"
         value={picked ?? ''}
@@ -478,11 +504,12 @@ export function HandWay({
           setPicked(spool.id)
           onIdentified(spool)
         }}
-        className="@container max-h-72 gap-0.5 overflow-y-auto rounded-lg border p-1 sm:max-h-[min(55dvh,36rem)]"
+        className={LIST_CLASS}
       >
         {!looking &&
-          found.map((spool) => <SpoolRow key={spool.id} spool={spool} id={`${ids}-${spool.id}`} />)}
+          found.map((spool) => <SpoolRow key={spool.id} spool={spool} id={`${ids}-${spool.id}`} control={<RadioGroupItem value={spool.id} id={`${ids}-${spool.id}`} />} />)}
       </RadioGroup>
+      )}
       {pickedSpool && <SpoolDetails spool={pickedSpool} id={`${ids}-details`} open={open} onToggle={() => setOpen(!open)} />}
     </div>
   )
@@ -509,12 +536,14 @@ function FilterRow<V extends string>({
   )
 }
 
+const LIST_CLASS = '@container max-h-72 gap-0.5 overflow-y-auto rounded-lg border p-1 sm:max-h-[min(55dvh,36rem)]'
+
 /**
- * One spool of the list: the radio, its colour and its label. Only radios are in the group, so
+ * One spool of the list: its control (a radio, or a checkbox in a multi list), its colour and its label. Only radios are in the group, so
  * the list is one tab stop. In a list at least 32rem wide (`@lg`) the product, the grams and the
  * place stand in columns; in a narrower one they share a second line.
  */
-function SpoolRow({ spool, id }: { spool: Spool; id: string }) {
+function SpoolRow({ spool, id, control }: { spool: Spool; id: string; control: ReactNode }) {
   const rgba = spool.effective?.rgba ?? spool.rgba
   const label = spool.effective?.label_weight_g ?? spool.label_weight_g
   const product = productOf(spool)
@@ -525,7 +554,7 @@ function SpoolRow({ spool, id }: { spool: Spool; id: string }) {
   const shownProduct = colour ? product : ''
   return (
     <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 has-[[data-state=checked]]:bg-muted">
-      <RadioGroupItem value={spool.id} id={id} />
+      {control}
       <Label
         htmlFor={id}
         data-row="spool"
