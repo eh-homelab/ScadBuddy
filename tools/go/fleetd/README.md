@@ -131,12 +131,18 @@ fleetd version
    wait until core took its row in this run (step 3 or 4), unless core already holds a file
    of the session, so the first backfill sends no upload that core would answer 404
    `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
-   a minute. Core refuses a file for good with a 4xx that is not a 429 or a 409 `file-busy`.
+   a minute. Core refuses a file for good with a 4xx that is not a 429, a 409 `file-busy`, a
+   401 or a 403 about the credential. A 403 refuses for good only when it names the owner of
+   the session or the machine (`session-of-another-person`, `machine-of-another-person`,
+   `machine-of-a-proof`, `machine-of-unknown-owner`). A 401, and any other 403 (no reason,
+   `out_of_scope`, or `machine-of-another-proof` until core moves the machine to a new token),
+   is about the credential: fleetd tries the file again at the next pass.
    A 409 `file-busy` (core got no row lock or commit slot in time) is transient, as a 5xx and
    a 429 are: fleetd tries it again at once and at the next pass. A failed upload of an ended
    session's file is logged and tried at a next pass, or after 10 minutes when core refused
    it for good. A live file core refused for good is logged once and not read again until its
-   size, mtime or inode changes. Only a live file's failure that core did not refuse for good
+   size, mtime or inode changes, or until its session ends: then it waits the 10 minutes of an
+   ended file. Only a live file's failure that core did not refuse for good
    (or a failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes.
 
 Core's answers:

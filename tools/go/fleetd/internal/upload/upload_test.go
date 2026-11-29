@@ -30,6 +30,7 @@ type fakeCore struct {
 	unknown bool            // answer 404 unknown-session
 	off     bool            // answer 409 uploads-off
 	refuse  map[string]bool // paths to answer 422
+	deny    error           // the answer to every begin, when set
 	begins  int
 }
 
@@ -73,6 +74,9 @@ func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin)
 	}
 	if f.refuse[b.Path] {
 		return registry.Began{}, &registry.ProblemError{Status: 422, Reason: "bad-path"}
+	}
+	if f.deny != nil {
+		return registry.Began{}, f.deny
 	}
 	if f.unknown {
 		return registry.Began{}, &registry.ProblemError{Status: 404, Reason: "unknown-session"}
@@ -703,6 +707,113 @@ func TestASessionWaitsForItsRow(t *testing.T) {
 	}
 	if core.states["scratchpad/b.txt"] == nil {
 		t.Fatal("a session the reporter sent was not uploaded")
+	}
+	// A file that core took in this run holds its session: a later file of it is sent,
+	// though Known no longer names it.
+	const third = "cccccccc-3333-4333-8333-333333333333"
+	known[third] = true
+	sent := file(t, dir, "scratchpad/c.txt", "c", false, time.Hour)
+	sent.SessionID = third
+	if err := u.Pass(context.Background(), []discover.File{sent}); err != nil {
+		t.Fatal(err)
+	}
+	if core.states["scratchpad/c.txt"] == nil {
+		t.Fatal("the first file of a known session was not uploaded")
+	}
+	delete(known, third)
+	later := file(t, dir, "scratchpad/d.txt", "d", false, time.Hour)
+	later.SessionID = third
+	if err := u.Pass(context.Background(), []discover.File{later}); err != nil {
+		t.Fatal(err)
+	}
+	if core.states["scratchpad/d.txt"] == nil {
+		t.Fatal("a session core took a file of in this run waited for Known")
+	}
+}
+
+// A live file core refused for good is tried again after refusedWait once its session ends,
+// though it never changed.
+func TestARefusedLiveFileThatEndsWaitsRefusedWait(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.refuse = map[string]bool{"scratchpad/bad.txt": true}
+	u := newUploader(core)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	live := file(t, t.TempDir(), "scratchpad/bad.txt", "x", true, 0)
+	_ = u.Pass(context.Background(), []discover.File{live})
+	_ = u.Pass(context.Background(), []discover.File{live})
+	if core.begins != 1 {
+		t.Fatalf("an unchanged refused live file was sent %d times", core.begins)
+	}
+	ended := live
+	ended.Live = false
+	_ = u.Pass(context.Background(), []discover.File{ended})
+	if core.begins != 2 {
+		t.Fatalf("the file was not tried once its session ended: %d", core.begins)
+	}
+	_ = u.Pass(context.Background(), []discover.File{ended})
+	if core.begins != 2 {
+		t.Fatalf("a refused ended file was tried %d times at once", core.begins)
+	}
+	at = at.Add(refusedWait + time.Second)
+	core.refuse = nil
+	_ = u.Pass(context.Background(), []discover.File{ended})
+	if core.begins != 3 || core.states["scratchpad/bad.txt"] == nil {
+		t.Fatalf("not uploaded after refusedWait: begins %d", core.begins)
+	}
+}
+
+// A 401, or a 403 that names no owner, is about the credential (a rotated token file): an
+// unchanged file is tried again at the next pass, live or ended, with no refusedWait.
+func TestACredentialRefusalIsTriedAtTheNextPass(t *testing.T) {
+	logs(t)
+	for _, p := range []*registry.ProblemError{
+		{Status: 401, Reason: "no_credential"},
+		{Status: 403},
+		{Status: 403, Reason: "out_of_scope"},
+		{Status: 403, Reason: "machine-of-another-proof"},
+	} {
+		for _, live := range []bool{true, false} {
+			name := fmt.Sprintf("%d %s live=%v", p.Status, p.Reason, live)
+			core := newCore()
+			core.deny = p
+			u := newUploader(core)
+			at := time.Unix(1_800_000_000, 0)
+			u.now = func() time.Time { return at }
+			f := file(t, t.TempDir(), "scratchpad/a.txt", "a", live, time.Hour)
+			err := u.Pass(context.Background(), []discover.File{f})
+			if live && err == nil {
+				t.Fatalf("%s: a live file's credential refusal was not the pass's error", name)
+			}
+			core.deny = nil
+			if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if core.states["scratchpad/a.txt"] == nil {
+				t.Fatalf("%s: the unchanged file was not tried again at the next pass", name)
+			}
+		}
+	}
+}
+
+// A 403 that names the owner of the session or the machine refuses the file for good: an
+// unchanged live file is not sent again.
+func TestAnOwnerRefusalHoldsALiveFile(t *testing.T) {
+	logs(t)
+	for reason := range ownerRefusals {
+		core := newCore()
+		core.deny = &registry.ProblemError{Status: 403, Reason: reason}
+		u := newUploader(core)
+		f := file(t, t.TempDir(), "scratchpad/a.txt", "a", true, 0)
+		if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+			t.Fatalf("%s: a refused live file failed the pass: %v", reason, err)
+		}
+		core.deny = nil
+		_ = u.Pass(context.Background(), []discover.File{f})
+		if core.begins != 1 {
+			t.Fatalf("%s: an unchanged refused live file was sent %d times", reason, core.begins)
+		}
 	}
 }
 

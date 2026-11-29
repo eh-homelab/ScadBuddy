@@ -247,6 +247,10 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			continue // core has no row of it yet: the reporter sends it first
 		}
 		k := key(f.SessionID, f.Path)
+		if !f.Live {
+			// Its session ended: an ended file waits refusedWait, not until it changes.
+			delete(u.refusedLive, k)
+		}
 		if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
 			continue
 		}
@@ -524,10 +528,27 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 }
 
 // refused is core's answer that a write will not succeed as sent: a 4xx that is not a
-// passing answer (see passing).
+// passing answer (see passing) and not a refusal of the credential (see credential).
 func refused(err error) bool {
 	var p *registry.ProblemError
-	return errors.As(err, &p) && p.Status >= 400 && p.Status < 500 && !passing(p)
+	return errors.As(err, &p) && p.Status >= 400 && p.Status < 500 && !passing(p) && !credential(p)
+}
+
+// ownerRefusals are core's 403 reasons that name the owner of the session or of the
+// machine. A new token does not change them, so they refuse the file for good.
+var ownerRefusals = map[string]bool{
+	"session-of-another-person": true,
+	"machine-of-another-person": true,
+	"machine-of-a-proof":        true,
+	"machine-of-unknown-owner":  true,
+}
+
+// credential is an answer about the credential, not the file: a 401, or a 403 whose reason
+// names no owner (no reason, a scope reason, no-machine, or machine-of-another-proof, which
+// core answers while the machine's row holds the old token). A rotation of the token file
+// can cause it, so the file is tried again at the next pass.
+func credential(p *registry.ProblemError) bool {
+	return p.Status == 401 || p.Status == 403 && !ownerRefusals[p.Reason]
 }
 
 // passing is an answer that a moment later can differ: a 5xx, a 429, a failed PUT, or a 409
