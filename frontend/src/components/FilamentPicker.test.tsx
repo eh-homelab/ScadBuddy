@@ -672,7 +672,7 @@ describe('FilamentPicker · Find another spool (#8703)', () => {
 
   async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
     await user.click(screen.getByTestId('find-spool-1'))
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await user.type(screen.getByLabelText('Spool code'), `${code}{Enter}`)
   }
 
@@ -713,6 +713,27 @@ describe('FilamentPicker · Find another spool (#8703)', () => {
     } finally {
       server.events.removeListener('request:start', listen)
     }
+  })
+
+  it('reads nothing again when the picker is gone before a restore ends (#8765)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/spools/bulk-restore', async () => {
+        await gate
+        answered = true
+        return HttpResponse.json({ changed: [spoolId(19)], unchanged: [], not_found: [] })
+      }),
+    )
+    const { user, onReread, unmount } = show(inventory)
+    await typeCode(user, 'S-19')
+    await user.click(await screen.findByRole('button', { name: 'Restore and use' }))
+    unmount()
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(onReread).not.toHaveBeenCalled()
   })
 
   it('says why a restore failed, and reads nothing again', async () => {

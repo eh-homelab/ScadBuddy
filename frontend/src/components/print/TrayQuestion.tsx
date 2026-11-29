@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import { ApiError, api } from '../../api/client'
 import type { Spool } from '../../api/filament'
@@ -83,6 +83,15 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
   const [other, setOther] = useState<Spool | null>(null)
   const [finding, setFinding] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
+  // A restore that ends after this question unmounted, or became another tray's, does nothing.
+  const otherRun = useRef(0)
+  useEffect(() => {
+    otherRun.current += 1
+    setSaving(false)
+    return () => {
+      otherRun.current += 1
+    }
+  }, [tray.ams_id, tray.tray_id])
   const ids = useId()
   const heldKey = [...(held ?? [])].join(',')
   const narrow = useMemo(() => {
@@ -140,11 +149,13 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
 
   /** #8703 — link the spool "Find another spool" named; an archived one is restored first. */
   async function confirmOther(spool: Spool) {
+    const run = ++otherRun.current
     setSaving(true)
     setError(null)
     try {
       if (spool.archived_at != null) {
         const failed = await restoreSpool(spool.id)
+        if (run !== otherRun.current) return
         if (failed !== null) return setError(failed)
         // Restored: a second click (after a failed link) does not restore again.
         setOther({ ...spool, archived_at: null })
@@ -154,17 +165,20 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
         if (target.native) {
           const link = { spool_id: spool.id }
           await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+          if (run !== otherRun.current) return
           onAssigned(link)
         } else {
           await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          if (run !== otherRun.current) return
           onAssigned()
         }
       } catch (cause) {
+        if (run !== otherRun.current) return
         const fallback = native ? 'ScadBuddy could not link it.' : 'ScadBuddy could not record it.'
         setError(restored + (cause instanceof ApiError ? cause.detail : fallback))
       }
     } finally {
-      setSaving(false)
+      if (run === otherRun.current) setSaving(false)
     }
   }
 
@@ -188,7 +202,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     <>
       <RgbaSwatch
         rgba={spool.rgba ?? spool.colour ?? '#000000'}
-        size="sm"
+        size="row"
         gramsLeft={spool.remaining_g}
         labelWeight={spool.label_weight_g}
       />

@@ -49,6 +49,7 @@ from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.bambuddy.dispatch import QueueOutcome, SliceStarted
     from scadbuddy.bambuddy.models import ProcessValue
+    from scadbuddy.bambuddy.options import lan_calibrations
     from scadbuddy.bambuddy.print_run import PlannedRun, PlatePlan, PrintRunResult, QueuedPlate
     from scadbuddy.bambuddy.runs import PrintRun, PrintRunError
     from scadbuddy.bambuddy.subject import PrintSubject
@@ -626,6 +627,10 @@ class _PlateStarts:
                     bed_type="auto",
                     timelapse=bool(options.timelapse),
                     layer_inspect=options.layer_inspect is not False,
+                    # The request's, else the remembered choice, else Bambuddy's default
+                    # (#8725). A new input field needs no `workflow.patched`: a replay
+                    # matches an activity by its type and order, never by its input.
+                    calibrations=lan_calibrations(options),
                     # The rack pick runs in `lan_print`, against the report (Task 8).
                     rack_algorithm=planned.rack_algorithm,
                     rack_position=planned.rack_position,

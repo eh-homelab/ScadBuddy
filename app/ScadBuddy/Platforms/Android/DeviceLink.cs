@@ -47,7 +47,7 @@ public sealed class DeviceLink
 	static readonly TimeSpan TasksEvery = TimeSpan.FromMinutes(5);
 	CancellationTokenSource? link;
 	RunningCall? running;
-	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
+	// The open link's catch-up: a call that ends while a listed call waited starts it, so a listed call that waited runs next.
 	Action? catchUpNow;
 	// Whether a listed call waits for the running one: only then does the call's end read the list.
 	bool listedWaiting;
@@ -168,11 +168,15 @@ public sealed class DeviceLink
 
 	async Task Heartbeat(Pairing p, CancellationToken stop)
 	{
+		// When the last accepted beat was sent (Environment.TickCount64), if it was a foreground
+		// one; null before the first, or after a beat behind (DeviceProtocol.CatchUpAfterBeat).
+		long? lastFront = null;
 		while (!stop.IsCancellationRequested)
 		{
 			CancellationToken woken;
 			bool inFront;
 			lock (gate) { woken = nap.Token; inFront = front; }
+			var sent = Environment.TickCount64;
 			try
 			{
 				using var request = Request(p, HttpMethod.Post, "/api/v1/devices/heartbeat");
@@ -183,6 +187,20 @@ public sealed class DeviceLink
 					Ended(p, null);
 					return;
 				}
+				// Core lists open calls only to a device in front: the beat that puts it in front
+				// reads them, as a subscribed read may have come first and found none (#8624).
+				// With no catchUpNow yet (Socket has not started), no subscribed came yet either:
+				// its read comes after this beat, so the order of Open's two starts does not matter.
+				// A beat that failed or was refused moves nothing, so after the network dropped
+				// for a minute or more, the next accepted beat reads too.
+				var sinceLastFront = lastFront is { } at ? TimeSpan.FromMilliseconds(sent - at) : (TimeSpan?)null;
+				if (DeviceProtocol.CatchUpAfterBeat(sinceLastFront, inFront, (int)answer.StatusCode))
+				{
+					Action? now;
+					lock (gate) now = catchUpNow;
+					now?.Invoke();
+				}
+				if (answer.IsSuccessStatusCode) lastFront = inFront ? sent : null;
 			}
 			catch (Exception) when (!stop.IsCancellationRequested)
 			{
