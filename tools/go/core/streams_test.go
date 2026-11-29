@@ -360,8 +360,8 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 	id := s.publish("model.updated", httpx.Field{Key: "slug", Value: "a"})
 	expect(t, sock.text(), `{"type":"event","id":"`+id+`","kind":"model.updated","topics":["models","model:a"],"data":{"slug":"a"}}`)
 	// Not followed when published: x may still reach the socket once, after fonts is followed (followFonts); no other frame comes between.
-	s.publish("font.installed", httpx.Field{Key: "family", Value: "x"})
-	followFonts(t, s, sock)
+	x := s.publish("font.installed", httpx.Field{Key: "family", Value: "x"})
+	followFonts(t, s, sock, x)
 
 	// A check: since the first event, which topics changed.
 	sock.send(1, `{"type":"check","id":7,"since":["`+id+`"],"topics":["models","model:a","orders"]}`)
@@ -382,6 +382,11 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 	sock.send(1, `{"type":"check","id":1.5,"since":["x"],"topics":[]}`)
 	expect(t, sock.text(), `{"type":"error","message":"a check needs an id, since and topics"}`)
 
+	// A topic the socket never follows sends no frame: the next frame is the followed event.
+	s.publish("library.removed", httpx.Field{Key: "name", Value: "z"})
+	e := s.publish("model.updated", httpx.Field{Key: "slug", Value: "e"})
+	expect(t, sock.text(), `{"type":"event","id":"`+e+`","kind":"model.updated","topics":["models"],"data":{"slug":"e"}}`)
+
 	s.hub.Gap()
 	expect(t, sock.text(), `{"type":"resync"}`)
 	sock.send(1, `{"type":"subscribe","topics":["fonts"]}`)
@@ -394,13 +399,14 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 
 // followFonts follows fonts, with the last event heard in its ack, and reads the font event
 // that comes after it, past at most one frame for the earlier "x" event: no other frame came between.
-func followFonts(t *testing.T, s *streamAPI, sock *ws) {
+func followFonts(t *testing.T, s *streamAPI, sock *ws, xID string) {
 	t.Helper()
 	// The earlier "x" event may still be in the socket's pump when fonts is followed: the pump
 	// reads its subscription apart from the bus's last id, so it may send x once, ahead of the
 	// ack or ahead of the next event (#8889). Any other frame in between fails.
+	xFrame := `{"type":"event","id":"` + xID + `","kind":"font.installed","topics":["fonts"],"data":{"family":"x"}}`
 	skipX := func(got string) string {
-		if strings.Contains(got, `"kind":"font.installed"`) && strings.Contains(got, `"data":{"family":"x"}`) {
+		if got == xFrame {
 			return sock.text()
 		}
 		return got
