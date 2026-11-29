@@ -71,16 +71,17 @@ async def test_a_retried_filing_after_the_copy_was_trashed_files_none(
 async def test_a_filing_after_the_copy_moved_files_none(
     native: NativeLibrary, three_mf: Path
 ) -> None:
-    """#8896: an output has at most one copy. A retry, or a re-save of the output, after
-    the user moved its copy out of the template folder finds that copy by the output's
-    id and files nothing; the moved copy stays where the user put it."""
+    """#8896: filing makes at most one copy per output. A retry, or a re-save of the
+    output, after the user moved its copy out of the template folder finds that copy by
+    the output's id and files nothing. The answer is the moved row, and it stays where
+    the user put it."""
     meta = _meta("d" * 32)
     first = await file_output(native, meta, three_mf, "Name Sign")
     template_folder = first.folder_id
     gifts = native.rows.create_folder("Gifts", None).id
     await native.update_file(first.id, folder_id=gifts, filed=False)
     again = await file_output(native, meta, three_mf, "Name Sign")  # the retry
-    assert again.id == first.id
+    assert again.id == first.id and not again.filed and again.folder_id == gifts
     assert native.rows.files(template_folder) == []
     assert [f.id for f in native.rows.rows_for_output(meta.id)] == [first.id]
     moved = native.rows.file(first.id)

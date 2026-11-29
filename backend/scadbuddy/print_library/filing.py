@@ -20,11 +20,13 @@ from scadbuddy.store.bambuddy import folder_name
 async def file_output(
     native: NativeLibrary, meta: OutputMeta, model_3mf: Path, title: str
 ) -> NativeFile:
-    """The output's copy in the library. An output has at most one (#8896): any row that
-    names it, by its ``output_id``, is the answer and nothing is uploaded. That is the
-    copy filed here, one the user moved (``filed`` cleared) or put in a chosen folder
-    (`put_in_folder`, #4507), or one in the trash (#4120); a moved copy stays where the
-    user put it. A copy is filed only when no row names the output, as after its last
+    """The output's copy in the library. Filing makes at most one copy per output
+    (#8896): any row that names it, by its ``output_id``, is the answer and nothing is
+    uploaded. That is the copy filed here, one the user moved (``filed`` cleared) or put
+    in a chosen folder (`put_in_folder`, #4507), or one in the trash (#4120); a moved
+    copy stays where the user put it. So the row answered may be moved or trashed, not
+    ``filed``: a caller must not assume it is in the template folder or live. A copy is
+    filed only when no row names the output, as after its last
     copy is purged from the trash. So an activity retry or a re-save of the output (a
     quote's ``output_id``, #5390) files nothing twice. The upload holds no lock and no
     row connection; the check, the folder and the insert are one short transaction
