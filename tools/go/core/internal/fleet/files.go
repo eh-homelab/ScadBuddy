@@ -352,11 +352,13 @@ func (g target) file(ctx context.Context, tx pgx.Tx, mediaType string) (fileStat
 	}
 	// The session is its first writer's person's: a machine of another principal writes
 	// none of its files and never moves them to itself, whatever rows it has.
-	principal, owned, err := sessionPrincipal(ctx, tx, g.session, g.machineID, g.own)
-	if err != nil {
+	var principal string
+	err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
+		g.session).Scan(&principal)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fileState{}, err
 	}
-	if owned && principal != g.own.who() {
+	if err == nil && principal != g.own.who() {
 		return fileState{}, anotherPersonsSession()
 	}
 	var found bool

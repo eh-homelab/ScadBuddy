@@ -482,10 +482,11 @@ is the person's whose machine wrote it first (`fleet_session_owners.principal`: 
 token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
 of another principal is refused that session, its rows and its files, 403
 `session-of-another-person`; a machine of the same principal writes it, since a session moves.
-The migration gave `machine:<id>` to a session whose machine's token row was gone (no person is
-known). The fleet token that owns machine `<id>` now takes such a session for its person: when it
-registers the machine or takes it over, and at the session's next write or file write from that
-machine (#8755). Only an admin's delete of the old machine row lets a token take that machine.
+The migration gave `machine:<id>` to a session whose machine's token row was gone. No person is
+known for such a session, so every caller is refused it, the token that registers machine `<id>`
+again too (#8755). A machine id is not a secret (the registry lists it), so a registration does
+not prove whose session it was. An admin gives such a session to its person by hand, with the
+API's role: `UPDATE fleet_session_owners SET principal = '<person>' WHERE session_id = '<id>'`.
 
 ### A session's files (#8612)
 
