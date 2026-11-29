@@ -21,6 +21,7 @@ from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.crud.render import BASE, RemoteJobProjection
 from scadbuddy.render.job_models import Job, JobNotFoundError, QueueFullError, StepInfo
 from scadbuddy.render.projection import JobProjection
+from scadbuddy.workflows.models import ACCEPT_ATTEMPTS
 from scadbuddy.workflows.pipelines import PROJECT_TIMEOUT
 from tests.crud.crud_support import served_render_jobs
 
@@ -105,12 +106,30 @@ async def _seed(projection: JobProjection, job: Job) -> Job:
     )
 
 
+async def _accept_as_the_activity(remote: RemoteJobProjection, job: Job) -> Job:
+    """An accept as `render_accept` sends it under `pipelines.ACCEPT_RETRY`: a read
+    timeout (``transport``) fails the attempt, and the next attempt sends the accept
+    again, which finds the row by its workflow ids. Only the last attempt's error is
+    raised. On a loaded runner one round trip to the server on this test's loop can
+    pass `ACCEPT_TIMEOUT` before the route's own code runs (#8561: the route's patched
+    accept answered 2.6 s after the request, job 140902346012). That timeout is a lost
+    answer, and production sends the accept again; a test of a resend does the same, so
+    the lost answer is one more resend that must write nothing new."""
+    for attempt in range(1, ACCEPT_ATTEMPTS + 1):
+        try:
+            return await _accept(remote, job)
+        except CrudUnavailableError as error:
+            if error.failure != "transport" or attempt == ACCEPT_ATTEMPTS:
+                raise
+    raise AssertionError("unreachable")
+
+
 async def test_an_accept_sent_twice_writes_one_row_one_event_one_activity_row(
     jobs: RemoteJobProjection, projection: JobProjection
 ) -> None:
-    first = await _accept(jobs, _job())
+    first = await _accept_as_the_activity(jobs, _job())
     # A retried activity mints a new job id for the same execution: it finds the row.
-    again = await _accept(jobs, _job())
+    again = await _accept_as_the_activity(jobs, _job())
     assert again.id == first.id and again.state == "pending"
     assert _count(projection, "SELECT count(*) AS n FROM render_jobs") == 1
     assert _events(projection, first.id) == ["job.pending"]
