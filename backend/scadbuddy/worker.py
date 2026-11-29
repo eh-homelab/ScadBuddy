@@ -131,7 +131,7 @@ from scadbuddy.render.runner import probe_openscad_version
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.start import native_slice_starter
-from scadbuddy.store.api_uploads import ApiUploads
+from scadbuddy.store.api_uploads import PROCESS_ID_MAX, ApiUploads
 from scadbuddy.store.bambuddy import StoreSettingsSource
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.factory import StoreBundle, build_store, store_health
@@ -1091,9 +1091,11 @@ def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
     return ApiUploads(crud, spool)
 
 
-#: The longest host part of `upload_process_id`: `api_uploads.PROCESS_ID` takes 201
-#: characters, and the `-` and the random part take 13 of them.
-UPLOAD_HOST_MAX = 188
+#: The length of the random part of `upload_process_id`.
+UPLOAD_RANDOM_LEN = 12
+#: The longest host part of `upload_process_id`: what `api_uploads.PROCESS_ID` takes, less
+#: the `-` and the random part.
+UPLOAD_HOST_MAX = PROCESS_ID_MAX - 1 - UPLOAD_RANDOM_LEN
 
 
 def upload_process_id() -> str:
@@ -1103,7 +1105,7 @@ def upload_process_id() -> str:
     keeps only what `api_uploads.PROCESS_ID` takes: other characters become `-`, it starts
     with a letter or digit and it is cut to fit, and an empty one leaves the random part
     alone."""
-    random = uuid.uuid4().hex[:12]
+    random = uuid.uuid4().hex[:UPLOAD_RANDOM_LEN]
     host = re.sub(r"[^A-Za-z0-9.-]", "-", socket.gethostname())
     host = re.sub(r"\.{2,}", ".", host).lstrip(".-")[:UPLOAD_HOST_MAX]
     return f"{host}-{random}" if host else random

@@ -31,7 +31,7 @@ from scadbuddy.store.api_uploads import (
 )
 from scadbuddy.store.content_models import BlobData, BlobKind, BlobScope
 from scadbuddy.store.s3 import S3ContentBackend, object_key
-from scadbuddy.worker import render_uploads, upload_process_id
+from scadbuddy.worker import UPLOAD_HOST_MAX, render_uploads, upload_process_id
 from scadbuddy.workflows.blob_upload import BeginInput, Begun, CommitInput, PutInput
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.support.blob_core import Core, Source, digest, problem
@@ -476,7 +476,7 @@ def test_each_process_has_an_id_of_its_own() -> None:
         ("render_worker_1", "render-worker-1-"),
         ("_build.host", "build.host-"),
         ("a..b", "a.b-"),
-        ("x" * 300, "x" * 188 + "-"),
+        ("x" * 300, "x" * UPLOAD_HOST_MAX + "-"),
         ("___", ""),
     ],
 )
@@ -489,6 +489,15 @@ def test_a_process_id_takes_any_host_name(
     assert process.startswith(start)
     assert api_uploads.PROCESS_ID.fullmatch(process) is not None
     assert Core().uploads(tmp_path / "spool").prepare(process).is_dir()
+
+
+def test_the_longest_host_name_fills_a_process_id_to_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8997: `UPLOAD_HOST_MAX` comes from `PROCESS_ID_MAX`, so a host name past it gives
+    an id of exactly the longest length `PROCESS_ID` takes."""
+    monkeypatch.setattr("scadbuddy.worker.socket.gethostname", lambda: "x" * 300)
+    assert len(upload_process_id()) == api_uploads.PROCESS_ID_MAX
 
 
 async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
