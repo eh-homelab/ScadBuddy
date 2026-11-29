@@ -92,8 +92,9 @@ def put_timeout(size: int) -> timedelta:
 
 
 def commit_timeout(size: int) -> timedelta:
-    """`api_uploads.COMMIT_BUDGET` (120 s), one whole request that starts at the budget's
-    end, and `REQUEST_MARGIN_S` past that request."""
+    """The client's commit budget (`api_uploads.COMMIT_BUDGET`, 120 s, plus one request's
+    `wait_s`), one whole request that starts at that budget's end, and `REQUEST_MARGIN_S`
+    past that request."""
     return timedelta(seconds=120 + 2 * wait_s(size) + REQUEST_MARGIN_S)
 
 
