@@ -13,7 +13,7 @@ from prometheus_client import REGISTRY
 from pydantic import SecretStr
 
 from scadbuddy.auth.service_credentials import ServiceAuth
-from scadbuddy.camera.mediamtx import MediaMtxError
+from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError
 from scadbuddy.camera.relay import (
     LEASE,
     STANDBY_PATH,
@@ -350,4 +350,66 @@ async def test_release_keeps_the_lease_when_the_pulls_are_not_deleted() -> None:
         await lease.release()
     assert "release" not in api.lease_calls
     assert api.holder == ("relay-a", "10.0.0.1")
+    await a.aclose()
+
+
+async def test_release_gives_the_lease_up_when_mediamtx_has_exited() -> None:
+    # The kubelet stops MediaMTX and the controller together; MediaMTX may go first.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    gone = [False]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if gone[0]:
+            raise httpx.ConnectError("refused", request=request)
+        return mtx.handle(request)
+
+    a = Relay(
+        api.client(),
+        MediaMtx("http://mtx", transport=httpx.MockTransport(handle)),
+        leading=False,
+        leader_source=lambda address: leader_source(address, "reader", SecretStr("pw")),
+    )
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+    gone[0] = True
+    await lease.release()
+    assert api.lease_calls[-1] == "release"
+    assert api.holder is None
+    await a.aclose()
+
+
+async def test_a_timeout_inside_lead_is_not_the_lead_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1")
+    await lease.step()
+
+    async def lead() -> None:
+        raise TimeoutError
+
+    monkeypatch.setattr(a, "lead", lead)
+    with pytest.raises(TimeoutError):
+        await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    await a.aclose()
+
+
+async def test_the_keeper_steps_again_at_the_lead_deadline() -> None:
+    # A fast failing call at 14 s must not leave the leader pulling until the next tick.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, clock=lambda: now[0])
+    assert lease.next_wait(2.0) == 2.0
+    await lease.step()
+    assert lease.next_wait(2.0) == 2.0
+    now[0] = 114.0
+    assert lease.next_wait(2.0) == 1.0
+    now[0] = 116.0
+    assert lease.next_wait(2.0) == 0.0
     await a.aclose()

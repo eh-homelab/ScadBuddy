@@ -39,8 +39,14 @@ class RelaySettings(BaseSettings):
     camera_mediamtx_api_url: str = "http://127.0.0.1:9997"
     #: The relay lease (#8717): this pod's name as the holder, and its IP, which the other
     #: relays read this pod's streams at while it leads (the downward API's
-    #: ``status.podIP``).
-    camera_relay_name: str = Field(default_factory=socket.gethostname)
+    #: ``status.podIP``). Core takes a lower-case DNS-1123 name only (``holderPattern``), so
+    #: the default is the host name in lower case, and the start checks it.
+    camera_relay_name: str = Field(
+        default_factory=lambda: socket.gethostname().lower(),
+        pattern=r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$",
+        max_length=128,
+        validate_default=True,
+    )
     camera_relay_pod_ip: IPvAnyAddress
     #: The relay read user, which a standby's MediaMTX reads the leader with: the pair the
     #: relay's own MediaMTX takes as ``MTX_AUTHINTERNALUSERS_0_*``.

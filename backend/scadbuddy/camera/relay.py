@@ -289,6 +289,17 @@ class Relay:
         for name in sorted(set(await self._all_paths()) - {STANDBY_PATH}):
             await self._delete(name)
 
+    async def mediamtx_gone(self) -> bool:
+        """True when MediaMTX's control API refuses the connection: the process has
+        exited, and no path it put is pulling."""
+        try:
+            await self._mtx.paths()
+        except httpx.ConnectError:
+            return True
+        except httpx.HTTPError:
+            return False
+        return False
+
     async def _all_paths(self) -> dict[str, dict[str, Any]]:
         try:
             return await self._mtx.paths()
@@ -671,25 +682,46 @@ class Leadership:
             raise
         if answer.held:
             self._held_at = sent
+            cut = asyncio.timeout(max(sent + self._lead_for - self._clock(), 0.0))
             try:
-                async with asyncio.timeout(max(sent + self._lead_for - self._clock(), 0.0)):
+                async with cut:
                     await self._relay.lead()
             except TimeoutError:
-                logger.warning("camera relay: the lead did not start before its deadline")
-                self._held_at = None
-                await self._relay.follow(None)
+                # Only the lead's own deadline ends the lead: a timeout from inside `lead`
+                # (a call it made) leaves the lease held, and the next step leads again.
+                if cut.expired():
+                    logger.warning("camera relay: the lead did not start before its deadline")
+                    self._held_at = None
+                    await self._relay.follow(None)
                 raise
         else:
             self._held_at = None
             await self._relay.follow(_address(answer))
+
+    def next_wait(self, tick: float) -> float:
+        """How long `_keep_lease` waits before the next `step`: ``tick``, but a leader no
+        later than its lead's deadline, so the deadline is kept on a timer and not only at
+        the next tick."""
+        if not self._relay.leading():
+            return tick
+        if self._held_at is None:
+            return 0.0
+        return min(tick, max(self._held_at + self._lead_for - self._clock(), 0.0))
 
     async def release(self) -> None:
         """At shutdown: stop pulling first, then give the lease up, so a standby takes it at
         its next `step` and no printer sees two sessions."""
         self._held_at = None
         # Only once the pulls are gone. When the delete fails, the lease runs out on its own
-        # (20 s after the last renewal, ``camerarelay.LeaseSeconds``) instead.
-        await self._relay.follow(None)
+        # (20 s after the last renewal, ``camerarelay.LeaseSeconds``) instead. A MediaMTX
+        # that refuses the connection has exited (the kubelet stops both containers at
+        # once), and its pulls with it: the lease is released then too.
+        try:
+            await self._relay.follow(None)
+        except MediaMtxError:
+            if not await self._relay.mediamtx_gone():
+                raise
+            logger.info("camera relay: MediaMTX has exited; its pulls are gone")
         async with asyncio.timeout(self._call_seconds):
             await self._crud.request("POST", LEASE, json=self._body("release"), budget=0.0)
 
@@ -715,7 +747,7 @@ async def _keep_lease(lease: Leadership, stop: asyncio.Event, tick: float = LEAS
                 logger.info("camera relay: the lease call answers again")
             failing = False
         with suppress(TimeoutError):
-            await asyncio.wait_for(stop.wait(), tick)
+            await asyncio.wait_for(stop.wait(), lease.next_wait(tick))
 
 
 async def serve_hooks(relay: Relay, host: str, port: int) -> asyncio.Server:
