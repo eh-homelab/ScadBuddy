@@ -120,10 +120,10 @@ def past_retries(archive: ArchiveDetail, now: datetime | None = None) -> bool:
     was made while it has no end. Without the bound, a printer that never answers would
     be read again every pass until the archive left `LOOKBACK`, holding a pass's slots."""
     now = now or datetime.now(UTC)
-    ended = _utc(archive.completed_at)
+    ended = archive.completed_at
     if ended is not None:
         return now >= ended + RETRY_AFTER_END
-    made = _utc(archive.created_at or archive.started_at)
+    made = archive.created_at or archive.started_at
     return made is not None and now >= made + RETRY_AFTER_START
 
 
@@ -134,13 +134,6 @@ class PassResult:
     #: ScadBuddy's own prints, archives another import was taking, and those a link or
     #: an earlier pass took meanwhile.
     skipped: int = 0
-
-
-def _utc(moment: datetime | None) -> datetime | None:
-    """Bambuddy writes naive UTC times."""
-    if moment is None:
-        return None
-    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
 
 
 def _job(archive: ArchiveDetail) -> str | None:
@@ -160,9 +153,7 @@ async def _archives(client: BambuddyClient, since: datetime, skip: set[int]) -> 
             skip_invalid=True,
         )
         for row in batch:
-            rows[row.id] = row.model_copy(
-                update={"created_at": _utc(row.created_at), "started_at": _utc(row.started_at)}
-            )
+            rows[row.id] = row
         if len(batch) < ARCHIVE_PAGE:
             break
     return sorted(
