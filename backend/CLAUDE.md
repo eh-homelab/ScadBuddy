@@ -1415,7 +1415,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, multipart above 64 MiB).
   `migrate.py` and `workflows/store_migration.py` copy blobs between backends in two
   phases (copy and record, then flip `store_backend` and restart; `api/store.py`
-  `/store/migrate`).
+  `/store/migrate`). `api_uploads.py` (#8584) is the render worker's upload of its pieces and
+  outputs through core's area `blobs` (`ApiUploads`: begin, PUT, commit, each retried;
+  `ApiUploadS3Backend`), with the store's keys only for a blob that area does not take, as
+  `SCADBUDDY_RENDER_BLOB_UPLOADS` says (README); the worker's reads and deletes still use the keys.
 
   `python -m scadbuddy.store.verify_bambuddy` re-measures §6.3; it has not yet been
   run against a live Bambuddy (`tests/bambuddy/recordings/README.md`).
