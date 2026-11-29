@@ -13,6 +13,7 @@ import { initialPrinters, setLanLinked } from '../../mocks/features/printers'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
+import { NO_MATERIAL } from '../../lib/unknownSpools'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { UnknownSpoolDialog } from './UnknownSpoolDialog'
@@ -637,6 +638,9 @@ describe('UnknownSpoolDialog (#7143)', () => {
       const { tray, dialog } = await show({ printer_id: h2cRow.id }, 'untyped-tag')
       expect(tray.material).toBe('')
       expect(tray.tag_read).toBe(false)
+      // The dialog says the tray has no type and names no material (#8661).
+      expect(within(dialog).getByText(`${NO_MATERIAL}.`)).toBeInTheDocument()
+      expect(within(dialog).queryByText('The printer reports')).toBeNull()
       expect(await within(dialog).findByRole('button', { name: 'Read the tag again' })).toBeEnabled()
     })
 
