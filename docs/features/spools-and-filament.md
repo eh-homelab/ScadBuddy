@@ -299,8 +299,12 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
   RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
   is not asked again. A report that shows the tray empty in between unloads the spool, so a
-  swap does not hide. The print mapping and the SB tray resolution still use only trays with a
-  type (`_filled`).
+  swap does not hide. Every read that decides which tray holds a spool reads the untyped tray
+  as capture does (`occupied_trays`, #8668): the shelf of the SB tray view, a spool's tray on
+  the spools page (`FilamentInventory.rows`), the tray reconcile and the manual link
+  (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for
+  another tray. The print mapping still uses only trays with a type (`seen_trays`, `_filled`):
+  it needs a material. A spool made from a tray (`…/new-spool`) needs one too.
 - **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`
