@@ -103,7 +103,7 @@ def _move(pool: PgPool, item_id: str, **cols: Any) -> str:
 def _supplier(pool: PgPool, name: str = "Bolt Depot") -> str:
     with pool.connection() as conn:
         row = conn.execute(
-            "INSERT INTO filament_suppliers (name) VALUES (%s) RETURNING id", (name,)
+            "INSERT INTO suppliers (name) VALUES (%s) RETURNING id", (name,)
         ).fetchone()
     assert row is not None
     return str(row["id"])
@@ -124,13 +124,13 @@ def _price_point(pool: PgPool, offer_id: str, **cols: Any) -> str:
 def _invoice_line(pool: PgPool, supplier_id: str) -> str:
     with pool.connection() as conn:
         invoice = conn.execute(
-            "INSERT INTO filament_invoices (supplier_id, invoice_date, currency, subtotal, total)"
+            "INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total)"
             " VALUES (%s, '2026-11-23', 'USD', 10, 10) RETURNING id",
             (supplier_id,),
         ).fetchone()
         assert invoice is not None
         line = conn.execute(
-            "INSERT INTO filament_invoice_lines (invoice_id, position, description, quantity,"
+            "INSERT INTO invoice_lines (invoice_id, position, description, quantity,"
             " unit_price, line_subtotal, line_tax, line_total, allocated_cost)"
             " VALUES (%s, 1, 'M3 nuts', 1, 10, 10, 0, 10, 10) RETURNING id",
             (invoice["id"],),
