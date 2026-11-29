@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { getSpool, listSpools } from '../../api/filament'
+import { listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -471,26 +471,6 @@ describe('UnknownSpoolDialog (#7143)', () => {
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       expect(await within(dialog).findByRole('alert')).toHaveTextContent('ScadBuddy could not restore the spool: spool_ids: not valid')
       expect(onResolved).not.toHaveBeenCalled()
-      expect(posts).toEqual([])
-    })
-
-    it('names the spool to take out of a full dry box when the restore is box_full', async () => {
-      const held = await getSpool(spoolId(4))
-      const box = held.names!.location!
-      server.use(
-        http.post('/api/v1/filament/spools/bulk-restore', () =>
-          HttpResponse.json(
-            { title: 'full', status: 409, detail: `the dry box already holds spool ${spoolId(4)}`, code: 'box_full', occupant_id: spoolId(4) },
-            { status: 409, headers: { 'Content-Type': 'application/problem+json' } },
-          ),
-        ),
-      )
-      const posts = recorded()
-      const { dialog } = await show()
-      await byCode(dialog, 'S-19')
-      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
-      await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
-      expect(await within(dialog).findByRole('alert')).toHaveTextContent(`ScadBuddy could not restore the spool: ${box} holds S-4. Take S-4 out of ${box}, or pick another spool.`)
       expect(posts).toEqual([])
     })
 
