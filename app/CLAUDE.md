@@ -129,6 +129,13 @@ That stays until a release key signs every build (the #8376 follow-up).
     list. A task with `native` false, a `ui`, or a field `Fields` refuses opens
     `fallback_url` on the web view's own origin (`TaskForm.FallbackOf`). An answer keeps its
     `Idempotency-Key` across retries and takes a new one after a 422.
+  - #8787: a tag or code-photo read that matches (`TaskForm.OutcomeOf`), and an uploaded photo,
+    raise `TaskControl.Matched`; `TaskPage` then sends the answer by itself when
+    `TaskForm.AutoSends` says so (every required field filled, no confirm, no
+    `x-sb-autosubmit` false) and toasts "Sent S-36". A read with no match in a field that takes
+    spools opens the scan control's pick step: the read's code in its entry, Enter fills the
+    field, "Back to the scan" clears it. Core has no device route that lists spools, so the
+    step has no list.
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the

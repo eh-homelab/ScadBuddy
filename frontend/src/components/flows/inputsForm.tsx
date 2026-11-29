@@ -1,6 +1,7 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { AnswerProblem } from '../../api/types'
 import { defaultText, expectedText, initialValues, itemLines, noErrors, toInputs, type InputField, type InputValues } from '../../lib/flowInputs'
+import { autoSends } from '../../lib/scanAutoSend'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 import { LibraryField } from './widgets/LibraryField'
@@ -56,10 +57,18 @@ function placed(fields: InputField[], sent: InputValues, problems: readonly Answ
   return { said, rest }
 }
 
+/** #8787 — an answer a matching read sends by itself: `n` counts them, `note` says what was sent ("Sent S-36"). */
+interface AutoSend {
+  n: number
+  note: string
+}
+
 /**
  * The form's values and errors, and the inputs once they parse. `parse` takes the fields
  * the browser could not read (a date with no time), which are never sent as blank. `rest`
- * are the problems that are no field's.
+ * are the problems that are no field's. `auto` is set when a scan or photo that matched its
+ * field fills the last required field of an answer (#8787, `lib/scanAutoSend.ts`); the form
+ * then sends itself.
  */
 export function useInputs(fields: InputField[], { answer = false, problems = [], values: starts, names = true, onChange, taskId, expect, offer }: InputsOptions = {}) {
   const [values, setValues] = useState<InputValues>(() =>
@@ -67,6 +76,16 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
   )
   const [sent, setSent] = useState(values)
   const [errors, setErrors] = useState<Record<string, string>>(noErrors)
+  const [auto, setAuto] = useState<AutoSend | null>(null)
+  // The values as last drawn: a read's lookup ends after other fields may have changed.
+  const current = useRef(values)
+  useEffect(() => {
+    current.current = values
+  }, [values])
+  const matched = (field: InputField, value: string, note: string) => {
+    if (!answer || !autoSends(fields, { ...current.current, [field.name]: value }, field)) return
+    setAuto((was) => ({ n: (was?.n ?? 0) + 1, note }))
+  }
   const parse = (unread: readonly string[] = []): Record<string, unknown> | null => {
     const parsed = toInputs(fields, values, { answer, unread })
     setErrors(parsed.errors)
@@ -86,13 +105,14 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
       taskId={taskId}
       expect={expect}
       offer={offer?.field === field.name ? offer : undefined}
+      onMatch={(next, note) => matched(field, next, note)}
       onChange={(next) => {
         onChange?.()
         setValues((now) => ({ ...now, [field.name]: next }))
       }}
     />
   ))
-  return { parse, rendered, errors, rest }
+  return { parse, rendered, errors, rest, auto }
 }
 
 /** How an input of each string format is drawn. */
@@ -116,8 +136,11 @@ function Field({
   expect,
   offer,
   onChange,
+  onMatch,
 }: {
   offer?: ScanOffer
+  /** #8787 — a scan or a photo filled the field with `next`; `note` says so. */
+  onMatch?: (next: string, note: string) => void
   taskId?: string
   expect?: InputsOptions['expect']
   field: InputField
@@ -222,7 +245,7 @@ function Field({
 
   let control
   if (plain && (field.widget === 'scan' || scanKinds)) {
-    control = <ScanField common={common} id={id} expects={scanKinds ? { kinds: scanKinds } : field.expects} value={String(value)} onChange={onChange} offer={offer} />
+    control = <ScanField common={common} id={id} expects={scanKinds ? { kinds: scanKinds } : field.expects} value={String(value)} onChange={onChange} onMatch={(code) => onMatch?.(code, `Sent ${code}`)} offer={offer} />
   } else if (plain && taskId && (field.widget === 'photo' || field.widget === 'file')) {
     control = (
       <UploadField
@@ -232,6 +255,7 @@ function Field({
         accept={field.widget === 'photo' ? 'image/*' : undefined}
         capture={field.widget === 'photo'}
         onChange={onChange}
+        onUploaded={field.widget === 'photo' ? (attachment) => onMatch?.(attachment, 'Sent the photo') : undefined}
       />
     )
   } else if (field.widget === 'weight' && (field.type === 'number' || field.type === 'integer')) {

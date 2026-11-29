@@ -65,7 +65,7 @@ describe('task widgets (#8062)', () => {
     expect(onSubmit).toHaveBeenCalledWith({ n: 1 })
   })
 
-  it('takes a typed code and shows the place it names', async () => {
+  it('takes a typed code ended by Enter, shows the place it names and sends it as a scan (#8787)', async () => {
     const { user, onSubmit } = draw({ place: { 'x-sb-widget': 'scan', type: 'string', title: 'Shelf', expects: { kinds: ['location'] } } })
     server.use(
       http.get('/api/v1/codes/:code', () =>
@@ -74,9 +74,8 @@ describe('task widgets (#8062)', () => {
     )
     await user.type(screen.getByLabelText(/Shelf/), 'L-7{Enter}')
     expect(await screen.findByText('Shelf seven')).toBeInTheDocument()
-    expect(onSubmit).not.toHaveBeenCalled()
-    await user.click(press())
-    expect(onSubmit).toHaveBeenCalledWith({ place: 'L-7' })
+    // A scanner that types ends its code with Enter, so Enter is a scan.
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ place: 'L-7' }, { note: 'Sent L-7' }))
   })
 
   it('looks a typed code up when the field is left, with no Enter', async () => {
@@ -102,7 +101,8 @@ describe('task widgets (#8062)', () => {
     )
     await user.type(screen.getByLabelText(/Spool/), 'L-7{Enter}')
     expect(await screen.findByText('L-7 is a place; this field wants a spool')).toBeInTheDocument()
-    expect(screen.getByLabelText(/Spool/)).toHaveAttribute('aria-invalid', 'true')
+    // The picker opens too (#8787); its list is named "Spools".
+    expect(screen.getByRole('textbox', { name: /^Spool/ })).toHaveAttribute('aria-invalid', 'true')
     // The rejected code is no answer.
     await user.click(press())
     expect(onSubmit).not.toHaveBeenCalled()
@@ -315,5 +315,70 @@ describe('the Scan button (#8550)', () => {
   it('shows no Scan button where the device reads neither the camera nor NFC', () => {
     draw({ spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool' } })
     expect(screen.queryByRole('button', { name: 'Scan' })).not.toBeInTheDocument()
+  })
+})
+
+describe('a scan that matches sends the answer by itself (#8787)', () => {
+  let camera: ReturnType<typeof installCamera> | null = null
+  afterEach(() => {
+    camera?.restore()
+    camera = null
+  })
+  const spool = (more: Record<string, unknown> = {}) => ({ 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] }, ...more })
+
+  it('sends a matching scan when it fills the only required field', async () => {
+    camera = installCamera('https://sb.example.com/x/S-9')
+    const { user, onSubmit } = draw({ spool: spool() }, { required: ['spool'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9' }, { note: 'Sent S-9' }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for Send while another required field is empty', async () => {
+    camera = installCamera('https://sb.example.com/x/S-9')
+    const { user, onSubmit } = draw({ spool: spool(), note: { type: 'string', title: 'Note' } }, { required: ['spool', 'note'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText(/Gold/)).toBeInTheDocument()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.type(screen.getByLabelText(/Note/), 'ok')
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9', note: 'ok' })
+  })
+
+  it('waits for Send when the field opts out with x-sb-autosubmit false', async () => {
+    camera = installCamera('https://sb.example.com/x/S-9')
+    const { user, onSubmit } = draw({ spool: spool({ 'x-sb-autosubmit': false }) }, { required: ['spool'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText(/Gold/)).toBeInTheDocument()
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.click(press())
+    expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9' })
+  })
+
+  it('opens the spool picker with the read in its search for a read with no match, and a pick sends', async () => {
+    camera = installCamera('S-99999')
+    server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ title: 'Not found', status: 404, detail: 'none' }, { status: 404 })))
+    const { user, onSubmit } = draw({ spool: spool() }, { required: ['spool'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByRole('group', { name: 'Pick the spool' })).toBeInTheDocument()
+    const search = screen.getByLabelText('Find a spool')
+    expect(search).toHaveValue('S-99999')
+    expect(onSubmit).not.toHaveBeenCalled()
+    await user.clear(search)
+    await user.type(search, 'Gold')
+    await user.click(await screen.findByRole('radio', { name: /^S-9 Gold/ }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ spool: 'S-9' }, { note: 'Sent S-9' }))
+    expect(screen.queryByRole('group', { name: 'Pick the spool' })).not.toBeInTheDocument()
+  })
+
+  it('goes back to the scan from the picker and sends nothing', async () => {
+    camera = installCamera('L-1')
+    const { user, onSubmit } = draw({ spool: spool() }, { required: ['spool'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByLabelText('Find a spool')).toHaveValue('L-1')
+    await user.click(screen.getByRole('button', { name: 'Back to the scan' }))
+    expect(screen.queryByRole('group', { name: 'Pick the spool' })).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /^Spool/ })).toHaveFocus()
+    expect(onSubmit).not.toHaveBeenCalled()
   })
 })

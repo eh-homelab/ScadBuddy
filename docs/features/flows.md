@@ -123,6 +123,29 @@ is looked up first, as before. The server stays the authority on the answer. The
 are `test-fixtures/flows/scan-read-vectors.json`, which the browser's test and
 `backend/tests/tasks/test_scan_read_vectors.py` (the rule of `answer_check.py`) both run.
 
+**A read that matches sends itself** (#8787). A scan (the Scan button's camera or NFC, a
+scanner's Enter, or the station's scan box) that names a row the field takes fills the field.
+An uploaded photo in a `photo` field does the same. The answer then sends by itself, but only
+when every required field is filled, every value parses, and the form has no `confirm`
+button (that button is its own Send). A field that is left with Tab does not send. A property
+with `"x-sb-autosubmit": false` opts out: its read waits for Send. Any field may have the key;
+a value that is not a boolean is refused when the prompt opens (`widget_problems`). The rule is
+`frontend/src/lib/scanAutoSend.ts` `autoSends` on the web and `TaskForm.AutoSends` in the app.
+The answer takes the normal route and idempotency key: a 409 shows that the task was answered
+elsewhere, and a 422 shows its problems and keeps the read in the field. A sent answer says what
+it sent ("Sent S-36").
+
+**A read with no match opens the picker** (#8787). A scan that the check refuses, a code that
+names nothing, a place for a spool field, an unbound tag, or text that names nothing does not
+only show its reason. In a field that takes spools (no `expects`, the kind `spool`, or a
+spool's code), the web opens the spool picker under the field: `IdentifySpool`'s "Pick by
+hand" (`HandWay`), with the read in its search (the code, else the text; a maker's barcode
+searches `gtin` and picks a single match by itself, as #8372 does). A pick fills the field, and
+the rule above may then send it. "Back to the scan" (or Escape) closes the picker and sends
+nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
+its pick step puts the read's code into the field's code entry: the person types or fixes the
+spool's code and presses Enter. A field that takes no spool only shows the reason.
+
 **Context blocks.** An item of `context` with one key that names a block is checked and
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):
 `entity` (`<kind>:<ref>`, a link), `text` (Markdown), `image` (`{entity, attachment_id}`),
