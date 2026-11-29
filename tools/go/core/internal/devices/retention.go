@@ -45,6 +45,11 @@ const (
 	// FOR SHARE lock on a read. It is under the activity's heartbeat timeout, and each try
 	// heartbeats before it starts.
 	batchLockWait = 20 * time.Second
+	// beatEvery is how often a batch heartbeats while its statement runs.
+	beatEvery = 15 * time.Second
+	// RetentionMigration is the migration that gives the tag reads written before #8251 their
+	// hold of a device read's blob. The sweep deletes nothing until the API has applied it.
+	RetentionMigration = "20261128T2057Z_device_call_retention"
 
 	// RetentionActivity is the sweep's activity.
 	RetentionActivity = "devices.sweep_retention"
@@ -115,6 +120,17 @@ func (r *CallRetention) Sweep(ctx context.Context) (Swept, error) {
 	}
 	cutoff := now().UTC().Add(-r.Keep)
 	var total Swept
+	// A core that starts before the API has migrated would delete the only hold of an older
+	// tag read's device blob: wait for the backfill, and sweep at the next tick.
+	var migrated bool
+	if err := r.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)",
+		RetentionMigration).Scan(&migrated); err != nil {
+		return total, err
+	}
+	if !migrated {
+		slog.WarnContext(ctx, "the device retention waits for the API's migration", "migration", RetentionMigration)
+		return total, nil
+	}
 	for {
 		got, err := r.batch(ctx, cutoff, batch, total)
 		if err != nil {
@@ -137,12 +153,43 @@ func heartbeat(ctx context.Context, total Swept) {
 	}
 }
 
+// beating heartbeats with total every beatEvery until stop is called, so a long statement does
+// not pass the activity's heartbeat timeout and start a second attempt beside it.
+func beating(ctx context.Context, total Swept) (stop func()) {
+	if !activity.IsActivity(ctx) {
+		return func() {}
+	}
+	done := make(chan struct{})
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		tick := time.NewTicker(beatEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				heartbeat(ctx, total)
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-ended
+	}
+}
+
 // batch deletes one batch. Each try heartbeats with total, the sweep's progress so far, before
-// it starts, and waits at most batchLockWait for a lock: a try that loses a deadlock or a
-// serialization race, or times out on a lock (55P03), is tried again.
+// it starts and while it runs, and waits at most batchLockWait for a lock: a try that loses a
+// deadlock or a serialization race, or times out on a lock (55P03), is tried again.
 func (r *CallRetention) batch(ctx context.Context, cutoff time.Time, size int, total Swept) (Swept, error) {
 	var got Swept
 	var err error
+	stop := beating(ctx, total)
+	defer stop()
 	for range batchTries {
 		heartbeat(ctx, total)
 		err = pgx.BeginFunc(ctx, r.Pool, func(tx pgx.Tx) error {
