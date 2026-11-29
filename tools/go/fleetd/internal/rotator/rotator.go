@@ -758,7 +758,7 @@ func (r *Rotator) event(d *dir, sessionID string, ev claudecreds.Event) {
 			"credential", id, "until", until.UTC().Format(time.RFC3339), "reset_source", string(ev.ResetSource))
 	}
 	body := EventBody{EntryUUID: ev.UUID, SessionID: session, CredentialID: id, Kind: string(ev.Kind),
-		Reason: reason(ev), Epoch: epoch}
+		Reason: reason(ev), Epoch: epoch, ConfigDir: d.path}
 	if ev.Kind == claudecreds.KindRateLimit {
 		body.ResetSource = string(ev.ResetSource)
 	}

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +77,9 @@ type fakeCore struct {
 	withheld map[string]string
 	// raw, when set, is POST /leases's answer as is.
 	raw string
+	// noEventDir: POST /events takes no config_dir, as a core before #8611's does, and answers
+	// a body with one as core's crud.ParseBody does (422, "Extra inputs are not permitted").
+	noEventDir bool
 	// strict: a write-back is checked and stored as core does it. A shared one's previous_sha256
 	// must be the stored login's (else 409 older-login), and the login it takes is then the row's
 	// stored login.
@@ -153,6 +157,11 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.answer(w, id, f.loginOf(id))
+	case key == "POST /events" && f.noEventDir && body["config_dir"] != nil:
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unprocessable Content","status":422,` +
+			`"detail":"the request did not match the expected shape",` +
+			`"errors":[{"loc":["body","config_dir"],"msg":"Extra inputs are not permitted"}]}`))
 	case key == "POST /events":
 		id, _ := body["entry_uuid"].(string)
 		dup := f.events[id]
@@ -1156,6 +1165,9 @@ func TestAHeldAuthFailureIsSentWhenTheLeaseIsLost(t *testing.T) {
 			if ev[0].body["credential_id"] != "old" || ev[0].body["entry_uuid"] != limitUUID {
 				t.Errorf("event %v", ev[0].body)
 			}
+			if ev[0].body["config_dir"] != e.cfg {
+				t.Errorf("config_dir %v, want %q", ev[0].body["config_dir"], e.cfg)
+			}
 		})
 	}
 }
@@ -1376,5 +1388,67 @@ func TestHeldAuthFailuresSurviveARestart(t *testing.T) {
 	}
 	if st := e.state0(); len(st.AuthHeld) != 0 {
 		t.Fatalf("state %+v", st)
+	}
+}
+
+// An event names the config dir whose transcript produced it: the string POST /leases names.
+func TestAnEventNamesItsConfigDir(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	e.appendLine("testdata/billing_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	ev := e.core.bodies("POST /events")
+	if len(ev) != 1 {
+		t.Fatalf("events %v", e.core.keys())
+	}
+	if ev[0].body["config_dir"] != e.cfg {
+		t.Errorf("config_dir %v, want %q", ev[0].body["config_dir"], e.cfg)
+	}
+}
+
+// A held authentication failure from a state file written before events named their dir has
+// no config_dir: it is sent as it was kept, without one.
+func TestAHeldAuthFailureFromAnOldStateFileIsSentWithoutADir(t *testing.T) {
+	e := newEnv(t, true)
+	old := `{"config_dir":` + strconv.Quote(e.cfg) + `,` +
+		`"lease":{"credential_id":"old","lease_epoch":1,"epoch":2,"since":"` + clockStart.Add(-time.Hour).Format(time.RFC3339) + `","account_uuid":"acct-a"},` +
+		`"auth_held":[{"machine_id":"","entry_uuid":"` + limitUUID + `","session_id":"` + sessionID + `",` +
+		`"credential_id":"old","epoch":2,"kind":"permanent","reason":"authentication_failed"}],` +
+		`"auth_since":"` + clockStart.Add(-AuthCheckMax).Format(time.RFC3339) + `"}`
+	writeFile(t, statePath(e.state, e.cfg), old, 0o600)
+	e.core.queue("POST /leases", answer{status: 503})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	ev := e.core.bodies("POST /events")
+	if len(ev) != 1 || ev[0].body["entry_uuid"] != limitUUID {
+		t.Fatalf("events %v", e.core.keys())
+	}
+	if _, ok := ev[0].body["config_dir"]; ok {
+		t.Errorf("an old held failure was sent with config_dir %v", ev[0].body["config_dir"])
+	}
+}
+
+// A core that takes no config_dir on POST /events (before #8611) refuses one with a 422 that
+// names it. fleetd sends the event again without it, so the event is not lost.
+func TestAnOlderCoreGetsTheEventWithoutItsDir(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.noEventDir = true
+	r := e.rotator()
+	e.start(r)
+	e.appendLine("testdata/billing_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	ev := e.core.bodies("POST /events")
+	if len(ev) != 2 {
+		t.Fatalf("events %v", e.core.keys())
+	}
+	if ev[0].body["config_dir"] != e.cfg {
+		t.Errorf("first config_dir %v", ev[0].body["config_dir"])
+	}
+	if _, ok := ev[1].body["config_dir"]; ok || ev[1].body["entry_uuid"] != limitUUID {
+		t.Errorf("resend %v", ev[1].body)
+	}
+	if !e.core.events[limitUUID] {
+		t.Error("core did not store the event")
 	}
 }

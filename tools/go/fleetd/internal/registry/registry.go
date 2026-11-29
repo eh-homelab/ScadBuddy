@@ -38,10 +38,17 @@ var (
 )
 
 // ProblemError is an answer that is not 2xx, with its problem reason when it has one.
-// Detail is core's text: log it on stderr only.
+// Detail is core's text: log it on stderr only. Issues are a 422's fields (core's httpx.Invalid).
 type ProblemError struct {
 	Status         int
 	Reason, Detail string
+	Issues         []Issue
+}
+
+// Issue is one field a 422 names: its location (such as body, config_dir) and core's text.
+type Issue struct {
+	Loc []string `json:"loc"`
+	Msg string   `json:"msg"`
 }
 
 func (p *ProblemError) Error() string {
@@ -188,14 +195,15 @@ func (c *Client) put(ctx context.Context, route string, body any) error {
 
 func problemOf(res *http.Response) error {
 	var p struct {
-		Detail string `json:"detail"`
-		Reason string `json:"reason"`
+		Detail string  `json:"detail"`
+		Reason string  `json:"reason"`
+		Errors []Issue `json:"errors"`
 	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&p)
 	if res.StatusCode == http.StatusNotFound && p.Reason == "" {
 		return ErrRouteMissing
 	}
-	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail}
+	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail, Issues: p.Errors}
 	if p.Reason == "unknown-machine" {
 		return fmt.Errorf("%w: %w", ErrUnknownMachine, pe)
 	}
