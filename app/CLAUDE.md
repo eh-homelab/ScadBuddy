@@ -95,10 +95,10 @@ That stays until a release key signs every build (the #8376 follow-up).
   `GET /api/v1/devices/calls/open` (#8263), one read at a time (`CatchUpGate`), tried again
   with backoff on a transient failure, and runs each call it has not seen yet. Listed calls run
   one after another: while a call runs, a listed call waits (it is not marked seen), and the
-  end of each call reads the list again. A call from the socket that comes while another runs
+  end of the running call reads the list again (only when a listed call waited). A call from the socket that comes while another runs
   still ends `busy`. The tests cover the pure parts (`Frame.Subscribed`, `OpenCallsOf`,
   `CatchUpStepOf`, `CatchUpGate`); that `DeviceLink` starts a read on `subscribed`, on
-  `resync` and at a call's end is Android-only and is checked by hand on the phone. It hands
+  `resync` and at the end of a call a listed call waited for is Android-only and is checked by hand on the phone. It hands
   `task.changed` and `resync` to `TaskInbox`, and sends the `tasks` subscribe again and reads
   the list every 5 minutes. A 401, or close code 4401, ends the pairing.
 - Flow questions on the phone (#8574, spec
