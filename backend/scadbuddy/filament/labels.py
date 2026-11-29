@@ -172,7 +172,7 @@ def spool_payload(base: str | None, spool_id: UUID | str, number: int) -> str:
     no ``base``, or an address over ``MAX_PAYLOAD_BYTES``, the old `scadbuddy:spool:<id>`,
     which needs no host and which every reader still takes. The vectors in
     `test-fixtures/filament/spool-payload-vectors.json` pin both copies."""
-    if base is not None:
+    if base:
         address = f"{base.rstrip('/')}/x/{format_code('S', number)}"
         if len(address.encode()) <= MAX_PAYLOAD_BYTES:
             return address
