@@ -17,7 +17,8 @@ import {
 import { Button } from '@/components/ui/button'
 
 /**
- * #8758 — "Read the tag again" for an unknown tray whose report gave no tag (`tag_read` false):
+ * #8758 — "Read the tag again" for an unknown tray whose tag the AMS has not read (`tag_read`
+ * false: no tag, or a tag with no material yet, #8818):
  * the AMS slot refresh that Settings, AMS slots sends (`PrinterAmsSlots`), with the same rules.
  * It shows only where the printer's AMS view is read over ScadBuddy's LAN link and the slot has an
  * RFID reader (`refreshable`). It is off while the printer is out of touch, prints, or the AMS is

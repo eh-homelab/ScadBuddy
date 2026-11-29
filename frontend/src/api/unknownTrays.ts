@@ -44,8 +44,9 @@ export interface UnknownSpoolTray {
    */
   seen_at: string
   /**
-   * #8758: the report gave the tray a tag (its `tag_uid` or `tray_uuid`). A tray with none offers
-   * "Read the tag again". An older core leaves it out, read as no tag.
+   * #8758: the AMS read the tray's tag: the report gave a tag (its `tag_uid` or `tray_uuid`) and a
+   * material (#8818). A tray without offers "Read the tag again". An older core leaves it out, read
+   * as no tag.
    */
   tag_read?: boolean
   candidates: UnknownSpoolCandidate[]
