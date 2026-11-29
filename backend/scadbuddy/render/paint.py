@@ -28,9 +28,11 @@ import numpy as np
 
 #: The longest code read, in hex digits. A triangle's code grows with how finely its
 #: painting split it: the longest in a real two-colour Bambu Studio project (Bambuddy
-#: library file 688, 13,873 painted faces) is 84. Bounded because the archive's size cap
-#: bounds a code's bytes, not what decoding it costs: each digit becomes four bits here.
-MAX_CODE_DIGITS = 4096
+#: library file 688, 13,873 painted faces) is 84, and in a painted figure (native library
+#: file 1000001853, 41,588 faces) 6,280 (measured 2026-11-29). Bounded because the
+#: archive's size cap bounds a code's bytes, not what decoding it costs: each digit becomes
+#: four bits here. A code at this cap decodes in about 0.05 s (measured 2026-11-29).
+MAX_CODE_DIGITS = 65536
 #: The highest extruder a code is read or written with: far past any printer's filament
 #: count, and it bounds how long a hostile leaf's run of ``1111`` groups may be.
 MAX_STATE = 255
