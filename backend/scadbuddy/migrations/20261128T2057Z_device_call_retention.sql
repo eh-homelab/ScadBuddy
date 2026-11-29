@@ -21,9 +21,10 @@ JOIN device_reads r ON r.id = t.device_read_id
 ON CONFLICT DO NOTHING;
 
 -- The history row names the device read's blob key itself, so the held bytes can be found
--- after the sweep deletes the `device_reads` row. core writes it with the row when it holds
--- the blob. A row without it (written before this change, or by an older core during a
--- deploy) gets it once: here, or from the sweep that deletes its read's call. So the keep
+-- after the sweep deletes the `device_reads` row. The insert trigger below
+-- (`filament_tag_reads_device_blob`) writes it with the row while the read is still there. A
+-- row without it (one written before this change) gets it once: here, from a second post of
+-- its read, or from the sweep that deletes its read's call. So the keep
 -- trigger now lets an update fill an empty device_blob_key, as it lets a tag merge move
 -- tag_id; any other change or a delete is still refused.
 ALTER TABLE filament_tag_reads ADD COLUMN device_blob_key text;

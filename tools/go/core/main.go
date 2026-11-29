@@ -307,7 +307,19 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			devices.RegisterRetention(w, sweep)
 			return w
 		}))
-		go devices.KeepRetentionSchedule(ctx, temporalClient, temporal.DevicesQueue, 30*time.Second)
+		// The Schedule's keeper ends with ctx; the drain waits for it, so it never calls
+		// Temporal after the deferred temporalClient.Close.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			devices.KeepRetentionSchedule(ctx, temporalClient, temporal.DevicesQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
 	} else if devicesArea {
 		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
 			"so their uploads stay held")
