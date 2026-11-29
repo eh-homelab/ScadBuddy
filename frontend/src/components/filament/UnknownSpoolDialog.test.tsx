@@ -577,6 +577,27 @@ describe('UnknownSpoolDialog (#7143)', () => {
       }
     })
 
+    it('reads nothing on the 10 second timer while the tab is hidden (#8800)', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      const shown = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')
+      try {
+        const sent = requests()
+        const { dialog } = await show({ printer_id: h2cRow.id })
+        await within(dialog).findByRole('button', { name: 'Read the tag again' })
+        const before = sent.filter((one) => one.endsWith('/ams')).length
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        await act(async () => {
+          vi.advanceTimersByTime(30_000)
+        })
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(sent.filter((one) => one.endsWith('/ams'))).toHaveLength(before)
+      } finally {
+        delete (document as unknown as { visibilityState?: unknown }).visibilityState
+        if (shown) Object.defineProperty(Document.prototype, 'visibilityState', shown)
+        vi.useRealTimers()
+      }
+    })
+
     it('is not offered where the printer has no LAN link', async () => {
       const { dialog } = await show()
       await within(dialog).findByLabelText('Net weight (g)')
