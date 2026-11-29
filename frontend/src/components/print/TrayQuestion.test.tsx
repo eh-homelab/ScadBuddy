@@ -209,7 +209,7 @@ describe('TrayQuestion on the native path', () => {
     beforeEach(() => resetMockState())
 
     async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
       const field = screen.getByLabelText('Spool code')
       await user.clear(field)
       await user.type(field, `${code}{Enter}`)
@@ -263,6 +263,28 @@ describe('TrayQuestion on the native path', () => {
       it('links nothing after the question became another tray', async () => {
         const { link, onAssigned } = await startRestore('tray')
         expect(link).not.toHaveBeenCalled()
+        expect(onAssigned).not.toHaveBeenCalled()
+        // The superseded run leaves the new tray's buttons usable (#8777).
+        expect(screen.getByTestId('tray-decline')).toBeEnabled()
+      })
+
+      it.each(['unmount', 'tray'] as const)('calls onAssigned for nothing when the link ends after a %s (#8777)', async (change) => {
+        let release: () => void = () => {}
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const link = vi.spyOn(api, 'linkTraySpool').mockImplementation(async () => {
+          await gate
+          return placed
+        })
+        const onAssigned = vi.fn()
+        const props = { native: { printer }, spools: [], onAssigned, onDecline: vi.fn() }
+        const view = renderPage(<TrayQuestion {...props} tray={{ ...tray, candidates: [] }} />)
+        await typeCode(view.user, 'S-2')
+        await view.user.click(await screen.findByRole('button', { name: 'Link S-2' }))
+        await waitFor(() => expect(link).toHaveBeenCalled())
+        if (change === 'unmount') view.unmount()
+        else view.rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates: [] }} />)
+        release()
+        await new Promise((resolve) => setTimeout(resolve, 50))
         expect(onAssigned).not.toHaveBeenCalled()
       })
     })

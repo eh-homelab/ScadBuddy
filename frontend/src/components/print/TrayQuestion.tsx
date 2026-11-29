@@ -87,6 +87,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
   const otherRun = useRef(0)
   useEffect(() => {
     otherRun.current += 1
+    setSaving(false)
     return () => {
       otherRun.current += 1
     }
@@ -164,9 +165,11 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
         if (target.native) {
           const link = { spool_id: spool.id }
           await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+          if (run !== otherRun.current) return
           onAssigned(link)
         } else {
           await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          if (run !== otherRun.current) return
           onAssigned()
         }
       } catch (cause) {
@@ -199,7 +202,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     <>
       <RgbaSwatch
         rgba={spool.rgba ?? spool.colour ?? '#000000'}
-        size="sm"
+        size="row"
         gramsLeft={spool.remaining_g}
         labelWeight={spool.label_weight_g}
       />
