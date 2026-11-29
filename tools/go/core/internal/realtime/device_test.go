@@ -411,3 +411,32 @@ func TestAResyncOfAFullSetWarnsNoMore(t *testing.T) {
 		t.Fatalf("%d warnings: %s", n, out.String())
 	}
 }
+
+// A full set that has room after a resync, then fills up again, warns a second time (#8937).
+func TestAFullSetWithRoomAfterAResyncWarnsAgainWhenFull(t *testing.T) {
+	var out bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	var ids []string
+	for i := range MaxKnownTasks + 2 {
+		ids = append(ids, fmt.Sprintf("t%d", i))
+	}
+	f := &taskTokens{followed: ids}
+	x := deviceSession(t, f)
+	x.topics["tasks"] = true
+	ctx := context.Background()
+	x.learnTasks(ctx, false)
+	// The list shrinks: the resync leaves the set with room.
+	f.followed = ids[:3]
+	x.learnTasks(ctx, true)
+	if x.knownFull || len(x.knownTasks) != 3 {
+		t.Fatalf("knownFull %v, %d tasks known", x.knownFull, len(x.knownTasks))
+	}
+	// It grows again: the set fills up and warns once more.
+	f.followed = ids
+	x.learnTasks(ctx, true)
+	if n := strings.Count(out.String(), "a device socket knows the most tasks it keeps"); n != 2 {
+		t.Fatalf("%d warnings: %s", n, out.String())
+	}
+}
