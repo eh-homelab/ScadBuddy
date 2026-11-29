@@ -287,6 +287,18 @@ describe('TrayQuestion on the native path', () => {
       expect(spool.location_id).toBeNull()
     })
 
+    it('does not say "no place now" when the restored spool had no place (#8857)', async () => {
+      // S-9 has no place, so the restore takes it out of none.
+      await bulkArchiveSpools([spoolId(9)], true)
+      vi.spyOn(api, 'linkTraySpool').mockRejectedValue(new ApiError(409, 'the tray changed'))
+      const { user } = renderPage(<TrayQuestion native={{ printer }} tray={{ ...tray, candidates: [] }} spools={[]} onAssigned={vi.fn()} onDecline={vi.fn()} />)
+      await typeCode(user, 'S-9')
+      await user.click(await screen.findByRole('button', { name: 'Link S-9' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('S-9 is restored, but it is not linked to the tray. the tray changed')
+      expect(alert).not.toHaveTextContent('no place now')
+    })
+
     describe('a restore that ends late (#8765)', () => {
       /** An archived spool named by code, its restore held until `release`. */
       async function startRestore(change: 'unmount' | 'tray') {
