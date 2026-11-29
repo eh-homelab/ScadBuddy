@@ -382,8 +382,9 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   height. The dialog is full width on a phone, `max-w-xl` from `sm`, `max-w-4xl` from `lg` and
   `max-w-6xl` from `xl`, and it shows the reported colour as a large swatch.
 
-  **Read the tag again** (#8758, `ReadTagAgain.tsx`). For a tray whose report gave no tag (the
-  list's `tag_read` is false: no `tag_uid` and no `tray_uuid`), the dialog offers the AMS slot
+  **Read the tag again** (#8758, `ReadTagAgain.tsx`). For a tray whose tag the AMS has not read
+  (the list's `tag_read` is false: no `tag_uid` and no `tray_uuid`, or a tag with no material
+  yet, #8818), the dialog offers the AMS slot
   refresh that Settings, AMS slots sends (`POST /printers/{id}/trays/{ams}/{tray}/refresh`), with
   its rules: only over ScadBuddy's LAN link and for a slot with an RFID reader, off while the
   printer is out of touch, prints or the AMS is busy, and off while an extruder is loaded. It

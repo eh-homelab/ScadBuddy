@@ -94,6 +94,9 @@ func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
 	exec(t, pool, `UPDATE filament_unknown_trays SET tag_uid = '04A1B2C3' WHERE id = $1`, tagged)
 	uuidOnly := unknown(t, pool, 0, 2, "PLA", "#0000FFFF")
 	exec(t, pool, `UPDATE filament_unknown_trays SET tray_uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90' WHERE id = $1`, uuidOnly)
+	// #8818: a Bambu tag whose type the AMS has not read yet (an untyped row with a key, #8669).
+	untyped := unknown(t, pool, 0, 3, "", "#FFFFFFFF")
+	exec(t, pool, `UPDATE filament_unknown_trays SET tag_uid = '04D4E5F6' WHERE id = $1`, untyped)
 	got, err := List(context.Background(), pool)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +105,7 @@ func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
 	for _, tray := range got.Trays {
 		read[tray.ID] = tray.TagRead
 	}
-	if read[bare] || !read[tagged] || !read[uuidOnly] {
+	if read[bare] || !read[tagged] || !read[uuidOnly] || read[untyped] {
 		t.Errorf("tag_read %v", read)
 	}
 }

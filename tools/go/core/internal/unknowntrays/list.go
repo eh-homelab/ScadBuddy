@@ -22,8 +22,9 @@ type Tray struct {
 	Material   string  `json:"material"`
 	ColourRGBA *string `json:"colour_rgba"`
 	RemainPct  *int    `json:"remain_pct"`
-	// TagRead says whether the report gave the tray a tag (its tag_uid or tray_uuid). A tray
-	// with none offers "Read the tag again" (#8758).
+	// TagRead says whether the AMS read the tray's tag: the report gave a tag (its tag_uid or
+	// tray_uuid) and a material. A tray with neither, or with a tag whose type the AMS has not
+	// read yet (#8669), offers "Read the tag again" (#8758, #8818).
 	TagRead    bool        `json:"tag_read"`
 	FirstSeen  time.Time   `json:"first_seen_at"`
 	SeenAt     time.Time   `json:"seen_at"`
@@ -100,7 +101,7 @@ func readRows(ctx context.Context, tx pgx.Tx) ([]Row, error) {
 		SELECT u.id::text, u.printer_id::text, p.name, u.ams_id, u.tray_id, u.material,
 		       u.colour_rgba, u.remain_pct, u.first_seen_at, u.seen_at,
 		       l.id::text, l.name, l.number,
-		       (u.tag_uid IS NOT NULL OR u.tray_uuid IS NOT NULL)
+		       ((u.tag_uid IS NOT NULL OR u.tray_uuid IS NOT NULL) AND u.material <> '')
 		FROM filament_unknown_trays u
 		JOIN printers p ON p.id = u.printer_id
 		LEFT JOIN filament_locations l ON l.printer_id = u.printer_id
