@@ -341,6 +341,11 @@ def test_a_spool_in_an_untyped_tray_is_not_on_the_shelf(pg_pool: PgPool) -> None
     inventory = FilamentInventory(pg_pool)
     own, other = _printer(pg_pool), _printer(pg_pool)
     mine, theirs, free = _spool(pg_pool), _spool(pg_pool), _spool(pg_pool)
+    with pg_pool.connection() as conn:
+        # `PrinterReportStore.put` stores a report only for a LAN printer.
+        conn.execute(
+            "UPDATE printers SET lan_host = '10.0.0.9' WHERE id = ANY(%s)", ([own, other],)
+        )
     for printer, spool in ((own, mine), (other, theirs)):
         PrinterReportStore(pg_pool).put(str(printer), _untyped_report(), datetime.now(UTC))
         inventory.link(printer, 2, 1, spool, UNTYPED, actor="ann")
