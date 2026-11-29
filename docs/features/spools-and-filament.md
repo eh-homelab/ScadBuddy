@@ -286,7 +286,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
 - **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
-  nobody set a type for on the printer: the report has no `tray_type` and no RFID key, but the
+  nobody set a type for on the printer: the report has no `tray_type` (with or without an RFID key, see the next bullet), but the
   presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
   (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and the colour
   of the tray. Only `tray_color` `00000000` is no colour; `000000` is black. It blocks a print as any row
