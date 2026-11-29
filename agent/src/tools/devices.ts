@@ -81,9 +81,8 @@ type Answer<T> = { data?: T; error?: unknown; response: Response }
 
 /**
  * The route's answer, or a ToolError whose summary names core's `reason` (only one of
- * `ROUTE_CODES`; the detail stays untrusted). Args too large is 413 on core before #8384 and
- * 422 after it; both name `args_too_large`. A 404 with no reason is a core that does not serve
- * the area `devices`.
+ * `ROUTE_CODES`; the detail stays untrusted). Args too large is 422 `args_too_large`. A 404
+ * with no reason is a core that does not serve the area `devices`.
  */
 async function deviceOk<T>(pending: Promise<Answer<T>>, what: string): Promise<{ data: T; status: number }> {
   const { data, error, response } = await pending
@@ -218,7 +217,7 @@ export const deviceTools = [
       'nfc.write is not a read: it changes the tag, writing NDEF records (`args.records`), and never a Bambu tag. It needs a human approval: it ' +
       'answers `status: pending_approval` with `call_id` and `pending_action_id`, and nothing is written until ' +
       'the user approves it in the ScadBuddy UI and device_call_confirm sends it. 409 `offline`: the app is not ' +
-      'open. 422 `method_not_announced`. 413 or 422 `args_too_large`: no call was made. 504: the call ended at ' +
+      'open. 422 `method_not_announced`. 422 `args_too_large`: no call was made. 504: the call ended at ' +
       'its deadline (`timeout`).',
     input: z.object({
       device_id: z.string().uuid().describe("The device's id (device_list)"),
