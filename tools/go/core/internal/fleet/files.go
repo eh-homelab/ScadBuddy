@@ -644,9 +644,10 @@ var FileCommitSlots = make(chan struct{}, 1)
 // var so that a test can make it short; a test sets it before its server starts.
 var FileCommitWait = 5 * time.Second
 
-// fileBusy is the 409 of a file's commit that another commit kept waiting: one of the same
-// file (its row), or any file's on this server (the slot). The upload stays good to commit
-// again.
+// fileBusy is the 409 of a file's commit that another transaction kept waiting: a commit of
+// the same file (its row), any file's commit on this server (the slot), or another write past
+// fileInsertLockTimeout (its machine, its session's owner or its new row). The upload stays
+// good to commit again.
 func fileBusy(detail string) error {
 	return httpx.WithReason(http.StatusConflict, detail, "file-busy")
 }
