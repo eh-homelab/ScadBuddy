@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -74,9 +75,12 @@ class Runs(ApiUploads):
 
 
 def spooled(tmp_path: Path, body: bytes) -> str:
-    path = tmp_path / "spooled"
-    path.write_bytes(body)
-    return str(path)
+    """``body`` as a file of the spool ``tmp_path / "spool"``, by the name `_spool` gives."""
+    spool = tmp_path / "spool"
+    spool.mkdir(exist_ok=True)
+    name = f"piece-{digest(body)[0]}-{uuid.uuid4().hex}"
+    (spool / name).write_bytes(body)
+    return name
 
 
 async def begun(activities: UploadActivities, body: bytes = BODY) -> str:
@@ -147,14 +151,14 @@ async def test_a_begin_that_keeps_failing_is_left_to_temporal_to_retry() -> None
 
 async def test_every_put_sends_the_file_from_its_start_and_heartbeats(tmp_path: Path) -> None:
     core = Core()
-    activities = core.activities()
+    activities = core.activities(tmp_path / "spool")
     upload_id = await begun(activities)
     body = BODY * 200_000  # several chunks
     path = spooled(tmp_path, body)
     beats: list[Any] = []
     env = ActivityEnvironment()
     env.on_heartbeat = beats.append
-    ask = PutInput(upload_id=upload_id, path=path, size=len(body))
+    ask = PutInput(upload_id=upload_id, name=path, size=len(body))
     await env.run(activities.put, ask)
     await env.run(activities.put, ask)
     assert core.puts == [body, body]
@@ -169,13 +173,13 @@ async def test_a_passing_put_failure_is_retryable_and_never_quotes_the_url(
     tmp_path: Path, answer: httpx.Response | Exception
 ) -> None:
     core = Core()
-    activities = core.activities()
+    activities = core.activities(tmp_path / "spool")
     upload_id = await begun(activities)
     core.put_answers = [answer]
     with pytest.raises(ApplicationError) as raised:
         await ActivityEnvironment().run(
             activities.put,
-            PutInput(upload_id=upload_id, path=spooled(tmp_path, BODY), size=len(BODY)),
+            PutInput(upload_id=upload_id, name=spooled(tmp_path, BODY), size=len(BODY)),
         )
     assert not raised.value.non_retryable
     assert "sig" not in str(raised.value) and "store" not in str(raised.value)
@@ -183,13 +187,13 @@ async def test_a_passing_put_failure_is_retryable_and_never_quotes_the_url(
 
 async def test_a_refused_put_is_not_retried(tmp_path: Path) -> None:
     core = Core()
-    activities = core.activities()
+    activities = core.activities(tmp_path / "spool")
     upload_id = await begun(activities)
     core.put_answers = [httpx.Response(403)]
     with pytest.raises(ApplicationError) as raised:
         await ActivityEnvironment().run(
             activities.put,
-            PutInput(upload_id=upload_id, path=spooled(tmp_path, BODY), size=len(BODY)),
+            PutInput(upload_id=upload_id, name=spooled(tmp_path, BODY), size=len(BODY)),
         )
     assert raised.value.non_retryable and raised.value.type == "put_refused"
 
@@ -197,20 +201,24 @@ async def test_a_refused_put_is_not_retried(tmp_path: Path) -> None:
 async def test_a_put_with_no_grant_asks_for_a_new_upload(tmp_path: Path) -> None:
     core = Core()
     got = await ActivityEnvironment().run(
-        core.activities().put,
-        PutInput(upload_id="u9", path=spooled(tmp_path, BODY), size=len(BODY)),
+        core.activities(tmp_path / "spool").put,
+        PutInput(upload_id="u9", name=spooled(tmp_path, BODY), size=len(BODY)),
     )
     assert got.restart == "grant_lost" and core.puts == []
 
 
 async def test_a_put_whose_bytes_are_gone_fails_with_no_retry(tmp_path: Path) -> None:
     core = Core()
-    activities = core.activities()
+    activities = core.activities(tmp_path / "spool")
     upload_id = await begun(activities)
     with pytest.raises(ApplicationError) as raised:
         await ActivityEnvironment().run(
             activities.put,
-            PutInput(upload_id=upload_id, path=str(tmp_path / "gone"), size=len(BODY)),
+            PutInput(
+                upload_id=upload_id,
+                name=f"piece-{digest(BODY)[0]}-{uuid.uuid4().hex}",
+                size=len(BODY),
+            ),
         )
     assert raised.value.non_retryable and raised.value.type == "source_gone"
 
@@ -224,11 +232,11 @@ async def commit(core: Core, activities: UploadActivities, upload_id: str) -> An
 
 async def test_a_commit_after_a_put_keeps_the_blob(tmp_path: Path) -> None:
     core = Core()
-    activities = core.activities()
+    activities = core.activities(tmp_path / "spool")
     upload_id = await begun(activities)
     await ActivityEnvironment().run(
         activities.put,
-        PutInput(upload_id=upload_id, path=spooled(tmp_path, BODY), size=len(BODY)),
+        PutInput(upload_id=upload_id, name=spooled(tmp_path, BODY), size=len(BODY)),
     )
     got = await commit(core, activities, upload_id)
     assert got.restart is None and core.commits == 1
@@ -284,11 +292,67 @@ async def test_a_commit_whose_answer_was_lost_after_a_long_wait_is_sent_again() 
 
 
 async def test_a_release_removes_the_spooled_file(tmp_path: Path) -> None:
-    path = spooled(tmp_path, BODY)
-    activities = Core().activities()
-    await ActivityEnvironment().run(activities.release, path)
-    await ActivityEnvironment().run(activities.release, path)
-    assert not Path(path).exists()
+    name = spooled(tmp_path, BODY)
+    activities = Core().activities(tmp_path / "spool")
+    await ActivityEnvironment().run(activities.release, name)
+    await ActivityEnvironment().run(activities.release, name)
+    assert list((tmp_path / "spool").iterdir()) == []
+
+
+def outside(tmp_path: Path) -> list[str]:
+    """A file outside the spool, and names that point at it: a traversal, an absolute path,
+    and names of another shape. Each must be refused before any file is touched."""
+    victim = tmp_path / f"piece-{digest(BODY)[0]}-{uuid.uuid4().hex}"
+    victim.write_bytes(BODY)
+    (tmp_path / "spool").mkdir(exist_ok=True)
+    return [
+        f"../{victim.name}",
+        str(victim),
+        "..",
+        "",
+        "a\\b",
+        f"{victim.name}/x",
+        "piece-not-a-name",
+    ]
+
+
+@pytest.mark.parametrize("which", range(7))
+async def test_a_put_refuses_a_name_that_is_not_the_spools_own(tmp_path: Path, which: int) -> None:
+    core = Core()
+    activities = core.activities(tmp_path / "spool")
+    upload_id = await begun(activities)
+    name = outside(tmp_path)[which]
+    with pytest.raises(ApplicationError) as raised:
+        await ActivityEnvironment().run(
+            activities.put, PutInput(upload_id=upload_id, name=name, size=len(BODY))
+        )
+    assert raised.value.non_retryable and raised.value.type == "bad_spool_name"
+    assert core.puts == []
+
+
+@pytest.mark.parametrize("which", range(7))
+async def test_a_release_refuses_a_name_that_is_not_the_spools_own(
+    tmp_path: Path, which: int
+) -> None:
+    names = outside(tmp_path)
+    activities = Core().activities(tmp_path / "spool")
+    with pytest.raises(ApplicationError) as raised:
+        await ActivityEnvironment().run(activities.release, names[which])
+    assert raised.value.non_retryable and raised.value.type == "bad_spool_name"
+    victims = [p for p in tmp_path.iterdir() if p.is_file()]
+    assert len(victims) == 1 and victims[0].read_bytes() == BODY
+
+
+async def test_a_name_whose_link_leaves_the_spool_is_refused(tmp_path: Path) -> None:
+    victim = tmp_path / "victim"
+    victim.write_bytes(BODY)
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    name = f"piece-{digest(BODY)[0]}-{uuid.uuid4().hex}"
+    (spool / name).symlink_to(victim)
+    with pytest.raises(ApplicationError, match="spooled"):
+        await ActivityEnvironment().run(Core().activities(spool).release, name)
+    assert victim.read_bytes() == BODY
 
 
 async def test_a_piece_core_takes_is_marked_api_and_never_goes_up_with_the_keys(

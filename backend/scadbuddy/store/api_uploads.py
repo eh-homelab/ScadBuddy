@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import shutil
 import time
 import uuid
@@ -109,6 +110,9 @@ RESTART: Final = frozenset({"upload_expired", "upload_not_received"})
 #: How long a begin's grant (the URL and headers) is kept for its put and commit; a grant
 #: of a run that failed is dropped at a later begin past this.
 GRANT_TTL: Final = 3600.0
+#: A spooled file's name: ``<kind>-<sha256>-<uuid hex>`` (`_spool`). An activity takes no
+#: other name, and never a path, so its input reaches no file outside the spool.
+SPOOL_NAME: Final = re.compile(r"[a-z_]+-[0-9a-f]{64}-[0-9a-f]{32}")
 
 
 class ApiUploadDeclinedError(Exception):
@@ -141,16 +145,40 @@ class UploadActivities:
         self,
         crud: CrudClient,
         store: httpx.AsyncClient,
+        spool: Path,
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._crud = crud
         self._store = store
+        self._spool = spool
         self._clock = clock
         self._grants: dict[str, tuple[float, str, dict[str, str]]] = {}
 
     def all(self) -> list[Callable[..., Any]]:
         return [self.begin, self.put, self.commit, self.release]
+
+    def spooled(self, name: str) -> Path:
+        """The spool's file of ``name``. A name that is not one `_spool` gives (empty, with a
+        separator or ``..``, or another pattern), or that resolves outside the spool, is a
+        non-retryable refusal: the input is never a path."""
+        if (
+            not name
+            or "/" in name
+            or "\\" in name
+            or ".." in name
+            or SPOOL_NAME.fullmatch(name) is None
+        ):
+            raise ApplicationError(
+                "not a spooled file's name", type="bad_spool_name", non_retryable=True
+            )
+        root = self._spool.resolve()
+        path = (root / name).resolve()
+        if path.parent != root:
+            raise ApplicationError(
+                "not a spooled file's name", type="bad_spool_name", non_retryable=True
+            )
+        return path
 
     @activity.defn(name=BEGIN_ACTIVITY)
     async def begin(self, ask: BeginInput) -> Begun:
@@ -197,11 +225,11 @@ class UploadActivities:
         """PUT the spooled file, from its start, to the upload's URL. A transport failure, a
         5xx or a 429 is retried by Temporal: the same bytes to the same staging object, so a
         second PUT changes nothing."""
+        path = self.spooled(ask.name)
         grant = self._grants.get(ask.upload_id)
         if grant is None:
             return Sent(restart="grant_lost")
         _, url, granted = grant
-        path = Path(ask.path)
         try:
             spooled = await asyncio.to_thread(lambda: path.stat().st_size)
         except FileNotFoundError:
@@ -264,8 +292,9 @@ class UploadActivities:
         return Committed()
 
     @activity.defn(name=RELEASE_ACTIVITY)
-    async def release(self, path: str) -> None:
-        await asyncio.to_thread(Path(path).unlink, missing_ok=True)
+    async def release(self, name: str) -> None:
+        path = self.spooled(name)
+        await asyncio.to_thread(path.unlink, missing_ok=True)
 
 
 async def _chunks(path: Path) -> AsyncIterator[bytes]:
@@ -316,7 +345,7 @@ class ApiUploads:
     ) -> None:
         self._store = store or httpx.AsyncClient()
         self._spool = spool
-        self.activities = UploadActivities(crud, self._store)
+        self.activities = UploadActivities(crud, self._store, spool)
         self._client: Client | None = None
         self._workflow_queue = ""
         self._activity_queue = ""
@@ -349,7 +378,7 @@ class ApiUploads:
                 kind=kind,
                 sha256=sha256,
                 size=size,
-                path=str(path),
+                name=path.name,
                 activity_queue=self._activity_queue,
             ),
             id=upload_workflow_id(kind, sha256),

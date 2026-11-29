@@ -164,7 +164,8 @@ async def test_two_callers_of_the_same_bytes_share_one_run(running: Running) -> 
     core, data = running.core, body()
     core.gate = asyncio.Event()
     sha, size = digest(data)
-    first, second = running.spool / "first", running.spool / "second"
+    first = running.spool / f"piece-{sha}-{uuid.uuid4().hex}"
+    second = running.spool / f"piece-{sha}-{uuid.uuid4().hex}"
     first.write_bytes(data)
     second.write_bytes(data)
     one = await running.uploads.start("piece", sha, size, first)

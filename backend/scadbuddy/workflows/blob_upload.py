@@ -16,7 +16,9 @@ with the store's keys.
 
 The bytes are on the caller's worker only: the caller spools them to a file there, and the
 activities run on that worker's own task queue (``BlobUploadInput.activity_queue``), never
-on another. A put reads the file from its start on every attempt. The upload's URL and
+on another. The input names the file by its name only, never a path, and each activity
+takes only a name of its spool's own pattern, inside its spool (`UploadActivities.spooled`).
+A put reads the file from its start on every attempt. The upload's URL and
 headers carry a signature, so they never enter the history: ``begin`` keeps them in the
 worker's memory and ``put`` reads them there by the upload's id. A put that finds no grant
 (``grant_lost``) also asks for a new upload. Each activity must start within
@@ -99,8 +101,9 @@ class BlobUploadInput(BaseModel):
     kind: str
     sha256: str
     size: int
-    #: The spooled bytes, on the worker that polls ``activity_queue``.
-    path: str
+    #: The spooled file's name (never a path) in the spool of the worker that polls
+    #: ``activity_queue``.
+    name: str
     activity_queue: str
 
 
@@ -119,7 +122,7 @@ class Begun(BaseModel):
 
 class PutInput(BaseModel):
     upload_id: str
-    path: str
+    name: str
     size: int
 
 
@@ -162,7 +165,7 @@ class BlobUpload:
             with suppress(ActivityError):
                 await workflow.execute_activity(
                     RELEASE_ACTIVITY,
-                    upload.path,
+                    upload.name,
                     task_queue=upload.activity_queue,
                     start_to_close_timeout=RELEASE_TIMEOUT,
                     schedule_to_start_timeout=START_WITHIN,
@@ -185,7 +188,7 @@ class BlobUpload:
                 return BlobUploadResult(declined=begun.declined or "no_upload", begins=begins)
             sent = await workflow.execute_activity(
                 PUT_ACTIVITY,
-                PutInput(upload_id=begun.upload_id, path=upload.path, size=upload.size),
+                PutInput(upload_id=begun.upload_id, name=upload.name, size=upload.size),
                 result_type=Sent,
                 task_queue=upload.activity_queue,
                 start_to_close_timeout=put_timeout(upload.size),

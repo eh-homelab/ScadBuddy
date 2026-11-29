@@ -137,8 +137,8 @@ class Core:
     def store(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self))
 
-    def activities(self) -> UploadActivities:
-        return UploadActivities(self.crud(), self.store())
+    def activities(self, spool: Path = Path("unused-spool")) -> UploadActivities:
+        return UploadActivities(self.crud(), self.store(), spool)
 
     def uploads(self, spool: Path) -> ApiUploads:
         return ApiUploads(self.crud(), spool, store=self.store())
