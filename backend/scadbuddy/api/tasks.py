@@ -245,6 +245,7 @@ class RefusalLog:
             ]
             for other, _ in ended:
                 del self._held[other]
+                self._logged[other] = now
             last = self._logged.get(key)
             if last is not None and now - last < REFUSAL_LOG_INTERVAL:
                 self._held[key] = self._held.get(key, 0) + 1
