@@ -363,7 +363,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   that the AMS's remain percent means: that share of the label weight plus the spool's empty
   weight. With no empty weight known it stays empty. A candidate's empty weight comes from the
   list; a spool named in another way takes its effective insert's from the insert catalog. For a spool known to have no empty weight, the dialog offers "Link with … g of
-  filament" at once and sends no `reading_g`. It makes the same offer on 422 `no_empty_weight`
+  filament" at once, turns "Link spool" off and sends no `reading_g`. It makes the same offer on 422 `no_empty_weight`
   (a spool whose empty weight could not be read from the insert catalog). The choice sends the
   number as `net_weight_g`, beside a link to the spool's page, where the person sets its insert.
 - **The dialog's picker** (#8699) is the spool picker of the home return and the swap,

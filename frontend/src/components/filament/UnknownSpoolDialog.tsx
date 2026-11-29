@@ -314,7 +314,12 @@ function UnknownSpoolForm({
             <p className="border-l-2 border-primary pl-2 text-[13px]">
               {target.archived ? (
                 <>
-                  <span className="font-medium">{target.code}</span> is archived. Link spool restores it, then links it to this tray.
+                  <span className="font-medium">{target.code}</span> is archived.{' '}
+                  {target.emptyWeightG === null ? 'Link with the filament left' : 'Link spool'} restores it, then links it to this tray.
+                </>
+              ) : target.emptyWeightG === null ? (
+                <>
+                  Link with the filament left links <span className="font-medium">{target.code}</span> to this tray.
                 </>
               ) : (
                 <>
@@ -398,7 +403,8 @@ function UnknownSpoolForm({
           <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             {gone ? 'Close dialog' : 'Cancel'}
           </Button>
-          <Button type="submit" form={formId} disabled={!ready}>
+          {/* Known to have no empty weight: only "Link with … g of filament" can link it. */}
+          <Button type="submit" form={formId} disabled={!ready || target?.emptyWeightG === null}>
             Link spool
           </Button>
         </div>

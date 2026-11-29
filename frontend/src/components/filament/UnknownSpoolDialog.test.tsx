@@ -162,7 +162,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const { dialog } = await show()
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
     await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
-    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeEnabled()
+    expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent('S-6')
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1{Enter}')
     // S-1 is named, but its empty weight is not read yet: S-6 is not the target any more.
@@ -191,8 +191,10 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const alert = within(dialog).getByRole('alert')
     expect(alert).toHaveTextContent('ScadBuddy knows no empty weight for S-6, so it cannot take the spool off the reading.')
     expect(within(alert).getByRole('link', { name: 'Set the empty weight of S-6' })).toHaveAttribute('href', `/filament/spools/${spoolId(6)}`)
-    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
-    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    expect(within(dialog).getByRole('status', { name: 'What happens' })).toHaveTextContent('Link with the filament left links S-6 to this tray.')
+    // Enter in the field submits the form: the guard sends nothing, and Link spool cannot be clicked.
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500{Enter}')
+    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
     expect(posts).toEqual([])
     expect(onResolved).not.toHaveBeenCalled()
     await userEvent.click(within(alert).getByRole('button', { name: 'Link with 500 g of filament' }))
@@ -566,10 +568,10 @@ describe('UnknownSpoolDialog (#7143)', () => {
         stub.tap({ serialNumber: '04:77:66:55:44:33:22', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
         const before = (await listSpools({ includeArchived: true })).map((spool) => spool.id)
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Make a spool from this tag' }))
-        await within(dialog).findByText(/Link spool links/)
-        await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '1000')
-        await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
         // A spool made from a tag has no insert, so no empty weight: the number is linked as the filament (#8760).
+        await within(dialog).findByText(/Link with the filament left links/)
+        await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '1000')
+        expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Link with 1000 g of filament' }))
         await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
         const sentId = (posts[0] as { spool_id: string }).spool_id
