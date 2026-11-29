@@ -85,7 +85,7 @@ Each is also on eh-homelab/ScadBuddy#8756.
 - Modify: `frontend/src/pages/filament/LedgerTab.tsx`
 - Test: its test file
 
-- [ ] Tests: the filter button opens a dialog with `HandWay`; a pick sets `spool=<number>` in the URL and closes the dialog; Clear removes it; an archived spool can be picked with "Show archived"; an unknown number in the URL still says "No spool has the number N.".
+- [ ] Tests: the filter button opens a dialog with `HandWay`; a pick selects a spool, and "Show S-n's events" sets `spool=<number>` in the URL and closes the dialog (final-review ruling); Clear removes it; an archived spool can be picked with "Show archived"; an unknown number in the URL still says "No spool has the number N.".
 - [ ] Implement.
 - [ ] Run the changed test file; eslint, typecheck. Commit.
 

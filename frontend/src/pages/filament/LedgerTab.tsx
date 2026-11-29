@@ -274,7 +274,7 @@ export function LedgerTab() {
                 setChoosing(false)
               }}
             >
-              {picked ? `Show ${spoolCode(picked)}'s events` : 'Show the spool’s events'}
+              {picked ? `Show ${spoolCode(picked)}'s events` : "Show the spool's events"}
             </Button>
           </DialogFooter>
         </DialogContent>
