@@ -14,6 +14,7 @@ import psycopg
 import pytest
 from psycopg.rows import dict_row
 
+from scadbuddy.entities.required import completeness_of_kind
 from scadbuddy.render.pg_store import MIGRATIONS, MIGRATIONS_DIR, migrate
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.pg_empty]
@@ -559,3 +560,291 @@ def test_the_migration_never_stops(pg_conninfo: str) -> None:
         )
         untyped = _report(conn, "spools_with_no_type")
         assert untyped["detail"] == [{"spool": str(seed.untyped)}]
+
+
+# R-K3-11: after the migration, triggers keep every spool type an item and every typed spool
+# a unit, in the writer's own transaction, by the back-fill's rules.
+
+
+def _unit(conn: Conn, spool: UUID) -> dict[str, Any] | None:
+    row: dict[str, Any] | None = conn.execute(
+        "SELECT u.id, u.item_id, u.cost_minor, u.cost_unknown, u.origin, u.invoice_line_id,"
+        " u.status, u.retired_at, u.received_at, s.created_at AS spool_created_at"
+        " FROM filament_spools s JOIN stock_units u ON u.id = s.unit_id WHERE s.id = %s",
+        (spool,),
+    ).fetchone()
+    return row
+
+
+def _moves(conn: Conn, unit: UUID) -> list[dict[str, Any]]:
+    return conn.execute(
+        "SELECT kind, qty, item_id, unit_cost_minor, amount_minor, cost_unknown FROM stock_moves"
+        " WHERE unit_id = %s ORDER BY at, id",
+        (unit,),
+    ).fetchall()
+
+
+def test_a_new_type_gets_its_item(pg_conninfo: str) -> None:
+    conn, _ = _migrated(pg_conninfo)
+    with conn:
+        pla: UUID = _one(conn, "SELECT id FROM filament_materials WHERE name = 'PLA'")
+        brand: UUID = _one(conn, "SELECT id FROM filament_brands WHERE name = 'K3 Brand'")
+        green = _row(
+            conn,
+            "INSERT INTO filament_spool_types (code, brand_id, material_id, colour_name, rgba,"
+            " label_weight_g) VALUES ('PLA-GRN', %s, %s, 'Green', '#00FF00FF', 1000)"
+            " RETURNING id, number, item_id",
+            (brand, pla),
+        )
+        assert green["item_id"] == green["id"]
+        item = _row(
+            conn,
+            "SELECT kind_id, name, manufacturer, number, archived_at FROM items WHERE id = %s",
+            (green["id"],),
+        )
+        assert item == {
+            "kind_id": "filament",
+            "name": "PLA-GRN Green",
+            "manufacturer": "K3 Brand",
+            "number": green["number"],
+            "archived_at": None,
+        }
+        # A name an unarchived filament item has takes the type's code, as the back-fill does.
+        twin = _row(
+            conn,
+            "INSERT INTO filament_spool_types (code, material_id, rgba, label_weight_g)"
+            " VALUES ('PLA-GRN Green', %s, '#00FF00FF', 1000) RETURNING id, number",
+            (pla,),
+        )
+        assert _one(conn, "SELECT name FROM items WHERE id = %s", (twin["id"],)) == (
+            f"PLA-GRN Green (T-{twin['number']})"
+        )
+        assert (
+            _one(
+                conn,
+                "SELECT is_nullable FROM information_schema.columns"
+                " WHERE table_name = 'filament_spool_types' AND column_name = 'item_id'",
+            )
+            == "NO"
+        )
+
+
+def _properties(conn: Conn, item: UUID) -> dict[str, Any]:
+    return {
+        r["key"]: r["value"]
+        for r in conn.execute(
+            "SELECT p.key, p.value FROM entity_properties p JOIN entities e ON e.id = p.entity_id"
+            " WHERE e.kind = 'item' AND e.ref = %s",
+            (str(item),),
+        ).fetchall()
+    }
+
+
+def test_a_filament_item_is_complete(pg_conninfo: str) -> None:
+    """The special type `filament_spool` needs `rgba` and `diameter_mm` (R-K3-12): the
+    back-fill and the type triggers write them from the spool type."""
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        assert _properties(conn, seed.red) == {"rgba": "#FF0000FF", "diameter_mm": 1.75}
+        pla: UUID = _one(conn, "SELECT id FROM filament_materials WHERE name = 'PLA'")
+        made: UUID = _one(
+            conn,
+            "INSERT INTO filament_spool_types (code, material_id, rgba, diameter_mm,"
+            " label_weight_g) VALUES ('PETG-W', %s, '#FFFFFFFF', 2.85, 1000) RETURNING id",
+            (pla,),
+        )
+        assert _properties(conn, made) == {"rgba": "#FFFFFFFF", "diameter_mm": 2.85}
+        conn.execute(
+            "UPDATE filament_spool_types SET rgba = '#112233FF', diameter_mm = 1.75 WHERE id = %s",
+            (made,),
+        )
+        assert _properties(conn, made) == {"rgba": "#112233FF", "diameter_mm": 1.75}
+        found = completeness_of_kind(conn, "item", [str(seed.red), str(made)])
+        assert [found[str(i)].missing for i in (seed.red, made)] == [(), ()]
+        assert [found[str(i)].invalid for i in (seed.red, made)] == [(), ()]
+
+
+def test_a_type_with_its_item_gets_no_second_item(pg_conninfo: str) -> None:
+    """Go's `filament.receive` makes a proposed type's item first, with the type's id."""
+    conn, _ = _migrated(pg_conninfo)
+    with conn:
+        pla: UUID = _one(conn, "SELECT id FROM filament_materials WHERE name = 'PLA'")
+        made = uuid4()
+        conn.execute(
+            "INSERT INTO items (id, kind_id, name) VALUES (%s, 'filament', 'Go made')", (made,)
+        )
+        before = _one(conn, "SELECT count(*) FROM items")
+        conn.execute(
+            "INSERT INTO filament_spool_types (id, item_id, code, material_id, rgba,"
+            " label_weight_g) VALUES (%s, %s, 'PLA-GO', %s, '#00FF00FF', 1000)",
+            (made, made, pla),
+        )
+        assert _one(conn, "SELECT count(*) FROM items") == before
+        assert _one(conn, "SELECT name FROM items WHERE id = %s", (made,)) == "Go made"
+
+
+def test_a_type_edit_updates_its_item(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        other: UUID = _one(conn, "INSERT INTO filament_brands (name) VALUES ('Other') RETURNING id")
+        conn.execute(
+            "UPDATE filament_spool_types SET code = 'PLA-CRIMSON', colour_name = 'Crimson',"
+            " brand_id = %s WHERE id = %s",
+            (other, seed.red),
+        )
+        assert _row(conn, "SELECT name, manufacturer FROM items WHERE id = %s", (seed.red,)) == {
+            "name": "PLA-CRIMSON Crimson",
+            "manufacturer": "Other",
+        }
+        conn.execute(
+            "UPDATE filament_spool_types SET archived_at = now() WHERE id = %s", (seed.red,)
+        )
+        assert _one(conn, "SELECT archived_at FROM items WHERE id = %s", (seed.red,)) is not None
+        conn.execute(
+            "UPDATE filament_spool_types SET archived_at = NULL, brand_id = NULL WHERE id = %s",
+            (seed.red,),
+        )
+        assert _row(
+            conn, "SELECT archived_at, manufacturer FROM items WHERE id = %s", (seed.red,)
+        ) == {"archived_at": None, "manufacturer": ""}
+
+
+def test_a_new_typed_spool_gets_its_unit(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        spool: UUID = _one(
+            conn,
+            "INSERT INTO filament_spools (type_id, cost_per_kg, label_weight_g)"
+            " VALUES (%s, 30, 500) RETURNING id",
+            (seed.red,),
+        )
+        unit = _unit(conn, spool)
+        assert unit is not None
+        # 30 a kg for the spool's own 500 g, in cents.
+        assert unit["item_id"] == seed.red
+        assert unit["cost_minor"] == Decimal("1500")
+        assert not unit["cost_unknown"]
+        assert unit["origin"] == "opening"
+        assert unit["status"] == "in_stock"
+        assert unit["received_at"] == unit["spool_created_at"]
+        assert _moves(conn, unit["id"]) == [
+            {
+                "kind": "receive",
+                "qty": Decimal("1"),
+                "item_id": seed.red,
+                "unit_cost_minor": Decimal("1500"),
+                "amount_minor": Decimal("1500"),
+                "cost_unknown": False,
+            }
+        ]
+        invoiced: UUID = _one(
+            conn,
+            "INSERT INTO filament_spools (type_id, invoice_line_id, archived_at)"
+            " VALUES (%s, %s, now()) RETURNING id",
+            (seed.red, seed.confirmed_line),
+        )
+        unit = _unit(conn, invoiced)
+        assert unit is not None
+        assert unit["origin"] == "invoice_line"
+        assert unit["invoice_line_id"] == seed.confirmed_line
+        assert unit["cost_unknown"]
+        assert unit["status"] == "retired"
+        assert unit["retired_at"] is not None
+
+
+def test_a_spool_with_its_unit_gets_no_second_unit(pg_conninfo: str) -> None:
+    """Go's `filament.receive` makes the unit first, then the spool that names it."""
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        unit: UUID = _one(
+            conn,
+            "INSERT INTO stock_units (item_id, cost_minor, origin, created_by)"
+            " VALUES (%s, 500, 'invoice_line', '{\"kind\": \"provider\"}') RETURNING id",
+            (seed.red,),
+        )
+        before = _one(conn, "SELECT count(*) FROM stock_units")
+        spool: UUID = _one(
+            conn,
+            "INSERT INTO filament_spools (type_id, unit_id) VALUES (%s, %s) RETURNING id",
+            (seed.red, unit),
+        )
+        assert _one(conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (spool,)) == unit
+        assert _one(conn, "SELECT count(*) FROM stock_units") == before
+        assert _one(conn, "SELECT count(*) FROM stock_moves WHERE unit_id = %s", (unit,)) == 0
+
+
+def test_typing_a_spool_gives_it_a_unit(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        conn.execute(
+            "UPDATE filament_spools SET type_id = %s WHERE id = %s", (seed.red, seed.untyped)
+        )
+        unit = _unit(conn, seed.untyped)
+        assert unit is not None
+        # The spool's own 10 a kg for its 1000 g.
+        assert unit["item_id"] == seed.red
+        assert unit["cost_minor"] == Decimal("1000")
+        assert [m["kind"] for m in _moves(conn, unit["id"])] == ["receive"]
+
+
+def test_a_type_change_moves_the_unit(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        before = _unit(conn, seed.costed)
+        assert before is not None
+        conn.execute(
+            "UPDATE filament_spools SET type_id = %s WHERE id = %s",
+            (seed.blue_archived, seed.costed),
+        )
+        after = _unit(conn, seed.costed)
+        assert after is not None
+        assert after["id"] == before["id"]
+        assert after["item_id"] == seed.blue_archived
+        assert after["cost_minor"] == before["cost_minor"]
+        assert [m["item_id"] for m in _moves(conn, after["id"])] == [seed.blue_archived]
+        assert _one(conn, "SELECT count(*) FROM stock_units") == 3
+
+
+def test_an_untyped_spool_has_no_unit(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        pla: UUID = _one(conn, "SELECT id FROM filament_materials WHERE name = 'PLA'")
+        spool: UUID = _one(
+            conn,
+            "INSERT INTO filament_spools (material_id, rgba) VALUES (%s, '#FFFFFFFF') RETURNING id",
+            (pla,),
+        )
+        assert _one(conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (spool,)) is None
+        unit = _one(conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (seed.uncosted,))
+        # A typed spool always has its unit.
+        with pytest.raises(psycopg.errors.CheckViolation):
+            conn.execute(
+                "UPDATE filament_spools SET unit_id = NULL WHERE id = %s", (seed.uncosted,)
+            )
+        # A spool whose unit holds only its receive move loses the unit with its type.
+        conn.execute(
+            "UPDATE filament_spools SET type_id = NULL, material_id = %s WHERE id = %s",
+            (pla, seed.uncosted),
+        )
+        assert (
+            _one(conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (seed.uncosted,))
+            is None
+        )
+        assert _one(conn, "SELECT count(*) FROM stock_units WHERE id = %s", (unit,)) == 0
+        assert _one(conn, "SELECT count(*) FROM stock_moves WHERE unit_id = %s", (unit,)) == 0
+        assert (
+            _one(conn, "SELECT adopt_ids FROM invoice_lines WHERE id = %s", (seed.draft_line,))
+            == []
+        )
+        # A unit bought on an invoice line keeps its type.
+        with pytest.raises(psycopg.errors.RaiseException, match="invoice line"):
+            conn.execute(
+                "UPDATE filament_spools SET type_id = NULL, material_id = %s WHERE id = %s",
+                (pla, seed.costed),
+            )
+        # A deleted spool takes its unit with it.
+        archived_unit = _one(
+            conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (seed.archived_spool,)
+        )
+        conn.execute("DELETE FROM filament_spools WHERE id = %s", (seed.archived_spool,))
+        assert _one(conn, "SELECT count(*) FROM stock_units WHERE id = %s", (archived_unit,)) == 0
