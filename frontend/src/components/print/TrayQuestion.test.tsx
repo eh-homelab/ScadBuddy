@@ -222,6 +222,28 @@ describe('TrayQuestion on the native path', () => {
     expect(screen.getByTestId('tray-decline')).toBeEnabled()
   })
 
+  it.each(['candidate', 'new spool'] as const)('shows no error on the new tray when a %s request fails after the tray changed (#8808)', async (kind) => {
+    let fail: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (fail = resolve))
+    const held = async () => {
+      await gate
+      throw new Error('lost')
+    }
+    const sent = kind === 'candidate' ? vi.spyOn(api, 'linkTraySpool').mockImplementation(held) : vi.spyOn(api, 'newTraySpool').mockImplementation(held)
+    const onAssigned = vi.fn()
+    const props = { native: { printer }, spools: [record], onAssigned, onDecline: vi.fn() }
+    const candidates = kind === 'candidate' ? [16] : []
+    const { rerender } = render(<TrayQuestion {...props} tray={{ ...tray, candidates }} />)
+    fireEvent.click(screen.getByRole('button', { name: kind === 'candidate' ? 'Yes, that one' : 'New spool from this tray' }))
+    await waitFor(() => expect(sent).toHaveBeenCalled())
+    rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates }} />)
+    fail()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onAssigned).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tray-decline')).toBeEnabled()
+  })
+
   it("does not offer a new spool on Bambuddy's path, which names no registry printer (#7150)", () => {
     render(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={vi.fn()} onDecline={vi.fn()} />)
     expect(screen.queryByRole('button', { name: 'New spool from this tray' })).not.toBeInTheDocument()
