@@ -617,16 +617,38 @@ describe('FilamentPicker on the native path (source: trays)', () => {
     expect(within(tile).getByRole('link', { name: 'Needs type' })).toBeInTheDocument()
   })
 
-  it('offers only the loaded trays: a shelf spool is for linking, never a print choice', async () => {
-    // The backend keeps it in `shelf` (#4506); one in `spools` too would still not be offered.
+  it('offers the trays, then the SB spools in another printer, then the shelf (#8683)', async () => {
+    // The backend sends them in `spools` after the trays (`trays.other_options`).
     const options = hotFilaments()
-    const { user } = open({ ...options, spools: [...(options.spools ?? []), ...(options.shelf ?? [])] })
+    const shelf = options.shelf?.[0]
+    if (!shelf) throw new Error('the fixture has no shelf spool')
+    const elsewhere = { ...shelf, spool_id: SHELF_NUMBER + 1, sb_number: SHELF_NUMBER + 1, loaded: { printer_id: -1, printer_name: 'X1C', ams_id: 0, tray_id: 2 } }
+    const { user } = open({ ...options, spools: [...(options.spools ?? []), elsewhere, { ...shelf, storage_location: 'Shelf A' }] })
     await expand(user, 1)
     expect(within(slot(1)).getByTestId(`spool-${TAGGED_TRAY}`)).toBeInTheDocument()
     expect(within(slot(1)).getByTestId(`spool-${UNTAGGED_TRAY}`)).toBeInTheDocument()
-    expect(within(slot(1)).queryByTestId(`spool-${SHELF_NUMBER}`)).not.toBeInTheDocument()
-    // A few trays, not an inventory: no filters.
-    expect(screen.queryByTestId('filter-material')).not.toBeInTheDocument()
+    const groups = within(slot(1))
+      .getAllByTestId(/^slot-1-group-/)
+      .map((group) => group.dataset.testid)
+    expect(groups.slice(-2)).toEqual(['slot-1-group-elsewhere', 'slot-1-group-shelf'])
+    expect(within(within(slot(1)).getByTestId('slot-1-group-shelf')).getByTestId(`spool-${SHELF_NUMBER}`)).toBeInTheDocument()
+    expect(within(slot(1)).getByTestId(`spool-${SHELF_NUMBER + 1}`).closest('label')!).toHaveTextContent('on X1C')
+    // An inventory now, so it filters as Bambuddy's path does.
+    expect(screen.getByTestId('filter-material')).toBeInTheDocument()
+  })
+
+  it('says to load a chosen shelf spool by its SB number, and the choice stands (#8683)', async () => {
+    const options = hotFilaments()
+    const shelf = options.shelf?.[0]
+    if (!shelf) throw new Error('the fixture has no shelf spool')
+    const suggested = [
+      { slot_id: 1, spool_id: SHELF_NUMBER },
+      ...(options.suggested ?? []).filter((choice) => choice.slot_id !== 1),
+    ]
+    open({ ...options, suggested, spools: [...(options.spools ?? []), { ...shelf, storage_location: 'Shelf A' }] })
+    expect(within(slot(1)).getByTestId(`spool-${SHELF_NUMBER}`)).toBeChecked()
+    expect(screen.getByTestId('filament-warnings-1')).toHaveTextContent(`Load S-${shelf.sb_number}`)
+    expect(screen.getByTestId('filament-warnings-1')).toHaveTextContent('stored in Shelf A')
   })
 
   it('keeps the inventory picker for a Bambuddy answer', async () => {

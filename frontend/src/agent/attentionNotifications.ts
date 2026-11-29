@@ -53,6 +53,9 @@ export function noticeTitle(reason: string): string {
     // #7167 — a spool came out of its tray, and its home dry box waits for the next spool.
     case 'home_return':
       return 'A dry box waits for a spool'
+    // #8683 — a native print run waits for a spool to be loaded into its printer.
+    case 'spool_wait':
+      return 'A print waits for a spool'
     default:
       return 'The assistant needs you'
   }

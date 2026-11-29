@@ -191,11 +191,14 @@ deletes the tray's row in one transaction.
   start-to-close is 30 s, with one attempt. The route waits that plus 10 s, then answers 503
   `resolve_pending`. A timeout of the activity, or a start that Temporal refuses, is
   `resolve_pending` too.
-- Go checks the body before the start: `{spool_id?: uuid, code?: string, net_weight_g:
-  number, seen_at: string}`. Exactly one of `spool_id` and `code`, `net_weight_g` above 0 and
-  at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
+- Go checks the body before the start: `{spool_id?: uuid, code?: string, reading_g?: number,
+  net_weight_g?: number, seen_at: string}`. Exactly one of `spool_id` and `code`, exactly one of
+  `reading_g` (the scale's reading of the whole spool, #8760) and `net_weight_g` (the filament
+  left), above 0 and at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
   422 `invalid_input`, and nothing starts. A path id that is no UUID is 409 `tray_changed`.
-  The activity gets `{tray_id, spool_id, code, net_weight_g, seen_at, actor}`, `seen_at` as
+  The activity gets `{tray_id, spool_id, code, net_weight_g, reading_g, seen_at, actor}` (the
+  weight not sent is null). It takes the spool's effective empty weight off `reading_g`; a spool
+  with none is 422 `no_empty_weight`, and a reading under it 422 `reading_below_empty`. `seen_at` as
   sent and `actor` from the caller (as a preset write's).
 - The run's id is `unknown-tray-resolve-` and the SHA-256 of the actor, the tray id and that
   input. `USE_EXISTING` and `ALLOW_DUPLICATE`, so two equal sends join one run, and another
@@ -203,7 +206,8 @@ deletes the tray's row in one transaction.
   with `tray_changed`.
 - An activity failure's `type` is the problem's `code`: 409 `tray_changed`, `spool_archived`,
   `no_ams_kind` and `tag_clash` (its detail is the activity's message); 404 `code_unknown` and
-  `spool_missing`. Any other type is a 500 with no message.
+  `spool_missing`; 422 `no_empty_weight` and `reading_below_empty`. Any other type is a 500
+  with no message.
 - It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
@@ -921,7 +925,10 @@ expired device token is 401 with no body (403 when `devices` is not named). So t
 the other device-token paths, may be public away from home, while `/api/v1/ws` stays behind the
 SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows
 `device:<its id>`, and `tasks` and `task:<id>` while the setting `device_task_answers` and its own
-`tasks_enabled` are on (#8574); any other topic is an `unknown topics` error. Its socket closes with 4401 on
+`tasks_enabled` are on (#8574), `task:<id>` only for a task it may read (its owner's or nobody's, at
+one of its places), at most 8 distinct task topics in one subscribe frame; any other topic is an
+`unknown topics` error. Each `task.changed` frame is read again before it is sent: a device gets it
+only for a task it may read, and only while both switches are on. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is

@@ -111,3 +111,15 @@ it('saves the places a phone follows', async () => {
   expect(await within(phone).findByText('Places saved.')).toBeInTheDocument()
   expect(places).toHaveValue('L-7, Bench')
 })
+
+it('shows a phone turned off elsewhere once the list is read again', async () => {
+  const { user } = renderPage(<DevicesPage />)
+  const phone = await row(PHONE.name)
+  expect(within(phone).getByRole('switch', { name: 'Flow questions' })).toBeChecked()
+  // Another tab turns it off; this page reads the list again after its own revoke.
+  setDevices([{ ...PHONE, tasks_enabled: false }, OLD_PHONE])
+  await user.click(screen.getByRole('button', { name: `Revoke ${OLD_PHONE.name}` }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Revoke device' }))
+  await waitFor(() => expect(screen.queryByRole('heading', { name: OLD_PHONE.name })).not.toBeInTheDocument())
+  await waitFor(() => expect(within(phone).getByRole('switch', { name: 'Flow questions' })).not.toBeChecked())
+})

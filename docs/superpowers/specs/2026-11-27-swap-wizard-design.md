@@ -60,7 +60,7 @@ picks one by itself.
   statement in `filament/spools.py`). Read in the code on 2026-11-27.
 - **A label's QR text.** A spool label holds `scadbuddy:spool:<id>`. A place label holds
   `<label base>/x/L-<n>` (`filament/labels.py`, `frontend/src/components/filament/labelSheet.ts`
-  `labelPayload`, `locationPayload`). Go's `scan/resolve.go` and Python's
+  `labelPayload`, `locationPayload`). Go's `codes/resolve.go` and Python's
   `GET /api/v1/codes/{code}` resolve both. Read in the code on 2026-11-27.
 - **A tag's NDEF records.** `POST /filament/tags/reads` finds the spool that holds a tag by its
   UID. When no spool holds it, it reads a `url` record whose path ends `/x/<code>`, or a `text`

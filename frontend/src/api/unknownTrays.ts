@@ -20,6 +20,8 @@ export interface UnknownSpoolCandidate {
   place_id: string | null
   place_name: string | null
   colour_distance: number | null
+  /** The spool's effective empty weight (its insert's, else its type's insert's); null when none is known (#8760). */
+  empty_weight_g: number | null
 }
 
 /** A loaded tray that no spool is linked to. */
@@ -44,8 +46,9 @@ export interface UnknownSpoolTray {
    */
   seen_at: string
   /**
-   * #8758: the report gave the tray a tag (its `tag_uid` or `tray_uuid`). A tray with none offers
-   * "Read the tag again". An older core leaves it out, read as no tag.
+   * #8758: the AMS read the tray's tag: the report gave a tag (its `tag_uid` or `tray_uuid`) and a
+   * material (#8818). A tray without offers "Read the tag again". An older core leaves it out, read
+   * as no tag.
    */
   tag_read?: boolean
   candidates: UnknownSpoolCandidate[]
@@ -71,10 +74,12 @@ export interface UnknownSpoolList extends UnknownSpoolTrays {
   served: boolean
 }
 
-/** The resolve body: one spool by id or by its code, the net weight, and the tray's `seen_at` as listed. */
-export type UnknownSpoolResolve =
-  | { spool_id: string; net_weight_g: number; seen_at: string }
-  | { code: string; net_weight_g: number; seen_at: string }
+/**
+ * The resolve body: one spool by id or by its code, one weight, and the tray's `seen_at` as listed.
+ * The weight is the scale's reading of the whole spool (`reading_g`, #8760), from which the server
+ * takes the spool's empty weight, or the filament left (`net_weight_g`).
+ */
+export type UnknownSpoolResolve = ({ spool_id: string } | { code: string }) & ({ reading_g: number } | { net_weight_g: number }) & { seen_at: string }
 
 /** The spool the tray now holds, and the tray's place (G6). */
 export interface UnknownTrayResolved {

@@ -101,7 +101,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " holds a print whose plate must be cleared, nothing is sent: the print waits in"
             " ScadBuddy's queue (the Prints page) and starts once the printer has finished and"
             " someone says the plate is clear. Off, the print is sent at once, and a busy"
-            " printer refuses it. A run keeps the setting it started with.",
+            " printer refuses it. A run keeps the setting it started with. A print that"
+            " waited for its spools to be loaded reads the printer again before it starts,"
+            " whatever this says, so it never replaces a print started meanwhile.",
         ),
         # -- Print watcher -------------------------------------------------------------
         "print_auto_import": SettingDoc(

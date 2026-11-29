@@ -1086,11 +1086,35 @@ async def route_trays(
     inventory: FilamentInventory | None, row: PrinterRow | None, status: PrinterStatus | None
 ) -> TrayView | None:
     """The SB spool in each tray ``status`` (registry printer ``row``'s, as its LAN report
-    reads) shows, and the shelf: a Postgres read, in a thread. ``None`` without all three,
-    and the dialog then shows the trays alone."""
+    reads) shows, the shelf, and every SB spool no tray of this printer holds
+    (``others``, #8683: the dialog's print choices after the trays): a Postgres read, in
+    a thread. ``None`` without all three, and the dialog then shows the trays alone. A
+    failed read of the other spools is logged by its type and leaves ``others`` empty, as
+    `read_sb_spools` does: the trays are still offered."""
     if inventory is None or row is None or status is None:
         return None
-    return await asyncio.to_thread(inventory.trays, UUID(row.id), seen_trays(status))
+
+    def read() -> TrayView:
+        view = inventory.trays(UUID(row.id), seen_trays(status))
+        try:
+            rows = inventory.rows()
+        except Exception as error:
+            logger.warning(
+                "the SB spools no tray holds could not be read; offering the trays",
+                extra={"printer": row.id, "error": type(error).__name__},
+            )
+            return view
+        return view.model_copy(update={"others": _others_of(view, rows, row.id)})
+
+    return await asyncio.to_thread(read)
+
+
+def _others_of(
+    view: TrayView, rows: Sequence[FilamentInventorySpool], printer_id: str
+) -> list[m.OtherSpool]:
+    """``rows`` less the spools ``view``'s trays hold, as `models.other_spools`."""
+    here = {tray.spool.id for tray in view.trays if tray.spool is not None}
+    return m.other_spools([row for row in rows if row.spool.id not in here], printer_id)
 
 
 class SbSpoolReads(Protocol):
@@ -1141,12 +1165,15 @@ async def read_sb_spools(
     reads: SbSpoolReads | None, row: PrinterRow | None, status: PrinterStatus | None
 ) -> SbSpools | None:
     """What a native plan reads of SB spools (#6262): the SB spool in each tray
-    ``status`` shows and the held spools' own presets for the H2C
-    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: a plan's choices are the
-    trays. ``status`` must be read from the printer's stored report: a tray's RFID keys,
-    which find its spool, never cross a workflow's history (`AmsTray` drops
-    ``tray_uuid``). ``None`` without all three, and ``None`` when a read fails, which is
-    logged by its type: the plan is then made on the trays alone, never failed."""
+    ``status`` shows, every other unarchived SB spool (``others``, #8683: the shelf and
+    other printers' trays, from ``reads.rows``), and the presets of both for the H2C
+    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: the tray questions read the
+    dialog's own view. ``status`` must be read from the printer's stored report: a tray's
+    RFID keys, which find its spool, never cross a workflow's history (`AmsTray` drops
+    ``tray_uuid``). ``None`` without all three, and ``None`` when the trays' read fails,
+    which is logged by its type: the plan is then made on the trays alone, never failed.
+    A failed read of the other spools is logged the same way and leaves ``others``
+    empty."""
     from scadbuddy.bambuddy.resolver import PRINTER_MODEL
 
     if reads is None or row is None or status is None:
@@ -1163,4 +1190,16 @@ async def read_sb_spools(
             extra={"printer": row.id, "error": type(error).__name__},
         )
         return None
-    return SbSpools.of(held, presets, PRINTER_MODEL)
+    try:
+        rows = await reads.rows(())
+    except Exception as error:
+        logger.warning(
+            "a native plan could not read the SB spools no tray holds; planning on the trays",
+            extra={"printer": row.id, "error": type(error).__name__},
+        )
+        rows = []
+    others = _others_of(held, rows, row.id)
+    # Each row carries its effective presets, so no second read names them.
+    shown = {other.spool.number for other in others}
+    presets = presets | {row.spool.number: row.presets for row in rows if row.spool.number in shown}
+    return SbSpools.of(held.model_copy(update={"others": others}), presets, PRINTER_MODEL)

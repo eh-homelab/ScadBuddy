@@ -4,25 +4,20 @@ record."""
 
 from __future__ import annotations
 
-import asyncio
-import threading
-from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR, AppState
-from scadbuddy.inventory.core_client import Done
 from scadbuddy.orders.component import ORDERS
-from scadbuddy.orders.stock_start import WAIT, WorkflowAccepted
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import fulfil, problem, quote_and_accept
 from tests.api.test_orders_reopen import detail, item_of
 from tests.api.test_versions import upload
+from tests.support.order_stock import GatedStarter, thread_id
 
 pytestmark = pytest.mark.requires_git
 
@@ -214,39 +209,6 @@ def test_the_setting_turns_unfulfil_off_and_on(client: TestClient) -> None:
     assert unfulfil(client, order_id, item_id).json()["status"] == "approved"
 
 
-@dataclass
-class _GatedStarter:
-    """The app's starter behind a gate (#8795): its async start notes the thread it runs
-    on and waits for ``gate``; the sync start, which holds a worker thread, refuses."""
-
-    inner: Any
-    gate: threading.Event = field(default_factory=threading.Event)
-    entered: threading.Event = field(default_factory=threading.Event)
-    threads: list[int] = field(default_factory=list)
-
-    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
-        pass
-
-    def start_and_wait(self, *args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("a route's stock write must not wait in a worker thread")
-
-    async def astart_and_wait(
-        self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
-    ) -> Done | WorkflowAccepted:
-        self.threads.append(threading.get_ident())
-        self.entered.set()
-        while not self.gate.is_set():
-            await asyncio.sleep(0.01)
-        answer: Done | WorkflowAccepted = await self.inner.astart_and_wait(
-            workflow, arg, id=id, wait=wait
-        )
-        return answer
-
-
-async def _thread_id() -> int:
-    return threading.get_ident()
-
-
 def test_a_stock_write_waits_on_the_event_loop_not_in_a_worker_thread(
     client: TestClient,
 ) -> None:
@@ -256,11 +218,11 @@ def test_a_stock_write_waits_on_the_event_loop_not_in_a_worker_thread(
     made = attempt(client, order_id, item_id, "succeeded")
     state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     lifecycle = state.components.get(ORDERS).lifecycle
-    gated = _GatedStarter(lifecycle.starter)
+    gated = GatedStarter(lifecycle.starter)
     lifecycle.starter = gated
     portal = client.portal
     assert portal is not None
-    loop_thread = portal.call(_thread_id)
+    loop_thread = portal.call(thread_id)
 
     with ThreadPoolExecutor(1) as pool:
         accept = pool.submit(

@@ -49,7 +49,7 @@ describe('PrintVerdict · unknown spool (#7143)', () => {
     await user.click(await screen.findByRole('button', { name: 'Link the spool in AMS-A slot 2' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await user.type(within(dialog).getByLabelText('Net weight (g)'), '980')
+    await user.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
     await user.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1))
   })

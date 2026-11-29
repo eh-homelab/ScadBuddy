@@ -11,7 +11,7 @@ from scadbuddy.entities.registry import KINDS
 
 WIDGETS = ("scan", "photo", "file", "entity", "weight", "confirm")
 #: The keys a property may add to its type's own, for a prompt.
-WIDGET_KEYS = frozenset({"x-sb-widget", "expects", "kind"})
+WIDGET_KEYS = frozenset({"x-sb-widget", "expects", "kind", "x-sb-autosubmit"})
 #: What an `entity` field may pick.
 ENTITY_KINDS = ("library_file", "location", "spool")
 MAX_EXPECTS = 20
@@ -55,6 +55,9 @@ def widget_problems(prop: dict[str, Any], type_: str) -> list[str]:
             problems.append(f"'kind' must be one of {', '.join(ENTITY_KINDS)}")
     elif widget == "entity":
         problems.append("'x-sb-widget' entity needs 'kind'")
+    # #8787: false keeps a matching read in its field until the person taps Send.
+    if "x-sb-autosubmit" in prop and not isinstance(prop["x-sb-autosubmit"], bool):
+        problems.append("'x-sb-autosubmit' must be true or false")
     if "expects" in prop:
         if widget != "scan":
             problems.append("'expects' needs 'x-sb-widget' scan")

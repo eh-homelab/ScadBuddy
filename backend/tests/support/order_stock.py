@@ -380,6 +380,40 @@ class InlineStarter:
         raise AssertionError("in line, a merge commits within five rounds")
 
 
+@dataclass
+class GatedStarter:
+    """The app's starter behind a gate (#8795): its async start notes the thread it runs
+    on and waits for ``gate``; the sync start, which holds a worker thread, refuses."""
+
+    inner: Any
+    gate: threading.Event = field(default_factory=threading.Event)
+    entered: threading.Event = field(default_factory=threading.Event)
+    threads: list[int] = field(default_factory=list)
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        pass
+
+    def start_and_wait(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a route's workflow wait must not run in a worker thread")
+
+    async def astart_and_wait(
+        self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
+    ) -> Done | WorkflowAccepted:
+        self.threads.append(threading.get_ident())
+        self.entered.set()
+        while not self.gate.is_set():
+            await asyncio.sleep(0.01)
+        answer: Done | WorkflowAccepted = await self.inner.astart_and_wait(
+            workflow, arg, id=id, wait=wait
+        )
+        return answer
+
+
+async def thread_id() -> int:
+    """The thread this runs on: through `client.portal.call`, the app's loop thread."""
+    return threading.get_ident()
+
+
 def inline_starter(core: Any, components: Any) -> InlineStarter:
     """`stock_start.make_starter` for an app under test: the steps over its own orders
     and printers, and Go's stock over its rows pool."""

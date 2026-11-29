@@ -10,6 +10,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -18,6 +19,8 @@ from scadbuddy.filament.inventory import FilamentInventory
 from scadbuddy.filament.models import SpoolCreate
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.unknown_resolve import (
+    NO_EMPTY_WEIGHT,
+    READING_BELOW_EMPTY,
     RESOLVE_UNKNOWN_TRAY_ACTIVITY,
     ResolveInput,
     ResolveOutput,
@@ -48,8 +51,13 @@ def _printer(pool: PgPool) -> UUID:
     return printer
 
 
-def _spool(pool: PgPool, label: int | None = 1000) -> tuple[UUID, int]:
-    body = SpoolCreate(material_id=_material(pool, "PLA"), rgba="#FF0000FF", label_weight_g=label)
+def _spool(pool: PgPool, label: int | None = 1000, insert: UUID | None = None) -> tuple[UUID, int]:
+    body = SpoolCreate(
+        material_id=_material(pool, "PLA"),
+        rgba="#FF0000FF",
+        label_weight_g=label,
+        insert_type_id=insert,
+    )
     made = FilamentSpoolStore(pool).create(body, actor="ann")
     return made.id, made.number
 
@@ -140,6 +148,66 @@ def test_a_used_spool_keeps_its_label_weight(pg_pool: PgPool) -> None:
     assert _label(pg_pool, spool) == 1000
     weighed = [e["grams_after"] for e in _events(pg_pool, spool) if e["kind"] == "weighed"]
     assert weighed == [900, 700]
+
+
+def _insert(pool: PgPool, grams: int) -> UUID:
+    with pool.connection() as conn:
+        row = conn.execute(
+            "INSERT INTO filament_insert_types (name, empty_weight_g) VALUES (%s, %s) RETURNING id",
+            (f"Reel {uuid4().hex[:6]}", grams),
+        ).fetchone()
+    assert row is not None
+    made: UUID = row["id"]
+    return made
+
+
+def test_a_reading_takes_off_the_empty_weight(pg_pool: PgPool) -> None:
+    """#8760: the scale's reading of the whole spool, less its insert's empty weight."""
+    printer = _printer(pg_pool)
+    spool, _ = _spool(pg_pool, 1000, _insert(pg_pool, 250))
+    row = _tray(pg_pool, printer)
+
+    body = _body(row, spool_id=spool, net_weight_g=None, reading_g=1230)
+    resolve_unknown_tray(_filament(pg_pool), pg_pool, body)
+
+    assert _label(pg_pool, spool) == 980
+    with pg_pool.connection() as conn:
+        weighed = conn.execute(
+            "SELECT grams_after, data FROM filament_spool_events"
+            " WHERE spool_id = %s AND kind = 'weighed'",
+            (spool,),
+        ).fetchall()
+    assert len(weighed) == 1 and weighed[0]["grams_after"] == 980
+    data = weighed[0]["data"]
+    assert data["reading_g"] == 1230 and data["empty_g"] == 250
+    assert data["empty_source"] == "insert"
+
+
+@pytest.mark.parametrize(
+    ("insert_g", "reading", "code"),
+    [(None, 1230, NO_EMPTY_WEIGHT), (250, 200, READING_BELOW_EMPTY)],
+)
+def test_a_reading_the_empty_weight_cannot_read_is_refused(
+    pg_pool: PgPool, insert_g: int | None, reading: float, code: str
+) -> None:
+    printer = _printer(pg_pool)
+    insert = None if insert_g is None else _insert(pg_pool, insert_g)
+    spool, _ = _spool(pg_pool, 1000, insert)
+    row = _tray(pg_pool, printer)
+
+    body = _body(row, spool_id=spool, net_weight_g=None, reading_g=reading)
+    assert _problem(pg_pool, body).type == code
+
+    # Nothing is half-written: the tray is still unknown and the spool has no weighing.
+    with pg_pool.connection() as conn:
+        assert [r.id for r in rows_on(conn, printer)] == [row]
+    assert [e for e in _events(pg_pool, spool) if e["kind"] == "weighed"] == []
+
+
+def test_the_input_takes_exactly_one_weight() -> None:
+    for weights in ({"net_weight_g": None}, {"reading_g": 1230}):
+        with pytest.raises(ValidationError):
+            _body(uuid4(), **weights)
 
 
 def test_a_seen_at_with_microseconds_round_trips(pg_pool: PgPool) -> None:

@@ -132,7 +132,8 @@ func TestRankKeepsTenAndSkipsArchived(t *testing.T) {
 
 // #8661: a tray that nobody set a type for has material "" and no colour. No spool is of
 // its material (not even one whose material has an empty key), no colour is compared, and
-// the order falls back to unplaced spools first, then the number.
+// RankBy's order falls back to unplaced spools first, then the number. Rank lists none
+// (#8836): the dialog then shows no "Suggested" list, only the ways to name the spool.
 func TestRankWithNoMaterialOrColourFallsBackToPlaceAndNumber(t *testing.T) {
 	row := Row{Material: ""}
 	keys := map[string]map[string]bool{"PLA": {"PLA": true}, "ODD": {"": true}}
@@ -152,8 +153,11 @@ func TestRankWithNoMaterialOrColourFallsBackToPlaceAndNumber(t *testing.T) {
 	if len(got) != 3 || got[0] != 2 || got[1] != 3 || got[2] != 1 {
 		t.Fatalf("got %v, want [2 3 1]", got)
 	}
-	if c := Rank(row, spools, keys, CandidateLimit); len(c) != 3 {
-		t.Fatalf("Rank kept %d candidates", len(c))
+	if c := Rank(row, spools, keys, CandidateLimit); c == nil || len(c) != 0 {
+		t.Fatalf("Rank kept %v, want an empty list", c)
+	}
+	if c := Rank(Row{Material: "", ColourRGBA: ptr("#FF0000FF")}, spools, keys, CandidateLimit); len(c) != 3 || c[0].Number != 2 {
+		t.Fatalf("a tray with a colour only: got %v", numbers(c))
 	}
 }
 

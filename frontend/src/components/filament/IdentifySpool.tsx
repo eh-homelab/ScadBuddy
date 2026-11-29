@@ -285,9 +285,10 @@ const productOf = (spool: Spool) => [spool.names?.brand, spool.names?.material, 
  * its and its type's property values (#8372); the Material, Brand and Where filters narrow the list
  * (#8699); none picked until a click. `fromScan` (a scanned code's search in `initialSearch`): once
  * the spools and both property reads have settled, one shown spool is named. That decision is made
- * once, and never after an edit of the box or a filter.
+ * once, and never after an edit of the box or a filter. A task's scan field opens it too, for a
+ * read with no match (#8787, `flows/widgets/ScanField.tsx`).
  */
-function HandWay({
+export function HandWay({
   onIdentified,
   initialSearch = '',
   fromScan = false,

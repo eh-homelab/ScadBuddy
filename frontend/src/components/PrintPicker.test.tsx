@@ -5396,12 +5396,14 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
   })
 
-  it('offers no "Wait for the right colour" on a LAN run, which maps its trays itself (#6218)', async () => {
+  it('offers "Wait for the right colour" on a LAN run too, on by default (#8683)', async () => {
     setHotPath(true)
     renderPicker()
     await loaded()
     await waitFor(() => expect(screen.getByText('Choose the trays, and the nozzle, bed plate and quality in the summary row. ScadBuddy slices it and sends it to the printer over the LAN.')).toBeInTheDocument())
-    expect(screen.queryByRole('switch', { name: /wait for the right colour/i })).toBeNull()
+    const toggle = await screen.findByRole('switch', { name: /wait for the right colour/i })
+    expect(toggle).toBeChecked()
+    expect(screen.getByText('The print waits on the printer until each chosen spool is loaded.')).toBeInTheDocument()
   })
 
   it("offers the LAN printer a failed Bambuddy read names, and opens on it (#4601)", async () => {
