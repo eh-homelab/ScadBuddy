@@ -361,14 +361,20 @@ machine leases, writes back, records and rotates only for its own machines:
      LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
      and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
      shared: null, recovers_at: null}`.
-  2. Else the dir shares a usable one, with no lease (`FOR SHARE`): one no machine leases first
+  2. Else the dir shares a usable one, with no lease (`FOR SHARE`), never one its own machine
+     leases in another dir: one no machine leases first
      (a shared use cannot write back to a leased row), then by priority, then the one fewest
      other dirs hold. That is a
      `fleet_login_uses` row (machine, dir, credential, since, last_seen), and the answer `{mode:
      "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null}`. `epoch` is the
      row's, which events name.
   3. Else `{mode: null, lease: null, shared: null, recovers_at}`, the soonest time one is usable
-     again (null when none recovers on its own).
+     again (null when none recovers on its own, such as when the only usable rows are ones the
+     machine leases in other dirs).
+
+  So a machine holds a row as a lease or as shared uses, never both (#8611): step 1 leases no
+  row in a live shared use, step 2 shares no row the machine leases, and an adoption keeps both
+  rules. `POST /events` relies on that.
 
   `login` is the `claudeAiOauth` object, the only secret these routes answer. A row that does not
   open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
@@ -384,7 +390,8 @@ machine leases, writes back, records and rotates only for its own machines:
   opens each fleet login that is not disabled and takes the one whose stored refresh token has
   that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
   login (`login: null`): an adoption never reveals. A hash no stored login has is 409
-  `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
+  `not-held`. A row the machine leases in another dir is 409 `leased-by-this-machine`, never a
+  shared use beside that lease. The audit is `fleet.adopt`. It takes no `replacing`.
 - `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
   seals the login over the row (the AAD of every credential row). It never sets or changes the
   row's account: a row with an `account_uuid` takes only a login that names the same one, and a
@@ -420,7 +427,9 @@ machine leases, writes back, records and rotates only for its own machines:
   from now to 7 days on, else 422: Claude's usage windows are five hours and a week
   (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
   login the machine leases (a lease that has not ended) or uses (a live shared use), else 409
-  `not-leased`. A shared use's `rate_limit` cools the account as a lessee's does: a usage limit
+  `not-leased`. The body has no `config_dir`: core reads the lease or the use by machine, which
+  is right because a machine never holds both of one row (`POST /leases`). A shared use's
+  `rate_limit` cools the account as a lessee's does: a usage limit
   is the account's. A shared use's `permanent` disables the row only when `epoch` is the row's
   current epoch and `holds_sha256` is the SHA-256 of the stored refresh token. Otherwise core
   records the event and answers 409 `stale-copy`, so a stale copy disables nothing. `fleet_credential_events` keeps one row per

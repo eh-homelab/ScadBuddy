@@ -611,10 +611,12 @@ func TestWithNoFreeLoginADirSharesAWorkingOne(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to = $2 AND lease_epoch = 1`,
 		only, machineID), 1)
 
-	// Asked again, the dir answers its use; another dir of the same machine shares too.
+	// Asked again, the dir answers its use; another dir of that machine shares too.
 	again := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir), bearer(token))
 	expect(t, sharedOf(t, again)["credential"].(map[string]any)["id"], only)
-	expect(t, sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))["credential"].(map[string]any)["id"], only)
+	work := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", "/home/elan/.claude-work"),
+		bearer(token))
+	expect(t, sharedOf(t, work)["credential"].(map[string]any)["id"], only)
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 2)
 
 	// A free login is still preferred: the next dir leases it.
@@ -720,7 +722,9 @@ func TestASharedWriteBackTakesOnlyALaterLoginOverTheStoredOne(t *testing.T) {
 func TestASharedUseTakesEventsAndEnds(t *testing.T) {
 	l := newLogins(t)
 	id := l.add(loginOf(accountA, "mine-AAAA"))
-	l.lease()
+	laptop, token := l.laptop()
+	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)).body["mode"], "lease")
 	used := sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))
 	expect(t, used["credential"].(map[string]any)["id"], id)
 	until := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
@@ -729,7 +733,7 @@ func TestASharedUseTakesEventsAndEnds(t *testing.T) {
 	got := l.rotator("POST", "/events", event, 200)
 	expect(t, got.body["transition"], map[string]any{"before": "active", "after": "cooling_down", "recovered": false})
 
-	// Released, the use takes no more events (the lease of the row in the other dir still does).
+	// Released, the use takes no more events (the laptop's lease of the row still does).
 	l.rotator("DELETE", "/leases/"+id+"?machine_id="+machineID+"&config_dir=/home/elan/.claude-work", "", 200)
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 0)
 	again := l.do("DELETE", rotatorBase+"/leases/"+id+"?machine_id="+machineID+"&config_dir=/home/elan/.claude-work",
@@ -738,20 +742,18 @@ func TestASharedUseTakesEventsAndEnds(t *testing.T) {
 
 	// A use whose machine is quiet for 15 minutes has ended: it takes no event.
 	l.sql(`UPDATE ai_credentials SET status = 'active', cooldown_until = NULL`)
-	laptop, token := l.laptop()
-	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
-		bearer(token)).body["mode"], "shared")
+	expect(t, sharedOf(t, l.lease())["credential"].(map[string]any)["id"], id)
 	recovery := func() answer {
-		return l.do("POST", rotatorBase+"/events", object("machine_id", laptop, "entry_uuid", uuid(),
-			"credential_id", id, "epoch", 0, "kind", "recovery"), bearer(token))
+		return l.do("POST", rotatorBase+"/events", object("machine_id", machineID, "entry_uuid", uuid(),
+			"credential_id", id, "epoch", 0, "kind", "recovery"), bearer(l.token))
 	}
 	expect(t, recovery().status, 200)
-	l.sql(`UPDATE fleet_login_uses SET last_seen = now() - interval '16 minutes' WHERE machine_id = $1`, laptop)
-	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '16 minutes' WHERE id = $1`, laptop)
+	l.sql(`UPDATE fleet_login_uses SET last_seen = now() - interval '16 minutes' WHERE machine_id = $1`, machineID)
+	l.sql(`UPDATE fleet_machines SET last_seen = now() - interval '16 minutes' WHERE id = $1`, machineID)
 	quiet := recovery()
 	expect(t, []any{quiet.status, quiet.body["reason"]}, []any{409, "not-leased"})
 	// Its registry PUT makes it live again.
-	expect(t, l.do("PUT", rotatorBase+"/machines/"+laptop, machineBody(), bearer(token)).status, 200)
+	expect(t, l.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(l.token)).status, 200)
 	expect(t, recovery().status, 200)
 }
 
@@ -759,7 +761,9 @@ func TestASharedUseTakesEventsAndEnds(t *testing.T) {
 func TestARotationReplacesASharedUse(t *testing.T) {
 	l := newLogins(t)
 	first := l.add(loginOf(accountA, "first-AAAA"))
-	l.lease()
+	laptop, token := l.laptop()
+	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)).body["mode"], "lease")
 	used := sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))
 	expect(t, used["credential"].(map[string]any)["id"], first)
 	// A lease epoch names a lease, not the use.
@@ -781,8 +785,12 @@ func TestConcurrentSharedUsesForOneDirAreOne(t *testing.T) {
 	l := newLogins(t)
 	l.add(loginOf(accountA, "race-AAAA"))
 	l.add(loginOf(accountB, "race-BBBB"))
-	l.lease()
-	l.leaseIn("/home/elan/.claude-held", nil)
+	// Another machine leases both: a machine never shares a login it leases (#8611).
+	laptop, token := l.laptop()
+	for _, dir := range []string{homeDir, "/home/elan/.claude-held"} {
+		expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", dir),
+			bearer(token)).body["mode"], "lease")
+	}
 	const n = 8
 	for round := range 5 {
 		dir := fmt.Sprintf("/home/elan/.claude-share-%d", round)
@@ -845,15 +853,21 @@ func TestAnAdoptionNeedsTheStoredRefreshTokenAndRevealsNothing(t *testing.T) {
 	expect(t, l.audits("fleet.adopt"), 1)
 	expect(t, l.audits("fleet.reveal"), 0)
 
-	// The account cools: a second dir that holds the login still adopts the row, as a shared use.
+	// The account cools: another machine's dir that holds the login still adopts the row, as a
+	// shared use.
 	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = now() + interval '1 hour' WHERE id = $1`, mine)
-	work := adopt("/home/elan/.claude-work", refreshOf("mine-BBBB"))
+	laptop, token := l.laptop()
+	adoptOn := func() answer {
+		return l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", "/home/elan/.claude-work",
+			"holds_sha256", refreshOf("mine-BBBB")), bearer(token))
+	}
+	work := adoptOn()
 	noSecret(work)
 	expect(t, sharedOf(t, work)["credential"].(map[string]any)["id"], mine)
 	expect(t, sharedOf(t, work)["login"], nil)
 	expect(t, l.audits("fleet.reveal-shared"), 0)
 	// Asked again with the claim, the dir's holding is answered, still with no login.
-	noSecret(adopt("/home/elan/.claude-work", refreshOf("mine-BBBB")))
+	noSecret(adoptOn())
 
 	both := l.do("POST", rotatorBase+"/leases", mustJSON(map[string]any{"machine_id": machineID, "config_dir": homeDir,
 		"holds_sha256": refreshOf("mine-BBBB"), "replacing": map[string]any{"credential_id": mine}}), bearer(l.token))
@@ -921,7 +935,6 @@ func TestASharedUsesPermanentFailureNeedsTheStoredLogin(t *testing.T) {
 	l := newLogins(t)
 	id := l.add(loginOf(accountA, "mine-AAAA"))
 	l.lease()
-	used := sharedOf(t, l.leaseIn("/home/elan/.claude-work", nil))
 	permanent := func(epoch any, holds string) answer {
 		body := map[string]any{"machine_id": machineID, "entry_uuid": uuid(), "credential_id": id,
 			"epoch": epoch, "kind": "permanent", "reason": "authentication_failed"}
@@ -930,10 +943,10 @@ func TestASharedUsesPermanentFailureNeedsTheStoredLogin(t *testing.T) {
 		}
 		return l.do("POST", rotatorBase+"/events", mustJSON(body), bearer(l.token))
 	}
-	// The lessee in the other dir is this machine too: use a second machine for the shared use.
+	// A machine never shares a login it leases (#8611): a second machine holds the shared use.
 	laptop, token := l.laptop()
-	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
-		bearer(token)).body["mode"], "shared")
+	used := sharedOf(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)))
 	shared := func(epoch any, holds string) answer {
 		body := map[string]any{"machine_id": laptop, "entry_uuid": uuid(), "credential_id": id,
 			"epoch": epoch, "kind": "permanent", "reason": "authentication_failed"}
@@ -958,4 +971,54 @@ func TestASharedUsesPermanentFailureNeedsTheStoredLogin(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND status = 'disabled'`, id), 1)
 	// The lessee's own rule is as before: no hash needed.
 	expect(t, permanent(used["epoch"], "").status, 200)
+}
+
+// A machine holds a row as a lease or as shared uses, never both (#8611): POST /events reads
+// the lease or the use per machine, so a dir's stale shared copy must not pass as the lease of
+// another dir. Another dir of the lessee's machine shares only a row it does not lease, and a
+// dir that holds a shared use keeps the row from being leased to the machine's other dirs.
+func TestAMachineNeverSharesALoginItLeases(t *testing.T) {
+	l := newLogins(t)
+	mine := l.add(loginOf(accountA, "mine-AAAA"))
+	expect(t, leaseOf(t, l.lease())["credential"].(map[string]any)["id"], mine)
+
+	// Only the row it leases is usable: the machine's second dir gets nothing.
+	none := l.leaseIn("/home/elan/.claude-b", nil)
+	expect(t, []any{none.body["mode"], none.body["shared"], none.body["lease"]}, []any{nil, nil, nil})
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 0)
+
+	// The review's sequence: another machine leases the second row; the second dir shares that one.
+	theirs := l.add(loginOf(accountB, "theirs-BBBB"))
+	laptop, token := l.laptop()
+	got := l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir), bearer(token))
+	expect(t, leaseOf(t, got)["credential"].(map[string]any)["id"], theirs)
+	shared := sharedOf(t, l.leaseIn("/home/elan/.claude-b", nil))
+	expect(t, shared["credential"].(map[string]any)["id"], theirs)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE machine_id = $1 AND credential_id = $2`,
+		machineID, mine), 0)
+
+	// The reverse: released by the laptop, the row this machine shares is still not leased to it.
+	epoch := jsonNumber(leaseOf(t, got)["lease_epoch"].(float64))
+	expect(t, l.do("DELETE", rotatorBase+"/leases/"+theirs+"?machine_id="+laptop+"&lease_epoch="+epoch, "",
+		bearer(token)).status, 200)
+	third := l.leaseIn("/home/elan/.claude-c", nil)
+	expect(t, sharedOf(t, third)["credential"].(map[string]any)["id"], theirs)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE leased_to IS NOT NULL
+		AND lease_expires_at > now()`), 1)
+}
+
+// An adoption of a row the machine leases in another dir is refused (409 leased-by-this-machine):
+// it never becomes a shared use beside the machine's own lease (#8611).
+func TestAnAdoptionOfARowTheMachineLeasesIsRefused(t *testing.T) {
+	l := newLogins(t)
+	mine := l.add(loginOf(accountA, "mine-AAAA"))
+	expect(t, leaseOf(t, l.lease())["credential"].(map[string]any)["id"], mine)
+	got := l.do("POST", rotatorBase+"/leases", object("machine_id", machineID, "config_dir", "/home/elan/.claude-b",
+		"holds_sha256", refreshOf("mine-AAAA")), bearer(l.token))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "leased-by-this-machine"})
+	if strings.Contains(got.raw, "sk-ant-") {
+		t.Fatalf("a refused adoption revealed a login: %s", got.raw)
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 0)
+	expect(t, l.audits("fleet.adopt"), 0)
 }
