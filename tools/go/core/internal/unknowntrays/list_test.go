@@ -80,8 +80,32 @@ func TestListNamesPrinterSlotAndPlace(t *testing.T) {
 	}
 	if len(tray.Candidates) != 1 || tray.Candidates[0].SpoolID != spool ||
 		tray.Candidates[0].Material != "PLA" || tray.Candidates[0].LabelWeightG == nil ||
-		*tray.Candidates[0].LabelWeightG != 1000 || !strings.HasPrefix(tray.Candidates[0].Code, "S-") {
+		*tray.Candidates[0].LabelWeightG != 1000 || !strings.HasPrefix(tray.Candidates[0].Code, "S-") ||
+		tray.Candidates[0].EmptyWeightG != nil {
 		t.Errorf("candidates %+v", tray.Candidates)
+	}
+}
+
+// #8760: a candidate carries its effective empty weight, its type's insert's when it has no
+// insert of its own.
+func TestListGivesEachCandidatesEmptyWeight(t *testing.T) {
+	pool := testdb.New(t)
+	printer(t, pool)
+	unknown(t, pool, 0, 1, "PLA", "#FF0000FF")
+	insert := text(t, pool, `INSERT INTO filament_insert_types (name, empty_weight_g)
+		VALUES ('Reel 8760', 250) RETURNING id::text`)
+	kind := text(t, pool, `INSERT INTO filament_spool_types (code, material_id, rgba, label_weight_g, insert_type_id)
+		VALUES ('PLA-8760', $1, '#FF0000FF', 1000, $2) RETURNING id::text`, material(t, pool, "PLA"), insert)
+	exec(t, pool, `INSERT INTO filament_spools (type_id, label_weight_g) VALUES ($1, 1000)`, kind)
+	got, err := List(context.Background(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Trays) != 1 || len(got.Trays[0].Candidates) != 1 {
+		t.Fatalf("%+v", got.Trays)
+	}
+	if w := got.Trays[0].Candidates[0].EmptyWeightG; w == nil || *w != 250 {
+		t.Errorf("empty weight %v", w)
 	}
 }
 

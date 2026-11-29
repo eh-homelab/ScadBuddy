@@ -189,11 +189,14 @@ deletes the tray's row in one transaction.
   start-to-close is 30 s, with one attempt. The route waits that plus 10 s, then answers 503
   `resolve_pending`. A timeout of the activity, or a start that Temporal refuses, is
   `resolve_pending` too.
-- Go checks the body before the start: `{spool_id?: uuid, code?: string, net_weight_g:
-  number, seen_at: string}`. Exactly one of `spool_id` and `code`, `net_weight_g` above 0 and
-  at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
+- Go checks the body before the start: `{spool_id?: uuid, code?: string, reading_g?: number,
+  net_weight_g?: number, seen_at: string}`. Exactly one of `spool_id` and `code`, exactly one of
+  `reading_g` (the scale's reading of the whole spool, #8760) and `net_weight_g` (the filament
+  left), above 0 and at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
   422 `invalid_input`, and nothing starts. A path id that is no UUID is 409 `tray_changed`.
-  The activity gets `{tray_id, spool_id, code, net_weight_g, seen_at, actor}`, `seen_at` as
+  The activity gets `{tray_id, spool_id, code, net_weight_g, reading_g, seen_at, actor}` (the
+  weight not sent is null). It takes the spool's effective empty weight off `reading_g`; a spool
+  with none is 422 `no_empty_weight`, and a reading under it 422 `reading_below_empty`. `seen_at` as
   sent and `actor` from the caller (as a preset write's).
 - The run's id is `unknown-tray-resolve-` and the SHA-256 of the actor, the tray id and that
   input. `USE_EXISTING` and `ALLOW_DUPLICATE`, so two equal sends join one run, and another

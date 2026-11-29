@@ -25,6 +25,9 @@ describe('the unknown-tray resolve mock (#8489)', () => {
       { code: 'S-9', net_weight_g: 100000.5, seen_at: tray.seen_at },
       { code: 'S-9', net_weight_g: 980, seen_at: '2026-11-26T09:30:00' },
       { code: 'S-9', net_weight_g: 980, seen_at: tray.seen_at, colour: 'red' },
+      { code: 'S-9', net_weight_g: 980, reading_g: 1160, seen_at: tray.seen_at },
+      { code: 'S-9', reading_g: 0, seen_at: tray.seen_at },
+      { code: 'S-9', reading_g: '1160', seen_at: tray.seen_at },
     ]) {
       expect(await codeOf(resolveUnknownTray(tray.id, body as never))).toEqual({ status: 422, code: 'invalid_input' })
     }
@@ -42,6 +45,16 @@ describe('the unknown-tray resolve mock (#8489)', () => {
     const tray = seedUnknownTray()
     const resolved = await resolveUnknownTray(tray.id, { spool_id: null, code: 'S-9', net_weight_g: 980, seen_at: tray.seen_at } as never)
     expect(resolved).toMatchObject({ id: spoolId(9), number: 9, code: 'S-9' })
+  })
+
+  it('takes the scale reading of the whole spool, and refuses one the empty weight cannot read (#8760)', async () => {
+    const tray = seedUnknownTray()
+    // S-9 sits on a 180 g cardboard spool; S-6 has no insert.
+    expect(tray.candidates.find((one) => one.code === 'S-9')?.empty_weight_g).toBe(180)
+    expect(tray.candidates.find((one) => one.code === 'S-6')?.empty_weight_g).toBeNull()
+    expect(await codeOf(resolveUnknownTray(tray.id, { code: 'S-6', reading_g: 500, seen_at: tray.seen_at }))).toEqual({ status: 422, code: 'no_empty_weight' })
+    expect(await codeOf(resolveUnknownTray(tray.id, { code: 'S-9', reading_g: 100, seen_at: tray.seen_at }))).toEqual({ status: 422, code: 'reading_below_empty' })
+    expect(await resolveUnknownTray(tray.id, { code: 'S-9', reading_g: 1160, seen_at: tray.seen_at })).toMatchObject({ code: 'S-9' })
   })
 
   it('answers each refusal with its status and code', async () => {

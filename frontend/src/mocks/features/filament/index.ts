@@ -2330,6 +2330,14 @@ export const tagOf = (tagId: string): S['Tag'] | undefined => tagById(tagId)
 /** `catalog.find_by_key`: the id of the row whose name or alias has `name`'s key (a subtype's within `material`). */
 export const findByKey = (kind: Aliased, name: string, material: string | null = null) => keyHolder(kind, name, material, undefined, false)?.id ?? null
 
+/** `empty_weight.effective_on` (#7682): the spool's effective insert's empty weight; null with none or no such spool. */
+export function effectiveEmptyWeight(spool: string): number | null {
+  const row = state.spools.find((one) => one.id === spool)
+  if (!row) return null
+  const insert = state.catalogs['insert-types'].find((one) => one.id === view(row).effective?.insert_type_id)
+  return insert?.empty_weight_g ?? null
+}
+
 /**
  * #7143 — links a spool to a printer's tray, as `link_on` does: the spool moves to the tray's
  * place (made as the AMS tray places of `seed.ts` are, under the AMS unit's place when it has

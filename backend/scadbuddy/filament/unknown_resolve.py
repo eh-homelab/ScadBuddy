@@ -4,7 +4,10 @@ The Go route ``POST /api/v1/filament/unknown-trays/{id}/resolve`` checks the bod
 starts this activity through core's workflow ``LibraryRun``, one attempt with a 30 s
 timeout (``tools/go/core/internal/unknowntrays/resolve.go``, #8489). The activity links
 a spool to the tray, books the spool's first weight and deletes the tray's row, in one
-transaction. The API process serves it: it is the only process with a database secret
+transaction. The first weight is the scale's reading of the whole spool, ``reading_g``
+(#8760), less the spool's effective empty weight (`empty_weight.effective_on`), with the
+weighing's rules (#7682); a caller that sends ``net_weight_g`` (the filament left) still
+works. The API process serves it: it is the only process with a database secret
 (#5295). It publishes no event (G8).
 
 Locks, in this order (G9): the tray's advisory lock, the row ``FOR UPDATE``, then
@@ -24,7 +27,7 @@ from uuid import UUID
 from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -33,6 +36,7 @@ from scadbuddy.codes.parse import format_code, parse_code
 from scadbuddy.filament import ledger
 from scadbuddy.filament import models as m
 from scadbuddy.filament.component import Filament
+from scadbuddy.filament.empty_weight import effective_on
 from scadbuddy.filament.inventory import (
     SpoolNotFoundError,
     TrayTagClashError,
@@ -52,6 +56,9 @@ SPOOL_ARCHIVED: Final = "spool_archived"
 NO_AMS_KIND: Final = "no_ams_kind"
 SPOOL_MISSING: Final = "spool_missing"
 TAG_CLASH: Final = "tag_clash"
+#: #8760: a reading on a spool with no empty weight known, and one under its empty weight.
+NO_EMPTY_WEIGHT: Final = "no_empty_weight"
+READING_BELOW_EMPTY: Final = "reading_below_empty"
 
 #: The events a spool can have and still be new (D4): no reading, use or load yet.
 _NEW_KINDS: Final = ("created", "edited", "moved", "tag_bound", "tag_unbound")
@@ -61,9 +68,18 @@ class ResolveInput(BaseModel):
     tray_id: UUID
     spool_id: UUID | None = None
     code: str | None = None
-    net_weight_g: float
+    #: The filament left, without the spool. Exactly one of it and ``reading_g``.
+    net_weight_g: float | None = None
+    #: The scale's reading of the whole spool, as it goes into the AMS (#8760).
+    reading_g: float | None = None
     seen_at: datetime
     actor: str
+
+    @model_validator(mode="after")
+    def _one_weight(self) -> ResolveInput:
+        if (self.net_weight_g is None) == (self.reading_g is None):
+            raise ValueError("give exactly one of reading_g and net_weight_g")
+        return self
 
 
 class ResolveOutput(BaseModel):
@@ -107,8 +123,29 @@ def _first_weight(
 ) -> None:
     """D4: the net weight becomes the spool's own label weight only for a spool with no
     reading, use or load yet and only when it differs from the label weight the spool
-    has. The ``weighed`` reading is booked either way."""
-    label = round(body.net_weight_g)
+    has. The ``weighed`` reading is booked either way. A ``reading_g`` (#8760) is the
+    weighing's (#7682): the net weight is the reading less the spool's effective empty
+    weight, `NO_EMPTY_WEIGHT` when it has none and `READING_BELOW_EMPTY` when the reading
+    is under it, and the event's ``data`` keeps the breakdown."""
+    data: dict[str, Any] = {}
+    if body.reading_g is None:
+        assert body.net_weight_g is not None
+        net = body.net_weight_g
+    else:
+        empty = effective_on(conn, spool.id)
+        if empty is None:
+            raise _refused(NO_EMPTY_WEIGHT, "the spool has no empty weight to take off the reading")
+        net = body.reading_g - empty.grams
+        if net < 0:
+            raise _refused(READING_BELOW_EMPTY, "the reading is below the spool's empty weight")
+        expected = ledger.expected_before(
+            ledger.events(conn, spool.id),
+            None,
+            weight_locked=spool.weight_locked,
+            label_weight_g=spool.effective.label_weight_g,
+        )
+        data = ledger.breakdown(reading_g=body.reading_g, grams=net, empty=empty, expected=expected)
+    label = round(net)
     used = conn.execute(
         "SELECT 1 FROM filament_spool_events WHERE spool_id = %s AND kind <> ALL(%s) LIMIT 1",
         (spool.id, list(_NEW_KINDS)),
@@ -120,11 +157,11 @@ def _first_weight(
         spool.id,
         "weighed",
         source="person",
-        absolute_g=body.net_weight_g,
+        absolute_g=net,
         ref_kind="unknown_tray",
         ref_id=str(body.tray_id),
         actor=body.actor,
-        data={},
+        data=data,
     )
 
 

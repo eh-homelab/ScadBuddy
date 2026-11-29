@@ -28,7 +28,8 @@ const (
 	resolveActivity = "filament_resolve_unknown_tray"
 	resolveTimeout  = 30 * time.Second
 
-	maxNetWeightG = 100000
+	// maxWeightG bounds a weight sent, net or gross: the weighing's own bound.
+	maxWeightG = 100000
 	// bodyLimit bounds the body: four short fields.
 	bodyLimit = 64 << 10
 )
@@ -42,6 +43,8 @@ const (
 	spoolMissing        = "spool_missing"
 	tagClash            = "tag_clash"
 	invalidInput        = "invalid_input"
+	noEmptyWeight       = "no_empty_weight"
+	readingBelowEmpty   = "reading_below_empty"
 	resolvePending      = "resolve_pending"
 	writesNotConfigured = "writes_not_configured"
 )
@@ -57,6 +60,8 @@ var resolveProblems = map[string]struct {
 	spoolMissing:        {http.StatusNotFound, "That spool does not exist."},
 	tagClash:            {http.StatusConflict, "The tray's tag is on another spool."},
 	invalidInput:        {http.StatusUnprocessableEntity, "The request is not a valid resolve."},
+	noEmptyWeight:       {http.StatusUnprocessableEntity, "The spool has no empty weight to take off the reading. Set its empty weight, or send the number as the filament left (net_weight_g)."},
+	readingBelowEmpty:   {http.StatusUnprocessableEntity, "The reading is below the spool's empty weight. Weigh the whole spool, as it goes into the AMS."},
 	resolvePending:      {http.StatusServiceUnavailable, "The link did not answer in time, and it may still run. Read the list of unknown trays, then send it again if the tray is still there."},
 	writesNotConfigured: {http.StatusServiceUnavailable, "Resolving an unknown tray needs Temporal, and this server has no address for it."},
 }
@@ -65,6 +70,7 @@ var resolveProblems = map[string]struct {
 // are a 500.
 var failureCodes = map[string]bool{
 	trayChanged: true, codeUnknown: true, spoolArchived: true, noAmsKind: true, spoolMissing: true, tagClash: true,
+	noEmptyWeight: true, readingBelowEmpty: true,
 }
 
 // Resolved is the resolve's answer (G6): the spool the tray holds now, and its place.
@@ -140,8 +146,10 @@ func (x *resolver) resolve(w http.ResponseWriter, r *http.Request) {
 }
 
 // resolveFields are the activity's fields from the body, in ResolveInput's order: spool_id
-// and code (exactly one of them, the other null), net_weight_g and seen_at as sent. bad is
-// why the body is refused.
+// and code (exactly one of them, the other null), net_weight_g and reading_g (#8760: exactly
+// one of them, the other null) and seen_at as sent. reading_g is the scale's reading of the
+// whole spool; the activity takes the spool's empty weight off it. net_weight_g is the
+// filament left, for callers that send it. bad is why the body is refused.
 func resolveFields(raw []byte) (fields jsonv.Object, bad string) {
 	v, err := jsonv.Parse(raw)
 	body, isObject := v.(jsonv.Object)
@@ -150,7 +158,7 @@ func resolveFields(raw []byte) (fields jsonv.Object, bad string) {
 	}
 	for _, m := range body {
 		switch m.Key {
-		case "spool_id", "code", "net_weight_g", "seen_at":
+		case "spool_id", "code", "net_weight_g", "reading_g", "seen_at":
 		default:
 			return nil, "the field " + strconv.Quote(m.Key) + " is not known"
 		}
@@ -173,14 +181,16 @@ func resolveFields(raw []byte) (fields jsonv.Object, bad string) {
 	if (spool == nil) == (code == nil) {
 		return nil, "give exactly one of spool_id and code"
 	}
-	weight, _ := body.Get("net_weight_g")
-	n, isNumber := weight.(json.Number)
-	if !isNumber {
-		return nil, "net_weight_g: the field is required, as a number"
+	net, bad := weightField(body, "net_weight_g")
+	if bad != "" {
+		return nil, bad
 	}
-	grams, err := n.Float64()
-	if err != nil || math.IsNaN(grams) || grams <= 0 || grams > maxNetWeightG {
-		return nil, fmt.Sprintf("net_weight_g: more than 0 and at most %d", maxNetWeightG)
+	reading, bad := weightField(body, "reading_g")
+	if bad != "" {
+		return nil, bad
+	}
+	if (net == nil) == (reading == nil) {
+		return nil, "give exactly one of reading_g and net_weight_g, as a number"
 	}
 	seen, _ := body.Get("seen_at")
 	text, isText := seen.(string)
@@ -192,8 +202,26 @@ func resolveFields(raw []byte) (fields jsonv.Object, bad string) {
 	}
 	return jsonv.Object{
 		{Key: "spool_id", Value: spool}, {Key: "code", Value: code},
-		{Key: "net_weight_g", Value: n}, {Key: "seen_at", Value: text},
+		{Key: "net_weight_g", Value: net}, {Key: "reading_g", Value: reading}, {Key: "seen_at", Value: text},
 	}, ""
+}
+
+// weightField is the weight named key as sent (nil when it is left out or null), or bad: why
+// it is refused.
+func weightField(body jsonv.Object, key string) (weight any, bad string) {
+	v, _ := body.Get(key)
+	if v == nil {
+		return nil, ""
+	}
+	n, isNumber := v.(json.Number)
+	if !isNumber {
+		return nil, key + ": not a number"
+	}
+	grams, err := n.Float64()
+	if err != nil || math.IsNaN(grams) || grams <= 0 || grams > maxWeightG {
+		return nil, fmt.Sprintf("%s: more than 0 and at most %d", key, maxWeightG)
+	}
+	return n, ""
 }
 
 // runID is the resolve's workflow id (#8489 U4): the SHA-256 of the actor, the tray and the

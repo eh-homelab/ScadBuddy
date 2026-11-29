@@ -1,12 +1,12 @@
 import { useCallback, useContext, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
-import { bulkArchiveSpools, getSpool, type Spool } from '../../api/filament'
+import { bulkArchiveSpools, getSpool, listCatalog, type Spool } from '../../api/filament'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolCode } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
-import { NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
+import { NO_MATERIAL, prefillReading, unknownSpoolTitle } from '../../lib/unknownSpools'
 import type { nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -30,6 +30,7 @@ function failureText(cause: unknown): string {
   if (kind === 'no_ams_kind') return 'No location kind is marked AMS, so the tray has no place. Mark one in Filament, Catalog, Location kinds, then try again.'
   if (kind === 'tag_clash') return `The tag in this tray is on another spool. ${cause instanceof ApiError ? cause.detail : ''}`.trim()
   if (kind === 'resolve_pending') return 'The link did not finish in time, and it can still finish. Wait a moment, then close this dialog and look at the list again.'
+  if (kind === 'reading_below_empty') return "The number is less than the empty spool weighs. Weigh the whole spool, as it goes into the AMS."
   if (kind === 'invalid_input') return `The server refused the request: ${cause instanceof ApiError ? cause.detail : 'it is not valid'}.`
   if (cause instanceof ApiError && cause.status >= 500) return 'The server could not link the spool. Try again.'
   if (cause instanceof ApiError) return cause.detail
@@ -69,6 +70,8 @@ interface Target {
   spoolId: string
   code: string
   labelWeightG: number | null
+  /** The spool's effective empty weight (its insert's, else its type's); null when none is known (#8760). */
+  emptyWeightG: number | null
   /** Link spool restores it first, because the resolve refuses an archived spool (409 `spool_archived`). */
   archived: boolean
   from: 'suggested' | 'other'
@@ -80,7 +83,10 @@ interface Target {
  * return and the swap do (#8699): a tag tap (a new tag can make a spool), a code typed or read by
  * the camera, or a pick from every spool, with search, filters, details and "Show archived". An
  * archived spool is restored (`bulk-restore`) before the link; a failed restore links nothing.
- * The person gives the net weight of the filament. The tray's `seen_at` goes back exactly as it
+ * The person gives the scale's reading of the whole spool, as it goes into the AMS (#8760); the
+ * server takes the empty spool off it. When the server knows no empty weight for the spool, the
+ * dialog offers to link with the number read as the filament left, or to set the empty weight on
+ * the spool's page. The tray's `seen_at` goes back exactly as it
  * was listed, so the server can tell that the tray changed meanwhile. The form is mounted with
  * the dialog's content: each opening starts afresh.
  */
@@ -138,6 +144,8 @@ function UnknownSpoolForm({
   const [weight, setWeight] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [off, setOff] = useState(false)
+  /** The server knows no empty weight for the target (422 `no_empty_weight`): the dialog asks how to read the number. */
+  const [noEmpty, setNoEmpty] = useState(false)
   const ids = useId()
 
   const trimmedWeight = weight.trim()
@@ -146,18 +154,24 @@ function UnknownSpoolForm({
 
   /** The weight the last pick filled in; the field still holding it means the person typed nothing. */
   const prefilled = useRef<string | null>(null)
+  /** Counts the picks, so a spool named while the empty weights load does not lose to an earlier one. */
+  const picks = useRef(0)
+  /** The insert types' empty weights by id, read once, when `IdentifySpool` first names a spool. */
+  const inserts = useRef<Promise<Map<string, number | null>> | null>(null)
 
   // Only state setters, a ref and the kept `tray`, so `IdentifySpool` gets one stable callback.
   const choose = useCallback(
     (next: Target) => {
       setTarget(next)
       setError(null)
+      setNoEmpty(false)
       // A weight the person typed stays. An empty field, or one that holds the last pick's
-      // prefill, takes the AMS's remain percent of this spool's label weight.
+      // prefill, takes the reading the AMS's remain percent means: that share of the label
+      // weight plus the empty spool. With no empty weight known it stays empty.
       setWeight((now) => {
         if (now !== '' && now !== prefilled.current) return now
-        const net = prefillNetWeight(tray.remain_pct, next.labelWeightG)
-        prefilled.current = net === null ? null : String(net)
+        const reading = prefillReading(tray.remain_pct, next.labelWeightG, next.emptyWeightG)
+        prefilled.current = reading === null ? null : String(reading)
         return prefilled.current ?? ''
       })
     },
@@ -169,32 +183,57 @@ function UnknownSpoolForm({
     (): Pinned => ({
       label: 'Suggested',
       spools: tray.candidates.map(pinnedOf),
-      onPick: (one) => choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, archived: false, from: 'suggested' }),
+      onPick: (one) => {
+        picks.current += 1
+        const emptyWeightG = tray.candidates.find((candidate) => candidate.spool_id === one.id)?.empty_weight_g ?? null
+        choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, emptyWeightG, archived: false, from: 'suggested' })
+      },
     }),
     [tray, choose],
   )
 
+  /** A named spool's effective empty weight, from its effective insert; null when none is known or the catalog cannot be read. */
+  const emptyWeightOf = useCallback(async (spool: Spool): Promise<number | null> => {
+    const insert = spool.effective?.insert_type_id ?? null
+    if (insert === null) return null
+    inserts.current ??= listCatalog('insert-types', { includeArchived: true }).then(
+      (rows) => new Map(rows.map((row) => [row.id, row.empty_weight_g ?? null])),
+      () => {
+        inserts.current = null
+        return new Map()
+      },
+    )
+    return (await inserts.current).get(insert) ?? null
+  }, [])
+
   const identified = useCallback(
     (spool: Spool | null) => {
+      const pick = (picks.current += 1)
       // A null clears only a spool that `IdentifySpool` named, never a suggested pick.
       if (spool === null) return setTarget((now) => (now?.from === 'other' ? null : now))
-      choose({
-        spoolId: spool.id,
-        code: spoolCode(spool),
-        labelWeightG: spool.effective?.label_weight_g ?? spool.label_weight_g ?? null,
-        archived: spool.archived_at != null,
-        from: 'other',
+      void emptyWeightOf(spool).then((emptyWeightG) => {
+        if (pick !== picks.current) return
+        choose({
+          spoolId: spool.id,
+          code: spoolCode(spool),
+          labelWeightG: spool.effective?.label_weight_g ?? spool.label_weight_g ?? null,
+          emptyWeightG,
+          archived: spool.archived_at != null,
+          from: 'other',
+        })
       })
     },
-    [choose],
+    [choose, emptyWeightOf],
   )
 
-  async function link() {
+  /** Links the target. The number goes as the scale's reading, or with `asFilament` as the filament left. */
+  async function link(asFilament = false) {
     const chosen = target
     if (!ready || chosen === null) return
     setBusy(true)
     setError(null)
     setOff(false)
+    setNoEmpty(false)
     if (chosen.archived) {
       try {
         const restored = await bulkArchiveSpools([chosen.spoolId], false)
@@ -215,9 +254,16 @@ function UnknownSpoolForm({
     const restoredNote = chosen.archived ? `${chosen.code} is restored, but it is not linked to the tray.` : null
     try {
       // `seen_at` is the string the list gave, never a `Date` (a round trip loses the microseconds).
-      const resolved = await resolveUnknownTray(tray.id, { spool_id: chosen.spoolId, net_weight_g: Number(trimmedWeight), seen_at: tray.seen_at })
+      const grams = Number(trimmedWeight)
+      const weight = asFilament ? { net_weight_g: grams } : { reading_g: grams }
+      const resolved = await resolveUnknownTray(tray.id, { spool_id: chosen.spoolId, ...weight, seen_at: tray.seen_at })
       onResolved(resolved)
     } catch (cause) {
+      if (problemCode(cause) === 'no_empty_weight') {
+        setNoEmpty(true)
+        setError(restoredNote)
+        return
+      }
       setOff(cannotLinkHere(cause))
       setError(cannotLinkHere(cause) ? restoredNote : [restoredNote, failureText(cause)].filter(Boolean).join(' '))
       if (problemCode(cause) === 'tray_changed' || problemCode(cause) === 'resolve_pending') ctx?.refresh()
@@ -297,17 +343,41 @@ function UnknownSpoolForm({
             void link()
           }}
         >
-          <Label htmlFor={`${ids}-weight`}>Net weight (g)</Label>
+          <Label htmlFor={`${ids}-weight`}>Weight on the scale (g)</Label>
           <Input
             id={`${ids}-weight`}
             inputMode="decimal"
             value={weight}
-            onChange={(event) => setWeight(event.target.value)}
+            onChange={(event) => {
+              setWeight(event.target.value)
+              setNoEmpty(false)
+            }}
             aria-invalid={trimmedWeight === '' || weightOk ? undefined : true}
+            aria-describedby={`${ids}-weight-help`}
             className="max-w-40"
           />
-          <p className="text-[13px] text-muted-foreground">The filament left on the spool, without the spool itself.</p>
+          <div id={`${ids}-weight-help`} className="text-[13px] text-muted-foreground">
+            <p>The whole spool as it goes into the AMS.</p>
+            {target && target.emptyWeightG !== null && <p>The empty spool weighs {target.emptyWeightG} g; it is taken off the reading.</p>}
+            {target && target.emptyWeightG === null && <p>ScadBuddy knows no empty weight for {target.code} yet.</p>}
+          </div>
         </form>
+        {noEmpty && target && (
+          <div role="alert" className="flex flex-col gap-2 border-l-2 border-warn pl-2 text-[13px]">
+            <p>
+              ScadBuddy knows no empty weight for <span className="font-medium">{target.code}</span>, so it cannot take the spool off {trimmedWeight} g. Link the number as the
+              filament alone, or set the spool's empty weight first.
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <Button type="button" size="sm" variant="outline" disabled={!ready} onClick={() => void link(true)}>
+                Link with {trimmedWeight} g of filament
+              </Button>
+              <Link to={filamentLinks.spool(target.spoolId)} className="underline underline-offset-2">
+                Set the empty weight of {target.code}
+              </Link>
+            </div>
+          </div>
+        )}
         <p className="text-[13px] text-muted-foreground">
           No spool fits?{' '}
           <Link to={filamentLinks.invoices} className="underline underline-offset-2">
