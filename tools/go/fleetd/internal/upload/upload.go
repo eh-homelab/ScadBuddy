@@ -6,8 +6,9 @@
 // file when its bytes differ from core's. A transcript that shrank, or whose bytes under
 // core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
 // are not capped; the backfill of ended sessions waits for Options.Rate. Each write is
-// retried on a transient failure and is idempotent in core, so sending again is safe.
-// Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
+// retried on a transient failure and is idempotent in core, so sending again is safe. A
+// session waits until core has its row (Options.Known), and a live file core refused for good
+// waits until it changes. Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
 // at core's 409 uploads-off.
 package upload
 
@@ -68,6 +69,10 @@ type Options struct {
 	Idle time.Duration
 	// BackfillTurn is DefaultBackfillTurn when 0.
 	BackfillTurn time.Duration
+	// Known is whether core took the session's row in this run (report.Reporter.Sent). A
+	// session it does not name, and of which core holds no file, is not read or sent: core
+	// would answer 404 unknown-session. Nil takes every session as known.
+	Known func(session string) bool
 }
 
 type stamp struct {
@@ -89,9 +94,14 @@ type Uploader struct {
 	unknown map[string]time.Time
 	// refused is when core last refused an ended file for good, by key.
 	refused map[string]time.Time
-	now     func() time.Time
-	sleep   func(context.Context, time.Duration) error
-	sent    func(discover.File)
+	// refusedLive is the stat of each live file core refused for good, by key: it is not
+	// read again until its stat changes.
+	refusedLive map[string]stamp
+	// held is each session core holds a file of: core has its row.
+	held  map[string]bool
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
+	sent  func(discover.File)
 }
 
 // New is an Uploader of machine's files to api.
@@ -106,7 +116,8 @@ func New(api API, machine string, o Options) *Uploader {
 		o.BackfillTurn = DefaultBackfillTurn
 	}
 	return &Uploader{api: api, machine: machine, o: o, states: map[string]registry.FileState{},
-		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
+		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{},
+		refusedLive: map[string]stamp{}, held: map[string]bool{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -232,22 +243,30 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
 			continue
 		}
+		if u.o.Known != nil && !u.held[f.SessionID] && !u.o.Known(f.SessionID) {
+			continue // core has no row of it yet: the reporter sends it first
+		}
 		k := key(f.SessionID, f.Path)
 		if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
 			continue
 		}
+		var st stamp
 		var err error
 		if f.Transcript {
-			err = u.transcript(ctx, f, deadline)
+			st, err = u.transcript(ctx, f, deadline)
 		} else {
-			err = u.file(ctx, f)
+			st, err = u.file(ctx, f)
 		}
 		if errors.Is(err, ErrUploadsOff) {
 			return err
 		}
-		if err == nil {
+		switch {
+		case err == nil:
 			delete(u.refused, k)
-		} else if !f.Live && refused(err) {
+		case refused(err) && f.Live:
+			// Read again only once it changes, so it is logged once per change.
+			u.refusedLive[k] = st
+		case refused(err):
 			u.refused[k] = u.now()
 		}
 		if err != nil && !errors.Is(err, errAgain) {
@@ -277,6 +296,7 @@ func (u *Uploader) load(ctx context.Context) error {
 		}
 		for _, s := range list {
 			states[key(s.SessionID, s.Path)] = s
+			u.held[s.SessionID] = true
 			after = max(after, s.ID)
 		}
 		if !more || len(list) == 0 {
@@ -312,9 +332,17 @@ func (u *Uploader) open(f discover.File) (*os.File, stamp, bool, error) {
 		return nil, stamp{}, false, err
 	}
 	s := stampOf(st)
-	if d, ok := u.done[key(f.SessionID, f.Path)]; ok && d == s {
+	k := key(f.SessionID, f.Path)
+	if d, ok := u.done[k]; ok && d == s {
 		_ = h.Close()
 		return nil, s, false, nil
+	}
+	if r, ok := u.refusedLive[k]; ok {
+		if r == s {
+			_ = h.Close()
+			return nil, s, false, nil
+		}
+		delete(u.refusedLive, k)
 	}
 	return h, s, true, nil
 }
@@ -331,11 +359,12 @@ func readAt(h *os.File, off, n int64) ([]byte, error) {
 }
 
 // transcript sends the bytes past core's offset. An ended one stops at the pass's backfill
-// deadline, between chunks; the next pass goes on from core's new offset.
-func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline time.Time) error {
+// deadline, between chunks; the next pass goes on from core's new offset. It also answers the
+// file's stat.
+func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline time.Time) (stamp, error) {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
-		return err
+		return st, err
 	}
 	defer h.Close()
 	k := key(f.SessionID, f.Path)
@@ -350,15 +379,15 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 	told := false
 	for off < st.size {
 		if !f.Live && !u.now().Before(deadline) {
-			return nil // the turn is over: the rest at a next pass
+			return st, nil // the turn is over: the rest at a next pass
 		}
 		n := min(u.o.ChunkMax, st.size-off)
 		buf, err := readAt(h, off, n)
 		if err != nil {
-			return err
+			return st, err
 		}
 		if int64(len(buf)) < n { // it shrank while it was read: the next pass sees it
-			return nil
+			return st, nil
 		}
 		cut := int64(lastNewline(buf) + 1)
 		switch {
@@ -367,7 +396,7 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 		case cut == 0 && n == u.o.ChunkMax:
 			cut = n // one line longer than a chunk: cut it, rather than never send it
 		case cut == 0:
-			return nil // a line not ended yet, sent once it is
+			return st, nil // a line not ended yet, sent once it is
 		}
 		if !told {
 			u.sent(f)
@@ -376,13 +405,13 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 		next, err := u.send(ctx, f, registry.Begin{Path: f.Path, Generation: gen, Offset: off,
 			Size: cut, SHA256: sum(buf[:cut])}, buf[:cut])
 		if err != nil {
-			return err
+			return st, err
 		}
 		u.states[k] = next
 		off += cut
 	}
 	u.done[k] = st
-	return nil
+	return st, nil
 }
 
 // rewritten is whether the file is not what core holds: shorter than core's bytes, or other
@@ -407,34 +436,34 @@ func lastNewline(b []byte) int {
 	return -1
 }
 
-func (u *Uploader) file(ctx context.Context, f discover.File) error {
+func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
-		return err
+		return st, err
 	}
 	defer h.Close()
 	if st.size == 0 || st.size > discover.DefaultFileMax {
-		return nil
+		return st, nil
 	}
 	body, err := readAt(h, 0, st.size)
 	if err != nil {
-		return err
+		return st, err
 	}
 	k := key(f.SessionID, f.Path)
 	digest := sum(body)
 	if s, known := u.states[k]; known && s.FileSHA256 != nil && *s.FileSHA256 == digest {
 		u.done[k] = st
-		return nil
+		return st, nil
 	}
 	u.sent(f)
 	next, err := u.send(ctx, f, registry.Begin{Path: f.Path, MediaType: f.MediaType,
 		Size: int64(len(body)), SHA256: digest}, body)
 	if err != nil {
-		return err
+		return st, err
 	}
 	u.states[k] = next
 	u.done[k] = st
-	return nil
+	return st, nil
 }
 
 // send uploads body as b and answers the file's state: begin, PUT, commit, all tried again
@@ -455,7 +484,10 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 				out = *began.File
 			}
 			if f.Transcript && out.UploadedBytes < b.Offset+b.Size {
+				// Core's state is behind the chunk it holds: this chunk is now the last one,
+				// so the next rewrite check reads its bytes.
 				out.Generation, out.UploadedBytes = b.Generation, b.Offset+b.Size
+				out.LastChunk = &registry.Chunk{Offset: b.Offset, Size: b.Size, SHA256: b.SHA256}
 			}
 			return nil
 		}
@@ -485,16 +517,26 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			return out, errAgain
 		}
 	}
+	if err == nil {
+		u.held[f.SessionID] = true
+	}
 	return out, err
 }
 
-// refused is core's answer that a write will not succeed as sent: a 4xx but a 429.
+// refused is core's answer that a write will not succeed as sent: a 4xx that is not a
+// passing answer (see passing).
 func refused(err error) bool {
 	var p *registry.ProblemError
-	return errors.As(err, &p) && p.Status >= 400 && p.Status < 500 && p.Status != 429
+	return errors.As(err, &p) && p.Status >= 400 && p.Status < 500 && !passing(p)
 }
 
-// transient is a failure worth trying again now: no answer, a 5xx, a 429 or a failed PUT.
+// passing is an answer that a moment later can differ: a 5xx, a 429, a failed PUT, or a 409
+// file-busy (core got no row lock or commit slot in time; the same upload commits later).
+func passing(p *registry.ProblemError) bool {
+	return p.Status >= 500 || p.Status == 429 || p.Reason == "blob-put" || p.Reason == "file-busy"
+}
+
+// transient is a failure worth trying again now: no answer, or a passing answer.
 // It is decided by ctx, not by the error's type: http.Client's timeout matches
 // context.DeadlineExceeded too, and that request is worth trying again while ctx is live.
 func transient(ctx context.Context, err error) bool {
@@ -506,7 +548,7 @@ func transient(ctx context.Context, err error) bool {
 	}
 	var p *registry.ProblemError
 	if errors.As(err, &p) {
-		return p.Status >= 500 || p.Status == 429 || p.Reason == "blob-put"
+		return passing(p)
 	}
 	return true
 }

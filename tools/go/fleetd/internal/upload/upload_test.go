@@ -25,6 +25,7 @@ type fakeCore struct {
 	pending map[string]registry.Begin
 	puts    int
 	fails   int // 503s to answer before the next commit succeeds
+	busy    int // 409 file-busy answers before the next commit succeeds
 	nextID  int64
 	unknown bool            // answer 404 unknown-session
 	off     bool            // answer 409 uploads-off
@@ -109,6 +110,10 @@ func (f *fakeCore) CommitUpload(_ context.Context, _, _ string, c registry.Commi
 	if f.fails > 0 {
 		f.fails--
 		return registry.FileState{}, &registry.ProblemError{Status: 503}
+	}
+	if f.busy > 0 {
+		f.busy--
+		return registry.FileState{}, &registry.ProblemError{Status: 409, Reason: "file-busy"}
 	}
 	b := f.pending[c.UploadID]
 	body := f.objects[c.UploadID]
@@ -607,6 +612,144 @@ func TestARefusedLiveFileDoesNotFailThePass(t *testing.T) {
 	if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
 		t.Fatalf("a refused live file failed the pass: %v", err)
 	}
+}
+
+// A live file core refused for good is not read, sent or logged again until it changes.
+func TestARefusedLiveFileWaitsUntilItChanges(t *testing.T) {
+	out := logs(t)
+	core := newCore()
+	core.refuse = map[string]bool{"scratchpad/bad.txt": true}
+	u := newUploader(core)
+	dir := t.TempDir()
+	live := file(t, dir, "scratchpad/bad.txt", "x", true, 0)
+	for i := 0; i < 3; i++ {
+		if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
+			t.Fatalf("pass %d: %v", i, err)
+		}
+	}
+	if core.begins != 1 {
+		t.Fatalf("an unchanged refused live file was sent %d times", core.begins)
+	}
+	if n := strings.Count(out.String(), "uploading a session file failed"); n != 1 {
+		t.Fatalf("the refusal was logged %d times", n)
+	}
+	// It changed: it is tried again, and core takes it now.
+	core.refuse = nil
+	live = file(t, dir, "scratchpad/bad.txt", "xy", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
+		t.Fatal(err)
+	}
+	if s := core.states["scratchpad/bad.txt"]; s == nil || *s.FileSHA256 != sum([]byte("xy")) {
+		t.Fatalf("state %+v", s)
+	}
+}
+
+// A 409 file-busy is not a refusal: the commit is tried again at once, and a file whose
+// commits stay busy is tried again at the next pass, live or ended, with no refusedWait.
+func TestAFileBusyCommitIsTriedAgain(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.busy = 1
+	u := newUploader(core)
+	dir := t.TempDir()
+	live := file(t, dir, "scratchpad/live.txt", "a", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
+		t.Fatalf("one file-busy commit failed the pass: %v", err)
+	}
+	if core.states["scratchpad/live.txt"].FileSHA256 == nil {
+		t.Fatal("a file-busy commit was not tried again")
+	}
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	for _, f := range []discover.File{
+		file(t, dir, "scratchpad/live2.txt", "b", true, 0),
+		file(t, dir, "scratchpad/ended.txt", "c", false, time.Hour),
+	} {
+		core.busy = attempts
+		_ = u.Pass(context.Background(), []discover.File{f})
+		if s := core.states[f.Path]; s.FileSHA256 != nil {
+			t.Fatalf("%s: committed while core was busy", f.Path)
+		}
+		// The same file at the same time: it is not held back as refused.
+		_ = u.Pass(context.Background(), []discover.File{f})
+		if s := core.states[f.Path]; s.FileSHA256 == nil {
+			t.Fatalf("%s: not tried again after file-busy", f.Path)
+		}
+	}
+}
+
+// A session whose row core has not taken yet is not read or sent; one core holds files of is
+// sent at once, and the rest once the reporter has sent their rows.
+func TestASessionWaitsForItsRow(t *testing.T) {
+	core := newCore()
+	const other = "bbbbbbbb-2222-4222-8222-222222222222"
+	core.state("held.txt", "file") // core holds a file of session
+	known := map[string]bool{}
+	u := New(core, "m", Options{ChunkMax: 16, Idle: time.Minute, Known: func(s string) bool { return known[s] }})
+	u.sleep = noSleep
+	dir := t.TempDir()
+	held := file(t, dir, "scratchpad/a.txt", "a", false, time.Hour)
+	waiting := file(t, dir, "scratchpad/b.txt", "b", false, time.Hour)
+	waiting.SessionID = other
+	if err := u.Pass(context.Background(), []discover.File{held, waiting}); err != nil {
+		t.Fatal(err)
+	}
+	if core.begins != 1 || core.states["scratchpad/a.txt"] == nil {
+		t.Fatalf("begins %d, states %v: want only the held session's file", core.begins, core.states)
+	}
+	known[other] = true
+	if err := u.Pass(context.Background(), []discover.File{held, waiting}); err != nil {
+		t.Fatal(err)
+	}
+	if core.states["scratchpad/b.txt"] == nil {
+		t.Fatal("a session the reporter sent was not uploaded")
+	}
+}
+
+// A transcript chunk core holds already, while core's state is behind it, becomes the last
+// chunk, so the next rewrite check reads that chunk's bytes, not core's older one.
+func TestARecordedChunkPastCoresStateIsTheLastChunk(t *testing.T) {
+	first, second := "{\"a\":1}\n", "{\"b\":2}\n"
+	older := registry.Chunk{Offset: 0, Size: int64(len(first)), SHA256: sum([]byte(first))}
+	api := &recordedCore{fakeCore: newCore(), file: registry.FileState{SessionID: session, Path: "transcript.jsonl",
+		Kind: "transcript", UploadedBytes: older.Size, LastChunk: &older}}
+	u := New(api, "m", Options{ChunkMax: 16, Idle: time.Minute})
+	u.sleep = noSleep
+	f := discover.File{SessionID: session, Path: "transcript.jsonl", Transcript: true, Live: true}
+	b := []byte(second)
+	got, err := u.send(context.Background(), f, registry.Begin{Path: f.Path, Offset: older.Size,
+		Size: int64(len(b)), SHA256: sum(b)}, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := registry.Chunk{Offset: older.Size, Size: int64(len(b)), SHA256: sum(b)}
+	if got.UploadedBytes != 16 || got.LastChunk == nil || *got.LastChunk != want {
+		t.Fatalf("state %+v, last chunk %+v; want %+v", got, got.LastChunk, want)
+	}
+	// Only the second line was rewritten: the check sees it.
+	p := filepath.Join(t.TempDir(), "transcript.jsonl")
+	if err := os.WriteFile(p, []byte(first+"{\"c\":3}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if !u.rewritten(h, 16, got) {
+		t.Fatal("a rewrite of the recorded chunk was not seen")
+	}
+}
+
+// recordedCore answers every begin Recorded, with file as core's state.
+type recordedCore struct {
+	*fakeCore
+	file registry.FileState
+}
+
+func (r *recordedCore) BeginUpload(context.Context, string, string, registry.Begin) (registry.Began, error) {
+	c := r.file
+	return registry.Began{Recorded: true, File: &c}, nil
 }
 
 // A file swapped for a symlink between the scan and the upload, or whose dir under its root

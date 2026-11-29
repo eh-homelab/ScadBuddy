@@ -369,7 +369,9 @@ func run(cfg config, stderr io.Writer) int {
 	}
 	rep := report.New(client, m, cfg.Refresh)
 	scanner := discover.NewScanner(scanOptions(cfg))
-	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate})
+	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
+	// no begin that core answers 404 unknown-session.
+	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, Known: rep.Sent})
 	// The uploads run beside the scans, so a long backfill never holds the registry back;
 	// each pass takes the newest scan's files. They are off unless core's setting is on, read
 	// once at start (#8612); the scans and the registry rows run either way.
