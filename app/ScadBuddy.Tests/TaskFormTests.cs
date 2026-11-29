@@ -377,6 +377,19 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void APickStepCodeIsNoAnswerUntilALookupFillsIt()
+	{
+		var spools = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		// Outside the pick step, a typed code of the right shape is the answer; core checks it.
+		Assert.True(TaskForm.TypedIsAnswer("S-36", spools, picking: false));
+		Assert.False(TaskForm.TypedIsAnswer("L-29", spools, picking: false));
+		// In the pick step, before Enter, during the lookup and after a failed one, it is not:
+		// another field's match cannot send an unchecked code (#8828).
+		Assert.False(TaskForm.TypedIsAnswer("S-99999", spools, picking: true));
+		Assert.False(TaskForm.TypedIsAnswer("S-36", spools, picking: true));
+	}
+
+	[Fact]
 	public void APickedCodeIsLookedUpAsATagWithOneTextRecord()
 	{
 		// The body of core's task-scan test (taskmedia_test.go labelTag): one UTF-8 text record, no UID.

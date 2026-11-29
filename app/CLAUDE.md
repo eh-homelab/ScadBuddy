@@ -137,7 +137,9 @@ That stays until a release key signs every build (the #8376 follow-up).
     spools opens the scan control's pick step: the read's code in its entry. Enter looks the
     code up through `task-scan` (as a tag with one text record, `TaskForm.CodeTag`, #8828) and
     fills the field only for a found row the field takes (`TaskForm.PickFills`); an unknown
-    code stays in the step and sends nothing. "Back to the scan" clears it. Core has no device
+    code stays in the step and sends nothing. Until a lookup fills it, a code typed in the step
+    is not the field's answer (`TaskForm.TypedIsAnswer`), so another field's match cannot send
+    it, and a manual Send says to press Enter. "Back to the scan" clears it. Core has no device
     route that lists spools, so the step has no list.
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.

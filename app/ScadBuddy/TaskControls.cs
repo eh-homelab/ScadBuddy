@@ -303,7 +303,9 @@ sealed class PhotoControl : TaskControl
 /// opens the pick step: the read's code goes into the code entry, and the person types or fixes
 /// the spool's code and presses Enter. Enter looks the code up (<c>task-scan</c>, #8828), and
 /// only a found row that the field takes fills the field and raises <c>Matched</c>; any other
-/// code keeps the step open and says why. "Back to the scan" clears it and sends nothing. The
+/// code keeps the step open and says why. Until a lookup fills it, a code typed in the pick step
+/// is not the field's answer (<see cref="TaskForm.TypedIsAnswer"/>), and a manual Send says to
+/// press Enter. "Back to the scan" clears it and sends nothing. The
 /// app has no spool list: core gives a paired phone no route that lists spools.
 /// </summary>
 sealed class ScanControl : TaskControl
@@ -341,8 +343,20 @@ sealed class ScanControl : TaskControl
 		};
 		code.Completed += async (_, _) =>
 		{
-			Typed();
-			if (picking && value is not null) await Pick(value);
+			if (!picking)
+			{
+				Typed();
+				return;
+			}
+			// In the pick step a typed code is never the answer by itself: Enter looks it up.
+			var typed = TaskForm.CanonicalCode(code.Text?.Trim() ?? "");
+			if (typed.Length == 0 || typed == refused) return;
+			if (!TaskForm.CodeFits(typed, Expects))
+			{
+				Show(Misfit);
+				return;
+			}
+			await Pick(typed);
 		};
 		code.Unfocused += (_, _) => Typed();
 		var back = TaskTheme.Quiet("Back to the scan");
@@ -395,8 +409,9 @@ sealed class ScanControl : TaskControl
 			Show(Misfit);
 			return;
 		}
-		// The server checks what the code names when the answer is sent.
-		value = canonical;
+		// The server checks what the code names when the answer is sent. In the pick step only
+		// a lookup fills the field (Pick), so another field's match cannot send an unchecked code.
+		if (TaskForm.TypedIsAnswer(canonical, Expects, picking)) value = canonical;
 	}
 
 	async Task Read(Button button, bool fromTag)
@@ -477,6 +492,7 @@ sealed class ScanControl : TaskControl
 		}
 		catch (Exception error)
 		{
+			value = null;
 			Show(error is InvalidOperationException ? error.Message : "The code was not looked up. Check the connection and press Enter again.");
 		}
 		finally { looking = false; }
@@ -497,7 +513,10 @@ sealed class ScanControl : TaskControl
 		{
 			var text = code.Text?.Trim() ?? "";
 			if (refused is not null && TaskForm.CanonicalCode(text) == refused) return refusedWhy;
-			return value is null && text.Length > 0 && !TaskForm.CodeFits(text, Expects) ? Misfit : null;
+			if (value is not null || text.Length == 0) return null;
+			if (!TaskForm.CodeFits(text, Expects)) return Misfit;
+			// A pick-step code not looked up yet (or whose lookup failed) does not send.
+			return picking ? TaskForm.PickNotLookedUp : null;
 		}
 	}
 }

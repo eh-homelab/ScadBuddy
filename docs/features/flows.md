@@ -148,7 +148,8 @@ the rule above may then send it. A pick is checked against the field's `expects`
 nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
 its pick step puts the read's code into the field's code entry: the person types or fixes the
 spool's code and presses Enter. Enter looks the code up first (core's `task-scan`), and only a
-found spool that the field takes fills the field and may send it (#8828). A field that takes no
+found row that the field takes fills the field and may send it (#8828). Until then the typed code
+is not the field's answer: another field's match does not send it, and a manual Send says to press Enter. A field that takes no
 spool only shows the reason.
 
 **Context blocks.** An item of `context` with one key that names a block is checked and

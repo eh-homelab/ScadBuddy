@@ -417,6 +417,19 @@ public static class TaskForm
 	public static bool PickFills(ScanResult lookup) => lookup is { Code: not null, Fits: true };
 
 	/// <summary>
+	/// #8828 — whether a whole typed code is the field's answer. Outside the pick step, a code of
+	/// the right shape is (core checks what it names when the answer is sent). In the pick step,
+	/// only a lookup that fills the field (<see cref="PickFills"/>) makes an answer: before Enter,
+	/// during the lookup and after a failed one, the typed code answers nothing, so another
+	/// field's match cannot send it.
+	/// </summary>
+	public static bool TypedIsAnswer(string canonical, JsonObject? expects, bool picking) =>
+		!picking && CodeFits(canonical, expects);
+
+	/// <summary>#8828 — what a manual Send says for a pick-step code not looked up yet.</summary>
+	public const string PickNotLookedUp = "Press Enter to look this code up first.";
+
+	/// <summary>
 	/// #8828 — a typed code as <c>task-scan</c> looks it up: a tag with one UTF-8 text record that
 	/// holds the code, and no UID (core's <c>tagDump</c>, the record in the API's NdefRecord shape, as
 	/// <see cref="DeviceProtocol.Dump"/> writes a read tag's records). Core has no other device route that looks a code up.
