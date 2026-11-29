@@ -90,6 +90,14 @@ calling it is 409 `step_incomplete` (R-K1-8). The parameter history starts in K1
 publishes `handler_config.changed` and a subscriber writes `handler_config_history`
 (R-K1-13).
 
+A term service (a warranty, a service plan) has instances (#9006, K3). `POST
+/inventory/items/{item_id}/terms` (agent tool `inventory_term_receive`) runs the item's
+receive step, `receive.service_term`: it writes one unit in stock from `starts_at` to the
+item's `term_months` later, with a `receive` move, and one `covers` relation from the unit to
+each `unit:<id>` or `item:<id>` of `covers`. A target of another kind is 422
+`relation_target_refused`, and nothing is written. A lots or units call on a term item, and a
+terms call on another item, is 409 `wrong_counting`. The term's end and its notices are K2.
+
 The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
 `step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
 is `handler_not_built`. `unit_installed` and `filament_item_refused` stay.
