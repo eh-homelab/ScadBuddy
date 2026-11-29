@@ -132,9 +132,6 @@ func TestTaskFramesStopWhenTurnedOff(t *testing.T) {
 	}
 }
 
-// A task whose run was deleted has no row, but its last frame reaches a device that was told
-// of it: by its list read at the subscribe, or by an earlier frame. A deleted task the device
-// was never told of sends no frame.
 // A known task at a place the device no longer has sends no frame: only a known task whose
 // row is gone passes without its read.
 func TestAKnownTaskAtAPlaceTheDeviceLostSendsNoFrame(t *testing.T) {
@@ -154,6 +151,9 @@ func TestAKnownTaskAtAPlaceTheDeviceLostSendsNoFrame(t *testing.T) {
 	requestedOn(t, sock, call)
 }
 
+// A task whose run was deleted has no row, but its last frame reaches a device that was told
+// of it: by its list read at the subscribe, or by an earlier frame. A deleted task the device
+// was never told of sends no frame.
 func TestADeviceHearsOfItsDeletedTask(t *testing.T) {
 	const later = "5b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c46"
 	h := newHarness(t, auth.Observe)
