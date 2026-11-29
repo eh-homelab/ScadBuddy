@@ -580,3 +580,36 @@ def test_a_type_that_arrives_later_takes_the_tag_path(pg_pool: PgPool) -> None:
     assert [s["id"] for s in _spools(pg_pool)] == [spool["id"]]
     assert _events(pg_pool, spool["id"], "unloaded") == []
     assert _rows(pg_pool, pid) == []
+
+
+def test_a_keyed_untyped_tray_resolved_binds_its_tag_and_keeps_the_spool(pg_pool: PgPool) -> None:
+    """An unbound tag on an untyped tray gets a row. Resolving it links the chosen spool
+    and binds the tag to it. A later report of the tray with a type and the same tag keeps
+    that spool: no second spool, no unload, no row."""
+    pid, _ = _printer(pg_pool)
+    _advance(pg_pool, pid, _untyped_report(tray_uuid=U1, tag_uid=UID_A))
+    (row,) = _rows(pg_pool, pid)
+    spool = _spool(pg_pool)
+    filament = SimpleNamespace(
+        inventory=FilamentInventory(pg_pool), spools=FilamentSpoolStore(pg_pool)
+    )
+    body = ResolveInput(
+        tray_id=row.id, spool_id=spool, net_weight_g=900, seen_at=row.seen_at, actor="t"
+    )
+    resolve_unknown_tray(cast(Any, filament), pg_pool, body)
+    assert _rows(pg_pool, pid) == []
+    place = _tray_place(pg_pool, pid, 2, 1)
+    assert place is not None and _row(pg_pool, spool)["location_id"] == place
+    with pg_pool.connection() as conn:
+        bound = conn.execute(
+            "SELECT b.spool_id FROM filament_tag_bindings b JOIN filament_tags t"
+            " ON t.id = b.tag_id WHERE t.tray_uuid = %s AND b.unbound_at IS NULL",
+            (U1,),
+        ).fetchall()
+    assert [b["spool_id"] for b in bound] == [spool]
+    typed = _untyped_report(tray_type="PLA", tray_color="FF0000FF", tray_uuid=U1, tag_uid=UID_A)
+    _advance(pg_pool, pid, typed, T0 + timedelta(minutes=1))
+    assert [s["id"] for s in _spools(pg_pool)] == [spool]
+    assert _events(pg_pool, spool, "unloaded") == []
+    assert _row(pg_pool, spool)["location_id"] == place
+    assert _rows(pg_pool, pid) == []
