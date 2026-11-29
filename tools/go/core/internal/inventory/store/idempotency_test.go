@@ -363,12 +363,14 @@ func TestTheKeyLockIsTakenFirst(t *testing.T) {
 		})
 		done <- err
 	}()
-	// Find the writer: the session that waits for an advisory lock that is not the event log.
+	// Find the writer: the session that waits for a lock of the key's class (a two-key
+	// advisory lock, objsubid 2), so no other waiter in the database matches.
 	var pid int32
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		err := pool.QueryRow(ctx, `SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
 			AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-			LIMIT 1`).Scan(&pid)
+			AND classid = $1::bigint::oid AND objsubid = 2
+			LIMIT 1`, int64(lockClass)).Scan(&pid)
 		if err == nil {
 			break
 		}
