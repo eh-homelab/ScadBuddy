@@ -111,8 +111,10 @@ runs it on every print. The keys are the ones that Bambuddy's `start_print` send
 (`lan.calibration_fields`, which cites them): a three-way option is a bool that is true only
 for `on` plus an int (off 0, on 1, auto 2): `bed_leveling` with `auto_bed_leveling`,
 `flow_cali` with `extrude_cali_flag` (and `extrude_cali_manual_mode` 0); `nozzle_offset_cali`
-is the int alone, 0 on a printer with one nozzle; `vibration_cali` is a bool. They are not
-yet measured on the H2C. Before #8725 the LAN start sent `flow_cali: false` and no other
+is the int alone, 0 on a printer with one nozzle; `vibration_cali` is a bool. They were
+measured on the H2C on 2026-11-29 (OTA 01.03.00.00, `lan.calibration_fields`): the default
+start and the all-`on` start were both taken, and each `stg` stage list queued nozzle offset
+(39), flow dynamics (8), bed levelling (1) and the vibration sweep (3). Before #8725 the LAN start sent `flow_cali: false` and no other
 calibration key, and a native run refused (422) any other value; the dialog offered only
 the LAN's values. Now no route refuses a calibration, and the dialog offers every value on
 every route. `timelapse` and `layer_inspect` are LAN fields too. A flow's
