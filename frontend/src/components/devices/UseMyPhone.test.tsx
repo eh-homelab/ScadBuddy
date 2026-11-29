@@ -57,9 +57,18 @@ it('offers the pairing code when no phone is online', async () => {
 })
 
 it('offers no call to a phone whose app is behind, as core sends it none (#8574)', async () => {
-  setDevices([{ ...PHONE, in_front: false }])
+  setDevices([{ ...PHONE, in_front: false, callable: false }])
   renderPage(<UseMyPhone />)
   expect(await screen.findByText(`${PHONE.name} is online with the app behind. Open the ScadBuddy app on the phone to use it here, or pair another phone.`)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
+})
+
+// #8772: the list's `callable` is core's call rule, so the page offers a call by it, not by
+// `online` or `in_front`.
+it('offers a call only to a phone core says is callable', async () => {
+  setDevices([{ ...PHONE, online: true, in_front: true, callable: false }])
+  renderPage(<UseMyPhone />)
+  expect(await screen.findByText(/Open the ScadBuddy app on the phone to use it here/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
 })
 
@@ -88,7 +97,7 @@ it('says why the code decoder read nothing', async () => {
 })
 
 it('lets the person choose between two online phones', async () => {
-  setDevices([PHONE, { ...OLD_PHONE, online: true, in_front: true }])
+  setDevices([PHONE, { ...OLD_PHONE, online: true, in_front: true, callable: true }])
   renderPage(<UseMyPhone />)
   expect(await screen.findByRole('combobox', { name: 'Phone' })).toHaveTextContent(PHONE.name)
 })

@@ -494,6 +494,31 @@ func TestAPhoneBehindIsNotOnlineForCalls(t *testing.T) {
 	}
 }
 
+// #8772: the list's callable is the call route's verdict. A phone listening behind is online
+// but not callable, a phone in front is both, and a phone with no request in OnlineWindow is
+// neither. Each case calls the device and checks the 409 against callable.
+func TestTheListSaysWhetherACallGoesThrough(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	verdict := func(name string, online, callable bool) {
+		t.Helper()
+		row := h.do("GET", "/api/v1/devices", "", "").body["devices"].([]any)[0].(map[string]any)
+		expect(t, row["online"], any(online))
+		expect(t, row["callable"], any(callable))
+		got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+		if refused := got.status == 409; refused == callable {
+			t.Fatalf("%s: callable %v, but the call answered %d %s", name, callable, got.status, got.raw)
+		}
+	}
+	h.clock.add(2 * time.Minute)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":false}`), 204)
+	verdict("socket up, app behind", true, false)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	verdict("app in front", true, true)
+	h.clock.add(2 * time.Minute)
+	verdict("no socket", false, false)
+}
+
 // Args under the table's 4 KiB whose device.call_requested event is over the bus's
 // PayloadMax are refused: bus.Publish would drop the event, and the call would be lost.
 func TestCallArgsTooLargeForTheBus(t *testing.T) {

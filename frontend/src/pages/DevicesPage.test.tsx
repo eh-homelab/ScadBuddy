@@ -28,7 +28,7 @@ it('lists each device, online or offline, with what it can do and when it expire
 })
 
 it('says when a phone is online but its app is behind, where it gets no call', async () => {
-  setDevices([{ ...PHONE, in_front: false }])
+  setDevices([{ ...PHONE, in_front: false, callable: false }])
   renderPage(<DevicesPage />)
   const phone = await row(PHONE.name)
   expect(within(phone).getByText('Online, app behind')).toBeInTheDocument()

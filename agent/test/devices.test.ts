@@ -99,6 +99,16 @@ describe('device tools', () => {
     expect(firstText(got)).toEqual({ devices })
   })
 
+  // #8772: `online` is only the socket; a call goes through only when `callable` is true.
+  it('tells the caller to call only a device whose callable is true', async () => {
+    const devices = [{ id: DEVICE, name: 'Pixel', capabilities: ['nfc.read'], online: true, in_front: false, callable: false }]
+    server.use(http.get(`${BACKEND}/api/v1/devices`, () => HttpResponse.json({ devices })))
+    expect(firstText(await runTool(tool('device_list'), {}, ctx('read')))).toEqual({ devices })
+    expect(tool('device_list').description).toContain('Call device_call only on a device whose `callable` is true')
+    expect(tool('device_call').description).toContain('a device whose `callable` is true')
+    expect(tool('device_list').description).not.toContain('`online` (whether core would send it a call now)')
+  })
+
   it("names the signed-out browser user as core's anonymous person, and refuses an /mcp token", async () => {
     let asked: string | null = null
     server.use(
