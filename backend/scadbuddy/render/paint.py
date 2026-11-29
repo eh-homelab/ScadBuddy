@@ -42,8 +42,21 @@ MAX_CODE_DIGITS = READ_MAX_PAINT_CODE_DIGITS_CEILING
 MAX_STATE = 255
 
 
+#: How many of a code's digits an error message quotes. A code can be up to
+#: :data:`MAX_CODE_DIGITS` long, and a message can reach a problem detail or a log line
+#: (`render/objects3mf.py` `_painted`).
+QUOTED_DIGITS = 64
+
+
 class PaintCodeError(ValueError):
     """A ``paint_color`` that is not a painting this module can read."""
+
+
+def _quoted(code: str) -> str:
+    """``code`` for an error message: its first :data:`QUOTED_DIGITS` digits, then ``…``
+    when it is longer, and its length."""
+    shown = repr(code[:QUOTED_DIGITS]) + ("…" if len(code) > QUOTED_DIGITS else "")
+    return f"{shown} ({len(code):,} digits)"
 
 
 def _bits(code: str) -> list[int]:
@@ -56,7 +69,7 @@ def _bits(code: str) -> list[int]:
         try:
             nibble = int(digit, 16)
         except ValueError:
-            raise PaintCodeError(f"paint code {code!r} is not hex") from None
+            raise PaintCodeError(f"paint code {_quoted(code)} is not hex") from None
         bits += [(nibble >> bit) & 1 for bit in range(4)]
     return bits
 
@@ -72,7 +85,7 @@ def _walk(code: str, mapping: Mapping[int, int] | None) -> tuple[set[int], list[
     def take(count: int) -> int:
         nonlocal at
         if at + count > len(bits):
-            raise PaintCodeError(f"paint code {code!r} ends inside a triangle")
+            raise PaintCodeError(f"paint code {_quoted(code)} ends inside a triangle")
         value = sum(bits[at + bit] << bit for bit in range(count))
         at += count
         return value
@@ -95,7 +108,9 @@ def _walk(code: str, mapping: Mapping[int, int] | None) -> tuple[set[int], list[
             while (group := take(4)) == 0b1111:
                 state += 15
                 if state > MAX_STATE:
-                    raise PaintCodeError(f"paint code {code!r} names an extruder past {MAX_STATE}")
+                    raise PaintCodeError(
+                        f"paint code {_quoted(code)} names an extruder past {MAX_STATE}"
+                    )
             state += group
         found.add(state)
         if state and mapping is not None:
@@ -113,7 +128,7 @@ def _walk(code: str, mapping: Mapping[int, int] | None) -> tuple[set[int], list[
             put(state, 2)
         pending -= 1
     if any(bits[at:]):
-        raise PaintCodeError(f"paint code {code!r} runs on past its triangle")
+        raise PaintCodeError(f"paint code {_quoted(code)} runs on past its triangle")
     return found, out
 
 
@@ -246,7 +261,7 @@ def pieces(code: str, corners: np.ndarray) -> list[tuple[np.ndarray, int]]:
     def take(count: int) -> int:
         nonlocal at
         if at + count > len(bits):
-            raise PaintCodeError(f"paint code {code!r} ends inside a triangle")
+            raise PaintCodeError(f"paint code {_quoted(code)} ends inside a triangle")
         value = sum(bits[at + bit] << bit for bit in range(count))
         at += count
         return value
@@ -266,9 +281,11 @@ def pieces(code: str, corners: np.ndarray) -> list[tuple[np.ndarray, int]]:
             while (group := take(4)) == 0b1111:
                 state += 15
                 if state > MAX_STATE:
-                    raise PaintCodeError(f"paint code {code!r} names an extruder past {MAX_STATE}")
+                    raise PaintCodeError(
+                        f"paint code {_quoted(code)} names an extruder past {MAX_STATE}"
+                    )
             state += group
         found.append((triangle, state))
     if any(bits[at:]):
-        raise PaintCodeError(f"paint code {code!r} runs on past its triangle")
+        raise PaintCodeError(f"paint code {_quoted(code)} runs on past its triangle")
     return found
