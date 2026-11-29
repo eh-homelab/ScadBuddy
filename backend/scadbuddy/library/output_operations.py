@@ -12,6 +12,7 @@ deletes them in its run, as plan 3e Ruling 4 had it.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import uuid
 from contextlib import AsyncExitStack
@@ -35,13 +36,15 @@ from scadbuddy.library.libraries import CheckoutFetcher
 from scadbuddy.library.operations import answered_as_routes
 from scadbuddy.library.outputs import (
     BACK_OFFICE,
+    OutputMeta,
+    OutputNotFoundError,
     hold_parts,
     release_parts,
     require_output,
 )
 from scadbuddy.library.settings_store import PUBLIC_URL
 from scadbuddy.operations.claims import ClaimStore
-from scadbuddy.operations.kinds import OperationKind
+from scadbuddy.operations.kinds import OPERATION_RUN, OperationKind
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.copies import open_runs_on_copies, trash_copies
 from scadbuddy.print_library.filing import file_output, put_saved_in_folder, trash_filed
@@ -63,6 +66,23 @@ logger = logging.getLogger(__name__)
 
 #: A native-library kind run while `library_backend` is ``bambuddy`` (#4507).
 NATIVE_LIBRARY_OFF_PROBLEM = "https://scadbuddy.dev/problems/native-library-not-in-use"
+#: The run attempts of the output kinds whose every step may run again (#8473).
+RUN_ATTEMPTS = 3
+
+
+def run_output_id(request: dict[str, Any]) -> str | None:
+    """The id an ``output_create`` run saves a new output under when its request names
+    none (#8473): one per operation (its workflow's id, the same on every attempt) and
+    request, so an attempt that runs again after an earlier one saved the output finds
+    it and saves no second. A run that another operation's run calls (an order item's
+    render, a storefront slice) shares that operation's id, so the request is in the id
+    too: two saves in one operation are two outputs, one save run again is one. None
+    outside an operation."""
+    operation = OPERATION_RUN.get()
+    if operation is None:
+        return None
+    canonical = json.dumps(request, sort_keys=True, separators=(",", ":"))
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"scadbuddy:output_create:{operation}:{canonical}").hex
 
 
 def output_kinds(state: AppState, components: Components) -> list[OperationKind]:
@@ -131,7 +151,30 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         await _done_with(request["slug"], request["job_id"], request["index"])
         return {}
 
+    def _saved(output_id: str) -> OutputMeta | None:
+        try:
+            return state.outputs.get(output_id)
+        except OutputNotFoundError:
+            return None
+
     async def create_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
+        # The id this save claims: the caller's (a quote's, #5390), else the operation's.
+        requested: str | None = request.get("output_id") or run_output_id(request)
+        # An earlier attempt that saved the output and then failed (its worker stopped,
+        # its answer lost) left it: that output is the answer (#8473). Read before the
+        # job, whose files may have aged out since.
+        before = None if requested is None else await asyncio.to_thread(_saved, requested)
+        if (
+            before is not None
+            and before.slug == request["slug"]
+            and before.job_id == request["job_id"]
+        ):
+            copies = await state.uploads.for_outputs([before.id])
+            found = await asyncio.to_thread(
+                outputs_api.detail, state.outputs, before, copies[before.id]
+            )
+            answer: dict[str, Any] = found.model_dump(mode="json")
+            return answer
         index: int = request["index"]
         job, chosen = await _done_with(request["slug"], request["job_id"], index)
         inputs: dict[str, Any] | None = None
@@ -189,13 +232,13 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         # The Parts outlive the job that rendered them: Arrange reads them later (§7).
         # They are held before the write, so a failed hold leaves nothing saved to retry
         # over; inside the `try`, so a hold that fails part way is released too.
-        # A quote's run names the id (`orders/quote.py` `operation_output_id`, #5390), so
-        # its next attempt finds this output; `POST /outputs`'s body cannot. Saved under
-        # it only by the save that claims it: an overlapping attempt already writing it
-        # has the claim, and this save gets an id of its own, so a failure here never
-        # removes that output or releases its Parts.
+        # A quote's run names the id (`orders/quote.py` `operation_output_id`, #5390);
+        # `POST /outputs`'s body cannot, so its run takes the operation's
+        # (`run_output_id`, #8473). Either way the next attempt finds this output. Saved
+        # under it only by the save that claims it: an overlapping attempt already
+        # writing it has the claim, and this save gets an id of its own, so a failure
+        # here never removes that output or releases its Parts.
         output_id = uuid.uuid4().hex
-        requested: str | None = request.get("output_id")
         claimed = False
         if requested is not None and await asyncio.to_thread(
             state.outputs.claim, job.slug, requested
@@ -302,8 +345,10 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         )
 
     async def delete_check(request: dict[str, Any]) -> dict[str, Any]:
-        """Before Bambuddy's inbox prelude, so a refusal deletes nothing."""
-        await output_check(request)
+        """Before Bambuddy's inbox prelude, so a refusal deletes nothing. Returns the
+        output's slug, which the run announces the delete with even when an earlier
+        attempt deleted the output (#8473)."""
+        meta = await asyncio.to_thread(require_output, state.outputs, request["output_id"])
         running = await open_runs(request)
         if running:
             raise ApiError(
@@ -313,7 +358,7 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
                 " the output once the run has ended",
                 run_id=running[0],
             )
-        return {}
+        return {"slug": meta.slug}
 
     async def thumbnail_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
         output_id = request["output_id"]
@@ -348,7 +393,14 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
 
     async def delete_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
         output_id = request["output_id"]
-        meta = await asyncio.to_thread(require_output, state.outputs, output_id)
+        meta = await asyncio.to_thread(_saved, output_id)
+        if meta is None:
+            # The check found the output, so a delete got there first: this operation's
+            # earlier attempt, which then failed before its answer (#8473). The output is
+            # gone, as asked. The steps after its delete run again (each forgets only
+            # what is still there), and the answer is the delete's.
+            await forget_deleted(output_id, checked.get("slug"))
+            return {}
         # The inbox copies went first, on `bambuddy` (`output_inbox_delete`, #1060), unless
         # an API from before that started this delete with no prelude: then they go here.
         if (
@@ -372,6 +424,15 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
                 native, state.uploads, output_id, keep_slices=bool(await open_runs(request))
             )
         await asyncio.to_thread(state.outputs.delete, output_id)
+        await forget_deleted(output_id, meta.slug)
+        return {}
+
+    async def forget_deleted(output_id: str, slug: str | None) -> None:
+        """What goes after the output's delete: its native rows, its records and its
+        Parts, then the announcement (none when the check named no slug: a delete
+        started before #8473). Each step forgets only what is still there, so the steps
+        may run again."""
+        native = await components.get(PRINT_LIBRARY).serving_native()
         if native is not None:
             await asyncio.to_thread(native.rows.forget_output, output_id)
         # After the files: a failed delete keeps the output, and so must keep its records.
@@ -401,8 +462,8 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
             await asyncio.to_thread(release_parts, state.refs, output_id)
         except psycopg.Error:
             logger.exception("could not release a deleted output's Parts", extra={"id": output_id})
-        emit(state.events, OutputEvent(kind="output.deleted", output_id=meta.id, slug=meta.slug))
-        return {}
+        if slug is not None:
+            emit(state.events, OutputEvent(kind="output.deleted", output_id=output_id, slug=slug))
 
     async def serving_native() -> NativeLibrary:
         """The native library, or the 409 when the Bambuddy one is in use."""
@@ -464,10 +525,35 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
         )
 
     return [
-        kind("output_create", create_check, create_run, "the template's outputs"),
-        kind("output_thumbnail", output_check, thumbnail_run, "the output"),
+        # #8473: the run saves under the operation's id (`run_output_id`), and an attempt
+        # that finds the output an earlier one saved answers it.
+        kind(
+            "output_create",
+            create_check,
+            create_run,
+            "the template's outputs",
+            run_attempts=RUN_ATTEMPTS,
+        ),
+        # #8473: the staged key is the image's sha256 and the last write wins; a retry
+        # repeats `output.updated`, which only tells open pages to read the output again.
+        kind(
+            "output_thumbnail",
+            output_check,
+            thumbnail_run,
+            "the output",
+            run_attempts=RUN_ATTEMPTS,
+        ),
         kind("output_rename", output_check, rename_run, "the output"),
-        kind("output_native_file", native_file_check, native_file_run, "ScadBuddy's library"),
+        # #8473: a copy of the output already in the folder is the answer
+        # (`put_saved_in_folder`), so a retry uploads nothing twice.
+        kind(
+            "output_native_file",
+            native_file_check,
+            native_file_run,
+            "ScadBuddy's library",
+            run_attempts=RUN_ATTEMPTS,
+        ),
+        # #8473: an output an earlier attempt deleted is the answer (`delete_run`).
         kind(
             "output_delete",
             delete_check,
@@ -475,5 +561,6 @@ def output_kinds(state: AppState, components: Components) -> list[OperationKind]
             "the output and Bambuddy's inbox folder",
             prelude="output_inbox_delete",
             needs_prelude=lambda request: bool(request["delete_inbox_copies"]),
+            run_attempts=RUN_ATTEMPTS,
         ),
     ]
