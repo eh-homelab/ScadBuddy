@@ -59,8 +59,9 @@ that takes spools and one that does not:
    (for example `S-99999`) and press Enter. The field says "No spool has that code…".
 2. Read a matching code in the other field. If the spool field is optional, the answer sends
    by itself ("Sent …") without the refused code (#8940). If it is required, nothing sends.
-3. Type a new code in the spool field and do not press Enter, then read the other field again.
-   Nothing sends: a code that no lookup has checked holds the read (#8828).
+3. With the spool field optional, type a new code in it and do not press Enter, then read the
+   other field again. Nothing sends: a code that no lookup has checked holds the read (#8828).
+   With the field required, nothing sends whether or not the code holds the read.
 
 ## The published APK
 
