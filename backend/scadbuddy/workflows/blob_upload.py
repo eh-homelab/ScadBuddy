@@ -82,14 +82,19 @@ def wait_s(size: int) -> float:
     return 120.0 + size / MIB
 
 
+#: The margin past an activity's last request, so a request that starts at the end of
+#: its budget still ends inside the activity's `start_to_close_timeout`.
+REQUEST_MARGIN_S = 30.0
+
+
 def put_timeout(size: int) -> timedelta:
-    return timedelta(seconds=wait_s(size) + 30)
+    return timedelta(seconds=wait_s(size) + REQUEST_MARGIN_S)
 
 
 def commit_timeout(size: int) -> timedelta:
-    """`api_uploads.COMMIT_BUDGET` (120 s) and one whole request inside the client, plus a
-    request's margin."""
-    return timedelta(seconds=120 + 2 * wait_s(size))
+    """`api_uploads.COMMIT_BUDGET` (120 s), one whole request that starts at the budget's
+    end, and `REQUEST_MARGIN_S` past that request."""
+    return timedelta(seconds=120 + 2 * wait_s(size) + REQUEST_MARGIN_S)
 
 
 def run_timeout(size: int) -> timedelta:
@@ -161,7 +166,8 @@ class BlobUpload:
             return await self._upload(upload)
         finally:
             # The spooled file, on the worker that holds it. A release that fails leaves the
-            # file to that worker's next start, which clears its spool.
+            # file to a later start's sweep (`api_uploads._sweep`), which removes it once it
+            # is older than `api_uploads.STALE_AFTER`.
             with suppress(ActivityError):
                 await workflow.execute_activity(
                     RELEASE_ACTIVITY,

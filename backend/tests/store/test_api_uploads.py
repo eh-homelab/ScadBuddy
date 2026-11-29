@@ -470,6 +470,27 @@ def test_each_process_has_an_id_of_its_own() -> None:
     assert api_uploads.PROCESS_ID.fullmatch(first) is not None
 
 
+@pytest.mark.parametrize(
+    ("host", "start"),
+    [
+        ("render_worker_1", "render-worker-1-"),
+        ("_build.host", "build.host-"),
+        ("a..b", "a.b-"),
+        ("x" * 300, "x" * 188 + "-"),
+        ("___", ""),
+    ],
+)
+def test_a_process_id_takes_any_host_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str, start: str
+) -> None:
+    """#8962: a host name with `_` (some compose hosts) must not stop the worker's start."""
+    monkeypatch.setattr("scadbuddy.worker.socket.gethostname", lambda: host)
+    process = upload_process_id()
+    assert process.startswith(start)
+    assert api_uploads.PROCESS_ID.fullmatch(process) is not None
+    assert Core().uploads(tmp_path / "spool").prepare(process).is_dir()
+
+
 async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
     tmp_path: Path,
 ) -> None:
