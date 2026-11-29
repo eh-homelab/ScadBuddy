@@ -157,7 +157,9 @@ The owner's decisions (2026-11-26):
   (jsonb, MIFARE, key trailers never stored), `decoded` (jsonb), `printer_id`, `ams_id`,
   `tray_id`, `job_id`. Rows are never updated; a tag merge moves them. As built (#8148):
   `dump_key` (the `tag_dump` blob) stands for `blocks`, and `image_key`, `image_media_type`
-  and `location_*` keep the scan's photo and position.
+  and `location_*` keep the scan's photo and position. As built (#8251): `device_blob_key`
+  names the paired device read's blob that the row holds; an empty one may be filled once, the
+  only update besides a tag merge's.
 - The phone's reads write a row; the AMS capture writes one when a tag appears in a tray
   (`capture.py`'s `loaded`), not on every report. As built (#8148), core writes the phone's
   rows; the agent's NFC jobs and the AMS write none yet.

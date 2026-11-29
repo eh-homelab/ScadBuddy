@@ -88,6 +88,12 @@ func TestRetentionHoldsAnUnheldTagReadsDeviceBlob(t *testing.T) {
 	expect(t, got, Swept{Calls: 1, Reads: 1, Holds: 1})
 	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read' AND holder_id = $2`,
 		key, row), 1)
+	// The row now names the blob, which the keep trigger allows once; no other change is.
+	expect(t, h.count(`SELECT count(*) FROM filament_tag_reads WHERE id = $1::uuid AND device_blob_key = $2`, row, key), 1)
+	if _, err := h.pool.Exec(t.Context(), `UPDATE filament_tag_reads SET device_blob_key = 'other' WHERE id = $1::uuid`,
+		row); err == nil || !strings.Contains(err.Error(), "never changed") {
+		t.Errorf("a second fill: %v", err)
+	}
 }
 
 func TestRetentionRunsTwiceAndInBatches(t *testing.T) {

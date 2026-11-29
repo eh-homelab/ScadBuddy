@@ -21,11 +21,20 @@ JOIN device_reads r ON r.id = t.device_read_id
 ON CONFLICT DO NOTHING;
 
 -- The history row names the device read's blob key itself, so the held bytes can be found
--- after the sweep deletes the `device_reads` row. core writes it with the row. The rows
--- written before this change get it here: filling a new column changes no recorded fact, so
--- the keep trigger is off for this one statement only.
+-- after the sweep deletes the `device_reads` row. core writes it with the row when it holds
+-- the blob. A row without it (written before this change, or by an older core during a
+-- deploy) gets it once: here, or from the sweep that deletes its read's call. So the keep
+-- trigger now lets an update fill an empty device_blob_key, as it lets a tag merge move
+-- tag_id; any other change or a delete is still refused.
 ALTER TABLE filament_tag_reads ADD COLUMN device_blob_key text;
-ALTER TABLE filament_tag_reads DISABLE TRIGGER filament_tag_reads_keep;
+CREATE OR REPLACE FUNCTION filament_tag_reads_keep() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE'
+        AND (to_jsonb(NEW) - 'tag_id' - 'device_blob_key') = (to_jsonb(OLD) - 'tag_id' - 'device_blob_key')
+        AND (OLD.device_blob_key IS NULL OR NEW.device_blob_key IS NOT DISTINCT FROM OLD.device_blob_key) THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'filament_tag_reads rows are never changed or deleted; a tag merge moves tag_id, and an empty device_blob_key may be filled once';
+END $$;
 UPDATE filament_tag_reads t SET device_blob_key = r.blob_key
 FROM device_reads r WHERE r.id = t.device_read_id;
-ALTER TABLE filament_tag_reads ENABLE TRIGGER filament_tag_reads_keep;

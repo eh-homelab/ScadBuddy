@@ -95,7 +95,8 @@ type Swept struct {
 // and counted. The kept CTE writes each tag read's hold of its device read's blob, as
 // (tag_read, <tag read id>; the holder kind of internal/tagreads, which imports this package),
 // in case the row has none: one an older core wrote, or one written before the migration's
-// backfill ran. A tag read that holds it already is not changed.
+// backfill ran. The named CTE fills such a row's empty device_blob_key, which the keep trigger
+// allows once. A tag read that holds and names the blob already is not changed.
 const sweepBatch = `WITH old AS (
 	SELECT id FROM device_calls
 	WHERE (ended_at IS NOT NULL AND ended_at < $1) OR (outcome IS NULL AND deadline < $1)
@@ -105,6 +106,9 @@ kept AS (INSERT INTO blob_refs (key, holder_kind, holder_id)
 	SELECT r.blob_key, 'tag_read', t.id::text FROM filament_tag_reads t
 	JOIN device_reads r ON r.id = t.device_read_id
 	WHERE r.call_id IN (SELECT id FROM old) ON CONFLICT DO NOTHING RETURNING 1),
+named AS (UPDATE filament_tag_reads t SET device_blob_key = r.blob_key FROM device_reads r
+	WHERE r.id = t.device_read_id AND r.call_id IN (SELECT id FROM old) AND t.device_blob_key IS NULL
+	RETURNING 1),
 holds AS (DELETE FROM blob_refs WHERE holder_kind = '` + Holder + `'
 	AND holder_id IN (SELECT id::text FROM old) RETURNING 1),
 calls AS (DELETE FROM device_calls WHERE id IN (SELECT id FROM old) RETURNING 1)

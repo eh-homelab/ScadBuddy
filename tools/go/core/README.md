@@ -858,7 +858,8 @@ most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times o
 deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
 heartbeats before each try and every 15 s while it runs. In the same transaction, a batch writes
 the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one an
-older core wrote during a deploy, say), so no tag read loses its only hold.
+older core wrote during a deploy, say), and fills such a row's empty `device_blob_key` (below),
+so no tag read loses its only hold or its name of the blob.
 
 A consumer of a read holds the bytes under its own row, so the read's bytes stay after the
 call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in
@@ -869,9 +870,12 @@ writes that hold, in the same transaction, so a sweep that deletes the call wait
 is in place. A code scan whose read the sweep took first is a 404 `read_not_found` and writes no
 row. A tag read in that case writes its history row without a hold of the read's blob, because
 Python has already recorded the read. Neither has a foreign key to `device_reads`: a history row
-keeps its `device_read_id` as a plain record, and names the read's blob in `device_blob_key`
-(written with the row; the migration filled it for the rows before it), so the held bytes can
-be found after the read row goes.
+keeps its `device_read_id` as a plain record, and names the blob it holds in `device_blob_key`,
+so the held bytes can be found after the read row goes. Core writes it with the row, and leaves
+it null when the sweep took the read first. A row without it gets it once: from the migration
+for the rows before it, from a second post of the same read, or from the sweep. The keep
+trigger `filament_tag_reads_keep` allows that one fill of an empty `device_blob_key`, as it
+allows a tag merge to move `tag_id`; it refuses any other change.
 
 The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,
 both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). Core keeps the

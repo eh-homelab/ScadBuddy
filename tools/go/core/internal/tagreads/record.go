@@ -290,8 +290,9 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 	}
 	var id string
 	// A device read makes one row: a second post of it answers the first row, and adds no
-	// second hold. The row names the device read's blob key (device_blob_key), which stays
-	// after the sweep deletes the device_reads row.
+	// second hold. The row names the device read's blob key (device_blob_key) when it holds
+	// that blob, so the key stays after the sweep deletes the device_reads row; it is null when
+	// the sweep took the read first.
 	err := tx.QueryRow(ctx, `INSERT INTO filament_tag_reads
  (tag_id, source, actor, uid, tray_uuid, tag_type, records, dump_key, decoded, image_key, image_media_type,
   location_lat, location_lon, location_accuracy_m, location_at, device_read_id, device_blob_key)
@@ -299,7 +300,7 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
  ON CONFLICT (device_read_id) WHERE device_read_id IS NOT NULL DO NOTHING RETURNING id::text`,
 		row.tagID, row.source, row.actor, text(row.uid), text(row.tray), row.tagType, records,
 		text(row.dumpKey), decoded, imageKey, imageType, lat, lon, accuracy, at, text(row.scan.deviceRead),
-		text(row.scan.deviceBlob)).Scan(&id)
+		deviceBlob).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The first row holds its dump. This post's dump has the same bytes, so its Put found
 		// the same content key: nothing new to hold. The same read finds the same tag (its
@@ -313,6 +314,11 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 		if deviceBlob != nil {
 			if _, err := tx.Exec(ctx, `INSERT INTO blob_refs (key, holder_kind, holder_id) VALUES ($1, $2, $3)
  ON CONFLICT DO NOTHING`, deviceBlob, holderKind, id); err != nil {
+				return "", err
+			}
+			// And its name of that blob, if it has none (the keep trigger allows that one fill).
+			if _, err := tx.Exec(ctx, `UPDATE filament_tag_reads SET device_blob_key = $2
+ WHERE id = $1::uuid AND device_blob_key IS NULL`, id, deviceBlob); err != nil {
 				return "", err
 			}
 		}
