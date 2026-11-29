@@ -1024,6 +1024,24 @@ describe('IdentifySpool (#7167)', () => {
   })
 })
 
+describe('HandWay pickAgain (#8756)', () => {
+  beforeEach(() => resetMockState())
+
+  it.each([
+    [true, 2],
+    [false, 1],
+  ])('with pickAgain %s, a click on the picked row calls onIdentified %i time(s)', async (pickAgain, calls) => {
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<HandWay onIdentified={onIdentified} pickAgain={pickAgain} />)
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    const row = await within(list).findByRole('radio', { name: /S-1\b/ })
+    await user.click(row)
+    await user.click(row)
+    expect(onIdentified).toHaveBeenCalledTimes(calls)
+    expect(onIdentified.mock.calls.every(([spool]) => spool?.id === spoolId(1))).toBe(true)
+  })
+})
+
 describe('HandWay with several spools (#8756)', () => {
   beforeEach(() => resetMockState())
 

@@ -171,7 +171,7 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
         <h2 id={headingId} className="font-medium">
           Bind to a spool
         </h2>
-        <HandWay onIdentified={(spool) => spool && void choose(spool)} />
+        <HandWay pickAgain onIdentified={(spool) => spool && void choose(spool)} />
       </section>
     </div>
   )

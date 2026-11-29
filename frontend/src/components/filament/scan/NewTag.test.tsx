@@ -112,17 +112,18 @@ describe('NewTag (#7273)', () => {
     expect(screen.getByRole('heading', { name: 'Is it one of these spools?' })).toBeInTheDocument()
     const list = await screen.findByRole('radiogroup', { name: 'Spools' })
     const radios = await within(list).findAllByRole('radio')
+    const first = radios[0]!
     expect(radios.length).toBeGreaterThan(1)
-    await user.click(radios[0]!)
+    await user.click(first)
     expect(await screen.findByRole('alert')).toHaveTextContent('spool is archived')
     expect(bound).not.toHaveBeenCalled()
     expect(bodies).toHaveLength(1)
     expect(bodies[0]!.bind_spool_id).toEqual(expect.any(String))
     expect(within(screen.getByRole('radiogroup', { name: 'Spools' })).getAllByRole('radio').length).toBe(radios.length)
-    await user.click(screen.getAllByRole('radio')[1]!)
+    await user.click(first)
     await waitFor(() => expect(bound).toHaveBeenCalledOnce())
     expect(bodies).toHaveLength(2)
-    expect(bodies[1]!.bind_spool_id).not.toBe(bodies[0]!.bind_spool_id)
+    expect(bodies[1]!.bind_spool_id).toBe(bodies[0]!.bind_spool_id)
   })
 
   it('a new tag spool shows the required fields and sends them with the create (#7703)', async () => {

@@ -300,11 +300,14 @@ export function HandWay({
   allowArchived = false,
   narrow,
   multiple,
+  pickAgain = false,
 }: {
   initialSearch?: string
   fromScan?: boolean
   allowArchived?: boolean
   narrow?: (spool: Spool) => boolean
+  /** A click on the row already picked calls `onIdentified` again with it: a caller whose pick can fail may retry. Single pick only. */
+  pickAgain?: boolean
 } & (
   | { onIdentified: OnIdentified; multiple?: undefined }
   | { onIdentified?: OnIdentified; multiple: { selected: readonly string[]; max: number; onChange: (next: string[]) => void } }
@@ -511,7 +514,7 @@ export function HandWay({
         {!looking &&
           found.map((spool) => {
             const id = `${ids}-${spool.id}`
-            return <SpoolRow key={spool.id} spool={spool} id={id} control={<RadioGroupItem value={spool.id} id={id} />} />
+            return <SpoolRow key={spool.id} spool={spool} id={id} control={<RadioGroupItem value={spool.id} id={id} onClick={() => pickAgain && picked === spool.id && onIdentified?.(spool)} />} />
           })}
       </RadioGroup>
       )}
