@@ -80,6 +80,9 @@ type fakeCore struct {
 	// noEventDir: POST /events takes no config_dir, as a core before #8611's does, and answers
 	// a body with one as core's crud.ParseBody does (422, "Extra inputs are not permitted").
 	noEventDir bool
+	// refuseEventField: POST /events answers 422 naming the body's field of this name, whatever
+	// the body holds.
+	refuseEventField string
 	// strict: a write-back is checked and stored as core does it. A shared one's previous_sha256
 	// must be the stored login's (else 409 older-login), and the login it takes is then the row's
 	// stored login.
@@ -157,6 +160,11 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.answer(w, id, f.loginOf(id))
+	case key == "POST /events" && f.refuseEventField != "":
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unprocessable Content","status":422,` +
+			`"detail":"the request did not match the expected shape",` +
+			`"errors":[{"loc":["body","` + f.refuseEventField + `"],"msg":"Input should be a valid string"}]}`))
 	case key == "POST /events" && f.noEventDir && body["config_dir"] != nil:
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unprocessable Content","status":422,` +
@@ -1450,5 +1458,26 @@ func TestAnOlderCoreGetsTheEventWithoutItsDir(t *testing.T) {
 	}
 	if !e.core.events[limitUUID] {
 		t.Error("core did not store the event")
+	}
+}
+
+// #8853: only a 422 that names config_dir is sent again without it. A 422 that names
+// another field is core's refusal of the event, so it is final: one send, and nothing waits.
+func TestAnEventRefusedForAnotherFieldIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.refuseEventField = "kind"
+	r := e.rotator()
+	e.start(r)
+	e.appendLine("testdata/billing_error.jsonl", limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	ev := e.core.bodies("POST /events")
+	if len(ev) != 1 {
+		t.Fatalf("events %v", e.core.keys())
+	}
+	if ev[0].body["config_dir"] != e.cfg {
+		t.Errorf("config_dir %v", ev[0].body["config_dir"])
+	}
+	if len(r.outbox) != 0 {
+		t.Errorf("outbox %d, want the refused event not queued again", len(r.outbox))
 	}
 }
