@@ -94,3 +94,37 @@ def test_a_pruned_font_install_names_the_installed_fonts(
     again = client.post(INSTALL, json={"family": "Pacifico"}, headers=headers)
     assert again.status_code == 409, again.text
     assert "Check the installed fonts" in again.json()["detail"]
+
+
+def test_an_install_that_failed_after_its_download_is_tried_again_without_one(
+    client: TestClient, app: FastAPI, fonts: FakeBackedService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8473: the attempt after one that installed the family and then failed (its
+    answer lost) finds the family installed, downloads nothing and answers it."""
+    fetches: list[str] = []
+    fetch = fonts.client.fetch_family_files
+
+    async def counted(family: str) -> FamilyFiles:
+        fetches.append(family)
+        return await fetch(family)
+
+    install = fonts.install
+    calls = 0
+
+    async def installed_then_lost(family: str, *, force: bool = False) -> Any:
+        nonlocal calls
+        calls += 1
+        installed = await install(family, force=force)
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the install")
+        return installed
+
+    monkeypatch.setattr(fonts.client, "fetch_family_files", counted)
+    monkeypatch.setattr(fonts, "install", installed_then_lost)
+    response = client.post(INSTALL, json={"family": "Pacifico"}, headers=press())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["family"] == "Pacifico"
+    assert calls == 2
+    assert fetches == ["Pacifico"]
+    assert len(_workflow_ids(app, "font_install")) == 1

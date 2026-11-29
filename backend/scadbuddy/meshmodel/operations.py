@@ -24,7 +24,13 @@ from scadbuddy.bambuddy.client import client_for
 from scadbuddy.bambuddy.print_source import SLICED_TYPE, LibrarySource, printable
 from scadbuddy.core.events import ModelEvent, emit
 from scadbuddy.core.problems import ApiError
-from scadbuddy.library.catalogue import ModelExistsError, ModelMeta, UnsafeModelPathError
+from scadbuddy.library.catalogue import (
+    ModelExistsError,
+    ModelMeta,
+    ModelNotFoundError,
+    ModelRecord,
+    UnsafeModelPathError,
+)
 from scadbuddy.library.operations import PIN_TIMEOUT, answered_as_routes
 from scadbuddy.meshmodel.compile import compile_scene
 from scadbuddy.meshmodel.edits import Edit, apply_edits, removed_parameters
@@ -305,10 +311,28 @@ def mesh_kinds(state: AppState, library: NativeReads = no_native) -> list[Operat
             # To its end: a commit that lands after the run's timeout is still announced.
             record = await to_thread_to_end(create, created)
         except ModelExistsError:
-            raise ApiError(
-                status.HTTP_409_CONFLICT, f"a model named {request['slug']!r} already exists"
-            ) from None
+            # The check found no model of the slug. One made since from this same source,
+            # name and compiled text is this operation's earlier attempt, which then
+            # failed before its answer (#8473): it is the answer.
+            made = await asyncio.to_thread(made_from, request["slug"], source, meta.name, text)
+            if made is None:
+                raise ApiError(
+                    status.HTTP_409_CONFLICT, f"a model named {request['slug']!r} already exists"
+                ) from None
+            record = made
         return _record(record)
+
+    def made_from(slug: str, source: SceneSource, name: str, text: str) -> ModelRecord | None:
+        """The model ``slug`` when its source, name and ``model.scad`` are these: the one
+        a create of them made. None for another model, or one edited since."""
+        try:
+            record = state.catalogue.record(slug)
+            current = state.paths.model_source(slug).read_text(encoding="utf-8")
+        except (ModelNotFoundError, OSError):
+            return None
+        if record.mesh_source != source or record.name != name or current != text:
+            return None
+        return record
 
     async def edit_check(request: dict[str, Any]) -> dict[str, Any]:
         slug = request["slug"]
@@ -396,13 +420,19 @@ def mesh_kinds(state: AppState, library: NativeReads = no_native) -> list[Operat
         )
         return _record(record)
 
-    def kind(name: str, check: Step, run: Step) -> OperationKind:
+    def kind(name: str, check: Step, run: Step, run_attempts: int = 1) -> OperationKind:
         return OperationKind(
-            name, _answered(check), _answered(run), queue="library", run_timeout=RUN_TIMEOUT
+            name,
+            _answered(check),
+            _answered(run),
+            queue="library",
+            run_timeout=RUN_TIMEOUT,
+            run_attempts=run_attempts,
         )
 
     return [
-        kind("mesh_model_create", create_check, create_run),
+        # #8473: a model an earlier attempt made from the same source is the answer.
+        kind("mesh_model_create", create_check, create_run, run_attempts=3),
         kind("scene_edit", edit_check, edit_run),
         kind("scene_eject", eject_check, eject_run),
     ]

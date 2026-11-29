@@ -516,6 +516,11 @@ class StoredSettings(BambuddyIds):
     #: (`auth/service_credentials.py` `EXCHANGE_RETENTION`, `LIFETIME`); ``0`` keeps
     #: every one. Stored only: the auth sweep reads it.
     service_credential_retention_days: int | None = None
+    #: #8612: whether fleetd uploads each Claude Code session's transcripts and files to
+    #: the blob store. Off by default. Stored only: core reads the row on every upload and
+    #: commit (`tools/go/core/internal/fleet/files.go` `UploadSetting`, 409 `uploads-off`
+    #: while off), and fleetd reads it at start.
+    fleet_session_files_upload: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -878,6 +883,8 @@ class SettingsPatch(BaseModel):
     #: #8539: days an ended service credential's row is kept, 0 (every one) to ten years;
     #: ``null`` puts back the defaults (a day exchanged, 30 days sealed).
     service_credential_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
+    fleet_session_files_upload: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )

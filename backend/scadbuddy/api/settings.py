@@ -254,6 +254,8 @@ class SettingsView(BaseModel):
     activity_repair_window_seconds: float | None = None
     #: #8539: days an ended service credential is kept; ``None``: the defaults, ``0``: all.
     service_credential_retention_days: int | None = None
+    #: #8612: whether fleetd uploads session transcripts and files; off by default.
+    fleet_session_files_upload: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -562,6 +564,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         operation_retention_seconds=stored.operation_retention_seconds,
         activity_ttl_seconds=stored.activity_ttl_seconds,
         service_credential_retention_days=stored.service_credential_retention_days,
+        fleet_session_files_upload=stored.fleet_session_files_upload,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,

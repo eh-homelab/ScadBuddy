@@ -116,6 +116,51 @@ func ownerOf(r *http.Request) (owner, error) {
 		"this credential names no machine: use the machine's fleet access token", "no-machine")
 }
 
+// proofPrincipal owns the sessions of machines that bootstrap proofs registered: those
+// proofs are the deployment's own, one per machine, and no person's (#8367 retires them), so
+// their sessions move between those machines and no person reads them.
+const proofPrincipal = "bootstrap-proof"
+
+// who is the principal a session the owner writes first belongs to (#8612): its token's
+// person, or proofPrincipal.
+func (o owner) who() string {
+	if o.token != nil {
+		return o.principal
+	}
+	if o.proof != nil {
+		return proofPrincipal
+	}
+	return ""
+}
+
+func anotherPersonsSession() error {
+	return httpx.WithReason(http.StatusForbidden,
+		"that session is another person's: a machine writes only its own person's sessions", "session-of-another-person")
+}
+
+// claim makes the session its writer's when it has no owner yet, and refuses a writer of
+// another principal. A machine of the same principal may write it: a session moves. The
+// owner row is held FOR KEY SHARE until the transaction ends.
+func claim(ctx context.Context, tx pgx.Tx, session string, own owner) error {
+	who := own.who()
+	if who == "" {
+		return anotherPersonsSession()
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO fleet_session_owners (session_id, principal) VALUES ($1, $2)
+		ON CONFLICT (session_id) DO NOTHING`, session, who); err != nil {
+		return err
+	}
+	var principal string
+	if err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
+		session).Scan(&principal); err != nil {
+		return err
+	}
+	if principal != who {
+		return anotherPersonsSession()
+	}
+	return nil
+}
+
 func same(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
 
 func anotherProof() error {
@@ -324,13 +369,26 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "pid", "proc_start", "cwd", "config_dir",
 		"transcript_path", "git_remote", "git_branch", "worktree_root", "git_head", "cc_version",
 		"kind", "entrypoint", "name", "status", "credential_id", "account_uuid",
-		"last_rate_limit_at", "last_reset_at")
+		"last_rate_limit_at", "last_reset_at", "live", "continued_in_session_id")
 	if err != nil {
 		return nil, err
 	}
-	pid := b.IntRange("pid", 1, pidMax)
-	proc := b.Match("proc_start", 1, 20, procPattern)
-	cwd := b.Match("cwd", 1, pathMax, absolutePattern)
+	// A live row names its process; a row of a session that has ended (#8612) may not.
+	live := b.Bool("live", true)
+	var (
+		pid       *int64
+		proc, cwd *string
+	)
+	if live {
+		n, p, c := b.IntRange("pid", 1, pidMax), b.Match("proc_start", 1, 20, procPattern),
+			b.Match("cwd", 1, pathMax, absolutePattern)
+		pid, proc, cwd = &n, &p, &c
+	} else {
+		pid = b.OptIntRange("pid", 1, pidMax)
+		proc = b.OptText("proc_start", 1, 20, procPattern)
+		cwd = b.OptText("cwd", 1, pathMax, absolutePattern)
+	}
+	continuedIn := b.OptUUID("continued_in_session_id")
 	configDir := b.Match("config_dir", 1, pathMax, absolutePattern)
 	transcript := b.OptText("transcript_path", 1, pathMax, absolutePattern)
 	remote := b.OptText("git_remote", 1, 2048, plainPattern)
@@ -369,33 +427,59 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 		if !same(row.proof, own.proof) || !same(row.token, own.token) {
 			return anotherProof()
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO fleet_agents (session_id, handle) VALUES ($1, $2)
-			ON CONFLICT (session_id) DO NOTHING`, session, session[:8])
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "23505" {
-			return httpx.WithReason(http.StatusConflict,
-				fmt.Sprintf(`another session has the handle "%s"`, session[:8]), "handle-taken")
-		}
-		if err != nil {
+		if err := claim(ctx, tx, session, own); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO fleet_session_hosts (session_id, machine_id, pid, proc_start,
-				cwd, config_dir, transcript_path, git_remote, git_branch, worktree_root, git_head, cc_version,
-				kind, entrypoint, name, status, credential_id, account_uuid, last_rate_limit_at,
-				last_reset_at, previous_session_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-				$19::timestamptz, $20::timestamptz,
-				(SELECT h.session_id FROM fleet_session_hosts h
-				 WHERE h.machine_id = $2 AND h.pid = $3 AND h.proc_start = $4 AND h.session_id <> $1
-				 ORDER BY h.created_at DESC LIMIT 1))
-			ON CONFLICT (session_id, machine_id) DO UPDATE SET pid = $3, proc_start = $4, cwd = $5,
+		// Only a live session is an agent of fleet chat (#8612): an ended one makes no
+		// fleet_agents row, so it takes no handle and adds nothing to the agents' list.
+		if live {
+			_, err = tx.Exec(ctx, `INSERT INTO fleet_agents (session_id, handle) VALUES ($1, $2)
+				ON CONFLICT (session_id) DO NOTHING`, session, session[:8])
+			var pg *pgconn.PgError
+			if errors.As(err, &pg) && pg.Code == "23505" {
+				return httpx.WithReason(http.StatusConflict,
+					fmt.Sprintf(`another session has the handle "%s"`, session[:8]), "handle-taken")
+			}
+			if err != nil {
+				return err
+			}
+		}
+		// A live row is written whole: an optional field left out is cleared. A row of an
+		// ended session keeps what its live rows sent: each field it leaves out keeps its value,
+		// so the facts of the session's last process stay. archived_at is never written here.
+		update := `pid = $3, proc_start = $4, cwd = $5,
 				config_dir = $6, transcript_path = $7, git_remote = $8, git_branch = $9,
 				worktree_root = $10, git_head = $11, cc_version = $12, kind = $13, entrypoint = $14,
 				name = $15, status = $16, credential_id = $17, account_uuid = $18,
-				last_rate_limit_at = $19::timestamptz, last_reset_at = $20::timestamptz,
-				last_seen = now(), updated_at = now()`,
+				last_rate_limit_at = $19::timestamptz, last_reset_at = $20::timestamptz, live = true,
+				continued_in_session_id = $22`
+		if !live {
+			update = `pid = COALESCE($3, h.pid), proc_start = COALESCE($4, h.proc_start),
+				cwd = COALESCE($5, h.cwd), config_dir = $6, transcript_path = COALESCE($7, h.transcript_path),
+				git_remote = COALESCE($8, h.git_remote), git_branch = COALESCE($9, h.git_branch),
+				worktree_root = COALESCE($10, h.worktree_root), git_head = COALESCE($11, h.git_head),
+				cc_version = COALESCE($12, h.cc_version), kind = COALESCE($13, h.kind),
+				entrypoint = COALESCE($14, h.entrypoint), name = COALESCE($15, h.name),
+				status = COALESCE($16, h.status), credential_id = COALESCE($17, h.credential_id),
+				account_uuid = COALESCE($18, h.account_uuid),
+				last_rate_limit_at = COALESCE($19::timestamptz, h.last_rate_limit_at),
+				last_reset_at = COALESCE($20::timestamptz, h.last_reset_at), live = false,
+				continued_in_session_id = COALESCE($22, h.continued_in_session_id)`
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO fleet_session_hosts AS h (session_id, machine_id, pid, proc_start,
+				cwd, config_dir, transcript_path, git_remote, git_branch, worktree_root, git_head, cc_version,
+				kind, entrypoint, name, status, credential_id, account_uuid, last_rate_limit_at,
+				last_reset_at, previous_session_id, live, continued_in_session_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+				$19::timestamptz, $20::timestamptz,
+				(SELECT p.session_id FROM fleet_session_hosts p
+				 WHERE $21 AND p.machine_id = $2 AND p.pid = $3 AND p.proc_start = $4 AND p.session_id <> $1
+				 ORDER BY p.created_at DESC LIMIT 1), $21, $22)
+			ON CONFLICT (session_id, machine_id) DO UPDATE SET `+update+`,
+				last_seen = CASE WHEN $21 THEN now() ELSE h.last_seen END, updated_at = now()`,
 			session, machineID, pid, proc, cwd, configDir, transcript, remote, branch, worktree, head,
-			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset)
+			ccVersion, kind, entrypoint, name, status, credential, account, rateLimited, reset, live,
+			continuedIn)
 		return err
 	})
 	if err != nil {
@@ -418,9 +502,9 @@ type credentialInfo struct {
 
 // host is a session's row on one machine.
 type host struct {
-	PID               int64           `json:"pid"`
-	ProcStart         string          `json:"proc_start"`
-	Cwd               string          `json:"cwd"`
+	PID               *int64          `json:"pid"`
+	ProcStart         *string         `json:"proc_start"`
+	Cwd               *string         `json:"cwd"`
 	ConfigDir         string          `json:"config_dir"`
 	TranscriptPath    *string         `json:"transcript_path"`
 	GitRemote         *string         `json:"git_remote"`
@@ -439,16 +523,24 @@ type host struct {
 	LastResetAt       *crud.Time      `json:"last_reset_at"`
 	LastSeen          wire.Time       `json:"last_seen"`
 	PreviousSessionID *string         `json:"previous_session_id"`
-	CreatedAt         wire.Time       `json:"created_at"`
-	UpdatedAt         wire.Time       `json:"updated_at"`
-	Machine           machine         `json:"machine"`
+	// Live is false for a session whose process has ended (#8612).
+	Live bool `json:"live"`
+	// ContinuedInSessionID is the session this one continued in (a continued-in entry).
+	ContinuedInSessionID *string `json:"continued_in_session_id"`
+	// ArchivedAt is ScadBuddy's own archive mark, which a person sets; null when not archived.
+	ArchivedAt *crud.Time `json:"archived_at"`
+	CreatedAt  wire.Time  `json:"created_at"`
+	UpdatedAt  wire.Time  `json:"updated_at"`
+	Machine    machine    `json:"machine"`
 }
 
 // sessionHost is one machine's row of a session, with the session's id and handle: a PUT's
 // answer. It names no other machine's row.
 type sessionHost struct {
 	SessionID string `json:"session_id"`
-	Handle    string `json:"handle"`
+	// Handle is the session's fleet chat handle; null for a session that was never live
+	// here and that fleet chat has not seen (#8612).
+	Handle *string `json:"handle"`
 	host
 }
 
@@ -456,7 +548,7 @@ type sessionHost struct {
 // first. LastSeen is the newest host's.
 type session struct {
 	SessionID string    `json:"session_id"`
-	Handle    string    `json:"handle"`
+	Handle    *string   `json:"handle"`
 	LastSeen  wire.Time `json:"last_seen"`
 	Hosts     []host    `json:"hosts"`
 }
@@ -483,9 +575,10 @@ const sessionSelect = `SELECT h.session_id::text, a.handle, h.pid, h.proc_start,
 		h.transcript_path, h.git_remote, h.git_branch, h.worktree_root, h.git_head, h.cc_version,
 		h.kind, h.entrypoint, h.name, h.status, h.credential_id, c.id, c.name, c.kind, c.last4,
 		h.account_uuid::text, h.last_rate_limit_at, h.last_reset_at, h.last_seen,
-		h.previous_session_id::text, h.created_at, h.updated_at, ` + machineColumns + `
+		h.previous_session_id::text, h.live, h.continued_in_session_id::text, h.archived_at,
+		h.created_at, h.updated_at, ` + machineColumns + `
 	FROM fleet_session_hosts h
-	JOIN fleet_agents a USING (session_id)
+	LEFT JOIN fleet_agents a USING (session_id)
 	JOIN fleet_machines m ON m.id = h.machine_id
 	LEFT JOIN ai_credentials c ON c.id = h.credential_id`
 
@@ -495,12 +588,13 @@ func scanSession(row pgx.CollectableRow) (sessionHost, error) {
 		credID, credKind, last4 *string
 		credName                *string
 		rateLimited, reset      *time.Time
+		archived                *time.Time
 	)
 	targets := []any{&s.SessionID, &s.Handle, &s.PID, &s.ProcStart, &s.Cwd, &s.ConfigDir,
 		&s.TranscriptPath, &s.GitRemote, &s.GitBranch, &s.WorktreeRoot, &s.GitHead, &s.CCVersion,
 		&s.Kind, &s.Entrypoint, &s.Name, &s.Status, &s.CredentialID, &credID, &credName, &credKind,
 		&last4, &s.AccountUUID, &rateLimited, &reset, &s.LastSeen, &s.PreviousSessionID,
-		&s.CreatedAt, &s.UpdatedAt}
+		&s.Live, &s.ContinuedInSessionID, &archived, &s.CreatedAt, &s.UpdatedAt}
 	if err := row.Scan(append(targets, s.Machine.targets()...)...); err != nil {
 		return s, err
 	}
@@ -508,6 +602,7 @@ func scanSession(row pgx.CollectableRow) (sessionHost, error) {
 		s.Credential = &credentialInfo{ID: *credID, Name: credName, Kind: *credKind, Last4: *last4}
 	}
 	s.LastRateLimitAt, s.LastResetAt = crud.TimeOf(rateLimited), crud.TimeOf(reset)
+	s.ArchivedAt = crud.TimeOf(archived)
 	return s, nil
 }
 
