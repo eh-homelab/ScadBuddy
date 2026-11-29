@@ -19,7 +19,7 @@ Each is also on eh-homelab/ScadBuddy#8756.
 - `NewTag.tsx`: the ranked `TagCandidates` stay on top, with their reasons. `HandWay` replaces the "Bind to a spool" search box and its list. No scan or NFC way: the scan page already reads the tag, and a second reader would race it.
 - `SpoolMatchPicker.tsx`: `HandWay` in a dialog (the popover is too small for its filters), `multiple` mode, `narrow` to the line's `candidates`, at most `quantity` ticked. A used-up (archived) candidate is listed with "Show archived" and is never restored: it takes the cost only and stays archived (#6707).
 - `HandWay`'s multi-select mode keeps no ticks of its own: the caller owns `selected`. `SpoolMatchPicker` drops a ticked id that is no longer one of the line's candidates (Task 1 review, 2026-11-29).
-- After a failed tag bind, the person must be able to pick the same spool again. `HandWay` gets an opt-in `pickAgain`: a click on the row that is already picked calls `onIdentified` again. `NewTag` turns it on. A remount with a new `key` was rejected, because it drops the person's search and filters (Task 3 review, 2026-11-29).
+- A pick in `NewTag` and in the Ledger filter only selects a spool; a confirm button commits it ("Bind to S-n", "Show S-n's events"). In a Radix radio group an arrow key checks the row it moves to, so a commit on pick bound a tag to a spool the person only moved past (final review, 2026-11-29). The confirm button also serves a retry after a failed bind, so this replaces the earlier `pickAgain` ruling, and `pickAgain` is removed.
 - `LedgerTab.tsx`: the spool filter becomes a button that opens `HandWay` in a dialog, with `allowArchived` (an archived spool has a ledger). The URL keeps `spool=<number>`. A Clear button removes it.
 
 ## Global Constraints
