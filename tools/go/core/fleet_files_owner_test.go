@@ -71,6 +71,53 @@ func TestASessionIsItsFirstPersons(t *testing.T) {
 	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).status, 200)
 }
 
+// The owner migration gave machine:<id> to a session whose machine's token row was gone
+// (#8755). No person is known for it, and a machine id is not a secret, so no caller takes it:
+// not the token that owns that machine now, not one that registers the machine id again, and
+// not another person's machine. Its files stay unread.
+func TestAMachineBackfilledSessionIsNobodysToTake(t *testing.T) {
+	f := newFilesAPI(t)
+	owner := func(session string) string {
+		return f.text(`SELECT principal FROM fleet_session_owners WHERE session_id = $1`, session)
+	}
+	backfilled := func(machine string) string {
+		session := uuid()
+		f.sql(`INSERT INTO fleet_session_owners (session_id, principal) VALUES ($1, $2)`, session, "machine:"+machine)
+		return session
+	}
+
+	// The token that owns the machine now: neither the session's write nor a file's write.
+	session := backfilled(machineID)
+	got := f.rotator("PUT", onMachine+session, sessionBody("pid", 77))
+	expect(t, got.status, 403)
+	expect(t, got.body["reason"], "session-of-another-person")
+	f.sql(`INSERT INTO fleet_session_hosts (session_id, machine_id, config_dir, live)
+		VALUES ($1, $2, '/c', false)`, session, machineID)
+	f.session = session
+	got = f.upload("transcript.jsonl", 0, 0, []byte("{\"alice\":1}\n"), "")
+	expect(t, got.status, 403)
+	expect(t, got.body["reason"], "session-of-another-person")
+	expect(t, owner(session), "machine:"+machineID)
+
+	// A machine id registered again (its old row deleted by an admin), by alice's new token and
+	// by bob's: neither takes the sessions of that id.
+	other := "9" + machineID[1:]
+	kept := backfilled(other)
+	second, _ := accessToken(f.api, "fleet")
+	expect(t, f.do("PUT", rotatorBase+"/machines/"+other, machineBody(), bearer(second)).status, 200)
+	got = f.do("PUT", rotatorBase+"/machines/"+other+"/sessions/"+kept, sessionBody(), bearer(second))
+	expect(t, got.status, 403)
+	expect(t, owner(kept), "machine:"+other)
+	bobToken, _ := accessTokenOf(f.api, "fleet", "user:https://idp.example#bob")
+	bobMachine := "b" + machineID[1:]
+	bobs := backfilled(bobMachine)
+	expect(t, f.do("PUT", rotatorBase+"/machines/"+bobMachine, machineBody(), bearer(bobToken)).status, 200)
+	got = f.do("PUT", rotatorBase+"/machines/"+bobMachine+"/sessions/"+bobs, sessionBody(), bearer(bobToken))
+	expect(t, got.status, 403)
+	expect(t, owner(bobs), "machine:"+bobMachine)
+	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).status, 404)
+}
+
 // A file is served inert on the API's origin: an attachment, sandboxed, never sniffed, and
 // only an inert type is named; any other type is application/octet-stream.
 func TestAFileIsServedInert(t *testing.T) {
