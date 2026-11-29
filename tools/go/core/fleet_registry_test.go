@@ -300,6 +300,8 @@ func TestTheLiveSessionsListSkipsEndedRows(t *testing.T) {
 	expect(t, page["more"], true)
 	expect(t, page["sessions"].([]any)[0].(map[string]any)["session_id"], mixed)
 	g.read("/sessions?live=maybe", 422)
+	// An explicit live=false is the raw list.
+	expect(t, fmt.Sprint(g.read("/sessions?live=false&limit=2", 200).body), fmt.Sprint(raw))
 }
 
 func TestAClearedSessionLinksToTheOneBefore(t *testing.T) {
