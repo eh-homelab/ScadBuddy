@@ -173,7 +173,6 @@ import re
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
-from functools import partial
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -797,19 +796,18 @@ async def ensure_bambuddy(body: EnsureBambuddy, printers: PrintersDep) -> Ensure
     16): the print worker's CRUD client bounds each request and sends it again with the
     same `Idempotency-Key`, and the same inputs give the same workflow id, so its retry
     attaches to the running merge."""
-    row, written = await asyncio.to_thread(
-        partial(
-            printers.store.ensure_bambuddy_written,
-            body.bambuddy_printer_id,
-            serial=body.serial,
-            name=body.name,
-            model=body.model,
-            listed=None if body.listed is None else frozenset(body.listed),
-            # The merge copies a Bambuddy listing: `bambuddy`, as an in-process merge
-            # names it (`print_run._ensure_row`), wherever the worker runs (#8190).
-            by=BAMBUDDY_ACTOR,
-            wait=None,
-        )
+    # Its reads and transaction run in a worker thread; the wait for a merge, on the event
+    # loop (#8795).
+    row, written = await printers.store.aensure_bambuddy_written(
+        body.bambuddy_printer_id,
+        serial=body.serial,
+        name=body.name,
+        model=body.model,
+        listed=None if body.listed is None else frozenset(body.listed),
+        # The merge copies a Bambuddy listing: `bambuddy`, as an in-process merge
+        # names it (`print_run._ensure_row`), wherever the worker runs (#8190).
+        by=BAMBUDDY_ACTOR,
+        wait=None,
     )
     return EnsuredPrinter(row=row, written=written)
 

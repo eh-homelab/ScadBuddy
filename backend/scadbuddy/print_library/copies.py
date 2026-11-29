@@ -84,8 +84,8 @@ async def left_unrecorded(
     theirs. With no ``since`` none is taken. Newest first; ``None`` when there is none."""
     if since is None:
         return None
-    # The listing's times are naive UTC (`native._naive_utc`).
-    after = since.astimezone(UTC).replace(tzinfo=None)
+    # The listing's times are aware UTC (`BambuddyModel`, #8654).
+    after = since.astimezone(UTC)
     name = filename.casefold()
     rows = [
         row

@@ -53,6 +53,24 @@ flowchart LR
   control API, never through a file. The path name is the printer id. MediaMTX's
   `runOnAvailable` and `runOnUnavailable` hooks call the relay's hook server, and the relay
   reports the feed state (`pulling`, `retrying`) to the API.
+- **Three relays, one leader (#8717).** Three relay pods run, and each printer still has one
+  camera client. Every 2 s each relay asks core's `POST
+  /api/v1/internal/crud/camera-relay/lease` (`tools/go/core/internal/camerarelay`, table
+  `camera_relay_leases`, 20 s from the database's clock) with its pod name and pod IP
+  (`Leadership`). Only the relay that holds it does everything above. Each other relay is a
+  standby: it reads no printer and no code, reports nothing and exports no per-printer series.
+  It puts one MediaMTX path, the regex `STANDBY_PATH` (every printer id), whose source is
+  `rtsp://<read user>@<leader IP>:8554/$G1`, on demand. So a reader that the relay Service
+  sends to a standby gets the leader's stream. A leader whose last answered lease call was
+  sent 15 s ago (`LEAD_FOR`), or that the answer says lost the lease, deletes its printer
+  paths before it does anything else. The same deadline cuts its start as leader
+  (`Relay.lead`), so a reconcile that holds the relay's lock while it waits on the API cannot
+  keep a pull past the lease. On SIGTERM it deletes them, then releases the lease; when the
+  delete fails, it keeps the lease until the lease runs out.
+  Measured 2026-11-28 UTC on MediaMTX v1.21.4 (two local instances): a regex path added
+  through the control API with `$G1` in `source` serves the other instance's path of the same
+  name on demand, and a name the other lacks answers the reader 400;
+  `tests/camera/test_e2e_mediamtx.py` keeps that check.
 - **A silent source (#8081).** The H2C can keep its RTSPS session open and send no media.
   MediaMTX then keeps the path `ready`, and its `readTimeout` does not close it: on
   2026-11-26 and 2026-11-27 the path's `bytesReceived` stayed flat for hours while the relay
@@ -269,7 +287,9 @@ The hooks need `curl`, so the camera images take the release binary on
 ## Data
 
 - Tables: `camera_segments`, `camera_leases`, `camera_feeds`, and the column
-  `printers.camera_recording` (`backend/scadbuddy/migrations/20261124T0059Z_camera_recording.sql`).
+  `printers.camera_recording` (`backend/scadbuddy/migrations/20261124T0059Z_camera_recording.sql`);
+  `camera_relay_leases`, the relays' one lease row (`20261128T2110Z_camera_relay_lease.sql`,
+  #8717).
 - Events: `camera.feed` (a feed state changed, `core/events.py` `CameraFeedEvent`) and
   `camera.reconnect` (the browser's Reconnect, `CameraReconnectEvent`; the relay's follower
   replaces that printer's path, `api/crud_camera.py` `CAMERA_KINDS`). The browser also gets
@@ -279,7 +299,9 @@ The hooks need `curl`, so the camera images take the release binary on
 - Metrics. The relay (`camera/relay.py`): `scadbuddy_camera_relay_pulling` (1 while the
   pull is ready, 0 while MediaMTX tries it) and `scadbuddy_camera_relay_reconnects_total`
   (each time the pull is ready again after it was not; a replaced path counts too) and
-  `scadbuddy_camera_relay_silent_restarts_total` (each restart of a silent pull; see "A silent source" in "How it works"). The
+  `scadbuddy_camera_relay_silent_restarts_total` (each restart of a silent pull; see "A silent source" in "How it works"),
+  all three the leader's only, and `scadbuddy_camera_relay_leading` (1 on the relay that holds
+  the lease, 0 on a standby). The
   recorders (`camera/recorder.py`): `scadbuddy_camera_segments_indexed_total`,
   `scadbuddy_camera_upload_lag_seconds`, `scadbuddy_camera_backlog_bytes`,
   `scadbuddy_camera_leader`, `scadbuddy_camera_last_segment_age_seconds` and
@@ -320,8 +342,11 @@ The hooks need `curl`, so the camera images take the release binary on
 - After MediaMTX's container restarts alone, recording stops until the controller's probe
   fails enough times to restart it (3 failures, 10 s apart, in the README's probe numbers).
 - No retention: nothing is deleted until phase 5.
-- A relay restart is a gap of about 10 to 30 s in every printer's recording (the spec's
-  estimate, §6.9). So the relay's image is not rolled with ScadBuddy's releases: its pin
+- A restart of the relay that leads moves the lease (#8717): a short gap in every printer's
+  recording, the standby's next lease call (2 s) plus the printer's RTSPS reconnect, not
+  measured on prod. A leader that crashes keeps the lease for its 20 s. Readers on the
+  stopped pod reconnect through the Service. The relay's image is still not rolled with
+  ScadBuddy's releases: its pin
   moves by hand, in a reviewed clusters PR, only when the relay's code or MediaMTX changes
   (spec §6.1). `deploy.reusable.yml` moves the recorders' and the edge's pins with each build
   (#7997), and never the relay's.

@@ -268,6 +268,14 @@ func (l *logLines) Handle(_ context.Context, r slog.Record) error {
 func (l *logLines) WithAttrs([]slog.Attr) slog.Handler { return l }
 func (l *logLines) WithGroup(string) slog.Handler      { return l }
 
+// snapshot is a copy of the lines so far, read under the lock: a late goroutine of
+// another test may still log (#8785).
+func (l *logLines) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.lines...)
+}
+
 func (l *logLines) has(text string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

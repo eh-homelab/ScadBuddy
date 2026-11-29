@@ -24,8 +24,9 @@ from scadbuddy.crud.guard import CrudCaller, crud_router
 #: storefront ``order`` area is ``…/storefront/order/*``, the customer's order page (#5283).
 #: The storefront ``variants`` area is ``…/storefront/listings/{id}/variant`` and
 #: ``…/storefront/variants/{key}/preview.glb``, the instant read of a visitor's choices
-#: (#6921). The storefront ``file-prices`` area is ``…/storefront/listings/{id}/price``,
-#: the price of a visitor's colours on a file listing (#6710).
+#: (#6921). The storefront ``assets`` area is ``…/storefront/assets/{name}``, a deployed
+#: build's storefront chunk (#8684). The storefront ``file-prices`` area is
+#: ``…/storefront/listings/{id}/price``, the price of a visitor's colours on a file listing (#6710).
 #: The agent's ``workspace-blob-refs`` area is ``…/agent/workspace-blob-refs`` and its
 #: ``/release`` (#5299), the holds of its workspace files' blobs. Its ``events`` area is
 #: ``…/agent/events`` and ``…/events/head``, the event log's gap and head; its ``flows``
@@ -223,6 +224,7 @@ CRUD_AREAS: dict[CrudCaller, list[str]] = {
         "models",
         "variants",
         "file-prices",
+        "assets",
     ],
     "agent": [
         "order-costs",
@@ -278,7 +280,8 @@ CRUD_AREAS: dict[CrudCaller, list[str]] = {
     "intake": ["sources"],
     "profile-fetch": ["runs"],
     "camera": ["printers", "changes"],
-    "camera-relay": ["printers", "changes"],
+    # #8717: core answers `relay-lease`, the relays' lease (tools/go/core/internal/camerarelay).
+    "camera-relay": ["printers", "changes", "relay-lease"],
     "fleet": ["changes", "fleet"],
     # #6949 K1: scadbuddy-core answers the area `inventory`, the inventory's reads; its
     # writes are Temporal activities, not routes (tools/go/core/README.md).

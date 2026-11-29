@@ -1238,7 +1238,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `python -m scadbuddy.camera.relay` (`relay.py`, CRUD caller `camera-relay`, the only part that
   holds access codes; it gives MediaMTX one RTSPS pull per printer through the control API;
   `Relay.restart` replaces one printer's path on a `camera.reconnect` event, `follow.py`
-  `on_reconnect`), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
+  `on_reconnect`; three pods, one leader by core's lease `…/camera-relay/lease`, `Leadership`,
+  #8717: only the leader reads codes, pulls, reports and exports per-printer series, each
+  standby reads the leader's paths through one regex path), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
   service account `scadbuddy-camera-edge`: one on-demand path per recorded printer from the
   relay with the relay read secret, WebRTC and LL-HLS for the API's proxy only, behind the edge
   read user `MTX_AUTHINTERNALUSERS_0_*`; the collector `ViewersCollector` reads MediaMTX's path
@@ -1418,13 +1420,25 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   by #7257, the API refuses to start on it, and kept only as a store migration's source on the
   API, its folders over SQL; `verify_bambuddy.py` its check), `locks.py`, `fonts.py`
   (`FontMirror`), `snapshots.py` (revision snapshots for workers) and `assets.py`
-  (`RemoteAssets`, uploads reaching workers). `factory.py` builds the `StoreBundle` that
+  (`RemoteAssets`, uploads reaching workers). `frontend_assets.py` (#8684) keeps every
+  deployed build's hashed frontend assets: each API start puts its `assets/` as one
+  `frontend` blob, `frontend-assets-<build id>` (its files and storefront closure in the
+  row's meta; one untouched for `RETENTION`, 30 days, is removed by the next start unless
+  it is one of the `KEEP_NEWEST`, 5, touched last), and `SharedAssets` serves a chunk the
+  pod's image lacks (`api/static.py` `SPAStaticFiles` `shared`). The storefront edge asks
+  for one through area `assets` (`…/storefront/assets/{name}`, a build's storefront closure
+  only), remembers a refused name for `MISS_TTL_S` (`storefront/static.py` `MissingNames`)
+  and gives one client at most `FALLBACK_MISSES` refused asks a minute (`storefront/ratelimit.py`
+  `FallbackMisses`). The pack is staged in the pod's cache, not beside the image's bundle. `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`
   (`build_backend`, and `UnrecordedSweeper`, the sweep of objects an upload left without a
   row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, multipart above 64 MiB).
   `migrate.py` and `workflows/store_migration.py` copy blobs between backends in two
   phases (copy and record, then flip `store_backend` and restart; `api/store.py`
-  `/store/migrate`).
+  `/store/migrate`). `api_uploads.py` (#8584) is the render worker's upload of its pieces and
+  outputs through core's area `blobs` (`ApiUploads`: begin, PUT, commit, each retried;
+  `ApiUploadS3Backend`), with the store's keys only for a blob that area does not take, as
+  `SCADBUDDY_RENDER_BLOB_UPLOADS` says (README); the worker's reads and deletes still use the keys.
 
   `python -m scadbuddy.store.verify_bambuddy` re-measures §6.3; it has not yet been
   run against a live Bambuddy (`tests/bambuddy/recordings/README.md`).

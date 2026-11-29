@@ -12,13 +12,19 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
 )
 
-// Held names one lease: the row and the lease's epoch.
+// Held names what a config dir holds: a lease (the row and the lease's epoch), or a shared use
+// of the row (Shared, with the dir; no lease epoch). A lease is optional (owner, 2026-11-28:
+// "login is shared across machines. we try to lease, but we fall back to a working one. a lease
+// should be optional").
 type Held struct {
 	CredentialID string `json:"credential_id"`
 	LeaseEpoch   int64  `json:"lease_epoch"`
+	Shared       bool   `json:"shared,omitempty"`
+	ConfigDir    string `json:"config_dir,omitempty"`
 }
 
-// Lease is POST /leases's lease: the row's facts and the claudeAiOauth login.
+// Lease is POST /leases's answer when it names a login: the row's facts and the claudeAiOauth
+// login, as a lease or as a shared use (Held.Shared).
 type Lease struct {
 	Held
 	// Epoch is the row's health epoch, which POST /events names.
@@ -26,10 +32,16 @@ type Lease struct {
 	AccountUUID      *string
 	OrganizationUUID *string
 	Email            *string
-	Login            json.RawMessage
+	// Login is nil in an adoption's answer, and when Withheld.
+	Login json.RawMessage
+	// Withheld: core holds the row for the dir, but the row (or its account) is disabled or
+	// cooling down, so the answer has no login. LeaseAnswer.RecoversAt says when it is usable
+	// again (nil when disabled).
+	Withheld bool
 }
 
-// LeaseAnswer is POST /leases's answer: a lease, or none and when one is usable again.
+// LeaseAnswer is POST /leases's answer: a lease or a shared use, or none and when one is usable
+// again.
 type LeaseAnswer struct {
 	Lease      *Lease
 	RecoversAt *time.Time
@@ -46,6 +58,9 @@ type EventBody struct {
 	Reason       string  `json:"reason,omitempty"`
 	Until        *string `json:"until,omitempty"`
 	ResetSource  string  `json:"reset_source,omitempty"`
+	// HoldsSHA256 is the SHA-256 of the refresh token in the dir: a shared use's permanent
+	// failure disables the row only from the stored login (else 409 stale-copy).
+	HoldsSHA256 string `json:"holds_sha256,omitempty"`
 }
 
 // RotationBody is POST /rotations's body.
@@ -61,9 +76,16 @@ type RotationBody struct {
 // Core is core's fleet-rotator lease, event and rotation routes (#7984, PR #8611; core's
 // README, "Area `fleet-logins`").
 type Core interface {
+	// Lease asks for what the config dir holds, or (with replacing) its successor. Asked again,
+	// core answers what the dir holds with the row's current login, or with none (Withheld)
+	// while that row is disabled or cooling down.
 	Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error)
-	// WriteBack, Renew: the row's health epoch after the call.
-	WriteBack(ctx context.Context, h Held, login json.RawMessage) (int, error)
+	// Adopt takes the row whose stored refresh token has the SHA-256 holds, for a dir that
+	// already holds that login (409 not-held otherwise). Its answer has no login.
+	Adopt(ctx context.Context, configDir, holds string) (LeaseAnswer, error)
+	// WriteBack, Renew: the row's health epoch after the call. A shared use's write-back names
+	// previous, the SHA-256 of the refresh token it replaced; a shared use is never renewed.
+	WriteBack(ctx context.Context, h Held, login json.RawMessage, previous string) (int, error)
 	Renew(ctx context.Context, h Held) (int, error)
 	Release(ctx context.Context, h Held) error
 	// Event: whether core already had the entry.
@@ -87,19 +109,50 @@ type credential struct {
 
 func leasePath(id string) string { return "/leases/" + url.PathEscape(id) }
 
-// Lease asks for the config dir's lease, or (with replacing) its successor.
+// replacingBody is POST /leases's replacing: a lease with its epoch, a shared use with none.
+type replacingBody struct {
+	CredentialID string `json:"credential_id"`
+	LeaseEpoch   *int64 `json:"lease_epoch,omitempty"`
+}
+
+// Lease asks for the config dir's lease or shared use, or (with replacing) its successor.
 func (c *HTTPCore) Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error) {
 	body := struct {
-		MachineID string `json:"machine_id"`
-		ConfigDir string `json:"config_dir"`
-		Replacing *Held  `json:"replacing,omitempty"`
-	}{c.MachineID, configDir, replacing}
+		MachineID string         `json:"machine_id"`
+		ConfigDir string         `json:"config_dir"`
+		Replacing *replacingBody `json:"replacing,omitempty"`
+	}{MachineID: c.MachineID, ConfigDir: configDir}
+	if replacing != nil {
+		body.Replacing = &replacingBody{CredentialID: replacing.CredentialID}
+		if !replacing.Shared {
+			epoch := replacing.LeaseEpoch
+			body.Replacing.LeaseEpoch = &epoch
+		}
+	}
+	return c.lease(ctx, configDir, body, false)
+}
+
+// Adopt proves the dir holds a pool login (the SHA-256 of its refresh token, never the token)
+// and takes its row. Core answers no login.
+func (c *HTTPCore) Adopt(ctx context.Context, configDir, holds string) (LeaseAnswer, error) {
+	body := struct {
+		MachineID   string `json:"machine_id"`
+		ConfigDir   string `json:"config_dir"`
+		HoldsSHA256 string `json:"holds_sha256"`
+	}{c.MachineID, configDir, holds}
+	return c.lease(ctx, configDir, body, true)
+}
+
+func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopting bool) (LeaseAnswer, error) {
+	type part struct {
+		Credential credential      `json:"credential"`
+		LeaseEpoch int64           `json:"lease_epoch"`
+		Login      json.RawMessage `json:"login"`
+	}
+	// The answer's mode is not read: lease and shared say the same.
 	var out struct {
-		Lease *struct {
-			Credential credential      `json:"credential"`
-			LeaseEpoch int64           `json:"lease_epoch"`
-			Login      json.RawMessage `json:"login"`
-		} `json:"lease"`
+		Lease      *part   `json:"lease"`
+		Shared     *part   `json:"shared"`
 		RecoversAt *string `json:"recovers_at"`
 	}
 	if err := c.Client.Call(ctx, http.MethodPost, "/leases", body, &out); err != nil {
@@ -111,24 +164,44 @@ func (c *HTTPCore) Lease(ctx context.Context, configDir string, replacing *Held)
 			ans.RecoversAt = &t
 		}
 	}
-	if l := out.Lease; l != nil {
-		if l.Credential.ID == "" || len(l.Login) == 0 {
-			return LeaseAnswer{}, errors.New("core's lease has no credential id or no login")
+	p, shared := out.Lease, false
+	if p == nil && out.Shared != nil {
+		p, shared = out.Shared, true
+	}
+	if p != nil {
+		if string(p.Login) == "null" {
+			p.Login = nil
 		}
-		ans.Lease = &Lease{Held: Held{l.Credential.ID, l.LeaseEpoch}, Epoch: l.Credential.Epoch,
-			AccountUUID: l.Credential.AccountUUID, OrganizationUUID: l.Credential.OrganizationUUID,
-			Email: l.Credential.Email, Login: l.Login}
+		if p.Credential.ID == "" {
+			return LeaseAnswer{}, errors.New("core's lease has no credential id")
+		}
+		h := Held{CredentialID: p.Credential.ID, LeaseEpoch: p.LeaseEpoch}
+		if shared {
+			h = Held{CredentialID: p.Credential.ID, Shared: true, ConfigDir: configDir}
+		}
+		ans.Lease = &Lease{Held: h, Epoch: p.Credential.Epoch,
+			AccountUUID: p.Credential.AccountUUID, OrganizationUUID: p.Credential.OrganizationUUID,
+			Email: p.Credential.Email, Login: p.Login, Withheld: len(p.Login) == 0 && !adopting}
 	}
 	return ans, nil
 }
 
-// WriteBack seals the live login over the leased row.
-func (c *HTTPCore) WriteBack(ctx context.Context, h Held, login json.RawMessage) (int, error) {
+// WriteBack seals the live login over the row: a lease's at its epoch, a shared use's only over
+// the stored login it replaced (previous) and only when it is later (else 409 older-login).
+func (c *HTTPCore) WriteBack(ctx context.Context, h Held, login json.RawMessage, previous string) (int, error) {
 	body := struct {
 		MachineID  string          `json:"machine_id"`
-		LeaseEpoch int64           `json:"lease_epoch"`
+		LeaseEpoch *int64          `json:"lease_epoch,omitempty"`
+		ConfigDir  string          `json:"config_dir,omitempty"`
+		Previous   string          `json:"previous_sha256,omitempty"`
 		Login      json.RawMessage `json:"login"`
-	}{c.MachineID, h.LeaseEpoch, login}
+	}{MachineID: c.MachineID, Login: login}
+	if h.Shared {
+		body.ConfigDir, body.Previous = h.ConfigDir, previous
+	} else {
+		epoch := h.LeaseEpoch
+		body.LeaseEpoch = &epoch
+	}
 	var out struct {
 		Credential credential `json:"credential"`
 	}
@@ -136,8 +209,11 @@ func (c *HTTPCore) WriteBack(ctx context.Context, h Held, login json.RawMessage)
 	return out.Credential.Epoch, err
 }
 
-// Renew moves the lease's end on.
+// Renew moves the lease's end on. A shared use has none: its machine's registry PUT keeps it.
 func (c *HTTPCore) Renew(ctx context.Context, h Held) (int, error) {
+	if h.Shared {
+		return 0, errors.New("a shared use is not renewed")
+	}
 	body := struct {
 		MachineID  string `json:"machine_id"`
 		LeaseEpoch int64  `json:"lease_epoch"`
@@ -149,9 +225,12 @@ func (c *HTTPCore) Renew(ctx context.Context, h Held) (int, error) {
 	return out.Credential.Epoch, err
 }
 
-// Release ends the lease.
+// Release ends the lease, or the dir's shared use.
 func (c *HTTPCore) Release(ctx context.Context, h Held) error {
 	q := url.Values{"machine_id": {c.MachineID}, "lease_epoch": {strconv.FormatInt(h.LeaseEpoch, 10)}}
+	if h.Shared {
+		q = url.Values{"machine_id": {c.MachineID}, "config_dir": {h.ConfigDir}}
+	}
 	return c.Client.Call(ctx, http.MethodDelete, leasePath(h.CredentialID)+"?"+q.Encode(), nil, nil)
 }
 

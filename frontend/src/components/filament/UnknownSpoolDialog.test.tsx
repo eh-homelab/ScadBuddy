@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -7,6 +7,9 @@ import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
 import { resolvePendingOnce, resolveWritesOff, seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
+import type { PrinterRow } from '../../api/types'
+import { amsSent, setAmsLoaded, setAmsTrayNow } from '../../mocks/features/printerAmsSlots'
+import { initialPrinters, setLanLinked } from '../../mocks/features/printers'
 import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { NeedsYouContext, type NeedsYou } from '../../lib/needsYou'
@@ -48,9 +51,9 @@ async function show(change: Partial<UnknownSpoolTray> = {}) {
   return { tray, dialog, refresh, onResolved, onOpenChange, ui, rerender }
 }
 
-/** Names the spool by its code, the "QR code" way of `IdentifySpool`, and waits until the dialog has it. */
+/** Names the spool by its code, the Scan way of `IdentifySpool`, and waits until the dialog has it. */
 async function byCode(dialog: HTMLElement, code: string) {
-  await userEvent.click(within(dialog).getByRole('radio', { name: 'QR code' }))
+  await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
   await userEvent.type(within(dialog).getByLabelText('Spool code'), `${code}{Enter}`)
   await within(dialog).findByText(/^Link spool links|is archived\. Link spool/)
 }
@@ -146,7 +149,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
 
   it('says when no spool has the code, and links nothing', async () => {
     const { dialog } = await show()
-    await userEvent.click(within(dialog).getByRole('radio', { name: 'QR code' }))
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-999{Enter}')
     expect(await within(dialog).findByText('No spool has the code S-999.')).toBeInTheDocument()
     await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
@@ -447,7 +450,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
       it('links the spool a tapped tag is on', async () => {
         const posts = recorded()
         const { dialog, onResolved, tray } = await show()
-        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
         expect(await within(dialog).findByText(/Link spool links/)).toHaveTextContent('Link spool links S-3 to this tray.')
@@ -460,7 +463,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
       it('makes a spool from a new tag, then links it', async () => {
         const posts = recorded()
         const { dialog, onResolved } = await show()
-        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:77:66:55:44:33:22', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
         const before = (await listSpools({ includeArchived: true })).map((spool) => spool.id)
@@ -484,7 +487,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
           }),
         )
         const { dialog } = await show()
-        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan tag' }))
+        await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:77:66:55:44:33:23', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
         const make = await within(dialog).findByRole('button', { name: 'Make a spool from this tag' })
@@ -506,5 +509,108 @@ describe('UnknownSpoolDialog (#7143)', () => {
         expect(within(within(dialog).getByRole('radiogroup', { name: 'Suggested' })).getByRole('radio', { name: /S-9\b/ })).toHaveAttribute('aria-checked', 'true')
       })
     })
+  })
+
+  describe('Read the tag again (#8758)', () => {
+    const [h2cRow] = initialPrinters() as [PrinterRow]
+    beforeEach(() => {
+      setLanLinked(h2cRow.id)
+      setAmsLoaded(null)
+      setAmsTrayNow(null)
+    })
+
+    it('asks, then sends the AMS slot refresh, and says what happens next', async () => {
+      const { dialog } = await show({ printer_id: h2cRow.id })
+      const user = userEvent.setup()
+      await user.click(await within(dialog).findByRole('button', { name: 'Read the tag again' }))
+      const ask = await screen.findByRole('alertdialog')
+      expect(ask).toHaveTextContent(`Read the tag again AMS-A slot 2 on 3DP-31B-598?`)
+      expect(amsSent()).toEqual([])
+      await user.click(within(ask).getByRole('button', { name: 'Read the tag' }))
+      expect(await within(dialog).findByText(/The AMS reads the tag in AMS-A slot 2 now\. When it reads a Bambu tag, ScadBuddy names the spool on the next report/)).toBeInTheDocument()
+      expect(amsSent()).toEqual(['refresh 0/1'])
+    })
+
+    it('is off while the hotend is loaded, as Settings has it', async () => {
+      setAmsLoaded(0)
+      const { dialog } = await show({ printer_id: h2cRow.id })
+      expect(await within(dialog).findByRole('button', { name: 'Read the tag again' })).toBeDisabled()
+      expect(within(dialog).getByText('Unload the hotend to read a tag again.')).toBeInTheDocument()
+    })
+
+    it('is not offered for a tray whose tag the AMS read', async () => {
+      const { dialog } = await show({ printer_id: h2cRow.id, tag_read: true })
+      await within(dialog).findByLabelText('Net weight (g)')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(within(dialog).queryByRole('button', { name: 'Read the tag again' })).toBeNull()
+    })
+
+    it('asks for no AMS view of a tray whose tag the AMS read', async () => {
+      const sent = requests()
+      const { dialog } = await show({ printer_id: h2cRow.id, tag_read: true })
+      await within(dialog).findByLabelText('Net weight (g)')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(sent.filter((one) => one.endsWith('/ams'))).toEqual([])
+    })
+
+    it('reads the AMS again when the tab shows again, so the line follows the hotend', async () => {
+      const { dialog } = await show({ printer_id: h2cRow.id })
+      const button = await within(dialog).findByRole('button', { name: 'Read the tag again' })
+      expect(button).toBeEnabled()
+      setAmsLoaded(0)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Read the tag again' })).toBeDisabled())
+    })
+
+    it('reads the AMS again every 10 seconds while it is shown', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        const { dialog } = await show({ printer_id: h2cRow.id })
+        expect(await within(dialog).findByRole('button', { name: 'Read the tag again' })).toBeEnabled()
+        setAmsLoaded(0)
+        await act(async () => {
+          vi.advanceTimersByTime(10_000)
+        })
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Read the tag again' })).toBeDisabled())
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('reads nothing on the 10 second timer while the tab is hidden (#8800)', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      const shown = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')
+      try {
+        const sent = requests()
+        const { dialog } = await show({ printer_id: h2cRow.id })
+        await within(dialog).findByRole('button', { name: 'Read the tag again' })
+        const before = sent.filter((one) => one.endsWith('/ams')).length
+        Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+        await act(async () => {
+          vi.advanceTimersByTime(30_000)
+        })
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(sent.filter((one) => one.endsWith('/ams'))).toHaveLength(before)
+      } finally {
+        delete (document as unknown as { visibilityState?: unknown }).visibilityState
+        if (shown) Object.defineProperty(Document.prototype, 'visibilityState', shown)
+        vi.useRealTimers()
+      }
+    })
+
+    it('is not offered where the printer has no LAN link', async () => {
+      const { dialog } = await show()
+      await within(dialog).findByLabelText('Net weight (g)')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(within(dialog).queryByRole('button', { name: 'Read the tag again' })).toBeNull()
+    })
+  })
+
+  it('grows with the screen, and shows the reported colour large (#8758)', async () => {
+    const { dialog } = await show()
+    // Full width on a phone (390 px); 896 px from lg (1280 px); 1152 px from xl (2560 px).
+    expect(dialog).toHaveClass('sm:max-w-xl', 'lg:max-w-4xl', 'xl:max-w-6xl')
+    const swatch = within(dialog).getAllByTestId('rgba-swatch')[0] as HTMLElement
+    expect(swatch.style.width).toBe('44px')
   })
 })

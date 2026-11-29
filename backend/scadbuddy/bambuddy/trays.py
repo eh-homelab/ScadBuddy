@@ -157,20 +157,19 @@ def _filled(tray: AmsTray) -> bool:
 
 
 def _loaded_untyped(ams_id: int, tray: AmsTray) -> bool:
-    """A tray of an AMS unit that holds a spool nobody set a type for (#8661): no
-    ``tray_type``, no RFID key, a presence bit that says a spool is there (``exists``
-    true, not only "not false": with no type, the state alone does not tell an empty
-    tray from a full one) and a loaded state (`spool_loaded`). `_filled` leaves it out,
-    because the paths that need a material (the print mapping, the SB tray resolution)
-    cannot use it. The external holders have no presence bit, so they never count."""
+    """A tray of an AMS unit that holds a spool with no type (#8661): no ``tray_type``, a
+    presence bit that says a spool is there (``exists`` true, not only "not false": with
+    no type, the state alone does not tell an empty tray from a full one) and a loaded
+    state (`spool_loaded`). The tray can have an RFID key (#8669): a third-party chip, or
+    a Bambu tag whose type the printer has not read yet. `_filled` leaves it out, because
+    the paths that need a material (the print mapping, the SB tray resolution) cannot use
+    it. The external holders have no presence bit, so they never count."""
     return (
         ams_id != EXTERNAL
         and not (tray.tray_type or "").strip()
         and tray.exists is True
         and tray.state is not None
         and spool_loaded(tray.state)
-        and clean_tray_uuid(tray.tray_uuid) is None
-        and clean_tag_uid(tray.tag_uid) is None
     )
 
 
@@ -181,10 +180,11 @@ def _untyped_colour(raw: str | None) -> str | None:
 
 
 def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
-    """Every loaded tray that has no type and no RFID key (`_loaded_untyped`), as
-    `seen_trays` writes a tray: material ``""``, its colour (none for ``00000000``), no
-    keys and no ``remain``. Capture reads these with `seen_trays` (`filament/capture.py`),
-    so an untyped spool is an unknown tray (#7143) and a spool linked to it stays in it."""
+    """Every loaded tray that has no type (`_loaded_untyped`), as `seen_trays` writes a
+    tray: material ``""``, its colour (none for ``00000000``), its RFID keys (cleaned, so
+    zeros are no key) and no ``remain``. Capture reads these with `seen_trays`
+    (:func:`occupied_trays`), so an untyped spool is an unknown tray (#7143), a spool
+    linked to it stays in it, and a spool bound to its tag holds it (#8669)."""
     found = sorted(
         ((ams_id, tray) for ams_id, tray in _trays(status) if _loaded_untyped(ams_id, tray)),
         key=lambda item: (item[0], item[1].id),
@@ -193,6 +193,8 @@ def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
         SeenTray(
             ams_id=ams_id,
             tray_id=tray.id,
+            tray_uuid=clean_tray_uuid(tray.tray_uuid),
+            tag_uid=clean_tag_uid(tray.tag_uid),
             material="",
             colour=normalise_colour(_untyped_colour(tray.tray_color)),
             tray_info_idx=(tray.tray_info_idx or "").strip() or None,
@@ -200,6 +202,15 @@ def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
         )
         for ams_id, tray in found
     ]
+
+
+def occupied_trays(status: PrinterStatus) -> list[SeenTray]:
+    """Every tray that holds a spool: :func:`seen_trays`, then :func:`untyped_trays`
+    (#8661). Capture reads it, and every read that decides which tray holds a spool reads
+    it too (#8668: the SB tray view's shelf, `FilamentInventory.rows`, `reconcile_trays`
+    and the manual link). The print mapping reads `seen_trays` alone: it needs a
+    material."""
+    return [*seen_trays(status), *untyped_trays(status)]
 
 
 def _loading(tray: AmsTray) -> bool:

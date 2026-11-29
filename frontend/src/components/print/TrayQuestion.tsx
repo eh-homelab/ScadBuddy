@@ -83,12 +83,14 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
   const [other, setOther] = useState<Spool | null>(null)
   const [finding, setFinding] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
-  // A restore that ends after this question unmounted, or became another tray's, does nothing.
-  const otherRun = useRef(0)
+  // A request (a link, a restore, a new spool) that ends after this question unmounted, became
+  // another tray's, or was replaced by a newer request does nothing.
+  const runs = useRef(0)
   useEffect(() => {
-    otherRun.current += 1
+    runs.current += 1
+    setSaving(false)
     return () => {
-      otherRun.current += 1
+      runs.current += 1
     }
   }, [tray.ams_id, tray.tray_id])
   const ids = useId()
@@ -120,6 +122,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
   async function confirm() {
     if (other) return void confirmOther(other)
     if (picked === null) return
+    const run = ++runs.current
     setSaving(true)
     setError(null)
     try {
@@ -132,29 +135,32 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
           return
         }
         await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+        if (run !== runs.current) return
         onAssigned(link)
       } else {
         if (!spool) return
         await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.spool_id)
+        if (run !== runs.current) return
         onAssigned()
       }
     } catch (cause) {
+      if (run !== runs.current) return
       const fallback = native ? 'ScadBuddy could not link it.' : 'ScadBuddy could not record it.'
       setError(cause instanceof ApiError ? cause.detail : fallback)
     } finally {
-      setSaving(false)
+      if (run === runs.current) setSaving(false)
     }
   }
 
   /** #8703 — link the spool "Find another spool" named; an archived one is restored first. */
   async function confirmOther(spool: Spool) {
-    const run = ++otherRun.current
+    const run = ++runs.current
     setSaving(true)
     setError(null)
     try {
       if (spool.archived_at != null) {
         const failed = await restoreSpool(spool.id)
-        if (run !== otherRun.current) return
+        if (run !== runs.current) return
         if (failed !== null) return setError(failed)
         // Restored: a second click (after a failed link) does not restore again.
         setOther({ ...spool, archived_at: null })
@@ -164,32 +170,37 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
         if (target.native) {
           const link = { spool_id: spool.id }
           await api.linkTraySpool(target.native.printer, tray.ams_id, tray.tray_id, link)
+          if (run !== runs.current) return
           onAssigned(link)
         } else {
           await api.assignTraySpool(target.printerId, tray.ams_id, tray.tray_id, spool.number)
+          if (run !== runs.current) return
           onAssigned()
         }
       } catch (cause) {
-        if (run !== otherRun.current) return
+        if (run !== runs.current) return
         const fallback = native ? 'ScadBuddy could not link it.' : 'ScadBuddy could not record it.'
         setError(restored + (cause instanceof ApiError ? cause.detail : fallback))
       }
     } finally {
-      if (run === otherRun.current) setSaving(false)
+      if (run === runs.current) setSaving(false)
     }
   }
 
   /** #7150 — create from slot: a new SB spool from what the tray reports, placed in it. */
   async function fromSlot(printer: string) {
+    const run = ++runs.current
     setSaving(true)
     setError(null)
     try {
       const made = await api.newTraySpool(printer, tray.ams_id, tray.tray_id, slotKey)
+      if (run !== runs.current) return
       onAssigned({ spool_id: made.id })
     } catch (cause) {
+      if (run !== runs.current) return
       setError(cause instanceof ApiError ? cause.detail : 'ScadBuddy could not make the spool.')
     } finally {
-      setSaving(false)
+      if (run === runs.current) setSaving(false)
     }
   }
 
@@ -199,7 +210,7 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     <>
       <RgbaSwatch
         rgba={spool.rgba ?? spool.colour ?? '#000000'}
-        size="sm"
+        size="row"
         gramsLeft={spool.remaining_g}
         labelWeight={spool.label_weight_g}
       />

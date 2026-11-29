@@ -605,7 +605,7 @@ def test_an_exchanged_credential_lives_15_minutes_bound_to_its_pod(
     assert issued.token.startswith("sbsvc_")
     assert issued.expires_at == now + EXCHANGE_LIFETIME
     assert timedelta(minutes=15) == EXCHANGE_LIFETIME
-    assert issued.scopes == SCOPES["render"] == frozenset({"crud.render"})
+    assert issued.scopes == SCOPES["render"] == frozenset({"crud.render", "crud.blobs"})
     assert store.resolve(issued.token, now=now) == Service("render", SCOPES["render"])
     assert store.resolve(issued.token, now=now + EXCHANGE_LIFETIME) is None
     with pg_pool.connection() as conn:

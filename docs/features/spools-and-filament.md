@@ -299,9 +299,18 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
   RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
   is not asked again. A report that shows the tray empty in between unloads the spool, so a
-  swap does not hide. The print mapping and the SB tray resolution still use only trays with a
-  type (`_filled`).
-- **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
+  swap does not hide. Every read that decides which tray holds a spool reads the untyped tray
+  as capture does (`occupied_trays`, #8668): the shelf of the SB tray view, a spool's tray on
+  the spools page (`FilamentInventory.rows`), the tray reconcile and the manual link
+  (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for
+  another tray. The print mapping still uses only trays with a type (`seen_trays`, `_filled`):
+  it needs a material. A spool made from a tray (`…/new-spool`) needs one too.
+- **A loaded tray with no type and an RFID key** (#8669) is a third-party chip, or a Bambu tag
+  whose type the printer has not read yet. A spool bound to the tag holds the tray. When no spool
+  holds it, the tray gets a row with its keys and the material `""`, never a spool with no
+  material. When a later report shows the type, capture makes the tag's spool as below and
+  deletes the row.
+- **A tray with an RFID key** and a type gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`
   (D5), and the page shows one toast for each new one.
@@ -343,16 +352,43 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 - **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
   `IdentifySpool`. The ranked candidates come first, under "Suggested". Below them, the person
-  can name the spool in each way that the other dialogs have:
-  - Scan tag, where Web NFC is. A tag that no spool holds can make a spool, and the dialog
-    links that new spool.
-  - QR code: a typed code or a label URL, or a code that the camera reads.
+  can name the spool in each way that the other dialogs have (#8758):
+  - "Scan a label, barcode or tag" (`identify/SpoolScanWay.tsx`). As the Scan button of the task
+    fields does it (`ScanButton`, #8550), every reader that the device has listens at once, and
+    the newest read names the spool:
+    - The ScadBuddy app first (#8704, `identify/PhoneRow.tsx`). With a paired phone whose app is
+      in front, "Tap on my phone" calls `nfc.read` and "Scan on my phone" calls `code.scan`
+      through the devices API, as the Scan page's "Use my phone" does (`devices/phoneReads.ts`).
+      The tag read goes to `POST /filament/tags/reads` and takes the Web NFC tag's path; the code
+      scan goes to `POST /scan/codes` and takes the photo's path. A paired phone with its app not
+      in front gets a line that says to open the app. With no paired phone, "Pair a phone" shows
+      the pairing QR code. Where core does not serve the devices routes (404), none of this shows.
+    - A typed code or a label URL, the live camera where `BarcodeDetector` is (it opens at once,
+      not in a frame), and "Attach a photo" on every device, which the server reads. The camera
+      and the photo read a ScadBuddy QR label or the maker's barcode (EAN, UPC); a barcode that
+      names no spool becomes a "Pick by hand" search.
+    - Web NFC, where the browser has it. A tag that no spool holds can make a spool, and the
+      dialog links that new spool.
   - Pick by hand: every spool. The search box finds a spool by its code, number, brand,
     material, subtype, colour name, place and property values. The Material, Brand and Where
-    (in a tray, on a shelf, no place) filters narrow the list. Each row shows the swatch, the
+    (in a tray, on a shelf, no place) filters narrow the list. Each row shows a 32 px swatch, the
     code, the colour, the brand, material and subtype, the grams left of the label weight and the
-    place. Under the list, "Details of <code>" opens the picked spool's details: the type, the
-    place, the last use, the archive date and the note.
+    place; in a list at least 32rem wide, the product, the grams and the place stand in columns.
+    Under the list, "Details of <code>" opens the picked spool's details with a large swatch: the
+    type, the place, the last use, the archive date and the note.
+
+  The layout grows with the screen. On a phone the picker is one column. From `lg` up, the
+  suggestions and the ways stand side by side, and the spools list grows with the window's
+  height. The dialog is full width on a phone, `max-w-xl` from `sm`, `max-w-4xl` from `lg` and
+  `max-w-6xl` from `xl`, and it shows the reported colour as a large swatch.
+
+  **Read the tag again** (#8758, `ReadTagAgain.tsx`). For a tray whose report gave no tag (the
+  list's `tag_read` is false: no `tag_uid` and no `tray_uuid`), the dialog offers the AMS slot
+  refresh that Settings, AMS slots sends (`POST /printers/{id}/trays/{ams}/{tray}/refresh`), with
+  its rules: only over ScadBuddy's LAN link and for a slot with an RFID reader, off while the
+  printer is out of touch, prints or the AMS is busy, and off while an extruder is loaded. It
+  asks first, as Settings does. The AMS then reads the tag. When it reads a Bambu tag, capture
+  names the spool on the next report, and the tray leaves the list.
 
   A pick from "Suggested" and a spool from the other ways replace each other. A caller that can
   restore a spool sets `allowArchived`: then "Pick by hand" offers "Show archived", and a code or
@@ -632,8 +668,10 @@ waits for either.
 phone page that moves spools by hand, one after the other (spec
 `docs/superpowers/specs/2026-11-27-swap-wizard-design.md`; plan
 `docs/superpowers/plans/2026-11-27-swap-wizard.md`). It asks two questions in turn: "Which
-spool?" and "Where does it go?". The person answers each one with a tag tap, a QR code (the
-camera, or a photo the server reads) or a pick by hand (`IdentifySpool`, `IdentifyPlace`).
+spool?" and "Where does it go?". The person answers each one with a scan or a pick by hand (`IdentifySpool`, `IdentifyPlace`):
+for the spool, the phone app, a typed code, the camera, an attached photo or a tag tap (see "The
+dialog's picker"); for the place, a tag tap, a QR code (the camera, or a photo the server reads)
+or a pick by hand.
 No step has a default answer. When both are named, "Move" sends one
 `POST /filament/spools/{id}/move`. A log under the steps lists each move of this visit.
 
@@ -670,9 +708,9 @@ No step has a default answer. When both are named, "Move" sends one
   saw. In the ScadBuddy app the read also carries the tag's blocks, so either side names it.
 - **The frame rule.** Web NFC and the camera run only on ScadBuddy's own origin, at the top
   level. Inside Bambuddy's frame the page offers "Open the swap page in its own tab"
-  (`openExternal`, a new tab) and keeps only the typed code, the photo and the pick by hand.
-  Without Web NFC (iOS, a desktop browser) it says "Tags need Chrome on Android or the
-  ScadBuddy app." and keeps the QR code and the pick by hand.
+  (`openExternal`, a new tab) and keeps only the typed code, the photo, the phone app and the
+  pick by hand. Without Web NFC (iOS, a desktop browser) it says "Tags need Chrome on Android or
+  the ScadBuddy app." and keeps the scan way (the phone app taps tags there) and the pick by hand.
 
 ### Properties (#7026)
 

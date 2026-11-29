@@ -5,7 +5,7 @@ both in one process are `tests/filament/test_bambuddy_pull.py`'s."""
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 import httpx
@@ -200,8 +200,8 @@ async def test_the_archives_are_read_from_the_date_sb_names() -> None:
     assert sent.model_dump(exclude_none=True, exclude_defaults=True) == {
         "id": 40,
         "printer_id": 1,
-        # Naive, as Bambuddy sent it: `match_archive` reads it as UTC.
-        "completed_at": datetime(2026, 11, 14, 10),
+        # Bambuddy sent it naive; the model reads it as UTC (#8654).
+        "completed_at": datetime(2026, 11, 14, 10, tzinfo=UTC),
     }
 
 
