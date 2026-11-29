@@ -33,6 +33,13 @@ abstract class TaskControl : ContentView
 	public virtual string? LocalProblem => null;
 
 	/// <summary>
+	/// #8940 — whether this control holds another field's matched read from sending by itself:
+	/// a problem it found holds it, as on the web, except one that only says why a looked-up
+	/// code was refused (<see cref="TaskForm.HoldsRead"/>).
+	/// </summary>
+	public virtual bool HoldsRead => TaskForm.HoldsRead(LocalProblem, refused: false);
+
+	/// <summary>
 	/// #8787 — a read or a photo filled the field with a value that matches it. The page then
 	/// sends the answer by itself when <see cref="TaskForm.AutoSends"/> says so. The text says
 	/// what was sent ("Sent S-36").
@@ -350,6 +357,7 @@ sealed class ScanControl : TaskControl
 			}
 			// In the pick step a typed code is never the answer by itself: Enter looks it up.
 			var typed = TaskForm.CanonicalCode(code.Text?.Trim() ?? "");
+			// Enter again with no edit (TextChanged did not clear refused) looks nothing up again.
 			if (typed.Length == 0 || typed == refused) return;
 			if (!TaskForm.CodeFits(typed, Expects))
 			{
@@ -506,6 +514,10 @@ sealed class ScanControl : TaskControl
 			return value;
 		}
 	}
+
+	bool Refused => refused is not null && TaskForm.CanonicalCode(code.Text?.Trim() ?? "") == refused;
+
+	public override bool HoldsRead => TaskForm.HoldsRead(LocalProblem, Refused);
 
 	public override string? LocalProblem
 	{

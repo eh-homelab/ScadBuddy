@@ -136,7 +136,8 @@ elsewhere, and a 422 shows its problems and keeps the read in the field. A sent 
 it sent ("Sent S-36"). The code page (`/x/<code>`) fills a waiting task's field from its
 address but never sends it, because any link can open that address: the person taps Answer.
 A read also waits while another scan field holds typed text that is not its answer yet. A code
-that the other field looked up and refused does not hold the read (#8828).
+that the other field looked up and refused does not hold the read, on the web and in the app
+(#8828, #8940): that field answers nothing, and a manual Send says why it refused the code.
 
 **A read with no match opens the picker** (#8787). A scan that the check refuses, a code that
 names nothing, a place for a spool field, an unbound tag, or text that names nothing does not

@@ -146,7 +146,7 @@ sealed class TaskPage : ContentPage
 	{
 		if (sending || closed) return;
 		var values = controls.ToDictionary(c => c.Field.Name, c => c.Value);
-		if (!TaskForm.AutoSends(fields, values, matched.Field) || controls.Any(c => c.LocalProblem is not null)) return;
+		if (!TaskForm.AutoSends(fields, values, matched.Field) || controls.Any(c => c.HoldsRead)) return;
 		await Send(sent);
 	}
 

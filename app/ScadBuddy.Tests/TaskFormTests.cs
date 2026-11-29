@@ -390,6 +390,17 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void ARefusedCodeDoesNotHoldAnotherFieldsRead()
+	{
+		// As the web's autoSends (#8940): a looked-up, refused code answers nothing and holds nothing.
+		Assert.False(TaskForm.HoldsRead("No spool has that code. Check the label and type it again.", refused: true));
+		// A code that does not fit, or a pick-step code not looked up yet, holds the read.
+		Assert.True(TaskForm.HoldsRead("That is not one of the codes this question asks for.", refused: false));
+		Assert.True(TaskForm.HoldsRead(TaskForm.PickNotLookedUp, refused: false));
+		Assert.False(TaskForm.HoldsRead(null, refused: false));
+	}
+
+	[Fact]
 	public void APickedCodeIsLookedUpAsATagWithOneTextRecord()
 	{
 		// The body of core's task-scan test (taskmedia_test.go labelTag): one UTF-8 text record, no UID.
