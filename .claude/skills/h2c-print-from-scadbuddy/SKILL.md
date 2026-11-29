@@ -104,9 +104,10 @@ with `print_error 0x0300400C` until the next job starts: `POST /printers/1/hms/c
 MQTT `clean_print_error` (even with the code and subtask id) and the `uiop` dialog close
 all answer success and change nothing.
 
-A new start clears it. On 2026-11-29 (OTA 01.03.00.00), a `project_file` with zero
-`project_id`/`task_id`/`subtask_id`, the command ScadBuddy sends, was taken from `FAILED`
-(`print_error 0x0300400C` still set) and was `PREPARE` 1.8 s later. On an older firmware
+A new start is taken from that state. On 2026-11-29 (OTA 01.03.00.00), a `project_file`
+with zero `project_id`/`task_id`/`subtask_id`, the command ScadBuddy sends, was taken from
+`FAILED` (`print_error 0x0300400C` still set) and was `PREPARE` 1.8 s later. No reading of
+`print_error` after that start was recorded, so it is not known whether the start clears it. On an older firmware
 the same start was refused `ERROR STATE` three times in that state, and only Bambuddy's
 queue dispatch, which sends non-zero ids, was taken. So after a stop, send the next job
 over the LAN; if the printer answers `ERROR STATE`, queue it in Bambuddy (section 3).
