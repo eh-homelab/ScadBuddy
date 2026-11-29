@@ -53,18 +53,20 @@ export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray
     inflight.current = true
     again.current = false
     const spoolsRead = listSpools({ awaited: true }).then(
-      (next) => {
-        if (live.current) setSpools(next)
-      },
-      () => {},
+      (next): Spool[] | undefined => next,
+      () => undefined,
     )
     const traysRead = listAwaitedTrays().then(
-      (next) => {
-        if (live.current) setTrays(next)
-      },
-      () => {},
+      (next): AwaitedTray[] | undefined => next,
+      () => undefined,
     )
-    void Promise.all([spoolsRead, traysRead]).finally(() => {
+    // Both answers land in one render: the shell takes source `awaited` as known once `spools`
+    // is set, so trays set in a later render would be announced as new.
+    void Promise.all([spoolsRead, traysRead]).then(([nextSpools, nextTrays]) => {
+      if (!live.current) return
+      if (nextSpools !== undefined) setSpools(nextSpools)
+      if (nextTrays !== undefined) setTrays(nextTrays)
+    }).finally(() => {
       inflight.current = false
       if (again.current && live.current) read()
     })
