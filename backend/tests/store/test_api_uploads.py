@@ -510,12 +510,24 @@ async def test_a_process_id_is_never_a_path(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "host", ["render_7.local", "a..b", "_", "", "render-0.scadbuddy-render.bambuddy"]
+    "host",
+    [
+        "render_7.local",
+        "a..b",
+        "_",
+        "",
+        "render-0.scadbuddy-render.bambuddy",
+        "a" * 99 + ".-tail",
+        "b" * 150,
+    ],
 )
 def test_any_host_name_gives_a_process_id(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
     monkeypatch.setattr(socket, "gethostname", lambda: host)
     process = upload_process_id()
     assert api_uploads.PROCESS_ID.fullmatch(process) is not None and ".." not in process
+    # The host part is cut to 100 characters, then any "." or "-" at its ends is dropped.
+    assert len(process) <= 100 + 1 + 12 and not process.startswith((".", "-"))
+    assert ".-" not in process and "-." not in process[:-13]
 
 
 async def test_a_put_heartbeats_while_its_request_waits_for_the_answer(

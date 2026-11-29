@@ -1098,8 +1098,8 @@ def upload_process_id() -> str:
     # A host name may hold characters a folder or queue name should not (`_`, `..`): they
     # become `-`, and with nothing left the random part stands alone.
     host = re.sub(r"[^A-Za-z0-9.-]|\.{2,}", "-", socket.gethostname())[:100].strip(".-")
-    random = uuid.uuid4().hex[:12]
-    return f"{host}-{random}" if host else random
+    suffix = uuid.uuid4().hex[:12]
+    return f"{host}-{suffix}" if host else suffix
 
 
 async def run_worker(
