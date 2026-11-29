@@ -1,9 +1,17 @@
 # fleetd
 
 The fleet's machine service (#7987, part of #7981). It runs on each Linux machine that runs
-Claude Code sessions. It finds the live sessions and keeps ScadBuddy's session registry up
-to date (#7985). Design: `docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md`
-§6.3, §6.4 and §6.6.
+Claude Code sessions. It finds the sessions, live and ended, keeps ScadBuddy's session
+registry up to date (#7985), and uploads every session's transcripts and files to
+ScadBuddy's blob store (#8612) when the server's setting turns uploads on (off by default;
+see "Uploads are off by default"). Design:
+`docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.3, §6.4
+and §6.6.
+
+**What it uploads is stored in plain text.** Transcripts, pasted uploads, pastes,
+scratchpads and task outputs hold tool output and may hold secrets; fleetd scrubs nothing.
+Anyone who can read ScadBuddy's bucket, or who holds a presigned URL of an object, can read
+them (`docs/security/trust-boundaries.md`).
 
 It also reads each live session's transcript for credential events and sends them to core
 (#7988). When a config dir's login hits a rate limit, it moves the dir to another working
@@ -60,7 +68,7 @@ journalctl --user -u fleetd -f
 ## Commands and flags
 
 ```
-fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
 fleetd scan [--config-dir <dir>]...
 fleetd version
 ```
@@ -73,7 +81,10 @@ fleetd version
 | `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`), nor to another proof, even when the old proof is dead (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned again, under a token or a new proof name, needs an admin to delete its old `fleet_machines` row (or it keeps its old proof file name). If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); ask an admin to delete the machine's row. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
-| `--refresh` | How often `run` sends every row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
+| `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
+| `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files are never capped. |
+| `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
+| `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
 | `--no-telemetry` | Send no traces, metrics or logs. |
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
@@ -91,8 +102,37 @@ fleetd version
    appears.
 3. For each live session it sends
    `PUT …/machines/{machine_id}/sessions/{session_id}`, but only when the row changed since
-   it was last sent. Every `--refresh` it sends the machine and every row again, except a row core refused with
-   422, which waits until it changes.
+   it was last sent. Every `--refresh` it sends the machine and every live row again, except a
+   row core refused with 422, which waits until it changes.
+4. Once a minute a scan also reads every session under `<config dir>/projects` (#8612; about
+   a second for some thousands of sessions on a WSL2 machine, measured 2026-11-28; the scans
+   between read the live sessions only). A session whose process has ended is sent as
+   `live: false`, with the cwd, version and branch of its transcript's first line that names
+   a cwd, once, and again only when it changes; at most 20 such rows a scan, after the live
+   ones. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
+   live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
+   `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
+   `continued_in_session_id`.
+5. Beside the scans, when uploads are on (see "Uploads are off by default"), it uploads each
+   session's files (see "What it uploads"). At its start it
+   reads where each upload stands from core (`GET …/machines/{machine_id}/files`), so a
+   restart resumes from core's offsets. A transcript goes up in chunks of at most 8 MiB that
+   end on a line: only the bytes past core's offset. A live session's last line that has no
+   newline yet waits; an ended session's goes up once the file has not changed for 10
+   minutes. A transcript that is shorter than core's bytes, or whose bytes under core's last
+   chunk changed, starts a new generation at offset 0. A whole file goes up when its SHA-256
+   is not core's. Each upload is `POST …/sessions/{session_id}/files/uploads`, a `PUT` of the
+   bytes to the presigned URL it answers (which carries no token), and `…/files/commits`;
+   each is tried again on a transient failure, and core takes each chunk once, so a resend
+   is safe. The live sessions' files go first; the ended ones follow at `--backfill-rate`,
+   for at most a minute a pass, checked before each chunk, so the next pass starts with the
+   live ones again; a long transcript goes on from core's offset at the next pass. The rate
+   is charged only for bytes that are PUT, after core began the upload. A session core has
+   no row of yet (404 `unknown-session`) is left for a minute. A failed upload of an ended
+   session's file is logged and tried at a next pass, or after 10 minutes when core refused
+   it (a 4xx but a 429); only a live file's failure that core did not refuse that way (or a
+   failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes. A refused
+   live file is logged and tried at each pass.
 
 Core's answers:
 
@@ -106,8 +146,56 @@ Core's answers:
   not send that row again until the row changes (or the session goes and comes back).
 - **Any other failure**: fleetd logs it and sends the row again at the next scan.
 
-`fleetd scan` prints the same machine and rows as JSON and exits. It sends nothing and
-needs no token.
+`fleetd scan` prints the same machine and rows, ended ones included, as JSON and exits. It
+sends nothing, uploads nothing and needs no token.
+
+## Uploads are off by default
+
+fleetd uploads no file unless core's setting `fleet_session_files_upload` (Settings →
+Administration, "Upload fleet session files") is on. It reads the setting once, at start:
+`GET /api/v1/internal/crud/fleet-rotator/settings`, which answers
+`{"session_files_upload": bool}` (core's README, "A session's files"). A transient failure
+(no answer, a 5xx, a 429) is tried again, up to 5 times, from 1 s to 8 s apart. It logs one
+line that says which:
+
+- `true`: uploads are on for this run.
+- `false`, a 404 (a core that does not serve the setting), a refusal, or a failure that lasts:
+  uploads are off for this run.
+- `--no-upload`: uploads are off, and core is not asked.
+
+With uploads off, fleetd still finds every session, live and ended, and sends the registry
+rows; it only uploads nothing. Core also refuses each upload while the setting is off (409
+`uploads-off`). When it answers that during a run, fleetd stops uploading for the rest of
+the run, logs it once, and never tries again in a loop. To start uploads after the setting
+is turned on, restart fleetd (`systemctl --user restart fleetd`).
+
+Core keeps everything of one session under one prefix, `fleet/sessions/<session>/`, and
+builds every key itself; fleetd sends only the paths below.
+
+## What it uploads
+
+Paths are relative to the session, as core keeps them (core's README, "A session's files"):
+
+| Path | From |
+|---|---|
+| `transcript.jsonl` | `<config dir>/projects/<slug>/<session>.jsonl` |
+| `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
+| `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
+| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded |
+| `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
+
+It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
+reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
+`scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
+(`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it
+is not walked. It reads the tmp root only when the tmp root is a dir (not a symlink) owned
+by fleetd's user and of mode `0700`, as Claude Code makes it. Otherwise it logs that once and
+uploads no scratchpad or task file, because another local user could have made
+`/tmp/claude-<uid>` first. At upload it opens each walked file again from that root, one
+dir at a time with `O_NOFOLLOW`, and reads it only when it is a regular file, so a file or
+dir that became a symlink after the scan is not read. It skips a file larger than 32 MiB
+(core's limit, a paste too) and a name with a character core does not keep, and logs each
+once. An empty file is not uploaded.
 
 ## What it reads
 
@@ -132,16 +220,23 @@ needs no token.
   and the URL of `origin` (else the first remote).
 - **The account:** `<config dir>/.credentials.json`. For the registry, fleetd decodes only
   `claudeAiOauth.accountUuid`.
-- **Transcripts (#7988):** the new lines of each live session's transcript, from its end.
-  It keeps only what `claudecreds.ParseEntry` keeps of a credential event (see "Transcript
-  events").
+- **Transcripts:** the new lines of each live session's transcript, from its end, for
+  credential events (#7988; it keeps only what `claudecreds.ParseEntry` keeps, see
+  "Transcript events"); the first 256 KiB and last 64 KiB of every transcript under
+  `projects/`, for an ended session's row and `continued_in_session_id` (#8612); and, when
+  uploads are on, each session's files in full (see "What it uploads").
+- **Pastes (#8612):** `<config dir>/history.jsonl`, only each entry's `sessionId` and the
+  `contentHash` of each value in its `pastedContents` (an object).
 - **The login (#7989):** in a config dir where fleetd holds a lease or a shared use, the whole
   `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation"). To
   adopt a dir's login, fleetd sends only the SHA-256 of its refresh token, never the token.
 
 ## What it never reads or sends
 
-- It never sends a transcript line. It sends only a credential event's fields.
+- It reads a transcript's contents only to upload them, to read credential events, and
+  for an ended session's row (its first 256 KiB and last 64 KiB). It never logs them.
+- It sends no transcript line but in an upload. An event carries only a credential event's
+  fields.
 - It never logs a token or a login, and never writes one to its own files. A login leaves
   the machine only in a write-back to core's lease route, over https. It never sends a
   token from a config dir where it holds no lease or shared use.
@@ -392,10 +487,11 @@ and logs, with this machine's host name as `service.instance.id`, to eh-homelab'
 those of the shared `tools/go/telemetry` module; bambuddy-fs's README describes them. The
 resource is `service.name=fleetd`.
 
-- **Spans:** `fleetd.scan` (INTERNAL) for each scan, with `fleetd.sessions`, `fleetd.sent`
-  and `fleetd.failed` (counts). Each request to core has a CLIENT span with the method, the
+- **Spans:** `fleetd.scan` (INTERNAL) for each scan, with `fleetd.sessions`,
+  `fleetd.sessions.ended`, `fleetd.sent` and `fleetd.failed` (counts). Each request to core has a CLIENT span with the method, the
   status code and the API's host, never the URL's path.
-- **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan) and
+- **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan),
+  `fleetd.sessions.ended` (a gauge, the ended sessions at the last scan, #8612) and
   `fleetd.registry.writes` (by `result`, `ok` or `failed`), and the Go runtime's and the
   process's metrics.
 - **Logs:** a text line on stderr for each record. The OTLP copy keeps only the attributes

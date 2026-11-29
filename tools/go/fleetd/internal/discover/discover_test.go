@@ -253,7 +253,7 @@ func TestScan(t *testing.T) {
 	}
 	r := rows[0]
 	want := Row{
-		SessionID: sessionLive, PID: 100, ProcStart: "5000", Cwd: repo, ConfigDir: cfg,
+		SessionID: sessionLive, Live: true, PID: 100, ProcStart: "5000", Cwd: repo, ConfigDir: cfg,
 		TranscriptPath: transcript, GitRemote: "https://github.com/o/r.git", GitBranch: "main",
 		WorktreeRoot: r.WorktreeRoot, GitHead: head, CCVersion: "2.1.332", Kind: "interactive",
 		Entrypoint: "cli", Name: "fleetd work", Status: "busy", AccountUUID: dummyAccount,
@@ -275,7 +275,7 @@ func TestScan(t *testing.T) {
 	allowed := map[string]bool{"pid": true, "proc_start": true, "cwd": true, "config_dir": true,
 		"transcript_path": true, "git_remote": true, "git_branch": true, "worktree_root": true,
 		"git_head": true, "cc_version": true, "kind": true, "entrypoint": true, "name": true,
-		"status": true, "account_uuid": true}
+		"status": true, "account_uuid": true, "live": true}
 	for k := range keys {
 		if !allowed[k] {
 			t.Errorf("the row sends %q", k)
