@@ -178,25 +178,6 @@ def attach_field_problems(schema: Any) -> list[str]:
     return problems
 
 
-def attach_allows(schema: dict[str, Any], ref: str) -> bool:
-    """Whether a photo or file field of ``schema`` may attach to the entity ``ref``: a fixed
-    `attach_to` that is ``ref``, or a `field` whose scan or entity field may name its kind.
-    Core resolves the field's code itself; this is the attachment route's second check."""
-    properties = schema.get("properties")
-    if not isinstance(properties, dict):
-        return False
-    kind = ref.partition(":")[0]
-    for prop in properties.values():
-        target = attach_to(prop)
-        if target is None:
-            continue
-        if target.ref == ref:
-            return True
-        if target.source is not None and kind in (source_kinds(schema, target.source) or ()):
-            return True
-    return False
-
-
 def _expects_problems(expects: Any) -> list[str]:
     if not isinstance(expects, dict):
         return ["'expects' must be an object"]

@@ -56,7 +56,6 @@ from scadbuddy.orders import attachments
 from scadbuddy.orders.actor import current_actor
 from scadbuddy.orders.models import MAX_ATTACHMENT_CAPTION, Actor
 from scadbuddy.tasks.component import TasksDep
-from scadbuddy.tasks.widgets import attach_allows
 
 router = APIRouter(prefix="/entities", tags=["entities"])
 
@@ -103,12 +102,14 @@ async def _exists(entities: EntitiesDep, ref: EntityRef) -> None:
         raise entity_not_found(ref)
 
 
-async def _task_attaches_here(tasks: TasksDep, task_id: str, entity: EntityRef) -> None:
+async def _task_attaches_here(
+    tasks: TasksDep, task_id: str, entity: EntityRef, source: str | None
+) -> None:
     """#9003 — a phone's photo for an entity other than its task: only while the task is open
-    and one of its photo or file fields may attach to that entity (core resolved the field's
-    code; this checks the kind again), else 403 ``task_does_not_attach_here``."""
-    found = await asyncio.to_thread(tasks.store.get, task_id)
-    if found is None or found.state != "open" or not attach_allows(found.schema_, str(entity)):
+    and one of its photo or file fields attaches to that entity (a fixed one, or the row the
+    code ``source`` names, which core resolved and this resolves again), else 403
+    ``task_does_not_attach_here``."""
+    if not await asyncio.to_thread(tasks.store.attaches_here, task_id, str(entity), source):
         raise problem(
             status.HTTP_403_FORBIDDEN,
             "task_does_not_attach_here",
@@ -189,6 +190,14 @@ async def add_entity_attachment(
             max_length=200,
         ),
     ] = None,
+    source: Annotated[
+        str | None,
+        Query(
+            description="With `task`, for a field whose `attach_to` names a scan or entity "
+            "field (#9003): the code core resolved to this entity, which is checked again.",
+            max_length=200,
+        ),
+    ] = None,
 ) -> EntityAttachment | JSONResponse:
     entity = writable(ref)
     # A paired phone's photo for a task, sent by core as its owner (#8574): for that task, or
@@ -200,7 +209,7 @@ async def add_entity_attachment(
         else device_answerer(auth, caller, device_assertion, ROUTE_PHOTO, asserted)
     )
     if device is not None and entity.kind != "task":
-        await _task_attaches_here(tasks, asserted or "", entity)
+        await _task_attaches_here(tasks, asserted or "", entity, source)
     # 404 before a byte of the upload is read.
     await _exists(entities, entity)
     received = await media_api.receive_upload(request, paths.cache, fields={"role": MAX_ROLE_BYTES})

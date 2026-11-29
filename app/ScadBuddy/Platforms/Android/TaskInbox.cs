@@ -233,9 +233,9 @@ public sealed class TaskInbox
 		request.Content.Headers.ContentType = new MediaTypeHeaderValue(mediaType);
 		using var reply = await Uploads.SendAsync(request);
 		if (reply.StatusCode == HttpStatusCode.Unauthorized) DeviceLink.Instance.Ended(p, null);
-		if ((int)reply.StatusCode == 422 && field.AttachField is not null)
-			throw new InvalidOperationException("The photo was not kept: the code in the field it goes on names nothing that field takes.");
-		if (!reply.IsSuccessStatusCode) throw new InvalidOperationException($"The photo was not taken: ScadBuddy answered {(int)reply.StatusCode}.");
+		if (!reply.IsSuccessStatusCode)
+			throw new InvalidOperationException(TaskForm.PhotoRefusal(TaskForm.ProblemCode(await reply.Content.ReadAsStringAsync()))
+				?? $"The photo was not taken: ScadBuddy answered {(int)reply.StatusCode}.");
 		return TaskForm.AttachmentOf(await reply.Content.ReadAsStringAsync()) ?? throw new InvalidOperationException("ScadBuddy's answer named no photo.");
 	}
 

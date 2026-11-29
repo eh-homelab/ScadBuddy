@@ -196,7 +196,7 @@ func TestTaskPhotoAttachesToTheScannedSpool(t *testing.T) {
 	expect(t, got.body["attachment_id"], any("a-1"))
 	req := py.requests[0]
 	expect(t, req.URL.Path, "/api/v1/entities/spool:"+spool+"/attachments")
-	expect(t, req.URL.RawQuery, "task=t1")
+	expect(t, req.URL.RawQuery, "task=t1&source=S-1")
 	// The assertion still names the task: Python checks that it attaches here.
 	key := h.store.Keys.Derive(AssertionKeyInfo)
 	expect(t, req.Header.Get(AssertionHeader), Assertion(key, RoutePhoto, d.id, "t1", owner,
@@ -220,6 +220,26 @@ func TestTaskPhotoWithOneFieldNeedsNoFieldName(t *testing.T) {
 	expect(t, py.requests[0].URL.Path, "/api/v1/entities/location:abc/attachments")
 	expect(t, h.send("POST", "/api/v1/devices/task-photo?id=t1&field=nope", d.token, "image/png", pngBytes).
 		body["reason"], any("field_not_upload"))
+}
+
+func TestTaskPhotoWithNoFieldOfSeveralRefusesAnAttachedOne(t *testing.T) {
+	// An app from before #9003 names no field: with two photo fields, one attached, its task
+	// photo would fail the answer check, so core says why first.
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.task("t1", "", "", "open", 10, `{"type":"object","properties":{
+		"p":{"type":"string","x-sb-widget":"photo","attach_to":"location:abc"},
+		"q":{"type":"string","x-sb-widget":"photo"}}}`)
+	py := h.python(200, `{"id":"a-1"}`)
+	got := h.send("POST", "/api/v1/devices/task-photo?id=t1", d.token, "image/png", pngBytes)
+	expectStatus(t, got, 422)
+	expect(t, got.body["reason"], any("field_not_upload"))
+	if len(py.requests) != 0 {
+		t.Fatal("a photo went to Python")
+	}
+	// Named, the field that keeps its photo on the task still takes one.
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-photo?id=t1&field=q", d.token, "image/png", pngBytes), 200)
+	expect(t, py.requests[0].URL.Path, "/api/v1/entities/task:t1/attachments")
 }
 
 func TestTaskPhotosListsTheEntitysImages(t *testing.T) {

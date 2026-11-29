@@ -464,4 +464,22 @@ public class TaskFormTests
 		Assert.Equal("The plate is clear", TaskForm.SendText(TaskForm.Fields(Fixture("field-confirm").Schema)!));
 		Assert.Equal("Send", TaskForm.SendText(TaskForm.Fields(Fixture("field-scan").Schema)!));
 	}
+
+	[Fact]
+	public void ARefusedPhotoSaysWhyByTheProblemsCode()
+	{
+		// Core's problem: the code is its reason, and its type is about:blank (httpx.WithReason).
+		var core = """{"type":"about:blank","title":"Unprocessable Entity","status":422,"detail":"x","reason":"not_a_photo"}""";
+		Assert.Equal("not_a_photo", TaskForm.ProblemCode(core));
+		// Python's problem, forwarded by core: the code is the type's last part.
+		var python = """{"type":"https://scadbuddy.dev/problems/task_does_not_attach_here","status":403}""";
+		Assert.Equal("task_does_not_attach_here", TaskForm.ProblemCode(python));
+		Assert.Null(TaskForm.ProblemCode("""{"type":"about:blank","status":500}"""));
+		Assert.Null(TaskForm.ProblemCode("not json"));
+		Assert.Contains("names nothing that field takes", TaskForm.PhotoRefusal("attach_source_unresolved"));
+		Assert.Contains("takes no photo", TaskForm.PhotoRefusal("field_not_upload"));
+		Assert.Contains("JPEG, PNG or WebP", TaskForm.PhotoRefusal("not_a_photo"));
+		Assert.Null(TaskForm.PhotoRefusal("something_else"));
+		Assert.Null(TaskForm.PhotoRefusal(null));
+	}
 }

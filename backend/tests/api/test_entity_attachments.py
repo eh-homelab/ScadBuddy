@@ -367,3 +367,50 @@ def test_a_device_photo_for_the_entity_a_task_attaches_to(
     assert refused.status_code == 403, refused.text
     assert refused.json()["type"] == PROBLEMS + "task_does_not_attach_here"
     assert send(task, _supplier(client)).status_code == 403
+
+
+def test_a_device_photo_for_a_scanned_row_needs_its_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9003 review: for a field's `attach_to`, the code core resolved must name the exact
+    row, not just a row of a kind the scan field takes."""
+    key = bytes(32)
+    monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
+
+    def location() -> tuple[str, str]:
+        with _state(client).refs.pool.connection() as conn:
+            row = conn.execute(
+                "INSERT INTO filament_locations (name, kind_id)"
+                " SELECT 'Bin', id FROM filament_location_kinds LIMIT 1 RETURNING id, number"
+            ).fetchone()
+        assert row is not None
+        return f"location:{row['id']}", f"L-{row['number']}"
+
+    box, code = location()
+    other, other_code = location()
+    schema = (
+        '{"type": "object", "properties": {'
+        '"s": {"type": "string", "x-sb-widget": "scan", "expects": {"kinds": ["location"]}},'
+        ' "p": {"type": "string", "x-sb-widget": "photo", "attach_to": {"field": "s"}}}}'
+    )
+    task = _task(client, schema)
+
+    def send(entity: str, source: str | None) -> int:
+        header = mint_device_assertion(
+            key, ROUTE_PHOTO, DEVICE, task, "alice", int(time.time()) + 60
+        )
+        query = f"?task={task}" + (f"&source={source}" if source is not None else "")
+        return int(
+            client.post(
+                f"/api/v1/entities/{entity}/attachments{query}",
+                files={"file": ("photo.png", png(), "image/png")},
+                data={"role": "photo"},
+                headers={**press(), DEVICE_ASSERTION_HEADER: header},
+            ).status_code
+        )
+
+    assert send(box, code) == 200
+    assert send(box, None) == 403
+    assert send(box, other_code) == 403
+    assert send(other, code) == 403
+    assert send(other, other_code) == 200

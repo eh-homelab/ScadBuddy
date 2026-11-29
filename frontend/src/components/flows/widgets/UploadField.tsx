@@ -59,11 +59,12 @@ export function UploadField({
 
   // A photo is the entity's: another entity (another code scanned) empties the answer.
   const change = useRef(onChange)
+  // The entity now, for an upload that ends after another code was scanned.
+  const current = useRef(entity)
   useEffect(() => {
     change.current = onChange
+    current.current = entity
   })
-  const current = useRef(entity)
-  current.current = entity
   const was = useRef(entity)
   useEffect(() => {
     if (was.current === entity) return
@@ -83,7 +84,7 @@ export function UploadField({
     let live = true
     entityApi
       .attachments(entity)
-      .then((all) => live && setPhotos(all.filter((one) => one.kind === 'image').reverse()))
+      .then((all) => live && setPhotos(newestFirst(all.filter((one) => one.kind === 'image'))))
       .catch(() => live && setPhotos([]))
     return () => {
       live = false
@@ -109,6 +110,11 @@ export function UploadField({
       setPicked(attachment.id)
       onUploaded?.(attachment.id)
     } catch (caught) {
+      // The old entity's refusal says nothing about the entity the field names now.
+      if (current.current !== sentTo) {
+        setState({ busy: false })
+        return
+      }
       setState({ busy: false, error: caught instanceof Error ? caught.message : String(caught) })
     }
   }
@@ -201,6 +207,12 @@ export function UploadField({
       )}
     </div>
   )
+}
+
+/** Photos by `created_at`, newest first (one with none last), whatever order the list came in. */
+function newestFirst(photos: EntityAttachment[]): EntityAttachment[] {
+  const at = (one: EntityAttachment) => (one.created_at ? Date.parse(one.created_at) : Number.NEGATIVE_INFINITY)
+  return [...photos].sort((a, b) => at(b) - at(a))
 }
 
 /**

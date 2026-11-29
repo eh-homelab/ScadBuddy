@@ -40,10 +40,11 @@ const photoRole = "answer"
 const photosMax = 50
 
 // target is where a photo or file field's upload goes (#9003): its entity ("task:<id>" with
-// no attach_to), the attachment's role, and whether the field has an attach_to.
+// no attach_to), the attachment's role, whether the field has an attach_to, and the code core
+// resolved to that entity (a field's attach_to only), which Python checks again.
 type target struct {
-	entity, role string
-	attached     bool
+	entity, role, code string
+	attached           bool
 }
 
 // uploadField is the photo or file field of t's schema the query names, or the one such field
@@ -68,6 +69,18 @@ func uploadField(t DeviceTask, field string) (map[string]any, bool) {
 		}
 	}
 	return found, found != nil
+}
+
+// anyAttached is whether a photo or file field of t's schema has an attach_to.
+func anyAttached(t DeviceTask) bool {
+	props, _ := t.Schema["properties"].(map[string]any)
+	for _, raw := range props {
+		prop, _ := raw.(map[string]any)
+		if w, _ := prop["x-sb-widget"].(string); (w == "photo" || w == "file") && prop["attach_to"] != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // attachTarget is where an upload for field of t goes (tasks/widgets.py attach_to): the task,
@@ -102,7 +115,7 @@ func (s *Store) attachTarget(ctx context.Context, t DeviceTask, field, source st
 			return target{}, invalid("attach_source_unresolved",
 				"Scan the field this photo goes on first: it names nothing the field takes yet.")
 		}
-		return target{entity: res.Kind + ":" + res.ID, role: role, attached: true}, nil
+		return target{entity: res.Kind + ":" + res.ID, role: role, code: res.Code, attached: true}, nil
 	}
 	return target{entity: "task:" + t.ID, role: photoRole}, nil
 }
@@ -117,8 +130,10 @@ func defaultRole(prop map[string]any) string {
 
 // taskPhoto is POST /api/v1/devices/task-photo?id=&field=&source=: a JPEG, PNG or WebP photo
 // for a task the device follows, kept as an attachment of task:<id>, or of the entity the
-// field's attach_to names (#9003; source is the code its scan field holds). It answers
-// {attachment_id}; any answer of Python's but its 200 comes back as it is.
+// field's attach_to names (#9003; source is the code its scan field holds). With no field
+// named, on a task of several photo or file fields where one has an attach_to, 422
+// field_not_upload. It answers {attachment_id}; any answer of Python's but its 200 comes back
+// as it is.
 func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 	q := r.URL.Query()
 	t, err := s.followedTask(r.Context(), d, q.Get("id"))
@@ -126,7 +141,14 @@ func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 		return nil, err
 	}
 	to := target{entity: "task:" + t.ID, role: photoRole}
-	if _, has := uploadField(t, q.Get("field")); has || q.Get("field") != "" {
+	_, has := uploadField(t, q.Get("field"))
+	if !has && q.Get("field") == "" && anyAttached(t) {
+		// An app from before #9003, on a task of several photo or file fields: the answer
+		// check would refuse a task photo for the one that attaches elsewhere.
+		return nil, invalid("field_not_upload",
+			"The task has several photo or file fields and the app names none: update the app.")
+	}
+	if has || q.Get("field") != "" {
 		if to, err = s.attachTarget(r.Context(), t, q.Get("field"), q.Get("source")); err != nil {
 			return nil, err
 		}
@@ -164,8 +186,12 @@ func (s *Store) taskPhoto(r *http.Request, d Device) (any, error) {
 	}
 	path := "/api/v1/entities/" + url.PathEscape(to.entity) + "/attachments"
 	if to.attached {
-		// Python checks the assertion against the task, and that it attaches here.
+		// Python checks the assertion against the task, and that it attaches here: for a
+		// field's attach_to, that the code core resolved names this row.
 		path += "?task=" + url.QueryEscape(t.ID)
+		if to.code != "" {
+			path += "&source=" + url.QueryEscape(to.code)
+		}
 	}
 	reply, err := s.python(r, d, t.ID, RoutePhoto, http.MethodPost, path, w.FormDataContentType(), form.Bytes())
 	if err != nil || reply.Status != http.StatusOK {

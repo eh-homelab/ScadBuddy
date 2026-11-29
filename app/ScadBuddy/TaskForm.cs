@@ -343,6 +343,34 @@ public static class TaskForm
 		catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
 	}
 
+	/// <summary>
+	/// A problem's code: core's <c>reason</c>, else the last part of the problem's <c>type</c>
+	/// (Python's, such as <c>…/task_does_not_attach_here</c>). Null when the body names none.
+	/// </summary>
+	public static string? ProblemCode(string body)
+	{
+		try
+		{
+			if (JsonNode.Parse(body) is not JsonObject o) return null;
+			if (Str(o, "reason") is { Length: > 0 } reason) return reason;
+			if (Str(o, "type") is not { Length: > 0 } type || type == "about:blank") return null;
+			var last = type[(type.LastIndexOf('/') + 1)..];
+			return last.Length > 0 ? last : null;
+		}
+		catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
+	}
+
+	/// <summary>#9003 — what a refused photo upload says, by the problem's code; null for a code it does not know.</summary>
+	public static string? PhotoRefusal(string? code) => code switch
+	{
+		"attach_source_unresolved" => "The photo was not kept: the code in the field it goes on names nothing that field takes.",
+		"field_not_upload" => "The photo was not kept: that field of the task takes no photo. Open the task again.",
+		"not_a_photo" => "The photo was not kept: it is not a JPEG, PNG or WebP image.",
+		"task_does_not_attach_here" => "The photo was not kept: the task is closed, or does not put its photo there.",
+		"upload_too_large" => "The photo was not kept: it is too large.",
+		_ => null,
+	};
+
 	/// <summary><c>task-scan</c>'s answer: the code read, what it names, and whether it fits the field.</summary>
 	public static ScanResult? ScanOf(string body)
 	{

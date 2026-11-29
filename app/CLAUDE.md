@@ -160,7 +160,10 @@ That stays until a release key signs every build (the #8376 follow-up).
     `TaskForm.PhotoQuery`), and offers the entity's photos from `task-photos` (`TaskForm.PhotosOf`)
     with their bytes from `task-image` with `field`. `PhotoControl` waits while
     `TaskForm.PhotoWaits` says so ("Scan … first"), and follows the scan field's `Edited` event
-    (`TaskPage`); a new code drops the photo. A picked photo raises `Matched` as an upload does.
+    (`TaskPage`); a new code drops the photo, and an upload that ends after it is dropped too. A
+    picked photo raises `Matched` as an upload does. A refused upload says why by the problem's
+    code (`TaskForm.ProblemCode`: core's `reason`, else the last part of Python's `type`;
+    `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view.
 - `Platforms/Android/NfcBridge.cs`: reader mode, MIFARE reads (keys from the

@@ -11,7 +11,6 @@ from scadbuddy.tasks.models import BEFORE_ATTACH, BEFORE_WIDGETS, UNCHECKED_DEFA
 from scadbuddy.tasks.schema import prompt_schema_problems
 from scadbuddy.tasks.widgets import (
     WIDGETS,
-    attach_allows,
     context_problems,
     expects_entries,
     scan_fields,
@@ -268,19 +267,3 @@ def test_before_attach_refuses_attach_to() -> None:
 
 def test_flow_inputs_refuse_attach_to() -> None:
     assert schema_problems(_asks(_photo_of(attach_to=SPOOL_REF)), formats=True)
-
-
-def test_attach_allows() -> None:
-    fixed = _asks(_photo_of(attach_to=SPOOL_REF))
-    assert attach_allows(fixed, SPOOL_REF)
-    assert not attach_allows(fixed, "spool:other")
-    by_field = {
-        "type": "object",
-        "properties": {
-            "s": {"type": "string", "x-sb-widget": "scan", "expects": {"codes": ["L-3"]}},
-            "p": _photo_of(attach_to={"field": "s"}),
-        },
-    }
-    assert attach_allows(by_field, "location:any")
-    assert not attach_allows(by_field, "spool:any")
-    assert not attach_allows(_asks(_photo_of()), "task:t1")

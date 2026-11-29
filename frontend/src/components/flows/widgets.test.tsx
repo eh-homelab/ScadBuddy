@@ -474,6 +474,46 @@ describe('a photo field that attaches to an entity (#9003)', () => {
     expect(sent).toEqual(['spool:s9'])
   })
 
+  it('drops an upload that ends after the scan field names another row', async () => {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const sent: string[] = []
+    server.use(
+      http.get('/api/v1/codes/:code', ({ params }) => {
+        const n = String(params['code']).replace(/^S-/, '')
+        return HttpResponse.json({ kind: 'spool', id: `s${n}`, code: `S-${n}`, name: null, archived: false })
+      }),
+      http.get('/api/v1/entities/:ref/attachments', () => HttpResponse.json({ attachments: [] })),
+      http.post('/api/v1/entities/:ref/attachments', async ({ params }) => {
+        sent.push(decodeURIComponent(String(params['ref'])))
+        await held
+        return HttpResponse.json(image('a1', 'spool:s9'))
+      }),
+    )
+    const { user, onSubmit } = draw(
+      { spool: { 'x-sb-widget': 'scan', type: 'string', title: 'Spool', expects: { kinds: ['spool'] } }, shot: photo({ field: 'spool' }) },
+      { required: ['spool', 'shot'] },
+    )
+    await user.type(screen.getByLabelText(/^Spool/), 'S-9{Enter}')
+    await waitFor(() => expect(screen.getByLabelText(/Label photo/)).toBeEnabled())
+    await user.upload(screen.getByLabelText(/Label photo/), new File(['jpg'], 'label.jpg', { type: 'image/jpeg' }))
+    await waitFor(() => expect(sent).toEqual(['spool:s9']))
+    // Another spool is scanned while S-9's upload is still running.
+    await user.clear(screen.getByLabelText(/^Spool/))
+    await user.type(screen.getByLabelText(/^Spool/), 'S-10{Enter}')
+    release()
+    await waitFor(() => expect(screen.queryByText(/Uploading/)).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.getByLabelText(/Label photo/)).toBeEnabled())
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Uploaded/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('radio', { name: 'a1.jpg' })).not.toBeInTheDocument()
+    // The answer has no photo: the required field stops it.
+    await user.click(press())
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('holds the upload while the code names a row the scan field does not take', async () => {
     server.use(http.get('/api/v1/codes/:code', () => HttpResponse.json({ kind: 'location', id: 'l2', code: 'L-2', name: 'Shelf', archived: false })))
     const { user } = draw({ box: { 'x-sb-widget': 'scan', type: 'string', title: 'Box', expects: { kinds: ['spool'] } }, shot: photo({ field: 'box' }) })

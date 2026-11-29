@@ -119,8 +119,11 @@ take a photo until that field holds a code, and says so under the control ("Scan
 first: the photo goes on what it names."); a new code there empties the photo. The phone
 uploads through core's `task-photo` with `field` and `source` (the code), and lists the
 entity's photos through `task-photos` (`tools/go/core/README.md`); core resolves the code,
-and sends Python the upload with `?task=<id>` and the task's assertion, which Python checks
-against the task's schema (`attach_allows`). A picked photo, like an uploaded one, may send
+and sends Python the upload with `?task=<id>` (and `&source=<code>`, the code it resolved) and
+the task's assertion. Python checks it against the task's schema: a fixed entity, or the row
+that code names, resolved again, in use and taken by the scan field (`answer_check.py`
+`attach_matches`). With no `field`, on a task of several photo or file fields where one has
+`attach_to` (an app from before this change), core answers 422 `field_not_upload`. A picked photo, like an uploaded one, may send
 the answer by itself (#8787).
 
 **The Scan button** (#8550, `frontend/src/components/flows/widgets/ScanButton.tsx`). Each

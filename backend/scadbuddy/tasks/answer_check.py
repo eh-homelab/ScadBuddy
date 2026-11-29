@@ -154,6 +154,39 @@ def scan_and_file_problems(
     return problems
 
 
+def attach_matches(
+    conn: Connection[DictRow], schema: dict[str, Any], ref: str, code: str | None
+) -> bool:
+    """#9003 — whether a photo or file field of ``schema`` attaches its upload to the entity
+    ``ref``: a fixed `attach_to` that is ``ref``, or a `field` whose scan or entity field
+    takes ``code`` (the code core resolved) and that code names the row ``ref`` in use. The
+    attachment route's check of a phone's photo; the answer route checks the same again."""
+    properties = schema.get("properties")
+    if not isinstance(properties, dict):
+        return False
+    coded = _coded_fields(schema)
+    parsed = parse_code(code) if code is not None else None
+    for prop in properties.values():
+        target = attach_to(prop)
+        if target is None:
+            continue
+        if target.ref is not None:
+            if target.ref == ref:
+                return True
+            continue
+        if parsed is None or target.source is None:
+            continue
+        found = _attach_entity(conn, schema, {target.source: code}, None, target.source)
+        expects = coded.get(target.source)
+        if (
+            found == ref
+            and expects is not None
+            and _accepts(expects, ref.partition(":")[0], parsed)
+        ):
+            return True
+    return False
+
+
 def _attach_entity(
     conn: Connection[DictRow],
     schema: dict[str, Any],

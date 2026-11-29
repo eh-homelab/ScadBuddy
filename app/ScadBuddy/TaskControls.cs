@@ -384,9 +384,9 @@ sealed class PhotoControl : TaskControl
 		catch (InvalidOperationException error) { Show(error.Message); return; }
 		if (photo is not { } taken) return;
 		state.Text = "Sending the photo…";
+		var sentFor = source();
 		try
 		{
-			var sentFor = source();
 			var uploaded = await TaskInbox.Instance.UploadPhoto(taskId, Field, sentFor, taken.Bytes, taken.MediaType);
 			// Another code was scanned meanwhile: the photo is the old entity's.
 			if (source() != sentFor)
@@ -404,6 +404,8 @@ sealed class PhotoControl : TaskControl
 		catch (Exception error)
 		{
 			state.Text = "";
+			// The old entity's refusal says nothing about the code the field holds now.
+			if (source() != sentFor) return;
 			Show(error is InvalidOperationException ? error.Message : "The photo was not sent. Check the connection and take it again.");
 		}
 	}
