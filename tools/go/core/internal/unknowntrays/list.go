@@ -23,7 +23,7 @@ type Tray struct {
 	ColourRGBA *string `json:"colour_rgba"`
 	RemainPct  *int    `json:"remain_pct"`
 	// TagRead says whether the AMS read the tray's tag: the report gave a tag (its tag_uid or
-	// tray_uuid) and a material. A tray with neither, or with a tag whose type the AMS has not
+	// tray_uuid) and a material. A tray with no tag, or with a tag whose type the AMS has not
 	// read yet (#8669), offers "Read the tag again" (#8758, #8818).
 	TagRead    bool        `json:"tag_read"`
 	FirstSeen  time.Time   `json:"first_seen_at"`
