@@ -5,9 +5,10 @@ package models
 
 import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
+	i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e "time"
 )
 
-// AwaitedSpool a spool a native run waits for before it starts (#8683): the plan's “force_colour_match“ is on, and no tray of the printer holds the spool chosen for “slot_id“ (an SB spool, “sb_number“), or the tray chosen no longer holds the material and colour planned (“sb_number“ “None“). The run starts once a tray of the printer holds it, and maps that tray.
+// AwaitedSpool a spool a native run waits for before it starts (#8683): the plan's “force_colour_match“ is on, and no tray of the printer holds the spool chosen for “slot_id“ (an SB spool, “sb_number“), or the tray chosen no longer holds the material and colour planned (“sb_number“ “None“). The run starts once a tray of the printer that feeds the slot's nozzle (“side“) holds it, and maps that tray.
 type AwaitedSpool struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
@@ -17,10 +18,16 @@ type AwaitedSpool struct {
 	loaded_in AwaitedSpool_AwaitedSpool_loaded_inable
 	// The sb_number property
 	sb_number AwaitedSpool_AwaitedSpool_sb_numberable
+	// The side property
+	side AwaitedSpool_AwaitedSpool_sideable
+	// The since property
+	since AwaitedSpool_AwaitedSpool_sinceable
 	// The slot_id property
 	slot_id *int32
 	// The storage_location property
 	storage_location AwaitedSpool_AwaitedSpool_storage_locationable
+	// The unread property
+	unread *bool
 }
 
 // AwaitedSpool_AwaitedSpool_loaded_in composed type wrapper for classes AwaitedSpool_loaded_inMember1able, string
@@ -195,6 +202,178 @@ func (m *AwaitedSpool_AwaitedSpool_sb_number) SetInteger(value *int32) {
 	m.integer = value
 }
 
+// AwaitedSpool_AwaitedSpool_side composed type wrapper for classes AwaitedSpool_sideMember1able, string
+type AwaitedSpool_AwaitedSpool_side struct {
+	// Composed type representation for type AwaitedSpool_sideMember1able
+	awaitedSpool_sideMember1 AwaitedSpool_sideMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewAwaitedSpool_AwaitedSpool_side instantiates a new AwaitedSpool_AwaitedSpool_side and sets the default values.
+func NewAwaitedSpool_AwaitedSpool_side() *AwaitedSpool_AwaitedSpool_side {
+	m := &AwaitedSpool_AwaitedSpool_side{}
+	return m
+}
+
+// CreateAwaitedSpool_AwaitedSpool_sideFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateAwaitedSpool_AwaitedSpool_sideFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewAwaitedSpool_AwaitedSpool_side()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateAwaitedSpool_sideMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(AwaitedSpool_sideMember1able); ok {
+				result.SetAwaitedSpoolSideMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetAwaitedSpoolSideMember1 gets the AwaitedSpool_sideMember1 property value. Composed type representation for type AwaitedSpool_sideMember1able
+// returns a AwaitedSpool_sideMember1able when successful
+func (m *AwaitedSpool_AwaitedSpool_side) GetAwaitedSpoolSideMember1() AwaitedSpool_sideMember1able {
+	return m.awaitedSpool_sideMember1
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *AwaitedSpool_AwaitedSpool_side) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *AwaitedSpool_AwaitedSpool_side) GetIsComposedType() bool {
+	return true
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *AwaitedSpool_AwaitedSpool_side) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *AwaitedSpool_AwaitedSpool_side) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetAwaitedSpoolSideMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetAwaitedSpoolSideMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetAwaitedSpoolSideMember1 sets the AwaitedSpool_sideMember1 property value. Composed type representation for type AwaitedSpool_sideMember1able
+func (m *AwaitedSpool_AwaitedSpool_side) SetAwaitedSpoolSideMember1(value AwaitedSpool_sideMember1able) {
+	m.awaitedSpool_sideMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *AwaitedSpool_AwaitedSpool_side) SetString(value *string) {
+	m.string = value
+}
+
+// AwaitedSpool_AwaitedSpool_since composed type wrapper for classes AwaitedSpool_sinceMember1able, i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+type AwaitedSpool_AwaitedSpool_since struct {
+	// Composed type representation for type AwaitedSpool_sinceMember1able
+	awaitedSpool_sinceMember1 AwaitedSpool_sinceMember1able
+	// Composed type representation for type i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	dateTimeOffset *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+}
+
+// NewAwaitedSpool_AwaitedSpool_since instantiates a new AwaitedSpool_AwaitedSpool_since and sets the default values.
+func NewAwaitedSpool_AwaitedSpool_since() *AwaitedSpool_AwaitedSpool_since {
+	m := &AwaitedSpool_AwaitedSpool_since{}
+	return m
+}
+
+// CreateAwaitedSpool_AwaitedSpool_sinceFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateAwaitedSpool_AwaitedSpool_sinceFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewAwaitedSpool_AwaitedSpool_since()
+	if parseNode != nil {
+		if val, err := parseNode.GetTimeValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetDateTimeOffset(val)
+		} else if val, err := parseNode.GetObjectValue(CreateAwaitedSpool_sinceMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(AwaitedSpool_sinceMember1able); ok {
+				result.SetAwaitedSpoolSinceMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetAwaitedSpoolSinceMember1 gets the AwaitedSpool_sinceMember1 property value. Composed type representation for type AwaitedSpool_sinceMember1able
+// returns a AwaitedSpool_sinceMember1able when successful
+func (m *AwaitedSpool_AwaitedSpool_since) GetAwaitedSpoolSinceMember1() AwaitedSpool_sinceMember1able {
+	return m.awaitedSpool_sinceMember1
+}
+
+// GetDateTimeOffset gets the DateTimeOffset property value. Composed type representation for type i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+// returns a *Time when successful
+func (m *AwaitedSpool_AwaitedSpool_since) GetDateTimeOffset() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time {
+	return m.dateTimeOffset
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *AwaitedSpool_AwaitedSpool_since) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *AwaitedSpool_AwaitedSpool_since) GetIsComposedType() bool {
+	return true
+}
+
+// Serialize serializes information the current object
+func (m *AwaitedSpool_AwaitedSpool_since) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetDateTimeOffset() != nil {
+		err := writer.WriteTimeValue("", m.GetDateTimeOffset())
+		if err != nil {
+			return err
+		}
+	} else if m.GetAwaitedSpoolSinceMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetAwaitedSpoolSinceMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetAwaitedSpoolSinceMember1 sets the AwaitedSpool_sinceMember1 property value. Composed type representation for type AwaitedSpool_sinceMember1able
+func (m *AwaitedSpool_AwaitedSpool_since) SetAwaitedSpoolSinceMember1(value AwaitedSpool_sinceMember1able) {
+	m.awaitedSpool_sinceMember1 = value
+}
+
+// SetDateTimeOffset sets the DateTimeOffset property value. Composed type representation for type i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+func (m *AwaitedSpool_AwaitedSpool_since) SetDateTimeOffset(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time) {
+	m.dateTimeOffset = value
+}
+
 // AwaitedSpool_AwaitedSpool_storage_location composed type wrapper for classes AwaitedSpool_storage_locationMember1able, string
 type AwaitedSpool_AwaitedSpool_storage_location struct {
 	// Composed type representation for type AwaitedSpool_storage_locationMember1able
@@ -297,6 +476,22 @@ type AwaitedSpool_AwaitedSpool_sb_numberable interface {
 	SetInteger(value *int32)
 }
 
+type AwaitedSpool_AwaitedSpool_sideable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetAwaitedSpoolSideMember1() AwaitedSpool_sideMember1able
+	GetString() *string
+	SetAwaitedSpoolSideMember1(value AwaitedSpool_sideMember1able)
+	SetString(value *string)
+}
+
+type AwaitedSpool_AwaitedSpool_sinceable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetAwaitedSpoolSinceMember1() AwaitedSpool_sinceMember1able
+	GetDateTimeOffset() *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time
+	SetAwaitedSpoolSinceMember1(value AwaitedSpool_sinceMember1able)
+	SetDateTimeOffset(value *i336074805fc853987abe6f7fe3ad97a6a6f3077a16391fec744f671a015fbd7e.Time)
+}
+
 type AwaitedSpool_AwaitedSpool_storage_locationable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetAwaitedSpoolStorageLocationMember1() AwaitedSpool_storage_locationMember1able
@@ -309,6 +504,8 @@ type AwaitedSpool_AwaitedSpool_storage_locationable interface {
 func NewAwaitedSpool() *AwaitedSpool {
 	m := &AwaitedSpool{}
 	m.SetAdditionalData(make(map[string]any))
+	unreadValue := false
+	m.SetUnread(&unreadValue)
 	return m
 }
 
@@ -358,6 +555,26 @@ func (m *AwaitedSpool) GetFieldDeserializers() map[string]func(i878a80d2330e89d2
 		}
 		return nil
 	}
+	res["side"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateAwaitedSpool_AwaitedSpool_sideFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSide(val.(AwaitedSpool_AwaitedSpool_sideable))
+		}
+		return nil
+	}
+	res["since"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateAwaitedSpool_AwaitedSpool_sinceFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSince(val.(AwaitedSpool_AwaitedSpool_sinceable))
+		}
+		return nil
+	}
 	res["slot_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetInt32Value()
 		if err != nil {
@@ -375,6 +592,16 @@ func (m *AwaitedSpool) GetFieldDeserializers() map[string]func(i878a80d2330e89d2
 		}
 		if val != nil {
 			m.SetStorageLocation(val.(AwaitedSpool_AwaitedSpool_storage_locationable))
+		}
+		return nil
+	}
+	res["unread"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetUnread(val)
 		}
 		return nil
 	}
@@ -399,6 +626,18 @@ func (m *AwaitedSpool) GetSbNumber() AwaitedSpool_AwaitedSpool_sb_numberable {
 	return m.sb_number
 }
 
+// GetSide gets the side property value. The side property
+// returns a AwaitedSpool_AwaitedSpool_sideable when successful
+func (m *AwaitedSpool) GetSide() AwaitedSpool_AwaitedSpool_sideable {
+	return m.side
+}
+
+// GetSince gets the since property value. The since property
+// returns a AwaitedSpool_AwaitedSpool_sinceable when successful
+func (m *AwaitedSpool) GetSince() AwaitedSpool_AwaitedSpool_sinceable {
+	return m.since
+}
+
 // GetSlotId gets the slot_id property value. The slot_id property
 // returns a *int32 when successful
 func (m *AwaitedSpool) GetSlotId() *int32 {
@@ -409,6 +648,12 @@ func (m *AwaitedSpool) GetSlotId() *int32 {
 // returns a AwaitedSpool_AwaitedSpool_storage_locationable when successful
 func (m *AwaitedSpool) GetStorageLocation() AwaitedSpool_AwaitedSpool_storage_locationable {
 	return m.storage_location
+}
+
+// GetUnread gets the unread property value. The unread property
+// returns a *bool when successful
+func (m *AwaitedSpool) GetUnread() *bool {
+	return m.unread
 }
 
 // Serialize serializes information the current object
@@ -432,6 +677,18 @@ func (m *AwaitedSpool) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e
 		}
 	}
 	{
+		err := writer.WriteObjectValue("side", m.GetSide())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("since", m.GetSince())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteInt32Value("slot_id", m.GetSlotId())
 		if err != nil {
 			return err
@@ -439,6 +696,12 @@ func (m *AwaitedSpool) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e
 	}
 	{
 		err := writer.WriteObjectValue("storage_location", m.GetStorageLocation())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteBoolValue("unread", m.GetUnread())
 		if err != nil {
 			return err
 		}
@@ -472,6 +735,16 @@ func (m *AwaitedSpool) SetSbNumber(value AwaitedSpool_AwaitedSpool_sb_numberable
 	m.sb_number = value
 }
 
+// SetSide sets the side property value. The side property
+func (m *AwaitedSpool) SetSide(value AwaitedSpool_AwaitedSpool_sideable) {
+	m.side = value
+}
+
+// SetSince sets the since property value. The since property
+func (m *AwaitedSpool) SetSince(value AwaitedSpool_AwaitedSpool_sinceable) {
+	m.since = value
+}
+
 // SetSlotId sets the slot_id property value. The slot_id property
 func (m *AwaitedSpool) SetSlotId(value *int32) {
 	m.slot_id = value
@@ -482,17 +755,28 @@ func (m *AwaitedSpool) SetStorageLocation(value AwaitedSpool_AwaitedSpool_storag
 	m.storage_location = value
 }
 
+// SetUnread sets the unread property value. The unread property
+func (m *AwaitedSpool) SetUnread(value *bool) {
+	m.unread = value
+}
+
 type AwaitedSpoolable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetLabel() *string
 	GetLoadedIn() AwaitedSpool_AwaitedSpool_loaded_inable
 	GetSbNumber() AwaitedSpool_AwaitedSpool_sb_numberable
+	GetSide() AwaitedSpool_AwaitedSpool_sideable
+	GetSince() AwaitedSpool_AwaitedSpool_sinceable
 	GetSlotId() *int32
 	GetStorageLocation() AwaitedSpool_AwaitedSpool_storage_locationable
+	GetUnread() *bool
 	SetLabel(value *string)
 	SetLoadedIn(value AwaitedSpool_AwaitedSpool_loaded_inable)
 	SetSbNumber(value AwaitedSpool_AwaitedSpool_sb_numberable)
+	SetSide(value AwaitedSpool_AwaitedSpool_sideable)
+	SetSince(value AwaitedSpool_AwaitedSpool_sinceable)
 	SetSlotId(value *int32)
 	SetStorageLocation(value AwaitedSpool_AwaitedSpool_storage_locationable)
+	SetUnread(value *bool)
 }
