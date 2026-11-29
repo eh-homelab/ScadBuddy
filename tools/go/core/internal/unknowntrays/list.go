@@ -10,18 +10,21 @@ import (
 
 // Tray is one unknown tray in the list's JSON (UnknownSpoolTray).
 type Tray struct {
-	ID         string      `json:"id"`
-	PrinterID  string      `json:"printer_id"`
-	Printer    string      `json:"printer_name"`
-	AmsID      int         `json:"ams_id"`
-	TrayID     int         `json:"tray_id"`
-	Slot       string      `json:"slot"`
-	PlaceID    *string     `json:"place_id"`
-	PlaceName  *string     `json:"place_name"`
-	PlaceCode  *string     `json:"place_code"`
-	Material   string      `json:"material"`
-	ColourRGBA *string     `json:"colour_rgba"`
-	RemainPct  *int        `json:"remain_pct"`
+	ID         string  `json:"id"`
+	PrinterID  string  `json:"printer_id"`
+	Printer    string  `json:"printer_name"`
+	AmsID      int     `json:"ams_id"`
+	TrayID     int     `json:"tray_id"`
+	Slot       string  `json:"slot"`
+	PlaceID    *string `json:"place_id"`
+	PlaceName  *string `json:"place_name"`
+	PlaceCode  *string `json:"place_code"`
+	Material   string  `json:"material"`
+	ColourRGBA *string `json:"colour_rgba"`
+	RemainPct  *int    `json:"remain_pct"`
+	// TagRead says whether the report gave the tray a tag (its tag_uid or tray_uuid). A tray
+	// with none offers "Read the tag again" (#8758).
+	TagRead    bool        `json:"tag_read"`
 	FirstSeen  time.Time   `json:"first_seen_at"`
 	SeenAt     time.Time   `json:"seen_at"`
 	Candidates []Candidate `json:"candidates"`
@@ -76,7 +79,7 @@ func List(ctx context.Context, pool *pgxpool.Pool) (*Listing, error) {
 				ID: r.ID, PrinterID: r.PrinterID, Printer: r.Printer, AmsID: r.AmsID,
 				TrayID: r.TrayID, Slot: TrayLabel(r.AmsID, r.TrayID), PlaceID: r.PlaceID,
 				PlaceName: r.PlaceName, Material: r.Material, ColourRGBA: r.ColourRGBA,
-				RemainPct: r.RemainPct, FirstSeen: r.FirstSeen.UTC(), SeenAt: r.SeenAt.UTC(),
+				RemainPct: r.RemainPct, TagRead: r.TagRead, FirstSeen: r.FirstSeen.UTC(), SeenAt: r.SeenAt.UTC(),
 				Candidates: Rank(r, spools, keys, CandidateLimit),
 			}
 			if r.PlaceNo != nil {
@@ -96,7 +99,8 @@ func readRows(ctx context.Context, tx pgx.Tx) ([]Row, error) {
 	res, err := tx.Query(ctx, `
 		SELECT u.id::text, u.printer_id::text, p.name, u.ams_id, u.tray_id, u.material,
 		       u.colour_rgba, u.remain_pct, u.first_seen_at, u.seen_at,
-		       l.id::text, l.name, l.number
+		       l.id::text, l.name, l.number,
+		       (u.tag_uid IS NOT NULL OR u.tray_uuid IS NOT NULL)
 		FROM filament_unknown_trays u
 		JOIN printers p ON p.id = u.printer_id
 		LEFT JOIN filament_locations l ON l.printer_id = u.printer_id
@@ -111,7 +115,7 @@ func readRows(ctx context.Context, tx pgx.Tx) ([]Row, error) {
 		var r Row
 		if err := res.Scan(&r.ID, &r.PrinterID, &r.Printer, &r.AmsID, &r.TrayID, &r.Material,
 			&r.ColourRGBA, &r.RemainPct, &r.FirstSeen, &r.SeenAt, &r.PlaceID, &r.PlaceName,
-			&r.PlaceNo); err != nil {
+			&r.PlaceNo, &r.TagRead); err != nil {
 			return nil, err
 		}
 		rows = append(rows, r)

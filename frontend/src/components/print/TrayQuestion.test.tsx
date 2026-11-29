@@ -209,7 +209,7 @@ describe('TrayQuestion on the native path', () => {
     beforeEach(() => resetMockState())
 
     async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
       const field = screen.getByLabelText('Spool code')
       await user.clear(field)
       await user.type(field, `${code}{Enter}`)

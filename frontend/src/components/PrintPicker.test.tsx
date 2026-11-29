@@ -823,7 +823,7 @@ describe('PrintPicker', () => {
     const slot1 = slot1Radios().checked.value
     await user.click(screen.getByTestId('change-slot-2'))
     await user.click(screen.getByTestId('find-spool-2'))
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await user.type(screen.getByLabelText('Spool code'), 'S-19{Enter}')
     await user.click(await screen.findByRole('button', { name: 'Restore and use' }))
     await waitFor(() => expect(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-19')).toBeChecked())

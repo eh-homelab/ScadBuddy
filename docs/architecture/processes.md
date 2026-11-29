@@ -311,7 +311,8 @@ admit ScadBuddy's pods, the LAN's Gateway and, for `/github/webhook`, the SSO ho
 
 Core's area `unknown-trays` (`tools/go/core/internal/unknowntrays`; core serves it when
 `SCADBUDDY_CORE_AREAS` names it) has these routes. `GET /api/v1/filament/unknown-trays` lists the
-trays that a printer reports as loaded and no spool holds, with ranked candidates,
+trays that a printer reports as loaded and no spool holds, with ranked candidates and
+`tag_read` (the report gave the tray a tag UID or tray UUID, #8758),
 `POST …/{id}/resolve` links a spool to one, and `POST …/{id}/dismiss` deletes a row. All three
 are public routes behind the person-auth gate
 (`internal/auth`). The print worker's block read is `GET
