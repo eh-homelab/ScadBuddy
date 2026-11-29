@@ -17,6 +17,8 @@ export interface UnknownSpoolCandidate {
   place_id: string | null
   place_name: string | null
   colour_distance: number | null
+  /** The spool's effective empty weight (its insert's, else its type's), taken off a `reading_g` (#8760); null when none is known. */
+  empty_weight_g?: number | null
 }
 
 export interface UnknownSpoolTray {
@@ -51,9 +53,10 @@ export interface UnknownSpoolTrays {
   made_from_tags: TagMadeSpool[]
 }
 
-export type UnknownSpoolResolve =
-  | { spool_id: string; net_weight_g: number; seen_at: string }
-  | { code: string; net_weight_g: number; seen_at: string }
+/** The spool by id or by code, and the scale's reading of the whole spool (`reading_g`, #8760)
+ * or the filament left (`net_weight_g`). */
+export type UnknownSpoolResolve = ({ spool_id: string } | { code: string }) &
+  ({ reading_g: number } | { net_weight_g: number }) & { seen_at: string }
 
 export interface UnknownTrayResolved {
   id: string

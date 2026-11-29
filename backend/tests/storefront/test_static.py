@@ -14,15 +14,19 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 from starlette.applications import Starlette
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Mount
+from starlette.types import Scope
 
 from scadbuddy.storefront.app import create_app
+from scadbuddy.storefront.ratelimit import FALLBACK_MISSES, FallbackMisses
 from scadbuddy.storefront.static import (
     IMMUTABLE,
     REVALIDATE,
     STOREFRONT_CSP,
     TURNSTILE_CSP,
     TURNSTILE_ORIGIN,
+    MissingNames,
     StorefrontStatic,
 )
 from scadbuddy.storefront.upload_origin import ORIGIN_TTL, UploadOrigin, bare_origin
@@ -285,3 +289,111 @@ def test_the_edge_serves_the_page_after_its_routes(
         assert client.get("/api/store/v1/listings").json() == LISTINGS
         assert client.get("/draft").text == (dist / "storefront.html").read_text()
         assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
+
+
+OTHER_BUILD_CHUNK = "storefront-old999.js"
+
+
+def test_a_chunk_this_build_lacks_is_asked_of_the_other_builds(dist: Path) -> None:
+    """#8684: during a rollout the page may name the other build's chunk."""
+    asked: list[str] = []
+
+    async def other_build(name: str, scope: Scope) -> Response | None:
+        asked.append(name)
+        return PlainTextResponse("/* old */") if name == OTHER_BUILD_CHUNK else None
+
+    static = StorefrontStatic(dist, other_build=other_build)
+    client = TestClient(Starlette(routes=[Mount("/", app=static)]))
+    assert client.get(f"/assets/{STOREFRONT_CHUNK}").status_code == 200
+    assert client.get(f"/assets/{OTHER_BUILD_CHUNK}").text == "/* old */"
+    assert client.get("/assets/Gone-000000.js").status_code == 404
+    # Never asked: not one asset name, or not a read.
+    for path in ("/assets/.blob-sha256", "/assets/a/b.js"):
+        assert client.get(path).status_code == 404
+    assert client.post(f"/assets/{OTHER_BUILD_CHUNK}").status_code == 405
+    assert asked == [OTHER_BUILD_CHUNK, "Gone-000000.js"]
+
+
+def test_the_edge_relays_another_builds_chunk_from_the_api(
+    dist: Path,
+    edge_env: None,  # noqa: F811
+    crud_mock: respx.Router,  # noqa: F811
+) -> None:
+    refusal = crud_mock["other_build"].return_value
+    assert refusal is not None
+
+    def other_build(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(f"/{OTHER_BUILD_CHUNK}"):
+            return httpx.Response(
+                200, content=b"/* old */", headers={**CRUD, "Content-Type": "text/javascript"}
+            )
+        return refusal
+
+    crud_mock["other_build"].side_effect = other_build
+    app = create_app(load(frontend_dir=dist))
+    with TestClient(app, base_url="https://testserver", client=CLIENT) as client:
+        response = client.get(f"/assets/{OTHER_BUILD_CHUNK}")
+        assert response.status_code == 200
+        assert response.text == "/* old */"
+        assert response.headers["cache-control"] == IMMUTABLE
+        assert response.headers["content-type"].startswith("text/javascript")
+        # The API refuses a back-office chunk of any build: still the edge's 404.
+        assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
+        # Asked once: a refused name is remembered, so a guess costs the API one call.
+        asked = crud_mock["other_build"].call_count
+        assert client.get(f"/assets/{BACK_OFFICE_ONLY_CHUNK}").status_code == 404
+        assert crud_mock["other_build"].call_count == asked
+
+
+def test_a_client_scanning_names_gets_only_so_many_asks(
+    dist: Path,
+    edge_env: None,  # noqa: F811
+    crud_mock: respx.Router,  # noqa: F811
+) -> None:
+    app = create_app(load(frontend_dir=dist))
+    with TestClient(app, base_url="https://testserver", client=CLIENT) as client:
+        for n in range(FALLBACK_MISSES + 3):
+            assert client.get(f"/assets/Guess-{n:06d}.js").status_code == 404
+        assert crud_mock["other_build"].call_count == FALLBACK_MISSES
+
+
+def test_a_client_rotating_through_its_ipv6_allocation_shares_one_count() -> None:
+    misses = FallbackMisses()
+    calls = 0
+    for n in range(FALLBACK_MISSES + 3):
+        # A distinct /64 of one /48 each time, as a host rotating addresses would use.
+        address = f"2001:db8:7:{n:x}::1"
+        if misses.allowed(address):
+            calls += 1
+            misses.note(address)
+    assert calls == FALLBACK_MISSES
+    assert misses.allowed("2001:db8:8::1")
+
+
+def test_the_fallback_limit_counts_each_client_and_forgets_after_the_window() -> None:
+    now = 0.0
+    misses = FallbackMisses(limit=2, max_clients=2, clock=lambda: now)
+    for _ in range(2):
+        misses.note("203.0.113.1")
+    assert not misses.allowed("203.0.113.1")
+    assert misses.allowed("203.0.113.2")
+    misses.note("203.0.113.2")
+    # The table is full of live clients: a new one shares the overflow bucket.
+    misses.note("203.0.113.3")
+    misses.note("203.0.113.4")
+    assert not misses.allowed("203.0.113.5")
+    now = 61.0
+    assert misses.allowed("203.0.113.1")
+
+
+def test_a_refused_name_is_remembered_for_a_while_and_only_so_many() -> None:
+    now = 0.0
+    missing = MissingNames(ttl_s=10.0, size=2, clock=lambda: now)
+    missing.add("a.js")
+    assert "a.js" in missing
+    now = 10.0
+    assert "a.js" not in missing
+    for name in ("b.js", "c.js", "d.js"):
+        missing.add(name)
+    assert "b.js" not in missing
+    assert "c.js" in missing and "d.js" in missing

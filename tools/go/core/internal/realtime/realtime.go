@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -284,7 +285,14 @@ type session struct {
 	sub    *bus.Sub
 	mu     sync.Mutex
 	topics map[string]bool
-	checks chan bus.Value
+	// knownTasks is the tasks a device socket knows (taskFrameAllowed), under mu: the open
+	// tasks of its list reads and of its frames, and each task:<id> it follows. A task can stay
+	// known after it closes: a task:<id> topic knows its task in any state, and a list read that
+	// ran before a task's closing frame can add it back.
+	knownTasks map[string]bool
+	// knownFull is set once knownTasks was full (knowTask), under mu.
+	knownFull bool
+	checks    chan bus.Value
 	// link is the socket's ended span; tracer starts the spans of its later work.
 	link   trace.Link
 	tracer trace.Tracer
@@ -302,7 +310,8 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 	defer sub.Close()
 	// The socket's span ended when it was accepted. What the socket does later is traced
 	// apart, linked to that span, never as its child.
-	x := &session{s: s, c: c, who: who, sub: sub, topics: map[string]bool{}, checks: make(chan bus.Value, CheckQueue),
+	x := &session{s: s, c: c, who: who, sub: sub, topics: map[string]bool{}, knownTasks: map[string]bool{},
+		checks: make(chan bus.Value, CheckQueue),
 		link:   trace.LinkFromContext(ctx),
 		tracer: trace.SpanFromContext(ctx).TracerProvider().Tracer("github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime")}
 	ctx = trace.ContextWithSpan(ctx, nil)
@@ -420,6 +429,11 @@ func (x *session) pump(ctx context.Context) string {
 		if resync && !x.deviceLive(ctx) {
 			return "signed out"
 		}
+		if resync {
+			// The device reads its list again: frames for tasks opened in the lost events
+			// were not seen.
+			x.learnTasks(ctx, true)
+		}
 		if d != dropped {
 			dropped = d
 			x.s.Hub.Resynced(via, "overflow")
@@ -442,7 +456,7 @@ func (x *session) pump(ctx context.Context) string {
 			}
 		}
 		x.mu.Unlock()
-		if len(matched) > 0 {
+		if len(matched) > 0 && x.taskFrameAllowed(ctx, e) {
 			if x.c.text(frameOf(e, matched)) != nil {
 				return ""
 			}
@@ -553,7 +567,7 @@ func (x *session) frame(ctx context.Context, m message) error {
 		// (device.go); a person a device call's only when it
 		// owns the device or made the call (device.go). Each call topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
-		if kind == "subscribe" && t.Kind == 's' && callTopic.MatchString(t.Str) {
+		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || x.who.device != "" && taskTopic(t)) {
 			ok, seen := allowed[t.Str]
 			if !seen && len(allowed) < MaxCallTopics {
 				// Past the cap a topic is refused unread, and the map stays at the cap.
@@ -587,11 +601,21 @@ func (x *session) frame(ctx context.Context, m message) error {
 		if x.topics[t] || len(x.topics) < MaxTopics {
 			x.topics[t] = true
 			accepted = append(accepted, t)
+			// topicAllowed read that the device may read this task.
+			if id, ok := strings.CutPrefix(t, "task:"); ok && x.who.device != "" {
+				x.knowTask(ctx, id)
+			}
 		} else {
 			refused = append(refused, t)
 		}
 	}
 	x.mu.Unlock()
+	if slices.Contains(accepted, "tasks") {
+		// Read with the topic already followed and before the ack, so each task the device's
+		// list read shows is known, or its frame comes after (taskFrameAllowed). The ids are
+		// added: pump may have learned a task since the read.
+		x.learnTasks(ctx, false)
+	}
 	if len(accepted) > 0 {
 		ack := bus.Object("type", "subscribed", "topics", bus.Strings(accepted))
 		// Read with the topics already followed: any event after it is sent (#1039).

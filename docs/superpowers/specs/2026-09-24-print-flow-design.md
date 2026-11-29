@@ -186,9 +186,12 @@ spool for gets a `trays` question. Its `candidates` name rows of the answer's `s
   `CLOSE_COLOUR`, most filament first and empty last (`bambuddy/trays.py`
   `close_spools`, shared with the Bambuddy path's `unknown_trays`). A tray with none is
   not asked about, because it is a choice of its own already.
-- Shelf rows are never print choices. That is why they are not in `spools`, which
-  `suggest`, `check` and the resolver match a plan against. Their `spool_id` is
-  positional and valid within that one answer only. "Yes" links the row by its
+- The rows of `shelf` serve the tray questions. Since #8683 the same SB spools are print
+  choices too: `spools` lists them after the printer's trays, those in another printer
+  first, then the shelf (`bambuddy/trays.py` `other_options`), each under its SB number. A
+  run maps each to the tray of this printer that holds it at the start; with
+  `force_colour_match` on it waits for one no tray holds (below), and off it is refused
+  with a 422 that names the spool. "Yes" links the row by its
   `physical_spool_id`, else one of its `records` (`{provider, record_id}`), through
   `PUT /api/v1/printers/{id}/trays/{ams_id}/{tray_id}/spool` (`api/tray_spools.py`).
   That wrote `tray_spool_links` and nothing in any provider (the table was dropped in #6348; a tray link is a filament tray place now, #6262).
@@ -214,6 +217,21 @@ own 3MF parser produces:
   still send `force_colour_match: false`. The dialog's spool step shows it as "Wait for
   the right colour", remembered with the spools per model or library file
   (`ModelPrintChoices.force_colour_match`; none remembered reads as on).
+  A native (LAN) run honours the flag too (#8683; before it, a LAN run never read it). On,
+  a run whose chosen SB spool is in no tray of the printer, or whose planned tray no
+  longer holds the planned colour, succeeds queued (`PrintRunResult.lan_awaiting_spools`):
+  its `PrintLanSequence` reads the trays before each start (`lan_spools`), waits until a
+  tray holds each chosen spool, then maps that tray, so `ams_mapping` gets tray ids only.
+  The run strip (`LanRunControls`) and "Needs you" (`GET /filament/spools?awaited=true`)
+  say which spool to load and where it is; Stop ends the wait. Off, the run maps each slot
+  to the tray it planned, or is refused with a 422 that names a chosen spool in no tray.
+  At a start a slot takes only a tray that feeds the nozzle the slice prints it from (the
+  side the 3MF's `filament_map` states, `PlannedRun.nozzle_plan`); a same-colour fallback
+  does too. A spool or colour on the other side counts as not loaded: on, the run waits
+  and says "… into the left AMS"; off, the 422 names the side. With the Filament Track
+  Switch every tray counts. The run never slices again for the other side: a new slice
+  would change the file the check and an order's quote were made on (the owner's decision
+  of 2026-11-29 on #8683).
 - `required_filament_types`: the materials of the chosen spools.
 
 For the slice itself, a spool names its own preset (`slicer_filament`, e.g. `GFG00`),

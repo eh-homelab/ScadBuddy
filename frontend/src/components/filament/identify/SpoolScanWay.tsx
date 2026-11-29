@@ -136,8 +136,12 @@ export function SpoolScanWay({
 
   /** The phone's tag read: core read the whole tag (a Bambu tag's blocks too), so there is no unseen side. */
   async function phoneTag(result: TagReadResult, mine: number) {
+    // A read with no tag has no serial number: offer no new spool for it, as `take` does. Its records
+    // can still name a code (`open_code`), and that code still names its spool.
+    const uid = result.tag?.tag_uid ?? ''
+    if (!uid && result.next !== 'open_code') return take({ uid, records: [], result: { ...result, next: 'none' }, blocks: true, found: null }, mine)
     try {
-      take(await answerOf({ uid: result.tag?.tag_uid ?? '', records: [], result, blocks: true }, allowArchived, fromCode), mine)
+      take(await answerOf({ uid, records: [], result, blocks: true }, allowArchived, fromCode), mine)
     } catch (cause) {
       if (mounted.current && mine === reads.current) setTagSaid(`ScadBuddy could not look up the tag: ${reasonOf(cause, 'try the tag again')}.`)
     }

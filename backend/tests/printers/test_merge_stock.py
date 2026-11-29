@@ -30,7 +30,7 @@ from scadbuddy.printers.store import (
 from tests.conftest import PgPool
 from tests.printers.test_bambuddy_sync import FakeClient, FakePrinters, bambuddy, run
 from tests.support.order_stock import GoStock, InlineStarter
-from tests.support.printers import MERGED_BY
+from tests.support.printers import MERGED_BY, printer_stock_unit
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -47,22 +47,6 @@ def starter(printers: PrinterStore, go: GoStock) -> InlineStarter:
     started = InlineStarter(None, go, lambda: printers)
     printers.merges = started
     return started
-
-
-def _unit(pool: PgPool, printer_id: str) -> UUID:
-    """A stock unit that is the printer, written as Go writes it."""
-    with pool.connection() as conn:
-        item = conn.execute(
-            "INSERT INTO items (kind_id, name) VALUES ('printer', 'H2C') RETURNING id"
-        ).fetchone()
-        assert item is not None
-        unit = conn.execute(
-            "INSERT INTO stock_units (item_id, printer_id, cost_minor, origin, created_by)"
-            " VALUES (%s, %s, 0, 'manual', '{}') RETURNING id",
-            (item["id"], printer_id),
-        ).fetchone()
-    assert unit is not None
-    return UUID(str(unit["id"]))
 
 
 def _unit_printer(pool: PgPool, unit: UUID) -> str:
@@ -127,7 +111,7 @@ def test_a_merge_repoints_a_stock_unit_then_merges(
     printers: PrinterStore, starter: InlineStarter, go: GoStock, pg_pool: PgPool
 ) -> None:
     synthetic = printers.ensure_bambuddy(4, serial=None, name="H2C", model="H2C", by=MERGED_BY)
-    unit = _unit(pg_pool, synthetic.id)
+    unit = printer_stock_unit(pg_pool, synthetic.id)
     mine = printers.create(PrinterCreate(serial=SERIAL, name="Mine"))
 
     kept = printers.ensure_bambuddy(4, serial=SERIAL, name="H2C", model="H2C", by=MERGED_BY)
@@ -166,7 +150,7 @@ def test_the_merge_step_runs_again_while_stock_names_the_gone_printer(
     write added after the Repoint rolls the step back, and the workflow runs both again."""
     synthetic = printers.ensure_bambuddy(4, serial=None, name="H2C", model="H2C", by=MERGED_BY)
     mine = printers.create(PrinterCreate(serial=SERIAL, name="Mine"))
-    _unit(pg_pool, synthetic.id)
+    printer_stock_unit(pg_pool, synthetic.id)
     args = {"bambuddy_printer_id": 4, "serial": SERIAL, "name": "H2C", "model": "H2C"}
 
     step = printers.merge_commit(synthetic.id, mine.id, "ensure", args, MERGED_BY)
@@ -194,7 +178,7 @@ def test_another_pair_is_merge_changed_even_while_stock_names_the_gone_printer(
     does not move."""
     synthetic = printers.ensure_bambuddy(4, serial=None, name="H2C", model="H2C", by=MERGED_BY)
     printers.create(PrinterCreate(serial=SERIAL, name="Mine"))
-    _unit(pg_pool, synthetic.id)
+    printer_stock_unit(pg_pool, synthetic.id)
     args = {"bambuddy_printer_id": 4, "serial": SERIAL, "name": "H2C", "model": "H2C"}
 
     with pytest.raises(MergeChangedError):
@@ -222,7 +206,7 @@ class ConflictingGo(GoStock):
 
 def test_a_refused_merge_moves_stock_back(printers: PrinterStore, pg_pool: PgPool) -> None:
     synthetic = printers.ensure_bambuddy(4, serial=None, name="H2C", model="H2C", by=MERGED_BY)
-    unit = _unit(pg_pool, synthetic.id)
+    unit = printer_stock_unit(pg_pool, synthetic.id)
     mine = printers.create(PrinterCreate(serial=SERIAL, name="Mine"))
     go = ConflictingGo(pg_pool, mine.id)
     printers.merges = InlineStarter(None, go, lambda: printers)
@@ -250,7 +234,7 @@ async def test_the_sync_reports_merging(pg_pool: PgPool, go: GoStock) -> None:
     synthetic = store.ensure_bambuddy(1, serial=None, name="P1", model="H2C", by=MERGED_BY)
     printer = Printer.model_validate(bambuddy(1, SERIAL, ip=None))
     store.record_bambuddy_view(synthetic.id, printer_view(printer, datetime.now(UTC)))
-    _unit(pg_pool, synthetic.id)
+    printer_stock_unit(pg_pool, synthetic.id)
     holder = store.create(PrinterCreate(serial=SERIAL, name="Mine", model="H2C"))
 
     result = await run(FakePrinters(store), FakeClient([bambuddy(1, SERIAL, ip=None)]))

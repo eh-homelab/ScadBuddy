@@ -312,8 +312,9 @@ def mesh_kinds(state: AppState, library: NativeReads = no_native) -> list[Operat
             record = await to_thread_to_end(create, created)
         except ModelExistsError:
             # The check found no model of the slug. One made since from this same source,
-            # name and compiled text is this operation's earlier attempt, which then
-            # failed before its answer (#8473): it is the answer.
+            # name and compiled text is the answer (#8473): this operation's earlier
+            # attempt, which then failed before its answer, or an identical create by
+            # another operation. Either way it is the model this request asks for.
             made = await asyncio.to_thread(made_from, request["slug"], source, meta.name, text)
             if made is None:
                 raise ApiError(
@@ -324,7 +325,8 @@ def mesh_kinds(state: AppState, library: NativeReads = no_native) -> list[Operat
 
     def made_from(slug: str, source: SceneSource, name: str, text: str) -> ModelRecord | None:
         """The model ``slug`` when its source, name and ``model.scad`` are these: the one
-        a create of them made. None for another model, or one edited since."""
+        a create of them made, by this operation or by an identical one. None for another
+        model, or one edited since."""
         try:
             record = state.catalogue.record(slug)
             current = state.paths.model_source(slug).read_text(encoding="utf-8")

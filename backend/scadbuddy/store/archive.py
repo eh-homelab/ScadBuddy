@@ -52,13 +52,13 @@ def pack_dir_to(directory: Path, out: BinaryIO) -> None:
 
 
 @contextlib.asynccontextmanager
-async def staged_pack(directory: Path) -> AsyncIterator[BinaryIO]:
-    """``directory`` packed (:func:`pack_dir_to`) into an unnamed file beside it, open at
-    its start, for a put to hash and upload a chunk at a time (#503): a piece of any
+async def staged_pack(directory: Path, *, stage_dir: Path | None = None) -> AsyncIterator[BinaryIO]:
+    """``directory`` packed (:func:`pack_dir_to`) into an unnamed file beside it, or in
+    ``stage_dir`` when the directory's parent may not be writable (an image's bundle), open
+    at its start, for a put to hash and upload a chunk at a time (#503): a piece of any
     size costs the put a chunk of memory, not the piece."""
-    with await asyncio.to_thread(
-        lambda: tempfile.TemporaryFile("w+b", dir=directory.parent)
-    ) as out:
+    where = directory.parent if stage_dir is None else stage_dir
+    with await asyncio.to_thread(lambda: tempfile.TemporaryFile("w+b", dir=where)) as out:
         await asyncio.to_thread(pack_dir_to, directory, out)
         out.seek(0)
         yield out

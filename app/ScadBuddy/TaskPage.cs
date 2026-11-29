@@ -36,6 +36,7 @@ sealed class TaskPage : ContentPage
 		foreach (var field in fields)
 		{
 			var control = TaskControl.For(field, task.Id, this);
+			control.Matched += async (matched, sent) => await AutoSend(matched, sent);
 			controls.Add(control);
 			stack.Add(control);
 		}
@@ -136,7 +137,20 @@ sealed class TaskPage : ContentPage
 		if (Navigation.NavigationStack.Contains(this)) await Navigation.PopAsync();
 	}
 
-	async Task Send()
+	/// <summary>
+	/// #8787 — a read or a photo matched its field: the answer sends by itself when every
+	/// required field is filled and the field does not opt out (<see cref="TaskForm.AutoSends"/>).
+	/// It takes the same route, key and replies as a tap on Send.
+	/// </summary>
+	async Task AutoSend(TaskControl matched, string sent)
+	{
+		if (sending || closed) return;
+		var values = controls.ToDictionary(c => c.Field.Name, c => c.Value);
+		if (!TaskForm.AutoSends(fields, values, matched.Field) || controls.Any(c => c.LocalProblem is not null)) return;
+		await Send(sent);
+	}
+
+	async Task Send(string? sent = null)
 	{
 		if (sending || closed) return;
 		var values = controls.ToDictionary(c => c.Field.Name, c => c.Value);
@@ -161,7 +175,7 @@ sealed class TaskPage : ContentPage
 			switch (result.Status)
 			{
 				case 200 or 202:
-					NfcBridge.Notify("Sent");
+					NfcBridge.Notify(sent ?? "Sent");
 					await Close(null);
 					return;
 				case 409 or 404:

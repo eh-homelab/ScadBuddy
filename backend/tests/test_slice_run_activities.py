@@ -8,7 +8,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, BinaryIO, cast
@@ -321,14 +321,16 @@ async def test_a_native_sliced_upload_left_unanswered_is_taken(tmp_path: Path) -
             assert folder_id == NATIVE_ID_BASE + 3
             # Made after the attempt was scheduled (the environment's is the epoch), but
             # `older`: newest by id, yet older than the run, so never taken (re-review N-a).
-            made = datetime(2026, 10, 19)
+            made = datetime(2026, 10, 19, tzinfo=UTC)
             rows = [
                 SimpleNamespace(id=i, filename=name, file_size=6, created_at=made)
                 for i in (recorded, other, left)
             ]
             return [
                 *rows,
-                SimpleNamespace(id=older, filename=name, file_size=6, created_at=datetime(1, 1, 1)),
+                SimpleNamespace(
+                    id=older, filename=name, file_size=6, created_at=datetime(1, 1, 1, tzinfo=UTC)
+                ),
             ]
 
         async def library_file(self, file_id: int) -> Any:

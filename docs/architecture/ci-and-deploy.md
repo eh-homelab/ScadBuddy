@@ -97,8 +97,8 @@ sequenceDiagram
    build labels, so its digest moves with every build. When the new image's hash equals the
    pinned image's, the deploy keeps that file's pins with a notice, and no recorder or edge
    pod restarts. Before that, each of the 21 deploys from 22:00 to 06:20 UTC on 2026-11-26/27
-   restarted them (measured on prod, #8191). The deploy never moves the camera relay: a relay restart is a gap of
-   about 10 to 30 s in every printer's recording, so its pin in `camera-relay.yaml` moves by
+   restarted them (measured on prod, #8191). The deploy never moves the camera relay: a restart of the relay that
+   leads moves its lease and cuts every printer's recording briefly (#8717), so its pin in `camera-relay.yaml` moves by
    hand, in a reviewed clusters PR, when its code or MediaMTX changes (camera spec §6.1).
    The final check accepts any relay pin in that file and in no other. Where clusters keeps a
    copy of `deploy/grafana`, it replaces that copy with the files at the deployed revision

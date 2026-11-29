@@ -404,6 +404,7 @@ export type TrayPlace = Schemas['TrayPlace']
 export type PrintProgress = Schemas['PrintProgress']
 /** #4942, #4939 — a native run's prints still to start, and its controls. */
 export type LanRunControl = Schemas['LanRunControl']
+export type AwaitedSpool = Schemas['AwaitedSpool']
 /** #977 — what each printer is doing now, whoever started it. */
 export type PrintersNow = Schemas['PrintersNow']
 /** #2351 — Bambuddy's print queue and the farm's totals, read through `/farm`. Each item

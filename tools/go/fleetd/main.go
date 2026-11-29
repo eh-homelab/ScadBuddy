@@ -111,7 +111,8 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
-<config dir>/sessions: only the rows that changed, and all of them every --refresh.
+<config dir>/sessions: only the rows that changed, and all of them every --refresh
+(except a row core refused with 422, which waits until it changes).
 run also replaces itself with the newest signed fleetd release, checked every
 --update-interval, and restarts in place, unless --no-update is given or this is a dev build.
 run also reads each live session's transcript for credential events and sends them to
@@ -127,7 +128,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
 		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings → Access tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
-		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every row again, changed or not")
+		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every row again, changed or not (a row core refused with 422 waits until it changes)")
 		set.StringVar(&cfg.Telemetry.Endpoint, "otel-endpoint", "", "OTLP/HTTP collector base URL for traces, metrics and logs (default $OTEL_EXPORTER_OTLP_ENDPOINT, else "+telemetryDefaultEndpoint+")")
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
 		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")

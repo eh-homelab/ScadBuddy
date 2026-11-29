@@ -144,6 +144,69 @@ func TestUnknownMachineRegistersAgain(t *testing.T) {
 	}
 }
 
+// #8804: core refuses the machine on the re-register path. That 422 is the machine's, so the
+// session is not held back as refused: the scan stops, and the next one registers the machine
+// and sends the session.
+func TestARefusedReRegisterIsNotTheSessionsRefusal(t *testing.T) {
+	reg := &fakeRegistry{}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	var refused int
+	r.logRefused = func(string, error) { refused++ }
+	_ = r.Report(context.Background(), rows("busy"))
+	reg.take()
+
+	machine := &registry.ProblemError{Status: 422, Detail: "hostname too long"}
+	reg.sessionErr = []error{registry.ErrUnknownMachine}
+	reg.machineErr = []error{machine}
+	if err := r.Report(context.Background(), rows("idle")); !errors.Is(err, machine) {
+		t.Fatalf("err %v, want the machine's refusal", err)
+	}
+	if got := reg.take(); len(got) != 2 || got[0].kind != "session" || got[1].kind != "machine" {
+		t.Fatalf("%+v, want session then machine", got)
+	}
+	if len(r.refused) != 0 || refused != 0 {
+		t.Fatalf("refused %v (logged %d), want the session not held back", r.refused, refused)
+	}
+
+	if err := r.Report(context.Background(), rows("idle")); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.take()
+	if len(got) != 2 || got[0].kind != "machine" || got[1].kind != "session" || got[1].status != "idle" {
+		t.Fatalf("%+v, want machine then the idle session", got)
+	}
+}
+
+// #8885: a re-register that fails for a reason other than a 422 (here a 503) stops the scan
+// too, as a failed machine send does: the next row waits for the next scan, which registers
+// the machine and sends both rows.
+func TestATransientReRegisterFailureStopsTheScan(t *testing.T) {
+	reg := &fakeRegistry{}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	_ = r.Report(context.Background(), rows("busy", "busy"))
+	reg.take()
+
+	down := &registry.ProblemError{Status: 503}
+	reg.sessionErr = []error{registry.ErrUnknownMachine}
+	reg.machineErr = []error{down}
+	if err := r.Report(context.Background(), rows("idle", "idle")); !errors.Is(err, down) {
+		t.Fatalf("err %v, want the machine's 503", err)
+	}
+	if got := reg.take(); len(got) != 2 || got[0].kind != "session" || got[1].kind != "machine" {
+		t.Fatalf("%+v, want one session, then the machine, and no second row", got)
+	}
+
+	if err := r.Report(context.Background(), rows("idle", "idle")); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.take()
+	if len(got) != 3 || got[0].kind != "machine" || got[1].kind != "session" || got[2].kind != "session" {
+		t.Fatalf("%+v, want the machine, then both rows", got)
+	}
+}
+
 func TestRouteMissingBacksOff(t *testing.T) {
 	reg := &fakeRegistry{machineErr: []error{registry.ErrRouteMissing, registry.ErrRouteMissing}}
 	c := &clock{time.Unix(1_800_000_000, 0)}
@@ -170,5 +233,68 @@ func TestRouteMissingBacksOff(t *testing.T) {
 	}
 	if got := reg.take(); len(got) != 3 {
 		t.Fatalf("%+v", got)
+	}
+}
+
+func TestARefusedRowWaitsUntilItChanges(t *testing.T) {
+	refused := &registry.ProblemError{Status: 422, Detail: "String should have at most 40 characters"}
+	reg := &fakeRegistry{sessionErr: []error{refused}}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	var logged []string
+	r.logRefused = func(session string, reason error) {
+		if !errors.Is(reason, refused) {
+			t.Errorf("logged %v, want the 422", reason)
+		}
+		logged = append(logged, session)
+	}
+	id := rows("busy")[0].SessionID
+
+	if err := r.Report(context.Background(), rows("busy")); !errors.Is(err, refused) {
+		t.Fatalf("the refusal was not reported: %v", err)
+	}
+	reg.take()
+	// The same row, at each scan and past the refresh: never sent again, logged once.
+	for _, step := range []time.Duration{10 * time.Second, 10 * time.Second, 6 * time.Minute} {
+		c.t = c.t.Add(step)
+		if err := r.Report(context.Background(), rows("busy")); err != nil {
+			t.Fatal(err)
+		}
+		for _, got := range reg.take() {
+			if got.kind == "session" {
+				t.Fatalf("the refused row was sent again after %v", step)
+			}
+		}
+	}
+	if len(logged) != 1 || logged[0] != id {
+		t.Fatalf("logged %v, want %s once", logged, id)
+	}
+	// The row changes: it is sent, and once sent it is no longer held back.
+	c.t = c.t.Add(10 * time.Second)
+	if err := r.Report(context.Background(), rows("idle")); err != nil {
+		t.Fatal(err)
+	}
+	if got := reg.take(); len(got) != 1 || got[0].status != "idle" {
+		t.Fatalf("the changed row: %+v", got)
+	}
+	if len(r.refused) != 0 {
+		t.Fatalf("still held back: %+v", r.refused)
+	}
+}
+
+func TestARefusedSessionThatGoesIsForgotten(t *testing.T) {
+	reg := &fakeRegistry{sessionErr: []error{&registry.ProblemError{Status: 422}}}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	r.logRefused = func(string, error) {}
+	_ = r.Report(context.Background(), rows("busy"))
+	_ = r.Report(context.Background(), nil)
+	if len(r.refused) != 0 {
+		t.Fatalf("a gone session is still held back: %+v", r.refused)
+	}
+	reg.take()
+	_ = r.Report(context.Background(), rows("busy"))
+	if got := reg.take(); len(got) != 1 || got[0].kind != "session" {
+		t.Fatalf("the session that came back: %+v", got)
 	}
 }

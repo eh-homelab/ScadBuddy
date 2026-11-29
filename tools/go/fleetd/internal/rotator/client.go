@@ -61,6 +61,11 @@ type EventBody struct {
 	// HoldsSHA256 is the SHA-256 of the refresh token in the dir: a shared use's permanent
 	// failure disables the row only from the stored login (else 409 stale-copy).
 	HoldsSHA256 string `json:"holds_sha256,omitempty"`
+	// ConfigDir is the dir whose transcript has the entry, as POST /leases names it: core
+	// applies a lease's or a shared use's rules by what that dir holds (#8611). Without it,
+	// core applies the shared rules to a machine with any shared use of the row. A held failure
+	// from a state file written before this field has none and is sent without it.
+	ConfigDir string `json:"config_dir,omitempty"`
 }
 
 // RotationBody is POST /rotations's body.
@@ -234,14 +239,33 @@ func (c *HTTPCore) Release(ctx context.Context, h Held) error {
 	return c.Client.Call(ctx, http.MethodDelete, leasePath(h.CredentialID)+"?"+q.Encode(), nil, nil)
 }
 
-// Event records one transcript event.
+// Event records one transcript event. A core that takes no config_dir yet (before #8611)
+// refuses it with a 422 that names the field; the event is then sent again without it.
 func (c *HTTPCore) Event(ctx context.Context, e EventBody) (bool, error) {
 	e.MachineID = c.MachineID
 	var out struct {
 		Duplicate bool `json:"duplicate"`
 	}
 	err := c.Client.Call(ctx, http.MethodPost, "/events", e, &out)
+	if e.ConfigDir != "" && refusesField(err, "config_dir") {
+		e.ConfigDir = ""
+		err = c.Client.Call(ctx, http.MethodPost, "/events", e, &out)
+	}
 	return out.Duplicate, err
+}
+
+// refusesField tells whether err is a 422 that names the body's field name.
+func refusesField(err error, name string) bool {
+	var pe *registry.ProblemError
+	if !errors.As(err, &pe) || pe.Status != http.StatusUnprocessableEntity {
+		return false
+	}
+	for _, is := range pe.Issues {
+		if len(is.Loc) == 2 && is.Loc[0] == "body" && is.Loc[1] == name {
+			return true
+		}
+	}
+	return false
 }
 
 // Rotation records one rotation.

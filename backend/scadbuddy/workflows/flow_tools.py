@@ -285,7 +285,9 @@ async def prompt(
     code; `expects` `{"kinds": ["spool"], "codes": ["S-3"]}` limits it), `photo` or `file`
     (a string, an attachment's id), `entity` (a string, with `kind` of `library_file`,
     `location` or `spool`), `weight` (a number, in grams) and `confirm` (a boolean). A
-    `context` item with one key may be a block: `entity` (`"<kind>:<ref>"`), `text`,
+    scan, entity or photo field sends the answer by itself after a read that matches, once
+    every required field is filled; `"x-sb-autosubmit": false` on the property waits for
+    Send (#8787). A `context` item with one key may be a block: `entity` (`"<kind>:<ref>"`), `text`,
     `image` (`{entity, attachment_id}`), `table` (`{columns, rows}`), `checklist` (a list
     of texts) or `expect` (`{weight_g, tolerance_g}`). A widget on a type it does not fit,
     or a malformed block, raises ValueError."""

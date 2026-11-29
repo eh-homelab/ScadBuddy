@@ -122,6 +122,34 @@ class LanQueued(BaseModel):
     place: int | None = None
 
 
+class AwaitedSpool(BaseModel):
+    """A spool a native run waits for before it starts (#8683): the plan's
+    ``force_colour_match`` is on, and no tray of the printer holds the spool chosen for
+    ``slot_id`` (an SB spool, ``sb_number``), or the tray chosen no longer holds the
+    material and colour planned (``sb_number`` ``None``). The run starts once a tray of
+    the printer that feeds the slot's nozzle (``side``) holds it, and maps that tray."""
+
+    slot_id: int
+    sb_number: int | None = None
+    #: What to load, as a person reads it: "S-12 Bambu Lab PLA Basic Red", or the
+    #: planned tray's "PLA red".
+    label: str
+    #: Where the spool is stored now (its place's name), when it is on a shelf.
+    storage_location: str | None = None
+    #: The other printer whose tray holds it now, when one does.
+    loaded_in: str | None = None
+    #: The nozzle the slice prints the slot from, when a tray on the other side cannot
+    #: feed it: a dual-nozzle printer without the Filament Track Switch (#8683, the
+    #: owner's decision of 2026-11-29). The spool must go into that side's AMS.
+    side: Literal["L", "R"] | None = None
+    #: When the run first waited for this slot (the workflow's clock): Needs you orders
+    #: its entries by it.
+    since: datetime | None = None
+    #: The printer's trays could not be read, so whether they hold the spool is not known:
+    #: the run reads them again and asks no one to load it.
+    unread: bool = False
+
+
 def busy_with(
     report: dict[str, Any], received_at: datetime, *, plate_clear: bool
 ) -> LanQueued | None:

@@ -21,6 +21,8 @@ BlobKind = Literal[
     "output",
     "tag_dump",
     "scan_image",
+    # #8684: one deployed build's hashed frontend assets (`store/frontend_assets.py`).
+    "frontend",
     #: fleetd's session files (#8612): a transcript chunk and a whole file, which core stores
     #: at readable keys, one prefix per session (`fleet/sessions/<session>/…`), never
     #: content keys, and which no sweep collects (`tools/go/core/internal/fleet/files.go`).
@@ -61,7 +63,8 @@ def blob_digest(data: BlobData) -> tuple[str, int]:
 #: (#7958, a service's upload through core's area `blobs`, `tools/go/core/internal/blobstore`)
 #: and a code scan's photo (#8155, held `(code_scan, <scan id>)` by core's
 #: `tools/go/core/internal/scan` until the scan is deleted; a paired device's upload of
-#: either kind is held `(device_call, <call id>)` by `tools/go/core/internal/devices`, #8244)
+#: either kind is held `(device_call, <call id>)` by `tools/go/core/internal/devices`, #8244,
+#: until the call's retention deletes the call, #8251)
 #: and a payment webhook delivery's sealed body and headers (#8675, held
 #: `(payment_webhook_delivery, <delivery id>)` until the retention prune deletes its row)
 #: by `blob_refs` and grace.

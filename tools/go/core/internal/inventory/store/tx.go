@@ -88,11 +88,22 @@ func ReadActor(raw []byte) (Actor, error) {
 // publish, then keeps the order of core/pg_events.py ("Lock order"), and the history
 // triggers name actor. A bad actor is ErrBadActor, and nothing runs.
 func Tx(ctx context.Context, pool *pgxpool.Pool, actor Actor, fn func(pgx.Tx) error) error {
+	return txAfter(ctx, pool, actor, nil, fn)
+}
+
+// txAfter is Tx with first, when it is not nil, run before the event log's lock: Write
+// takes its key's lock there (#8834).
+func txAfter(ctx context.Context, pool *pgxpool.Pool, actor Actor, first, fn func(pgx.Tx) error) error {
 	actor, err := ReadActor(actor)
 	if err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if first != nil {
+			if err := first(tx); err != nil {
+				return err
+			}
+		}
 		if err := bus.HoldLog(ctx, tx); err != nil {
 			return err
 		}

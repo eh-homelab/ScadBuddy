@@ -16,6 +16,7 @@ from scadbuddy.library.fonts import FontService
 from scadbuddy.library.history import ModelHistory
 from scadbuddy.library.settings_store import RenderStoreSettings
 from scadbuddy.store import BlobStore
+from scadbuddy.store.api_uploads import ApiUploads
 from scadbuddy.store.assets import RemoteAssets
 from scadbuddy.store.backends import RECOVER_LOCAL_SQL as RECOVER_LOCAL_SQL
 from scadbuddy.store.backends import RemoteBackend, build_backend
@@ -78,6 +79,7 @@ def build_store(
     downloads_dir: Path | None = None,
     downloads_private: bool = False,
     drop_asset_copy: Callable[[str], bool] | None = None,
+    uploads: ApiUploads | None = None,
 ) -> StoreBundle:
     """``downloads_dir`` is where this process keeps whole Bambuddy downloads (#2788),
     None for none: the API passes its default, a worker only one it is set (README).
@@ -94,7 +96,8 @@ def build_store(
     `RemoteAssetRows.drop_copy`, None on the API (`RemoteAssets`). ``pool`` is None on the
     render worker, which holds no database. The piece cache of a remote store is under
     ``config.blob_cache_dir`` when set (#7318), else the data volume's ``blobs/``, which on
-    ``local`` is the store itself and never moves."""
+    ``local`` is the store itself and never moves. ``uploads`` is the render worker's
+    upload through core's area blobs (#8584, `build_backend`), None on the API."""
     local = LocalBlobStore(paths.blobs)
     spool_root = config.spool_dir or paths.cache
     downloads = (
@@ -110,7 +113,7 @@ def build_store(
     )
     if backend == "local":
         return StoreBundle("local", local, None, None, None, None, source, downloads=downloads)
-    remote = build_backend(backend, current, source, pool, index)
+    remote = build_backend(backend, current, source, pool, index, uploads)
     content = ContentStore(
         remote,
         index,

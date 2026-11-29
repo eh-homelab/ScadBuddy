@@ -9,6 +9,7 @@ import {
   type Span,
 } from '@opentelemetry/api'
 import { ApiError } from '../api/client'
+import { TRACER_NAME } from './tracerName'
 
 /**
  * The browser's spans (tracing spec 2026-10-01 §5.3). This module is in the entry
@@ -16,7 +17,7 @@ import { ApiError } from '../api/client'
  * (`./tracing.ts`) registers a provider, every span here is the API's no-op one, so
  * an action started before it loads is simply not traced.
  */
-export const TRACER_NAME = 'scadbuddy-web'
+export { TRACER_NAME }
 
 /** Runs `call` with the action's span as the active one, so a `fetch` it starts is its child. */
 export type Within = <R>(call: () => R) => R

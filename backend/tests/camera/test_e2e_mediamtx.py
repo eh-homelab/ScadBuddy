@@ -576,3 +576,93 @@ async def test_edge_serves_hls_on_demand_from_the_relay(
     assert output, "edge wrote nothing: the check would prove nothing"
     assert READ_PASS not in output, "edge.log holds the relay read password"
     assert EDGE_PASS not in output, "edge.log holds the edge read password"
+
+
+async def _ffmpeg_reads(media: Media, url: str, frames: int) -> tuple[int, str]:
+    """ffmpeg reads ``frames`` video frames of ``url`` over RTSP/TCP: its exit code and
+    stderr."""
+    read = await asyncio.create_subprocess_exec(
+        str(media.ffmpeg),
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-rtsp_transport",
+        "tcp",
+        "-i",
+        url,
+        "-frames:v",
+        str(frames),
+        "-f",
+        "null",
+        "-",
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    _, err = await asyncio.wait_for(read.communicate(), 30)
+    assert read.returncode is not None
+    return read.returncode, err.decode(errors="replace")
+
+
+async def test_a_standby_relay_serves_the_leaders_stream_on_demand(
+    tmp_path: Path, spawn: Spawn, media: Media, pg_pool: PgPool, printers: PrinterStore
+) -> None:
+    """A second relay (#8717) holds no printer path: its one regex path reads the leader's
+    path of the same printer id on demand, with the relay read user. So a reader that the
+    Service sends to it gets the leader's stream, and the printer sees one session."""
+    printer_id = make_printer(printers, pg_pool)
+    crud = StoreCrud(CameraStore(pg_pool, printers))
+    printer_rtsp, _ = await publishing(tmp_path, spawn, media)
+
+    async with AsyncExitStack() as stack:
+        leader = await stack.enter_async_context(
+            relaying(tmp_path, spawn, media, crud, printer_rtsp)
+        )
+        await until(
+            "the leader's pull of the printer", lambda: path_ready(leader.api, printer_id), 30
+        )
+        _, standby_mtx, standby_ports = await start_mediamtx(
+            spawn,
+            tmp_path,
+            media,
+            "standby",
+            DEPLOY / "mediamtx-relay.yml",
+            ("MTX_APIADDRESS", "MTX_METRICSADDRESS", "MTX_RTSPADDRESS"),
+            {
+                "MTX_AUTHINTERNALUSERS_0_USER": READ_USER,
+                "MTX_AUTHINTERNALUSERS_0_PASS": READ_PASS,
+            },
+        )
+        stack.push_async_callback(standby_mtx.aclose)
+        standby_client = crud.client("camera-relay")
+        stack.push_async_callback(standby_client.aclose)
+        standby = relay_module.Relay(
+            standby_client,
+            standby_mtx,
+            leading=False,
+            # The leader's own port: `leader_source` names 8554, which a test cannot bind.
+            leader_source=lambda address: (
+                f"rtsp://{READ_USER}:{READ_PASS}@{address}:{leader.rtsp}/$G1"
+            ),
+        )
+        stack.push_async_callback(standby.aclose)
+        await standby.follow("127.0.0.1")
+        assert standby.ready()
+        assert set(await standby_mtx.paths()) == {relay_module.STANDBY_PATH}
+        standby_api = f"http://127.0.0.1:{standby_ports['MTX_APIADDRESS']}"
+        # On demand: no reader, no pull of the leader.
+        assert await readers(leader.api, printer_id) == 0
+
+        url = f"rtsp://{READ_USER}:{READ_PASS}@127.0.0.1:{standby_ports['MTX_RTSPADDRESS']}"
+        code, err = await _ffmpeg_reads(media, f"{url}/{printer_id}", 10)
+        assert code == 0, err
+        # The standby pulled the leader's path, by its regex path.
+        item = await runtime(standby_api, printer_id)
+        assert item is not None and item["confName"] == relay_module.STANDBY_PATH
+        # An id the leader does not serve is no stream.
+        code, _ = await _ffmpeg_reads(media, f"{url}/5d0c8f1e-0000-4000-8000-0000000071bb", 1)
+        assert code != 0
+
+    output = (tmp_path / "standby.log").read_text(errors="replace")
+    assert output, "standby wrote nothing: the check would prove nothing"
+    assert READ_PASS not in output, "standby.log holds the relay read password"

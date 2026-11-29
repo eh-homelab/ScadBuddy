@@ -26,10 +26,15 @@ type Listed struct {
 	Capabilities []string   `json:"capabilities"`
 	CreatedAt    crud.Time  `json:"created_at"`
 	LastSeenAt   *crud.Time `json:"last_seen_at"`
-	Online       bool       `json:"online"`
-	// InFront says whether the app said it was in front in the last OnlineWindow (front_at):
-	// whether a call may go to it now. A phone online but not in front is listening behind.
-	InFront   bool       `json:"in_front"`
+	// Online says whether the device made a request in the last OnlineWindow (last_seen_at)
+	// with a live token, in front or behind.
+	Online bool `json:"online"`
+	// InFront says whether the device is online and the app said it was in front in the last
+	// OnlineWindow (front_at). A phone online but not in front is listening behind.
+	InFront bool `json:"in_front"`
+	// Callable says whether a call to the device would go through now: the call route's own
+	// rule (Store.callable), so a device not callable gets 409 offline (#8772).
+	Callable  bool       `json:"callable"`
 	ExpiresAt *crud.Time `json:"expires_at"`
 	HardCapAt *crud.Time `json:"hard_cap_at"`
 	// TasksEnabled and Places are the device's flow questions switch and the task places it
@@ -79,6 +84,7 @@ func (s *Store) listed(r *http.Request, who, id string) (any, error) {
 			crud.TimeOf(expires), crud.TimeOf(hardCap)
 		l.Online = expires != nil && s.online(seen)
 		l.InFront = l.Online && s.online(front)
+		l.Callable = s.callable(front)
 		l.Capabilities, l.Places = slices.Clone(l.Capabilities), slices.Clone(l.Places)
 		if l.Places == nil {
 			l.Places = []string{}

@@ -35,7 +35,7 @@ import re
 import zipfile
 from collections.abc import Sequence
 from contextlib import aclosing
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Literal, Self
 
@@ -179,7 +179,7 @@ def _newest_first(row: LibraryListRow) -> tuple[bool, datetime]:
     """A library row's sort key with ``reverse=True``: newest first, a row with no
     ``created_at`` after every dated one (#5979)."""
     created = row.created_at
-    return (created is not None, created or datetime.min)
+    return (created is not None, created or datetime.min.replace(tzinfo=UTC))
 
 
 async def _library_sources(client: BambuddyClient, archive: ArchiveDetail) -> list[FoundSource]:

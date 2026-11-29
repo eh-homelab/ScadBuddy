@@ -14,7 +14,10 @@ export interface Device {
   capabilities: string[]
   created_at: string
   last_seen_at: string | null
+  /** A request in the last 75 s: the socket is up, the app in front or behind. */
   online: boolean
+  /** #8772: whether a call would go through now (core's call rule); false is 409 `offline`. */
+  callable: boolean
   expires_at: string | null
   hard_cap_at: string | null
   /** Fields #8624 adds; device_list passes every field through as core answers it. */

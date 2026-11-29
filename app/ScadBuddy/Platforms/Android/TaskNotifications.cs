@@ -15,6 +15,8 @@ namespace ScadBuddy;
 static class TaskNotifications
 {
 	public const string QuestionsChannel = "questions";
+	/// <summary>The logo's orange (frontend/public/logo.svg), the small icon's tint.</summary>
+	static readonly int LogoOrange = Android.Graphics.Color.ParseColor("#F97316");
 	public const string ListeningChannel = "listening";
 	/// <summary>The extra a tap's intent carries: the task to open.</summary>
 	public const string TaskExtra = "task_id";
@@ -42,7 +44,8 @@ static class TaskNotifications
 	/// <summary>The service's own notification.</summary>
 	public static Notification Listening(Context context) =>
 		new Notification.Builder(context, ListeningChannel)
-			.SetSmallIcon(Android.Resource.Drawable.StatNotifySync)
+			.SetSmallIcon(Resource.Drawable.ic_stat_scadbuddy)
+			.SetColor(LogoOrange)
 			.SetContentTitle("ScadBuddy is listening for questions")
 			.SetContentIntent(Open(context, null))
 			.SetOngoing(true)
@@ -71,11 +74,13 @@ static class TaskNotifications
 			return;
 		}
 		var publicVersion = new Notification.Builder(context, QuestionsChannel)
-			.SetSmallIcon(Android.Resource.Drawable.StatNotifyChat)
+			.SetSmallIcon(Resource.Drawable.ic_stat_scadbuddy)
+			.SetColor(LogoOrange)
 			.SetContentTitle("ScadBuddy: Question for you")
 			.Build();
 		var builder = new Notification.Builder(context, QuestionsChannel)
-			.SetSmallIcon(Android.Resource.Drawable.StatNotifyChat)
+			.SetSmallIcon(Resource.Drawable.ic_stat_scadbuddy)
+			.SetColor(LogoOrange)
 			.SetContentTitle(task.Title)
 			.SetContentIntent(Open(context, task.Id))
 			.SetAutoCancel(true)

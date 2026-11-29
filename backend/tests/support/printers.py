@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import psycopg
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.orders.models import Actor
 from scadbuddy.printers.component import PRINTERS, Printers
+from tests.conftest import PgPool
 
 #: Who a test's printer merge is by (#6949: a merge names its actor).
 MERGED_BY = Actor(kind="browser")
@@ -36,3 +39,19 @@ def linked_printer(client: TestClient, bambuddy_id: int) -> str:
         bambuddy_id, serial=None, name=f"Printer {bambuddy_id}", model=None, by=MERGED_BY
     )
     return row.id
+
+
+def printer_stock_unit(pool: PgPool, printer_id: str) -> UUID:
+    """A stock unit that is the printer, written as Go writes it."""
+    with pool.connection() as conn:
+        item = conn.execute(
+            "INSERT INTO items (kind_id, name) VALUES ('printer', 'H2C') RETURNING id"
+        ).fetchone()
+        assert item is not None
+        unit = conn.execute(
+            "INSERT INTO stock_units (item_id, printer_id, cost_minor, origin, created_by)"
+            " VALUES (%s, %s, 0, 'manual', '{}') RETURNING id",
+            (item["id"], printer_id),
+        ).fetchone()
+    assert unit is not None
+    return UUID(str(unit["id"]))

@@ -90,7 +90,7 @@ func (s *Store) tasksAllowed(ctx context.Context, d Device) (bool, error) {
 }
 
 func (s *Store) taskAnswersOn(ctx context.Context) (bool, error) {
-	var value json.RawMessage
+	var value []byte
 	err := s.Pool.QueryRow(ctx, `SELECT value FROM settings WHERE name = $1`, TaskAnswersSetting).Scan(&value)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
@@ -98,34 +98,92 @@ func (s *Store) taskAnswersOn(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return answersOn(value), nil
+}
+
+// answersOn is the setting's stored value as a switch: no value, or a value that is not true
+// or false, is on.
+func answersOn(value []byte) bool {
 	var on *bool
 	if json.Unmarshal(value, &on) != nil || on == nil {
-		return true, nil
+		return true
 	}
-	return *on, nil
+	return *on
 }
 
 // TasksVisible says whether the device's socket may follow the task topics now
-// (realtime.DeviceTokens).
-func (s *Store) TasksVisible(ctx context.Context, deviceID string) bool {
+// (realtime.DeviceTokens): the setting and the device's switch, and, for a task id, that the
+// device follows that task in any state (forDevice: its owner's or nobody's, at one of its
+// places). task "" asks for the setting and the switch only, in one read. An error is a failed
+// read, and the answer is then false.
+func (s *Store) TasksVisible(ctx context.Context, deviceID, task string) (bool, error) {
+	if strings.Contains(task, ".") || len(task) > 64 {
+		return false, nil
+	}
+	d, ok, err := s.taskDevice(ctx, deviceID)
+	if err != nil || !ok || task == "" {
+		return ok, err
+	}
+	var seen bool
+	err = s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE id = $3 AND `+forDevice+`)`,
+		answerer(d), devicePlaces(d), task).Scan(&seen)
+	if err != nil {
+		logFailed(ctx, "could not read whether a device follows a task", err)
+		return false, err
+	}
+	return seen, nil
+}
+
+// TaskGone says whether the task has no row now (realtime.DeviceTokens): its run was deleted.
+// An error is a failed read, and the answer is then false.
+func (s *Store) TaskGone(ctx context.Context, task string) (bool, error) {
+	var gone bool
+	err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM tasks WHERE id = $1)`, task).Scan(&gone)
+	if err != nil {
+		logFailed(ctx, "could not read whether a task is gone", err)
+		return false, err
+	}
+	return gone, nil
+}
+
+// TasksFollowed is the ids of the open tasks the device follows now, at most as many as one
+// list read answers (realtime.DeviceTokens). It is empty when the device may not read tasks.
+// An error is a failed read.
+func (s *Store) TasksFollowed(ctx context.Context, deviceID string) ([]string, error) {
+	d, ok, err := s.taskDevice(ctx, deviceID)
+	if err != nil || !ok {
+		return nil, err
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT id FROM tasks WHERE `+followed+` ORDER BY created_at, id LIMIT $3`,
+		answerer(d), devicePlaces(d), taskListMax)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// taskDevice is the live device deviceID names, and whether it may read tasks now: the
+// setting and the device's switch, in one read. No live device answers false. An error is a
+// failed read; it is logged, and the answer is then false.
+func (s *Store) taskDevice(ctx context.Context, deviceID string) (Device, bool, error) {
+	var (
+		d     Device
+		value []byte
+	)
 	if !crud.IsUUID(deviceID) {
-		return false
+		return d, false, nil
 	}
-	var d Device
-	err := s.Pool.QueryRow(ctx, `SELECT tasks_enabled FROM devices WHERE id = $1::uuid AND revoked_at IS NULL`,
-		deviceID).Scan(&d.TasksEnabled)
+	err := s.Pool.QueryRow(ctx, `SELECT owner, tasks_enabled, places, (SELECT value FROM settings WHERE name = $2)
+		FROM devices WHERE id = $1::uuid AND revoked_at IS NULL`, deviceID, TaskAnswersSetting).
+		Scan(&d.Owner, &d.TasksEnabled, &d.Places, &value)
 	if err != nil {
-		if !errors.Is(err, pgx.ErrNoRows) {
-			logFailed(ctx, "could not read whether a device follows tasks", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return d, false, nil
 		}
-		return false
+		logFailed(ctx, "could not read whether a device follows tasks", err)
+		return d, false, err
 	}
-	ok, err := s.tasksAllowed(ctx, d)
-	if err != nil {
-		logFailed(ctx, "could not read the device task setting", err)
-		return false
-	}
-	return ok
+	return d, d.TasksEnabled && answersOn(value), nil
 }
 
 // guardTasks refuses a device that may not read tasks.

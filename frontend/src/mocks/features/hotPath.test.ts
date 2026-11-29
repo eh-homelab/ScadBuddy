@@ -51,7 +51,8 @@ describe('hot-path mock (#3818, plan 2026-10-18 Task 11)', () => {
     const [tagged, untagged, ...rest] = options.spools ?? []
     expect(tagged).toMatchObject({ spool_id: TAGGED_TRAY, label: 'AMS-A slot 1', brand: 'Bambu Lab', sb_number: 1 })
     expect(untagged).toMatchObject({ spool_id: UNTAGGED_TRAY, sb_spool_id: null, sb_number: null })
-    // The spool to link is on the shelf (#4506), never a print choice in `spools`.
+    // The spool to link is on the shelf (#4506). Since #8683 the backend lists shelf spools as
+    // print choices after the trays (`other_options`); this mock lists the trays only.
     expect(rest).toEqual([])
     expect(options.shelf).toEqual([expect.objectContaining({ spool_id: SHELF_NUMBER, sb_number: SHELF_NUMBER, loaded: null })])
     expect(options.trays).toEqual([expect.objectContaining({ ams_id: 0, tray_id: 1, candidates: [SHELF_NUMBER] })])

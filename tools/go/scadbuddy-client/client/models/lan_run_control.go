@@ -13,6 +13,8 @@ type LanRunControl struct {
 	additionalData map[string]any
 	// The awaiting_clear property
 	awaiting_clear *bool
+	// The awaiting_spools property
+	awaiting_spools []AwaitedSpoolable
 	// The printer_idle property
 	printer_idle *bool
 	// The queued property
@@ -58,6 +60,12 @@ func (m *LanRunControl) GetAwaitingClear() *bool {
 	return m.awaiting_clear
 }
 
+// GetAwaitingSpools gets the awaiting_spools property value. The awaiting_spools property
+// returns a []AwaitedSpoolable when successful
+func (m *LanRunControl) GetAwaitingSpools() []AwaitedSpoolable {
+	return m.awaiting_spools
+}
+
 // GetFieldDeserializers the deserialization information for the current model
 // returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
 func (m *LanRunControl) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
@@ -69,6 +77,22 @@ func (m *LanRunControl) GetFieldDeserializers() map[string]func(i878a80d2330e89d
 		}
 		if val != nil {
 			m.SetAwaitingClear(val)
+		}
+		return nil
+	}
+	res["awaiting_spools"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetCollectionOfObjectValues(CreateAwaitedSpoolFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			res := make([]AwaitedSpoolable, len(val))
+			for i, v := range val {
+				if v != nil {
+					res[i] = v.(AwaitedSpoolable)
+				}
+			}
+			m.SetAwaitingSpools(res)
 		}
 		return nil
 	}
@@ -163,6 +187,18 @@ func (m *LanRunControl) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0
 			return err
 		}
 	}
+	if m.GetAwaitingSpools() != nil {
+		cast := make([]i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, len(m.GetAwaitingSpools()))
+		for i, v := range m.GetAwaitingSpools() {
+			if v != nil {
+				cast[i] = v.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable)
+			}
+		}
+		err := writer.WriteCollectionOfObjectValues("awaiting_spools", cast)
+		if err != nil {
+			return err
+		}
+	}
 	{
 		err := writer.WriteBoolValue("printer_idle", m.GetPrinterIdle())
 		if err != nil {
@@ -212,6 +248,11 @@ func (m *LanRunControl) SetAwaitingClear(value *bool) {
 	m.awaiting_clear = value
 }
 
+// SetAwaitingSpools sets the awaiting_spools property value. The awaiting_spools property
+func (m *LanRunControl) SetAwaitingSpools(value []AwaitedSpoolable) {
+	m.awaiting_spools = value
+}
+
 // SetPrinterIdle sets the printer_idle property value. The printer_idle property
 func (m *LanRunControl) SetPrinterIdle(value *bool) {
 	m.printer_idle = value
@@ -241,12 +282,14 @@ type LanRunControlable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetAwaitingClear() *bool
+	GetAwaitingSpools() []AwaitedSpoolable
 	GetPrinterIdle() *bool
 	GetQueued() *bool
 	GetQueuedForPrint() *bool
 	GetRunId() *string
 	GetWaiting() *int32
 	SetAwaitingClear(value *bool)
+	SetAwaitingSpools(value []AwaitedSpoolable)
 	SetPrinterIdle(value *bool)
 	SetQueued(value *bool)
 	SetQueuedForPrint(value *bool)

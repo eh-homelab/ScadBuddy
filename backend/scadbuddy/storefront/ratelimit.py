@@ -63,6 +63,16 @@ _READS: Final = frozenset({"GET", "HEAD", "OPTIONS"})
 READ_POSTS: Final = re.compile(r"/listings/[^/]+/(variant|price)")
 #: The key of a request with no client address at all.
 _UNKNOWN: Final = "unknown"
+#: #8684: the ``/assets/`` names no build has that one client may have the edge ask the
+#: API for in any `WINDOW`; past it the edge answers 404 without asking.
+FALLBACK_MISSES: Final = 20
+
+
+def scope_address(scope: Scope, trusted: Sequence[Network]) -> str:
+    """The client a request is from (`client_address`), or `_UNKNOWN`."""
+    peer = scope["client"][0] if scope.get("client") else None
+    forwarded = Headers(scope=scope).get("x-forwarded-for")
+    return client_address(peer, forwarded, trusted) or _UNKNOWN
 
 
 def _allocation(key: str) -> str | None:
@@ -203,9 +213,7 @@ class RequestLimit:
         ):
             await self.app(scope, receive, send)
             return
-        peer = scope["client"][0] if scope.get("client") else None
-        forwarded = Headers(scope=scope).get("x-forwarded-for")
-        address = client_address(peer, forwarded, self._trusted) or _UNKNOWN
+        address = scope_address(scope, self._trusted)
         write = scope["method"] not in _READS and not (
             scope["method"] == "POST" and READ_POSTS.fullmatch(path[len(self._prefix) :])
         )
@@ -214,6 +222,59 @@ class RequestLimit:
             await self.app(scope, receive, send)
             return
         await _limited(retry_after)(scope, receive, send)
+
+
+class FallbackMisses:
+    """#8684: per client, the asks for another build's ``/assets/`` file that the API
+    refused in the last `WINDOW`. A client with `limit` of them gets no more asks until the
+    oldest leaves the window, so scanning distinct names costs the API at most `limit`
+    calls a minute per client, beside `static.MissingNames`, which bounds the calls per
+    name. A client is an IPv4 address or a whole IPv6 /48 (`IPV6_ALLOCATION`): a host that
+    rotates through its allocation shares one count. A page's own chunks are never
+    refused, so a /48 of real visitors does not reach it. The table holds at most
+    ``max_clients``; past it, after a sweep of the idle ones, new clients share
+    `OVERFLOW`."""
+
+    def __init__(
+        self,
+        *,
+        limit: int = FALLBACK_MISSES,
+        max_clients: int = MAX_CLIENTS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._limit = limit
+        self._max_clients = max_clients
+        self._clock = clock
+        self._misses: dict[str, deque[float]] = {}
+
+    def allowed(self, address: str) -> bool:
+        """Whether the edge may ask the API for a name on ``address``'s behalf."""
+        times = self._misses.get(self._key(address))
+        if times is None:
+            return True
+        now = self._clock()
+        while times and times[0] <= now - WINDOW:
+            times.popleft()
+        return len(times) < self._limit
+
+    def note(self, address: str) -> None:
+        """Count one refused ask for ``address``."""
+        now = self._clock()
+        key = self._key(address)
+        if key not in self._misses and len(self._misses) >= self._max_clients:
+            self._misses = {
+                k: times for k, times in self._misses.items() if times and times[-1] > now - WINDOW
+            }
+            if len(self._misses) >= self._max_clients:
+                key = OVERFLOW
+        self._misses.setdefault(key, deque()).append(now)
+
+    def _key(self, address: str) -> str:
+        key = client_key(address)
+        key = _allocation(key) or key
+        if key in self._misses or len(self._misses) < self._max_clients:
+            return key
+        return OVERFLOW
 
 
 #: Design requests one client may start in `REQUEST_WINDOW` (beside `RequestLimit`).

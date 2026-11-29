@@ -35,11 +35,13 @@ own, and the test leaves that table out until the PR that drops it."""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 
 from psycopg import Connection, errors
@@ -52,7 +54,7 @@ from scadbuddy.core.secrets import Envelope, Kek, open_secret, seal_secret
 from scadbuddy.core.settings_cache import settings_written
 from scadbuddy.entities.actor import set_actor
 from scadbuddy.entities.registry import repoint_entity
-from scadbuddy.inventory.core_client import unavailable
+from scadbuddy.inventory.core_client import Done, unavailable
 from scadbuddy.orders.models import Actor
 from scadbuddy.orders.stock_start import (
     MERGE_PRINTER,
@@ -543,6 +545,30 @@ def printer_problem(error: Exception) -> dict[str, Any] | None:
     return None
 
 
+def _merged(done: Done | WorkflowAccepted) -> tuple[PrinterRow, bool]:
+    """A `MergePrinter`'s answer: the caller's row and whether it wrote."""
+    if isinstance(done, WorkflowAccepted):
+        raise MergeRunningError(done)
+    return PrinterRow.model_validate(done.body["row"]), bool(done.body.get("wrote"))
+
+
+def _ensure_args(
+    bambuddy_printer_id: int,
+    serial: str | None,
+    name: str,
+    model: str | None,
+    listed: set[int] | frozenset[int] | None,
+) -> dict[str, Any]:
+    """`ensure_bambuddy_written`'s arguments, as `MergePrinter` runs it again."""
+    return {
+        "bambuddy_printer_id": bambuddy_printer_id,
+        "serial": serial,
+        "name": name,
+        "model": model,
+        "listed": None if listed is None else sorted(listed),
+    }
+
+
 def printer_error(problem: dict[str, Any]) -> Exception:
     code = problem.get("code")
     if code == "printer_not_found":
@@ -910,12 +936,25 @@ class PrinterStore:
         A merge whose gone row stock rows name is `MergePrinter` (#6949 K1 Task 16): this
         transaction rolls back before it writes, and the workflow repoints the stock, then
         runs it again. `MergeRunningError` when it takes longer than ``wait`` seconds (None:
-        no cap); it ends by itself."""
+        no cap); it ends by itself. It waits in the caller's thread; `alink_bambuddy` waits
+        on the event loop (#8795)."""
         try:
             return self._link(printer_id, bambuddy_printer_id, by)
         except StockNamesPrinterError as named:
             args = {"printer_id": printer_id, "bambuddy_printer_id": bambuddy_printer_id}
             row, _ = self._merge_through(named, "link", args, by, wait)
+            return row
+
+    async def alink_bambuddy(
+        self, printer_id: str, bambuddy_printer_id: int, by: Actor, *, wait: float | None = WAIT
+    ) -> PrinterRow:
+        """`link_bambuddy` for the API's async callers (#8795): its transaction runs in a
+        worker thread, and the wait for a merge's workflow on the event loop."""
+        try:
+            return await asyncio.to_thread(self._link, printer_id, bambuddy_printer_id, by)
+        except StockNamesPrinterError as named:
+            args = {"printer_id": printer_id, "bambuddy_printer_id": bambuddy_printer_id}
+            row, _ = await self._amerge_through(named, "link", args, by, wait)
             return row
 
     def _link(
@@ -965,28 +1004,50 @@ class PrinterStore:
         by: Actor,
         wait: float | None,
     ) -> tuple[PrinterRow, bool]:
-        """`MergePrinter` for the merge ``named`` found, waited for up to ``wait`` seconds:
-        the caller's row and whether it wrote. Its refusal is the caller's own error."""
-        if self.merges is None:
-            raise unavailable("ScadBuddy's background service is not set up here.")
+        """`MergePrinter` for the merge ``named`` found, waited for up to ``wait`` seconds
+        in this thread: the caller's row and whether it wrote. Its refusal is the caller's
+        own error."""
+        merges, arg, workflow_id = self._merge_start(named, then, args, by)
         try:
-            done = self.merges.start_and_wait(
-                MERGE_PRINTER,
-                {
-                    "gone": named.gone,
-                    "kept": named.kept,
-                    "then": then,
-                    "args": args,
-                    "actor": by.model_dump(mode="json"),
-                },
-                id=f"entity_merge:printer:{named.gone}:{named.kept}",
-                wait=wait,
-            )
+            done = merges.start_and_wait(MERGE_PRINTER, arg, id=workflow_id, wait=wait)
         except WorkflowRefused as refused:
             raise printer_error(refused.problem) from None
-        if isinstance(done, WorkflowAccepted):
-            raise MergeRunningError(done)
-        return PrinterRow.model_validate(done.body["row"]), bool(done.body.get("wrote"))
+        return _merged(done)
+
+    async def _amerge_through(
+        self,
+        named: StockNamesPrinterError,
+        then: Literal["link", "ensure"],
+        args: dict[str, Any],
+        by: Actor,
+        wait: float | None,
+    ) -> tuple[PrinterRow, bool]:
+        """`_merge_through`, waited for on the event loop (#8795)."""
+        merges, arg, workflow_id = self._merge_start(named, then, args, by)
+        try:
+            done = await merges.astart_and_wait(MERGE_PRINTER, arg, id=workflow_id, wait=wait)
+        except WorkflowRefused as refused:
+            raise printer_error(refused.problem) from None
+        return _merged(done)
+
+    def _merge_start(
+        self,
+        named: StockNamesPrinterError,
+        then: Literal["link", "ensure"],
+        args: dict[str, Any],
+        by: Actor,
+    ) -> tuple[StockStarter, dict[str, Any], str]:
+        """The starter, the input and the id of the `MergePrinter` for ``named``."""
+        if self.merges is None:
+            raise unavailable("ScadBuddy's background service is not set up here.")
+        arg = {
+            "gone": named.gone,
+            "kept": named.kept,
+            "then": then,
+            "args": args,
+            "actor": by.model_dump(mode="json"),
+        }
+        return self.merges, arg, f"entity_merge:printer:{named.gone}:{named.kept}"
 
     def merge_commit(
         self,
@@ -1229,7 +1290,58 @@ class PrinterStore:
 
         A merge whose gone row stock rows name is `MergePrinter` (#6949 K1 Task 16), as in
         `link_bambuddy`: `MergeRunningError` when it takes longer than ``wait`` seconds
-        (None: no cap, the print worker's CRUD route)."""
+        (None: no cap, the print worker's CRUD route). It waits in the caller's thread;
+        `aensure_bambuddy_written` waits on the event loop (#8795)."""
+        try:
+            return self._ensure_written(
+                bambuddy_printer_id, serial=serial, name=name, model=model, listed=listed, by=by
+            )
+        except StockNamesPrinterError as named:
+            args = _ensure_args(bambuddy_printer_id, serial, name, model, listed)
+            return self._merge_through(named, "ensure", args, by, wait)
+
+    async def aensure_bambuddy_written(
+        self,
+        bambuddy_printer_id: int,
+        *,
+        serial: str | None,
+        name: str,
+        model: str | None,
+        listed: set[int] | frozenset[int] | None = None,
+        by: Actor,
+        wait: float | None = WAIT,
+    ) -> tuple[PrinterRow, bool]:
+        """`ensure_bambuddy_written` for the API's async callers (#8795): its reads and its
+        transaction run in a worker thread, and the wait for a merge's workflow on the
+        event loop."""
+        try:
+            return await asyncio.to_thread(
+                partial(
+                    self._ensure_written,
+                    bambuddy_printer_id,
+                    serial=serial,
+                    name=name,
+                    model=model,
+                    listed=listed,
+                    by=by,
+                )
+            )
+        except StockNamesPrinterError as named:
+            args = _ensure_args(bambuddy_printer_id, serial, name, model, listed)
+            return await self._amerge_through(named, "ensure", args, by, wait)
+
+    def _ensure_written(
+        self,
+        bambuddy_printer_id: int,
+        *,
+        serial: str | None,
+        name: str,
+        model: str | None,
+        listed: set[int] | frozenset[int] | None,
+        by: Actor,
+    ) -> tuple[PrinterRow, bool]:
+        """`ensure_bambuddy_written` with no merge workflow: `StockNamesPrinterError` when
+        its merge needs one."""
         with self.pool.connection() as conn:
             # One read: the linking row, and whether the serial's row is one the user
             # unlinked from this Bambuddy printer (then there is nothing to adopt).
@@ -1244,19 +1356,9 @@ class PrinterStore:
             return linked, False
         if linked is not None and not self._adopts(linked, serial):
             return linked, False
-        try:
-            return self._ensure_tx(
-                bambuddy_printer_id, serial=serial, name=name, model=model, listed=listed, by=by
-            )
-        except StockNamesPrinterError as named:
-            args = {
-                "bambuddy_printer_id": bambuddy_printer_id,
-                "serial": serial,
-                "name": name,
-                "model": model,
-                "listed": None if listed is None else sorted(listed),
-            }
-            return self._merge_through(named, "ensure", args, by, wait)
+        return self._ensure_tx(
+            bambuddy_printer_id, serial=serial, name=name, model=model, listed=listed, by=by
+        )
 
     def _ensure_tx(
         self,

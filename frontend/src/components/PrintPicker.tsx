@@ -2271,9 +2271,9 @@ export function PrintPicker({
                       }
                     />
                   )}
-                  {/* #6218: a native LAN run maps its trays itself and never reads the flag. */}
-                  {filaments && !native && (
-                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} />
+                  {/* #6218, #8683: on both paths; a native run waits in its own queue. */}
+                  {filaments && (
+                    <ColourMatchSwitch value={forceColourMatch} onChange={setForceColourMatch} native={native} />
                   )}
                   {partsUnquoted && (
                     <p className="text-sm text-muted-foreground" role="status" data-testid="part-settings-unquoted">

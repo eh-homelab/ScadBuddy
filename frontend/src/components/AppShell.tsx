@@ -52,6 +52,7 @@ import {
   type NeedsYou,
 } from '../lib/needsYou'
 import { useTagMadeToasts, useUnknownSpools } from '../lib/unknownSpools'
+import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
 import { useHomeReturnDialog } from './filament/useHomeReturnDialog'
 import { useUnknownSpoolDialog } from './filament/useUnknownSpoolDialog'
@@ -69,6 +70,7 @@ import type { TabLinkFactory } from './AgentLink'
 import { useGlobalAgentTools } from '../agent/global'
 import { isEmbedded } from '../lib/embed'
 import { ErrorBoundary } from './ErrorBoundary'
+import { isChunkLoadError } from '../lib/frontendFailures'
 import { retryFailedPages } from '../lib/lazyRetry'
 import { panelWasOpen, reloaded, rememberPanelOpen, rememberSession } from './assistant/panelMemory'
 import { LiveUpdatesIndicator } from './LiveUpdatesIndicator'
@@ -226,6 +228,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useTagMadeToasts(unknown?.made_from_tags ?? null)
   // #7167 — the spools whose home dry box waits to be told which spool goes in.
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
+  // #8683 — the spools a native print run waits for, to be loaded.
+  const { spools: awaited, refresh: refreshAwaited } = useAwaitedSpools()
   const waitingEntries = attention.counts?.waiting ?? NO_WAITING
   // Built from whichever reads have answered, so a failing one hides none of the others; null
   // until one has (unknown is not "nothing waits"). The toasts skip what waited at a source's
@@ -234,6 +238,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const grantsKnown = grants !== null
   const filamentKnown = unknown !== null
   const homesKnown = homes !== null
+  const awaitedKnown = awaited !== null
   const needsSources = useMemo(
     () =>
       new Set<NeedsYouSource>([
@@ -242,19 +247,24 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         ...(grantsKnown ? (['grants'] as const) : []),
         ...(filamentKnown ? (['filament'] as const) : []),
         ...(homesKnown ? (['homes'] as const) : []),
+        ...(awaitedKnown ? (['awaited'] as const) : []),
       ]),
-    [agentKnown, grantsKnown, filamentKnown, homesKnown],
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown],
   )
   const needsItems = useMemo(
-    () => (agentKnown || grantsKnown || filamentKnown || homesKnown ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? []) : null),
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, waitingEntries, grants, pairings, unknown, homes],
+    () =>
+      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown
+        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [])
+        : null,
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, waitingEntries, grants, pairings, unknown, homes, awaited],
   )
   const refreshNeeds = useCallback(() => {
     refreshAttention()
     refreshGrants()
     refreshUnknown()
     refreshHomes()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes])
+    refreshAwaited()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited])
   useNeedsYouToasts(needsItems, needsSources)
   const mainElement = useRef<HTMLElement>(null)
   useAttentionTitle(needsItems === null ? attention.waiting : needsItems.length, !embedded, usePageTitle(mainElement))
@@ -305,6 +315,10 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
     [filamentKnown, unknown],
   )
   const homeNotices = useMemo(() => (homes !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], homes)) : null), [homes])
+  const awaitedNotices = useMemo(
+    () => (awaited !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], awaited)) : null),
+    [awaited],
+  )
   const pairingNotices = useMemo(() => needsYouNotices(needsYouItems(NO_WAITING, null, pairings)), [pairings])
   const navigate = useNavigate()
   const openNotice = useCallback(
@@ -321,6 +335,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useAttentionNotifications(pairingNotices, !embedded, openNotice)
   useAttentionNotifications(filamentNotices, !embedded, openNotice)
   useAttentionNotifications(homeNotices, !embedded, openNotice)
+  useAttentionNotifications(awaitedNotices, !embedded, openNotice)
   // #815 — and with every tab closed, through Web Push; its click opens the session here.
   useWebPush(shown && !embedded, openNotice)
   const opener = useMemo<AssistantOpener | null>(
@@ -536,7 +551,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
             {ai.available && (
               // #1002 — a link whose chunk failed costs only the browser bridge; the
               // boundary logs it to the console.
-              <ErrorBoundary fallback={() => null}>
+              <ErrorBoundary name="agent-link" fallback={() => null}>
                 <Suspense fallback={null}>
                   <AgentLink factory={tabLink} onPairings={setPairings} />
                 </Suspense>
@@ -554,8 +569,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                     failed; `retryFailedPages` drops that failure, so coming back to the
                     page imports it again (#3241). PageFailed's Reload reloads the whole page. */}
                 <ErrorBoundary
+                  name="page"
                   resetKey={location.pathname}
-                  fallback={() => <PageFailed />}
+                  fallback={(error) => <PageFailed error={error} />}
                   onError={retryFailedPages}
                 >
                   {/* #2356 — a page's own chunk loading. */}
@@ -575,7 +591,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
                   className="absolute inset-y-0 right-0 z-30 w-full max-w-[400px] border-l bg-card text-card-foreground shadow-2xl md:static md:w-[380px] md:max-w-none md:shrink-0 md:shadow-none"
                 >
                   {/* #1002 — a panel that fails (mostly its chunk) stays in the panel. */}
-                  <ErrorBoundary fallback={() => <PanelFailed />}>
+                  <ErrorBoundary name="assistant-panel" fallback={() => <PanelFailed />}>
                     <Suspense fallback={<p className="p-3 text-sm text-muted-foreground">Loading the assistant…</p>}>
                       <AssistantPanel
                         onClose={closePanel}
@@ -717,10 +733,18 @@ function PageLoading() {
   )
 }
 
-function PageFailed() {
+function PageFailed({ error }: { error: Error }) {
   return (
     <div role="alert" className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center text-sm">
-      <p>This page stopped working. The details are in the browser console.</p>
+      {/* #8684: a page whose code could not be fetched met a new version, not a bug. */}
+      {isChunkLoadError(error) ? (
+        <p className="max-w-prose">
+          ScadBuddy was updated while this page was open, and this page could not load. Reload to get the
+          current version.
+        </p>
+      ) : (
+        <p>This page stopped working. The details are in the browser console.</p>
+      )}
       <Button variant="outline" size="sm" onClick={() => window.location.reload()}>
         Reload page
       </Button>

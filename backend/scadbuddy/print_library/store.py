@@ -510,7 +510,9 @@ class NativeLibraryStore:
             return _rows_of_output(conn, output_id, which="live filed")
 
     def rows_for_output(self, output_id: str) -> list[NativeFile]:
-        """Every row the output has, live or not; only the tests read it."""
+        """Every row the output has, live or not: its filed copy, a moved one, one put in
+        a chosen folder, or one in the trash. An output that has one files no other
+        (#8896)."""
         with self._pool.connection() as conn:
             return _rows_of_output(conn, output_id)
 
@@ -533,13 +535,14 @@ class NativeLibraryStore:
 
     def file_for_output(self, row: NativeFile, folder: str) -> tuple[NativeFile, bool]:
         """Insert ``row``, an output's filed copy, in the top-level folder ``folder``
-        (found or made), unless the output already has a filed copy, trashed or not: that
-        row and False, or ``row`` as inserted and True. One short transaction on one
+        (found or made), unless a row already names the output, wherever it is (#8896): a
+        filed copy, one the user moved, one put in a chosen folder, or one in the trash.
+        That row and False, or ``row`` as inserted and True. One short transaction on one
         connection, under an advisory lock per output, so overlapping attempts file one
         and a filing never holds a connection while it waits on the pool for another."""
         with self._pool.connection() as conn, conn.transaction():
             _lock_output(conn, row.output_id or "")
-            existing = _rows_of_output(conn, row.output_id or "", which="filed")
+            existing = _rows_of_output(conn, row.output_id or "")
             if existing:
                 return existing[0], False
             folder_id = _template_folder(conn, folder).id

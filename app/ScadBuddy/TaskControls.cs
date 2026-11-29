@@ -32,6 +32,15 @@ abstract class TaskControl : ContentView
 	/// <summary>A problem the control found itself (a code that does not fit), shown before the form's own check.</summary>
 	public virtual string? LocalProblem => null;
 
+	/// <summary>
+	/// #8787 — a read or a photo filled the field with a value that matches it. The page then
+	/// sends the answer by itself when <see cref="TaskForm.AutoSends"/> says so. The text says
+	/// what was sent ("Sent S-36").
+	/// </summary>
+	public event Action<TaskControl, string>? Matched;
+
+	protected void RaiseMatched(string sent) => Matched?.Invoke(this, sent);
+
 	public void Show(string? text)
 	{
 		problem.Text = text;
@@ -272,6 +281,7 @@ sealed class PhotoControl : TaskControl
 			preview.IsVisible = true;
 			state.Text = "Photo added.";
 			take.Text = "Take another photo";
+			RaiseMatched("Sent the photo");
 		}
 		catch (Exception error)
 		{
@@ -287,6 +297,13 @@ sealed class PhotoControl : TaskControl
 /// A scan or entity field, as the web's ScanField: a typed code, "Hold a tag" (the app's NFC
 /// reader) or "Scan a code" (a photo), the last two looked up by core (<c>task-scan</c>). The
 /// code and what it names show before the answer is sent; a code that does not fit is refused.
+///
+/// #8787 — a read that matches (<see cref="TaskForm.OutcomeOf"/>) raises <c>Matched</c>, and the
+/// page may send the answer by itself. A read with no match, in a field that takes spools,
+/// opens the pick step: the read's code goes into the code entry, and the person types or fixes
+/// the spool's code and presses Enter, which fills the field and raises <c>Matched</c>. "Back to
+/// the scan" clears it and sends nothing. The app has no spool list: core gives a paired phone
+/// no route that lists spools.
 /// </summary>
 sealed class ScanControl : TaskControl
 {
@@ -295,7 +312,9 @@ sealed class ScanControl : TaskControl
 	readonly Page page;
 	readonly Entry code;
 	readonly ContentView found = new();
+	readonly VerticalStackLayout picker = new() { Spacing = 8, IsVisible = false };
 	string? value;
+	bool picking;
 
 	// What a typed code must be: the scan field's expects, or an entity field's kind.
 	JsonObject? Expects => Field.Expects ?? (Field.EntityKind is { } kind ? new JsonObject { ["kinds"] = new JsonArray(kind) } : null);
@@ -313,8 +332,25 @@ sealed class ScanControl : TaskControl
 			found.Content = null;
 			Show(null);
 		};
-		code.Completed += (_, _) => Typed();
+		code.Completed += (_, _) =>
+		{
+			Typed();
+			if (!picking || value is null) return;
+			// A pick fills the field as a matching read does.
+			ClosePicker();
+			RaiseMatched($"Sent {value}");
+		};
 		code.Unfocused += (_, _) => Typed();
+		var back = TaskTheme.Quiet("Back to the scan");
+		back.Clicked += (_, _) =>
+		{
+			ClosePicker();
+			code.Text = "";
+			value = null;
+			Show(null);
+		};
+		picker.Add(TaskTheme.Body("No match. Type the spool's code from its label, then press Enter. Or read it again.", 15));
+		picker.Add(back);
 		var tag = TaskTheme.Quiet("Hold a tag");
 		tag.Clicked += async (_, _) => await Read(tag, fromTag: true);
 		var camera = TaskTheme.Quiet("Scan a code");
@@ -323,8 +359,25 @@ sealed class ScanControl : TaskControl
 		buttons.Add(tag, 0);
 		buttons.Add(camera, 1);
 		Body.Add(buttons);
+		Body.Add(picker);
 		Body.Add(code);
 		Body.Add(found);
+	}
+
+	void ClosePicker()
+	{
+		picking = false;
+		picker.IsVisible = false;
+	}
+
+	/// <summary>#8787 — the pick step for a read with no match, with the read's code in the entry.</summary>
+	void OpenPicker(string search, string why)
+	{
+		code.Text = search;
+		picking = true;
+		picker.IsVisible = true;
+		Show(why);
+		code.Focus();
 	}
 
 	void Typed()
@@ -359,23 +412,25 @@ sealed class ScanControl : TaskControl
 				if (await TaskReads.TakePhoto("Photo of the code") is not { } photo) return;
 				result = await TaskInbox.Instance.Scan(taskId, Field.Name, null, photo.Bytes, photo.MediaType);
 			}
-			if (result.Code is null)
+			var why = result.Code is not null ? Misfit : fromTag ? "That tag holds no ScadBuddy code." : "No code was found in the photo. Take it again, closer.";
+			switch (TaskForm.OutcomeOf(result, Expects))
 			{
-				Show(fromTag ? "That tag holds no ScadBuddy code." : "No code was found in the photo. Take it again, closer.");
-				return;
+				case ReadOutcome.Picker:
+					OpenPicker(TaskForm.PickerSearch(result), why);
+					return;
+				case ReadOutcome.Refuse:
+					Show(why);
+					return;
 			}
-			if (!result.Fits)
-			{
-				Show(Misfit);
-				return;
-			}
+			ClosePicker();
 			code.Text = result.Code;
 			value = result.Code;
 			found.Content = TaskTheme.Card(new VerticalStackLayout
 			{
 				Spacing = 2,
-				Children = { TaskTheme.Body(result.Name ?? result.Code, 17), TaskTheme.Small(result.Code) },
+				Children = { TaskTheme.Body(result.Name ?? result.Code!, 17), TaskTheme.Small(result.Code!) },
 			}, 12);
+			RaiseMatched($"Sent {result.Code}");
 		}
 		catch (Exception error)
 		{

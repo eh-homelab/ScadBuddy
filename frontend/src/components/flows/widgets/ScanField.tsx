@@ -1,13 +1,17 @@
-import { CheckIcon } from 'lucide-react'
+import { ArrowLeftIcon, CheckIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../../../api/client'
-import { getSpool, resolveCode, type Resolved } from '../../../api/filament'
+import { getSpool, resolveCode, type Resolved, type Spool } from '../../../api/filament'
+import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { spoolName } from '../../../lib/filamentColour'
 import type { InputField } from '../../../lib/flowInputs'
+import { spoolCode } from '../../../lib/homeReturns'
 import { parseRgba } from '../../../lib/rgba'
+import { pickerSearch, takesSpools } from '../../../lib/scanAutoSend'
 import { misfit } from '../../../lib/scanMisfit'
 import { checkRead, parseRead } from '../../../lib/scanRead'
+import { HandWay } from '../../filament/IdentifySpool'
 import { RgbaSwatch } from '../../filament/RgbaSwatch'
 import { ScanButton } from './ScanButton'
 
@@ -16,6 +20,8 @@ export interface ScanOffer {
   field: string
   code: string
   n: number
+  /** #8787 — false: fill the field and look it up, but never send by itself or open the picker (a code from an address, not a read on this page). */
+  send?: boolean
 }
 
 /** What the field says under it: a code it took (with the row's name and a spool's colour once looked up), why it refuses one, or a lookup in flight. */
@@ -38,12 +44,20 @@ const unknownText =(caught: unknown) =>
  * with its colour; a code that names nothing or an archived row is refused then. Any other
  * text is looked up first, as before. The answer is the code the server knows it by; the
  * server checks it again (`tasks/answer_check.py`).
+ *
+ * #8787 — a scan (the Scan button, a scanner's Enter, or a station's offer; not a field left
+ * with Tab) that names a row the field takes calls `onMatch`, and the form may then send the
+ * answer by itself. A scan with no match, in a field that takes spools, opens the spool picker
+ * (`IdentifySpool`'s "Pick by hand") with the read in its search. A pick fills the field and
+ * calls `onMatch`; "Back to the scan" closes the picker and sends nothing.
  */
 export function ScanField({
   id,
   expects,
   value,
   onChange,
+  onMatch,
+  onPending,
   autoFocus,
   common,
   offer,
@@ -52,6 +66,10 @@ export function ScanField({
   expects?: InputField['expects']
   value: string
   onChange: (next: string) => void
+  /** #8787 — a scan named a row the field takes, by this code. */
+  onMatch?: (code: string) => void
+  /** #8787 — whether the field holds typed text that is not its answer yet, so another field's read must not send the form without it. */
+  onPending?: (pending: boolean) => void
   autoFocus?: boolean
   common?: Record<string, unknown>
   offer?: ScanOffer
@@ -59,9 +77,18 @@ export function ScanField({
   const [looked, setLooked] = useState<Looked>(null)
   // What the person typed; the answer is only a code the check accepted.
   const [text, setText] = useState(value)
+  /** #8787 — the spool picker's search, while it is open for a scan with no match. */
+  const [picking, setPicking] = useState<ReturnType<typeof pickerSearch> | null>(null)
   // Counts edits and lookups: a result that is not the latest is dropped.
   const latest = useRef(0)
   const input = useRef<HTMLInputElement>(null)
+  const spools = takesSpools(expects)
+  const pending = text.trim() !== '' && text.trim() !== value
+  useEffect(() => {
+    onPending?.(pending)
+    // Only the flag's change matters; the callback is new on every draw.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending])
 
   const refuse = (why: string) => {
     onChange('')
@@ -73,33 +100,49 @@ export function ScanField({
     setLooked({ kind: 'ok', code, ...named })
   }
 
-  /** The row's name (a spool's from its own page, with its colour), once the code is taken. */
-  async function name(found: Resolved, mine: number) {
-    if (found.archived) return refuse(`${found.code} is archived`)
-    if (found.kind !== 'spool') return take(found.code, found.name ? { name: found.name } : {})
-    try {
-      const spool = await getSpool(found.id)
-      if (mine !== latest.current) return
-      take(found.code, { name: spoolName({ spool }), ...colourOf(spool) })
-    } catch {
-      if (mine === latest.current) take(found.code, found.name ? { name: found.name } : {})
+  /** What a read ends in: the field takes its code (a scan may then send it), or refuses it (a scan may then open the picker). */
+  function ends(typed: string, scanned: boolean) {
+    return {
+      took: (code: string, named?: Omit<Extract<Looked, { kind: 'ok' }>, 'kind' | 'code'>) => {
+        take(code, named)
+        if (scanned) onMatch?.(code)
+      },
+      missed: (why: string) => {
+        refuse(why)
+        if (scanned && spools) setPicking(pickerSearch(typed))
+      },
     }
   }
 
-  async function look(typed: string) {
+  /** The row's name (a spool's from its own page, with its colour), once the code is taken. */
+  async function name(found: Resolved, mine: number, end: ReturnType<typeof ends>) {
+    if (found.archived) return end.missed(`${found.code} is archived`)
+    if (found.kind !== 'spool') return end.took(found.code, found.name ? { name: found.name } : {})
+    try {
+      const spool = await getSpool(found.id)
+      if (mine !== latest.current) return
+      end.took(found.code, { name: spoolName({ spool }), ...colourOf(spool) })
+    } catch {
+      if (mine === latest.current) end.took(found.code, found.name ? { name: found.name } : {})
+    }
+  }
+
+  async function look(typed: string, scanned = false) {
     const mine = ++latest.current
+    setPicking(null)
     if (!typed.trim()) return setLooked(null)
+    const end = ends(typed, scanned)
     const read = parseRead(typed)
     if (read && 'code' in read) {
       setText(read.code)
       const check = checkRead(read, expects)
-      if (check.ok === false) return refuse(check.reason)
+      if (check.ok === false) return end.missed(check.reason)
       take(read.code)
       try {
         const found = await resolveCode(read.code)
-        if (mine === latest.current) await name(found, mine)
+        if (mine === latest.current) await name(found, mine, end)
       } catch (caught) {
-        if (mine === latest.current) refuse(unknownText(caught))
+        if (mine === latest.current) end.missed(unknownText(caught))
       }
       return
     }
@@ -107,18 +150,18 @@ export function ScanField({
     if (read) {
       // An old spool label holds the spool's id: its number is the code.
       const check = checkRead(read, expects)
-      if (check.ok === false) return refuse(check.reason)
+      if (check.ok === false) return end.missed(check.reason)
       try {
         const spool = await getSpool(read.id)
         if (mine !== latest.current) return
         const code = `S-${spool.number}`
         setText(code)
         const why = misfit({ kind: 'spool', code }, expects)
-        if (why) return refuse(why)
-        if (spool.archived_at) return refuse(`${code} is archived`)
-        take(code, { name: spoolName({ spool }), ...colourOf(spool) })
+        if (why) return end.missed(why)
+        if (spool.archived_at) return end.missed(`${code} is archived`)
+        end.took(code, { name: spoolName({ spool }), ...colourOf(spool) })
       } catch (caught) {
-        if (mine === latest.current) refuse(caught instanceof ApiError && caught.status === 404 ? 'No spool has this label' : unknownText(caught))
+        if (mine === latest.current) end.missed(caught instanceof ApiError && caught.status === 404 ? 'No spool has this label' : unknownText(caught))
       }
       return
     }
@@ -126,20 +169,40 @@ export function ScanField({
       const found = await resolveCode(typed.trim())
       if (mine !== latest.current) return
       const why = misfit(found, expects)
-      if (why) return refuse(why)
-      await name(found, mine)
+      if (why) return end.missed(why)
+      await name(found, mine, end)
     } catch (caught) {
-      if (mine === latest.current) refuse(unknownText(caught))
+      if (mine === latest.current) end.missed(unknownText(caught))
     }
   }
 
-  // A scan made elsewhere fills this field and looks it up as if it was typed here.
+  /** A spool picked in the picker fills the field as a matching scan does. */
+  function picked(spool: Spool | null) {
+    if (!spool) return
+    latest.current++
+    const code = spoolCode(spool)
+    const why = misfit({ kind: 'spool', code }, expects)
+    if (why) {
+      setPicking(null)
+      return refuse(why)
+    }
+    setPicking(null)
+    take(code, { name: spoolName({ spool }), ...colourOf(spool) })
+    onMatch?.(code)
+  }
+
+  function back() {
+    setPicking(null)
+    input.current?.focus()
+  }
+
+  // A scan made elsewhere fills this field and looks it up as if it was scanned here.
   const offered = offer?.n
   useEffect(() => {
     if (!offer || offered === undefined) return
     setText(offer.code)
     input.current?.focus()
-    void look(offer.code)
+    void look(offer.code, offer.send !== false)
     // Only a new scan (its number) acts; the offer's other parts come with it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offered])
@@ -150,7 +213,7 @@ export function ScanField({
         onRead={(raw) => {
           setText(raw)
           input.current?.focus()
-          void look(raw)
+          void look(raw, true)
         }}
       >
         <Input
@@ -169,6 +232,7 @@ export function ScanField({
           onChange={(event) => {
             latest.current++
             setLooked(null)
+            setPicking(null)
             setText(event.target.value)
             onChange('')
           }}
@@ -176,7 +240,7 @@ export function ScanField({
             // Enter ends a scan; it never submits the form.
             if (event.key !== 'Enter') return
             event.preventDefault()
-            void look(text)
+            void look(text, true)
           }}
           onBlur={() => {
             if (looked === null && text.trim()) void look(text)
@@ -199,6 +263,30 @@ export function ScanField({
         <p role="alert" className="text-[12px] break-words text-destructive">
           {looked.text}
         </p>
+      )}
+      {picking && (
+        <div
+          role="group"
+          aria-label="Pick the spool"
+          className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3 text-sm"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              // The picker's own Escape: a dialog around the form stays open.
+              event.stopPropagation()
+              back()
+            }
+            // Enter in the picker's search never sends the form.
+            if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault()
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-medium">No match. Pick the spool from the list.</p>
+            <Button type="button" variant="ghost" size="sm" onClick={back}>
+              <ArrowLeftIcon /> Back to the scan
+            </Button>
+          </div>
+          <HandWay onIdentified={picked} initialSearch={picking.search} fromScan={picking.alone} />
+        </div>
       )}
     </div>
   )

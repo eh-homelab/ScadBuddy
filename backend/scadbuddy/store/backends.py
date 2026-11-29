@@ -9,6 +9,7 @@ from typing import Protocol, runtime_checkable
 
 from scadbuddy.core.config import StoreBackend
 from scadbuddy.library.settings_store import RenderStoreSettings, StoreNotReadyError
+from scadbuddy.store.api_uploads import ApiUploads, ApiUploadS3Backend
 from scadbuddy.store.bambuddy import BambuddyContentBackend, StoreSettingsSource
 from scadbuddy.store.content import ContentBackend
 from scadbuddy.store.index import IndexesBlobs, Pool
@@ -42,11 +43,14 @@ def build_backend(
     source: StoreSettingsSource,
     pool: Pool | None,
     index: IndexesBlobs | None = None,
+    uploads: ApiUploads | None = None,
 ) -> RemoteBackend:
     """``backend`` by name, not ``current.store_backend``: a migration builds its target
     while the stored backend still names the old one. ``index``: the Bambuddy backend's
     (`BambuddyContentBackend`), which only the API builds, as a migration's source or
-    for its start to refuse (#7257, #7882)."""
+    for its start to refuse (#7257, #7882). ``uploads``: the render worker's uploads through
+    core's area blobs (#8584), None for the store's keys alone (the API, a worker set to
+    ``direct``)."""
     if backend == "local":
         raise ValueError("the local store has no content backend")
     if backend == "bambuddy":
@@ -73,4 +77,6 @@ def build_backend(
             " A render worker refuses the local store (#5298 plan D11): keep its"
             ' Deployments down. See README, "Recovering an unready blob store".'
         )
+    if uploads is not None:
+        return ApiUploadS3Backend(current.s3, uploads)
     return S3ContentBackend(current.s3)

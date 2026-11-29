@@ -138,8 +138,10 @@ def test_a_linked_print_is_listed_with_its_summary(client: TestClient, model: st
         "status": "completed",
         "printer_id": 1,
         "printer_name": "3DP-31B-598",
-        "started_at": "2026-09-27T04:09:36.529201",
-        "completed_at": "2026-09-27T05:56:53.660315",
+        # #8654: Bambuddy's naive UTC times go out with their zone, or the browser
+        # reads them as local time.
+        "started_at": "2026-09-27T04:09:36.529201Z",
+        "completed_at": "2026-09-27T05:56:53.660315Z",
         "actual_time_seconds": 6437,
         "filament_used_grams": 16.36,
         # #2355: the card's cover is the photo shrunk; the lightbox has it whole.
@@ -805,7 +807,7 @@ def test_the_detail_shows_everything_bambuddy_knows_of_the_print(
     assert record["time_accuracy_percent"] == 87.7
     assert record["filament_actual_grams"] == 16.3
     assert record["successful_run_count"] == 1
-    assert record["created_at"] == "2026-09-27T03:45:32.515537"
+    assert record["created_at"] == "2026-09-27T03:45:32.515537Z"
     other = record["other"]
     assert other["brand_new_field"] == "kept"
     assert other["shipping_description"] == "kept too", "a word that merely contains one"
@@ -959,8 +961,10 @@ def test_a_print_still_printing_has_not_finished(client: TestClient, model: str)
 
     assert items[152]["completed_at"] is None
     assert items[153]["completed_at"] is None, "never before it started"
-    assert items[152]["started_at"] == "2026-10-11T15:12:07.950000"
-    assert client.get("/api/v1/prints/152").json()["completed_at"] is None
+    assert items[152]["started_at"] == "2026-10-11T15:12:07.950000Z"
+    detail = client.get("/api/v1/prints/152").json()
+    assert detail["completed_at"] is None
+    assert detail["started_at"] == "2026-10-11T15:12:07.950000Z", "#8654: UTC on the wire"
 
 
 @respx.mock

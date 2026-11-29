@@ -106,6 +106,19 @@ def crud_mock() -> Iterator[respx.Router]:
             },
             headers={**CRUD, "Content-Type": "application/problem+json"},
         )
+        # #8684: no deployed build has a chunk this image lacks, unless a test says so.
+        router.get(
+            url__regex=r"/api/v1/internal/crud/storefront/assets/[^/]+$", name="other_build"
+        ).respond(
+            404,
+            json={
+                "type": "https://scadbuddy.dev/problems/storefront/asset_not_found",
+                "title": "Not Found",
+                "status": 404,
+                "detail": "No build has this file.",
+            },
+            headers={**CRUD, "Content-Type": "application/problem+json"},
+        )
         yield router
 
 

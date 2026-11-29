@@ -50,12 +50,15 @@ export function SchemaForm({
   offer?: ScanOffer
   /** Puts the submit button elsewhere, after the form: a dialog's footer. */
   actions?: (submit: ReactNode) => ReactNode
-  onSubmit: (values: Record<string, unknown>) => void
+  /** `sent` is set for an answer a matching read sent by itself (#8787): what it says, "Sent S-36". */
+  onSubmit: (values: Record<string, unknown>, sent?: { note: string }) => void
 }) {
   const id = useId()
   const form = useRef<HTMLFormElement>(null)
   const fields = inputFields(schema)
-  const { parse, rendered, errors, rest } = useInputs(fields, { answer, problems, taskId, expect, offer })
+  const { parse, rendered, errors, rest, auto } = useInputs(fields, { answer, problems, taskId, expect, offer })
+  /** #8787 — the note of the answer a matching read sends, until its submit reads it. */
+  const autoNote = useRef<string | null>(null)
   const undrawn = answer ? undrawnFields(schema) : []
 
   // An answer that does not fit moves to its first bad field, whoever found it.
@@ -63,13 +66,26 @@ export function SchemaForm({
     if (answer) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [answer, errors, problems])
 
+  // A matching read filled the last required field: the form sends itself, as a tap on Send.
+  useEffect(() => {
+    if (!auto) return
+    autoNote.current = auto.note
+    form.current?.requestSubmit()
+    autoNote.current = null
+  }, [auto])
+
   function submit(event: FormEvent) {
     event.preventDefault()
+    const note = autoNote.current
+    autoNote.current = null
     if (busy) return
     const inputs = form.current?.querySelectorAll<HTMLInputElement>('input[data-field]') ?? []
     const unread = answer ? Array.from(inputs).filter((input) => input.validity.badInput) : []
     const values = parse(unread.map((input) => input.dataset['field']!))
-    if (values) onSubmit(values)
+    if (values) {
+      if (note) onSubmit(values, { note })
+      else onSubmit(values)
+    }
   }
 
   const button = (

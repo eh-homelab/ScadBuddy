@@ -116,11 +116,13 @@ describe('the code page', () => {
     expect(screen.getByRole('textbox', { name: /Spool/ })).toHaveValue('')
   })
 
-  it('shows the result after the answer, and links to the entity', async () => {
+  it('fills the code from the address but waits for Answer (#8787), then shows the result and links to the entity', async () => {
     addTask({ id: 'scan-1', title: 'Check the box', schema: scanSchema })
     const { user } = render('/x/L-3')
     await waitFor(() => expect(screen.getByRole('textbox', { name: /Spool/ })).toHaveValue('L-3'))
     await waitFor(() => expect(screen.getAllByRole('status')[0]).toBeInTheDocument())
+    // Any link can open the address, so it never answers the task by itself.
+    expect(screen.queryByText('Answered.')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Answer' }))
     expect(await screen.findByText('Answered.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open L-3' })).toHaveAttribute('href', `/filament/locations/${L.DRY_BOX}`)

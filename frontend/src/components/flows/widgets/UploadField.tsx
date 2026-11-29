@@ -14,6 +14,7 @@ export function UploadField({
   capture,
   common,
   onChange,
+  onUploaded,
 }: {
   id?: string
   taskId: string
@@ -21,6 +22,8 @@ export function UploadField({
   capture?: boolean
   common?: Record<string, unknown>
   onChange: (attachmentId: string) => void
+  /** #8787 — the upload ended: a photo field may then send the answer by itself. */
+  onUploaded?: (attachmentId: string) => void
 }) {
   const [state, setState] = useState<{ busy: boolean; name?: string; error?: string }>({ busy: false })
 
@@ -32,6 +35,7 @@ export function UploadField({
       const attachment = await entityApi.addAttachment(`task:${taskId}`, file, { role: 'answer' })
       onChange(attachment.id)
       setState({ busy: false, name: attachment.filename || file.name })
+      onUploaded?.(attachment.id)
     } catch (caught) {
       setState({ busy: false, error: caught instanceof Error ? caught.message : String(caught) })
     }
