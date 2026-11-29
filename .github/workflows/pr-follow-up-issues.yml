@@ -1,9 +1,15 @@
 ---
 name: Create Follow-Up Issues from PR
 
+# Two triggers (#8757):
+# - The `claude-make-follow-up-issues` label, applied by a person or by the
+#   merge gate (a PR that merged before its last review finished).
+# - A merge. Whatever the latest review still lists is filed then, so nothing a
+#   review found is lost when a PR merges with items open. A run whose latest
+#   review lists nothing in any section skips the agent.
 on:
   pull_request:
-    types: [labeled]
+    types: [labeled, closed]
 
 # Queue, don't cancel. This workflow creates GitHub issues, which is not an
 # atomic or resumable operation: cancelling a run partway leaves some of the
@@ -16,7 +22,12 @@ concurrency:
 
 jobs:
   create-follow-up-issues:
-    if: github.event.label.name == 'claude-make-follow-up-issues'
+    # The merge path needs this repo's secrets, which a fork PR's run does not
+    # get, so it is for same-repo PRs only.
+    if: >-
+      (github.event.action == 'labeled' && github.event.label.name == 'claude-make-follow-up-issues') ||
+      (github.event.action == 'closed' && github.event.pull_request.merged &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -27,13 +38,54 @@ jobs:
       actions: read
 
     steps:
+      # On the merge path, the merged tree, so the agent can tell which
+      # Docs and comments items a late fix already cleared.
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.base.ref || '' }}
+
+      # The merge path runs on every merged PR. Most have nothing open, so the
+      # agent runs only when the latest review summary lists an item in some
+      # section. A PR with no review summary has nothing to file either.
+      - name: Decide whether anything is open
+        id: open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          set -euo pipefail
+          if [ "$ACTION" != closed ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # `--paginate` prints one array per page; `add | last` is the newest
+          # review summary across all of them.
+          body="$(gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" \
+            --jq '[.[] | select(.body | test("<!-- claude-review-sha: [0-9a-f]+ -->")) | .body]' \
+            | jq -rs 'add | last // ""')"
+          # Lines that hold an item: anything under a `## ` heading that is not
+          # blank, `None.`, the `Unverified:` line or the sha marker.
+          items="$(printf '%s' "$body" | awk '
+            /^## /{in_section=1; next}
+            /^<!-- claude-review-sha/{in_section=0}
+            /^Unverified:/{next}
+            in_section && NF && $0 !~ /^None\.?$/ {c++}
+            END {print c+0}')"
+          echo "Item lines in the latest review: $items"
+          if [ "$items" -gt 0 ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The latest review lists nothing open; nothing to file."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Create Follow-Up Issues
         id: follow-up
+        if: steps.open.outputs.run == 'true'
         # Never red the job on its own: whether the run DELIVERED is decided by
         # the verify step below, from the result, not from this step's exit
         # status (#1020 — this step was `success` on a run that filed nothing).
@@ -58,23 +110,25 @@ jobs:
             2. Use `gh api --paginate repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments` to get inline review comments
             3. Use `gh api --paginate repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews` to get review bodies
 
-            LABELLED BY: ${{ github.event.sender.login }} (${{ github.event.sender.type }})
+            TRIGGER: ${{ github.event.action == 'closed' && 'the PR merged' || 'the claude-make-follow-up-issues label' }}
 
             ## Which findings to file
 
-            Blocking findings always. Non-blocking findings too, but only when a
-            person applied the label: LABELLED BY above is type `User`. When the
-            label was applied by a bot (type `Bot`: the review workflow labels a PR
-            that merged with Blocking findings outstanding), file Blocking findings
-            only. Filing every Non-blocking finding on every merged PR is what
-            flooded the backlog (#1487); a person asking for this PR's findings is
-            not that.
-
             - The review summary (the latest `claude[bot]` comment ending in a
-              `<!-- claude-review-sha: ... -->` marker) has a `## Blocking` and a
-              `## Non-blocking` section. Take findings from those sections, and only
-              those still outstanding (not fixed by a later push: the latest
-              summary is authoritative for that).
+              `<!-- claude-review-sha: ... -->` marker) has a `## Blocking`, a
+              `## Docs and comments` and a `## Non-blocking` section (an older
+              review has no `## Docs and comments`). Take findings from those
+              sections, and only those still outstanding (not fixed by a later
+              push: the latest summary is authoritative for that).
+            - Blocking: file every one not already tracked.
+            - Docs and comments: file each one whose false text is still in the
+              checked-out tree (Grep for it). An agent may already have pushed
+              the fix after that review ran; an item whose false text is gone is
+              fixed, so leave it out.
+            - Non-blocking: file each one that names a real defect or a missing
+              test. Leave out naming and refactor suggestions, and hardening
+              against a case nothing in the code can produce. Filing every
+              Non-blocking suggestion is what flooded the backlog (#1487).
             - A review summary with no `## Blocking` section is an older-format
               review. Treat as Blocking only the findings that are correctness bugs
               a user can hit, security issues, data-loss / crash-consistency gaps,
@@ -82,29 +136,24 @@ jobs:
               facts (spec §3), or a change with no test at all; the rest are
               Non-blocking.
             - Apply the same bar to human review comments and inline comments.
-            - Never put a Blocking and a Non-blocking finding in the same issue.
-              Title a Non-blocking group `[PR #<n> feedback] (non-blocking) <group>`
-              and start its body's `## Context` with the line
-              `Severity: Non-blocking (does not gate the merge).`; a Blocking group
-              has no marker and starts with `Severity: Blocking.`
             - If nothing is left to file, create no issues; post the summary
               comment saying so.
 
-            ## Feedback Grouping
+            ## One issue per PR
 
-            Group the findings to file into small, logically related chunks optimized for concurrent fixes. This prevents merge conflicts when multiple people address feedback simultaneously.
+            File everything for this PR in ONE issue, under the headings
+            `## Blocking`, `## Docs and comments` and `## Non-blocking` (leave out
+            an empty heading). Split it into more issues only when it holds more
+            than five findings AND they fall in unrelated areas (different
+            subsystems, no shared files), so that two people can fix them at once
+            without conflicts. Then give each issue one area, and keep every
+            Blocking finding in an issue whose title has no `(non-blocking)` mark.
 
-            ### Grouping Rules
-
-            1. **Semantic grouping first:** Group findings by concern (e.g., "render-pipeline argument construction", "3MF writer metadata", "customizer widget state", "Dockerfile / CI hardening", "typing and mypy strictness").
-
-            2. **Conflict-awareness pass:** After grouping, check if any two groups touch the SAME files. If they do:
-               - Merge the groups if they're related enough
-               - OR add a sequencing note: "Fix Group X before Group Y (both touch `path/to/file.yaml`)"
-
-            3. **Each group must be self-contained:** A developer should be able to fix one group without needing context from another group.
-
-            4. **Keep groups small:** 1-5 findings per group. Prefer more groups over fewer large ones.
+            Title an issue that holds only Docs and comments or Non-blocking
+            findings `[PR #<n> feedback] (non-blocking) <summary>`, and start its
+            `## Context` with `Severity: Non-blocking (does not gate the merge).`
+            Title an issue that holds a Blocking finding `[PR #<n> feedback]
+            <summary>`, and start its `## Context` with `Severity: Blocking.`
 
             ### Deduplication (IMPORTANT)
 
@@ -121,7 +170,7 @@ jobs:
 
             ### Output: Create GitHub Issues
 
-            For each NEW feedback group (not already covered by existing issues), create a separate GitHub issue, yourself, one call per issue (no sub-agents — a handful of issues does not need them).
+            Create each NEW issue (one not already covered by an existing issue) yourself, one call per issue (no sub-agents).
 
             Use `mcp__github__create_issue`, or `gh issue create` passing the body on
             stdin through a quoted heredoc, in a single Bash call:
@@ -136,7 +185,7 @@ jobs:
             filed (#1020: PR #973's run hit 8 denials and filed nothing). Put the
             closing `FOLLOW_UP_EOF` alone on its own line with no leading spaces.
 
-            **Title format:** `[PR #${{ github.event.pull_request.number }} feedback] <group description>`
+            **Title format:** `[PR #${{ github.event.pull_request.number }} feedback] <summary>`, with the `(non-blocking)` mark as above.
 
             **Body format:**
             ```
@@ -144,35 +193,42 @@ jobs:
             PR: #<PR_NUMBER> — <PR title>
             Branch: `<branch_name>`
 
-            ## Findings
+            ## Blocking
 
             ### 1. <finding title>
             **File:** `path/to/file.py:42`
             **Issue:** <description of the problem>
             **Suggested fix:** <specific actionable suggestion or code>
 
+            ## Docs and comments
+
             ### 2. <finding title>
+            **File:** `docs/path.md:12`
+            **False text:** <the text>
+            **Replacement:** <the text>
+
+            ## Non-blocking
+
+            ### 3. <finding title>
             ...
 
             ## Files Touched
             - `backend/scadbuddy/render/runner.py`
             - `frontend/src/components/Customizer.tsx`
-
-            ## Conflict Notes
-            <Either "This group is independent and can be fixed concurrently with all other groups."
-             OR "Fix this group AFTER group [X] — both touch `path/to/shared-file.py`.">
             ```
+
+            When this run splits the findings into more than one issue, add a
+            `## Conflict Notes` section to each: "independent" or "fix after #N
+            (both touch `path`)".
 
             **Labels:** Apply `pr-feedback`.
 
             ### Summary Comment
 
             After all feedback issues are created, post a single summary comment on the PR listing:
-            - How many Blocking and how many Non-blocking findings were filed (and, when
-              the label was applied by a bot, that Non-blocking ones were left out)
-            - Number of groups created
-            - Links to each created issue with its group title
-            - Which groups can be fixed concurrently vs. which need sequencing
+            - How many Blocking, Docs and comments, and Non-blocking findings were
+              filed, and how many were left out (fixed already, or not worth filing)
+            - Links to each created issue with its title
 
             Post it with `gh pr comment ${{ github.event.pull_request.number }} --repo ${{ github.repository }} --body-file - <<'FOLLOW_UP_EOF'`,
             the same heredoc shape as above. **Its last line MUST be exactly:**
@@ -195,7 +251,7 @@ jobs:
       # names every permission-denied call. Rules and tests live in
       # .github/scripts/follow-up-verify{,.test}.sh.
       - name: Verify the follow-up run delivered
-        if: always()
+        if: always() && steps.open.outputs.run == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -219,7 +275,8 @@ jobs:
   # skip rather than a wasted, failing job.
   remove-label:
     needs: create-follow-up-issues
-    if: always() && needs.create-follow-up-issues.result != 'skipped'
+    # The merge path applies no label, so it has none to remove.
+    if: always() && needs.create-follow-up-issues.result != 'skipped' && github.event.action == 'labeled'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -364,28 +364,39 @@ The Go and Rust commands and toolchain notes: `tools/go/CLAUDE.md`, `workers/rus
   statusCheckRollup` gives it `.state`, not `.conclusion`), and the gate's outstanding
   findings are in the PR comment marked `<!-- merge-gate-sticky -->`.
 - `claude-review` is a merge gate: the review runs after CI and sorts its findings into
-  `## Blocking` and `## Non-blocking`; a classifier passes only when every Blocking
-  finding in the review for *this* commit is fixed or tracked in an open `pr-feedback`
-  issue for the PR. Non-blocking findings never gate. A comment or doc that **this diff
-  made false** (the PR changed a value and left text describing the old one) is Blocking
-  when the correct text is unambiguous, listed with every copy grep finds in one finding
-  and raised once; phrasing never blocks. Cosmetic details, phrasing nits, pre-existing
-  problems the diff neither causes nor exposes, and checks the review could not run are
-  left out of both sections (the last on one `Unverified:` line). Anything the diff
-  causes is in scope wherever it surfaces, unchanged code included. A false statement
-  the diff **adds** blocks too, not only one it leaves stale (#5304 merged a diagram that
-  said "reads" for a grant that also writes, listed twice as Non-blocking). A concrete
-  defect is never hedged down to Non-blocking with "if that matters" (#5303 and #5306
-  did that to user-visible async races). The review reports every Blocking finding in
-  one pass and marks one it missed earlier ("missed in the last review"). On #5565 a
-  defect in the first commit surfaced only in round 2, and #5603 passed two reviews of
-  one commit before a third blocked it. Ported from eh-homelab/clusters#2989 and #3055,
-  where those stale comments had been listed as Non-blocking on almost every PR and
-  never fixed after merge. A person adding the
-  `claude-make-follow-up-issues` label to the PR files every outstanding finding as
-  `pr-feedback` issues, Non-blocking ones in groups of their own titled `(non-blocking)`;
-  the label the review applies itself to a PR merged with Blocking findings outstanding
-  (a `Bot` sender) files the Blocking ones only.
+  `## Blocking`, `## Docs and comments` and `## Non-blocking` (#8757). A classifier
+  passes only when every Blocking finding in the review for *this* commit is fixed or
+  tracked in an open `pr-feedback` issue for the PR. Docs and comments and Non-blocking
+  findings never gate. Each Blocking finding ends with `**Fix kind:**` `mechanical` or
+  `decision`. A comment or doc that **this diff made false** (text it adds that does not
+  match the code, or text it leaves that describes the old code) goes under
+  `## Docs and comments` with its exact replacement text, when the correct text is
+  unambiguous, listed with every copy grep finds and raised once; phrasing is never a
+  finding, and a copy in an untouched `docs/superpowers/plans/` file is not either.
+  Cosmetic details, pre-existing problems the diff neither causes nor exposes, and
+  checks the review could not run are left out (the last on one `Unverified:` line).
+  Anything the diff causes is in scope wherever it surfaces, unchanged code included. A
+  concrete defect is never hedged down to Non-blocking with "if that matters" (#5303 and
+  #5306 did that to user-visible async races). The review reports every Blocking finding
+  in one pass and marks one it missed earlier ("missed in the last review").
+- The gate routes the findings. For an open same-repo PR it dispatches
+  `review-remediate.yml` (on `main`'s copy) when the review lists Docs and comments
+  items or `mechanical` Blocking findings: an agent applies them, a later step pushes
+  the fix with the `RUNNER_APP` token only when every changed file is one that the
+  findings name, and that push starts CI and a new review. It runs only while the PR
+  head is still the reviewed SHA, and at most twice per PR (commits with a
+  `Review-Remediation:` trailer). A `decision` Blocking finding adds the `needs-human`
+  label. On #8624 three rounds blocked only on stale text for about 5 h; in the two
+  weeks before #8757, 45% of the rounds with a Blocking finding blocked only on docs or
+  comments.
+- `pr-follow-up-issues.yml` files what is still open as `pr-feedback` issues: at every
+  merge of a same-repo PR whose latest review lists anything, and when the
+  `claude-make-follow-up-issues` label is applied (by a person, or by the gate when a
+  review finishes after its PR merged). It files Blocking findings, Docs and comments
+  items whose false text is still in the tree, and Non-blocking findings that name a
+  real defect or a missing test, in ONE issue per PR, split only when it has more than
+  five findings in unrelated areas. An issue with no Blocking finding is titled
+  `(non-blocking)`.
 - When claude-code-action's workflow-validation guard skips the review (the PR's
   `claude-code-review.yml` differs from `main`'s), the gate passes **only if the PR
   itself edits that file**. A PR merely branched before `main` changed it fails closed
