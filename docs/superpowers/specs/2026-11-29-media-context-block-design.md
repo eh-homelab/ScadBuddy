@@ -57,7 +57,7 @@ source's own access rule.
 - Media that Bambuddy serves: a print archive's files and Bambuddy's timelapse proxy. ScadBuddy
   now keeps its own records and reads no new Bambuddy data (the owner, 2026-11-23).
 - A per-print recording before
-  [#7329](https://github.com/eh-homelab/ScadBuddy/issues/7329) serves one (§6.8).
+  [#7329](https://github.com/eh-homelab/ScadBuddy/issues/7329) serves one (§11 step 6).
 
 ## 4. What exists today
 
@@ -156,7 +156,7 @@ carry a caption. The client chooses how to draw it from the source's own media t
 
 - For: one new key in `_BLOCKS`, so less risk of a clash with the free items that A1 flows store
   (`widgets.py:193-194`). One parser in each client, one Go route, one set of shared vectors. A
-  new source (a recording, §6.8) is one new key, not a new block. A list is a gallery for free.
+  new source (a recording, §11 step 6) is one new key, not a new block. A list is a gallery for free.
 - For: the source says what the bytes are. A flow cannot claim that a PDF is a video.
 - Against: the client must learn an attachment's kind before it draws it (one list call, §6.4).
 - Against: one block covers many draw paths, so its tests are wider.
@@ -234,8 +234,9 @@ each with its own message (`context[<i>] media: …`):
   `print_archive` too, or an empty id;
 - `flow_image`: a name that `BLOB_NAME` refuses, or a `mediaType` that is not the one its
   extension names (`flow_blobs.py:22-24`);
-- `device_read`, `render`, `output`, `invoice_file`: a value that is not a UUID; `camera`: an
-  empty printer id.
+- `device_read`, `invoice_file`: a value that is not a UUID; `render`, `output`: a value that
+  `HEX_ID_PATTERN` / `OUTPUT_ID_PATTERN` refuses (32 lowercase hex characters, `api/deps.py`,
+  `library/outputs.py`); `camera`: an empty printer id.
 
 The check reads no table. It checks the shape only, as the `image` check does. A source that does
 not exist, or that the viewer cannot read, shows as not available (§7.5). Open question Q2 asks
