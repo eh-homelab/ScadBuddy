@@ -1110,11 +1110,14 @@ class RemotePrinterStore(PrinterStore):
 #: Bambuddy sync (`printers/bambuddy_sync.py` `sync_printers`, from the API's route and
 #: housekeeping), the strip (`bambuddy/printers_now.py`) and the LAN link. The print
 #: worker has no route for them (#5298 Task 29). ``link_bambuddy`` merges rows, as
-#: ``ensure_bambuddy_written`` may, so it runs with the API's privileges only.
+#: ``ensure_bambuddy_written`` may, so it runs with the API's privileges only. Their async
+#: forms (#8795) are the API routes' and the Bambuddy sync's only.
 PRINTERS_API_ONLY = (
     "create",
     "patch",
     "link_bambuddy",
+    "alink_bambuddy",
+    "aensure_bambuddy_written",
     "mark_bambuddy_active",
     "unlink_bambuddy",
     "link_lan",
