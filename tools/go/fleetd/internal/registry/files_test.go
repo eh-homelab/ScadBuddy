@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +40,21 @@ func TestTheBlobPutCarriesNoToken(t *testing.T) {
 	}
 	if f.got[1].method != "PUT" || f.got[1].auth != "" {
 		t.Errorf("the blob PUT %+v carries the token", f.got[1])
+	}
+}
+
+// A failed blob PUT's error never quotes the presigned URL, whose query holds the signature.
+func TestABlobPutErrorHidesTheURL(t *testing.T) {
+	c, _ := tlsClient(t, &fake{}, "sbpat_DUMMY1")
+	up := Upload{UploadID: "u1", URL: c.base + "/s3put?X-Amz-Signature=SIGDUMMY"}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := c.PutBytes(ctx, up, []byte("abc"))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("a cancelled PUT answered %v", err)
+	}
+	if strings.Contains(err.Error(), "SIGDUMMY") || strings.Contains(err.Error(), "s3put") {
+		t.Fatalf("the error quotes the URL: %v", err)
 	}
 }
 

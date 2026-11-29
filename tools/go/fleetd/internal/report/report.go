@@ -25,9 +25,10 @@ type sent struct {
 	at  time.Time
 }
 
-// Result counts one Report's live sessions and its registry writes, the machine's and the sessions'.
+// Result counts one Report's live sessions, its ended sessions (#8612) and its registry
+// writes, the machine's and the sessions'.
 type Result struct {
-	Sessions, Sent, Failed int
+	Sessions, Ended, Sent, Failed int
 }
 
 // Reporter remembers what core has. It is not safe for concurrent use.
@@ -69,7 +70,14 @@ func New(reg Registry, machine discover.Machine, refresh time.Duration) *Reporte
 // once more. Other failures are logged and the row is tried again at the next scan.
 func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 	now := r.now()
-	r.Last = Result{Sessions: len(rows)}
+	r.Last = Result{}
+	for _, row := range rows {
+		if row.Live {
+			r.Last.Sessions++
+		} else {
+			r.Last.Ended++
+		}
+	}
 	if r.machineAt.IsZero() || now.Sub(r.machineAt) >= r.refresh {
 		if err := r.putMachine(ctx, now); err != nil {
 			return r.failed(err)

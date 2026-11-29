@@ -531,6 +531,28 @@ func TestAFailingEndedFileDoesNotFailThePass(t *testing.T) {
 	}
 }
 
+// An ended file core refuses for good (a 4xx) waits refusedWait before it is tried again,
+// so it is not retried and logged at every pass.
+func TestARefusedEndedFileWaits(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.refuse = map[string]bool{"scratchpad/bad.txt": true}
+	u := newUploader(core)
+	at := time.Unix(1_800_000_000, 0)
+	u.now = func() time.Time { return at }
+	ended := file(t, t.TempDir(), "scratchpad/bad.txt", "x", false, time.Hour)
+	_ = u.Pass(context.Background(), []discover.File{ended})
+	_ = u.Pass(context.Background(), []discover.File{ended})
+	if core.begins != 1 {
+		t.Fatalf("a refused ended file was tried %d times at once", core.begins)
+	}
+	at = at.Add(refusedWait + time.Second)
+	_ = u.Pass(context.Background(), []discover.File{ended})
+	if core.begins != 2 {
+		t.Fatalf("not tried again after refusedWait: %d", core.begins)
+	}
+}
+
 // A file swapped for a symlink between the scan and the upload, or whose dir under its root
 // was, is not read: the bytes it points at never go up.
 func TestAFileSwappedForASymlinkIsNotSent(t *testing.T) {

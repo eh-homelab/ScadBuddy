@@ -47,6 +47,7 @@ type tel struct {
 	tracer   trace.Tracer
 	writes   metric.Int64Counter
 	sessions metric.Int64Gauge
+	ended    metric.Int64Gauge
 }
 
 // startTelemetry starts the shared setup and the slog default (text on stderr; with logs
@@ -77,7 +78,9 @@ func startTelemetry(cfg telemetryConfig, stderr io.Writer) (*tel, func(time.Dura
 		metric.WithDescription("Registry writes (machine and sessions) by result: ok or failed."))
 	sessions, _ := m.Int64Gauge("fleetd.sessions",
 		metric.WithDescription("Live Claude Code sessions found at the last scan."))
-	out := &tel{shared: t, tracer: tp.Tracer(scope), writes: writes, sessions: sessions}
+	endedSessions, _ := m.Int64Gauge("fleetd.sessions.ended",
+		metric.WithDescription("Ended Claude Code sessions found at the last scan (#8612)."))
+	out := &tel{shared: t, tracer: tp.Tracer(scope), writes: writes, sessions: sessions, ended: endedSessions}
 	return out, func(within time.Duration) {
 		ctx, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
@@ -96,9 +99,11 @@ func (t *tel) scan(ctx context.Context, do func(context.Context) (report.Result,
 	ctx, span := t.tracer.Start(ctx, "fleetd.scan")
 	defer span.End()
 	res, err := do(ctx)
-	span.SetAttributes(attribute.Int("fleetd.sessions", res.Sessions), attribute.Int("fleetd.sent", res.Sent),
+	span.SetAttributes(attribute.Int("fleetd.sessions", res.Sessions),
+		attribute.Int("fleetd.sessions.ended", res.Ended), attribute.Int("fleetd.sent", res.Sent),
 		attribute.Int("fleetd.failed", res.Failed))
 	t.sessions.Record(ctx, int64(res.Sessions))
+	t.ended.Record(ctx, int64(res.Ended))
 	t.writes.Add(ctx, int64(res.Sent), metric.WithAttributes(attribute.String("result", "ok")))
 	t.writes.Add(ctx, int64(res.Failed), metric.WithAttributes(attribute.String("result", "failed")))
 	if err != nil {

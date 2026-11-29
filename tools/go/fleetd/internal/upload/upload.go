@@ -49,6 +49,9 @@ const (
 	// unknownWait is how long a session core has no row of is left alone: its row is sent a
 	// few at a time (report.DefaultEndedPerScan).
 	unknownWait = time.Minute
+	// refusedWait is how long an ended file core refused for good (a 4xx) is left alone, so
+	// it is not retried and logged at every pass.
+	refusedWait = 10 * time.Minute
 	// attempts is how many times one write is tried on a transient failure.
 	attempts = 4
 	pageSize = 500
@@ -83,6 +86,8 @@ type Uploader struct {
 	done map[string]stamp
 	// unknown is when core last answered unknown-session for a session.
 	unknown map[string]time.Time
+	// refused is when core last refused an ended file for good, by key.
+	refused map[string]time.Time
 	now     func() time.Time
 	sleep   func(context.Context, time.Duration) error
 	sent    func(discover.File)
@@ -100,7 +105,7 @@ func New(api API, machine string, o Options) *Uploader {
 		o.BackfillTurn = DefaultBackfillTurn
 	}
 	return &Uploader{api: api, machine: machine, o: o, states: map[string]registry.FileState{},
-		done: map[string]stamp{}, unknown: map[string]time.Time{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
+		done: map[string]stamp{}, unknown: map[string]time.Time{}, refused: map[string]time.Time{}, now: time.Now, sleep: sleepCtx, sent: func(discover.File) {}}
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -226,6 +231,10 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
 			continue
 		}
+		k := key(f.SessionID, f.Path)
+		if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
+			continue
+		}
 		var err error
 		if f.Transcript {
 			err = u.transcript(ctx, f, deadline)
@@ -234,6 +243,11 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 		if errors.Is(err, ErrUploadsOff) {
 			return err
+		}
+		if err == nil {
+			delete(u.refused, k)
+		} else if !f.Live && refused(err) {
+			u.refused[k] = u.now()
 		}
 		if err != nil && !errors.Is(err, errAgain) {
 			slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
@@ -469,6 +483,12 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 		}
 	}
 	return out, err
+}
+
+// refused is core's answer that a write will not succeed as sent: a 4xx but a 429.
+func refused(err error) bool {
+	var p *registry.ProblemError
+	return errors.As(err, &p) && p.Status >= 400 && p.Status < 500 && p.Status != 429
 }
 
 // transient is a failure worth trying again now: no answer, a 5xx, a 429 or a failed PUT.

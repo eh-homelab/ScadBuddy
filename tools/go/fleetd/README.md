@@ -128,7 +128,8 @@ fleetd version
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload. A session core has
    no row of yet (404 `unknown-session`) is left for a minute. A failed upload of an ended
-   session's file is logged and tried at a next pass; only a live file's failure (or a
+   session's file is logged and tried at a next pass, or after 10 minutes when core refused
+   it (a 4xx but a 429); only a live file's failure (or a
    failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes.
 
 Core's answers:
@@ -174,7 +175,7 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `transcript.jsonl` | `<config dir>/projects/<slug>/<session>.jsonl` |
 | `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
 | `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
-| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and `pastedContents[].contentHash`); a transcript names no paste, so a paste no history entry names is not uploaded |
+| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded |
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
@@ -213,9 +214,13 @@ once. An empty file is not uploaded.
   and the URL of `origin` (else the first remote).
 - **The account:** `<config dir>/.credentials.json`. For the registry, fleetd decodes only
   `claudeAiOauth.accountUuid`.
-- **Transcripts (#7988):** the new lines of each live session's transcript, from its end.
-  It keeps only what `claudecreds.ParseEntry` keeps of a credential event (see "Transcript
-  events").
+- **Transcripts:** the new lines of each live session's transcript, from its end, for
+  credential events (#7988; it keeps only what `claudecreds.ParseEntry` keeps, see
+  "Transcript events"); the first 256 KiB and last 64 KiB of every transcript under
+  `projects/`, for an ended session's row and `continued_in_session_id` (#8612); and, when
+  uploads are on, each session's files in full (see "What it uploads").
+- **Pastes (#8612):** `<config dir>/history.jsonl`, only each entry's `sessionId` and the
+  `contentHash` of each value in its `pastedContents` (an object).
 - **The login (#7989):** in a config dir where fleetd holds a lease or a shared use, the whole
   `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation"). To
   adopt a dir's login, fleetd sends only the SHA-256 of its refresh token, never the token.
@@ -223,7 +228,7 @@ once. An empty file is not uploaded.
 ## What it never reads or sends
 
 - It reads a transcript's contents only to upload them, to read credential events, and
-  for an ended session's row (its first lines and last 64 KiB). It never logs them.
+  for an ended session's row (its first 256 KiB and last 64 KiB). It never logs them.
 - It sends no transcript line but in an upload. An event carries only a credential event's
   fields.
 - It never logs a token or a login, and never writes one to its own files. A login leaves
@@ -467,10 +472,11 @@ and logs, with this machine's host name as `service.instance.id`, to eh-homelab'
 those of the shared `tools/go/telemetry` module; bambuddy-fs's README describes them. The
 resource is `service.name=fleetd`.
 
-- **Spans:** `fleetd.scan` (INTERNAL) for each scan, with `fleetd.sessions`, `fleetd.sent`
-  and `fleetd.failed` (counts). Each request to core has a CLIENT span with the method, the
+- **Spans:** `fleetd.scan` (INTERNAL) for each scan, with `fleetd.sessions`,
+  `fleetd.sessions.ended`, `fleetd.sent` and `fleetd.failed` (counts). Each request to core has a CLIENT span with the method, the
   status code and the API's host, never the URL's path.
-- **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan) and
+- **Metrics:** `fleetd.sessions` (a gauge, the live sessions at the last scan),
+  `fleetd.sessions.ended` (a gauge, the ended sessions at the last scan, #8612) and
   `fleetd.registry.writes` (by `result`, `ok` or `failed`), and the Go runtime's and the
   process's metrics.
 - **Logs:** a text line on stderr for each record. The OTLP copy keeps only the attributes

@@ -237,3 +237,12 @@ func TestAFailedEndedSessionWaits(t *testing.T) {
 		t.Fatalf("not retried after the refresh: %+v", got)
 	}
 }
+
+// Sessions counts the live rows only; the ended ones are counted apart (#8612).
+func TestResultCountsLiveAndEndedApart(t *testing.T) {
+	r := newReporter(&fakeRegistry{}, &clock{time.Unix(1_800_000_000, 0)})
+	_ = r.Report(context.Background(), append(rows("busy"), ended(3)...))
+	if r.Last.Sessions != 1 || r.Last.Ended != 3 {
+		t.Fatalf("got %+v, want 1 live and 3 ended", r.Last)
+	}
+}

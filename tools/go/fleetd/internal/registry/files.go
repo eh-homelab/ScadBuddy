@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -119,7 +120,7 @@ func (c *Client) CommitUpload(ctx context.Context, machineID, sessionID string, 
 func (c *Client) PutBytes(ctx context.Context, up Upload, body []byte) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, up.URL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return errors.New("core answered a presigned URL that does not parse")
 	}
 	req.ContentLength = int64(len(body))
 	for k, v := range up.Headers {
@@ -127,6 +128,11 @@ func (c *Client) PutBytes(ctx context.Context, up Upload, body []byte) error {
 	}
 	res, err := c.blobs.Do(req)
 	if err != nil {
+		// A *url.Error's text quotes the presigned URL, signature included: keep only its cause.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			return fmt.Errorf("the blob PUT failed: %w", uerr.Err)
+		}
 		return err
 	}
 	defer res.Body.Close()
