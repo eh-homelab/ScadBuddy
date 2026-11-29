@@ -700,6 +700,22 @@ describe('filament spool tools', () => {
     expect(tool('filament_spools_bulk_archive').risk).toBe('write')
   })
 
+  it('sends `unplaced` on a restore for a tray, and never on an archive (#8707)', async () => {
+    const bodies: unknown[] = []
+    const answer = { changed: [ROW], unchanged: [], not_found: [] }
+    server.use(
+      ...['bulk-archive', 'bulk-restore'].map((route) =>
+        http.post(`${SPOOLS}/${route}`, async ({ request }) => {
+          bodies.push(await request.json())
+          return HttpResponse.json(answer)
+        }),
+      ),
+    )
+    await runTool(tool('filament_spools_bulk_archive'), { spool_ids: [ROW], archived: false, unplaced: true }, ctx())
+    await runTool(tool('filament_spools_bulk_archive'), { spool_ids: [ROW], archived: true, unplaced: true }, ctx())
+    expect(bodies).toEqual([{ spool_ids: [ROW], unplaced: true }, { spool_ids: [ROW] }])
+  })
+
   it('lists the spools that need a type, reads one and its ledger', async () => {
     server.use(
       http.get(SPOOLS, ({ request }) => {
@@ -1192,7 +1208,12 @@ describe('filament location tools', () => {
     expect(trays[0]?.candidates[0]?.spool_ui_path).toBe(`/filament/spools/${ROW}`)
     const input = { tray_id: ROW, code: 'S-12', net_weight_g: 980, seen_at: SEEN }
     const resolved = await runTool(tool('filament_unknown_tray_resolve'), input, ctx())
-    expect(bodies).toEqual([{ code: 'S-12', net_weight_g: 980, seen_at: SEEN }])
+    // The scale's reading of the whole spool goes as reading_g (#8760).
+    await runTool(tool('filament_unknown_tray_resolve'), { tray_id: ROW, spool_id: ROW, reading_g: 1230, seen_at: SEEN }, ctx())
+    expect(bodies).toEqual([
+      { code: 'S-12', net_weight_g: 980, seen_at: SEEN },
+      { spool_id: ROW, reading_g: 1230, seen_at: SEEN },
+    ])
     expect((firstText(resolved) as { ui_path: string }).ui_path).toBe(`/filament/spools/${ROW}`)
   })
 
@@ -1219,6 +1240,8 @@ describe('filament location tools', () => {
   it.each([
     [409, 'tray_changed'],
     [409, 'tag_clash'],
+    [422, 'no_empty_weight'],
+    [422, 'reading_below_empty'],
     [503, 'resolve_pending'],
     [503, 'writes_not_configured'],
   ])('shows a %i %s from the Go resolve route as its code (#8489)', async (status, code) => {
@@ -1266,6 +1289,11 @@ describe('filament location tools', () => {
       const result = await runTool(tool('filament_unknown_tray_resolve'), { ...base, ...extra }, ctx())
       expect(result.isError).toBe(true)
       expect(JSON.stringify(result.content)).toContain('give exactly one of spool_id and code')
+    }
+    for (const weights of [{ net_weight_g: undefined }, { reading_g: 1230 }]) {
+      const result = await runTool(tool('filament_unknown_tray_resolve'), { ...base, code: 'S-12', ...weights }, ctx())
+      expect(result.isError).toBe(true)
+      expect(JSON.stringify(result.content)).toContain('give exactly one of reading_g and net_weight_g')
     }
     expect(posted).toBe(false)
   })

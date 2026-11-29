@@ -9,7 +9,7 @@ const WORKSHOP = '62620003-0000-4000-8000-000000000001'
 test.describe('flow station (#8062)', () => {
   test.skip(!!process.env.E2E_BASE_URL, 'msw-backed; the real stack is covered by its own specs')
 
-  test('a scan at the station fills the task, and the answer closes it', async ({ page }) => {
+  test('a scan at the station fills the task and sends the answer by itself (#8787)', async ({ page }) => {
     await page.goto(`/station/${WORKSHOP}`)
     const task = page.getByRole('region', { name: 'Shelve the new spool' })
     await expect(task).toBeVisible()
@@ -19,9 +19,8 @@ test.describe('flow station (#8062)', () => {
     await expect(scan).toBeFocused()
     await scan.fill('S-9')
     await scan.press('Enter')
-    await expect(task.getByRole('textbox', { name: /^Spool/ })).toHaveValue('S-9')
 
-    await task.getByRole('button', { name: 'Answer' }).click()
+    // S-9 matches the task's only required field, so the answer sends itself: no Answer click.
     await expect(page.getByRole('region', { name: 'Shelve the new spool' })).toHaveCount(0)
     await expect(page.getByText('No open tasks here.')).toBeVisible()
   })

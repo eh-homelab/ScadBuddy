@@ -11,7 +11,11 @@ with ``Authorization: Bearer <token>`` (the token read by `intake_worker.runner.
 from the file `TOKEN_FILE_ENV` names, in both processes):
 
 - ``POST /session``: open the browser and sign in, when the service has no signed-in
-  browser; else nothing. ``DELETE /session``: close the browser.
+  browser; else nothing. ``DELETE /session``: close the browser. The worker no longer sends
+  it (#8712): the Service spreads calls over three browser pods, so it would close whichever
+  browser it reached, not the one that failed. The service closes its own browser after a
+  step that fails ``browser`` or ``timeout`` (`browser.RESET_KINDS`), and it still answers a
+  worker of an older image during a roll.
 - ``POST /spools`` with `SpoolAsk` as JSON: add the filament to My Spools.
 - ``POST /export`` with `ExportAsk` as JSON: export one printer model and nozzle. The
   answer is 200, ``application/octet-stream``, the file's UTF-8 bytes (at most
@@ -20,6 +24,10 @@ from the file `TOKEN_FILE_ENV` names, in both processes):
   the answer is 200, `wire.SearchAnswer` or `wire.CreateAnswer` as JSON (at most
   `MAX_ANSWER_BYTES`), which the worker checks against its model; one that is not one is
   ``browser``.
+
+Each call is a step of its own: the service opens the step's own page and signs in inside the
+step when the site asks for the login, so one export's steps may run on different browser pods
+(#8712). The one state that crosses steps, a filament in My Spools, is the 3DFP account's.
 
 Any other answer than 200 fails the step. A failure of the site is 500 with
 ``{"error": "site", "kind": <kind>}``. The worker reads every answer as untrusted, since a
@@ -93,11 +101,10 @@ class ExportAsk(SpoolAsk):
 
 class RemoteSite:
     """`steps.Site` over the browser service's RPC (the module docstring). Use it as an async
-    context manager; its exit closes the service's browser (``DELETE /session``), unless
-    ``closes_browser`` is false: a search's client closes only its own connection, so the
-    worker never closes the browser for a search while an export step may run on it
-    (R-7062-3). A search that fails ``browser`` or ``timeout`` is closed by the service
-    itself, under its lock (R-7062-4)."""
+    context manager; its exit closes only its own connection, never the service's browser:
+    another worker's step may be next on that browser (#8712; a search's client did so
+    already, R-7062-3). A step that fails ``browser`` or ``timeout`` is closed by the
+    service itself, under its lock (R-7062-4, #8712)."""
 
     def __init__(
         self,
@@ -105,12 +112,10 @@ class RemoteSite:
         token: str,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
-        closes_browser: bool = True,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._token = token
         self._transport = transport
-        self._closes_browser = closes_browser
         self._client: httpx.AsyncClient | None = None
 
     async def __aenter__(self) -> Self:
@@ -133,15 +138,12 @@ class RemoteSite:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        try:
-            if self._closes_browser:
-                await self._call("DELETE", SESSION, None, MAX_ERROR_BYTES, "")
-        except SiteError:
-            pass
-        finally:
-            if self._client is not None:
-                await self._client.aclose()
-                self._client = None
+        # A `browser` failure found only here (an encoded, oversized or unknown answer)
+        # resets nothing on the service, by choice (#8712): its browser answered, so it is
+        # not the crashed or wedged one a reset is for.
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
     async def login(self) -> None:
         await self._call("POST", SESSION, None, MAX_ERROR_BYTES, "")

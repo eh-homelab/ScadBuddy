@@ -242,6 +242,13 @@ class InlineStarter:
         except ApplicationError as refused:
             raise WorkflowRefused(refused.details[0]) from None
 
+    async def astart_and_wait(
+        self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
+    ) -> Done | WorkflowAccepted:
+        """`start_and_wait` for a route on the event loop (#8795). The steps' own sync
+        writes must not block the loop, so they run as `start_and_wait` runs them."""
+        return await asyncio.to_thread(self.start_and_wait, workflow, arg, id=id, wait=wait)
+
     async def _run(self, workflow: str, arg: dict[str, Any], workflow_id: str) -> Any:
         if workflow == FULFIL_ORDER_ITEM:
             return await self._fulfil(arg, workflow_id)
@@ -371,6 +378,40 @@ class InlineStarter:
             if not step.get("again"):
                 return step
         raise AssertionError("in line, a merge commits within five rounds")
+
+
+@dataclass
+class GatedStarter:
+    """The app's starter behind a gate (#8795): its async start notes the thread it runs
+    on and waits for ``gate``; the sync start, which holds a worker thread, refuses."""
+
+    inner: Any
+    gate: threading.Event = field(default_factory=threading.Event)
+    entered: threading.Event = field(default_factory=threading.Event)
+    threads: list[int] = field(default_factory=list)
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        pass
+
+    def start_and_wait(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("a route's workflow wait must not run in a worker thread")
+
+    async def astart_and_wait(
+        self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
+    ) -> Done | WorkflowAccepted:
+        self.threads.append(threading.get_ident())
+        self.entered.set()
+        while not self.gate.is_set():
+            await asyncio.sleep(0.01)
+        answer: Done | WorkflowAccepted = await self.inner.astart_and_wait(
+            workflow, arg, id=id, wait=wait
+        )
+        return answer
+
+
+async def thread_id() -> int:
+    """The thread this runs on: through `client.portal.call`, the app's loop thread."""
+    return threading.get_ident()
 
 
 def inline_starter(core: Any, components: Any) -> InlineStarter:

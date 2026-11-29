@@ -19,14 +19,16 @@ call must carry the token (``Authorization: Bearer <token>``, compared with
 `hmac.compare_digest`): without it the answer is 401 before any byte of the body is read. One
 step runs at a time (a lock), on one signed-in browser (`steps.SiteHolder`); each step opens
 its own page path first, so a 3DFP search takes its turn between an export's steps (#7062,
-R-7062-2). When the worker goes away during a step (its activity was cancelled or timed
-out), the service cancels the step and closes the browser, since the page may be wedged
-mid-export; for a search it cancels the step only, and the browser stays open for the export
-(R-7062-3). One that went away while its step still waited for its turn runs nothing and
-leaves the browser open. A search's worker never sends ``DELETE /session`` (R-7062-3). A
-search that itself fails ``browser`` or ``timeout`` closes the browser here, while it still
-holds the lock, so no export step is running on it; the next step signs in again
-(R-7062-4).
+R-7062-2), and so do the steps of other workers. Three of these pods run, each with its own
+sign-in to the one 3DFP account, behind one Service that sends each call to any of them
+(#8712): no step needs state a previous step left in a browser. When the worker goes away
+during a step (its activity was cancelled or timed out), the service cancels the step and
+closes the browser, since the page may be wedged mid-export; for a search it cancels the step
+only, and the browser stays open for the export (R-7062-3). One that went away while its step
+still waited for its turn runs nothing and leaves the browser open. No worker sends
+``DELETE /session`` (R-7062-3, #8712). A step that itself fails ``browser`` or ``timeout``
+closes the browser here, while it still holds the lock, so no other step is running on it;
+the next step signs in again (R-7062-4, for every step since #8712).
 
 At start it serves, then signs in. A login refused on three tries (`LOGIN_RETRY_DELAYS`
 apart), or a browser that does not launch (Chromium's sandbox cannot start, plan
@@ -93,8 +95,9 @@ BODY_TIMEOUT: Final = 10.0
 BROWSER_DID_NOT_START: Final = "the browser did not start"
 #: The pauses between the start's sign-in tries after a refused login (#6941): three tries.
 LOGIN_RETRY_DELAYS: Final = (10.0, 30.0)
-#: A search's failures that close the browser on the service, under the lock (R-7062-4):
-#: the worker's `activities.FRESH_BROWSER_KINDS`, which this module cannot import.
+#: A step's failures that close the browser on the service, under the lock (R-7062-4; every
+#: step since #8712): the worker's `activities.FRESH_BROWSER_KINDS`, which this module cannot
+#: import.
 RESET_KINDS: Final[frozenset[str]] = frozenset({"browser", "timeout"})
 
 Answer = tuple[int, dict[str, str], bytes]
@@ -295,13 +298,11 @@ class BrowserService:
                 # Not yet taken: a cancelled `Lock.acquire` never holds the lock.
                 turn.cancel()
 
-    async def _on_site(
-        self, step: Callable[[Site], Awaitable[Answer]], *, resets: bool = False
-    ) -> Answer:
-        """``step`` on the signed-in browser; a failure as its kind only. With ``resets``
-        (a search), a failure of a kind in `RESET_KINDS` closes the browser here, while
-        this step still holds the lock, so no export step runs on it; the next step signs
-        in again (R-7062-4)."""
+    async def _on_site(self, step: Callable[[Site], Awaitable[Answer]]) -> Answer:
+        """``step`` on the signed-in browser; a failure as its kind only. A failure of a
+        kind in `RESET_KINDS` closes the browser here, while this step still holds the lock,
+        so no other step runs on it; the next step signs in again (R-7062-4). Every step
+        does so since #8712: the worker's ``DELETE /session`` could reach another pod."""
         try:
             return await step(await self._sites.get())
         except SiteError as error:
@@ -312,9 +313,9 @@ class BrowserService:
             # The class only: a Playwright error's text can quote a filled value.
             logger.warning("a step on the site failed (browser): %s", type(error).__name__)
             kind = "browser"
-        if resets and kind in RESET_KINDS:
+        if kind in RESET_KINDS:
             await self._sites.drop()
-            logger.info("a search failed (%s); the browser is closed", kind)
+            logger.info("a step failed (%s); the browser is closed", kind)
         return _site_failure(kind)
 
     async def _open(self, ask: bytes) -> Answer:
@@ -324,6 +325,7 @@ class BrowserService:
         return await self._on_site(signed_in)
 
     async def _close(self, ask: bytes) -> Answer:
+        # No worker sends it since #8712; a worker of an older image may during a roll.
         await self._sites.drop()
         return _json(200, {})
 
@@ -360,7 +362,7 @@ class BrowserService:
         async def search(site: Site) -> Answer:
             return _model(await site.search(wanted))
 
-        return await self._on_site(search, resets=True)
+        return await self._on_site(search)
 
     async def _create(self, ask: bytes) -> Answer:
         wanted = _parse(CreateAsk, ask)

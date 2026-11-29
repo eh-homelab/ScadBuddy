@@ -208,9 +208,9 @@ async def test_a_search_given_up_before_its_turn_runs_nothing_and_keeps_the_brow
 
 
 def _searches(url: str) -> TdfpActivities:
-    """The worker's search activities, on a client that never closes the browser
-    (`worker.run`'s ``search_sites``, R-7062-3)."""
-    return TdfpActivities(SiteHolder(lambda: RemoteSite(url, TOKEN, closes_browser=False)))
+    """The worker's search activities, on a client of their own that never closes the
+    browser (`worker.run`'s ``search_sites``, R-7062-3, #8712)."""
+    return TdfpActivities(SiteHolder(lambda: RemoteSite(url, TOKEN)))
 
 
 async def test_a_search_cancelled_while_an_export_step_runs_keeps_the_browser() -> None:
@@ -302,7 +302,7 @@ async def test_a_search_cut_mid_step_keeps_the_browser() -> None:
     site = Hanging()
     async with Service(site) as running, RemoteSite(running.url, TOKEN) as fetch:
         await fetch.login()
-        searching = RemoteSite(running.url, TOKEN, closes_browser=False)
+        searching = RemoteSite(running.url, TOKEN)
         await searching.__aenter__()
         search = asyncio.create_task(searching.search(SearchAsk(brand="SUNLU")))
         await asyncio.wait_for(started.wait(), 5)
@@ -364,3 +364,20 @@ async def test_a_worker_gone_as_the_lock_frees_runs_nothing_and_gives_it_back() 
 async def _until(ready: Any) -> None:
     """Wait (bounded, no fixed sleep) until ``ready()`` holds."""
     await until(ready, 5)
+
+
+@pytest.mark.parametrize("kind", ["browser", "timeout"])
+async def test_a_create_that_fails_fresh_closes_the_browser_on_the_service(kind: str) -> None:
+    """#8712 (R-7062-4 for every step): a create failing ``browser`` or ``timeout`` before
+    "Save Filament" keeps its kind and closes that pod's browser, under the lock; the next
+    step signs in again on a fresh one."""
+    site = FakeSite()
+    site.tdfp_error = SiteError(kind, "the page hung")  # type: ignore[arg-type]
+    async with Service(site) as running:
+        with pytest.raises(SiteError) as caught:
+            await _with_remote(running.url, lambda remote: remote.create(ASK))
+        assert caught.value.kind == kind
+        assert (site.opened, site.closed) == (1, 1)
+        site.tdfp_error = None
+        await _with_remote(running.url, lambda remote: remote.create(ASK))
+    assert (site.opened, site.logins) == (2, 2)

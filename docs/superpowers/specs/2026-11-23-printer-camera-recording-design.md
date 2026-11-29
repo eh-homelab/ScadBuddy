@@ -180,6 +180,12 @@ printer ──1 RTSPS pull──▶ relay (scadbuddy-camera-relay, 1 replica)
     So it restarts almost never. A relay restart is the one planned cause of a gap: the
     pod restart plus the RTSPS reconnect, about 10 to 30 seconds. A standby relay with a
     lease (option B) can be added later if relay restarts happen in practice.
+  - As built (#8717): three relays share one lease (core's `POST …/camera-relay/lease`,
+    table `camera_relay_leases`). Only the leader pulls the printers and holds their codes;
+    each standby reads the leader's paths on demand through one regex path, so any relay
+    the Service picks serves every printer and each printer still has one session. A
+    restart of the leader moves the lease: the gap is the standby's next lease call (2 s)
+    plus the RTSPS reconnect. `docs/features/printer-cameras.md` "Three relays, one leader".
     Since #7997 the deploy moves the recorders' and the edge's pins with each build, and
     never the relay's: the relay's pin moves by hand, in a reviewed clusters PR.
 - **Recorders** (deployment `scadbuddy-camera-recorder`, two replicas, on different
@@ -502,7 +508,8 @@ keeps everything.
 ### 6.9 Operation
 
 - **Restarts.** A recorder restart or deploy leaves no gap (§6.1). A relay restart leaves
-  a gap of about 10 to 30 seconds, marked as a discontinuity. An edge restart drops live
+  a gap of about 10 to 30 seconds, marked as a discontinuity. As built (#8717, §6.1), a
+  restart of the leading relay moves the lease to a standby, a shorter gap. An edge restart drops live
   viewers, who reconnect; it does not touch the recording.
 - **Health and alerts.** Each part exports metrics per printer: pull state and reconnects
   (relay); leader, last segment age, upload lag and local backlog (recorders); viewers

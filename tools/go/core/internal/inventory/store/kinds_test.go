@@ -859,3 +859,89 @@ func TestRefreshDerivedFixesAStaleCopyAndLeavesAMatchingOne(t *testing.T) {
 		t.Fatalf("a second refresh wrote %d rows; want 0", changed)
 	}
 }
+
+// The refresh fixes a stale life_basis too, the second copy (#8743).
+func TestRefreshDerivedFixesAStaleLifeBasis(t *testing.T) {
+	ctx := context.Background()
+	pool, k := testdb.New(t), kindStore()
+	must(createKind(t, pool, k, wire.KindInput{
+		ID: "lens", Name: "Lens", ParentID: ptr("part"),
+		Steps: model.Steps{"life": {Handler: "life.hours", Params: map[string]any{"hours": 500, "source": "manual"}}},
+	}))
+	must(RefreshDerived(ctx, pool, k.Cat))
+	if _, err := pool.Exec(ctx, `UPDATE item_kinds SET life_basis = 'none' WHERE id = 'lens'`); err != nil {
+		t.Fatal(err)
+	}
+	if changed := must(RefreshDerived(ctx, pool, k.Cat)); changed != 1 {
+		t.Fatalf("the refresh wrote %d rows; want 1 (lens)", changed)
+	}
+	if got := getKind(t, pool, k, "lens"); got.LifeBasis != "hours" {
+		t.Fatalf("lens life_basis %s, want hours", got.LifeBasis)
+	}
+}
+
+// The refresh waits on the kind tree's lock that a kind save holds, and then reads the
+// save's kinds (#8731, #8743): it never writes a copy from a set the save made old.
+func TestRefreshDerivedWaitsForAKindSave(t *testing.T) {
+	ctx := context.Background()
+	pool, k := testdb.New(t), kindStore()
+	must(createKind(t, pool, k, wire.KindInput{ID: "vise", Name: "Vise", ParentID: ptr("durable"), Tracking: ptr("unit")}))
+	must(RefreshDerived(ctx, pool, k.Cat))
+
+	// A save's first step: the tree lock. Then, in the same transaction, a stale copy.
+	save, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = save.Rollback(ctx) }()
+	if err := lockTree(ctx, save); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := save.Exec(ctx, `UPDATE item_kinds SET tracking = 'lot' WHERE id = 'vise'`); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		changed int
+		err     error
+	}
+	refreshed := make(chan result, 1)
+	go func() {
+		changed, err := RefreshDerived(ctx, pool, k.Cat)
+		refreshed <- result{changed, err}
+	}()
+	// The refresh waits on the tree lock: pg_locks shows an advisory lock it has asked for and
+	// not been granted. That holds however slow the machine is (#8785).
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		select {
+		case r := <-refreshed:
+			t.Fatalf("the refresh did not wait for the tree lock: %d %v", r.changed, r.err)
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`).
+			Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the refresh never waited on an advisory lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := save.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The refresh reads the kinds only after the save committed, so it sees the stale copy
+	// and fixes it.
+	r := <-refreshed
+	if r.err != nil || r.changed != 1 {
+		t.Fatalf("the refresh: %d %v, want 1 row", r.changed, r.err)
+	}
+	if got := getKind(t, pool, k, "vise"); got.Tracking != "unit" {
+		t.Fatalf("vise tracks %s, want unit", got.Tracking)
+	}
+}

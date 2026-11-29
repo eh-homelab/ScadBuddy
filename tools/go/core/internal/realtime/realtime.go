@@ -442,7 +442,7 @@ func (x *session) pump(ctx context.Context) string {
 			}
 		}
 		x.mu.Unlock()
-		if len(matched) > 0 {
+		if len(matched) > 0 && x.taskFrameAllowed(ctx, e) {
 			if x.c.text(frameOf(e, matched)) != nil {
 				return ""
 			}
@@ -553,7 +553,7 @@ func (x *session) frame(ctx context.Context, m message) error {
 		// (device.go); a person a device call's only when it
 		// owns the device or made the call (device.go). Each call topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
-		if kind == "subscribe" && t.Kind == 's' && callTopic.MatchString(t.Str) {
+		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || x.who.device != "" && taskTopic(t)) {
 			ok, seen := allowed[t.Str]
 			if !seen && len(allowed) < MaxCallTopics {
 				// Past the cap a topic is refused unread, and the map stays at the cap.

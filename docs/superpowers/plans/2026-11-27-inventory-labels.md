@@ -7,7 +7,7 @@ each get a printed label whose QR opens its page, and each code resolves in `/co
 NFC tag read and the photo scan.
 
 **Architecture:** One new migration gives `filament_spool_types` and `items` a `number` from
-one shared sequence. `codes/resolve.py` `PREFIXES` and its Go copy (`internal/scan/resolve.go`)
+one shared sequence. `codes/resolve.py` `PREFIXES` and its Go copy (`internal/codes/resolve.go`)
 gain `T` and `I`. `POST /api/v1/filament/labels` takes three more id lists and draws each as
 the existing code label (the place label, renamed `CodeLabel`), so the PDF, PNG, sheets and
 CUPS print take them unchanged. The browser's `resolvedCode.ts`, the Labels page and three
@@ -23,7 +23,7 @@ D1 to D13, "Overlap with PR #8323"). Read it first.
 
 - New routes are Go (`tools/go/core`); this plan adds none. Python changes are edits to
   existing files. Only the API and Go core hold SQL. A change to the code resolve changes
-  both `codes/resolve.py` and `tools/go/core/internal/scan/resolve.go`.
+  both `codes/resolve.py` and `tools/go/core/internal/codes/resolve.go`.
 - Prefixes, exact: `T` → `filament_spool_types`, kind `spool_type`; `I` → `items`, kind
   `item`. `L`, `S`, `K` do not change.
 - Names, exact: a spool type's is `concat_ws(' ', code, colour_name)`; an item's and a kind's
@@ -149,7 +149,7 @@ Expected: PASS; clean.
 **Files:**
 - Modify: `backend/scadbuddy/codes/resolve.py` (`Kind`, `PREFIXES`, `_NAME` → `NAME_SQL`)
 - Modify: `backend/scadbuddy/api/codes.py` (the route's `description`, the module docstring)
-- Modify: `tools/go/core/internal/scan/resolve.go` (`prefixes`)
+- Modify: `tools/go/core/internal/codes/resolve.go` (`prefixes`)
 - Modify: `frontend/src/lib/resolvedCode.ts` (`NOUN`: `spool_type: 'Type'`, `item: 'Item'`;
   `codeTarget`: `filamentLinks.type(id)`, `inventoryPaths.item(id)`), so the new `Resolved`
   kinds typecheck and the scan page and `/x/<code>` open them (design D6, D12)

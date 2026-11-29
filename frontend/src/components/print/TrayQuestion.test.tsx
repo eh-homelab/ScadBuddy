@@ -1,8 +1,8 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../api/client'
-import { getSpool } from '../../api/filament'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { api, ApiError } from '../../api/client'
+import { bulkArchiveSpools, getSpool } from '../../api/filament'
 import type { FilamentSpool, SpoolOption, UnknownTray } from '../../api/types'
 import { howFull, linkKey, linkOf, useDeclinedTrays } from '../../lib/trays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -199,6 +199,51 @@ describe('TrayQuestion on the native path', () => {
     expect(second![3]).toBe(first![3])
   })
 
+  it.each(['candidate', 'new spool'] as const)('calls onAssigned for nothing when a %s request ends after the tray changed (#8794)', async (kind) => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const held = async () => {
+      await gate
+      return placed
+    }
+    const sent = kind === 'candidate' ? vi.spyOn(api, 'linkTraySpool').mockImplementation(held) : vi.spyOn(api, 'newTraySpool').mockImplementation(held)
+    const onAssigned = vi.fn()
+    const props = { native: { printer }, spools: [record], onAssigned, onDecline: vi.fn() }
+    const candidates = kind === 'candidate' ? [16] : []
+    const { rerender } = render(<TrayQuestion {...props} tray={{ ...tray, candidates }} />)
+    fireEvent.click(screen.getByRole('button', { name: kind === 'candidate' ? 'Yes, that one' : 'New spool from this tray' }))
+    await waitFor(() => expect(sent).toHaveBeenCalled())
+    rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates }} />)
+    // The new tray's buttons are usable while the old request is still out.
+    expect(screen.getByTestId('tray-decline')).toBeEnabled()
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(onAssigned).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tray-decline')).toBeEnabled()
+  })
+
+  it.each(['candidate', 'new spool'] as const)('shows no error on the new tray when a %s request fails after the tray changed (#8808)', async (kind) => {
+    let fail: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (fail = resolve))
+    const held = async () => {
+      await gate
+      throw new Error('lost')
+    }
+    const sent = kind === 'candidate' ? vi.spyOn(api, 'linkTraySpool').mockImplementation(held) : vi.spyOn(api, 'newTraySpool').mockImplementation(held)
+    const onAssigned = vi.fn()
+    const props = { native: { printer }, spools: [record], onAssigned, onDecline: vi.fn() }
+    const candidates = kind === 'candidate' ? [16] : []
+    const { rerender } = render(<TrayQuestion {...props} tray={{ ...tray, candidates }} />)
+    fireEvent.click(screen.getByRole('button', { name: kind === 'candidate' ? 'Yes, that one' : 'New spool from this tray' }))
+    await waitFor(() => expect(sent).toHaveBeenCalled())
+    rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates }} />)
+    fail()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(onAssigned).not.toHaveBeenCalled()
+    expect(screen.getByTestId('tray-decline')).toBeEnabled()
+  })
+
   it("does not offer a new spool on Bambuddy's path, which names no registry printer (#7150)", () => {
     render(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={vi.fn()} onDecline={vi.fn()} />)
     expect(screen.queryByRole('button', { name: 'New spool from this tray' })).not.toBeInTheDocument()
@@ -209,7 +254,7 @@ describe('TrayQuestion on the native path', () => {
     beforeEach(() => resetMockState())
 
     async function typeCode(user: ReturnType<typeof renderPage>['user'], code: string) {
-      await user.click(screen.getByRole('radio', { name: 'QR code' }))
+      await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
       const field = screen.getByLabelText('Spool code')
       await user.clear(field)
       await user.type(field, `${code}{Enter}`)
@@ -225,6 +270,33 @@ describe('TrayQuestion on the native path', () => {
       await user.click(screen.getByRole('button', { name: 'Link S-2' }))
       await waitFor(() => expect(onAssigned).toHaveBeenCalledWith({ spool_id: spoolId(2) }))
       expect(link).toHaveBeenCalledWith(printer, 3, 3, { spool_id: spoolId(2) })
+    })
+
+    it('says the spool has no place now when the native link fails after its restore (#8856)', async () => {
+      // S-1 sits on a shelf; archived, a restore for a tray takes it out of that place.
+      await bulkArchiveSpools([spoolId(1)], true)
+      vi.spyOn(api, 'linkTraySpool').mockRejectedValue(new ApiError(409, 'the tray changed'))
+      const onAssigned = vi.fn()
+      const { user } = renderPage(<TrayQuestion native={{ printer }} tray={{ ...tray, candidates: [] }} spools={[]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+      await typeCode(user, 'S-1')
+      await user.click(await screen.findByRole('button', { name: 'Link S-1' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('S-1 is restored and has no place now, but it is not linked to the tray. the tray changed')
+      expect(onAssigned).not.toHaveBeenCalled()
+      const spool = await getSpool(spoolId(1))
+      expect(spool.archived_at).toBeNull()
+      expect(spool.location_id).toBeNull()
+    })
+
+    it('does not say "no place now" when the restored spool had no place (#8857)', async () => {
+      // S-9 has no place, so the restore takes it out of none.
+      await bulkArchiveSpools([spoolId(9)], true)
+      vi.spyOn(api, 'linkTraySpool').mockRejectedValue(new ApiError(409, 'the tray changed'))
+      const { user } = renderPage(<TrayQuestion native={{ printer }} tray={{ ...tray, candidates: [] }} spools={[]} onAssigned={vi.fn()} onDecline={vi.fn()} />)
+      await typeCode(user, 'S-9')
+      await user.click(await screen.findByRole('button', { name: 'Link S-9' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('S-9 is restored, but it is not linked to the tray. the tray changed')
+      expect(alert).not.toHaveTextContent('no place now')
     })
 
     describe('a restore that ends late (#8765)', () => {
@@ -264,6 +336,28 @@ describe('TrayQuestion on the native path', () => {
         const { link, onAssigned } = await startRestore('tray')
         expect(link).not.toHaveBeenCalled()
         expect(onAssigned).not.toHaveBeenCalled()
+        // The superseded run leaves the new tray's buttons usable (#8777).
+        expect(screen.getByTestId('tray-decline')).toBeEnabled()
+      })
+
+      it.each(['unmount', 'tray'] as const)('calls onAssigned for nothing when the link ends after a %s (#8777)', async (change) => {
+        let release: () => void = () => {}
+        const gate = new Promise<void>((resolve) => (release = resolve))
+        const link = vi.spyOn(api, 'linkTraySpool').mockImplementation(async () => {
+          await gate
+          return placed
+        })
+        const onAssigned = vi.fn()
+        const props = { native: { printer }, spools: [], onAssigned, onDecline: vi.fn() }
+        const view = renderPage(<TrayQuestion {...props} tray={{ ...tray, candidates: [] }} />)
+        await typeCode(view.user, 'S-2')
+        await view.user.click(await screen.findByRole('button', { name: 'Link S-2' }))
+        await waitFor(() => expect(link).toHaveBeenCalled())
+        if (change === 'unmount') view.unmount()
+        else view.rerender(<TrayQuestion {...props} tray={{ ...tray, tray_id: 1, candidates: [] }} />)
+        release()
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(onAssigned).not.toHaveBeenCalled()
       })
     })
 
@@ -278,6 +372,13 @@ describe('TrayQuestion on the native path', () => {
 
     it("restores an archived spool before Bambuddy's path records it, and a candidate pick replaces it", async () => {
       const assign = vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3 })
+      // #8840 review: Bambuddy's path leaves ScadBuddy's place alone, so its restore is a plain one.
+      const restores: unknown[] = []
+      const listen = async ({ request }: { request: Request }) => {
+        if (request.url.endsWith('/filament/spools/bulk-restore')) restores.push(await request.clone().json())
+      }
+      server.events.on('request:start', listen)
+      onTestFinished(() => void server.events.removeListener('request:start', listen))
       const onAssigned = vi.fn()
       const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
       await user.click(screen.getByRole('button', { name: 'Find another spool' }))
@@ -293,6 +394,7 @@ describe('TrayQuestion on the native path', () => {
       await waitFor(() => expect(onAssigned).toHaveBeenCalled())
       expect(assign).toHaveBeenCalledWith(1, 3, 3, 19)
       expect((await getSpool(spoolId(19))).archived_at).toBeNull()
+      expect(restores).toEqual([{ spool_ids: [spoolId(19)] }])
     })
   })
 

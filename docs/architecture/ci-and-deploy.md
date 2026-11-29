@@ -97,8 +97,8 @@ sequenceDiagram
    build labels, so its digest moves with every build. When the new image's hash equals the
    pinned image's, the deploy keeps that file's pins with a notice, and no recorder or edge
    pod restarts. Before that, each of the 21 deploys from 22:00 to 06:20 UTC on 2026-11-26/27
-   restarted them (measured on prod, #8191). The deploy never moves the camera relay: a relay restart is a gap of
-   about 10 to 30 s in every printer's recording, so its pin in `camera-relay.yaml` moves by
+   restarted them (measured on prod, #8191). The deploy never moves the camera relay: a restart of the relay that
+   leads moves its lease and cuts every printer's recording briefly (#8717), so its pin in `camera-relay.yaml` moves by
    hand, in a reviewed clusters PR, when its code or MediaMTX changes (camera spec §6.1).
    The final check accepts any relay pin in that file and in no other. Where clusters keeps a
    copy of `deploy/grafana`, it replaces that copy with the files at the deployed revision
@@ -165,7 +165,9 @@ Outside `ci.yml`:
 | `link-check.yml` | weekly, dispatch | lychee over `docs/`, `README.md`, every `CLAUDE.md` and `SKILL.md` |
 | `ghcr-cleanup.yml` | monthly | prunes untagged versions of the `scadbuddy` package only (`ghcr-cleanup.yml:63`) |
 | `release-drafter.yml` | push to main, PRs | drafts the release notes and labels PRs by title |
-| `claude.yml`, `issue-intake.yml`, `pr-follow-up-issues.yml` | comments, issues, a label | the `@claude` bot, issue triage, follow-up issues |
+| `claude.yml`, `issue-intake.yml` | comments, issues | the `@claude` bot, issue triage |
+| `pr-follow-up-issues.yml` | a merge, a label | files a PR's open review findings as one `pr-feedback` issue |
+| `review-remediate.yml` | dispatch by the merge gate | applies a review's docs and mechanical fixes to the PR branch (#8757) |
 | `vendor-autofix.yml` | Dependabot gomod PRs | regenerates `vendor/` |
 | `cancel-pr-workflows.yml` | PR closed | cancels its runs |
 

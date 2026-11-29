@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.filaments import FilamentWarning
+from scadbuddy.bambuddy.options import LanCalibrations
 from scadbuddy.bambuddy.stages import Stage
 
 
@@ -32,10 +33,14 @@ class ProjectFile(BaseModel):
     use_ams: bool
     ams_mapping: list[int]
     bed_type: str = "auto"
-    flow_cali: bool = False
     timelapse: bool = False
     layer_inspect: bool = True
     md5: str
+    #: Bed levelling, flow dynamics, nozzle offset and vibration calibration (#8725).
+    calibrations: LanCalibrations = Field(default_factory=LanCalibrations)
+    #: Whether the printer has two nozzles: only such a printer takes nozzle offset
+    #: calibration (`lan.calibration_fields`).
+    dual_nozzle: bool = False
     #: One physical nozzle id per filament slot on a rack printer
     #: (`printers.nozzle_mapping`); ``None`` sends no field, and the firmware picks.
     nozzle_mapping: list[int] | None = None
@@ -115,6 +120,34 @@ class LanQueued(BaseModel):
     #: Its place among ScadBuddy's runs queued on the printer, from 1, when it was
     #: read; ``None`` when that could not be read.
     place: int | None = None
+
+
+class AwaitedSpool(BaseModel):
+    """A spool a native run waits for before it starts (#8683): the plan's
+    ``force_colour_match`` is on, and no tray of the printer holds the spool chosen for
+    ``slot_id`` (an SB spool, ``sb_number``), or the tray chosen no longer holds the
+    material and colour planned (``sb_number`` ``None``). The run starts once a tray of
+    the printer that feeds the slot's nozzle (``side``) holds it, and maps that tray."""
+
+    slot_id: int
+    sb_number: int | None = None
+    #: What to load, as a person reads it: "S-12 Bambu Lab PLA Basic Red", or the
+    #: planned tray's "PLA red".
+    label: str
+    #: Where the spool is stored now (its place's name), when it is on a shelf.
+    storage_location: str | None = None
+    #: The other printer whose tray holds it now, when one does.
+    loaded_in: str | None = None
+    #: The nozzle the slice prints the slot from, when a tray on the other side cannot
+    #: feed it: a dual-nozzle printer without the Filament Track Switch (#8683, the
+    #: owner's decision of 2026-11-29). The spool must go into that side's AMS.
+    side: Literal["L", "R"] | None = None
+    #: When the run first waited for this slot (the workflow's clock): Needs you orders
+    #: its entries by it.
+    since: datetime | None = None
+    #: The printer's trays could not be read, so whether they hold the spool is not known:
+    #: the run reads them again and asks no one to load it.
+    unread: bool = False
 
 
 def busy_with(

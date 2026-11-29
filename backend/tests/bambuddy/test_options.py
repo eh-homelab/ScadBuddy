@@ -8,9 +8,9 @@ from pydantic import ValidationError
 from scadbuddy.bambuddy.models import QueueItemCreate
 from scadbuddy.bambuddy.options import (
     BAMBUDDY_DEFAULTS,
-    LAN_CALIBRATIONS,
+    LanCalibrations,
     PrintOptions,
-    lan_calibration_refusal,
+    lan_calibrations,
     resolve,
 )
 from scadbuddy.printers.lan import project_file_command
@@ -100,54 +100,11 @@ def test_resolving_nothing_leaves_every_option_to_bambuddy() -> None:
     assert resolve(None, None).is_empty()
 
 
-# ── #5352: a print over the LAN takes the calibration value the LAN start sends ──────
+# ── #8725: a print over the LAN takes every calibration ─────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        {},
-        {"flow_cali": "off"},
-        {"bed_levelling": "auto"},
-        {"nozzle_offset_cali": "auto"},
-        {"flow_cali": "off", "bed_levelling": "auto", "nozzle_offset_cali": "auto"},
-        # Not calibrations: the LAN start sends these itself.
-        {"timelapse": True, "layer_inspect": False},
-    ],
-)
-def test_what_the_lan_does_passes(options: dict[str, object]) -> None:
-    assert lan_calibration_refusal(PrintOptions.model_validate(options)) is None
-
-
-@pytest.mark.parametrize(
-    ("name", "value", "named"),
-    [
-        ("flow_cali", "on", 'flow_cali "on"'),
-        ("flow_cali", "auto", 'flow_cali "auto"'),
-        ("bed_levelling", "on", 'bed_levelling "on"'),
-        ("bed_levelling", "off", 'bed_levelling "off"'),
-        ("nozzle_offset_cali", "on", 'nozzle_offset_cali "on"'),
-        ("nozzle_offset_cali", "off", 'nozzle_offset_cali "off"'),
-        ("vibration_cali", True, "vibration_cali true"),
-        ("vibration_cali", False, "vibration_cali false"),
-    ],
-)
-def test_what_the_lan_cannot_honour_is_refused(name: str, value: object, named: str) -> None:
-    refusal = lan_calibration_refusal(PrintOptions.model_validate({name: value}))
-    assert refusal is not None and refusal.startswith(f"A print over the LAN cannot set {named}:")
-    # The control a person has: Settings > Printers' "How <name> prints" select, whose
-    # `bambuddy` choice is labelled "Through Bambuddy" (frontend
-    # `components/settings/Printers.tsx` `PATHS`); `run_path` takes it as set.
-    assert refusal.endswith(
-        'in Settings > Printers, set how the printer prints to "Through Bambuddy" (it must'
-        " link a Bambuddy printer)."
-    )
-
-
-def test_the_lan_values_are_what_the_lan_start_sends() -> None:
-    """`LAN_CALIBRATIONS` reads the start command: ``flow_cali`` false, and no field at
-    all for the three left to the printer."""
-    command = project_file_command(
+def _command(calibrations: LanCalibrations, *, dual_nozzle: bool = True) -> dict[str, object]:
+    command: dict[str, object] = project_file_command(
         ProjectFile(
             url="ftp://x.3mf",
             param="p",
@@ -155,11 +112,66 @@ def test_the_lan_values_are_what_the_lan_start_sends() -> None:
             use_ams=True,
             ams_mapping=[0],
             md5="0" * 32,
+            calibrations=calibrations,
+            dual_nozzle=dual_nozzle,
         ),
         "1",
     )["print"]
-    assert command["flow_cali"] is False and LAN_CALIBRATIONS["flow_cali"] == "off"
-    for left in ("bed_levelling", "bed_leveling", "nozzle_offset_cali", "vibration_cali"):
-        assert left not in command
-    assert LAN_CALIBRATIONS["bed_levelling"] == LAN_CALIBRATIONS["nozzle_offset_cali"] == "auto"
-    assert LAN_CALIBRATIONS["vibration_cali"] is None
+    return command
+
+
+def test_the_lan_default_is_bambuddys() -> None:
+    """Nothing set: bed levelling, flow dynamics and nozzle offset ``auto``, vibration on,
+    as Bambuddy's own queue defaults them (`BAMBUDDY_DEFAULTS`)."""
+    default = lan_calibrations(PrintOptions())
+    assert default == LanCalibrations()
+    assert default.model_dump() == {
+        name: getattr(BAMBUDDY_DEFAULTS, name) for name in LanCalibrations.model_fields
+    }
+    assert {
+        key: value for key, value in _command(default).items() if "cali" in key or "level" in key
+    } == {
+        "bed_leveling": False,
+        "auto_bed_leveling": 2,
+        "flow_cali": False,
+        "extrude_cali_flag": 2,
+        "extrude_cali_manual_mode": 0,
+        "nozzle_offset_cali": 2,
+        "vibration_cali": True,
+    }
+
+
+def test_a_remembered_choice_reaches_the_lan_and_the_request_wins() -> None:
+    """The run's options are the merged scopes (`send.resolve_print_options`): a
+    remembered choice stands where the request sets nothing, and the request's own value
+    wins where it does (#6219)."""
+    remembered = PrintOptions(flow_cali="on", vibration_cali=False, bed_levelling="off")
+    asked = PrintOptions(bed_levelling="on")
+    assert lan_calibrations(resolve(remembered, asked)) == LanCalibrations(
+        bed_levelling="on", flow_cali="on", nozzle_offset_cali="auto", vibration_cali=False
+    )
+
+
+@pytest.mark.parametrize(("mode", "wire"), [("off", 0), ("on", 1), ("auto", 2)])
+def test_each_three_way_value_goes_out_as_bambuddy_sends_it(mode: str, wire: int) -> None:
+    """The bool is true only for ``on``; the int carries the three values (Bambuddy's
+    ``start_print``, `printers/lan.py` `calibration_fields`)."""
+    command = _command(
+        LanCalibrations.model_validate(
+            {"bed_levelling": mode, "flow_cali": mode, "nozzle_offset_cali": mode}
+        )
+    )
+    assert command["bed_leveling"] is command["flow_cali"] is (mode == "on")
+    assert command["auto_bed_leveling"] == command["extrude_cali_flag"] == wire
+    assert command["nozzle_offset_cali"] == wire
+    assert "bed_levelling" not in command  # the wire spells it with one L
+
+
+@pytest.mark.parametrize("vibration", [True, False])
+def test_vibration_calibration_is_a_bool(vibration: bool) -> None:
+    assert _command(LanCalibrations(vibration_cali=vibration))["vibration_cali"] is vibration
+
+
+def test_a_printer_with_one_nozzle_gets_no_nozzle_offset_calibration() -> None:
+    command = _command(LanCalibrations(nozzle_offset_cali="on"), dual_nozzle=False)
+    assert command["nozzle_offset_cali"] == 0

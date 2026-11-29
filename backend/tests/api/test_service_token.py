@@ -177,7 +177,7 @@ def test_a_bad_request_is_400(client: TestClient) -> None:
 def test_the_bootstrap_proof(client: TestClient) -> None:
     response = _exchange(client, RENDER_SECRET, BOOTSTRAP)
     assert response.status_code == 200, response.text
-    assert response.json()["scope"] == "crud.render"
+    assert response.json()["scope"] == "crud.blobs crud.render"
     assert _exchange(client, secrets.token_urlsafe(32), BOOTSTRAP).status_code == 401
     # A JWT is not a bootstrap secret, nor the reverse.
     assert _exchange(client, RENDER_SECRET, JWT).status_code == 401

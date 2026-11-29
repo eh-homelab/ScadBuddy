@@ -1,6 +1,7 @@
 import { useCallback, useMemo, type ReactNode } from 'react'
 import { useAttention } from '../agent/attention'
 import { NeedsYouContext, needsYouItems, notListed, useGrantRequests, type NeedsYou } from '../lib/needsYou'
+import { useAwaitedSpools } from '../lib/awaitedSpools'
 import { useHomeReturns } from '../lib/homeReturns'
 import { useUnknownSpools } from '../lib/unknownSpools'
 import { useHomeReturnDialog } from '../components/filament/useHomeReturnDialog'
@@ -16,6 +17,7 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   const { grants, refresh: refreshGrants } = useGrantRequests()
   const { data: unknown, refresh: refreshUnknown } = useUnknownSpools()
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
+  const { spools: awaited, refresh: refreshAwaited } = useAwaitedSpools()
   const counts = attention.counts
   const refreshAttention = attention.refresh
   const refresh = useCallback(() => {
@@ -23,11 +25,15 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
     refreshGrants()
     refreshUnknown()
     refreshHomes()
-  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes])
+    refreshAwaited()
+  }, [refreshAttention, refreshGrants, refreshUnknown, refreshHomes, refreshAwaited])
   // From whichever read has answered, as `AppShell` builds it.
   const items = useMemo(
-    () => (counts || grants || unknown || homes ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? []) : null),
-    [counts, grants, unknown, homes],
+    () =>
+      counts || grants || unknown || homes || awaited
+        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [])
+        : null,
+    [counts, grants, unknown, homes, awaited],
   )
   const { open: answerSpool, dialog } = useUnknownSpoolDialog(items, refresh)
   const { open: answerHome, dialog: homeDialog } = useHomeReturnDialog(refresh)

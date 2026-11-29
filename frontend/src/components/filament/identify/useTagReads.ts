@@ -39,7 +39,7 @@ export function useTagReads<T>({ read, onTap, onAnswer }: { read: (reading: Read
     })
     session.start().catch((cause: unknown) => {
       if (!alive) return
-      setError(cause instanceof DOMException && cause.name === 'NotAllowedError' ? "Allow NFC for this site in Chrome's settings, then choose Scan tag again." : `NFC could not start: ${reasonOf(cause, 'try again')}.`)
+      setError(cause instanceof DOMException && cause.name === 'NotAllowedError' ? "Allow NFC for this site in Chrome's settings, then open this way again." : `NFC could not start: ${reasonOf(cause, 'try again')}.`)
     })
     return () => {
       alive = false

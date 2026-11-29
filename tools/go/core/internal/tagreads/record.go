@@ -3,6 +3,7 @@ package tagreads
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 )
 
 // recordIn is what one MIFARE read records.
@@ -240,7 +243,9 @@ func appendRead(ctx context.Context, pool *pgxpool.Pool, row historyRow) (string
 	return id, err
 }
 
-// insertRead writes row and holds its dump and its photo in blob_refs, one hold per read.
+// insertRead writes row and holds its dump and its photo in blob_refs, one hold per read. A
+// row from a device read also holds that read's own blob (#8251): the device call's hold goes
+// with the call's retention, and the history row keeps the bytes it came from.
 func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) {
 	text := func(s string) any {
 		if s == "" {
@@ -267,8 +272,27 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 	if row.decoded != nil {
 		decoded = string(row.decoded)
 	}
+	var deviceBlob any
+	if row.scan.deviceRead != "" && row.scan.deviceBlob != "" {
+		deviceBlob = row.scan.deviceBlob
+		// A share lock on the read: the retention sweep's delete of its call waits for this
+		// transaction, so the hold below is in place before the call's hold goes. A read the
+		// sweep took already locks nothing: its blob is held by nothing and can go in the blob
+		// store's next sweep, so the row is written without that hold. A tag read is not
+		// refused here, as a code scan is, because Python has already recorded the read.
+		tag, err := tx.Exec(ctx, "SELECT 1 FROM device_reads WHERE id = $1::uuid FOR SHARE", row.scan.deviceRead)
+		if err != nil {
+			return "", err
+		}
+		if tag.RowsAffected() == 0 {
+			slog.WarnContext(ctx, "a tag read's device read was deleted by its retention; the row holds no blob of it",
+				"device_read", row.scan.deviceRead)
+			deviceBlob = nil
+		}
+	}
 	var id string
-	// A device read makes one row: a second post of it answers the first row, and holds nothing.
+	// A device read makes one row: a second post of it answers the first row, and adds no
+	// second hold.
 	err := tx.QueryRow(ctx, `INSERT INTO filament_tag_reads
  (tag_id, source, actor, uid, tray_uuid, tag_type, records, dump_key, decoded, image_key, image_media_type,
   location_lat, location_lon, location_accuracy_m, location_at, device_read_id)
@@ -278,16 +302,31 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 		text(row.dumpKey), decoded, imageKey, imageType, lat, lon, accuracy, at, text(row.scan.deviceRead)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// The first row holds its dump. This post's dump has the same bytes, so its Put found
-		// the same content key: nothing new to hold. The same read finds the same tag (its
-		// tray UUID and UID), and a fold since then moved the first row's tag_id with it.
-		err = tx.QueryRow(ctx, "SELECT id::text FROM filament_tag_reads WHERE device_read_id = $1::uuid",
-			row.scan.deviceRead).Scan(&id)
-		return id, err
+		// the same content key: no new dump to hold. The same read finds the same tag (its
+		// tray UUID and UID), and a fold since then moved the first row's tag_id with it. Below,
+		// the first row gets its hold of the device read's blob, and its device_blob_key
+		// (nameBlob), if it lacks them.
+		if err := tx.QueryRow(ctx, "SELECT id::text FROM filament_tag_reads WHERE device_read_id = $1::uuid",
+			row.scan.deviceRead).Scan(&id); err != nil {
+			return "", err
+		}
+		// The first row's hold of the device read's blob, written again if it is not there: a
+		// no-op for a row written since #8251, which held it in its own transaction.
+		if deviceBlob != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO blob_refs (key, holder_kind, holder_id) VALUES ($1, $2, $3)
+ ON CONFLICT DO NOTHING`, deviceBlob, holderKind, id); err != nil {
+				return "", err
+			}
+			if err := nameBlob(ctx, tx, id, deviceBlob); err != nil {
+				return "", err
+			}
+		}
+		return id, nil
 	}
 	if err != nil {
 		return "", err
 	}
-	for _, key := range []any{text(row.dumpKey), imageKey} {
+	for _, key := range []any{text(row.dumpKey), imageKey, deviceBlob} {
 		if key == nil {
 			continue
 		}
@@ -296,7 +335,23 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 			return "", err
 		}
 	}
+	// A new row's device_blob_key is the insert trigger's (filament_tag_reads_device_blob).
 	return id, nil
+}
+
+// nameBlob writes the device read's blob key, which a second post's first row holds, in its
+// device_blob_key when that is empty (a row from before the migration's insert triggers), so
+// the key stays after the sweep deletes the device_reads row (the keep trigger allows that one
+// fill). Before the API has applied the migration that adds the column, it writes nothing: the
+// sweep fills it later.
+func nameBlob(ctx context.Context, tx pgx.Tx, id string, blob any) error {
+	applied, err := devices.MigrationApplied(ctx, tx, devices.RetentionMigration)
+	if err != nil || !applied {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE filament_tag_reads SET device_blob_key = $2
+ WHERE id = $1::uuid AND device_blob_key IS NULL`, id, blob)
+	return err
 }
 
 func lock(ctx context.Context, tx pgx.Tx, sql string, arg string) (*tagRow, error) {

@@ -409,7 +409,8 @@ opens every one and seals it again byte for byte).
     `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
     (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
     (`tools/go/core/internal/devices`) through `src/api/devices.ts`, whose types are written by
-    hand. Each request names the person in `on_behalf_of` (core's delegate rule): the
+    hand. `device_list` tells the model to call only a device whose `callable` is true (core's call
+    rule, #8772); `online` is only the socket, which stays up while the app is in the back. Each request names the person in `on_behalf_of` (core's delegate rule): the
     signed-in principal `user:…`, or `anonymous` for the signed-out `browser` user; any other
     principal (an /mcp token or OIDC client) owns no device and is refused. A
     call posts with `wait=true` and answers its result and events, and a read as a pointer

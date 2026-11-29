@@ -32,6 +32,12 @@ export interface Device {
    * device in front. Online but not in front, the app listens behind and gets no call (409).
    */
   in_front: boolean
+  /**
+   * #8772 — whether a call would go through now: core's call route decides it by the same rule
+   * (`Store.callable`), so a call to a device whose `callable` is false is 409 `offline`. Call
+   * only a device whose `callable` is true; `online` alone says only that the socket is up.
+   */
+  callable: boolean
   /** The token's idle expiry: each device request moves it to now + 1 hour. */
   expires_at: string | null
   /** The pairing ends here, whatever its use. */

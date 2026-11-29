@@ -32,13 +32,14 @@ type deviceDump struct {
 
 // fromDevice puts a paired device's read in fields in place of read_id (#8244): the dump's
 // UID, its tech as tag_type, and its blocks as mifare_blocks, or its records when it holds
-// no block. The read is then decoded as an inline read is. It answers the read's id. A read
-// of a device the caller does not own is a 404, as a read that is not there.
-func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessage) (string, *httpx.Problem) {
-	refuse := func(loc, msg string) (string, *httpx.Problem) {
+// no block. The read is then decoded as an inline read is. It answers the read's id and its
+// blob's key, which the history row holds (#8251). A read of a device the caller does not own
+// is a 404, as a read that is not there.
+func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessage) (id, blobKey string, _ *httpx.Problem) {
+	refuse := func(loc, msg string) (string, string, *httpx.Problem) {
 		p := httpx.Invalid(httpx.Issue{Loc: []string{"body", loc}, Msg: msg})
 		p.Extensions = append(p.Extensions, httpx.Field{Key: "code", Value: "device_read_invalid"})
-		return "", p
+		return "", "", p
 	}
 	for _, k := range inlineFields {
 		// A null field, or an empty records, is the Python model's default, which a generated
@@ -47,7 +48,6 @@ func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessag
 			return refuse(k, "read_id comes in place of the read's own fields")
 		}
 	}
-	var id string
 	if err := json.Unmarshal(fields["read_id"], &id); err != nil || id == "" {
 		return refuse("read_id", "read_id is a device read's id")
 	}
@@ -55,21 +55,21 @@ func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessag
 	var p *httpx.Problem
 	if errors.As(err, &p) && p.Status == http.StatusNotFound {
 		// The tag routes' refusals carry a code (problem).
-		return "", problem(http.StatusNotFound, "read_not_found", "That read is not there.")
+		return "", "", problem(http.StatusNotFound, "read_not_found", "That read is not there.")
 	}
 	if err != nil {
-		return "", asProblem(ctx, err)
+		return "", "", asProblem(ctx, err)
 	}
 	if rd.Kind != "nfc" {
 		return refuse("read_id", "this device read is a photo, not a tag")
 	}
 	body, err := s.readDump(ctx, rd.BlobKey)
 	if err != nil {
-		return "", asProblem(ctx, err)
+		return "", "", asProblem(ctx, err)
 	}
 	var d deviceDump
 	if err := json.Unmarshal(body, &d); err != nil {
-		return "", problem(http.StatusUnprocessableEntity, invalidCode, "the device read's dump is not a tag dump")
+		return "", "", problem(http.StatusUnprocessableEntity, invalidCode, "the device read's dump is not a tag dump")
 	}
 	delete(fields, "read_id")
 	fields["uid"], _ = json.Marshal(d.UID)
@@ -92,7 +92,7 @@ func (s *Reads) fromDevice(ctx context.Context, fields map[string]json.RawMessag
 		}
 		fields["records"], _ = json.Marshal(records)
 	}
-	return rd.ID, nil
+	return rd.ID, rd.BlobKey, nil
 }
 
 // classic1K says whether d is a MIFARE Classic 1K read that parse takes: a 4-byte UID and

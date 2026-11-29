@@ -119,7 +119,7 @@ describe('HomeReturnDialog (#7167)', () => {
     const sent = moves()
     const { user, dialog } = await show()
     const put = within(dialog).getByRole('button', { name: 'Put in box' })
-    await user.click(within(dialog).getByRole('radio', { name: 'QR code' }))
+    await user.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     const field = within(dialog).getByLabelText('Spool code')
     await user.type(field, 'S-7{Enter}')
     await waitFor(() => expect(put).toBeEnabled())
@@ -185,8 +185,7 @@ describe('HomeReturnDialog (#7167)', () => {
     }
     try {
       const { user, dialog } = await show()
-      expect(within(dialog).queryByRole('radio', { name: 'Scan tag' })).toBeNull()
-      await user.click(within(dialog).getByRole('radio', { name: 'QR code' }))
+      await user.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
       await user.type(within(dialog).getByLabelText('Spool code'), 'S-7')
       expect(within(dialog).queryByRole('button', { name: 'Use camera' })).toBeNull()
       // The dialog asks once for its life, not on each render.

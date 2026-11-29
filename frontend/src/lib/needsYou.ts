@@ -6,6 +6,7 @@ import type { PairingEntry } from '../agent/linkProtocol'
 import type { Spool } from '../api/filament'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { noticeTitle } from '../agent/attentionNotifications'
+import { awaitedSpoolTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
 import { getRealtime } from './realtime'
 import { dismissToast, toast } from './toast'
@@ -23,7 +24,9 @@ import { unknownSpoolTitle } from './unknownSpools'
  * - the browser pairing requests this tab's link heard (an MCP client asks to drive a tab);
  * - the loaded trays no spool is linked to (#7143, `GET /api/v1/filament/unknown-trays`);
  * - the spools that came out of a tray and whose home dry box waits for the person to say which
- *   spool goes in (#7167, `GET /api/v1/filament/spools?awaiting_home=true`).
+ *   spool goes in (#7167, `GET /api/v1/filament/spools?awaiting_home=true`);
+ * - the spools a native print run waits for, to be loaded into its printer (#8683,
+ *   `GET /api/v1/filament/spools?awaited=true`).
  *
  * Who sees what is the routes' own rule: the agent lists to the browser user what it lists, and
  * the grant requests are read as any flow read is. Only a person decides each one.
@@ -35,6 +38,7 @@ export type NeedsYouItem =
   | { kind: 'pairing'; key: string; since?: string; pairing: PairingEntry }
   | { kind: 'unknown_spool'; key: string; since: string; tray: UnknownSpoolTray }
   | { kind: 'home-return'; key: string; since?: string; spool: Spool }
+  | { kind: 'spool-wait'; key: string; since?: string; spool: Spool }
 
 /** The Activity page's section, which the bell's "See all" and a notification open. */
 export const NEEDS_YOU_ID = 'needs-you'
@@ -53,6 +57,7 @@ export function needsYouItems(
   pairings: readonly PairingEntry[],
   unknown: readonly UnknownSpoolTray[] = [],
   homes: readonly Spool[] = [],
+  awaited: readonly Spool[] = [],
 ): NeedsYouItem[] {
   const items: NeedsYouItem[] = [
     ...waiting.map((entry, i): NeedsYouItem => ({
@@ -79,6 +84,9 @@ export function needsYouItems(
     ...homes.map(
       (spool): NeedsYouItem => ({ kind: 'home-return', key: `home-return:${spool.id}`, ...(spool.home_asked_at ? { since: spool.home_asked_at } : {}), spool }),
     ),
+    ...awaited.map(
+      (spool): NeedsYouItem => ({ kind: 'spool-wait', key: `spool-wait:${spool.id}`, ...(spool.awaited_since ? { since: spool.awaited_since } : {}), spool }),
+    ),
   ]
   const at = (item: NeedsYouItem) => (item.since ? Date.parse(item.since) : Number.POSITIVE_INFINITY)
   return items.sort((a, b) => at(a) - at(b))
@@ -103,6 +111,8 @@ export function needsYouNotices(items: readonly NeedsYouItem[]): AttentionNotice
       out.push({ id: item.key, sessionId: null, reason: 'unknown_spool', message: unknownSpoolTitle(item.tray), href: NEEDS_YOU_PATH })
     } else if (item.kind === 'home-return') {
       out.push({ id: item.key, sessionId: null, reason: 'home_return', message: homeReturnTitle(item.spool), href: NEEDS_YOU_PATH })
+    } else if (item.kind === 'spool-wait') {
+      out.push({ id: item.key, sessionId: null, reason: 'spool_wait', message: awaitedSpoolTitle(item.spool), href: NEEDS_YOU_PATH })
     }
   }
   return out
@@ -137,6 +147,7 @@ function toastTitle(item: NeedsYouItem): string {
   if (item.kind === 'pairing') return noticeTitle('pairing')
   if (item.kind === 'unknown_spool') return noticeTitle('unknown_spool')
   if (item.kind === 'home-return') return noticeTitle('home_return')
+  if (item.kind === 'spool-wait') return noticeTitle('spool_wait')
   const { entry } = item
   return noticeTitle(entry.kind === 'approval' ? 'approval' : (entry.reason ?? 'question'))
 }
@@ -153,6 +164,8 @@ function toastDetail(item: NeedsYouItem): string {
       return `${item.tray.printer_name} ${item.tray.slot}`
     case 'home-return':
       return homeReturnTitle(item.spool)
+    case 'spool-wait':
+      return awaitedSpoolTitle(item.spool)
     case 'agent':
       return item.entry.run ? `Flow run ${item.entry.run.name}` : item.entry.tool
   }
@@ -162,10 +175,20 @@ function toastDetail(item: NeedsYouItem): string {
 export const NEEDS_YOU_TOAST_MS = 30_000
 
 /** Where an item is read from; each answers on its own, so the list is built from those that have. */
-export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes'
+export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited'
 
 export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
-  item.kind === 'agent' ? 'agent' : item.kind === 'pairing' ? 'pairings' : item.kind === 'unknown_spool' ? 'filament' : item.kind === 'home-return' ? 'homes' : 'grants'
+  item.kind === 'agent'
+    ? 'agent'
+    : item.kind === 'pairing'
+      ? 'pairings'
+      : item.kind === 'unknown_spool'
+        ? 'filament'
+        : item.kind === 'home-return'
+          ? 'homes'
+          : item.kind === 'spool-wait'
+            ? 'awaited'
+            : 'grants'
 
 /**
  * #6399 — a toast for each request that starts to wait while this page is open, of every kind

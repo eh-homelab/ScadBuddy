@@ -119,19 +119,19 @@ func (s *Reads) serve(w http.ResponseWriter, r *http.Request) {
 		s.forward(w, r, io.MultiReader(bytes.NewReader(raw), r.Body), r.ContentLength)
 		return
 	}
-	var deviceRead string
+	var deviceRead, deviceBlob string
 	if v, ok := fields["read_id"]; ok && isNull(v) {
 		// A null read_id is the model's default: an inline read, and Python gets the body as
 		// it was, without it.
 		delete(fields, "read_id")
 		raw, _ = json.Marshal(fields)
 	} else if ok {
-		id, perr := s.fromDevice(r.Context(), fields)
+		id, blob, perr := s.fromDevice(r.Context(), fields)
 		if perr != nil {
 			httpx.WriteProblem(w, r, perr)
 			return
 		}
-		deviceRead = id
+		deviceRead, deviceBlob = id, blob
 		raw, _ = json.Marshal(fields)
 	}
 	img, perr := s.imageOf(r.Context(), fields)
@@ -144,7 +144,7 @@ func (s *Reads) serve(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteProblem(w, r, perr)
 		return
 	}
-	scan := scanFacts{image: img, location: at, deviceRead: deviceRead}
+	scan := scanFacts{image: img, location: at, deviceRead: deviceRead, deviceBlob: deviceBlob}
 	if !isNull(fields["mifare_blocks"]) {
 		read, perr := parse(fields)
 		if perr != nil {
@@ -158,11 +158,12 @@ func (s *Reads) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 // scanFacts are what core records of a scan and Python does not: its photo, its position,
-// and the paired device's read it came from ("" for an inline read).
+// and the paired device's read it came from ("" for an inline read) with that read's blob key.
 type scanFacts struct {
 	image      *image
 	location   *location
 	deviceRead string
+	deviceBlob string
 }
 
 // stripScan takes the scan's photo and position out of a body for Python, and says whether

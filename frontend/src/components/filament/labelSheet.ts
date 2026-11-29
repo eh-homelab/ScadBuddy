@@ -244,7 +244,7 @@ export const labelPayload = (spoolId: string): string => `${PREFIX}${spoolId}`
  * `MAX_PAYLOAD_BYTES`, the label keeps the old payload, which needs no host.
  */
 export function spoolPayload(base: string | null, spool: { id: string; number: number }): string {
-  if (base === null) return labelPayload(spool.id)
+  if (!base) return labelPayload(spool.id)
   const address = locationPayload(base, `S-${spool.number}`)
   return new TextEncoder().encode(address).length <= MAX_PAYLOAD_BYTES ? address : labelPayload(spool.id)
 }

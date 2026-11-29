@@ -130,6 +130,13 @@ whose fingerprint has no material still holds the tray, and capture stores the n
 fingerprint. So the tray is not asked about again. A report that shows the tray empty in
 between unloads the spool first.
 
+As built (#8669): such a tray can also have an RFID key (a third-party chip, or a Bambu
+tag whose type the printer has not read yet). `untyped_trays` keeps its keys. A spool
+bound to the tag holds the tray. When no spool holds it, the tray gets a row with its keys
+and the material `""`, not a spool: a spool made from it would have no material. When a
+later report shows the type, capture makes the tag's spool as for any RFID tray and
+deletes the row.
+
 ### API
 
 - `GET /filament/unknown-trays`: the rows, each with the printer's name, the slot's

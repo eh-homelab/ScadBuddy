@@ -823,7 +823,7 @@ describe('PrintPicker', () => {
     const slot1 = slot1Radios().checked.value
     await user.click(screen.getByTestId('change-slot-2'))
     await user.click(screen.getByTestId('find-spool-2'))
-    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.click(screen.getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await user.type(screen.getByLabelText('Spool code'), 'S-19{Enter}')
     await user.click(await screen.findByRole('button', { name: 'Restore and use' }))
     await waitFor(() => expect(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-19')).toBeChecked())
@@ -5396,12 +5396,14 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(runs.bodies[0]).not.toHaveProperty('project_id')
   })
 
-  it('offers no "Wait for the right colour" on a LAN run, which maps its trays itself (#6218)', async () => {
+  it('offers "Wait for the right colour" on a LAN run too, on by default (#8683)', async () => {
     setHotPath(true)
     renderPicker()
     await loaded()
     await waitFor(() => expect(screen.getByText('Choose the trays, and the nozzle, bed plate and quality in the summary row. ScadBuddy slices it and sends it to the printer over the LAN.')).toBeInTheDocument())
-    expect(screen.queryByRole('switch', { name: /wait for the right colour/i })).toBeNull()
+    const toggle = await screen.findByRole('switch', { name: /wait for the right colour/i })
+    expect(toggle).toBeChecked()
+    expect(screen.getByText('The print waits on the printer until each chosen spool is loaded.')).toBeInTheDocument()
   })
 
   it("offers the LAN printer a failed Bambuddy read names, and opens on it (#4601)", async () => {
@@ -5750,7 +5752,7 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     await waitFor(() => expect(runs.bodies[0]).toMatchObject({ printer: garage.id, printer_id: null }))
   })
 
-  it('drops a calibration value the LAN refuses when the printer turns native (#5352)', async () => {
+  it('keeps a calibration value when the printer turns native (#8725)', async () => {
     setHotPath(true)
     server.use(hybridChoices(0))
     const runs = watch('POST', '/run')
@@ -5768,37 +5770,9 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN/)).toBeInTheDocument())
     await user.click(screen.getByRole('button', { name: /^Print$/ }))
     await waitFor(() => expect(runs.bodies).toHaveLength(1))
-    // Flow calibration on is refused over the LAN, so it is dropped; the timelapse stays.
-    expect(runs.bodies[0]?.options).toEqual({ timelapse: true })
-  })
-
-  it('says which value the LAN cleared and puts it back on a Bambuddy printer (#5602)', async () => {
-    setHotPath(true)
-    server.use(hybridChoices(0))
-    const runs = watch('POST', '/run')
-    const { user } = renderPicker()
-    await loaded()
-    await waitFor(() => expect(screen.getByText(/sends it to the printer over the LAN/)).toBeInTheDocument())
-    const bambuddy = new RegExp(`^${otherPrinter().name}`)
-    const lan = new RegExp(`^${choicesView.printers![0]!.name}`)
-    await choose(user, await screen.findByRole('combobox', { name: 'Printer' }), bambuddy)
-    await waitFor(() => expect(screen.queryByText(/sends it to the printer over the LAN/)).not.toBeInTheDocument())
-    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
-    await user.click(await screen.findByText('Options'))
-    await choose(user, await screen.findByRole('combobox', { name: 'Flow calibration' }), 'On')
-    expect(screen.queryByTestId('print-lan-cleared')).not.toBeInTheDocument()
-
-    await choose(user, screen.getByRole('combobox', { name: 'Printer' }), lan)
-    expect(await screen.findByTestId('print-lan-cleared')).toHaveTextContent(
-      'Flow calibration On was cleared: the LAN cannot set it.',
-    )
-
-    await choose(user, screen.getByRole('combobox', { name: 'Printer' }), bambuddy)
-    await waitFor(() => expect(screen.queryByTestId('print-lan-cleared')).not.toBeInTheDocument())
+    // The LAN start sends every calibration, so the choice goes with the run as it is.
     expect(screen.getByRole('combobox', { name: 'Flow calibration' })).toHaveTextContent('On')
-    await user.click(screen.getByRole('button', { name: /^Print$/ }))
-    await waitFor(() => expect(runs.bodies).toHaveLength(1))
-    expect(runs.bodies[0]?.options).toEqual({ flow_cali: 'on' })
+    expect(runs.bodies[0]?.options).toEqual({ flow_cali: 'on', timelapse: true })
   })
 
   it('offers the folders, not projects, in Advanced', async () => {

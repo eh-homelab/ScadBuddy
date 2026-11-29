@@ -127,12 +127,32 @@ def test_a_spool_label_pdf_carries_the_spools_own_data(
             material="PLA",
             colour="Jade White",
             brand=None,
+            # No label address and no public URL: the old payload, which needs no host.
             qr=f"scadbuddy:spool:{spool['id']}",
             added=created.date().isoformat(),
         )
     ]
     # No template sent: the stored setting's, the 50 x 25 mm roll by default.
     assert (template.id, layout) == ("roll_50x25", "roll")
+
+
+@pytest.mark.parametrize("form", ["pdf", "png"])
+def test_a_spool_label_opens_the_spool_code_with_a_label_base(
+    client: TestClient, drawn: list[tuple[list[Label], LabelTemplate, Layout]], form: str
+) -> None:
+    """#8648: the labels file writes the browser sheet's payload (`spoolPayload`): the label
+    address, else the https origin of the public URL, then `/x/S-<n>`."""
+    spool = _spool(client)
+    body = {"spool_ids": [spool["id"]], "format": form}
+    public = {"public_url": "https://pub.example.com/app/"}
+    assert client.put(SETTINGS, json=public).status_code == 200
+    assert client.post(PDF, json=body).status_code == 200
+    assert [label.qr for label in drawn[-1][0]] == [
+        f"https://pub.example.com/x/S-{spool['number']}"
+    ]
+    assert client.put(SETTINGS, json=BASE).status_code == 200
+    assert client.post(PDF, json=body).status_code == 200
+    assert [label.qr for label in drawn[-1][0]] == [f"https://sb.example.com/x/S-{spool['number']}"]
 
 
 def test_a_stored_sheet_template_prints_on_its_sheet_whatever_the_layout(
@@ -226,9 +246,9 @@ def test_the_labels_keep_the_request_order(
     assert client.post(PDF, json=body).status_code == 200
     qrs = [label.qr for label in drawn[-1][0]]
     assert qrs == [
-        f"scadbuddy:spool:{third['id']}",
-        f"scadbuddy:spool:{first['id']}",
-        f"scadbuddy:spool:{second['id']}",
+        f"https://sb.example.com/x/S-{third['number']}",
+        f"https://sb.example.com/x/S-{first['number']}",
+        f"https://sb.example.com/x/S-{second['number']}",
         f"https://sb.example.com/x/L-{box['number']}",
         f"https://sb.example.com/x/L-{shelf['number']}",
     ]
@@ -364,7 +384,7 @@ def test_the_labels_keep_the_subject_order(
     }
     assert client.post(PDF, json=body).status_code == 200
     assert [label.qr for label in drawn[-1][0]] == [
-        f"scadbuddy:spool:{spool['id']}",
+        f"https://sb.example.com/x/S-{spool['number']}",
         f"https://sb.example.com/x/L-{place['number']}",
         f"https://sb.example.com/x/T-{made['number']}",
         f"https://sb.example.com/x/I-{_number(client, 'items', item['id'])}",

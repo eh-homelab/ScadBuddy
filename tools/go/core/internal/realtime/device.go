@@ -27,7 +27,8 @@ import (
 // A person's page follows device:call:<id> for a call of a device it owns, to see the
 // call's events. Device events are opaque to Python's model (no typed kind), so the topics
 // and the frame's data are the event's own fields. A device may also follow the task topics
-// tasks and task:<id> while it may answer tasks (#8574): their task.changed frames are ids only.
+// tasks and task:<id> while it may answer tasks (#8574): their task.changed frames are ids only,
+// and each is sent to a device only for a task it may read (taskFrameAllowed).
 
 // DeviceTokens is the devices area as the socket uses it (devices.Store).
 type DeviceTokens interface {
@@ -40,8 +41,9 @@ type DeviceTokens interface {
 	// CallVisible says whether principal may follow the call's events.
 	CallVisible(ctx context.Context, call, principal string) bool
 	// TasksVisible says whether the device may follow the task topics now (#8574): the
-	// setting device_task_answers and the device's own switch.
-	TasksVisible(ctx context.Context, device string) bool
+	// setting device_task_answers and the device's own switch, and, for a task id, that the
+	// device may read that task. task "" asks for the setting and the switch only.
+	TasksVisible(ctx context.Context, device, task string) bool
 }
 
 // DevicePath is the socket's route for a paired device.
@@ -152,10 +154,15 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 		if !taskTopic(t) {
 			return false
 		}
-		// Read at each subscribe: a setting turned off refuses the next one.
+		// Read at each subscribe, and again at each task frame (taskFrameAllowed): a setting
+		// turned off refuses the next subscribe and stops the frames at once.
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		return x.s.Devices.TasksVisible(ctx, x.who.device)
+		task := ""
+		if t.Str != "tasks" {
+			task = strings.TrimPrefix(t.Str, "task:")
+		}
+		return x.s.Devices.TasksVisible(ctx, x.who.device, task)
 	}
 	if t.Kind == 's' && callTopic.MatchString(t.Str) {
 		if x.s.Devices == nil {
@@ -166,6 +173,23 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 		return x.s.Devices.CallVisible(ctx, strings.TrimPrefix(t.Str, CallTopicPrefix), x.who.person())
 	}
 	return ValidTopic(t)
+}
+
+// taskFrameAllowed says whether a device socket may get e's frame: a task.changed frame
+// only while the device may read that task now (the setting, its switch, its owner and its
+// places, read at each frame), so the tasks topic tells it of no other task and a setting
+// turned off stops the frames at once. Any other event, and a person's socket, pass.
+func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
+	if x.who.device == "" || e == nil || e.Kind != "task.changed" {
+		return true
+	}
+	id := e.Text("task_id")
+	if id == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return x.s.Devices.TasksVisible(ctx, x.who.device, id)
 }
 
 // topicShaped says whether t is a topic this socket may name in a check: a check reads no

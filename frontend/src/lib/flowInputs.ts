@@ -33,6 +33,8 @@ export interface InputField {
   kind?: string
   /** #8062 — a `scan` field's accepted code kinds and codes. */
   expects?: { kinds?: string[]; codes?: string[] }
+  /** #8787 — false when `x-sb-autosubmit` is false: a matching read waits for Send. */
+  autosubmit?: false
 }
 
 /** What the form holds: text per input, a checkbox's boolean. */
@@ -117,6 +119,7 @@ export function inputFields(schema: unknown): InputField[] {
         ...(widget ? { widget } : {}),
         ...(typeof prop['kind'] === 'string' ? { kind: prop['kind'] } : {}),
         ...(expects ? { expects } : {}),
+        ...(prop['x-sb-autosubmit'] === false ? { autosubmit: false as const } : {}),
       },
     ]
   })

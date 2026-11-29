@@ -213,6 +213,8 @@ from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.download_cache import DOWNLOADS_DIRNAME
 from scadbuddy.store.factory import blob_spool, build_store
+from scadbuddy.store.frontend_assets import FRONTEND_CACHE_DIRNAME, SharedAssets
+from scadbuddy.store.frontend_assets import publish as publish_frontend_assets
 from scadbuddy.store.geometry import GeometryIndex
 from scadbuddy.store.index import STAGE_LOCK_SLOTS, BlobIndex, StageLocks
 from scadbuddy.store.local import LocalContentBackend
@@ -2182,6 +2184,8 @@ async def _run_print_worker(state: AppState, stop: asyncio.Event) -> None:
         # A run queued on a busy printer says its place (#6871).
         runs=state.print_runs.store,
         unknown_trays=PoolUnknownTrays(state.settings_store.pool),
+        # A plan's SB spools mapped to the trays that hold them at the start (#8683).
+        sb_spools=deps.sb_spools,
     )
     auto_imports = state.components.get(AUTO_IMPORTS)
     activities: list[Callable[..., Any]] = [
@@ -2773,6 +2777,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         assert state.store.content is not None
         state.outputs.bytes = OutputBytes(state.store.content)
+    # #8684: before this pod serves a page, its build's chunks are in the blob store, where
+    # the other build's pods (API and storefront edge) find them during a rollout.
+    if state.frontend_assets is not None:
+        frontend_content = output_content or state.store.content
+        assert frontend_content is not None
+        await publish_frontend_assets(
+            state.frontend_assets.bundle,
+            frontend_content,
+            stage_dir=state.frontend_assets.cache_dir,
+        )
+        state.frontend_assets.attach(frontend_content)
+        await state.frontend_assets.prune_cache()
     # From the store's construction to the `try` below, whose `finally` owns shutdown:
     # a failure anywhere here (a refused OpenSCAD probe, a render service or bus that
     # will not start) releases what is open, the store and its pool included, rather
@@ -3117,7 +3133,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     # Last, so every API route above wins the match; unknown paths fall back to index.html.
     frontend = app_settings.resolve_frontend_dir()
     if frontend is not None:
-        app.mount("/", SPAStaticFiles(frontend), name="frontend")
+        # #8684: the other deployed builds' chunks, from the blob store; the lifespan
+        # keeps this build's there before the pod serves (`store/frontend_assets.py`).
+        state.frontend_assets = SharedAssets(frontend, state.paths.cache / FRONTEND_CACHE_DIRNAME)
+        app.mount("/", SPAStaticFiles(frontend, shared=state.frontend_assets), name="frontend")
     else:
         logger.info("no frontend bundle found; serving the API only")
     # Outermost, so the server span covers every middleware, the body gate included.

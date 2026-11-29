@@ -102,11 +102,7 @@ from scadbuddy.bambuddy.models import (
     SlotChoice,
 )
 from scadbuddy.bambuddy.nozzle_plan import NozzlePlan, PlanInput, plan_for, plan_inputs
-from scadbuddy.bambuddy.options import (
-    LAN_CALIBRATION_PROBLEM,
-    PrintOptions,
-    lan_calibration_refusal,
-)
+from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.part_settings import (
     PartSettings,
     PartSettingsMap,
@@ -171,10 +167,13 @@ from scadbuddy.bambuddy.supports import (
 from scadbuddy.bambuddy.tower_check import TowerCheck, tower_check
 from scadbuddy.bambuddy.trays import (
     colour_word,
+    held_tray_plan,
+    not_loaded_refusal,
     tray_colours,
     tray_label,
     tray_material_colour,
     tray_of_spool_id,
+    unheld_numbers,
     with_trays,
 )
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
@@ -197,7 +196,13 @@ from scadbuddy.print_library.copies import (
 )
 from scadbuddy.print_library.reads import LibraryReads, NativeCopies
 from scadbuddy.printers.hot_path import NATIVE_STORES, hot_path_native, native_backends
-from scadbuddy.printers.lan_models import LanQueued, LanReport, LanStarted, LanStopped
+from scadbuddy.printers.lan_models import (
+    AwaitedSpool,
+    LanQueued,
+    LanReport,
+    LanStarted,
+    LanStopped,
+)
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import is_fresh, status_from_report
 from scadbuddy.rack.rank import (
@@ -637,6 +642,10 @@ class PrintRunResult(BaseModel):
     #: its first print (#6871, ``lan_queue_when_busy``); ``None`` once that print starts,
     #: or for a run that never waited. The waiting prints are ``lan_waiting``.
     lan_queued: LanQueued | None = None
+    #: The spools the run waits for before its next print (#8683): its plan's
+    #: ``force_colour_match`` is on and no tray of the printer holds each now. Empty once
+    #: a tray holds every one, and the run then maps those trays and starts.
+    lan_awaiting_spools: list[AwaitedSpool] = Field(default_factory=list)
     #: The slicer settings per filament slot this print was laid out with (#5571,
     #: #5627), as the request set them (``part_settings.normalised``); ``None`` for none.
     #: Only the request's: a template's ``part_print_settings`` (#5626) are not recorded,
@@ -1340,6 +1349,13 @@ async def read_spool_presets(
     return spool_presets
 
 
+def native_not_loaded(plan: FilamentPlan, printer_name: str | None) -> list[str]:
+    """A native run's refusal of each SB spool ``plan`` names after `trays.held_tray_plan`
+    (#8683): the spools no tray of the printer holds, which a run with
+    ``force_colour_match`` off cannot map to a tray. With it on, the run waits for them."""
+    return [not_loaded_refusal(number, printer_name) for number in unheld_numbers(plan)]
+
+
 def chosen_numbers(spools: Iterable[tuple[int, int | None]], plan: FilamentPlan) -> list[int]:
     """The SB numbers of the spools ``plan`` names, sorted. ``spools`` are (spool id, SB
     number) pairs; a pair whose spool id ``plan.slots`` names gives its number, and the
@@ -1982,6 +1998,13 @@ async def _native_check(
 
     # The SB spool in each tray, which a plan names by the tray's id (#6872).
     held = await route_trays(sb_trays, route.row, route.status)
+    # #8683: an SB spool a tray holds is judged as that tray, as the run maps it at send.
+    # One no tray holds is a refusal only with ``force_colour_match`` off; with it on (the
+    # default) the run queues and waits for it, and the dialog says to load it (advisory).
+    request = request.model_copy(
+        update={"filament_plan": held_tray_plan(request.filament_plan, held)}
+    )
+    not_loaded = native_not_loaded(request.filament_plan, prepared.printer_name)
     nozzle_plan = (
         await plan_for(
             None,
@@ -2027,6 +2050,8 @@ async def _native_check(
     )
     if slot_errors:
         errors.append(" ".join(slot_errors))
+    if not request.filament_plan.force_colour_match:
+        errors.extend(not_loaded)
     rack_picked = rack_view is not None and rack_view.position is not None
     objects, clearance = await _sequence_clearance(None, source, request, prepared)
     process = (
@@ -2921,27 +2946,13 @@ LAN_PATH_REFUSAL = (
 )
 
 
-def asked_path_problem(
-    request: PrintRunRequest, native: bool, *, linked: bool = False
-) -> RunRefusalError | None:
+def asked_path_problem(request: PrintRunRequest, native: bool) -> RunRefusalError | None:
     """Why a run whose route is ``native`` (or not) refuses ``request`` (#5352): it asked
-    for the LAN and would not go over it, or it goes over the LAN and its own options set
-    a calibration only Bambuddy's queue takes (:func:`lan_calibration_problem`, #5602).
-    ``linked`` is whether the route's row links a Bambuddy printer. ``None`` when
-    neither."""
+    for the LAN and would not go over it. ``None`` when it did not. A run over the LAN
+    takes every calibration (#8725, `options.lan_calibrations`)."""
     if request.path == "native" and not native:
         return RunRefusalError(LAN_PATH_REFUSAL)
-    refusal = lan_calibration_refusal(request.options) if native else None
-    return None if refusal is None else lan_calibration_problem(refusal, linked=linked)
-
-
-def lan_calibration_problem(refusal: str, *, linked: bool) -> RunRefusalError:
-    """The 422 of :func:`~scadbuddy.bambuddy.options.lan_calibration_refusal`, typed
-    ``LAN_CALIBRATION_PROBLEM`` (#5602). ``bambuddy_linked`` says whether the row links a
-    Bambuddy printer, so `path: "bambuddy"` could take the print: the print route names
-    that path to a caller of the API only then. A row Bambuddy does not reach refuses it
-    (`_not_on_bambuddy`)."""
-    return RunRefusalError(refusal, type_=LAN_CALIBRATION_PROBLEM, bambuddy_linked=linked)
+    return None
 
 
 def asked_path_refusal(request: PrintRunRequest, native: bool) -> str | None:
@@ -3137,10 +3148,6 @@ async def prepare_run(
     if native is not None:
         if request.project_id is not None:
             raise RunRefusalError(NATIVE_PROJECT_REFUSAL)
-        refusal = lan_calibration_refusal(request.options)
-        if refusal is not None:
-            assert route is not None  # a native run is a registry row's (`RunRoute.printer`)
-            raise lan_calibration_problem(refusal, linked=route.printer_id is not None)
         if request.folder_id is not None:
             await require_native_folder(native, request.folder_id)
     elif request.folder_id is not None:
@@ -3835,6 +3842,14 @@ async def plan_run(
     native_run = prepared.lan_start
     if native_run and native is None:
         raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, NATIVE_SLICER_UNAVAILABLE)
+    if native_run:
+        # #8683: an SB spool a tray of this printer holds is planned as that tray; one no
+        # tray holds is sliced with its own presets, and the run waits for it to be loaded
+        # (``force_colour_match`` on) or refuses it before this (off; `workflows/
+        # print_activities.py` `plan`).
+        request = request.model_copy(
+            update={"filament_plan": held_tray_plan(request.filament_plan, held)}
+        )
     profiles = native.profiles if native_run and native is not None else None
     plate_ids = prepared.plate_ids
     printer_id = prepared.printer_id

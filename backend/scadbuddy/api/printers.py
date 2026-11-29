@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Response, status
 from fastapi.responses import JSONResponse
@@ -104,10 +104,11 @@ class DiscoveredPrinter(BaseModel):
     reason: str | None = None
 
 
-async def _call[T](work: Callable[[], T]) -> T:
-    """A store call off the event loop, its refusals as problem documents."""
+async def _call[T](work: Callable[[], T] | Awaitable[T]) -> T:
+    """A store call off the event loop (or a store's own async call), its refusals as
+    problem documents."""
     try:
-        return await asyncio.to_thread(work)
+        return await (work if isinstance(work, Awaitable) else asyncio.to_thread(work))
     except PrinterNotFoundError as error:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no printer {error.printer_id}") from None
     except SerialTakenError as error:
@@ -520,8 +521,9 @@ async def link_bambuddy(
             )
         by = current_actor()
         try:
+            # The wait for a merge's workflow runs on the event loop (#8795).
             linked = await _call(
-                lambda: printers.store.link_bambuddy(printer_id, body.bambuddy_printer_id, by)
+                printers.store.alink_bambuddy(printer_id, body.bambuddy_printer_id, by)
             )
         except MergeRunningError as running:
             return accepted_response(running.accepted)

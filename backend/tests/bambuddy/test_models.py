@@ -3,9 +3,21 @@ printer-identity, Task 1): what links a Bambuddy printer to the registry by seri
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+import pytest
+
 from scadbuddy.api.settings import BambuddyTargets, ConnectionTest
 from scadbuddy.bambuddy.choices import ChoicesView
-from scadbuddy.bambuddy.models import Printer
+from scadbuddy.bambuddy.models import (
+    Archive,
+    ArchiveRun,
+    BambuddyModel,
+    Printer,
+    PrinterFile,
+    QueueItem,
+    QueueItemCreate,
+)
 from tests.bambuddy.conftest import recording
 
 
@@ -68,3 +80,52 @@ def test_a_serial_is_upper_cased_and_anything_else_is_withheld() -> None:
             Printer.model_validate({"id": 1, "name": "x", "serial_number": bad}).serial_number
             is None
         )
+
+
+#: Bambuddy writes its times naive, in UTC: an archive's start as
+#: ``2026-11-28T16:40:57.990768`` (#8654, measured on prod 2026-11-28).
+NAIVE = "2026-11-28T16:40:57.990768"
+AWARE = datetime(2026, 11, 28, 16, 40, 57, 990768, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("model", "body", "fields"),
+    [
+        (Archive, {"id": 1}, ("started_at", "completed_at", "created_at")),
+        (ArchiveRun, {"id": 1, "status": "completed"}, ("started_at", "completed_at")),
+        (QueueItem, {"id": 1}, ("started_at", "completed_at", "scheduled_time", "created_at")),
+        (PrinterFile, {"name": "a", "path": "/a"}, ("mtime",)),
+    ],
+)
+def test_a_naive_bambuddy_time_reads_as_utc(
+    model: type[BambuddyModel], body: dict[str, object], fields: tuple[str, ...]
+) -> None:
+    """#8654: a naive time on the wire made the browser read a UTC time as local."""
+    row = model.model_validate({**body, **dict.fromkeys(fields, NAIVE)})
+    dumped = row.model_dump(mode="json")
+    for field in fields:
+        assert getattr(row, field) == AWARE, field
+        assert dumped[field] == "2026-11-28T16:40:57.990768Z", field
+
+
+def test_every_bambuddy_model_reads_a_naive_time_as_utc() -> None:
+    """The rule is the base model's, so a time field added later is UTC too, and an
+    aware time keeps its instant."""
+
+    class Later(BambuddyModel):
+        at: datetime
+        maybe: datetime | None = None
+
+    row = Later.model_validate({"at": NAIVE, "maybe": "2026-11-28T11:40:57.990768-05:00"})
+    assert row.at == AWARE and row.at.tzinfo is UTC
+    assert row.maybe == AWARE
+    assert Later.model_validate({"at": NAIVE}).maybe is None
+
+
+def test_a_queue_item_sends_its_time_naive_utc_as_bambuddy_stores_it() -> None:
+    """The one outbound time (#8654 review): Bambuddy's column is naive UTC, so an aware
+    time, in any zone, goes out as that instant in UTC with no offset."""
+    item = QueueItemCreate.model_validate({"scheduled_time": "2026-11-28T11:40:57.990768-05:00"})
+    body = item.model_dump(mode="json", exclude_none=True)
+    assert body["scheduled_time"] == "2026-11-28T16:40:57.990768"
+    assert "scheduled_time" not in QueueItemCreate().model_dump(mode="json", exclude_none=True)

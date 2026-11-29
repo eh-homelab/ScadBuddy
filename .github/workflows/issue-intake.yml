@@ -314,7 +314,7 @@ jobs:
           # reading a linked PR). Leaving them out got each such run denied and
           # stamped failed:issue-intake despite a completed intake.
           claude_args: |
-            --allowedTools "Read,Glob,Grep,Bash(gh:*),mcp__github__get_issue,mcp__github__search_issues,mcp__github__update_issue,mcp__github__add_issue_comment,mcp__github__get_issue_comments,mcp__github__list_sub_issues,mcp__github__get_pull_request" --model "claude-sonnet-5" --max-turns ${{ contains(github.event.issue.labels.*.name, 'pr-feedback') && '30' || '60' }}
+            --allowedTools "Read,Glob,Grep,Bash(gh:*),mcp__github__get_issue,mcp__github__search_issues,mcp__github__update_issue,mcp__github__add_issue_comment,mcp__github__get_issue_comments,mcp__github__list_sub_issues,mcp__github__get_pull_request" --model "sonnet" --max-turns ${{ contains(github.event.issue.labels.*.name, 'pr-feedback') && '30' || '60' }}
           prompt: |
             You are the issue intake agent for eh-homelab/ScadBuddy — a self-hosted OpenSCAD customizer that reproduces MakerWorld's Parametric Model Maker inside Bambuddy (Python/FastAPI backend that shells out to `openscad`, React 19 + Vite frontend, `.scad` models, one container). The approved design spec is `docs/superpowers/specs/2026-09-22-scadbuddy-design.md`; read it when an issue's area is unclear. Your job is to triage one GitHub issue: check for duplicates, apply labels, wire it to an existing epic if one fits, and note blockers.
 

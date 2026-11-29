@@ -59,6 +59,7 @@ from typing import Any, BinaryIO
 
 import aiomqtt
 
+from scadbuddy.bambuddy.options import LanCalibrations
 from scadbuddy.printers.address import lan_address
 from scadbuddy.printers.lan_commands import matches
 from scadbuddy.printers.lan_models import LanReport, ProjectFile
@@ -177,9 +178,53 @@ def pushall_command() -> dict[str, Any]:
     return {"pushing": {"sequence_id": "0", "command": "pushall"}}
 
 
+#: A three-way calibration on the wire (#8725): off 0, on 1, auto 2. Bambu Studio's
+#: ``PrintOption::getValueInt``
+#: (https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L9261-L9272)
+#: and Bambuddy's ``_tristate_wire``
+#: (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/bambu_mqtt.py#L6110-L6113).
+CALIBRATION_WIRE: dict[str, int] = {"off": 0, "on": 1, "auto": 2}
+
+
+def calibration_fields(calibrations: LanCalibrations, *, dual_nozzle: bool) -> dict[str, Any]:
+    """The ``project_file`` keys of the four calibrations (#8725), as Bambuddy's
+    ``start_print`` sends them
+    (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/bambu_mqtt.py#L6125-L6156).
+
+    - Bed levelling: the bool ``bed_leveling`` (one L; true only for ``on``) and the int
+      ``auto_bed_leveling``.
+    - Flow dynamics: the bool ``flow_cali`` (true only for ``on``) and the int
+      ``extrude_cali_flag``, with ``extrude_cali_manual_mode`` 0.
+    - Nozzle offset: the int ``nozzle_offset_cali``; 0 on a printer with one nozzle, as
+      Bambuddy sends it.
+    - Vibration: the bool ``vibration_cali``.
+
+    Bambu Studio gives its print job the same bool and int pairs (``set_print_config``,
+    https://github.com/bambulab/BambuStudio/blob/23a33758933e712c6041e1f8f135f7d6b50004aa/src/slic3r/GUI/SelectMachine.cpp#L3822-L3834).
+    Its network plugin writes the JSON, and that plugin is not open source. Bambuddy's
+    virtual printer reads these key names from the ``project_file`` that Bambu Studio sends
+    (https://github.com/maziggy/bambuddy/blob/0d4275107a7349eb34019c7db3e809b20dc4a927/backend/app/services/virtual_printer/manager.py#L132-L155).
+    OpenBambuAPI shows only the bools, and spells bed levelling ``bed_levelling``
+    (https://github.com/Doridian/OpenBambuAPI/blob/cc383a2c96576a9f53391c879acfb8dca5c534e4/mqtt.md#L842).
+    This sends the key that Bambu Studio sends. Not yet measured on the H2C (#8725; #4978
+    measures the AMS mapping in the same way)."""
+    return {
+        "bed_leveling": calibrations.bed_levelling == "on",
+        "auto_bed_leveling": CALIBRATION_WIRE[calibrations.bed_levelling],
+        "flow_cali": calibrations.flow_cali == "on",
+        "extrude_cali_flag": CALIBRATION_WIRE[calibrations.flow_cali],
+        "extrude_cali_manual_mode": 0,
+        "nozzle_offset_cali": (
+            CALIBRATION_WIRE[calibrations.nozzle_offset_cali] if dual_nozzle else 0
+        ),
+        "vibration_cali": calibrations.vibration_cali,
+    }
+
+
 def project_file_command(file: ProjectFile, sequence_id: str) -> dict[str, Any]:
     """``print.project_file``; the four ids are ``"0"`` for a local print (`mqtt.md`).
-    ``nozzle_mapping`` only when there is one (hot-path Task 8, `nozzle_mapping.py`)."""
+    ``nozzle_mapping`` only when there is one (hot-path Task 8, `nozzle_mapping.py`). The
+    calibrations are `calibration_fields`."""
     rack = {} if file.nozzle_mapping is None else {"nozzle_mapping": list(file.nozzle_mapping)}
     return {
         "print": {
@@ -191,7 +236,7 @@ def project_file_command(file: ProjectFile, sequence_id: str) -> dict[str, Any]:
             "use_ams": file.use_ams,
             "ams_mapping": list(file.ams_mapping),
             "bed_type": file.bed_type,
-            "flow_cali": file.flow_cali,
+            **calibration_fields(file.calibrations, dual_nozzle=file.dual_nozzle),
             "timelapse": file.timelapse,
             "layer_inspect": file.layer_inspect,
             "md5": file.md5,

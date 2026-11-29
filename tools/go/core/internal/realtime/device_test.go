@@ -42,7 +42,7 @@ func (tokens) Live(_ context.Context, authorization string) (string, bool, error
 
 func (tokens) CallVisible(context.Context, string, string) bool { return true }
 
-func (tokens) TasksVisible(context.Context, string) bool { return true }
+func (tokens) TasksVisible(context.Context, string, string) bool { return true }
 
 // deviceServer is a socket with one live device token, under mode.
 func deviceServer(t *testing.T, mode auth.Mode) *httptest.Server {

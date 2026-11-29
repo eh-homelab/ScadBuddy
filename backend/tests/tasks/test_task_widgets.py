@@ -57,6 +57,19 @@ def test_entity_needs_a_known_kind() -> None:
     assert prompt_schema_problems(_asks({"type": "string", "kind": "spool"}))
 
 
+def test_autosubmit_is_a_boolean_on_any_field() -> None:
+    """#8787: `x-sb-autosubmit` false keeps a matching read until Send."""
+    assert (
+        prompt_schema_problems(
+            _asks({"type": "string", "x-sb-widget": "scan", "x-sb-autosubmit": False})
+        )
+        == []
+    )
+    assert prompt_schema_problems(_asks({"type": "string", "x-sb-autosubmit": True})) == []
+    problems = prompt_schema_problems(_asks({"type": "string", "x-sb-autosubmit": "no"}))
+    assert problems == ["x: 'x-sb-autosubmit' must be true or false"]
+
+
 def test_other_x_sb_key_is_refused() -> None:
     problems = prompt_schema_problems(_asks({"type": "string", "x-sb-colour": "red"}))
     assert problems == ["x: 'x-sb-colour' is not supported for string"]

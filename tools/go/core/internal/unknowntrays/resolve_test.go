@@ -104,6 +104,11 @@ func TestResolveBodyNeedsExactlyOneOfSpoolAndCode(t *testing.T) {
 		`{"code":12,"net_weight_g":980,"seen_at":"` + seenAt + `"}`,
 		`{"spool_id":"not-a-uuid","net_weight_g":980,"seen_at":"` + seenAt + `"}`,
 		`{"code":"S-12","net_weight_g":980,"seen_at":"` + seenAt + `","colour":"red"}`,
+		`{"code":"S-12","net_weight_g":980,"reading_g":1230,"seen_at":"` + seenAt + `"}`,
+		`{"code":"S-12","net_weight_g":null,"reading_g":null,"seen_at":"` + seenAt + `"}`,
+		`{"code":"S-12","reading_g":0,"seen_at":"` + seenAt + `"}`,
+		`{"code":"S-12","reading_g":100000.5,"seen_at":"` + seenAt + `"}`,
+		`{"code":"S-12","reading_g":"1230","seen_at":"` + seenAt + `"}`,
 		`[]`,
 		`not json`,
 	} {
@@ -119,6 +124,10 @@ func TestResolveBodyNeedsExactlyOneOfSpoolAndCode(t *testing.T) {
 	status, _, _ := post(t, mux, ann, resolveURL, `{"code":"S-12","net_weight_g":100000,"seen_at":"`+seenAt+`"}`)
 	if status != http.StatusOK {
 		t.Errorf("100000 g: %d", status)
+	}
+	status, _, _ = post(t, mux, ann, resolveURL, `{"code":"S-12","reading_g":100000,"seen_at":"`+seenAt+`"}`)
+	if status != http.StatusOK {
+		t.Errorf("a 100000 g reading: %d", status)
 	}
 }
 
@@ -138,7 +147,7 @@ func TestResolveStartsTheActivityOnLibrary(t *testing.T) {
 	if w.Activity != "filament_resolve_unknown_tray" || w.Timeout != 30*time.Second {
 		t.Errorf("%+v", w)
 	}
-	want := `{"tray_id":"` + resolveTray + `","spool_id":null,"code":"S-12","net_weight_g":980.5,"seen_at":"` + seenAt + `","actor":"user:test#ann"}`
+	want := `{"tray_id":"` + resolveTray + `","spool_id":null,"code":"S-12","net_weight_g":980.5,"reading_g":null,"seen_at":"` + seenAt + `","actor":"user:test#ann"}`
 	if got := jsonv.Dumps(w.Input); got != want {
 		t.Errorf("input %s\nwant  %s", got, want)
 	}
@@ -160,6 +169,14 @@ func TestResolveStartsTheActivityOnLibrary(t *testing.T) {
 	}
 	if got, _ := byID.Input.Get("code"); got != nil {
 		t.Errorf("code %v", got)
+	}
+
+	// A reading of the whole spool (#8760): the net weight is null.
+	post(t, resolveMux(starter), ann, resolveURL, `{"code":"S-12","reading_g":1230.5,"seen_at":"`+seenAt+`"}`)
+	gross := starter.started()[2]
+	want = `{"tray_id":"` + resolveTray + `","spool_id":null,"code":"S-12","net_weight_g":null,"reading_g":1230.5,"seen_at":"` + seenAt + `","actor":"user:test#ann"}`
+	if got := jsonv.Dumps(gross.Input); got != want {
+		t.Errorf("reading input %s\nwant  %s", got, want)
 	}
 
 	// Through the real starter, the run's activity goes to the library queue.
@@ -206,6 +223,8 @@ func TestResolveMapsEachFailureType(t *testing.T) {
 		{libraryrun.Failure{Type: "no_ams_kind", Message: "no location kind is flagged ams"}, 409, "no_ams_kind", ""},
 		{libraryrun.Failure{Type: "spool_missing", Message: "no spool x"}, 404, "spool_missing", ""},
 		{libraryrun.Failure{Type: "tag_clash", Message: "the tag on AMS-A slot 2 is on S-3"}, 409, "tag_clash", "the tag on AMS-A slot 2 is on S-3"},
+		{libraryrun.Failure{Type: "no_empty_weight", Message: "the spool has no empty weight"}, 422, "no_empty_weight", ""},
+		{libraryrun.Failure{Type: "reading_below_empty", Message: "the reading is below the empty weight"}, 422, "reading_below_empty", ""},
 		{libraryrun.Failure{Type: "RuntimeError", Message: "a bug"}, 500, "", ""},
 	} {
 		failure := c.failure

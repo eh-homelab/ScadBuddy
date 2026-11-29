@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from scadbuddy.camera.settings import (
     CameraRefusal,
@@ -22,6 +23,30 @@ def test_recorder_refuses_database_secrets(name: str) -> None:
 def test_relay_refuses_database_url() -> None:
     with pytest.raises(CameraRefusal, match="SCADBUDDY_DATABASE_URL"):
         RelaySettings.check_environment({"SCADBUDDY_DATABASE_URL": "postgresql://x"})
+
+
+RELAY_ENV = {
+    "API_INTERNAL_URL": "http://api",
+    "CAMERA_RELAY_POD_IP": "10.0.0.1",
+    "CAMERA_RELAY_READ_USER": "u",
+    "CAMERA_RELAY_READ_PASS": "p",
+}
+
+
+def test_relay_name_defaults_to_the_host_name_in_lower_case(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key, value in RELAY_ENV.items():
+        monkeypatch.setenv(f"SCADBUDDY_{key}", value)
+    monkeypatch.setattr("socket.gethostname", lambda: "MyLaptop")
+    assert RelaySettings().camera_relay_name == "mylaptop"  # type: ignore[call-arg]
+
+
+def test_relay_refuses_a_name_core_would_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key, value in {**RELAY_ENV, "CAMERA_RELAY_NAME": "my_laptop"}.items():
+        monkeypatch.setenv(f"SCADBUDDY_{key}", value)
+    with pytest.raises(ValidationError, match="camera_relay_name"):
+        RelaySettings()  # type: ignore[call-arg]
 
 
 def test_recorder_refuses_non_utc_tz() -> None:

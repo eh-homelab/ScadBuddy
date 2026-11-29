@@ -66,7 +66,8 @@ export function CodePage() {
                 }}
                 onClosed={(by) => setDone(by)}
                 onSettled={() => undefined}
-                offer={scan ? { field: scan.name, code: found.data?.code ?? code, n: 1 } : undefined}
+                // The code comes from the address, which any link can open: the person still taps Answer (#8787).
+                offer={scan ? { field: scan.name, code: found.data?.code ?? code, n: 1, send: false } : undefined}
               />
             </CardContent>
           </Card>

@@ -18,6 +18,7 @@ from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool
+from tests.filament.test_capture_unknown import _untyped_report
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -215,3 +216,21 @@ def test_a_row_carries_its_spools_effective_presets(pg_pool: PgPool) -> None:
     assert [(p.nozzle_diameter, p.slicer_filament_name) for p in found.presets] == [
         ("0.4", "Generic PLA")
     ]
+
+
+def test_a_spool_in_an_untyped_tray_is_loaded_there(pg_pool: PgPool) -> None:
+    """#8668: the printer's report shows the tray with no type set (#8661). The spool
+    linked to it is in that tray, as capture holds it, not loaded nowhere."""
+    spool = _spool(pg_pool)
+    printer = _printer(pg_pool, "Garage", bambuddy_id=None, lan=True)
+    PrinterReportStore(pg_pool).put(str(printer), _untyped_report(), datetime.now(UTC))
+    untyped = SeenTray(ams_id=2, tray_id=1, material="")
+    FilamentInventory(pg_pool).link(printer, 2, 1, spool, untyped, actor="ann")
+    (row,) = FilamentInventory(pg_pool).rows()
+    assert row.loaded == TrayPlace(
+        printer_id=str(printer),
+        bambuddy_printer_id=None,
+        printer_name="Garage",
+        ams_id=2,
+        tray_id=1,
+    )

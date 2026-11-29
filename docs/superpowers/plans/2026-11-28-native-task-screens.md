@@ -56,7 +56,7 @@
 
 **Files:**
 - Create: `tools/go/core/internal/devices/tasks.go`, `tools/go/core/internal/devices/tasks_test.go`
-- Modify: `tools/go/core/internal/devices/areas.go` (routes), `tools/go/core/internal/scan/resolve.go` (export `Resolve`)
+- Modify: `tools/go/core/internal/devices/areas.go` (routes), `tools/go/core/internal/codes/resolve.go` (export `Resolve`)
 
 **Interfaces:**
 - Consumes: Task 1's columns and setting.
@@ -102,7 +102,7 @@
 - Test: `tools/go/core/internal/realtime/device_test.go`, `tools/go/core/internal/devices/heartbeat_test.go`, `calls_test.go`
 
 **Interfaces:**
-- Produces: `TasksVisible(ctx, deviceID string) bool` on the realtime `Devices` interface (Task 2's `tasksAllowed`); a device socket may follow `tasks` and `task:<id>` when it is true, read again on each subscribe. Heartbeat body `{"foreground": bool}` (empty body = true, for the app before this change) sets `devices.front_at = now()` or null. A call goes only to a device whose `front_at` is within `OnlineWindow`.
+- Produces: `TasksVisible(ctx, deviceID, task string) bool` on the realtime `Devices` interface (Task 2's `tasksAllowed`, and for a task id the device's own rule, `forDevice`); a device socket may follow `tasks` and `task:<id>` when it is true, read again on each subscribe and at each `task.changed` frame, so a device hears only of the tasks it may read. Heartbeat body `{"foreground": bool}` (empty body = true, for the app before this change) sets `devices.front_at = now()` or null. A call goes only to a device whose `front_at` is within `OnlineWindow`.
 - [ ] Step 1: tests `TestADeviceFollowsTaskTopicsWhenAllowed`, `TestADeviceIsRefusedTaskTopicsWhenOff`, `TestAPhoneBehindIsNotOnlineForCalls` (heartbeat foreground false → a call answers as for an offline device), `TestAnEmptyHeartbeatIsInFront`.
 - [ ] Step 2: run; FAIL. Step 3: implement. Step 4: run `go test -race ./internal/realtime/ ./internal/devices/`; PASS.
 - [ ] Step 5: commit `feat(devices): a device socket follows task topics; calls go to a phone in front`.

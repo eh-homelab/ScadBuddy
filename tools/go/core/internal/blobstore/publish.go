@@ -256,7 +256,13 @@ func (b *Blobs) stage(ctx context.Context, store *Store, kind, mediaType, sha st
 // upload PUTs body as kind's content object of sha256 and size, typed mediaType and private
 // when mediaType is set, as a commit PUTs it.
 func (b *Blobs) upload(ctx context.Context, store *Store, kind, mediaType, sha string, size int64, body *os.File) (Ref, error) {
-	objectKey := ObjectKey(store.S3.Prefix, kind, sha)
+	return b.putObject(ctx, store, ObjectKey(store.S3.Prefix, kind, sha), kind, mediaType, sha, size, body)
+}
+
+// putObject PUTs body, kind's blob of sha256 and size, at objectKey: upload's PUT, at any key
+// (CommitNamed's readable keys too).
+func (b *Blobs) putObject(ctx context.Context, store *Store, objectKey, kind, mediaType, sha string, size int64,
+	body *os.File) (Ref, error) {
 	ref := Ref{SHA256: sha, Kind: kind, Backend: backendS3, BackendID: objectKey, Size: size}
 	sum, _ := hex.DecodeString(sha)
 	headers := map[string]string{"x-amz-checksum-sha256": base64.StdEncoding.EncodeToString(sum)}
@@ -287,10 +293,39 @@ func (b *Blobs) upload(ctx context.Context, store *Store, kind, mediaType, sha s
 }
 
 // held is whether the store holds objectKey as kind's blob of sha256 and size, read whole
-// and hashed as it streams (fetch): false when there is no object, and ErrBlobMismatch when
-// the object is other bytes. An object whose GET declares another size is a mismatch with no
-// byte read, and the read has a deadline (reuseWait), so a stalled body frees its stage slot.
+// and hashed as it streams (copyObject into io.Discard): false when there is no object, and
+// ErrBlobMismatch when the object is other bytes.
 func (b *Blobs) held(ctx context.Context, s3 *S3, kind, objectKey, sha string, size int64) (bool, error) {
+	return b.copyObject(ctx, s3, kind, objectKey, sha, size, io.Discard)
+}
+
+// writeFailed is a failed write to copyObject's writer, not a failed read of the store.
+type writeFailed struct{ err error }
+
+func (e *writeFailed) Error() string { return e.err.Error() }
+func (e *writeFailed) Unwrap() error { return e.err }
+
+// sink is w with its first write error kept, so copyObject tells it from the store's.
+type sink struct {
+	w   io.Writer
+	err error
+}
+
+func (s *sink) Write(p []byte) (int, error) {
+	n, err := s.w.Write(p)
+	if err != nil && s.err == nil {
+		s.err = err
+	}
+	return n, err
+}
+
+// copyObject copies the store's objectKey, kind's blob of sha256 and size, into w, its size
+// and SHA-256 checked as it streams (fetch): at most size + 1 bytes are read. found is false
+// when there is no object; the error is ErrBlobMismatch when it is other bytes (an object
+// whose GET declares another size is one with no byte read), a *writeFailed when w refused a
+// write, and otherwise a refusal (storeFailed). The read has a deadline (reuseWait), so a
+// stalled body frees its stage slot. held and spoolStaging share it.
+func (b *Blobs) copyObject(ctx context.Context, s3 *S3, kind, objectKey, sha string, size int64, w io.Writer) (bool, error) {
 	reading, cancel := context.WithTimeout(ctx, reuseWait(size))
 	defer cancel()
 	rc, err := b.fetch(reading, s3, Ref{SHA256: sha, Kind: kind, Backend: backendS3, BackendID: objectKey, Size: size})
@@ -306,14 +341,17 @@ func (b *Blobs) held(ctx context.Context, s3 *S3, kind, objectKey, sha string, s
 	if v, ok := rc.(*verified); ok && v.declared >= 0 && v.declared != size {
 		return false, fmt.Errorf("%w: %s is %d bytes, not %d", ErrBlobMismatch, objectKey, v.declared, size)
 	}
-	_, err = io.Copy(io.Discard, rc)
+	out := &sink{w: w}
+	_, err = io.Copy(out, rc)
 	switch {
+	case err == nil:
+		return true, nil
+	case out.err != nil:
+		return false, &writeFailed{out.err}
 	case errors.Is(err, ErrBlobMismatch):
 		return false, err
-	case err != nil:
-		return false, storeFailed(ctx, err)
 	}
-	return true, nil
+	return false, storeFailed(ctx, err)
 }
 
 // reuseWait bounds held's read of an object of size bytes: a minute plus a second per MiB.

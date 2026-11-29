@@ -55,6 +55,7 @@ from scadbuddy.storefront.wire import (
 #: ``models`` is a customer's own models (#6133): upload slots, the request, the CSP origin.
 #: ``variants`` is the instant read of a visitor's choices and its cached preview (#6921).
 #: ``file-prices`` is the price of a visitor's colours on a file listing (#6710).
+#: ``assets`` is a deployed build's storefront chunk this edge's image lacks (#8684).
 EDGE_AREAS: Final[frozenset[str]] = frozenset(
     {
         "listings",
@@ -68,6 +69,7 @@ EDGE_AREAS: Final[frozenset[str]] = frozenset(
         "models",
         "variants",
         "file-prices",
+        "assets",
     }
 )
 #: The site key's read: the page's CSP waits on it, so it gives up fast and the edge
@@ -292,6 +294,13 @@ class StorefrontCrud:
             f"{BASE}/listings/{listing_id}/preview/{plate}.glb",
             headers={VISITOR_HEADER: visitor_id, CLIENT_HEADER: client},
         )
+
+    async def asset(self, name: str) -> CrudStream:
+        """``GET …/storefront/assets/{name}`` (#8684): another deployed build's storefront
+        chunk, its body unread: the caller reads it as a stream, then closes it. ``name``
+        must match `api/static.py` `ASSET_NAME` (`storefront/static.py` checks
+        it). A file no build has is `CrudRefusedError` (404 ``asset_not_found``)."""
+        return await self._crud.stream("GET", f"{BASE}/assets/{name}")
 
     async def variant_preview(
         self, key: str, *, visitor_id: str, client: str, if_none_match: str | None = None

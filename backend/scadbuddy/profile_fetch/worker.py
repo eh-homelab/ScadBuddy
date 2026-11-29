@@ -8,9 +8,10 @@ with the RPC token). So no untrusted web content runs in the pod that holds the 
 credential and reaches Temporal (#6780). It exchanges its proof for a ``profile-fetch``
 service credential (`exchange_source`), waits until the CRUD service serves its areas, then
 polls `DEFAULT_QUEUE` for `ProfileFetch` runs and for 3DFP searches and creates (`TdfpSearch`,
-`TdfpCreate`, #7025), one activity at a time on the one browser (Decision 16), and a
-search's activity on a queue of its own (`workflow.search_queue`, #7062), whose one slot
-never waits for an export (R-7062-1). It does
+`TdfpCreate`, #7025), one activity at a time (Decision 16), and a search's activity on a
+queue of its own (`workflow.search_queue`, #7062), whose one slot never waits for an export
+(R-7062-1). Three of these workers run, beside three browser pods behind one Service; any
+worker's step may run on any browser, one step at a time on each (#8712). It does
 not sign in at start: the browser service does, and the first export asks it to again when it
 has no signed-in browser. It imports no database code (`tests/profile_fetch/test_worker.py`).
 It is not versioned (no worker deployment), so a change to the workflow goes behind
@@ -81,8 +82,9 @@ def temporal_workers(
     **options: Any,
 ) -> list[Worker]:
     """The process's two workers. One polls ``queue`` for the three workflows and runs a
-    preset fetch's activities and a create, one activity at a time on the one browser
-    (Decision 16): a create never runs beside an export. The other polls
+    preset fetch's activities and a create, one activity at a time in this process
+    (Decision 16): a create never runs beside an export here; other replicas run theirs
+    (#8712). The other polls
     `workflow.search_queue` for a search's activity alone, one at a time, so a search never
     waits for a fetch's whole export (R-7062-1); on the browser service it takes its turn
     between the export's steps (R-7062-2). The first registers the search's activity too, so
@@ -95,7 +97,7 @@ def temporal_workers(
             workflows=[ProfileFetch, TdfpSearch, TdfpCreate],
             # The search too: an unpatched `TdfpSearch` schedules it here (R-7062-1).
             activities=[*fetch, create, search],
-            # One browser, one login: one export at a time (Decision 16).
+            # One export at a time per worker (Decision 16); each replica runs its own (#8712).
             max_concurrent_activities=1,
             **options,
         ),
@@ -126,19 +128,15 @@ async def run(
     def browser_service() -> Site:
         return RemoteSite(settings.profile_fetch_browser_url, settings.browser_token)
 
-    def search_browser_service() -> Site:
-        return RemoteSite(
-            settings.profile_fetch_browser_url, settings.browser_token, closes_browser=False
-        )
-
     sites = SiteHolder(open_site or browser_service)
     activities = ProfileFetchActivities(crud, sites)
     tdfp = TdfpActivities(sites)
-    # A search's own RPC client. Dropping it (a search cancelled, or failed `browser` or
-    # `timeout`) closes only its connection and sends no DELETE /session (R-7062-3). A
-    # search that fails `browser` or `timeout` is closed by the service itself, under its
-    # lock, so never while an export step runs (R-7062-4).
-    search_sites = SiteHolder(open_site or search_browser_service)
+    # A search's own RPC client, so dropping it never closes the client an export is using.
+    # Dropping either (an activity cancelled, or failed `browser` or `timeout`) closes only
+    # that connection and sends no DELETE /session (R-7062-3, #8712): the browser service
+    # closes its own browser after such a step, under its lock, so never while another
+    # step runs on it (R-7062-4).
+    search_sites = SiteHolder(open_site or browser_service)
     searches = TdfpActivities(search_sites)
     health = (
         await asyncio.start_server(_healthz, "0.0.0.0", health_port)

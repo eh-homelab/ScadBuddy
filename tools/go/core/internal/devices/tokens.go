@@ -92,6 +92,13 @@ func (s *Store) Online(ctx context.Context, id string) (bool, error) {
 	return online, err
 }
 
+// callable is whether a call may go to a device that is not revoked, read from its front_at:
+// the app said it was in front in the last OnlineWindow. The call route refuses with 409
+// offline by it, and the list answers it as callable (#8772), so the two never disagree.
+func (s *Store) callable(front *time.Time) bool {
+	return s.online(front)
+}
+
 func (s *Store) online(lastSeen *time.Time) bool {
 	return lastSeen != nil && lastSeen.After(s.now().Add(-OnlineWindow))
 }

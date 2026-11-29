@@ -7,6 +7,7 @@ import { decisionBody, respond, RespondError } from '../../agent/respond'
 import { noticeTitle } from '../../agent/attentionNotifications'
 import { actorText, flowRunPath } from '../../lib/flows'
 import { timeAgo } from '../../lib/format'
+import { awaitedSpoolTitle } from '../../lib/awaitedSpools'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
 import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, type NeedsYouItem } from '../../lib/needsYou'
 import { traceAction } from '../../lib/traceAction'
@@ -42,6 +43,8 @@ function kindLabel(item: NeedsYouItem): string {
       return 'Unknown spool'
     case 'home-return':
       return 'Dry box'
+    case 'spool-wait':
+      return 'Spool to load'
     case 'agent': {
       const { entry } = item
       if (entry.run) return entry.kind === 'approval' ? 'Flow run approval' : 'Flow run question'
@@ -64,6 +67,7 @@ function sourceText(item: NeedsYouItem): string {
     case 'unknown_spool':
       return `${item.tray.printer_name} ${item.tray.slot}`
     case 'home-return':
+    case 'spool-wait':
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
     case 'agent': {
       const { entry } = item
@@ -87,6 +91,8 @@ function askText(item: NeedsYouItem): string {
       return `Prints to ${item.tray.printer_name} wait until you link the spool in ${item.tray.slot}.`
     case 'home-return':
       return homeReturnTitle(item.spool)
+    case 'spool-wait':
+      return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. Load it into a tray of the printer and the print starts.`
     case 'pairing':
       return 'It could see this tab and change it as you can. Type the code it gave you in the pairing prompt on this page.'
   }
@@ -255,6 +261,16 @@ export function NeedsYouRow({
           Tell ScadBuddy which spool…
         </Button>
       ) : null
+    }
+    if (item.kind === 'spool-wait') {
+      // Loading the spool answers it; the Prints page names the printer and can stop the run.
+      return (
+        <Button asChild size="sm" variant="outline">
+          <Link to="/prints" onClick={onLeave}>
+            Show the print
+          </Link>
+        </Button>
+      )
     }
     if (item.kind === 'home-return') {
       // The shell owns the dialog: this row goes away once the prompt is answered.

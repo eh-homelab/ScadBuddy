@@ -67,11 +67,17 @@ def test_project_file_command_fields() -> None:
     assert (body["profile_id"], body["task_id"], body["subtask_id"]) == ("0", "0", "0")
     assert body["sequence_id"] == "7" and body["url"] == "file:///sdcard/x.3mf"
     assert body["param"] == "Metadata/plate_1.gcode" and body["md5"] == "abc"
-    assert (body["use_ams"], body["flow_cali"], body["timelapse"], body["layer_inspect"]) == (
+    assert (body["use_ams"], body["timelapse"], body["layer_inspect"]) == (True, False, True)
+    # #8725: Bambuddy's default calibrations, on a printer with one nozzle.
+    assert (body["auto_bed_leveling"], body["extrude_cali_flag"], body["vibration_cali"]) == (
+        2,
+        2,
         True,
+    )
+    assert (body["bed_leveling"], body["flow_cali"], body["nozzle_offset_cali"]) == (
         False,
         False,
-        True,
+        0,
     )
     # No rack slot: no `nozzle_mapping` at all, as Bambu Studio sends (Task 8).
     assert "nozzle_mapping" not in body

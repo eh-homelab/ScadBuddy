@@ -310,6 +310,59 @@ public class TaskFormTests
 		Assert.True(TaskForm.CodeFits("S-10", null));
 	}
 
+	static IReadOnlyDictionary<string, JsonNode?> Values(params (string Name, string? Value)[] values) =>
+		values.ToDictionary(v => v.Name, v => v.Value is null ? null : (JsonNode?)JsonValue.Create(v.Value));
+
+	const string SpoolScan = """{"spool":{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]}}""";
+
+	[Fact]
+	public void AMatchingReadSendsWhenItFillsTheOnlyRequiredField()
+	{
+		var fields = TaskForm.Fields(Schema(SpoolScan + "}", """["spool"]"""))!;
+		Assert.True(TaskForm.AutoSends(fields, Values(("spool", "S-36")), fields[0]));
+	}
+
+	[Fact]
+	public void AMatchingReadWaitsWhileAnotherRequiredFieldIsEmpty()
+	{
+		var fields = TaskForm.Fields(Schema(SpoolScan + ""","note":{"type":"string"}}""", """["spool","note"]"""))!;
+		Assert.False(TaskForm.AutoSends(fields, Values(("spool", "S-36"), ("note", "")), fields[0]));
+		Assert.True(TaskForm.AutoSends(fields, Values(("spool", "S-36"), ("note", "ok")), fields[0]));
+	}
+
+	[Fact]
+	public void AutosubmitFalseWaitsForSend()
+	{
+		var fields = TaskForm.Fields(Schema("""{"spool":{"type":"string","x-sb-widget":"scan","x-sb-autosubmit":false}}""", """["spool"]"""))!;
+		Assert.False(fields[0].AutoSubmit);
+		Assert.False(TaskForm.AutoSends(fields, Values(("spool", "S-36")), fields[0]));
+	}
+
+	[Fact]
+	public void AFormWithAConfirmWaitsForItsButton()
+	{
+		var fields = TaskForm.Fields(Schema(SpoolScan + ""","done":{"type":"boolean","x-sb-widget":"confirm","title":"Done"}}""", """["spool"]"""))!;
+		Assert.False(TaskForm.AutoSends(fields, Values(("spool", "S-36")), fields[0]));
+	}
+
+	[Fact]
+	public void AReadWithNoMatchOpensThePickerWithTheReadInItsSearch()
+	{
+		var spool = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		Assert.Equal(ReadOutcome.Match, TaskForm.OutcomeOf(new ScanResult("S-36", "Gold", "spool", true), spool));
+		// A place for a spool field, an unbound tag, a photo with no code.
+		var place = new ScanResult("L-29", "Shelf", "location", false);
+		Assert.Equal(ReadOutcome.Picker, TaskForm.OutcomeOf(place, spool));
+		Assert.Equal("L-29", TaskForm.PickerSearch(place));
+		var none = new ScanResult(null, null, null, false);
+		Assert.Equal(ReadOutcome.Picker, TaskForm.OutcomeOf(none, spool));
+		Assert.Equal("", TaskForm.PickerSearch(none));
+		Assert.Equal(ReadOutcome.Picker, TaskForm.OutcomeOf(none, null));
+		Assert.Equal(ReadOutcome.Picker, TaskForm.OutcomeOf(none, JsonNode.Parse("""{"codes":["s9"]}""")!.AsObject()));
+		// A field that takes no spool only says why: the picker lists spools.
+		Assert.Equal(ReadOutcome.Refuse, TaskForm.OutcomeOf(none, JsonNode.Parse("""{"kinds":["location"]}""")!.AsObject()));
+	}
+
 	[Fact]
 	public void ASingleConfirmIsTheSendButton()
 	{
