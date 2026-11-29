@@ -12,6 +12,7 @@ import os
 import signal
 import socket
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -1085,7 +1086,17 @@ def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
     if settings.render_blob_uploads == "direct":
         logger.info("SCADBUDDY_RENDER_BLOB_UPLOADS is direct: blobs go up with the store's keys")
         return None
-    return ApiUploads(crud)
+    spool = (settings.spool_dir or DataPaths(root=settings.data_dir).cache) / "blob-uploads"
+    return ApiUploads(crud, spool)
+
+
+def upload_activity_queue(settings: Settings) -> str:
+    """This process's own task queue for its uploads' activities (#8741): only this process
+    holds the bytes it spooled, so no other worker may run them."""
+    return (
+        f"{settings.temporal_task_queue_render}-blob-uploads-"
+        f"{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
+    )
 
 
 async def run_worker(
@@ -1156,7 +1167,9 @@ async def run_worker(
                 if blob_uploads is not None:
                     await blob_uploads.aclose()
                 raise
-            await _serve_render(settings, deps, store, stop, stop_now, health_port, client)
+            await _serve_render(
+                settings, deps, store, stop, stop_now, health_port, client, blob_uploads
+            )
         finally:
             jobs.close()
     finally:
@@ -1171,35 +1184,26 @@ async def _serve_render(
     stop_now: asyncio.Event | None,
     health_port: HealthListen | None,
     client: Client | None,
+    uploads: ApiUploads | None = None,
 ) -> None:
     assert deps.metrics is not None and deps.thumbnail_executor is not None
     evicting = _start_housekeeping(deps, deps.config.asset_sweep_interval)
     try:
         client, sdk_port = await _own_client(settings, client)
-        routed = asyncio.Event()
-        server = (
-            _health_server(
-                settings,
-                deps.metrics,
-                store,
-                health_port,
-                settings.temporal_task_queue_render,
-                sdk_port,
-                routed,
-            )
-            if health_port is not None
-            else None
-        )
-        serving = asyncio.create_task(server.serve()) if server is not None else None
-        try:
-            async with LoopWatch(deps.metrics):
-                await _poll(
-                    settings, deps, client, stop, drain=True, stop_now=stop_now, routed=routed
+        async with contextlib.AsyncExitStack() as uploading:
+            if uploads is not None:
+                # Before the render worker polls and after it stops: its activities wait
+                # on these runs (#8741).
+                await uploading.enter_async_context(
+                    uploads.bind(
+                        client,
+                        workflow_queue=settings.temporal_task_queue_render,
+                        activity_queue=upload_activity_queue(settings),
+                    )
                 )
-        finally:
-            if server is not None and serving is not None:
-                server.should_exit = True
-                await serving
+            await _serve_polling(
+                settings, deps, store, client, sdk_port, stop, stop_now, health_port
+            )
     finally:
         if evicting is not None:
             evicting.cancel()
@@ -1207,6 +1211,41 @@ async def _serve_render(
                 await evicting
         await store.aclose()
         deps.thumbnail_executor.shutdown(wait=False, cancel_futures=True)
+
+
+async def _serve_polling(
+    settings: Settings,
+    deps: WorkerDeps,
+    store: StoreBundle,
+    client: Client,
+    sdk_port: int | None,
+    stop: asyncio.Event,
+    stop_now: asyncio.Event | None,
+    health_port: HealthListen | None,
+) -> None:
+    assert deps.metrics is not None
+    routed = asyncio.Event()
+    server = (
+        _health_server(
+            settings,
+            deps.metrics,
+            store,
+            health_port,
+            settings.temporal_task_queue_render,
+            sdk_port,
+            routed,
+        )
+        if health_port is not None
+        else None
+    )
+    serving = asyncio.create_task(server.serve()) if server is not None else None
+    try:
+        async with LoopWatch(deps.metrics):
+            await _poll(settings, deps, client, stop, drain=True, stop_now=stop_now, routed=routed)
+    finally:
+        if server is not None and serving is not None:
+            server.should_exit = True
+            await serving
 
 
 async def run_inprocess_worker(

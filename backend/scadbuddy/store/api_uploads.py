@@ -1,4 +1,4 @@
-"""The render worker's uploads through core's area ``blobs`` (#8584).
+"""The render worker's uploads through core's area ``blobs`` (#8584, #8741).
 
 The render worker stores its pieces and outputs without the store's keys: it asks core for
 an upload (``POST /api/v1/internal/crud/blobs/uploads``), PUTs the bytes to the presigned
@@ -9,11 +9,18 @@ it as ``<kind>-<sha256>``, verified (`tools/go/core/internal/blobstore`, README 
 the API reads no bytes for it, since the commit's row vouches for the object
 (`api/crud_render.py` `_verified`).
 
-This is a client, not a backend route, so it stays in Python with the activities that call
-it (the owner's rules of 2026-11-25: new backend work in Go, Python only as Temporal
-activities). It is the smallest client that does the job: the worker's own `CrudClient`
-for the two calls to core (its credential, retries and stale-credential refresh) and one
-`httpx` client for the PUT, which carries no credential and no trace header.
+Each upload is one Temporal workflow, `workflows/blob_upload.py` `BlobUpload` (#8741): its
+begin, put and commit are the activities of `UploadActivities`, which Temporal retries; no
+loop here retries them. The caller (`ApiUploads.upload`, inside a render activity) spools
+the bytes to a file of this worker, starts the run (or joins the run of the same bytes) and
+waits for it. The activities run on this worker's own task queue (`ApiUploads.bind`), since
+only this worker holds the file. They are Python, beside the render activities that call
+them, because the bytes are on this worker (the owner's rules of 2026-11-25: new backend
+work in Go, Python only as Temporal activities).
+
+The client is the smallest that does the job: the worker's own `CrudClient` for the two
+calls to core (its credential, retries and stale-credential refresh) and one `httpx` client
+for the PUT, which carries no credential and no trace header.
 
 `ApiUploadS3Backend` is the S3 backend with this as its upload. A piece or output core does
 not take (a size past `blobstore.UploadKinds`, an old core, a credential without
@@ -27,11 +34,24 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Awaitable, Callable
-from typing import Any, BinaryIO, Final
+import shutil
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from typing import Any, BinaryIO, Final, cast
 
 import httpx
 from opentelemetry.trace import SpanKind
+from temporalio import activity
+from temporalio.client import (
+    Client,
+    WorkflowFailureError,
+    WorkflowHandle,
+)
+from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+from temporalio.exceptions import ApplicationError
+from temporalio.worker import Worker
 
 from scadbuddy.core.tracing import span, traced_thread
 from scadbuddy.crud.client import CrudClient, CrudRefusedError, CrudUnavailableError
@@ -46,6 +66,24 @@ from scadbuddy.store.content_models import (
     content_index_key,
 )
 from scadbuddy.store.s3 import S3ContentBackend, object_key
+from scadbuddy.workflows.blob_upload import (
+    BEGIN_ACTIVITY,
+    COMMIT_ACTIVITY,
+    PUT_ACTIVITY,
+    RELEASE_ACTIVITY,
+    BeginInput,
+    Begun,
+    BlobUpload,
+    BlobUploadInput,
+    BlobUploadResult,
+    CommitInput,
+    Committed,
+    PutInput,
+    Sent,
+    run_timeout,
+    upload_workflow_id,
+    wait_s,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,17 +97,18 @@ MEDIA_TYPE: Final = "application/octet-stream"
 BEGIN_BUDGET: Final = 10.0
 #: A commit may wait 10 s for a slot and 30 s for the object's lock, then 503 store_busy,
 #: which the client retries: its budget leaves room for two such waits, on top of one whole
-#: request (`_wait_s`), so a commit whose answer was lost after a long wait is sent again.
+#: request (`wait_s`), so a commit whose answer was lost after a long wait is sent again.
 COMMIT_BUDGET: Final = 120.0
-#: The waits between the PUT's tries after a transport failure, a 5xx or a 429.
-PUT_BACKOFF: Final = (0.5, 1.0, 2.0, 4.0)
 PUT_CHUNK: Final = 1 << 20
 #: The refusals of a begin that send the blob up with the keys: core does not take it, and
 #: no retry changes that (`blobstore` begin's reasons).
 DECLINED: Final = frozenset({"kind_not_allowed", "upload_too_large", "not_configured"})
-#: The refusals of a commit after which a new upload is asked for once: its URL expired, or
-#: no PUT of it reached the store.
+#: The refusals of a commit after which the workflow asks for a new upload: its URL
+#: expired, or no PUT of it reached the store.
 RESTART: Final = frozenset({"upload_expired", "upload_not_received"})
+#: How long a begin's grant (the URL and headers) is kept for its put and commit; a grant
+#: of a run that failed is dropped at a later begin past this.
+GRANT_TTL: Final = 3600.0
 
 
 class ApiUploadDeclinedError(Exception):
@@ -85,70 +124,37 @@ class ApiUploadError(Exception):
     which carry a signature."""
 
 
-def _wait_s(size: int) -> float:
-    """A PUT's or a commit's bound in seconds: two minutes, plus a second per MiB."""
-    return 120.0 + size / (1 << 20)
-
-
 def _timeout(size: int) -> httpx.Timeout:
-    return httpx.Timeout(_wait_s(size), connect=10.0)
+    return httpx.Timeout(wait_s(size), connect=10.0)
 
 
-class ApiUploads:
-    """Stores bytes through core's area ``blobs`` with the render worker's credential."""
+def _refusal(step: str, error: CrudRefusedError) -> str:
+    reason = error.problem.get("reason")
+    return f"blob {step}: HTTP {error.status}" + (f" {reason}" if reason else "")
+
+
+class UploadActivities:
+    """`BlobUpload`'s activities, on the worker that holds the spooled bytes. A begin's grant
+    stays in ``_grants``, never in the history: its URL and headers carry a signature."""
 
     def __init__(
         self,
         crud: CrudClient,
+        store: httpx.AsyncClient,
         *,
-        store: httpx.AsyncClient | None = None,
-        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._crud = crud
-        self._store = store or httpx.AsyncClient()
-        self._sleep = sleep
+        self._store = store
+        self._clock = clock
+        self._grants: dict[str, tuple[float, str, dict[str, str]]] = {}
 
-    async def aclose(self) -> None:
-        await self._store.aclose()
+    def all(self) -> list[Callable[..., Any]]:
+        return [self.begin, self.put, self.commit, self.release]
 
-    async def upload(self, kind: BlobKind, data: BlobData, *, sha256: str, size: int) -> None:
-        """Store ``data``, of ``sha256`` and ``size``, as the content object of ``kind``.
-        Raises `ApiUploadDeclinedError` when core does not take it (nothing was stored),
-        `StoreFullError` on core's 507, `ApiUploadError` when a step failed after its
-        retries. Sent again, it stores the same object: the object is named by its bytes,
-        and a commit sent again answers the same."""
-        limit = API_UPLOAD_KINDS.get(kind)
-        if limit is None:
-            raise ApiUploadDeclinedError("kind_not_allowed")
-        if size > limit:
-            raise ApiUploadDeclinedError("upload_too_large")
-        # Where the bytes start, read once: each PUT, a new upload's among them, sends from
-        # here, though the one before left the file at its end.
-        start = 0 if isinstance(data, bytes) else data.tell()
-        for attempt in range(2):
-            upload = await self._begin(kind, sha256, size)
-            await self._put(upload, data, size, start)
-            try:
-                committed = await self._commit(upload["upload_id"], size)
-            except CrudRefusedError as error:
-                if attempt == 0 and error.problem.get("reason") in RESTART:
-                    logger.warning(
-                        "core took no bytes for an upload; asking for another",
-                        extra={"kind": kind, "reason": error.problem.get("reason")},
-                    )
-                    continue
-                raise ApiUploadError(_refusal("commit", error)) from None
-            if (
-                committed.get("sha256") != sha256
-                or committed.get("size") != size
-                or committed.get("key") != content_index_key(kind, sha256)
-            ):
-                raise ApiUploadError("the commit named another blob")
-            return
-        raise AssertionError("unreachable")  # pragma: no cover
-
-    async def _begin(self, kind: BlobKind, sha256: str, size: int) -> dict[str, Any]:
-        body = {"kind": kind, "size": size, "sha256": sha256, "media_type": MEDIA_TYPE}
+    @activity.defn(name=BEGIN_ACTIVITY)
+    async def begin(self, ask: BeginInput) -> Begun:
+        body = {"kind": ask.kind, "size": ask.size, "sha256": ask.sha256, "media_type": MEDIA_TYPE}
         try:
             response = await self._crud.request(
                 "POST", f"{BASE}/uploads", json=body, budget=BEGIN_BUDGET
@@ -157,15 +163,17 @@ class ApiUploads:
             reason = error.problem.get("reason")
             if reason in DECLINED or error.status in (403, 404):
                 # 403: a credential without crud.blobs; 404: a core that serves no area blobs.
-                raise ApiUploadDeclinedError(str(reason or error.status)) from None
-            raise ApiUploadError(_refusal("upload", error)) from None
+                return Begun(declined=str(reason or error.status))
+            raise ApplicationError(
+                _refusal("upload", error), type="refused", non_retryable=True
+            ) from None
         except CrudUnavailableError as error:
             if error.problem.get("reason") == "store_full":
                 # A 507, which the client tries again as any 5xx within the begin's budget.
                 detail = str(error.problem.get("detail", "the store is full"))
-                raise StoreFullError(detail) from None
+                raise ApplicationError(detail, type="store_full", non_retryable=True) from None
             if error.failure in ("route_missing", "reexchange"):
-                raise ApiUploadDeclinedError(error.failure) from None
+                return Begun(declined=error.failure)
             raise
         upload = response.json()
         if not (
@@ -174,65 +182,213 @@ class ApiUploads:
             and isinstance(upload.get("url"), str)
             and isinstance(upload.get("headers"), dict)
         ):
-            raise ApiUploadError("an answer without an upload")
-        return upload
-
-    async def _put(self, upload: dict[str, Any], data: BlobData, size: int, start: int) -> None:
-        """PUT the bytes from ``start`` to the upload's URL, tried again on a transport
-        failure, a 5xx or a 429 (the same bytes to the same staging object, so a second PUT
-        changes nothing)."""
+            raise ApplicationError(
+                "an answer without an upload", type="bad_answer", non_retryable=True
+            )
+        now = self._clock()
+        for upload_id in [k for k, (at, _, _) in self._grants.items() if now - at > GRANT_TTL]:
+            del self._grants[upload_id]
         headers = {str(k): str(v) for k, v in upload["headers"].items()}
-        headers["Content-Length"] = str(size)
-        last = "no attempt"
-        for wait in (*PUT_BACKOFF, None):
-            with span("store.api_upload.put", kind=SpanKind.CLIENT) as current:
-                current.set_attribute("http.request.method", "PUT")
-                current.set_attribute("server.address", "s3")
-                content: bytes | AsyncIterator[bytes] = (
-                    data if isinstance(data, bytes) else _chunks(data, start)
+        self._grants[upload["upload_id"]] = (now, upload["url"], headers)
+        return Begun(upload_id=upload["upload_id"])
+
+    @activity.defn(name=PUT_ACTIVITY)
+    async def put(self, ask: PutInput) -> Sent:
+        """PUT the spooled file, from its start, to the upload's URL. A transport failure, a
+        5xx or a 429 is retried by Temporal: the same bytes to the same staging object, so a
+        second PUT changes nothing."""
+        grant = self._grants.get(ask.upload_id)
+        if grant is None:
+            return Sent(restart="grant_lost")
+        _, url, granted = grant
+        path = Path(ask.path)
+        try:
+            spooled = await asyncio.to_thread(lambda: path.stat().st_size)
+        except FileNotFoundError:
+            spooled = None
+        if spooled != ask.size:
+            raise ApplicationError(
+                "the upload's spooled bytes are gone", type="source_gone", non_retryable=True
+            )
+        headers = {**granted, "Content-Length": str(ask.size)}
+        with span("store.api_upload.put", kind=SpanKind.CLIENT) as current:
+            current.set_attribute("http.request.method", "PUT")
+            current.set_attribute("server.address", "s3")
+            try:
+                response = await self._store.put(
+                    url, content=_chunks(path), headers=headers, timeout=_timeout(ask.size)
                 )
-                try:
-                    response = await self._store.put(
-                        upload["url"], content=content, headers=headers, timeout=_timeout(size)
-                    )
-                except httpx.TransportError as error:
-                    # Not the error's text: an httpx error can quote the URL.
-                    last = type(error).__name__
-                else:
-                    current.set_attribute("http.response.status_code", response.status_code)
-                    if response.status_code // 100 == 2:
-                        return
-                    last = f"HTTP {response.status_code}"
-                    if response.status_code < 500 and response.status_code != 429:
-                        raise ApiUploadError(f"blob put: {last}")
-            if wait is None:
-                break
-            await self._sleep(wait)
-        raise ApiUploadError(f"blob put: {last}")
+            except httpx.TransportError as error:
+                # Not the error's text: an httpx error can quote the URL.
+                raise ApplicationError(
+                    f"blob put: {type(error).__name__}", type="put_failed"
+                ) from None
+            current.set_attribute("http.response.status_code", response.status_code)
+        status = response.status_code
+        if status // 100 == 2:
+            return Sent()
+        if status >= 500 or status == 429:
+            raise ApplicationError(f"blob put: HTTP {status}", type="put_failed")
+        raise ApplicationError(f"blob put: HTTP {status}", type="put_refused", non_retryable=True)
 
-    async def _commit(self, upload_id: str, size: int) -> dict[str, Any]:
-        response = await self._crud.request(
-            "POST",
-            f"{BASE}/uploads/{upload_id}/commit",
-            budget=COMMIT_BUDGET + _wait_s(size),
-            timeout=_timeout(size),
-        )
+    @activity.defn(name=COMMIT_ACTIVITY)
+    async def commit(self, ask: CommitInput) -> Committed:
+        try:
+            response = await self._crud.request(
+                "POST",
+                f"{BASE}/uploads/{ask.upload_id}/commit",
+                budget=COMMIT_BUDGET + wait_s(ask.size),
+                timeout=_timeout(ask.size),
+            )
+        except CrudRefusedError as error:
+            self._grants.pop(ask.upload_id, None)
+            reason = error.problem.get("reason")
+            if reason in RESTART:
+                return Committed(restart=str(reason))
+            # A 409 on size or sha256: the bytes are not the ones named; no retry fixes it.
+            kind = "mismatch" if error.status == 409 else "refused"
+            raise ApplicationError(
+                _refusal("commit", error), type=kind, non_retryable=True
+            ) from None
         committed = response.json()
-        if not isinstance(committed, dict):
-            raise ApiUploadError("a commit answer that is not an object")
-        return committed
+        self._grants.pop(ask.upload_id, None)
+        if not (
+            isinstance(committed, dict)
+            and committed.get("sha256") == ask.sha256
+            and committed.get("size") == ask.size
+            and committed.get("key") == content_index_key(cast(BlobKind, ask.kind), ask.sha256)
+        ):
+            raise ApplicationError(
+                "the commit named another blob", type="mismatch", non_retryable=True
+            )
+        return Committed()
+
+    @activity.defn(name=RELEASE_ACTIVITY)
+    async def release(self, path: str) -> None:
+        await asyncio.to_thread(Path(path).unlink, missing_ok=True)
 
 
-async def _chunks(data: BinaryIO, start: int) -> AsyncIterator[bytes]:
-    """The file's bytes from ``start``, each chunk read in a thread."""
-    await asyncio.to_thread(data.seek, start)
-    while chunk := await asyncio.to_thread(data.read, PUT_CHUNK):
-        yield chunk
+async def _chunks(path: Path) -> AsyncIterator[bytes]:
+    """The file's bytes from its start, each chunk read in a thread; a heartbeat per chunk."""
+    handle = await asyncio.to_thread(path.open, "rb")
+    try:
+        sent = 0
+        while chunk := await asyncio.to_thread(handle.read, PUT_CHUNK):
+            sent += len(chunk)
+            activity.heartbeat(sent)
+            yield chunk
+    finally:
+        await asyncio.to_thread(handle.close)
 
 
-def _refusal(step: str, error: CrudRefusedError) -> str:
-    reason = error.problem.get("reason")
-    return f"blob {step}: HTTP {error.status}" + (f" {reason}" if reason else "")
+def _spool(spool: Path, kind: str, sha256: str, data: BlobData) -> Path:
+    """``data`` from where it is now, as a file of this worker's spool: one per caller, so a
+    run's release never takes the file of another caller's run."""
+    path = spool / f"{kind}-{sha256}-{uuid.uuid4().hex}"
+    with path.open("wb") as out:
+        if isinstance(data, bytes):
+            out.write(data)
+        else:
+            shutil.copyfileobj(data, out, PUT_CHUNK)
+    return path
+
+
+def _failure(failed: WorkflowFailureError) -> Exception:
+    """The run's failure as the caller's error: `StoreFullError` on core's 507, else
+    `ApiUploadError` with the failure's own text (an activity's, which never quotes the URL)."""
+    cause: BaseException | None = failed.cause
+    while cause is not None and not isinstance(cause, ApplicationError):
+        cause = cause.__cause__ or getattr(cause, "cause", None)
+    if isinstance(cause, ApplicationError):
+        if cause.type == "store_full":
+            return StoreFullError(cause.message)
+        return ApiUploadError(cause.message)
+    return ApiUploadError(f"blob upload: {failed.cause or failed}")
+
+
+class ApiUploads:
+    """Stores bytes through core's area ``blobs`` with the render worker's credential: one
+    `BlobUpload` run per upload. ``spool`` is this worker's directory for the bytes a run
+    sends; `bind` clears it."""
+
+    def __init__(
+        self, crud: CrudClient, spool: Path, *, store: httpx.AsyncClient | None = None
+    ) -> None:
+        self._store = store or httpx.AsyncClient()
+        self._spool = spool
+        self.activities = UploadActivities(crud, self._store)
+        self._client: Client | None = None
+        self._workflow_queue = ""
+        self._activity_queue = ""
+
+    async def aclose(self) -> None:
+        await self._store.aclose()
+
+    def bind(self, client: Client, *, workflow_queue: str, activity_queue: str) -> Worker:
+        """The worker of this process's ``activity_queue``, which runs the activities of every
+        run this process starts. The runs themselves go on ``workflow_queue`` (the render
+        queue, whose worker registers `BlobUpload`). Files a process before this one left in
+        the spool are removed: no run of this queue can read them."""
+        shutil.rmtree(self._spool, ignore_errors=True)
+        self._spool.mkdir(parents=True, exist_ok=True)
+        self._client = client
+        self._workflow_queue = workflow_queue
+        self._activity_queue = activity_queue
+        return Worker(client, task_queue=activity_queue, activities=self.activities.all())
+
+    async def start(
+        self, kind: BlobKind, sha256: str, size: int, path: Path
+    ) -> WorkflowHandle[Any, BlobUploadResult]:
+        """Start the run of these bytes, or join the one that runs (its own file then goes
+        unused)."""
+        if self._client is None:
+            raise ApiUploadDeclinedError("no_worker")
+        return await self._client.start_workflow(
+            BlobUpload.run,
+            BlobUploadInput(
+                kind=kind,
+                sha256=sha256,
+                size=size,
+                path=str(path),
+                activity_queue=self._activity_queue,
+            ),
+            id=upload_workflow_id(kind, sha256),
+            task_queue=self._workflow_queue,
+            id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+            execution_timeout=run_timeout(size),
+        )
+
+    async def upload(self, kind: BlobKind, data: BlobData, *, sha256: str, size: int) -> None:
+        """Store ``data``, of ``sha256`` and ``size``, from where it is now, as the content
+        object of ``kind``. Raises `ApiUploadDeclinedError` when core does not take it
+        (nothing was stored), `StoreFullError` on core's 507, `ApiUploadError` when the run
+        failed. Sent again, it stores the same object: the object is named by its bytes,
+        and a commit sent again answers the same."""
+        limit = API_UPLOAD_KINDS.get(kind)
+        if limit is None:
+            raise ApiUploadDeclinedError("kind_not_allowed")
+        if size > limit:
+            raise ApiUploadDeclinedError("upload_too_large")
+        if self._client is None:
+            raise ApiUploadDeclinedError("no_worker")
+        path = await asyncio.to_thread(_spool, self._spool, kind, sha256, data)
+        try:
+            handle = await self.start(kind, sha256, size, path)
+            result = await handle.result()
+        except asyncio.CancelledError:
+            # The run may still read the file: its release removes it.
+            raise
+        except WorkflowFailureError as failed:
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+            raise _failure(failed) from None
+        except BaseException:
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+            raise
+        # The run's release removed it, unless this caller joined another caller's run.
+        await asyncio.to_thread(path.unlink, missing_ok=True)
+        if result.declined is not None:
+            raise ApiUploadDeclinedError(result.declined)
 
 
 class ApiUploadS3Backend(S3ContentBackend):
@@ -275,8 +431,8 @@ class ApiUploadS3Backend(S3ContentBackend):
             with span("store.upload", attributes={"scadbuddy.blob_kind": kind}) as current:
                 current.set_attribute("scadbuddy.blob_upload.path", "held")
             return key
-        # Where the bytes start: a PUT that failed half way left the file elsewhere, and a
-        # caller that hands the same stream on sends the same bytes (`S3ContentBackend`).
+        # Where the bytes start: the spool reads the stream to its end, and a caller that
+        # hands the same stream on sends the same bytes (`S3ContentBackend`).
         start = None if isinstance(data, bytes) else data.tell()
         attributes = {"scadbuddy.blob_kind": kind, "scadbuddy.bytes": size}
         with span("store.upload", attributes=attributes) as current:
@@ -294,5 +450,9 @@ class ApiUploadS3Backend(S3ContentBackend):
                 return key
             finally:
                 if start is not None and not isinstance(data, bytes):
-                    await asyncio.to_thread(data.seek, start)
+                    await asyncio.to_thread(_seek, data, start)
             return await super().upload(kind, data, name=name, scope=scope, digest=digest)
+
+
+def _seek(data: BinaryIO, start: int) -> None:
+    data.seek(start)
