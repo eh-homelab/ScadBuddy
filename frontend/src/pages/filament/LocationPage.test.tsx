@@ -149,7 +149,7 @@ describe('the location page · unknown spool (#7143)', () => {
     await user.click(screen.getByRole('button', { name: 'Tell ScadBuddy which spool…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Unknown spool in 3DP-31B-598 AMS-A slot 2' })
     await user.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await user.type(within(dialog).getByLabelText('Net weight (g)'), '980')
+    await user.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
     await user.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(screen.queryByText(/An unknown spool is loaded here/)).toBeNull())
   })

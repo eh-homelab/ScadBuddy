@@ -28,7 +28,7 @@ describe('UnknownSpoolButton (#7143)', () => {
     await user.click(await screen.findByRole('button', { name: 'Tell ScadBuddy which spool…' }))
     const dialog = await screen.findByRole('dialog', { name: 'Unknown spool in 3DP-31B-598 AMS-A slot 2' })
     await user.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await user.type(within(dialog).getByLabelText('Net weight (g)'), '980')
+    await user.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
     await user.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
     expect(getToasts().map((one) => one.title)).toContain('Linked S-9 to AMS-A slot 2')

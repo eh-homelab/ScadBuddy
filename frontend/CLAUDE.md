@@ -279,10 +279,10 @@ same way, `vite.config.ts`).
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read at once, every `ATTENTION_POLL_MS` (15 s), and when the tab shows again; `useUnknownTrayList`;
-  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillNetWeight`)
+  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillReading`)
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
   name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
-  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the net weight, "Link spool";
+  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the scale's reading of the whole spool, "Weight on the scale (g)", prefilled from the remain percent plus the empty weight (#8760); on 422 `no_empty_weight` it offers "Link with … g of filament" (`net_weight_g`) or the spool's page; "Link spool";
   "Read the tag again", `ReadTagAgain.tsx`, #8758, sends the AMS slot refresh for a tray whose report gave no tag;
   "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind

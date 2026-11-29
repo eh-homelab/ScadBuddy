@@ -42,6 +42,8 @@ type SpoolRow struct {
 	GramsLeft    *float64
 	PlaceID      *string
 	PlaceName    *string
+	// EmptyWeightG is the effective empty weight: what a weighing takes off the reading.
+	EmptyWeightG *int
 	Archived     bool
 }
 
@@ -58,6 +60,9 @@ type Candidate struct {
 	PlaceID        *string  `json:"place_id"`
 	PlaceName      *string  `json:"place_name"`
 	ColourDistance *float64 `json:"colour_distance"`
+	// EmptyWeightG is the spool's effective empty weight, null when none is known (#8760): the
+	// dialog adds it to the remain-percent prefill, which is then a scale reading.
+	EmptyWeightG *int `json:"empty_weight_g"`
 }
 
 // catalogKey is backend filament/catalog.py catalog_key: "+" read as "PLUS", then the
@@ -163,7 +168,7 @@ func RankBy(material string, rgba *string, spools []SpoolRow, keys map[string]ma
 				SpoolID: s.ID, Number: s.Number, Code: SpoolCode(s.Number), Material: s.Material,
 				ColourName: s.ColourName, RGBA: s.RGBA, LabelWeightG: s.LabelWeightG,
 				GramsLeft: s.GramsLeft, PlaceID: s.PlaceID, PlaceName: s.PlaceName,
-				ColourDistance: f.distance,
+				ColourDistance: f.distance, EmptyWeightG: s.EmptyWeightG,
 			},
 			Leads: f.leads, Unplaced: s.PlaceID == nil, SameMaterial: f.sameKind,
 		})

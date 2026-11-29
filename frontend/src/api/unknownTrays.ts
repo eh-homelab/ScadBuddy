@@ -20,6 +20,8 @@ export interface UnknownSpoolCandidate {
   place_id: string | null
   place_name: string | null
   colour_distance: number | null
+  /** The spool's effective empty weight (its insert's, else its type's insert's); null when none is known (#8760). */
+  empty_weight_g: number | null
 }
 
 /** A loaded tray that no spool is linked to. */
@@ -72,10 +74,12 @@ export interface UnknownSpoolList extends UnknownSpoolTrays {
   served: boolean
 }
 
-/** The resolve body: one spool by id or by its code, the net weight, and the tray's `seen_at` as listed. */
-export type UnknownSpoolResolve =
-  | { spool_id: string; net_weight_g: number; seen_at: string }
-  | { code: string; net_weight_g: number; seen_at: string }
+/**
+ * The resolve body: one spool by id or by its code, one weight, and the tray's `seen_at` as listed.
+ * The weight is the scale's reading of the whole spool (`reading_g`, #8760), from which the server
+ * takes the spool's empty weight, or the filament left (`net_weight_g`).
+ */
+export type UnknownSpoolResolve = ({ spool_id: string } | { code: string }) & ({ reading_g: number } | { net_weight_g: number }) & { seen_at: string }
 
 /** The spool the tray now holds, and the tray's place (G6). */
 export interface UnknownTrayResolved {
