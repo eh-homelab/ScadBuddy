@@ -98,8 +98,8 @@ type Swept struct {
 // RETURNING can see, and a read that waits for a consumer's FOR SHARE lock is still deleted
 // and counted. The kept CTE writes each tag read's hold of its device read's blob, as
 // (tag_read, <tag read id>; the holder kind of internal/tagreads, which imports this package),
-// in case the row has none: one an older core wrote, or one written before the migration's
-// backfill ran. The named CTE fills such a row's empty device_blob_key, which the keep trigger
+// in case the row has none: one written before the migration's insert triggers, which hold
+// the blob of every tag read inserted since, from any writer. The named CTE fills such a row's empty device_blob_key, which the keep trigger
 // allows once. A tag read that holds and names the blob already is not changed. The locked CTE
 // takes the reads' row locks first, before kept and named touch blob_refs or a tag read: a
 // consumer takes FOR SHARE on the read before it writes those rows, so both lock in the same

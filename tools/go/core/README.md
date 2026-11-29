@@ -860,9 +860,9 @@ transaction, skips a call another transaction holds locked, and can run twice. A
 most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times out, or loses a
 deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
 heartbeats before each try and every 15 s while it runs. In the same transaction, a batch writes
-the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one an
-older core wrote during a deploy, say), and fills such a row's empty `device_blob_key` (below),
-so no tag read loses its only hold or its name of the blob. A batch locks its reads first, in
+the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one
+written before the migration's insert triggers, below), and fills such a row's empty
+`device_blob_key`, so no tag read loses its only hold or its name of the blob. A batch locks its reads first, in
 the order a consumer does (the read, then the rows it writes), so a consumer and the sweep
 cannot deadlock. Until the API has applied migration `20261128T2057Z_device_call_retention` (it
 is in `scadbuddy_migrations`), a sweep deletes nothing and logs that it waits, and a tag read
@@ -882,7 +882,12 @@ so the held bytes can be found after the read row goes. Core writes it with the 
 it null when the sweep took the read first. A row without it gets it once: from the migration
 for the rows before it, from a second post of the same read, or from the sweep. The keep
 trigger `filament_tag_reads_keep` allows that one fill of an empty `device_blob_key`, as it
-allows a tag merge to move `tag_id`; it refuses any other change.
+allows a tag merge to move `tag_id`; it refuses any other change. The migration also adds two
+insert triggers, so every writer of a tag read from a device read, an older core during a deploy
+included, names and holds the blob in the insert itself: `filament_tag_reads_device_blob`
+(BEFORE) takes the same share lock on the read and fills `device_blob_key`, and
+`filament_tag_reads_hold_device_blob` (AFTER) writes the (`tag_read`, its id) hold. An insert
+whose read the sweep took first names and holds nothing.
 
 The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,
 both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). Core keeps the

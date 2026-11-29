@@ -38,3 +38,29 @@ BEGIN
 END $$;
 UPDATE filament_tag_reads t SET device_blob_key = r.blob_key
 FROM device_reads r WHERE r.id = t.device_read_id;
+
+-- Every writer of a tag read from a device read, an older core during a deploy included, now
+-- names and holds the read's blob in the insert itself. The BEFORE trigger takes FOR SHARE on
+-- the read, as core does, so the sweep's delete of the read waits for the insert, and fills
+-- device_blob_key; it finds nothing when the sweep took the read first. The AFTER trigger
+-- holds the named blob as (`tag_read`, <id>). A row core wrote with both already is not
+-- changed. A conflicting insert (a second post) inserts nothing and fires no AFTER trigger.
+CREATE FUNCTION filament_tag_reads_device_blob() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.device_read_id IS NOT NULL AND NEW.device_blob_key IS NULL THEN
+        SELECT blob_key INTO NEW.device_blob_key FROM device_reads
+        WHERE id = NEW.device_read_id FOR SHARE;
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER filament_tag_reads_device_blob BEFORE INSERT ON filament_tag_reads
+    FOR EACH ROW EXECUTE FUNCTION filament_tag_reads_device_blob();
+CREATE FUNCTION filament_tag_reads_hold_device_blob() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO blob_refs (key, holder_kind, holder_id)
+    VALUES (NEW.device_blob_key, 'tag_read', NEW.id::text) ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER filament_tag_reads_hold_device_blob AFTER INSERT ON filament_tag_reads
+    FOR EACH ROW WHEN (NEW.device_blob_key IS NOT NULL)
+    EXECUTE FUNCTION filament_tag_reads_hold_device_blob();

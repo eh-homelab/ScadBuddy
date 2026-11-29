@@ -87,22 +87,103 @@ func TestRetentionWaitsForItsMigration(t *testing.T) {
 	expect(t, got, Swept{Calls: 1, Reads: 1, Holds: 1})
 }
 
-// A tag read made from a call's read that holds none of the read's blob (an older core wrote
-// it, or the migration's backfill ran before it) gets that hold from the sweep that deletes
-// the call, so the bytes stay with the history row.
+// tagReadOf writes a tag read made from call's read as an older core does: a plain insert. It
+// answers the row's id.
+func (h *harness) tagReadOf(call, uid string) string {
+	h.t.Helper()
+	var row string
+	if err := h.pool.QueryRow(context.Background(), `WITH tag AS (
+		INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', $2) RETURNING id)
+	INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
+		SELECT tag.id, 'app', $2, r.id FROM tag, device_reads r WHERE r.call_id = $1::uuid
+		RETURNING id::text`, call, uid).Scan(&row); err != nil {
+		h.t.Fatal(err)
+	}
+	return row
+}
+
+// unheldTagRead is tagReadOf as a row from before the migration's insert triggers: it names
+// and holds none of the read's blob.
+func (h *harness) unheldTagRead(call string) string {
+	h.t.Helper()
+	h.sql(`ALTER TABLE filament_tag_reads DISABLE TRIGGER filament_tag_reads_device_blob`)
+	row := h.tagReadOf(call, "DC999BE3")
+	h.sql(`ALTER TABLE filament_tag_reads ENABLE TRIGGER filament_tag_reads_device_blob`)
+	return row
+}
+
+// A tag read that an older core writes, with no lock and no hold, gets both from the insert
+// triggers: the row names the read's blob and holds it. One written while the sweep is
+// deleting its read's call waits for the sweep, and then names and holds nothing.
+func TestAnOlderCoresTagReadIsHeldByTheTriggers(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	call, key := h.readCall("", d)
+	row := h.tagReadOf(call, "DC999BE3")
+	expect(t, h.count(`SELECT count(*) FROM filament_tag_reads WHERE id = $1::uuid AND device_blob_key = $2`, row, key), 1)
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read' AND holder_id = $2`,
+		key, row), 1)
+
+	swept, sweptKey := h.readCall("", d)
+	sweep, err := h.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sweep.Rollback(context.Background()) //nolint:errcheck // a no-op after the commit
+	if _, err := sweep.Exec(t.Context(), `SELECT 1 FROM device_reads WHERE call_id = $1::uuid FOR UPDATE`, swept); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sweep.Exec(t.Context(), `DELETE FROM device_calls WHERE id = $1::uuid`, swept); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		row string
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		var id string
+		err := h.pool.QueryRow(context.Background(), `INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
+			SELECT t.id, 'app', 'DC999BE3', r.id FROM filament_tags t, device_reads r
+			WHERE t.tag_uid = 'DC999BE3' AND r.call_id = $1::uuid RETURNING id::text`, swept).Scan(&id)
+		done <- result{id, err}
+	}()
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		if h.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO filament_tag_reads%'`) > 0 {
+			break
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("the insert did not wait for the sweep: %v %v", r.row, r.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the insert never waited on the read's lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := sweep.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	expect(t, h.count(`SELECT count(*) FROM filament_tag_reads WHERE id = $1::uuid AND device_blob_key IS NULL`, r.row), 1)
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read' AND holder_id = $2`,
+		sweptKey, r.row), 0)
+}
+
+// A tag read made from a call's read that holds none of the read's blob (one written before
+// the migration's triggers) gets that hold from the sweep that deletes the call, so the bytes
+// stay with the history row.
 func TestRetentionHoldsAnUnheldTagReadsDeviceBlob(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pair("")
 	old, key := h.readCall("", d)
 	h.endedAgo(old, 8*day)
-	var row string
-	if err := h.pool.QueryRow(t.Context(), `WITH tag AS (
-		INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'DC999BE3') RETURNING id)
-	INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
-		SELECT tag.id, 'app', 'DC999BE3', r.id FROM tag, device_reads r WHERE r.call_id = $1::uuid
-		RETURNING id::text`, old).Scan(&row); err != nil {
-		t.Fatal(err)
-	}
+	row := h.unheldTagRead(old)
 	got, err := h.retention().Sweep(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -126,14 +207,8 @@ func TestRetentionWaitsForATagMerge(t *testing.T) {
 	d := h.pair("")
 	old, key := h.readCall("", d)
 	h.endedAgo(old, 8*day)
-	var row, other string
-	if err := h.pool.QueryRow(t.Context(), `WITH tag AS (
-		INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'DC999BE3') RETURNING id)
-	INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
-		SELECT tag.id, 'app', 'DC999BE3', r.id FROM tag, device_reads r WHERE r.call_id = $1::uuid
-		RETURNING id::text`, old).Scan(&row); err != nil {
-		t.Fatal(err)
-	}
+	row := h.unheldTagRead(old)
+	var other string
 	if err := h.pool.QueryRow(t.Context(), `INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', '04AABBCC') RETURNING id::text`).
 		Scan(&other); err != nil {
 		t.Fatal(err)
