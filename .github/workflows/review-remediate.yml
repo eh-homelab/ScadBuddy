@@ -8,12 +8,13 @@ name: Review Remediation
 #
 # Three jobs, so that no job holds both the agent and the push token:
 # - `check` decides whether the PR can take a fix, and saves the review.
-# - `fix` runs the agent on the PR head. It holds no push token, and it hands on
-#   only a patch, as an artifact.
+# - `fix` runs the agent on the PR head, with no shell and no push token. It
+#   hands on plain copies of the files the review names, as an artifact. Nothing
+#   runs git in the agent's tree.
 # - `push` makes a fresh checkout of the PR head, which the agent never touched.
-#   It builds the allowed-file list itself from the saved review, and applies the
-#   patch only when the patch changes allowed files, as plain edits (no new,
-#   deleted or renamed files, no mode or symlink changes). It then pushes with
+#   It builds the allowed-file list itself from the saved review, and copies in
+#   the content of allowed files only (no new, deleted or renamed files; mode
+#   and type stay as checked out). It then pushes with
 #   the eh-homelab-org-runners App token, not GITHUB_TOKEN, because a GITHUB_TOKEN
 #   push starts no CI, and then the PR would never get the new review that
 #   clears the gate. Git hooks are off in that job.
@@ -129,12 +130,10 @@ jobs:
           name: review
           path: ${{ runner.temp }}/review
 
-      # The agent can edit any file it can read, so `.git` is saved now and put
-      # back before git runs again: an edited config could set `core.fsmonitor`
-      # or a filter, which git runs as a command.
-      - name: Save the repo's git directory
-        run: cp -a .git "$RUNNER_TEMP/git-saved"
-
+      # The agent can edit any file its tools can reach, `.git` and this
+      # runner's temp folder included. So nothing runs git in its tree after it
+      # starts, and the agent itself has no shell: an edited `.git/config`
+      # (`core.fsmonitor`, a filter) would run as a command under git.
       - name: Apply the fixes
         id: fix
         continue-on-error: true
@@ -143,11 +142,11 @@ jobs:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           allowed_bots: "*"
           claude_args: |
-            --allowedTools "Read,Edit,MultiEdit,Glob,Grep,Bash(git diff:*),Bash(git status:*)" --model "opus"
+            --allowedTools "Read,Edit,MultiEdit,Glob,Grep" --model "opus"
           settings: |
             {
               "permissions": {
-                "deny": ["Write", "NotebookEdit", "Edit(.git/**)", "MultiEdit(.git/**)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "WebFetch", "WebSearch"]
+                "deny": ["Write", "NotebookEdit", "Bash", "Edit(.git/**)", "MultiEdit(.git/**)", "WebFetch", "WebSearch"]
               }
             }
           prompt: |
@@ -182,30 +181,33 @@ jobs:
             End with a short list: each finding, and whether you fixed it or
             skipped it (and why).
 
-      # Only tracked files' content changes go into the patch; untracked files
-      # stay behind on this runner. `.git` is the copy saved before the agent
-      # ran, and git reads no global or system config here.
-      - name: Make the patch
-        env:
-          GIT_CONFIG_GLOBAL: /dev/null
-          GIT_CONFIG_NOSYSTEM: "1"
+      # Copies of the files the review names, as plain files, with no git.
+      # The review may have been edited too, so this list is only a superset:
+      # the push job builds its own allowed list from `check`'s saved review and
+      # takes nothing else from here.
+      - name: Collect the edited files
         run: |
           set -euo pipefail
-          rm -rf .git
-          cp -a "$RUNNER_TEMP/git-saved" .git
-          mkdir -p "$RUNNER_TEMP/patch"
-          g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
-          g diff --binary --no-ext-diff --no-textconv HEAD > "$RUNNER_TEMP/patch/fix.patch"
-          g diff --no-ext-diff --no-textconv --stat HEAD
-          [ -s "$RUNNER_TEMP/patch/fix.patch" ] || echo "::notice::The agent changed nothing."
+          out="$RUNNER_TEMP/edited"
+          mkdir -p "$out"
+          # shellcheck disable=SC2016 # the backticks are literal in the pattern
+          grep -oE '`[^` ]+`' "$RUNNER_TEMP/review/review.md" | tr -d '`' \
+            | sed -E 's/:[0-9]+(-[0-9]+)?$//' | sort -u | while IFS= read -r f; do
+                case "$f" in /* | *..* | .git/*) continue ;; esac
+                { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
+                mkdir -p "$out/$(dirname "$f")"
+                cat -- "$f" > "$out/$f"
+              done || true
+          find "$out" -type f | sed "s#^$out/#  #"
 
-      - name: Hand on the patch
+      - name: Hand on the edited files
         uses: actions/upload-artifact@v7
         with:
-          name: patch
-          path: ${{ runner.temp }}/patch/fix.patch
+          name: edited
+          path: ${{ runner.temp }}/edited
           retention-days: 3
           if-no-files-found: ignore
+          include-hidden-files: true
 
   push:
     needs: [check, fix]
@@ -223,25 +225,27 @@ jobs:
           ref: ${{ inputs.head_sha }}
           persist-credentials: false
 
-      - name: Get the review and the patch
+      - name: Get the review and the edited files
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/in
 
-      - name: Check the patch and commit it
+      # Runs only in this fresh checkout, which no agent touched. Takes the
+      # content of allowed files only; their mode and type stay as checked out.
+      - name: Check the change and commit it
         id: commit
         run: |
           set -euo pipefail
           git config core.hooksPath /dev/null
-          patch="$RUNNER_TEMP/in/patch/fix.patch"
-          if [ ! -s "$patch" ]; then
-            echo "::notice::The agent changed nothing; nothing to push."
+          edited="$RUNNER_TEMP/in/edited"
+          if [ ! -d "$edited" ]; then
+            echo "::notice::The agent handed on no files; nothing to push."
             exit 0
           fi
 
-          # Allowed files: each backtick-quoted token in the review, with any
-          # `:line` suffix removed, that is a tracked regular file in this
-          # fresh tree. No absolute paths, no `..`, nothing under `.git` or
+          # Allowed files: each backtick-quoted token in `check`'s saved review,
+          # with any `:line` suffix removed, that is a tracked regular file in
+          # this tree. No absolute paths, no `..`, nothing under `.git` or
           # `.github`, and no symlinks.
           # shellcheck disable=SC2016 # the backticks are literal in the pattern
           grep -oE '`[^` ]+`' "$RUNNER_TEMP/in/review/review.md" | tr -d '`' \
@@ -249,31 +253,32 @@ jobs:
           : > "$RUNNER_TEMP/allowed.txt"
           while IFS= read -r f; do
             case "$f" in /* | *..* | .git/* | .github/*) continue ;; esac
-            { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
+            if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
             git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
             printf '%s\n' "$f" >> "$RUNNER_TEMP/allowed.txt"
           done < "$RUNNER_TEMP/named.txt"
           echo "Files the findings name:"
           sed 's/^/  /' "$RUNNER_TEMP/allowed.txt"
 
-          # Plain content edits only: no file created, deleted, renamed,
-          # copied, or given a new mode (a symlink is a mode).
-          git apply --check "$patch"
-          bad="$(git apply --summary "$patch" | grep -E '^ (create|delete|rename|copy|mode change)' || true)"
-          if [ -n "$bad" ]; then
-            echo "::error::The patch creates, deletes, renames or changes the mode of a file, so nothing is pushed:"
-            printf '%s\n' "$bad" | sed 's/^/  /'
-            exit 1
-          fi
-          changed="$(git apply --numstat "$patch" | cut -f3-)"
-          outside="$(printf '%s\n' "$changed" | grep -vxF -f "$RUNNER_TEMP/allowed.txt" || true)"
-          if [ -n "$outside" ]; then
-            echo "::error::The patch changes files that no finding names, so nothing is pushed:"
-            printf '%s\n' "$outside" | sed 's/^/  /'
-            exit 1
+          # A handed-on file that is not allowed is reported and left out.
+          extra="$(cd "$edited" && find . -type f -o -type l | sed 's#^\./##' \
+            | grep -vxF -f "$RUNNER_TEMP/allowed.txt" || true)"
+          if [ -n "$extra" ]; then
+            echo "::warning::Ignored handed-on files that no finding names:"
+            printf '%s\n' "$extra" | sed 's/^/  /'
           fi
 
-          git apply --index "$patch"
+          while IFS= read -r f; do
+            src="$edited/$f"
+            if [ ! -f "$src" ] || [ -L "$src" ]; then continue; fi
+            cat -- "$src" > "$f"
+          done < "$RUNNER_TEMP/allowed.txt"
+
+          [ ! -s "$RUNNER_TEMP/allowed.txt" ] || git add --pathspec-from-file="$RUNNER_TEMP/allowed.txt"
+          if git diff --cached --quiet; then
+            echo "::notice::The agent changed nothing; nothing to push."
+            exit 0
+          fi
           git diff --cached --stat
           git -c user.name="scadbuddy-ci" -c user.email="ci@scadbuddy.invalid" \
             commit -q -m "fix(review): apply the review's fixes for ${HEAD_SHA:0:7}" \
