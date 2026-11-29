@@ -64,12 +64,12 @@ it('offers no call to a phone whose app is behind, as core sends it none (#8574)
 })
 
 // #8772: the list's `callable` is core's call rule, so the page offers a call by it, not by
-// `online` or `in_front`.
-it('offers a call only to a phone core says is callable', async () => {
-  setDevices([{ ...PHONE, online: true, in_front: true, callable: false }])
+// `online` or `in_front`. Core can send this state: the app said it was in front a moment
+// ago (so a call goes through), but its socket is down now (so it is not `in_front`).
+it('offers a call to a phone core says is callable, while its socket is down', async () => {
+  setDevices([{ ...PHONE, online: false, in_front: false, callable: true }])
   renderPage(<UseMyPhone />)
-  expect(await screen.findByText(/Open the ScadBuddy app on the phone to use it here/)).toBeInTheDocument()
-  expect(screen.queryByRole('button', { name: 'Read a tag' })).not.toBeInTheDocument()
+  expect(await screen.findByRole('button', { name: 'Read a tag' })).toBeInTheDocument()
 })
 
 it('says so when the phone finishes without a stored read', async () => {
