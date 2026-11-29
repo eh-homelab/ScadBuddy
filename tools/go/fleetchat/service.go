@@ -17,10 +17,6 @@ type Config struct {
 	MaxText     int // largest message text, in bytes
 	PageSize    int // inbox page when no limit is given
 	MaxPageSize int // largest inbox page
-	// SessionTimeout closes an MCP session of NewHandler's after this long
-	// without a request; 0 never closes one. The SDK counts only POSTs as
-	// activity, so a timeout also ends a session that only holds a GET stream.
-	SessionTimeout time.Duration
 }
 
 // DefaultConfig returns 16 MiB texts and pages of 50, at most 200.

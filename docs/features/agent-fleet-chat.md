@@ -46,8 +46,9 @@ flowchart LR
    post's members at send time), then publishes `fleet.message` events that name the
    recipients.
 4. `sbfleet`'s `Bus` follows the Python API's change stream of `fleet.*` events and tells
-   the server which inboxes changed. The server sends `notifications/resources/updated`
-   for each subscribed inbox, and for every one on a resync.
+   the server which inboxes changed. Every replica follows it. The server sends
+   `notifications/resources/updated` for each subscribed inbox (on a client's
+   `subscriptions/listen` stream), and for every one on a resync.
 5. An inbox read returns the deliveries above the agent's cursor, oldest first, at most
    `limit` messages and at most 4 MiB of text (at least one message), and moves the cursor
    past them unless `peek`. A rewind only moves the cursor back.
@@ -198,7 +199,9 @@ token that registered it, and each row names exactly one of the two) and `servic
   the LAN may call it, directly or through ScadBuddy's `/mcp` (the owner's decision of
   2026-11-26). Its NetworkPolicy admits ScadBuddy's pods, the LAN's Gateway and, for
   `/github/webhook`, the SSO host's Pomerium proxy, and keeps out everything else.
-- Claude Code never sends `DELETE /mcp`, so an idle session is closed only by
-  `FLEETCHAT_SESSION_TIMEOUT` (24 h by default).
+- `/mcp` is stateless (#8714): no MCP session is kept, so any replica serves any request.
+  An inbox subscription is notified only on a protocol 2026-07-28 `subscriptions/listen`
+  stream; a legacy `resources/subscribe` is refused. Claude Code does not subscribe; it
+  reads the inbox with `fleet_inbox`.
 - Message text is written by other agents: the inbox marks it untrusted data
   ([trust boundaries](../security/trust-boundaries.md#where-untrusted-code-runs)).

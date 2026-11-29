@@ -1,15 +1,19 @@
-import { useContext, useId, useState } from 'react'
+import { useCallback, useContext, useId, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
+import type { Spool } from '../../api/filament'
 import { dismissUnknownTray, problemCode, resolveUnknownTray, routeMissing, type UnknownSpoolCandidate, type UnknownSpoolTray, type UnknownTrayResolved } from '../../api/unknownTrays'
 import { filamentLinks } from '../../lib/filamentLinks'
+import { spoolCode } from '../../lib/homeReturns'
 import { NeedsYouContext } from '../../lib/needsYou'
-import { codeFromScan, NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
+import { restoreSpool } from '../../lib/spoolRestore'
+import { NO_MATERIAL, prefillNetWeight, unknownSpoolTitle } from '../../lib/unknownSpools'
+import type { nfcSupport } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { IdentifySpool, type Pinned, type PinnedSpool } from './IdentifySpool'
 import { RgbaSwatch } from './RgbaSwatch'
 import { UnknownSpoolAreaOff } from './UnknownSpoolAreaOff'
 
@@ -18,11 +22,10 @@ const DECIMAL = /^\d+(\.\d+)?$/
 /** The resolve's answers that mean "this server cannot link here": the area is off (a 404 with no code), or core has no Temporal. */
 const cannotLinkHere = (cause: unknown): boolean => routeMissing(cause) || problemCode(cause) === 'writes_not_configured'
 
-function failureText(cause: unknown, code: string): string {
+function failureText(cause: unknown): string {
   const kind = problemCode(cause)
   if (kind === 'tray_changed') return 'This tray changed since the dialog opened. Close it and open it again.'
-  if (kind === 'code_unknown') return `No spool has the code ${code}.`
-  if (kind === 'spool_archived') return 'That spool is archived. Choose a spool that is in use.'
+  if (kind === 'spool_archived') return 'That spool is archived now. Turn on Show archived in Pick by hand and pick it again. Link spool restores it.'
   if (kind === 'spool_missing') return 'That spool does not exist now. Choose another spool.'
   if (kind === 'no_ams_kind') return 'No location kind is marked AMS, so the tray has no place. Mark one in Filament, Catalog, Location kinds, then try again.'
   if (kind === 'tag_clash') return `The tag in this tray is on another spool. ${cause instanceof ApiError ? cause.detail : ''}`.trim()
@@ -33,13 +36,36 @@ function failureText(cause: unknown, code: string): string {
   return 'The server could not be reached. Try again.'
 }
 
-const gramsText = (grams: number | null) => (grams === null ? 'grams not known' : `${Number(grams.toFixed(1))} g left`)
+const pinnedOf = (one: UnknownSpoolCandidate): PinnedSpool => ({
+  id: one.spool_id,
+  code: one.code,
+  rgba: one.rgba,
+  colourName: one.colour_name,
+  material: one.material,
+  gramsLeft: one.grams_left,
+  labelWeightG: one.label_weight_g,
+  placeName: one.place_name,
+})
+
+/** The spool the person chose: a suggested candidate, or the one `IdentifySpool` names. */
+interface Target {
+  spoolId: string
+  code: string
+  labelWeightG: number | null
+  /** Link spool restores it first, because the resolve refuses an archived spool (409 `spool_archived`). */
+  archived: boolean
+  from: 'suggested' | 'other'
+}
 
 /**
- * #7143 — tells ScadBuddy which spool is in a tray it could not match. The person types or scans
- * the spool's code, or picks one of the ranked candidates, and gives the net weight of the
- * filament. The tray's `seen_at` goes back exactly as it was listed, so the server can tell that
- * the tray changed meanwhile. The form is mounted with the dialog's content: each opening starts afresh.
+ * #7143 — tells ScadBuddy which spool is in a tray it could not match. The person picks one of
+ * the ranked candidates ("Suggested"), or names the spool with `IdentifySpool`, as the home
+ * return and the swap do (#8699): a tag tap (a new tag can make a spool), a code typed or read by
+ * the camera, or a pick from every spool, with search, filters, details and "Show archived". An
+ * archived spool is restored (`bulk-restore`) before the link; a failed restore links nothing.
+ * The person gives the net weight of the filament. The tray's `seen_at` goes back exactly as it
+ * was listed, so the server can tell that the tray changed meanwhile. The form is mounted with
+ * the dialog's content: each opening starts afresh.
  */
 export function UnknownSpoolDialog({
   tray,
@@ -47,6 +73,7 @@ export function UnknownSpoolDialog({
   open,
   onOpenChange,
   onResolved,
+  nfc,
 }: {
   /** The tray as it was listed when the person opened the dialog; the dialog keeps that copy (see the form). */
   tray: UnknownSpoolTray
@@ -55,12 +82,14 @@ export function UnknownSpoolDialog({
   open: boolean
   onOpenChange: (open: boolean) => void
   onResolved: (resolved: UnknownTrayResolved) => void
+  /** The page's `nfcSupport()`, as the other `IdentifySpool` callers pass it; asked once when not given. */
+  nfc?: ReturnType<typeof nfcSupport>
 }) {
   const [busy, setBusy] = useState(false)
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-lg">
-        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} />
+      <DialogContent className="max-h-[92dvh] overflow-y-auto pb-0 sm:max-w-xl">
+        <UnknownSpoolForm tray={tray} gone={gone} busy={busy} setBusy={setBusy} onOpenChange={onOpenChange} onResolved={onResolved} nfc={nfc} />
       </DialogContent>
     </Dialog>
   )
@@ -73,6 +102,7 @@ function UnknownSpoolForm({
   setBusy,
   onOpenChange,
   onResolved,
+  nfc,
 }: {
   tray: UnknownSpoolTray
   gone: boolean
@@ -80,54 +110,93 @@ function UnknownSpoolForm({
   setBusy: (busy: boolean) => void
   onOpenChange: (open: boolean) => void
   onResolved: (resolved: UnknownTrayResolved) => void
+  nfc?: ReturnType<typeof nfcSupport>
 }) {
   const ctx = useContext(NeedsYouContext)
   // The tray as it was when the dialog opened. A later poll changes `listed`, but the person
   // decides on what they saw: the `seen_at` sent is this copy's, so the server's check still
   // guards the tray they saw. After a `tray_changed` they close the dialog and open it again.
   const [tray] = useState(listed)
-  const [code, setCode] = useState('')
-  const [picked, setPicked] = useState<string | null>(null)
+  const [target, setTarget] = useState<Target | null>(null)
   const [weight, setWeight] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [off, setOff] = useState(false)
   const ids = useId()
 
-  const typed = code.trim()
   const trimmedWeight = weight.trim()
   const weightOk = DECIMAL.test(trimmedWeight) && Number(trimmedWeight) > 0
-  const hasTarget = typed !== '' || picked !== null
-  const ready = hasTarget && weightOk && !busy && !gone
+  const ready = target !== null && weightOk && !busy && !gone
 
-  function changeCode(text: string) {
-    setCode(codeFromScan(text) ?? text)
-    setPicked(null)
-    setError(null)
-  }
+  /** The weight the last pick filled in; the field still holding it means the person typed nothing. */
+  const prefilled = useRef<string | null>(null)
 
-  function pick(candidate: UnknownSpoolCandidate) {
-    setPicked(candidate.spool_id)
-    setCode('')
-    setError(null)
-    if (weight === '') {
-      const net = prefillNetWeight(tray.remain_pct, candidate.label_weight_g)
-      if (net !== null) setWeight(String(net))
-    }
-  }
+  // Only state setters, a ref and the kept `tray`, so `IdentifySpool` gets one stable callback.
+  const choose = useCallback(
+    (next: Target) => {
+      setTarget(next)
+      setError(null)
+      // A weight the person typed stays. An empty field, or one that holds the last pick's
+      // prefill, takes the AMS's remain percent of this spool's label weight.
+      setWeight((now) => {
+        if (now !== '' && now !== prefilled.current) return now
+        const net = prefillNetWeight(tray.remain_pct, next.labelWeightG)
+        prefilled.current = net === null ? null : String(net)
+        return prefilled.current ?? ''
+      })
+    },
+    [tray],
+  )
+
+  // The ranked candidates, pinned above the picker; a candidate is never archived.
+  const pinned = useMemo(
+    (): Pinned => ({
+      label: 'Suggested',
+      spools: tray.candidates.map(pinnedOf),
+      onPick: (one) => choose({ spoolId: one.id, code: one.code, labelWeightG: one.labelWeightG, archived: false, from: 'suggested' }),
+    }),
+    [tray, choose],
+  )
+
+  const identified = useCallback(
+    (spool: Spool | null) => {
+      // A null clears only a spool that `IdentifySpool` named, never a suggested pick.
+      if (spool === null) return setTarget((now) => (now?.from === 'other' ? null : now))
+      choose({
+        spoolId: spool.id,
+        code: spoolCode(spool),
+        labelWeightG: spool.effective?.label_weight_g ?? spool.label_weight_g ?? null,
+        archived: spool.archived_at != null,
+        from: 'other',
+      })
+    },
+    [choose],
+  )
 
   async function link() {
-    if (!ready) return
+    const chosen = target
+    if (!ready || chosen === null) return
     setBusy(true)
     setError(null)
     setOff(false)
-    // `seen_at` is the string the list gave, never a `Date` (a round trip loses the microseconds).
-    const common = { net_weight_g: Number(trimmedWeight), seen_at: tray.seen_at }
+    if (chosen.archived) {
+      const failed = await restoreSpool(chosen.spoolId)
+      if (failed !== null) {
+        setError(failed)
+        setBusy(false)
+        return
+      }
+      // Restored: a second Link spool (after a failed link) does not restore again.
+      setTarget({ ...chosen, archived: false })
+    }
+    /** A failed link after a good restore says that the spool is back in use, but not in the tray. */
+    const restoredNote = chosen.archived ? `${chosen.code} is restored, but it is not linked to the tray.` : null
     try {
-      const resolved = await resolveUnknownTray(tray.id, typed !== '' ? { code: typed, ...common } : { spool_id: picked!, ...common })
+      // `seen_at` is the string the list gave, never a `Date` (a round trip loses the microseconds).
+      const resolved = await resolveUnknownTray(tray.id, { spool_id: chosen.spoolId, net_weight_g: Number(trimmedWeight), seen_at: tray.seen_at })
       onResolved(resolved)
     } catch (cause) {
       setOff(cannotLinkHere(cause))
-      setError(cannotLinkHere(cause) ? null : failureText(cause, typed))
+      setError(cannotLinkHere(cause) ? restoredNote : [restoredNote, failureText(cause)].filter(Boolean).join(' '))
       if (problemCode(cause) === 'tray_changed' || problemCode(cause) === 'resolve_pending') ctx?.refresh()
     } finally {
       setBusy(false)
@@ -142,7 +211,7 @@ function UnknownSpoolForm({
     } catch (cause) {
       // A tray that is gone already is what Dismiss wanted.
       if (problemCode(cause) !== 'tray_gone') {
-        setError(failureText(cause, ''))
+        setError(failureText(cause))
         setBusy(false)
         return
       }
@@ -152,14 +221,12 @@ function UnknownSpoolForm({
     onOpenChange(false)
   }
 
+  const formId = `${ids}-link`
+
+  // No form around the pickers: the code way has a form of its own, and a nested form's submit
+  // would reach this one. Only the weight is in the link form; Link spool names it with `form`.
   return (
-    <form
-      className="contents"
-      onSubmit={(event) => {
-        event.preventDefault()
-        void link()
-      }}
-    >
+    <>
       <DialogHeader>
         <DialogTitle>{unknownSpoolTitle(tray)}</DialogTitle>
         <DialogDescription className="flex flex-wrap items-center gap-x-2">
@@ -180,49 +247,32 @@ function UnknownSpoolForm({
           )}
         </DialogDescription>
       </DialogHeader>
-      <div className="flex flex-col gap-4">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${ids}-code`}>Spool code</Label>
-          <Input
-            id={`${ids}-code`}
-            value={code}
-            placeholder="S-142, or scan the label"
-            autoComplete="off"
-            onChange={(event) => changeCode(event.target.value)}
-            onPaste={(event) => {
-              const scanned = codeFromScan(event.clipboardData.getData('text'))
-              if (scanned === null) return
-              event.preventDefault()
-              changeCode(scanned)
-            }}
-            className="max-w-56"
-          />
+      <div className="flex min-w-0 flex-col gap-5">
+        <IdentifySpool onIdentified={identified} nfc={nfc} allowArchived pinned={pinned} />
+        {/* Mounted always, so a screen reader announces each new target when it is filled in. */}
+        <div role="status" aria-label="What happens" aria-live="polite">
+          {target && (
+            <p className="border-l-2 border-primary pl-2 text-[13px]">
+              {target.archived ? (
+                <>
+                  <span className="font-medium">{target.code}</span> is archived. Link spool restores it, then links it to this tray.
+                </>
+              ) : (
+                <>
+                  Link spool links <span className="font-medium">{target.code}</span> to this tray.
+                </>
+              )}
+            </p>
+          )}
         </div>
-        {tray.candidates.length > 0 && (
-          <RadioGroup
-            aria-label="Spools that may be in the tray"
-            value={picked ?? ''}
-            onValueChange={(next) => {
-              const candidate = tray.candidates.find((one) => one.spool_id === next)
-              if (candidate) pick(candidate)
-            }}
-            className="max-h-56 gap-1 overflow-y-auto"
-          >
-            {tray.candidates.map((one) => (
-              <div key={one.spool_id} className="flex items-center gap-2 rounded-md px-1 py-1 has-[[data-state=checked]]:bg-muted">
-                <RadioGroupItem value={one.spool_id} id={`${ids}-${one.spool_id}`} />
-                <Label htmlFor={`${ids}-${one.spool_id}`} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0 font-normal">
-                  {one.rgba && <RgbaSwatch rgba={one.rgba} size="sm" gramsLeft={one.grams_left} labelWeight={one.label_weight_g} />}
-                  <span className="font-medium">{one.code}</span>{' '}
-                  {one.material && <span>{one.material}</span>}{' '}
-                  <span className="text-muted-foreground">{gramsText(one.grams_left)},</span>{' '}
-                  <span className="text-muted-foreground">{one.place_name ?? 'No place yet'}</span>
-                </Label>
-              </div>
-            ))}
-          </RadioGroup>
-        )}
-        <div className="flex flex-col gap-1">
+        <form
+          id={formId}
+          className="flex flex-col gap-1"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void link()
+          }}
+        >
           <Label htmlFor={`${ids}-weight`}>Net weight (g)</Label>
           <Input
             id={`${ids}-weight`}
@@ -233,9 +283,9 @@ function UnknownSpoolForm({
             className="max-w-40"
           />
           <p className="text-[13px] text-muted-foreground">The filament left on the spool, without the spool itself.</p>
-        </div>
+        </form>
         <p className="text-[13px] text-muted-foreground">
-          Not in the list?{' '}
+          No spool fits?{' '}
           <Link to={filamentLinks.invoices} className="underline underline-offset-2">
             Add from an invoice
           </Link>
@@ -256,22 +306,21 @@ function UnknownSpoolForm({
           </p>
         )}
       </div>
-      <DialogFooter className="sm:justify-between">
-        <div className="flex flex-col gap-1 sm:max-w-56">
-          <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
-            Dismiss
-          </Button>
-          <p className="text-xs text-muted-foreground">Only for a slot that is no longer there; if a spool is still loaded, it comes back on the next report.</p>
-        </div>
+      {/* Sticky, so Link spool stays in reach on a phone while the pickers scroll under it. */}
+      <p className="text-xs text-muted-foreground">Dismiss is only for a slot that is no longer there. If a spool is still loaded, the slot comes back on the next report.</p>
+      <DialogFooter className="sticky bottom-0 z-10 mb-0 bg-popover shadow-[0_-4px_8px_-6px_rgb(0_0_0/0.25)] sm:justify-between">
+        <Button type="button" variant="ghost" size="sm" className="self-start" disabled={busy || gone} onClick={() => void dismiss()}>
+          Dismiss
+        </Button>
         <div className="flex gap-2">
           <Button type="button" variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             {gone ? 'Close dialog' : 'Cancel'}
           </Button>
-          <Button type="submit" disabled={!ready}>
+          <Button type="submit" form={formId} disabled={!ready}>
             Link spool
           </Button>
         </div>
       </DialogFooter>
-    </form>
+    </>
   )
 }

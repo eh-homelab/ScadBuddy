@@ -218,10 +218,12 @@ its image: MediaMTX and the controller. They share the pod's network (the contro
   (`scadbuddy/api/crud_camera_relay.py`), and gives MediaMTX one RTSPS pull per printer
   through the control API. MediaMTX serves the streams to the recorders and the edge on 8554
   with one read user.
-- **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), one pod, CRUD
+- **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), several pods (a
+  StatefulSet of three in eh-homelab/clusters, #8713), CRUD
   caller `camera` (ServiceAccount `scadbuddy-camera-edge`). Its MediaMTX pulls each recorded
   printer from the relay on demand and serves WebRTC (8889) and LL-HLS (8888) to the API's
-  proxy (`scadbuddy/api/camera.py`) behind its own read user. The controller sets
+  proxy (`scadbuddy/api/camera.py`) behind its own read user. The proxy sends each printer to
+  one pod (`edge_order`), and each pod has its own WebRTC address. The controller sets
   `scadbuddy_camera_viewers`. It holds no bucket key and no access code.
 - **Recorders.** `python -m scadbuddy.camera.recorder` (`scadbuddy/camera/recorder.py`), two
   pods. Each MediaMTX reads every stream from the relay and writes fMP4 segments to a shared
@@ -295,7 +297,7 @@ credential at `POST /api/v1/auth/service-token` (a projected token of the Servic
 forwards: the `fleet.*` events of the event log, with `Last-Event-ID` replay) to tell
 subscribed inboxes of new messages. Its other settings are `FLEETCHAT_LISTEN`,
 `FLEETCHAT_CORE_URL`, `FLEETCHAT_MAX_TEXT`, `FLEETCHAT_PAGE_SIZE`,
-`FLEETCHAT_MAX_PAGE_SIZE`, `FLEETCHAT_SESSION_TIMEOUT` and the "ScadBuddy Fleet" GitHub
+`FLEETCHAT_MAX_PAGE_SIZE` and the "ScadBuddy Fleet" GitHub
 App's `FLEETCHAT_GITHUB_APP_ID`, `FLEETCHAT_GITHUB_INSTALLATION_ID`,
 `FLEETCHAT_GITHUB_APP_KEY_FILE` and `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`
 ([`tools/go/fleet/README.md`](../../tools/go/fleet/README.md)). With the webhook secret file

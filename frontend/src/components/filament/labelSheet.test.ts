@@ -1,7 +1,7 @@
 import QRCode from 'qrcode'
 import { describe, expect, it } from 'vitest'
 import type { SpoolDetail } from '../../api/filament'
-import { ALL_FIELDS, DEFAULT_FIELDS, fitLines, labelBase, labelPayload, locationPayload, noteLine, parseLabelPayload, QR_MM, qrSvg, spoolLines } from './labelSheet'
+import { ALL_FIELDS, DEFAULT_FIELDS, fitLines, labelBase, labelPayload, locationPayload, noteLine, parseLabelPayload, QR_MM, qrSvg, spoolLines, spoolPayload } from './labelSheet'
 
 describe('the label payload', () => {
   it('is the spool id behind a fixed prefix, with no host', () => {
@@ -19,6 +19,26 @@ describe('the label payload', () => {
     const b = await qrSvg(labelPayload('b'))
     expect(a.startsWith('<svg')).toBe(true)
     expect(a).not.toBe(b)
+  })
+})
+
+describe('the spool payload (#8550)', () => {
+  it('is the address of the spool code with a base, and the old payload with none', () => {
+    expect(spoolPayload('https://sb.example.com/', { id: '0b9e1c', number: 36 })).toBe('https://sb.example.com/x/S-36')
+    expect(spoolPayload(null, { id: '0b9e1c', number: 36 })).toBe('scadbuddy:spool:0b9e1c')
+  })
+
+  it('keeps the old payload when the address would pass the QR box', () => {
+    expect(spoolPayload(`https://${'a'.repeat(80)}`, { id: '0b9e1c', number: 36 })).toBe('scadbuddy:spool:0b9e1c')
+  })
+
+  it('keeps the module at least 0.5 mm for the longest base and spool number', () => {
+    const payload = spoolPayload(`https://${'a'.repeat(56)}`, { id: 'x', number: 2 ** 31 - 1 })
+    expect(payload).toBe(`https://${'a'.repeat(56)}/x/S-2147483647`)
+    expect(payload.length).toBeLessThanOrEqual(84)
+    const { modules } = QRCode.create(payload, { errorCorrectionLevel: 'M' })
+    expect(modules.size).toBe(37)
+    expect(QR_MM / modules.size).toBeGreaterThanOrEqual(0.5)
   })
 })
 

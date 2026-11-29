@@ -5,10 +5,10 @@ Every field here is named exactly as ``PrintQueueItemCreate`` names it, and
 asserts the name sets still line up, so a Bambuddy rename shows up as a red test
 rather than as a silently dropped option.
 
-**Unset means "let Bambuddy decide".** ScadBuddy does not hold a second copy of
-Bambuddy's defaults and never sends a value it was not given; :data:`BAMBUDDY_DEFAULTS`
-exists only so the UI can say which of the user's choices differ from them, and the
-request body it is serialised into is never sent to Bambuddy.
+**Unset means "let Bambuddy decide".** ScadBuddy never sends Bambuddy a value it was
+not given. :data:`BAMBUDDY_DEFAULTS` lets the UI say which of the user's choices differ
+from Bambuddy's, and a print over the LAN, which has no Bambuddy to decide, takes its
+four calibrations from it when no scope sets them (#8725, `lan_calibrations`).
 """
 
 from __future__ import annotations
@@ -132,57 +132,26 @@ def resolve(*scopes: PrintOptions | None) -> PrintOptions:
     return PrintOptions.model_validate(merged)
 
 
-#: What a print over the LAN does with each calibration (#5352), as the one value of
-#: Bambuddy's option that means the same thing; ``None`` where no value does.
-#: `printers/lan.py` `project_file_command` (line 173) sends ``flow_cali`` from
-#: `lan_models.ProjectFile.flow_cali` (line 35, default ``False``), which
-#: `printers/print_activities.py` `_command` never sets: always ``false``, so ``"off"``.
-#: It sends no field for bed levelling, nozzle offset or vibration, so the printer applies
-#: its own default (`.claude/skills/h2c-print-from-scadbuddy/references/lan-path.md`).
-#: That is ``"auto"`` for the two three-way options, whose ``auto`` leaves the stage to
-#: the printer. ``vibration_cali`` is a plain bool with no "the printer decides", so
-#: neither value is what the LAN does.
-LAN_CALIBRATIONS: dict[str, str | None] = {
-    "bed_levelling": "auto",
-    "flow_cali": "off",
-    "nozzle_offset_cali": "auto",
-    "vibration_cali": None,
-}
+class LanCalibrations(BaseModel):
+    """The calibrations a print over the LAN sends (#8725, `printers/lan.py`
+    `project_file_command`), named as :class:`PrintOptions` names them. The defaults are
+    Bambuddy's (:data:`BAMBUDDY_DEFAULTS`). ``auto`` lets the printer decide whether to run
+    the step; ``on`` runs it on every print."""
+
+    bed_levelling: CalibrationMode = "auto"
+    flow_cali: CalibrationMode = "auto"
+    nozzle_offset_cali: CalibrationMode = "auto"
+    vibration_cali: bool = True
 
 
-#: The problem ``type`` of :func:`lan_calibration_refusal`'s 422 (#5602), so the print
-#: route can tell it from the run's other refusals and word it for its caller.
-LAN_CALIBRATION_PROBLEM = "https://scadbuddy.dev/problems/print/lan-calibration"
-
-#: The sentence the print route adds to :func:`lan_calibration_refusal`'s text for a
-#: caller of the API or the agent (#5602, `api/printing.py` `_answered`): the request's
-#: own ``path`` picks Bambuddy's queue for one print. The print dialog's text names no
-#: ``path``, which the dialog does not send.
-LAN_CALIBRATION_API_HINT = (
-    ' Or send path "bambuddy" in the request to print this one print through Bambuddy\'s queue.'
-)
-
-
-def lan_calibration_refusal(options: PrintOptions) -> str | None:
-    """The 422 for a print's own ``options`` that ask a run over the LAN for a
-    calibration it cannot honour (#5352), else ``None``: refused, never dropped without
-    a word. The value the LAN start sends (`LAN_CALIBRATIONS`) passes. Only the request's
-    own options are judged; a remembered one is Bambuddy's queue option, as before.
-    Its 422 carries ``LAN_CALIBRATION_PROBLEM``."""
-    asked = [
-        f"{name} {_shown(getattr(options, name))}"
-        for name, honoured in LAN_CALIBRATIONS.items()
-        if getattr(options, name) is not None and getattr(options, name) != honoured
-    ]
-    if not asked:
-        return None
-    return (
-        f"A print over the LAN cannot set {', '.join(asked)}: it sends flow calibration off"
-        " and leaves bed levelling, nozzle offset and vibration calibration to the printer."
-        " Leave them at the default, or print through Bambuddy's queue: in Settings > Printers,"
-        ' set how the printer prints to "Through Bambuddy" (it must link a Bambuddy printer).'
+def lan_calibrations(options: PrintOptions) -> LanCalibrations:
+    """The four calibrations of a print over the LAN (#8725): the resolved ``options``
+    (the request's, else the remembered choice, #6219), else Bambuddy's default, as
+    Bambuddy's own queue would take them."""
+    return LanCalibrations.model_validate(
+        {
+            name: value
+            for name in LanCalibrations.model_fields
+            if (value := getattr(options, name)) is not None
+        }
     )
-
-
-def _shown(value: object) -> str:
-    return f'"{value}"' if isinstance(value, str) else str(value).lower()
