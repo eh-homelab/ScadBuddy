@@ -131,7 +131,7 @@ from scadbuddy.render.runner import probe_openscad_version
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.start import native_slice_starter
-from scadbuddy.store.api_uploads import ApiUploads
+from scadbuddy.store.api_uploads import PROCESS_ID_MAX, ApiUploads
 from scadbuddy.store.bambuddy import StoreSettingsSource
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.factory import StoreBundle, build_store, store_health
@@ -1091,15 +1091,24 @@ def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
     return ApiUploads(crud, spool)
 
 
+#: The length of the random part of `upload_process_id`.
+UPLOAD_RANDOM_LEN = 12
+#: The longest host part of `upload_process_id`: what `api_uploads.PROCESS_ID` takes, less
+#: the `-` and the random part.
+UPLOAD_HOST_MAX = PROCESS_ID_MAX - 1 - UPLOAD_RANDOM_LEN
+
+
 def upload_process_id() -> str:
     """This process's id for its uploads (#8741): its own activity queue's suffix and its own
     folder of the spool. Only this process holds the bytes it spooled, so no other worker
-    may run their activities, and the replicas may share the spool's root."""
-    # A host name may hold characters a folder or queue name should not (`_`, `..`): they
-    # become `-`, and with nothing left the random part stands alone.
-    host = re.sub(r"[^A-Za-z0-9.-]|\.{2,}", "-", socket.gethostname())[:100].strip(".-")
-    suffix = uuid.uuid4().hex[:12]
-    return f"{host}-{suffix}" if host else suffix
+    may run their activities, and the replicas may share the spool's root. The host part
+    keeps only what `api_uploads.PROCESS_ID` takes: other characters become `-`, it starts
+    with a letter or digit and it is cut to fit, and an empty one leaves the random part
+    alone."""
+    random = uuid.uuid4().hex[:UPLOAD_RANDOM_LEN]
+    host = re.sub(r"[^A-Za-z0-9.-]", "-", socket.gethostname())
+    host = re.sub(r"\.{2,}", ".", host).lstrip(".-")[:UPLOAD_HOST_MAX]
+    return f"{host}-{random}" if host else random
 
 
 async def run_worker(
@@ -1386,8 +1395,10 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
     reports = RemoteReports(blocking)
     # A LAN print's progress is its printer's report (plan 2026-10-16 Task 9). The
     # worker hears no ``print.run`` (#5298), so it keeps no run (`RecentRuns`): each read
-    # asks the API for the subject's newest run.
-    lan = LanProgress(print_runs.latest_for_output, printers, reports)
+    # asks the API for the subject's newest run, and a queued run's place (#8908).
+    lan = LanProgress(
+        print_runs.latest_for_output, printers, reports, places=print_runs.queue_place
+    )
 
     async def read_progress(meta: OutputMeta) -> PrintProgress | None:
         # As the API's: the follow links archives too (#306), which the rack's settle

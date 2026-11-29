@@ -13,6 +13,7 @@ import { NeedsYouHarness } from '../../test/needsYou'
 import { renderPage } from '../../test/utils'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
+import { setMockAwaitedTrays } from '../../mocks/features/filament'
 import { NeedsYouSection } from './NeedsYou'
 
 const items = () => screen.queryAllByTestId('needs-you-item')
@@ -53,6 +54,37 @@ describe('NeedsYouSection (#6399)', () => {
     expect(row).toHaveTextContent('Prints to H2C wait until you link the spool in AMS-A slot 2.')
     await user.click(within(row).getByRole('button', { name: 'Tell ScadBuddy which spool…' }))
     expect(await screen.findByRole('dialog', { name: 'Unknown spool in H2C AMS-A slot 2' })).toBeInTheDocument()
+  })
+
+  // #8841 — the tray chosen for a print lost its planned colour: no SB spool is named.
+  it('shows a tray colour a print waits for, with the material, colour, side and printer', async () => {
+    setMockAwaitedTrays([
+      { run_id: 'r1', printer_id: 'p1', printer_name: 'H2C', slot_id: 2, label: 'PLA red', side: 'R', since: new Date(Date.now() - 5 * 60_000).toISOString() },
+    ])
+    renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    const row = await waitFor(() => item('Spool to load'))
+    expect(row).toHaveTextContent('H2C, filament 2 of the print')
+    expect(row).toHaveTextContent(
+      'The tray chosen for this print no longer holds PLA red. Load PLA red into a tray of the right AMS of H2C and the print starts.',
+    )
+    expect(row).toHaveTextContent('asked 5 min')
+    expect(within(row).getByRole('link', { name: 'Show the print' })).toHaveAttribute('href', '/prints')
+  })
+
+  it('lists the rest when the tray-wait route is a 404', async () => {
+    server.use(http.get('/api/v1/filament/awaited-trays', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
+    renderPage(
+      <NeedsYouHarness>
+        <NeedsYouSection />
+      </NeedsYouHarness>,
+    )
+    await waitFor(() => expect(items()).toHaveLength(2))
+    expect(screen.queryByRole('heading', { name: 'Spool to load' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   it('keeps the dialog open, on the tray as it was, when its row goes away', async () => {

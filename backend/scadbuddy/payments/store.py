@@ -267,23 +267,43 @@ def approvals_due(
     """#8676: claim the open or failed requests of ``providers`` (those that capture) whose
     approval read is due: `APPROVAL_READ_FIRST_MINUTES` after the request opened or its
     last read, doubled for each read, at most a day, for `APPROVAL_READ_GIVE_UP_DAYS`.
-    Oldest first. As `captures_due`: taken ``FOR UPDATE SKIP LOCKED`` with
-    ``approval_tried_at`` stamped and the read counted as it is taken, so two runs never
-    read one request at once and a read that dies still backs off."""
+    The requests never read go first, the oldest first, so a request that just opened (the
+    payer who just approved) never waits behind old requests that are on their daily read.
+    Then every other request goes by its due time, the earliest first. So a request read
+    once or more waits only behind the unread requests and the requests due before it, and
+    a stream of fresh requests cannot keep it from its read for good. As `captures_due`:
+    taken ``FOR UPDATE SKIP LOCKED`` with ``approval_tried_at`` stamped and the read
+    counted as it is taken, so two runs never read one request at once and a read that
+    dies still backs off."""
     if not providers:
         return []
     rows = conn.execute(
         "UPDATE payment_requests SET approval_tried_at = clock_timestamp(),"
         " approval_reads = approval_reads + 1"
-        " WHERE id IN (SELECT id FROM payment_requests WHERE status IN ('open', 'failed')"
-        "  AND provider = ANY(%s) AND provider_ref IS NOT NULL"
-        "  AND created_at > clock_timestamp() - %s * interval '1 day'"
-        "  AND COALESCE(approval_tried_at, created_at) <= clock_timestamp() - LEAST("
-        "   %s * interval '1 minute' * power(2, LEAST(approval_reads, 16)),"
-        "   interval '1 day')"
-        "  ORDER BY created_at, id LIMIT %s FOR UPDATE SKIP LOCKED)"
+        # `due_at` is the request's last read (or open) plus its backoff. The due check
+        # and the order both read it, so they cannot get out of step.
+        " WHERE id IN (SELECT p.id FROM payment_requests p"
+        "  CROSS JOIN LATERAL (SELECT COALESCE(p.approval_tried_at, p.created_at) + LEAST("
+        "   %(first_minutes)s * interval '1 minute' * power(2, LEAST(p.approval_reads, 16)),"
+        "   interval '1 day') AS due_at) d"
+        "  WHERE p.status IN ('open', 'failed')"
+        "  AND p.provider = ANY(%(providers)s) AND p.provider_ref IS NOT NULL"
+        "  AND p.created_at > clock_timestamp() - %(give_up_days)s * interval '1 day'"
+        "  AND d.due_at <= clock_timestamp()"
+        # The requests never read go first (false sorts before true), the oldest first.
+        # Then every other request goes by its due time, so the wait of a read request is
+        # bounded.
+        "  ORDER BY p.approval_reads > 0,"
+        "   CASE WHEN p.approval_reads = 0 THEN p.created_at ELSE d.due_at END,"
+        "   p.id"
+        "  LIMIT %(limit)s FOR UPDATE OF p SKIP LOCKED)"
         f" RETURNING {_VIEW}",
-        (list(providers), APPROVAL_READ_GIVE_UP_DAYS, APPROVAL_READ_FIRST_MINUTES, limit),
+        {
+            "providers": list(providers),
+            "give_up_days": APPROVAL_READ_GIVE_UP_DAYS,
+            "first_minutes": APPROVAL_READ_FIRST_MINUTES,
+            "limit": limit,
+        },
     ).fetchall()
     found = [PaymentRequestView.model_validate(r) for r in rows]
     return sorted(found, key=lambda r: (r.created_at, r.id))

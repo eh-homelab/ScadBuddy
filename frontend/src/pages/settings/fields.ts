@@ -295,6 +295,12 @@ export const RUNTIME_FIELDS: readonly FieldSpec[] = [
     advanced: true,
   },
   {
+    name: 'read_max_paint_code_digits',
+    section: 'projects',
+    kind: 'count',
+    advanced: true,
+  },
+  {
     name: 'library_max_bytes',
     section: 'uploads',
     kind: 'bytes',

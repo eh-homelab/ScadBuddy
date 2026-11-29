@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { Spool } from '../../../api/filament'
 import type { InvoiceLine } from '../../../api/filamentPurchasing'
 import { formatCost } from '../../../lib/decimal'
+import { spoolId } from '../../../mocks/features/filament/seed'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { blankLine } from './invoiceLines'
 
@@ -41,10 +42,13 @@ describe('the invoice lines table', () => {
   // R-6700-7: the picker offers a costed spool with no invoice line, with its note, and
   // never a spool on another invoice.
   it('offers a costed spool with no invoice line and never one on another invoice', async () => {
-    show([spool('b', 13, null), spool('a', 12, '9.0000'), spool('c', 14, '8.0000', 'line-x')], [])
+    show([spool(spoolId(1), 1, null), spool(spoolId(2), 2, '9.0000'), spool(spoolId(3), 3, '8.0000', 'line-x')], [spoolId(2)])
     await userEvent.click(screen.getByRole('button', { name: 'Fills existing spools, line 1' }))
-    const offered = within(screen.getByRole('dialog')).getAllByRole('listitem')
-    expect(offered.map((item) => item.textContent)).toEqual(['Spool #13', 'Spool #12replaces $9.00/kg'])
+    const list = await within(screen.getByRole('dialog')).findByRole('group', { name: 'Spools' })
+    expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeInTheDocument()
+    expect(within(list).getByRole('checkbox', { name: /S-2\b/ })).toBeChecked()
+    expect(within(list).queryByRole('checkbox', { name: /S-3\b/ })).toBeNull()
+    expect(within(screen.getByRole('dialog')).getByText('S-2: the line replaces $9.00/kg.')).toBeInTheDocument()
   })
 
   it('marks nothing when no filled spool has a cost', () => {

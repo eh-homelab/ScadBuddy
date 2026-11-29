@@ -120,6 +120,9 @@ DEFAULT_READ_MAX_VISITS = 20_000
 #: 0 is no limit: a file of any size is read (its memory is then the pod's to give).
 DEFAULT_READ_MAX_TRIANGLES = 0
 DEFAULT_READ_MAX_PAINT_DIGITS = 20_000_000
+#: One triangle's paint code: a finely painted Bambu Studio figure carried 6,280 digits
+#: on one triangle (native library file 1000001853, measured 2026-11-29).
+DEFAULT_READ_MAX_PAINT_CODE_DIGITS = 65_536
 #: Distinct objects: an Arrange lays out at most 2000 copies a request.
 READ_MAX_OBJECTS_CEILING = 2000
 #: Objects visited, components included: each visit is a little XML and a matrix.
@@ -129,6 +132,10 @@ READ_MAX_VISITS_CEILING = 200_000
 # held at once, then joined per colour; some 10,000,000 is what a 4 GiB pod holds.
 #: Paint digits: each placed copy of a painted mesh carries its codes as strings.
 READ_MAX_PAINT_DIGITS_CEILING = 50_000_000
+#: One paint code's digits: the most `render/paint.py` decodes and the bounded patterns of
+#: `render/bambu3mf.py` match. Each digit is four bits, decoded in one pass; the scans stay
+#: linear in the file whatever this is (measured 2026-11-29, #8984).
+READ_MAX_PAINT_CODE_DIGITS_CEILING = 1_000_000
 
 
 @dataclass(frozen=True)

@@ -40,6 +40,7 @@ from scadbuddy.core.config import (
     DEFAULT_OPENSCAD,
     DEFAULT_OPENSCAD_LSP,
     DEFAULT_READ_MAX_OBJECTS,
+    DEFAULT_READ_MAX_PAINT_CODE_DIGITS,
     DEFAULT_READ_MAX_PAINT_DIGITS,
     DEFAULT_READ_MAX_TRIANGLES,
     DEFAULT_READ_MAX_VISITS,
@@ -57,6 +58,7 @@ from scadbuddy.core.config import (
     DEFAULT_TEMPORAL_TASK_QUEUE_RENDER,
     DEFAULT_WORKER_CACHE_MAX_BYTES,
     READ_MAX_OBJECTS_CEILING,
+    READ_MAX_PAINT_CODE_DIGITS_CEILING,
     READ_MAX_PAINT_DIGITS_CEILING,
     READ_MAX_VISITS_CEILING,
     Config,
@@ -194,6 +196,9 @@ class Settings(BaseSettings):
     read_max_triangles: int = Field(default=DEFAULT_READ_MAX_TRIANGLES, ge=0)
     read_max_paint_digits: int = Field(
         default=DEFAULT_READ_MAX_PAINT_DIGITS, gt=0, le=READ_MAX_PAINT_DIGITS_CEILING
+    )
+    read_max_paint_code_digits: int = Field(
+        default=DEFAULT_READ_MAX_PAINT_CODE_DIGITS, gt=0, le=READ_MAX_PAINT_CODE_DIGITS_CEILING
     )
 
     # SCADBUDDY_GOOGLE_FONTS_API_KEY. Unset is supported: the catalogue then comes
@@ -1324,6 +1329,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "read_max_visits": "live",
         "read_max_triangles": "live",
         "read_max_paint_digits": "live",
+        "read_max_paint_code_digits": "live",
         # Read from the queue's config by each job, poll or admission check.
         "render_timeout": "live",
         # Read from the config by every pipeline submit (spec 2026-09-27 §5.2).

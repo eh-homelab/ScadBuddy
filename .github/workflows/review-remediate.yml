@@ -357,6 +357,12 @@ jobs:
             exit 0
           fi
           remote="$(git ls-remote "https://github.com/${REPO}.git" "refs/heads/${BRANCH}" | cut -f1)"
+          # git can report a failure for a push that reached GitHub (the
+          # connection dropped after the ref update): the branch is the fix.
+          if [ "$remote" = "$SHA" ]; then
+            echo "::notice::Pushed ${SHA} to ${BRANCH} (git reported a failure, but the branch is the fix); CI and a new review run on it."
+            exit 0
+          fi
           if [ -n "$remote" ] && [ "$remote" != "$HEAD_SHA" ]; then
             echo "::notice::${BRANCH} moved to ${remote} while the agent worked; its new head gets its own review."
             exit 0

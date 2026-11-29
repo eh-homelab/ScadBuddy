@@ -215,3 +215,39 @@ func TestRegistryErrors(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// On the page core's ?live=true sends, every host is live, and the session's last_seen is its
+// newest live host's (#8954). The view keeps every host and takes LastSeen from the newest
+// one, though it is not the first.
+func TestChatRegistryLastSeenOnALivePage(t *testing.T) {
+	session := strings.ReplaceAll(sessionJSON, `"last_seen":"2026-11-26T11:00:00Z"`, `"last_seen":"2026-11-26T13:00:00Z"`)
+	session = strings.Replace(session, `"handle":"0a1b2c3d","last_seen":"2026-11-26T12:00:00.5Z"`,
+		`"handle":"0a1b2c3d","last_seen":"2026-11-26T13:00:00Z"`, 1)
+	if session == sessionJSON || strings.Contains(session, `"live":false`) {
+		t.Fatal("the fixture is not an all-live page with a newer second host")
+	}
+	// Core sends the hosts most recently seen first (#8969): the 13:00 laptop, then devbox.
+	// The fixture's own order, devbox first, checks that the newest host wins in any order.
+	parts := strings.SplitN(session, hostJSON+",", 2)
+	if len(parts) != 2 {
+		t.Fatal("the fixture does not list devbox's host first")
+	}
+	laptop := strings.TrimSuffix(parts[1], "]}")
+	newestFirst := strings.Replace(session, hostJSON+","+laptop, laptop+","+hostJSON, 1)
+	if newestFirst == session {
+		t.Fatal("the fixture's hosts were not swapped")
+	}
+	for name, page := range map[string]string{"core's order": newestFirst, "oldest first": session} {
+		r, _ := newRegistry(t, 200, `{"sessions":[`+page+`],"more":false}`)
+		list, _, err := ChatRegistry(r).Sessions(context.Background(), 0)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if len(list) != 1 || len(list[0].Hosts) != 2 {
+			t.Fatalf("%s: read %+v", name, list)
+		}
+		if want := time.Date(2026, 11, 26, 13, 0, 0, 0, time.UTC); !list[0].LastSeen.Equal(want) {
+			t.Errorf("%s: LastSeen %v, want the newest live host's %v", name, list[0].LastSeen, want)
+		}
+	}
+}

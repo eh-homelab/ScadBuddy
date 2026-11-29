@@ -16,13 +16,14 @@ type V1PrintLibraryItemFilamentsRequestBuilder struct {
 
 // V1PrintLibraryItemFilamentsRequestBuilderGetQueryParameters as “/print/outputs/{id}/filaments“: on a native run (“printer“, D2) the printer's trays with the SB spool in each (D1, #6262), and no Bambuddy call.
 type V1PrintLibraryItemFilamentsRequestBuilderGetQueryParameters struct {
-	All_plates       *bool   "uriparametername:\"all_plates\""
-	Max_objects      *int32  "uriparametername:\"max_objects\""
-	Max_paint_digits *int32  "uriparametername:\"max_paint_digits\""
-	Max_triangles    *int32  "uriparametername:\"max_triangles\""
-	Max_visits       *int32  "uriparametername:\"max_visits\""
-	Plate_id         *int32  "uriparametername:\"plate_id\""
-	Plate_ids        *string "uriparametername:\"plate_ids\""
+	All_plates            *bool   "uriparametername:\"all_plates\""
+	Max_objects           *int32  "uriparametername:\"max_objects\""
+	Max_paint_code_digits *int32  "uriparametername:\"max_paint_code_digits\""
+	Max_paint_digits      *int32  "uriparametername:\"max_paint_digits\""
+	Max_triangles         *int32  "uriparametername:\"max_triangles\""
+	Max_visits            *int32  "uriparametername:\"max_visits\""
+	Plate_id              *int32  "uriparametername:\"plate_id\""
+	Plate_ids             *string "uriparametername:\"plate_ids\""
 	// The registry printer (its id) the dialog is for
 	Printer    *string "uriparametername:\"printer\""
 	Printer_id *int32  "uriparametername:\"printer_id\""
@@ -41,7 +42,7 @@ type V1PrintLibraryItemFilamentsRequestBuilderGetRequestConfiguration struct {
 // NewV1PrintLibraryItemFilamentsRequestBuilderInternal instantiates a new V1PrintLibraryItemFilamentsRequestBuilder and sets the default values.
 func NewV1PrintLibraryItemFilamentsRequestBuilderInternal(pathParameters map[string]string, requestAdapter i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestAdapter) *V1PrintLibraryItemFilamentsRequestBuilder {
 	m := &V1PrintLibraryItemFilamentsRequestBuilder{
-		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/filaments{?all_plates*,max_objects*,max_paint_digits*,max_triangles*,max_visits*,plate_id*,plate_ids*,printer*,printer_id*}", pathParameters),
+		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/filaments{?all_plates*,max_objects*,max_paint_code_digits*,max_paint_digits*,max_triangles*,max_visits*,plate_id*,plate_ids*,printer*,printer_id*}", pathParameters),
 	}
 	return m
 }

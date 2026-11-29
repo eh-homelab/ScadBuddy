@@ -114,9 +114,11 @@ GRANT_TTL: Final = 3600.0
 #: A spooled file's name: ``<kind>-<sha256>-<uuid hex>`` (`_spool`). An activity takes no
 #: other name, and never a path, so its input reaches no file outside the spool.
 SPOOL_NAME: Final = re.compile(r"[a-z_]+-[0-9a-f]{64}-[0-9a-f]{32}")
+#: The longest process id that `PROCESS_ID` takes.
+PROCESS_ID_MAX: Final = 201
 #: A process's id: its own folder of the spool and its activity queue's suffix, its host
 #: name and a random part (`worker.upload_process_id`).
-PROCESS_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,200}")
+PROCESS_ID: Final = re.compile(rf"[A-Za-z0-9][A-Za-z0-9.-]{{0,{PROCESS_ID_MAX - 1}}}")
 #: A file in another process's folder older than this has no live run: no run outlives
 #: `run_timeout` of the largest upload, and the hour's margin covers a clock step.
 STALE_AFTER: Final = run_timeout(max(API_UPLOAD_KINDS.values())).total_seconds() + 3600.0

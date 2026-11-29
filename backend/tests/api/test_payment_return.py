@@ -20,6 +20,7 @@ from scadbuddy.payments.component import PAYMENTS
 from scadbuddy.payments.fake import FAKE, signed_event
 from scadbuddy.payments.models import CaptureOutcome, ProviderEvent
 from scadbuddy.payments.provider import Credential, ProviderUnavailableError
+from scadbuddy.payments.store import APPROVAL_READ_BATCH
 from tests.api.test_crud_storefront_pay import token
 from tests.api.test_order_payments import (
     connect_fake,
@@ -322,6 +323,66 @@ def test_the_sweep_backs_off_each_open_request(
     aged(client, req["id"], "31 days")
     sweep(client)
     assert reads(client, req["id"]) == 2
+
+
+def test_the_sweep_takes_a_fresh_request_before_old_ones_on_their_daily_read(
+    client: TestClient, fake: list[tuple[str, str]]
+) -> None:
+    """#8957: more requests are due than one sweep takes (`APPROVAL_READ_BATCH`). The
+    request never read is read first; the old ones on their daily read wait, the one due
+    earliest first."""
+    _, fresh = storefront_request(client)
+    old = [
+        request_payment(client, payable_order(client)["id"]) for _ in range(APPROVAL_READ_BATCH + 1)
+    ]
+    with _state(client).components.get(ORDERS).store.transaction() as conn:
+        for n, req in enumerate(old):
+            conn.execute(
+                "UPDATE payment_requests SET created_at = clock_timestamp() - interval"
+                " '20 days', approval_reads = 10,"
+                " approval_tried_at = clock_timestamp() - %s::interval WHERE id = %s",
+                (f"{25 + n} hours", req["id"]),
+            )
+    aged(client, fresh["id"], "6 minutes")
+    sweep(client)
+    assert reads(client, fresh["id"]) == 1
+    assert [reads(client, r["id"]) for r in old] == [10, 10] + [11] * (APPROVAL_READ_BATCH - 1)
+
+
+def test_the_sweep_takes_read_requests_by_due_time_not_by_reads(
+    client: TestClient, fake: list[tuple[str, str]]
+) -> None:
+    """#8992: among requests read before, the sweep takes the one due earliest, whatever
+    its reads. The old requests on their daily read came due hours ago, so a request read
+    once that came due a few minutes ago waits behind them, and fresh requests read once
+    cannot keep the old ones from their read for good."""
+    connect_fake(client)
+    stale = [
+        request_payment(client, payable_order(client)["id"]) for _ in range(APPROVAL_READ_BATCH)
+    ]
+    recent = request_payment(client, payable_order(client)["id"])
+    with _state(client).components.get(ORDERS).store.transaction() as conn:
+        for n, req in enumerate(stale):
+            # 10 reads: the backoff is at its cap of a day, so each came due 6 hours ago
+            # or more.
+            conn.execute(
+                "UPDATE payment_requests SET created_at = clock_timestamp() - interval"
+                " '20 days', approval_reads = 10,"
+                " approval_tried_at = clock_timestamp() - %s::interval WHERE id = %s",
+                (f"{30 + n} hours", req["id"]),
+            )
+        # 1 read: the backoff is 10 minutes, so it came due 5 minutes ago.
+        conn.execute(
+            "UPDATE payment_requests SET created_at = clock_timestamp() - interval"
+            " '20 days', approval_reads = 1,"
+            " approval_tried_at = clock_timestamp() - interval '15 minutes' WHERE id = %s",
+            (recent["id"],),
+        )
+    sweep(client)
+    assert [reads(client, r["id"]) for r in stale] == [11] * APPROVAL_READ_BATCH
+    assert reads(client, recent["id"]) == 1
+    sweep(client)
+    assert reads(client, recent["id"]) == 2
 
 
 def test_one_request_that_raises_does_not_stop_the_sweep(

@@ -7,7 +7,7 @@ import { decisionBody, respond, RespondError } from '../../agent/respond'
 import { noticeTitle } from '../../agent/attentionNotifications'
 import { actorText, flowRunPath } from '../../lib/flows'
 import { timeAgo } from '../../lib/format'
-import { awaitedSpoolTitle } from '../../lib/awaitedSpools'
+import { awaitedSpoolTitle, trayWaitPlace } from '../../lib/awaitedSpools'
 import { homeReturnTitle, spoolCode } from '../../lib/homeReturns'
 import { NEEDS_YOU_ID, NeedsYouContext, REVIEW_PARAM, reviewPath, runName, type NeedsYouItem } from '../../lib/needsYou'
 import { traceAction } from '../../lib/traceAction'
@@ -66,8 +66,11 @@ function sourceText(item: NeedsYouItem): string {
       return `${item.pairing.label}, from outside ScadBuddy`
     case 'unknown_spool':
       return `${item.tray.printer_name} ${item.tray.slot}`
-    case 'home-return':
     case 'spool-wait':
+      // #8841 — a tray colour names no spool: the printer and the slot of the print.
+      if (item.tray) return `${item.tray.printer_name ?? 'A printer'}, filament ${item.tray.slot_id} of the print`
+      return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
+    case 'home-return':
       return `${spoolCode(item.spool)}${item.spool.effective?.colour_name ? `, ${item.spool.effective.colour_name}` : ''}`
     case 'agent': {
       const { entry } = item
@@ -92,6 +95,10 @@ function askText(item: NeedsYouItem): string {
     case 'home-return':
       return homeReturnTitle(item.spool)
     case 'spool-wait':
+      if (item.tray) {
+        const what = item.tray.label || 'the planned filament'
+        return `The tray chosen for this print no longer holds ${what}. Load ${what} into a tray of ${trayWaitPlace(item.tray)} and the print starts.`
+      }
       return `${awaitedSpoolTitle(item.spool)}${item.spool.names?.location ? `. It is stored in ${item.spool.names.location}` : ''}. Load it into a tray of the printer and the print starts.`
     case 'pairing':
       return 'It could see this tab and change it as you can. Type the code it gave you in the pairing prompt on this page.'

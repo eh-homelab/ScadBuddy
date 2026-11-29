@@ -37,6 +37,7 @@ from scadbuddy.printers.progress import (
     QUEUED_PLATE,
     WAITING,
     LanProgress,
+    QueuePlace,
     from_lan_report,
     idle_now,
     lan_ended,
@@ -158,12 +159,17 @@ def _run(result: PrintRunResult | None, status: str = "succeeded") -> PrintRun:
     )
 
 
-def _lan(run: PrintRun | None, value: tuple[dict[str, Any], datetime] | None) -> LanProgress:
+def _lan(
+    run: PrintRun | None,
+    value: tuple[dict[str, Any], datetime] | None,
+    places: QueuePlace | None = None,
+) -> LanProgress:
     return LanProgress(
         _Runs(run).latest_for_output,
         _Rows(),  # type: ignore[arg-type]
         _Reports(value),  # type: ignore[arg-type]
         now=lambda: at(minutes=1),
+        places=places,
     )
 
 
@@ -540,6 +546,7 @@ async def test_a_sequenced_run_names_its_controls() -> None:
         "printer_idle": False,
         "awaiting_spools": [],
         "waiting_for_trays": False,
+        "queue_place": None,
     }
     stopped = result.model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
@@ -632,13 +639,20 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         lan_queued=LanQueued(state="RUNNING", job=theirs, place=2),
     )
     value = ({"subtask_name": "theirs", "gcode_state": "RUNNING"}, at(seconds=10))
-    progress = await _lan(_run(result), value).read("o" * 32)
+    asked: list[tuple[str, str]] = []
+
+    async def places(printer: str, run_id: str) -> int:
+        asked.append((printer, run_id))
+        return 1
+
+    progress = await _lan(_run(result), value, places).read("o" * 32)
     assert progress is not None and progress.route == "lan"
     assert (progress.stage, progress.settled, progress.run_id) == ("queued", False, "r")
     assert [copy.waiting_reason for copy in progress.copies_detail] == [
         QUEUED_BUSY.format(printer="H2C")
     ]
     assert progress.lan_run is not None
+    # The place is counted at the read (#8908), not the stale one the run stored.
     assert progress.lan_run.model_dump() == {
         "run_id": "r",
         "waiting": 1,
@@ -648,7 +662,17 @@ async def test_a_run_queued_on_a_busy_printer_reads_as_queued_with_its_controls(
         "printer_idle": False,
         "awaiting_spools": [],
         "waiting_for_trays": False,
+        "queue_place": 1,
     }
+    assert asked == [("p1", "r")]
+
+    async def unreadable(printer: str, run_id: str) -> int:
+        raise psycopg.OperationalError("the database is gone")
+
+    # A place that cannot be read is not said; the rest of the progress still reads.
+    progress = await _lan(_run(result), value, unreadable).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.queued and progress.lan_run.queue_place is None
     # Queued only for an ended print's plate (#6871): no print to wait for.
     plate = result.model_copy(update={"lan_queued": LanQueued(state="FINISH", job=None, place=1)})
     finished = ({"subtask_name": "theirs", "gcode_state": "FINISH"}, at(seconds=10))

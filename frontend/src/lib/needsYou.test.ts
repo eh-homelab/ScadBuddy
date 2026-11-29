@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Spool } from '../api/filament'
+import type { AwaitedTray, Spool } from '../api/filament'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { needsYouItems, needsYouNotices, sourceOf } from './needsYou'
 
@@ -58,5 +58,35 @@ describe('needsYouItems: a spool a print waits for (#8683)', () => {
     const items = needsYouItems([], null, [], [tray('2026-11-26T09:00:00Z')], [], [awaited])
     expect(items.map((item) => item.key)).toEqual(['spool-wait:s8', 'unknown_spool:t1'])
     expect(items[0]!.since).toBe('2026-11-26T08:00:00Z')
+  })
+})
+
+describe('needsYouItems: a tray colour a print waits for (#8841)', () => {
+  const red: AwaitedTray = {
+    run_id: 'r1',
+    printer_id: 'p1',
+    printer_name: 'H2C',
+    slot_id: 2,
+    label: 'PLA red',
+    side: 'L',
+    since: '2026-11-26T08:00:00Z',
+  }
+
+  it('lists each slot by its since, from the awaited-trays source, naming the material, colour and side', () => {
+    const blue: AwaitedTray = { ...red, slot_id: 1, label: 'PETG blue', side: null, since: '2026-11-26T10:00:00Z' }
+    const items = needsYouItems([], null, [], [tray('2026-11-26T09:00:00Z')], [], [], [blue, red])
+    expect(items.map((item) => item.key)).toEqual(['spool-wait:r1:2', 'unknown_spool:t1', 'spool-wait:r1:1'])
+    expect(items[0]).toEqual({ kind: 'spool-wait', key: 'spool-wait:r1:2', since: '2026-11-26T08:00:00Z', tray: red })
+    expect(sourceOf(items[0]!)).toBe('awaited-trays')
+    expect(needsYouNotices([items[0]!, items[2]!])).toEqual([
+      { id: 'spool-wait:r1:2', sessionId: null, reason: 'spool_wait', message: 'A print waits for PLA red in the left AMS of H2C', href: '/activity#needs-you' },
+      { id: 'spool-wait:r1:1', sessionId: null, reason: 'spool_wait', message: 'A print waits for PETG blue in H2C', href: '/activity#needs-you' },
+    ])
+  })
+
+  it('lists a wait with no since after the dated items', () => {
+    const items = needsYouItems([], null, [], [tray('2026-11-26T09:00:00Z')], [], [], [{ ...red, since: null }])
+    expect(items.map((item) => item.key)).toEqual(['unknown_spool:t1', 'spool-wait:r1:2'])
+    expect(items[1]!.since).toBeUndefined()
   })
 })

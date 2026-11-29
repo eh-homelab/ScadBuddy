@@ -387,6 +387,11 @@ func (g target) fileRow(ctx context.Context, tx pgx.Tx, mediaType string, nowait
 		// Lock the row first: the insert below waits for another transaction's change to
 		// that row, and the row is there in almost every commit (its begin made it).
 		tag, err := tx.Exec(ctx, lock, g.session, g.path)
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "55P03" {
+			// The NOWAIT lock: another commit of this file holds its row.
+			return fileState{}, fileBusy(fileRowBusy)
+		}
 		if err != nil {
 			return fileState{}, err
 		}
@@ -639,9 +644,10 @@ var FileCommitSlots = make(chan struct{}, 1)
 // var so that a test can make it short; a test sets it before its server starts.
 var FileCommitWait = 5 * time.Second
 
-// fileBusy is the 409 of a file's commit that another commit kept waiting: one of the same
-// file (its row), or any file's on this server (the slot). The upload stays good to commit
-// again.
+// fileBusy is the 409 of a file's commit that another transaction kept waiting: a commit of
+// the same file (its row), any file's commit on this server (the slot), or another write past
+// fileInsertLockTimeout (its machine, its session's owner or its new row). The upload stays
+// good to commit again.
 func fileBusy(detail string) error {
 	return httpx.WithReason(http.StatusConflict, detail, "file-busy")
 }
@@ -649,6 +655,9 @@ func fileBusy(detail string) error {
 const (
 	fileRowBusy  = "another commit of that file is running: commit the upload again"
 	fileSlotBusy = "another file commit is running on this server: commit the upload again"
+	// A lock_timeout (fileInsertLockTimeout): a write to the file's machine, its session's
+	// owner or its new row kept the commit waiting.
+	fileLockBusy = "another write kept the commit waiting: commit the upload again"
 )
 
 // commitFile stores a file's upload at its key, over the bytes there, and records it as the
@@ -705,7 +714,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "55P03" {
-		return nil, fileBusy(fileRowBusy)
+		return nil, fileBusy(fileLockBusy)
 	}
 	if err != nil {
 		return nil, err

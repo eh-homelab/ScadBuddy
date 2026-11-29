@@ -34,8 +34,9 @@ The four calibrations (#8725) come from `print_output`'s `options`, else the rem
 choice, else Bambuddy's default: bed levelling, flow dynamics and nozzle offset `auto`,
 vibration on. Each int is off 0, on 1, auto 2; each bool is true only for `on`. The keys
 are the ones Bambuddy's `start_print` sends (`printers/lan.py` `calibration_fields` cites
-them). They are not yet measured on the H2C, so read the printer's `stg` stage list
-after a start (`references/printer-signals.md`) to see which stages it queued.
+them). Measured on the H2C on 2026-11-29 (OTA 01.03.00.00): the default start and the
+all-`on` start were both taken, and each `stg` stage list queued nozzle offset (39), flow
+dynamics (8), bed levelling (1) and the vibration sweep (3) (`references/printer-signals.md`).
 
 ## Things the run record gets wrong
 
@@ -47,4 +48,5 @@ after a start (`references/printer-signals.md`) to see which stages it queued.
 
 `_started` raises `<printer> refused the print: <reason>` from the `project_file` ack.
 `ERROR STATE` was the reason both when a job was running and when the printer sat in
-`FAILED` after a stop.
+`FAILED` after a stop. On OTA 01.03.00.00 (2026-11-29) the printer took a start from
+`FAILED` after a stop (`SKILL.md` section 4).

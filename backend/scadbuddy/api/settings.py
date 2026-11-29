@@ -299,6 +299,7 @@ class SettingsView(BaseModel):
     read_max_visits: int
     read_max_triangles: int
     read_max_paint_digits: int
+    read_max_paint_code_digits: int
 
     render_timeout: float
     template_activity_max_timeout: float

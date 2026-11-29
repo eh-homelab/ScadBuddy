@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import io
 import os
-import socket
 import uuid
 from pathlib import Path
 from typing import Any
@@ -32,7 +31,7 @@ from scadbuddy.store.api_uploads import (
 )
 from scadbuddy.store.content_models import BlobData, BlobKind, BlobScope
 from scadbuddy.store.s3 import S3ContentBackend, object_key
-from scadbuddy.worker import render_uploads, upload_process_id
+from scadbuddy.worker import UPLOAD_HOST_MAX, render_uploads, upload_process_id
 from scadbuddy.workflows.blob_upload import BeginInput, Begun, CommitInput, PutInput
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.support.blob_core import Core, Source, digest, problem
@@ -471,6 +470,36 @@ def test_each_process_has_an_id_of_its_own() -> None:
     assert api_uploads.PROCESS_ID.fullmatch(first) is not None
 
 
+@pytest.mark.parametrize(
+    ("host", "start"),
+    [
+        ("render_worker_1", "render-worker-1-"),
+        ("_build.host", "build.host-"),
+        ("a..b", "a.b-"),
+        ("x" * 300, "x" * UPLOAD_HOST_MAX + "-"),
+        ("___", ""),
+    ],
+)
+async def test_a_process_id_takes_any_host_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str, start: str
+) -> None:
+    """#8962: a host name with `_` (some compose hosts) must not stop the worker's start."""
+    monkeypatch.setattr("scadbuddy.worker.socket.gethostname", lambda: host)
+    process = upload_process_id()
+    assert process.startswith(start)
+    assert api_uploads.PROCESS_ID.fullmatch(process) is not None
+    assert (await Core().uploads(tmp_path / "spool").prepare(process)).is_dir()
+
+
+def test_the_longest_host_name_fills_a_process_id_to_its_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#8997: `UPLOAD_HOST_MAX` comes from `PROCESS_ID_MAX`, so a host name past it gives
+    an id of exactly the longest length `PROCESS_ID` takes."""
+    monkeypatch.setattr("scadbuddy.worker.socket.gethostname", lambda: "x" * 300)
+    assert len(upload_process_id()) == api_uploads.PROCESS_ID_MAX
+
+
 async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
     tmp_path: Path,
 ) -> None:
@@ -507,38 +536,6 @@ async def test_a_process_id_is_never_a_path(tmp_path: Path) -> None:
     for process in ["", "..", "../x", "a/b", "/abs"]:
         with pytest.raises(ValueError):
             await uploads.prepare(process)
-
-
-@pytest.mark.parametrize(
-    "host",
-    [
-        "render_7.local",
-        "a..b",
-        "_",
-        "",
-        "render-0.scadbuddy-render.bambuddy",
-        "a" * 99 + ".-tail",
-        "b" * 150,
-    ],
-)
-def test_any_host_name_gives_a_process_id(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
-    monkeypatch.setattr(socket, "gethostname", lambda: host)
-    process = upload_process_id()
-    assert api_uploads.PROCESS_ID.fullmatch(process) is not None and ".." not in process
-    # The host part is cut to 100 characters, then any "." or "-" at its ends is dropped.
-    assert len(process) <= 100 + 1 + 12 and not process.startswith((".", "-"))
-
-
-@pytest.mark.parametrize(
-    ("host", "part"),
-    [("a" * 99 + ".-tail", "a" * 99), ("a._b", "a.-b"), ("_x_", "x"), ("b" * 150, "b" * 100)],
-)
-def test_a_host_name_becomes_the_ids_host_part(
-    monkeypatch: pytest.MonkeyPatch, host: str, part: str
-) -> None:
-    monkeypatch.setattr(socket, "gethostname", lambda: host)
-    process = upload_process_id()
-    assert process[: -len("-") - 12] == part
 
 
 async def test_a_put_heartbeats_while_its_request_waits_for_the_answer(

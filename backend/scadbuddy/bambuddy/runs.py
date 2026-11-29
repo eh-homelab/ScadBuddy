@@ -374,8 +374,10 @@ class PrintRunStore:
         """Where ``run_id`` stands on ``printer`` (#6871): 1 plus the printer's older
         succeeded native runs with prints still to start, neither all started nor
         stopped. A run that waits for its spools counts too (#8683): it may go back to
-        the busy queue once they are loaded, and a place a newer run recorded then stays
-        true. A run queued on a busy printer says it, and nothing orders by it."""
+        the busy queue once they are loaded. A run queued on a busy printer says it, and
+        nothing orders by it. The place is read each time it is shown
+        (`printers.progress.live_place`, #8908), because an older run that starts or
+        stops changes it."""
         return await asyncio.to_thread(self._queue_place, printer, run_id)
 
     async def record_lan_stopped(self, run_id: str, stopped: LanStopped) -> PrintRun | None:

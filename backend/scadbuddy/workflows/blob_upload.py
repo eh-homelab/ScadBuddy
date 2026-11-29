@@ -55,8 +55,6 @@ BEGIN_TIMEOUT = timedelta(seconds=45)
 PUT_HEARTBEAT = timedelta(seconds=60)
 RELEASE_TIMEOUT = timedelta(seconds=30)
 MIB = 1 << 20
-#: Room past a commit's last request, so it ends before the activity's own timeout.
-COMMIT_MARGIN_S = 30
 
 #: A passing failure of a begin or a commit (a 5xx past the client's budget, a timeout).
 CRUD_RETRY = RetryPolicy(
@@ -84,14 +82,20 @@ def wait_s(size: int) -> float:
     return 120.0 + size / MIB
 
 
+#: The margin past an activity's last request, so a request that starts at the end of
+#: its budget still ends inside the activity's `start_to_close_timeout`.
+REQUEST_MARGIN_S = 30.0
+
+
 def put_timeout(size: int) -> timedelta:
-    return timedelta(seconds=wait_s(size) + 30)
+    return timedelta(seconds=wait_s(size) + REQUEST_MARGIN_S)
 
 
 def commit_timeout(size: int) -> timedelta:
-    """The client's budget (`api_uploads.COMMIT_BUDGET`, 120 s, plus one `wait_s`), one
-    whole last request that starts at its end (`wait_s`), and `COMMIT_MARGIN_S`."""
-    return timedelta(seconds=120 + 2 * wait_s(size) + COMMIT_MARGIN_S)
+    """The client's commit budget (`api_uploads.COMMIT_BUDGET`, 120 s, plus one request's
+    `wait_s`), one whole request that starts at that budget's end, and `REQUEST_MARGIN_S`
+    past that request."""
+    return timedelta(seconds=120 + 2 * wait_s(size) + REQUEST_MARGIN_S)
 
 
 def run_timeout(size: int) -> timedelta:

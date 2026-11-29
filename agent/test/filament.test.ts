@@ -1522,6 +1522,22 @@ describe('filament location tools', () => {
     expect(tool('filament_spool_list').description).toContain('awaiting_home')
   })
 
+  it('lists the spools and the tray colours a print waits for (#8683, #8841)', async () => {
+    const seen: (string | null)[] = []
+    server.use(
+      http.get(SPOOLS, ({ request }) => {
+        seen.push(new URL(request.url).searchParams.get('awaited'))
+        return HttpResponse.json([])
+      }),
+    )
+    await runTool(tool('filament_spool_list'), { awaited: true }, ctx())
+    expect(seen).toEqual(['true'])
+    const red = { run_id: 'r1', printer_id: 'p1', printer_name: 'H2C', slot_id: 2, label: 'PLA red', side: 'L', since: '2026-11-29T09:00:00Z' }
+    server.use(http.get(`${BACKEND}/api/v1/filament/awaited-trays`, () => HttpResponse.json([red])))
+    expect(tool('filament_awaited_trays').risk).toBe('read')
+    expect(firstText(await runTool(tool('filament_awaited_trays'), {}, ctx()))).toEqual([red])
+  })
+
   it("imports Bambuddy's spools and says what it did", async () => {
     expect(tool('filament_bambuddy_import').risk).toBe('write')
     expect(tool('filament_bambuddy_import').gated).toBe(false)

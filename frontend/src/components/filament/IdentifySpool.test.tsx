@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bulkArchiveSpools } from '../../api/filament'
 import { seedEntityProperties } from '../../mocks/features/entities'
@@ -12,7 +12,7 @@ import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
-import { IdentifySpool } from './IdentifySpool'
+import { HandWay, IdentifySpool } from './IdentifySpool'
 
 /** #8758: the one Scan way: the phone, a typed code, the camera, a photo and Web NFC. */
 const SCAN = 'Scan a label, barcode or tag'
@@ -684,6 +684,92 @@ describe('IdentifySpool (#7167)', () => {
       }
     })
 
+    /** The kind routes whose property texts `HandWay` reads: `holdPropertyTexts` holds them, and the failing-read test fails them. */
+    const HELD_TEXTS = ['/api/v1/entity-kinds/spool/properties', '/api/v1/entity-kinds/spool_type/properties']
+
+    /** Holds the `HELD_TEXTS` routes until `release`; a held read then falls through to the mock's answer. */
+    function holdPropertyTexts() {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      const wait = async () => {
+        await held
+        return undefined
+      }
+      server.use(...HELD_TEXTS.map((path) => http.get(path, wait)))
+      return release
+    }
+
+    it('shows the rows before the property texts arrive (#8977)', async () => {
+      const release = holdPropertyTexts()
+      try {
+        const { user } = show()
+        await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+        const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+        expect(await within(list).findByRole('radio', { name: /S-2\b/ })).toBeInTheDocument()
+        expect(within(list).getAllByRole('radio').length).toBeGreaterThan(1)
+        expect(screen.queryByText('Loading the spools…')).toBeNull()
+      } finally {
+        release()
+      }
+    })
+
+    it('finds a spool by a property value only once the texts arrive (#8977)', async () => {
+      seedEntityProperties(`spool_type:${T.ORANGE}`, { gtin: [GTIN] })
+      const release = holdPropertyTexts()
+      try {
+        const { user } = show()
+        await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+        const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+        await within(list).findByRole('radio', { name: /S-2\b/ })
+        await user.type(screen.getByRole('searchbox', { name: 'Find a spool' }), `gtin:${GTIN}`)
+        // The row text holds no GTIN, so the search finds no spool yet.
+        expect(await screen.findByText('No spool matches. Check the code on its label.')).toBeInTheDocument()
+        expect(within(list).queryAllByRole('radio')).toHaveLength(0)
+        release()
+        expect(await within(list).findByRole('radio', { name: /S-2\b/ })).toBeInTheDocument()
+        expect(within(list).getAllByRole('radio')).toHaveLength(1)
+      } finally {
+        release()
+      }
+    })
+
+    it('shows the rows when a property-text read fails (#8977)', async () => {
+      const fail = () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'boom' }, { status: 500 })
+      server.use(...HELD_TEXTS.map((path) => http.get(path, fail)))
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+      const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+      expect(await within(list).findByRole('radio', { name: /S-2\b/ })).toBeInTheDocument()
+      expect(screen.queryByText('Loading the spools…')).toBeNull()
+    })
+
+    it('names the one spool a scan finds by a property value only once the texts arrive (#8977)', async () => {
+      seedEntityProperties(`spool_type:${T.ORANGE}`, { gtin: [GTIN] })
+      const release = holdPropertyTexts()
+      let answered = 0
+      const listen = ({ request }: { request: Request }) => {
+        // Only the reads `holdPropertyTexts` holds, not an entity's own properties route.
+        if (HELD_TEXTS.includes(new URL(request.url).pathname)) answered += 1
+      }
+      server.events.on('response:mocked', listen)
+      try {
+        const { user, onIdentified } = show()
+        await scan(user)
+        expect(screen.getByText(`Looking for “gtin:${GTIN}”…`)).toBeInTheDocument()
+        expect(answered).toBe(0)
+        expect(identified(onIdentified)).toHaveLength(0)
+        release()
+        await waitFor(() => expect(identified(onIdentified)).toHaveLength(1))
+        expect(identified(onIdentified)[0]).toMatchObject({ id: spoolId(2) })
+        const list = screen.getByRole('radiogroup', { name: 'Spools' })
+        expect(within(list).getByRole('radio', { name: /S-2\b/ })).toHaveAttribute('aria-checked', 'true')
+        expect(screen.queryByText(`Looking for “gtin:${GTIN}”…`)).toBeNull()
+      } finally {
+        server.events.removeListener('response:mocked', listen)
+        release()
+      }
+    })
+
     it('finds a spool by its code and a property of its type in one search', async () => {
       seedEntityProperties(`spool_type:${T.ORANGE}`, { gtin: [GTIN] })
       seedEntityProperties(`spool_type:${T.PINK}`, { gtin: [GTIN] })
@@ -935,5 +1021,62 @@ describe('IdentifySpool (#7167)', () => {
       const swatch = list.querySelector('[data-testid="rgba-swatch"]') as HTMLElement
       expect(swatch.style.width).toBe('32px')
     })
+  })
+})
+
+describe('HandWay with several spools (#8756)', () => {
+  beforeEach(() => resetMockState())
+
+  /** A HandWay that keeps its own ticks, so a click shows. `onChange` sees every new list. */
+  function Several({ max, start = [], onChange, onIdentified, allowArchived }: { max: number; start?: string[]; onChange: (next: string[]) => void; onIdentified?: () => void; allowArchived?: boolean }) {
+    const [selected, setSelected] = useState<string[]>(start)
+    return (
+      <HandWay
+        onIdentified={onIdentified}
+        allowArchived={allowArchived}
+        multiple={{
+          selected,
+          max,
+          onChange: (next) => {
+            setSelected(next)
+            onChange(next)
+          },
+        }}
+      />
+    )
+  }
+
+  it('ticks two rows and tells the caller both ids, never onIdentified', async () => {
+    const onChange = vi.fn()
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<Several max={3} onChange={onChange} onIdentified={onIdentified} />)
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    await user.click(await within(list).findByRole('checkbox', { name: /S-1\b/ }))
+    await user.click(within(list).getByRole('checkbox', { name: /S-2\b/ }))
+    expect(onChange).toHaveBeenLastCalledWith([spoolId(1), spoolId(2)])
+    expect(within(list).getByRole('checkbox', { name: /S-1\b/ })).toBeChecked()
+    expect(onIdentified).not.toHaveBeenCalled()
+  })
+
+  it('disables the other rows at max, and lets a ticked row be unticked', async () => {
+    const onChange = vi.fn()
+    const { user } = renderPage(<Several max={1} start={[spoolId(1)]} onChange={onChange} />)
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    const other = await within(list).findByRole('checkbox', { name: /S-2\b/ })
+    expect(other).toBeDisabled()
+    const ticked = within(list).getByRole('checkbox', { name: /S-1\b/ })
+    expect(ticked).toBeEnabled()
+    await user.click(ticked)
+    expect(onChange).toHaveBeenLastCalledWith([])
+    expect(other).toBeEnabled()
+  })
+
+  it('shows an archived row only with Show archived on', async () => {
+    const { user } = renderPage(<Several max={3} onChange={vi.fn()} allowArchived />)
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    await within(list).findByRole('checkbox', { name: /S-1\b/ })
+    expect(within(list).queryByRole('checkbox', { name: /S-19\b/ })).toBeNull()
+    await user.click(screen.getByRole('switch', { name: 'Show archived' }))
+    expect(await within(list).findByRole('checkbox', { name: /S-19\b/ })).toBeInTheDocument()
   })
 })

@@ -894,6 +894,16 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   dialog's list (`route_trays`) is not bounded.
   The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
   `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
+  A queued run's place is counted when it is shown (#8908, `printers/progress.py`
+  `live_place`): every print route that answers a run to a client
+  (`GET /print/runs/{run_id}`, the run's start and its follow, `…/stop` and
+  `…/plate-cleared`, #8995; `api/printing.py` `_shown`) answers `result.lan_queued.place` read again, and the progress gives it as
+  `lan_run.queue_place`. The place a run stored when it checked the printer can be stale,
+  so no reply shows it (only the print worker's CRUD routes answer the stored value).
+  A native run that waits for a tray's planned colour (no SB number) is listed for
+  "Needs you" by `GET /filament/awaited-trays` (#8841, `filament/spools.py`
+  `awaited_trays`): the run's printer, the slot, the material and colour (`label`), the
+  nozzle side and `since`, never an `unread` one.
   The sequence asks for a cleared plate only while none was said since the printer's last
   print ended (`LanSequenceWorkflow.plate_is_clear`); `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
   each with `awaited_since` (the earliest `AwaitedSpool.since`), never an `unread` one.
@@ -1456,7 +1466,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   it is one of the `KEEP_NEWEST`, 5, touched last), and `SharedAssets` serves a chunk the
   pod's image lacks (`api/static.py` `SPAStaticFiles` `shared`). The storefront edge asks
   for one through area `assets` (`…/storefront/assets/{name}`, a build's storefront closure
-  only), remembers a refused name for `MISS_TTL_S` (`storefront/static.py` `MissingNames`)
+  only), remembers a refused name for `MISS_TTL_S` (`storefront/static.py` `MissingNames`; with the API's
+  list floor `LIST_EVERY_S`, a just-published build's chunk 404s for at most their sum while the API's list reads succeed, #8817)
   and gives one client at most `FALLBACK_MISSES` refused asks a minute (`storefront/ratelimit.py`
   `FallbackMisses`). The pack is staged in the pod's cache, not beside the image's bundle. `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`
@@ -3336,13 +3347,16 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   would be, and its capture read back (`Payments._take_approval`): by the same sweep after
   its captures (`read_approvals` over `approvals_due`, the open and failed requests
   `APPROVAL_READ_FIRST_MINUTES` after they opened, doubled per read up to a day, for
-  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run; migration
+  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run, the requests never read first, the
+  oldest first, then every other one by its due time, the earliest first, so a read
+  request's wait is bounded, #8992; migration
   `…_payment_approval_reads.sql`), and by the storefront's return page (`/o?token=<PayPal
   order>`, edge `POST /pay/return`, CRUD area `pay-return`, `Payments.settle_return`): only
   a submitted storefront order's request (`storefront_request_by_ref`, checked before any
   claim or call), at most once in `APPROVAL_RETURN_COOLDOWN_SECONDS` (`claim_approval_read`),
-  each provider call tried `RETURN_TRIES` times under its idempotent key, the page answered
-  after `RETURN_BUDGET_SECONDS` while the work goes on. `GET /payments/providers/{id}/webhook`
+  the approval's read and its capture each tried `RETURN_TRIES` times (the capture under its
+  idempotent key), the capture read back once, the page answered after
+  `RETURN_BUDGET_SECONDS` while the work goes on. `GET /payments/providers/{id}/webhook`
   is Settings' webhook address: the storefront's (else the back office's) origin and
   `/api/v1/payments/webhooks/<id>`, beside the URL PayPal holds for the stored webhook id
   (`registered_webhook_url`). Each

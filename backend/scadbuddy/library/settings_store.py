@@ -973,6 +973,7 @@ class SettingsPatch(BaseModel):
     read_max_visits: int | None = None
     read_max_triangles: int | None = None
     read_max_paint_digits: int | None = None
+    read_max_paint_code_digits: int | None = None
     #: Write-only, like the Bambuddy key; ``""`` clears it.
     google_fonts_api_key: str | None = None
     fonts_catalogue_ttl: float | None = None

@@ -3,7 +3,7 @@
 A small file can name a large one: components that place one object thousands of times,
 a mesh placed by each of them, painting carried into every copy. So every read of a
 library 3MF (:mod:`scadbuddy.render.objects3mf`: Arrange's objects, a library file's
-preview and print checks) spends against four budgets, and is refused past any of them
+preview and print checks) spends against each of its budgets, and is refused past any of them
 with an error naming it.
 
 Each budget's default is a setting, ``SCADBUDDY_READ_MAX_<BUDGET>``, which Settings can
@@ -25,10 +25,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scadbuddy.core.config import (
     DEFAULT_READ_MAX_OBJECTS,
+    DEFAULT_READ_MAX_PAINT_CODE_DIGITS,
     DEFAULT_READ_MAX_PAINT_DIGITS,
     DEFAULT_READ_MAX_TRIANGLES,
     DEFAULT_READ_MAX_VISITS,
     READ_MAX_OBJECTS_CEILING,
+    READ_MAX_PAINT_CODE_DIGITS_CEILING,
     READ_MAX_PAINT_DIGITS_CEILING,
     READ_MAX_VISITS_CEILING,
 )
@@ -36,7 +38,9 @@ from scadbuddy.core.config import (
 if TYPE_CHECKING:
     from scadbuddy.core.settings import Settings
 
-Budget = Literal["max_objects", "max_visits", "max_triangles", "max_paint_digits"]
+Budget = Literal[
+    "max_objects", "max_visits", "max_triangles", "max_paint_digits", "max_paint_code_digits"
+]
 
 #: Each budget's ceiling: no setting or override goes past it. ``None`` is a budget
 #: with none, whose 0 is no limit at all (:data:`NO_LIMIT`).
@@ -45,6 +49,7 @@ CEILINGS: Final[dict[Budget, int | None]] = {
     "max_visits": READ_MAX_VISITS_CEILING,
     "max_triangles": None,
     "max_paint_digits": READ_MAX_PAINT_DIGITS_CEILING,
+    "max_paint_code_digits": READ_MAX_PAINT_CODE_DIGITS_CEILING,
 }
 #: A budget of 0, where it has no ceiling: nothing is counted against it.
 NO_LIMIT: Final = 0
@@ -55,6 +60,7 @@ PAST: Final[dict[Budget, str]] = {
     "max_visits": "expands, through its components, to more than {:,} objects",
     "max_triangles": "expands to more than {:,} triangles",
     "max_paint_digits": "carries more than {:,} digits of painting",
+    "max_paint_code_digits": "paints a triangle with more than {:,} digits",
 }
 
 
@@ -83,6 +89,9 @@ class ReadBudget(BaseModel):
     max_triangles: int = Field(default=DEFAULT_READ_MAX_TRIANGLES, ge=0)
     max_paint_digits: int = Field(
         default=DEFAULT_READ_MAX_PAINT_DIGITS, gt=0, le=READ_MAX_PAINT_DIGITS_CEILING
+    )
+    max_paint_code_digits: int = Field(
+        default=DEFAULT_READ_MAX_PAINT_CODE_DIGITS, gt=0, le=READ_MAX_PAINT_CODE_DIGITS_CEILING
     )
 
     @classmethod
@@ -147,6 +156,9 @@ class ReadBudgetOverride(BaseModel):
     #: (:meth:`over`).
     max_triangles: int | None = Field(default=None, ge=0)
     max_paint_digits: int | None = Field(default=None, gt=0, le=READ_MAX_PAINT_DIGITS_CEILING)
+    max_paint_code_digits: int | None = Field(
+        default=None, gt=0, le=READ_MAX_PAINT_CODE_DIGITS_CEILING
+    )
 
     def over(self, base: ReadBudget) -> ReadBudget:
         """``base`` with every budget this override sets in its place. A budget with no

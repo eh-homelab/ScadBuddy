@@ -1708,6 +1708,21 @@ def test_a_paint_code_past_its_cap_is_refused_as_it_is_parsed() -> None:
         parse_model(archive, "3D/3dmodel.model")
 
 
+def test_a_paint_code_past_the_parse_limit_given_is_refused() -> None:
+    from scadbuddy.render.bambu3mf import PaintCodeTooLongError
+
+    archive = _model_zip(
+        '<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/></vertices><triangles>'
+        '<triangle v1="0" v2="0" v3="0" paint_color="481"/>'
+        "</triangles></mesh></object>"
+    )
+
+    (mesh,) = parse_model(archive, "3D/3dmodel.model", max_code_digits=3).meshes.values()
+    assert mesh.paint == ("481",)
+    with pytest.raises(PaintCodeTooLongError):
+        parse_model(archive, "3D/3dmodel.model", max_code_digits=2)
+
+
 def test_prusaslicer_painting_marks_its_mesh() -> None:
     archive = _model_zip(
         '<object id="1"><mesh><vertices><vertex x="0" y="0" z="0"/></vertices>'
