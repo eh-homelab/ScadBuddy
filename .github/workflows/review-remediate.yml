@@ -6,14 +6,19 @@ name: Review Remediation
 # `mechanical`. The merge gate in claude-code-review.yml dispatches this on
 # `main`'s copy of the file, never the PR's, so a PR cannot change what runs here.
 #
-# The agent only edits files. It holds no push token: the checkout keeps no
-# credentials, and the push is a later step that runs after the agent has
-# finished. That step pushes only when every changed file is one that the
-# review's findings name. It pushes with the eh-homelab-org-runners App token,
-# not GITHUB_TOKEN, because a GITHUB_TOKEN push starts no CI, and then the PR
-# would never get the new review that clears the gate.
+# Three jobs, so that no job holds both the agent and the push token:
+# - `check` decides whether the PR can take a fix, and saves the review.
+# - `fix` runs the agent on the PR head. It holds no push token, and it hands on
+#   only a patch, as an artifact.
+# - `push` makes a fresh checkout of the PR head, which the agent never touched.
+#   It builds the allowed-file list itself from the saved review, and applies the
+#   patch only when the patch changes allowed files, as plain edits (no new,
+#   deleted or renamed files, no mode or symlink changes). It then pushes with
+#   the eh-homelab-org-runners App token, not GITHUB_TOKEN, because a GITHUB_TOKEN
+#   push starts no CI, and then the PR would never get the new review that
+#   clears the gate. Git hooks are off in that job.
 #
-# Guards, all checked before the agent runs:
+# Guards in `check`:
 # - The PR is open and its head branch is in this repo. This repo is public, and
 #   nothing here pushes to a fork.
 # - The PR head is still the reviewed SHA. A newer push gets its own review,
@@ -38,24 +43,26 @@ concurrency:
 
 permissions: {}
 
+env:
+  REPO: ${{ github.repository }}
+  PR_NUMBER: ${{ inputs.pr_number }}
+  HEAD_SHA: ${{ inputs.head_sha }}
+  MAX_RUNS: "2"
+
 jobs:
-  remediate:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+      branch: ${{ steps.check.outputs.branch }}
     env:
       GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      PR_NUMBER: ${{ inputs.pr_number }}
-      HEAD_SHA: ${{ inputs.head_sha }}
-      MAX_RUNS: "2"
     steps:
-      # `main` first, for the gate's scripts. The PR head replaces it in this
-      # same repo once the checks pass.
       - name: Check out main
         uses: actions/checkout@v7
         with:
@@ -80,44 +87,49 @@ jobs:
             --jq '.[].commit.message | select(test("(?m)^Review-Remediation: "))' | grep -c . || true)"
           [ "$runs" -lt "$MAX_RUNS" ] || skip "PR #$PR_NUMBER already has $runs remediation commits (the cap is $MAX_RUNS)."
 
+          mkdir -p "$RUNNER_TEMP/review"
           comments="$RUNNER_TEMP/comments.json"
           gh api --paginate "repos/$REPO/issues/$PR_NUMBER/comments" --jq '.' | jq -s 'add // []' > "$comments"
           id="$(.github/scripts/review-summary-for-sha.sh "$HEAD_SHA" "$comments")" \
             || skip "no review summary carries $HEAD_SHA."
-          jq -r --argjson id "$id" '.[] | select(.id == $id) | .body' "$comments" > "$RUNNER_TEMP/review.md"
+          jq -r --argjson id "$id" '.[] | select(.id == $id) | .body' "$comments" > "$RUNNER_TEMP/review/review.md"
 
           {
             echo "go=true"
             echo "branch=$(jq -r .headRefName <<<"$pr")"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Switch to the PR head
+      - name: Save the review
         if: steps.check.outputs.go == 'true'
-        run: |
-          set -euo pipefail
-          git fetch -q --depth=1 origin "$HEAD_SHA"
-          git checkout -q --detach FETCH_HEAD
-          git log -1 --format='%H %s'
+        uses: actions/upload-artifact@v7
+        with:
+          name: review
+          path: ${{ runner.temp }}/review/review.md
+          retention-days: 3
 
-      - name: List the files the findings name
-        if: steps.check.outputs.go == 'true'
-        id: files
-        run: |
-          set -euo pipefail
-          # Every backtick-quoted token in the review that is a file in this
-          # tree, with any `:line` suffix removed. The push step allows changes
-          # to these files only.
-          # shellcheck disable=SC2016 # the backticks are literal in the pattern
-          grep -oE '`[^` ]+`' "$RUNNER_TEMP/review.md" | tr -d '`' | sed -E 's/:[0-9]+(-[0-9]+)?$//' \
-            | sort -u | while IFS= read -r f; do
-                [ -f "$f" ] && printf '%s\n' "$f"
-              done > "$RUNNER_TEMP/allowed.txt" || true
-          echo "Files the findings name:"
-          sed 's/^/  /' "$RUNNER_TEMP/allowed.txt"
-          [ -s "$RUNNER_TEMP/allowed.txt" ] || echo "::notice::The review names no file in this tree; nothing can be fixed."
+  fix:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      - name: Get the review
+        uses: actions/download-artifact@v8
+        with:
+          name: review
+          path: ${{ runner.temp }}/review
 
       - name: Apply the fixes
-        if: steps.check.outputs.go == 'true'
         id: fix
         continue-on-error: true
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
@@ -137,10 +149,8 @@ jobs:
             PR NUMBER: ${{ inputs.pr_number }}
 
             The PR's head is checked out in the working directory. A code
-            review of it is in `${{ runner.temp }}/review.md`; read it with the
-            Read tool. The files you may edit are listed, one path per line
-            relative to the working directory, in
-            `${{ runner.temp }}/allowed.txt`.
+            review of it is in `${{ runner.temp }}/review/review.md`; read it
+            with the Read tool.
 
             Apply exactly these fixes, and nothing else:
             1. Every item under `## Docs and comments`. Each one gives a file,
@@ -149,8 +159,9 @@ jobs:
                `mechanical`. Apply the fix the finding states.
 
             Rules:
-            - Edit only files in `allowed.txt`. A change to any other file
-              stops the push, and none of your fixes land.
+            - Edit only files the findings name, in backticks. A change to any
+              other file, or a new file, stops the push, and none of your fixes
+              land.
             - Skip any finding under `## Blocking` marked `decision`, and every
               item under `## Non-blocking`. A person handles those.
             - First read the code the finding describes. If the finding is
@@ -165,22 +176,91 @@ jobs:
             End with a short list: each finding, and whether you fixed it or
             skipped it (and why).
 
-      - name: Commit and check the change
-        if: steps.check.outputs.go == 'true'
+      # Only tracked files' content changes go into the patch; anything else
+      # the agent touched (untracked files, .git) stays behind on this runner.
+      - name: Make the patch
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/patch"
+          git -c core.hooksPath=/dev/null diff --binary --no-ext-diff HEAD > "$RUNNER_TEMP/patch/fix.patch"
+          git -c core.hooksPath=/dev/null diff --no-ext-diff --stat HEAD
+          [ -s "$RUNNER_TEMP/patch/fix.patch" ] || echo "::notice::The agent changed nothing."
+
+      - name: Hand on the patch
+        uses: actions/upload-artifact@v7
+        with:
+          name: patch
+          path: ${{ runner.temp }}/patch/fix.patch
+          retention-days: 3
+          if-no-files-found: ignore
+
+  push:
+    needs: [check, fix]
+    if: needs.check.outputs.go == 'true' && needs.fix.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      BRANCH: ${{ needs.check.outputs.branch }}
+    steps:
+      - name: Check out the PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.head_sha }}
+          persist-credentials: false
+
+      - name: Get the review and the patch
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/in
+
+      - name: Check the patch and commit it
         id: commit
         run: |
           set -euo pipefail
-          git add -A
-          if git diff --cached --quiet; then
+          git config core.hooksPath /dev/null
+          patch="$RUNNER_TEMP/in/patch/fix.patch"
+          if [ ! -s "$patch" ]; then
             echo "::notice::The agent changed nothing; nothing to push."
             exit 0
           fi
-          bad="$(git diff --cached --name-only | grep -vxF -f "$RUNNER_TEMP/allowed.txt" || true)"
+
+          # Allowed files: each backtick-quoted token in the review, with any
+          # `:line` suffix removed, that is a tracked regular file in this
+          # fresh tree. No absolute paths, no `..`, nothing under `.git` or
+          # `.github`, and no symlinks.
+          # shellcheck disable=SC2016 # the backticks are literal in the pattern
+          grep -oE '`[^` ]+`' "$RUNNER_TEMP/in/review/review.md" | tr -d '`' \
+            | sed -E 's/:[0-9]+(-[0-9]+)?$//' | sort -u > "$RUNNER_TEMP/named.txt" || true
+          : > "$RUNNER_TEMP/allowed.txt"
+          while IFS= read -r f; do
+            case "$f" in /* | *..* | .git/* | .github/*) continue ;; esac
+            { [ -f "$f" ] && [ ! -L "$f" ]; } || continue
+            git ls-files --error-unmatch -- "$f" >/dev/null 2>&1 || continue
+            printf '%s\n' "$f" >> "$RUNNER_TEMP/allowed.txt"
+          done < "$RUNNER_TEMP/named.txt"
+          echo "Files the findings name:"
+          sed 's/^/  /' "$RUNNER_TEMP/allowed.txt"
+
+          # Plain content edits only: no file created, deleted, renamed,
+          # copied, or given a new mode (a symlink is a mode).
+          git apply --check "$patch"
+          bad="$(git apply --summary "$patch" | grep -E '^ (create|delete|rename|copy|mode change)' || true)"
           if [ -n "$bad" ]; then
-            echo "::error::The agent changed files that no finding names, so nothing is pushed:"
+            echo "::error::The patch creates, deletes, renames or changes the mode of a file, so nothing is pushed:"
             printf '%s\n' "$bad" | sed 's/^/  /'
             exit 1
           fi
+          changed="$(git apply --numstat "$patch" | cut -f3-)"
+          outside="$(printf '%s\n' "$changed" | grep -vxF -f "$RUNNER_TEMP/allowed.txt" || true)"
+          if [ -n "$outside" ]; then
+            echo "::error::The patch changes files that no finding names, so nothing is pushed:"
+            printf '%s\n' "$outside" | sed 's/^/  /'
+            exit 1
+          fi
+
+          git apply --index "$patch"
           git diff --cached --stat
           git -c user.name="scadbuddy-ci" -c user.email="ci@scadbuddy.invalid" \
             commit -q -m "fix(review): apply the review's fixes for ${HEAD_SHA:0:7}" \
@@ -201,13 +281,15 @@ jobs:
         if: steps.commit.outputs.sha != ''
         env:
           PUSH_TOKEN: ${{ steps.push-token.outputs.token }}
-          BRANCH: ${{ steps.check.outputs.branch }}
           SHA: ${{ steps.commit.outputs.sha }}
         run: |
           set -euo pipefail
           # Pushed as a fast-forward of the reviewed head. If the branch moved
           # while the agent worked, the push is refused, and the new head gets
-          # its own review.
-          git -c "http.https://github.com/.extraheader=" \
-            push "https://x-access-token:${PUSH_TOKEN}@github.com/${REPO}.git" "${SHA}:refs/heads/${BRANCH}"
+          # its own review. The token goes in a header, not the URL.
+          auth="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c core.hooksPath=/dev/null \
+            -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            push "https://github.com/${REPO}.git" "${SHA}:refs/heads/${BRANCH}"
           echo "::notice::Pushed ${SHA} to ${BRANCH}; CI and a new review run on it."
