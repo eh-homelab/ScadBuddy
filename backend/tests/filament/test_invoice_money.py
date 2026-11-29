@@ -1,4 +1,8 @@
+import json
+import os
 from decimal import Decimal as Dec
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -102,3 +106,143 @@ def test_leftover_goes_by_remainder_not_index() -> None:
 
 def test_reconcile_tolerance_is_five_cents() -> None:
     assert Dec("0.05") == RECONCILE_TOLERANCE
+
+
+# Go core's copy of these rules (`tools/go/core/internal/inventory/money`, #9006) reads
+# these cases with the answers that `invoice_money.py` gives. With
+# `UPDATE_GO_MONEY_CASES=1`, `test_write_go_cases` writes the file again; without it, the
+# test checks that the file holds what these functions give.
+GO_CASES = (
+    Path(__file__).resolve().parents[3]
+    / "tools/go/core/internal/inventory/money/testdata/cases.json"
+)
+
+SPREAD_CASES: list[tuple[str, list[str]]] = [
+    ("5.00", ["10", "10", "10"]),
+    ("0.01", ["1", "1", "1"]),
+    ("4.50", ["9"]),
+    ("3", ["0", "30"]),
+    ("3", ["0", "0"]),
+    ("0.0002", ["1", "2"]),
+    ("0.0001", ["1", "2"]),
+    ("0.0003", ["1", "1", "1", "1"]),
+    ("1", ["1", "1", "1", "1", "1", "1", "1"]),
+    ("10.00005", ["2", "3"]),
+    ("0", ["1", "2"]),
+    ("7", []),
+    ("-1", ["1"]),
+]
+
+TAX_CASES: list[tuple[list[str], list[str | None], str]] = [
+    (["40", "60"], [None, None], "7"),
+    (["20", "30"], ["1.40", "2.10"], "0"),
+    (["20", "30"], ["1.40", "2.10"], "5"),
+    (["20", "30"], ["1", None], "0"),
+    (["20", "30"], [None, None], "0"),
+    (["40"], [None], "2.90"),
+    (["400"], [None], "29"),
+    (["120"], [None], "10"),
+    (["12.99", "24.50", "7.25"], [None, None, None], "3.71"),
+    (["0", "0"], [None, None], "1"),
+    (["0", "0"], [None, None], "0"),
+]
+
+ALLOCATE_CASES: list[tuple[list[str], str]] = [
+    (["30", "70"], "10"),
+    (["10", "10", "10"], "5.00"),
+    (["0", "0"], "3"),
+    (["19.99", "0.01"], "4.99"),
+    (["12.5"], "0"),
+    (["10", "20"], "-1"),
+]
+
+PACK_CASES: list[tuple[str, int, int]] = [
+    ("60", 3, 2),
+    ("10", 3, 1),
+    ("20.00005", 1, 1),
+    ("7", 6, 4),
+]
+
+DIFFERENCE_CASES: list[tuple[str, list[str], str]] = [
+    ("110", ["30", "70"], "10"),
+    ("110.04", ["30", "70"], "10"),
+    ("100", ["30", "70"], "10"),
+    ("0", [], "0"),
+]
+
+
+def _decs(values: list[str]) -> list[Dec]:
+    return [Dec(v) for v in values]
+
+
+def _strs(values: list[Dec]) -> list[str]:
+    return [str(v) for v in values]
+
+
+def _spread_case(total: str, weights: list[str]) -> dict[str, Any]:
+    case: dict[str, Any] = {"total": total, "weights": weights}
+    try:
+        case["shares"] = _strs(spread(Dec(total), _decs(weights)))
+    except InvoiceMathError:
+        case["error"] = "invoice_math"
+    return case
+
+
+def _tax_case(subtotals: list[str], given: list[str | None], tax: str) -> dict[str, Any]:
+    case: dict[str, Any] = {"subtotals": subtotals, "given": given, "tax": tax}
+    try:
+        taxes, basis = tax_per_line(
+            _decs(subtotals), [None if g is None else Dec(g) for g in given], Dec(tax)
+        )
+    except MixedLineTaxError:
+        case["error"] = "mixed_line_tax"
+    except InvoiceMathError:
+        case["error"] = "invoice_math"
+    else:
+        case["taxes"] = _strs(taxes)
+        case["basis"] = basis
+    return case
+
+
+def _allocate_case(totals: list[str], shipping: str) -> dict[str, Any]:
+    case: dict[str, Any] = {"totals": totals, "shipping": shipping}
+    try:
+        case["allocated"] = _strs(allocate(_decs(totals), Dec(shipping)))
+    except InvoiceMathError:
+        case["error"] = "invoice_math"
+    return case
+
+
+def _go_cases() -> dict[str, Any]:
+    return {
+        "tolerance": str(RECONCILE_TOLERANCE),
+        "spread": [_spread_case(t, w) for t, w in SPREAD_CASES],
+        "tax_per_line": [_tax_case(s, g, t) for s, g, t in TAX_CASES],
+        "allocate": [_allocate_case(t, s) for t, s in ALLOCATE_CASES],
+        "price_per_pack": [
+            {
+                "line_total": t,
+                "quantity": str(q),
+                "pack_size": str(p),
+                "price": str(price_per_pack(Dec(t), q, p)),
+            }
+            for t, q, p in PACK_CASES
+        ],
+        "difference": [
+            {
+                "total": t,
+                "totals": lines,
+                "shipping": s,
+                "difference": str(difference(Dec(t), _decs(lines), Dec(s))),
+            }
+            for t, lines, s in DIFFERENCE_CASES
+        ],
+    }
+
+
+def test_write_go_cases() -> None:
+    text = json.dumps(_go_cases(), indent=2) + "\n"
+    if os.environ.get("UPDATE_GO_MONEY_CASES"):
+        GO_CASES.parent.mkdir(parents=True, exist_ok=True)
+        GO_CASES.write_text(text, encoding="utf-8")
+    assert GO_CASES.read_text(encoding="utf-8") == text
