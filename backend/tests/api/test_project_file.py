@@ -17,7 +17,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
-from scadbuddy.bambuddy import commits, project_file
+from scadbuddy.bambuddy import commits, project_file, send
 from scadbuddy.bambuddy.project_file import STEM_MAX_UTF16_UNITS, project_stem
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.render.schema import ParamValue
@@ -25,7 +25,7 @@ from tests.api.conftest import set_fake_env
 from tests.api.test_internal_outputs import state
 from tests.api.test_print_filaments import queue_route, slice_routes
 from tests.api.test_print_run_choices import _uploaded_colours, run_print, run_request, run_routes
-from tests.api.test_send import BASE, configure, make_output
+from tests.api.test_send import BASE, annotate_route, configure, make_output
 from tests.support.operations import press
 from tests.support.printers import linked_printer
 
@@ -147,6 +147,71 @@ def test_generate_with_a_project_uploads_once_into_its_folder(
     # The name is the one the existence read returned, not the one uploaded.
     assert again["filename"] == "renamed-in-bambuddy.3mf"
     assert uploaded.call_count == 1
+
+
+@respx.mock
+def test_a_filing_that_stopped_before_its_edit_link_attaches_it_when_tried_again(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8473: a run that recorded the upload and stopped before the edit link leaves a
+    file the next attempt finds reused (``created: false``); that attempt attaches the
+    missing link, and uploads nothing twice."""
+    configure(client, public_url="https://scad.test/")
+    output_id = make_output(client, model)
+    project_folder_routes()
+    uploaded = uploads(41)
+    annotate = annotate_route()
+    attach = send.attach_edit_link
+    calls = 0
+
+    async def stopped_first(*args: Any, **kwargs: Any) -> str | None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("the worker stopped before the edit link")
+        return await attach(*args, **kwargs)
+
+    monkeypatch.setattr(project_file, "attach_edit_link", stopped_first)
+    filed = file_into_project(client, output_id)
+
+    assert filed.status_code == 200, filed.text
+    assert calls == 2
+    edit_url = f"https://scad.test/edit/{output_id}"
+    body = filed.json()
+    assert (body["library_file_id"], body["created"], body["edit_url"]) == (41, False, edit_url)
+    assert uploaded.call_count == 1
+    assert annotate.call_count == 1
+    assert json.loads(annotate.calls.last.request.content) == {
+        "notes": f"Edit in ScadBuddy: {edit_url}"
+    }
+
+
+@respx.mock
+def test_a_reused_file_keeps_the_edit_link_it_carries(client: TestClient, model: str) -> None:
+    """#2476, #8473: a reused file that carries an edit link (another output's of the
+    same bytes) keeps it; nothing is written to it."""
+    configure(client, public_url="https://scad.test/")
+    first_id = named_output(client, model)
+    second_id = named_output(client, model)
+    project_folder_routes()
+    uploads(41)
+    annotate = annotate_route()
+
+    assert file_into_project(client, first_id).status_code == 200
+    respx.get(f"{API}/library/files/41").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "id": 41,
+                "filename": "file-41.3mf",
+                "notes": f"Edit in ScadBuddy: https://scad.test/edit/{first_id}",
+            },
+        )
+    )
+    second = file_into_project(client, second_id).json()
+
+    assert (second["library_file_id"], second["created"], second["edit_url"]) == (41, False, None)
+    assert annotate.call_count == 1
 
 
 @respx.mock
