@@ -144,6 +144,40 @@ func TestUnknownMachineRegistersAgain(t *testing.T) {
 	}
 }
 
+// #8804: core refuses the machine on the re-register path. That 422 is the machine's, so the
+// session is not held back as refused: the scan stops, and the next one registers the machine
+// and sends the session.
+func TestARefusedReRegisterIsNotTheSessionsRefusal(t *testing.T) {
+	reg := &fakeRegistry{}
+	c := &clock{time.Unix(1_800_000_000, 0)}
+	r := newReporter(reg, c)
+	var refused int
+	r.logRefused = func(string, error) { refused++ }
+	_ = r.Report(context.Background(), rows("busy"))
+	reg.take()
+
+	machine := &registry.ProblemError{Status: 422, Detail: "hostname too long"}
+	reg.sessionErr = []error{registry.ErrUnknownMachine}
+	reg.machineErr = []error{machine}
+	if err := r.Report(context.Background(), rows("idle")); !errors.Is(err, machine) {
+		t.Fatalf("err %v, want the machine's refusal", err)
+	}
+	if got := reg.take(); len(got) != 2 || got[0].kind != "session" || got[1].kind != "machine" {
+		t.Fatalf("%+v, want session then machine", got)
+	}
+	if len(r.refused) != 0 || refused != 0 {
+		t.Fatalf("refused %v (logged %d), want the session not held back", r.refused, refused)
+	}
+
+	if err := r.Report(context.Background(), rows("idle")); err != nil {
+		t.Fatal(err)
+	}
+	got := reg.take()
+	if len(got) != 2 || got[0].kind != "machine" || got[1].kind != "session" || got[1].status != "idle" {
+		t.Fatalf("%+v, want machine then the idle session", got)
+	}
+}
+
 func TestRouteMissingBacksOff(t *testing.T) {
 	reg := &fakeRegistry{machineErr: []error{registry.ErrRouteMissing, registry.ErrRouteMissing}}
 	c := &clock{time.Unix(1_800_000_000, 0)}
