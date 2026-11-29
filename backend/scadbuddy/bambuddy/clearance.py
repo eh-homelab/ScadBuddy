@@ -40,6 +40,7 @@ from scadbuddy.render.bambu3mf import (
     PRODUCTION_NS,
     ROOT_MODEL_NAME,
     ArchiveTooLargeError,
+    PaintCodeTooLongError,
     ParsedModel,
     TooManyTrianglesError,
     _read_capped,
@@ -136,6 +137,7 @@ class _Bounds:
         self.visits = budget.max_visits
         self.triangles = budget.limit("max_triangles")
         self.bytes = budget.model_bytes()
+        self.code_digits = budget.max_paint_code_digits
 
     def model(self, path: str) -> ParsedModel:
         """Model file ``path``, parsed once, against the budget."""
@@ -153,6 +155,7 @@ class _Bounds:
                 cap,
                 max_triangles=self.triangles,
                 max_vertices=None if self.triangles is None else 3 * self.triangles,
+                max_code_digits=self.code_digits,
             )
             stored = sum(len(arrays.faces) for arrays in model.meshes.values())
             inflated = self.archive.getinfo(path).file_size
@@ -292,7 +295,12 @@ def placed_objects_by_plate(
     """
     try:
         return _placed_by_plate(payload, plates, budget or ReadBudget())
-    except (_OverBudgetError, TooManyTrianglesError, ArchiveTooLargeError) as error:
+    except (
+        _OverBudgetError,
+        TooManyTrianglesError,
+        ArchiveTooLargeError,
+        PaintCodeTooLongError,
+    ) as error:
         raise ValueError(f"the 3MF is past the read budget: {error}") from error
     except KeyError as error:
         raise ValueError(f"the 3MF names a file it does not hold: {error}") from error

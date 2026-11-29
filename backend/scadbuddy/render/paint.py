@@ -32,8 +32,10 @@ from scadbuddy.core.config import READ_MAX_PAINT_CODE_DIGITS_CEILING
 #: (`core/config.py` `READ_MAX_PAINT_CODE_DIGITS_CEILING`). A read of a library 3MF
 #: refuses a shorter code past its own budget, `read_max_paint_code_digits`
 #: (`render/read_budget.py`). A triangle's code grows with how finely its painting split
-#: it. Bounded because the archive's size cap bounds a code's bytes, not what decoding it
-#: costs: each digit becomes four bits here.
+#: it: the longest in a real two-colour Bambu Studio project (Bambuddy library file 688,
+#: 13,873 painted faces) is 84, in a finely painted figure (native library file
+#: 1000001853) 6,280. Bounded because the archive's size cap bounds a code's bytes, not
+#: what decoding it costs: each digit becomes four bits here.
 MAX_CODE_DIGITS = READ_MAX_PAINT_CODE_DIGITS_CEILING
 #: The highest extruder a code is read or written with: far past any printer's filament
 #: count, and it bounds how long a hostile leaf's run of ``1111`` groups may be.
