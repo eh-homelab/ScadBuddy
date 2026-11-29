@@ -1,13 +1,15 @@
 // Package report sends the registry rows that changed since they were last sent, and every
 // live row again after the refresh interval, so core's last_seen stays fresh. A row of an
 // ended session (#8612) is sent once, and again only when it changes, at most endedPerScan
-// a scan after the live ones, so a machine's history reaches core without a burst.
+// a scan after the live ones, so a machine's history reaches core without a burst. A row
+// core refused with 422, live or ended, is not sent again until it changes.
 package report
 
 import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -23,6 +25,13 @@ type Registry interface {
 type sent struct {
 	row discover.Row
 	at  time.Time
+}
+
+// refusal is a row core refused with 422, and why. Sending the same row again would only be
+// refused again, so it waits until the row changes.
+type refusal struct {
+	row    discover.Row
+	reason error
 }
 
 // Result counts one Report's live sessions, its ended sessions (#8612) and its registry
@@ -45,9 +54,11 @@ type Reporter struct {
 	failedAt map[string]time.Time
 	// endedPerScan caps the ended rows sent in one scan.
 	endedPerScan int
-	missing      bool // a route-missing 404 was logged and nothing succeeded since
+	refused      map[string]refusal // by session: a row core refused with 422
+	missing      bool               // a route-missing 404 was logged and nothing succeeded since
 
 	logRouteMissing func()
+	logRefused      func(session string, reason error)
 	// Last is the last Report's counts.
 	Last Result
 }
@@ -58,16 +69,21 @@ const DefaultEndedPerScan = 20
 // New is a Reporter of machine's rows to reg.
 func New(reg Registry, machine discover.Machine, refresh time.Duration) *Reporter {
 	return &Reporter{reg: reg, machine: machine, refresh: refresh, now: time.Now, rows: map[string]sent{},
-		failedAt: map[string]time.Time{}, endedPerScan: DefaultEndedPerScan,
+		failedAt: map[string]time.Time{}, endedPerScan: DefaultEndedPerScan, refused: map[string]refusal{},
 		logRouteMissing: func() {
 			slog.Warn("fleetd: core answered 404 with no reason, so it has no registry route yet (an older core during a rollout?); trying again at each scan")
+		},
+		logRefused: func(session string, reason error) {
+			slog.Warn("fleetd: core refused a session's row; it is sent again only once the row changes",
+				"session", session, "err", reason)
 		}}
 }
 
 // Report sends the machine when due and each row that changed or is due. A route-missing
 // 404 stops the scan: the rows not sent are tried again at the next one, and it is logged
 // once until a send succeeds. An unknown-machine 404 registers the machine and sends the row
-// once more. Other failures are logged and the row is tried again at the next scan.
+// once more. A row core refuses with 422 is logged once and not sent again until it changes.
+// Other failures are logged and the row is tried again at the next scan.
 func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 	now := r.now()
 	r.Last = Result{}
@@ -88,6 +104,9 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 	ended := 0
 	for _, row := range rows {
 		live[row.SessionID] = true
+		if f, ok := r.refused[row.SessionID]; ok && f.row == row {
+			continue
+		}
 		s, ok := r.rows[row.SessionID]
 		if row.Live {
 			if ok && s.row == row && now.Sub(s.at) < r.refresh {
@@ -114,6 +133,17 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 		if errors.Is(err, registry.ErrRouteMissing) {
 			return r.failed(err)
 		}
+		var problem *registry.ProblemError
+		if errors.As(err, &problem) && problem.Status == http.StatusUnprocessableEntity {
+			r.Last.Failed++
+			delete(r.rows, row.SessionID)
+			r.refused[row.SessionID] = refusal{row: row, reason: err}
+			r.logRefused(row.SessionID, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
 		if err != nil {
 			r.Last.Failed++
 			delete(r.rows, row.SessionID)
@@ -130,6 +160,7 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 		r.Last.Sent++
 		delete(r.failedAt, row.SessionID)
 		r.rows[row.SessionID] = sent{row: row, at: now}
+		delete(r.refused, row.SessionID)
 	}
 	// A session gone from the scan is forgotten, so it is sent whole if it comes back.
 	for id := range r.rows {
@@ -140,6 +171,11 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 	for id := range r.failedAt {
 		if !live[id] {
 			delete(r.failedAt, id)
+		}
+	}
+	for id := range r.refused {
+		if !live[id] {
+			delete(r.refused, id)
 		}
 	}
 	return firstErr

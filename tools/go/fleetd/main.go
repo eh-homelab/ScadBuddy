@@ -119,9 +119,9 @@ const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for th
   fleetd version
 
 run sends the machine and its live sessions every --interval and on each change in
-<config dir>/sessions: only the rows that changed, and all of them every --refresh. It
-also sends each ended session found under <config dir>/projects once. Uploads are off by
-default: only when core's setting fleet_session_files_upload is on at start, and
+<config dir>/sessions: only the rows that changed, and every live row every --refresh
+(except a row core refused with 422, which waits until it changes). It also sends each
+ended session found under <config dir>/projects once. Uploads are off by default: only when core's setting fleet_session_files_upload is on at start, and
 --no-upload is not given, it uploads every session's transcripts and files (uploads,
 pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
 they are kept in plain text: the live sessions' first, then the rest at --backfill-rate.
@@ -140,7 +140,7 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.StringVar(&cfg.API, "api", defaultAPI(), "ScadBuddy's API root, like https://host/api/v1 (default $FLEETD_API, else "+DefaultAPI+")")
 		set.StringVar(&cfg.TokenFile, "token-file", os.Getenv("FLEETD_TOKEN_FILE"), "a file holding a personal access token of scope fleet from ScadBuddy's Settings → Access tokens, read again for each request (default $FLEETD_TOKEN_FILE)")
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
-		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not")
+		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
 		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
 		set.StringVar(&cfg.TmpRoot, "tmp-root", discover.DefaultTmpRoot(), "Claude Code's temporary dir, which holds each session's scratchpad and task outputs")
 		set.BoolVar(&cfg.NoUpload, "no-upload", false, "upload no session files, whatever core's setting fleet_session_files_upload says")

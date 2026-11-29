@@ -81,7 +81,7 @@ fleetd version
 | `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`), nor to another proof, even when the old proof is dead (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned again, under a token or a new proof name, needs an admin to delete its old `fleet_machines` row (or it keeps its old proof file name). If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); ask an admin to delete the machine's row. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
-| `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. Default `5m`. |
+| `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
 | `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files are never capped. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
 | `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
@@ -102,14 +102,15 @@ fleetd version
    appears.
 3. For each live session it sends
    `PUT …/machines/{machine_id}/sessions/{session_id}`, but only when the row changed since
-   it was last sent. Every `--refresh` it sends the machine and every live row again.
+   it was last sent. Every `--refresh` it sends the machine and every live row again, except a
+   row core refused with 422, which waits until it changes.
 4. Once a minute a scan also reads every session under `<config dir>/projects` (#8612; about
    a second for some thousands of sessions on a WSL2 machine, measured 2026-11-28; the scans
    between read the live sessions only). A session whose process has ended is sent as
    `live: false`, with the cwd, version and branch of its transcript's first line that names
    a cwd, once, and again only when it changes; at most 20 such rows a scan, after the live
    ones. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
-   live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again. A transcript's
+   live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again; one refused with 422 waits until it changes. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
    `continued_in_session_id`.
 5. Beside the scans, when uploads are on (see "Uploads are off by default"), it uploads each
@@ -138,6 +139,8 @@ Core's answers:
   older core pod answers so during a rollout. fleetd stops that scan, logs it once, and
   tries again at the next scan.
 - **404 `unknown-machine`**: fleetd registers the machine again, then sends the row again.
+- **422 on a session's row**: core refuses the row as it is. fleetd logs it once and does
+  not send that row again until the row changes (or the session goes and comes back).
 - **Any other failure**: fleetd logs it and sends the row again at the next scan.
 
 `fleetd scan` prints the same machine and rows, ended ones included, as JSON and exits. It
@@ -241,7 +244,9 @@ once. An empty file is not uploaded.
   as `git@`), which core requires and which holds no password. A remote in another form,
   or with a password in the scp-like form, is not sent.
 - A value that core would refuse (a control character, too long) is left out of the row,
-  so one odd field does not lose the whole row.
+  so one odd field does not lose the whole row. `testdata/registry-vectors.json` holds
+  values core takes and values it refuses; core's registry tests and fleetd's discover tests
+  both read it, so the two sets of limits cannot drift apart.
 
 ## Transcript events
 

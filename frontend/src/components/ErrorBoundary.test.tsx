@@ -103,4 +103,23 @@ describe('ErrorBoundary (#361)', () => {
     )
     expect(logged).not.toHaveBeenCalledWith('A component failed to render', expect.anything(), expect.anything())
   })
+
+  it('records every crash it catches in the traces, under its name (#8684)', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    state.throws = true
+    render(
+      <ErrorBoundary fallback={fallback} name="page">
+        <Flaky />
+      </ErrorBoundary>,
+    )
+    // No tracing SDK in the test: the failure is kept for it.
+    const kept = JSON.parse(sessionStorage.getItem('scadbuddy:frontend-failures') || '[]') as Array<{
+      name: string
+      attributes: Record<string, unknown>
+    }>
+    expect(kept.map((failure) => [failure.name, failure.attributes['scadbuddy.boundary']])).toEqual([
+      ['frontend.error_boundary', 'page'],
+    ])
+    sessionStorage.clear()
+  })
 })

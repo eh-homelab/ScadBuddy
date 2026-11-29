@@ -23,10 +23,11 @@ Queue names are settings (`scadbuddy/core/config.py:40`, `scadbuddy/core/setting
 | `library` | the API process (`scadbuddy/main.py:1899-1989`) | `Housekeeping`, `PreviewBackfill`, `Operation` (library kinds), `FlowTriggerFire`, `StoreMigration`, `LibraryCopy`, `SliceWorkflow`, `SpoolRefresh`, `StagedFile`, `PrepareListing`, `AttemptMedia` (`scadbuddy/main.py:1832-1842`), `FulfilOrderItem`, `RecostLot`, `MergePrinter` (the stock workflows, #6949 K1, `scadbuddy/workflows/order_stock.py`); also the activities `filament_preset_copy`, `filament_preset_edit` and `filament_preset_mirror_again` (#7204, `scadbuddy/filament/preset_writes.py`) and `filament_resolve_unknown_tray` (#7143, `scadbuddy/filament/unknown_resolve.py`), each the one step of a run of core's `LibraryRun` |
 | `filament-presets` | scadbuddy-core, the Go worker, when `SCADBUDDY_TEMPORAL_ADDRESS` is set and `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays` (`tools/go/core/main.go`; queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`) | `LibraryRun` (#7204, #8489, `tools/go/core/internal/libraryrun`; `FilamentPresetWrite` until #8489): one run per preset write or unknown-tray resolve, started by core's routes; its one activity runs on `library`, one attempt, and the run closes when the route stops waiting |
 | `inventory` | scadbuddy-core, the Go worker (`tools/go/core/internal/inventory/activities`) | no workflow of its own: the 19 activities `inventory.<Name>`, started by the API as standalone activities (id `inventory.<Name>:<scoped key>`) and run as workflow steps of the stock workflows (activity id = the key, `scadbuddy/workflows/order_stock.py`) (#6949 K1) |
+| `devices` | scadbuddy-core, the Go worker, when `SCADBUDDY_TEMPORAL_ADDRESS` is set and `SCADBUDDY_CORE_AREAS` names `devices` (`tools/go/core/main.go`; queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`) | `DeviceRetention` (#8251, `tools/go/core/internal/devices/retention.go`): one run per tick of the Schedule `scadbuddy-device-retention-<queue>`, every hour, overlap `SKIP`; its one activity `devices.sweep_retention` deletes the device calls past `SCADBUDDY_DEVICE_CALL_RETENTION`, their reads and their `device_call` holds |
 | `projects` | projects worker, `--queue projects` (`scadbuddy/worker.py:1597`) | `ProjectWorkflow` (flow runs), `Operation` (flow kinds) (`scadbuddy/workflows/projects_worker.py:81-110`) |
 | `slicer` | the Rust slicer (`workers/rust/bins/scadbuddy-slicer/src/main.rs:103-107`) | activity `slice_plate` only (`workers/rust/crates/sb-slicer/src/activity.rs:22-23`) |
-| `profile-fetch` | profile-fetch worker, `python -m scadbuddy.profile_fetch` (`scadbuddy/profile_fetch/worker.py:92`) | `ProfileFetch`, started by the API per run (`scadbuddy/profile_fetch/workflow.py:126`); `TdfpSearch` and `TdfpCreate`, started by the API per 3DFP search or add and awaited (#7025, `scadbuddy/filament/tdfp.py`) |
-| `profile-fetch-search` | the same process, a second worker (`scadbuddy/profile_fetch/worker.py:102`) | no workflow: a `TdfpSearch`'s activity only, so a search never waits for a preset fetch's export (#7062, `workflow.search_queue`) |
+| `profile-fetch` | profile-fetch worker, `python -m scadbuddy.profile_fetch` (`scadbuddy/profile_fetch/worker.py:94`) | `ProfileFetch`, started by the API per run (`scadbuddy/profile_fetch/workflow.py:126`); `TdfpSearch` and `TdfpCreate`, started by the API per 3DFP search or add and awaited (#7025, `scadbuddy/filament/tdfp.py`) |
+| `profile-fetch-search` | the same process, a second worker (`scadbuddy/profile_fetch/worker.py:104`) | no workflow: a `TdfpSearch`'s activity only, so a search never waits for a preset fetch's export (#7062, `workflow.search_queue`) |
 | `customer-files` | intake worker, `python -m scadbuddy.intake_worker` (`scadbuddy/intake_worker/worker.py:96`) | `CustomerFileCheck` (`scadbuddy/intake_worker/workflow.py:40`) |
 | `agent-sessions`, `agent-tools` and per-replica `.<identity>` queues | the agent ([agent.md](agent.md#temporal)) | `AgentSession`, `ToolCall`, `BridgeCall`, `AgentOperation`, `BackgroundTask` |
 
@@ -40,8 +41,8 @@ Versioned deployments: `scadbuddy-library`, `scadbuddy-render`, `scadbuddy-proje
 build id (`scadbuddy/workflows/client.py:256-265`, `scadbuddy/worker.py:1543-1567`) and the
 agent's `scadbuddy-agent`. Unversioned: the API's in-process print worker in development
 (`scadbuddy/main.py:1703-1791`), the slicer
-(`workers/rust/bins/scadbuddy-slicer/src/lib.rs:1-2`) and core's `inventory` and
-`filament-presets` workers (`tools/go/core/main.go`). A `LibraryRun` run is not
+(`workers/rust/bins/scadbuddy-slicer/src/lib.rs:1-2`) and core's `inventory`,
+`filament-presets` and `devices` workers (`tools/go/core/main.go`). A `LibraryRun` run is not
 versioned either, so the activity task it puts on the versioned `library` queue carries no
 version (`tools/go/core/README.md`, "The preset writes").
 

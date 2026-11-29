@@ -98,12 +98,122 @@ async def test_login_signs_the_service_in_once(service: Service) -> None:
     assert service.site.ensured == [30173]
 
 
-async def test_closing_the_remote_closes_the_browser(service: Service) -> None:
+async def test_closing_the_remote_keeps_the_browser(service: Service) -> None:
+    """#8712: a worker's client closes only its own connection. With three browser pods
+    behind one Service, a ``DELETE /session`` would close whichever browser it reached, which
+    another worker's export may be using."""
+    seen: list[str] = []
+
+    async def record(request: httpx.Request) -> None:
+        seen.append(request.method)
+
     async with RemoteSite(service.url, TOKEN) as remote:
+        assert remote._client is not None
+        remote._client.event_hooks["request"].append(record)
         await remote.login()
+    assert seen == ["POST"]
+    assert service.site.closed == 0
+    await _with_remote(service.url, lambda remote: remote.login())
+    assert (service.site.opened, service.site.logins) == (1, 1)
+
+
+async def test_an_older_workers_delete_still_closes_the_browser(service: Service) -> None:
+    """A worker of the image before #8712 may still send ``DELETE /session`` during a roll:
+    the service still closes its browser, and the next step signs in again."""
+    await _with_remote(service.url, lambda remote: remote.login())
+    async with httpx.AsyncClient(base_url=service.url) as client:
+        answer = await client.delete("/session", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert answer.status_code == 200
     assert service.site.closed == 1
     await _with_remote(service.url, lambda remote: remote.login())
     assert (service.site.opened, service.site.logins) == (2, 2)
+
+
+@pytest.mark.parametrize("kind", ["browser", "timeout"])
+async def test_an_export_that_fails_fresh_closes_the_browser_on_the_service(kind: str) -> None:
+    """#8712 (R-7062-4 for every step): an export step failing ``browser`` or ``timeout``
+    closes the browser that ran it, on the service, under the lock; the next step signs in
+    again on a fresh one."""
+    site = FakeSite(fail=SiteError(kind, "the page hung"))  # type: ignore[arg-type]
+    async with Service(site) as running:
+        with pytest.raises(SiteError) as caught:
+            await _with_remote(running.url, lambda remote: remote.export(30173, "H2C", "0.4"))
+        assert caught.value.kind == kind
+        assert (site.opened, site.closed) == (1, 1)
+        site.fail = None
+        await _with_remote(running.url, lambda remote: remote.export(30173, "H2C", "0.4"))
+    assert (site.opened, site.logins) == (2, 2)
+
+
+async def test_an_export_that_fails_otherwise_keeps_the_browser() -> None:
+    """A bot check keeps the browser, and with it the check's cookie (Decision 63)."""
+    site = FakeSite(fail=SiteError("bot_check", "a check"))
+    async with Service(site) as running:
+        with pytest.raises(SiteError):
+            await _with_remote(running.url, lambda remote: remote.export(30173, "H2C", "0.4"))
+        assert (site.opened, site.closed) == (1, 0)
+
+
+class _RoundRobin(httpx.AsyncBaseTransport):
+    """A Service over several browser pods: each call goes to the next one, as
+    kube-proxy may send each new connection to any ready endpoint."""
+
+    def __init__(self, urls: list[str]) -> None:
+        self._pods = [httpx.AsyncHTTPTransport() for _ in urls]
+        self._urls = [httpx.URL(url) for url in urls]
+        self._next = 0
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        index = self._next % len(self._pods)
+        self._next += 1
+        target = self._urls[index]
+        request.url = request.url.copy_with(host=target.host, port=target.port)
+        return await self._pods[index].handle_async_request(request)
+
+    async def aclose(self) -> None:
+        for pod in self._pods:
+            await pod.aclose()
+
+
+async def test_an_exports_steps_run_on_any_browser_pod() -> None:
+    """#8712: one export's steps (sign-in, My Spools, one export per nozzle) each reach the
+    next of three browser pods. Each step signs in on its own pod and runs whole there, a
+    step's failure on one pod closes only that pod's browser, and the worker's exit closes
+    none."""
+    pods = [FakeSite(), FakeSite(), FakeSite()]
+    crud = FakeCrud()
+    async with Service(pods[0]) as a, Service(pods[1]) as b, Service(pods[2]) as c:
+        client = CrudClient(
+            "http://api.example",
+            "profile-fetch",
+            ServiceAuth(Source()),
+            transport=httpx.MockTransport(crud),
+        )
+        transport = _RoundRobin([a.url, b.url, c.url])
+        sites = SiteHolder(lambda: RemoteSite(a.url, TOKEN, transport=transport))
+        try:
+            report = await ActivityEnvironment().run(
+                ProfileFetchActivities(client, sites).export, ASK
+            )
+            # POST /session on a, My Spools on b, then 0.2 on c, 0.4 on a, 0.6 on b, 0.8 on c.
+            assert report.exported == 4 and report.failures == []
+            assert [p.logins for p in pods] == [1, 1, 1]
+            assert [p.ensured for p in pods] == [[], [30173], []]
+            assert [[n for _, _, n in p.exports] for p in pods] == [
+                ["0.4"],
+                ["0.6"],
+                ["0.2", "0.8"],
+            ]
+            # The next step reaches a, where it fails `browser`: a's browser alone closes.
+            pods[0].fail = SiteError("browser", "the page crashed")
+            site = await sites.get()
+            with pytest.raises(SiteError):
+                await site.export(30173, "H2C", "0.4")
+        finally:
+            await sites.aclose()
+            await client.aclose()
+        assert [p.closed for p in pods] == [1, 0, 0]
+    assert len(crud.puts) == 4
 
 
 async def test_an_export_answers_the_files_bytes(service: Service) -> None:

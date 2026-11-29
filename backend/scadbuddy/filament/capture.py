@@ -17,7 +17,8 @@ A report that does not show an AMS unit says nothing of its trays, so they are l
 (a delta report, a printer mid-reconnect). A tray the report shows loading or
 scanning (the SPOOL bit, not STEADY) is no news either. A tray the report shows empty, in
 a unit it shows, is unloaded. A tray with no material whose presence bit and state say a
-spool is loaded is not empty (`bambuddy/trays.py` `untyped_trays`, #8661). The AMS's
+spool is loaded is not empty (`bambuddy/trays.py` `untyped_trays`, #8661), with an RFID
+key or not: a spool bound to its tag holds it (#8669). The AMS's
 ``remain`` is a reading only for a tray with RFID keys that sent it (`bambuddy/trays.py`
 `seen_trays`), and one only when it moved since the spool's last reading: a report
 arrives about once a second, and the ledger's ``refresh_derived`` fast path
@@ -47,9 +48,9 @@ from scadbuddy.bambuddy.models import PrinterStatus
 from scadbuddy.bambuddy.trays import (
     EXTERNAL,
     loading_trays,
+    occupied_trays,
     place_label,
     seen_trays,
-    untyped_trays,
 )
 from scadbuddy.filament import ledger, prints, tags
 from scadbuddy.filament import models as m
@@ -177,13 +178,6 @@ def _status(row: PrinterRow, report: Mapping[str, Any], at: datetime) -> Printer
     )
 
 
-def _loaded(status: PrinterStatus) -> list[SeenTray]:
-    """The trays capture reads as loaded: `seen_trays`, and the trays with a spool that no
-    one set a type for (`untyped_trays`, #8661). A spool linked to an untyped tray stays in
-    it, and an untyped tray that no spool holds is an unknown tray."""
-    return [*seen_trays(status), *untyped_trays(status)]
-
-
 def touched(
     conn: Conn,
     printer_id: str,
@@ -207,7 +201,7 @@ def touched(
     }
     row = PrinterStore.read_on(conn, printer_id)
     if row is not None:
-        for seen in _loaded(_status(row, report, seen_at)):
+        for seen in occupied_trays(_status(row, report, seen_at)):
             holder, _ = FilamentInventory.holder_on(conn, UUID(printer_id), seen)
             if holder is not None:
                 found.add(holder)
@@ -422,7 +416,7 @@ def reconcile(
         return CaptureResult()
     printer = UUID(printer_id)
     status = _status(row, report, seen_at)
-    filled = {(t.ams_id, t.tray_id): t for t in _loaded(status)}
+    filled = {(t.ams_id, t.tray_id): t for t in occupied_trays(status)}
     loading = loading_trays(status)
     places, current, _ = _holders(conn, printer_id)
     LocationStore.hang_orphans_on(conn, printer)
@@ -507,7 +501,8 @@ def _spool_from_tag(
     printing: bool,
     job: str | None,
 ) -> UUID:
-    """Make a spool for a tray with an RFID key that no spool holds (#7143), place it in
+    """Make a spool for a tray with an RFID key and a material that no spool holds (#7143;
+    `note_unknown` gives a tray with no material a row instead, #8669), place it in
     the tray and clear the tray's row. The caller runs this in a savepoint. `_TrayBusyError`
     when the tray's lock or its tag's row lock is not free. When a spool holds the tray by
     now, that spool is returned and nothing is made."""
@@ -589,10 +584,13 @@ def note_unknown(
     conn: Conn, printer_id: str, report: Mapping[str, Any], seen_at: datetime, *, actor: str
 ) -> UnknownTrayResult:
     """Record the trays the report shows loaded that no spool holds (#7143), on ``conn``'s
-    transaction. A tray with an RFID key gets a spool at once (`_spool_from_tag`). An
-    untagged tray gets a row in ``filament_unknown_trays`` (`note_on`) and a place; the
-    owner is asked about it. That includes a tray with no material that the report shows
-    loaded (`untyped_trays`, #8661): its row has material ``""``. A tray that is empty, or
+    transaction. A tray with an RFID key and a material gets a spool at once
+    (`_spool_from_tag`). An untagged tray gets a row in ``filament_unknown_trays``
+    (`note_on`) and a place; the owner is asked about it. That includes a tray with no
+    material that the report shows loaded (`untyped_trays`, #8661): its row has material
+    ``""``. Such a tray with an RFID key that no spool holds gets a row too, with its keys
+    (#8669): a spool made from it would have no material. When a later report shows its
+    type, that report makes the spool and clears the row. A tray that is empty, or
     that a spool holds, loses its row. A tray the report shows loading is left alone, and
     so is one whose lock is busy: the next report looks again. The external holders get no
     row. Trays of a unit the report does not show are left alone, as `reconcile` leaves
@@ -602,7 +600,7 @@ def note_unknown(
         return UnknownTrayResult()
     printer = UUID(printer_id)
     status = _status(row, report, seen_at)
-    filled = {(t.ams_id, t.tray_id): t for t in _loaded(status)}
+    filled = {(t.ams_id, t.tray_id): t for t in occupied_trays(status)}
     loading = loading_trays(status)
     places, _, _ = _holders(conn, printer_id)
     units = {unit.id for unit in status.ams}
@@ -627,7 +625,8 @@ def note_unknown(
             if try_tray_lock(conn, printer, ams_id, tray_id):
                 result += UnknownTrayResult(cleared=int(clear_on(conn, printer, ams_id, tray_id)))
             continue
-        if seen.tray_uuid is not None or seen.tag_uid is not None:
+        # A tray with a key but no type gets a row, never a spool with no material (#8669).
+        if seen.material and (seen.tray_uuid is not None or seen.tag_uid is not None):
             try:
                 with conn.transaction():
                     _spool_from_tag(

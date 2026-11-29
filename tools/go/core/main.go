@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -40,6 +41,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
@@ -148,6 +150,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := devices.CheckEnv(lookupEnv); err != nil {
 		return err
 	}
+	retention, err := devices.RetentionFromEnv(lookupEnv)
+	if err != nil {
+		return err
+	}
 	trusted, err := front.ParseNetworks(env("SCADBUDDY_CORE_TRUSTED_PROXIES"))
 	if err != nil {
 		return fmt.Errorf("SCADBUDDY_CORE_TRUSTED_PROXIES: %w", err)
@@ -164,9 +170,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	// (plan ruling P22).
 	areas := env("SCADBUDDY_CORE_AREAS")
 	libraryAreas := namesArea(areas, filamentpresets.Area) || namesArea(areas, unknowntrays.Area)
+	// The device calls' retention (#8251) is a Temporal activity: with the area devices and
+	// Temporal's address, core runs the devices worker and keeps its Schedule.
+	devicesArea := namesArea(areas, devices.Area)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || libraryAreas) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
 			return err
@@ -209,7 +218,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return err
 		}
 		defer temporalClient.Close()
-		callers = map[string]areaRoutes{inventory.Caller: inventory.AreasWith(temporalx.Checker{Client: temporalClient})}
+		callers = maps.Clone(callerPackages)
+		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient})
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
@@ -291,6 +301,31 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			return w
 		}))
+	}
+	if devicesArea && temporal != nil {
+		sweep := &devices.CallRetention{Pool: pool, Keep: retention}
+		slog.Info("the device calls' retention runs", "retention", retention.String(), "queue", temporal.DevicesQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "devices", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.DevicesQueue, worker.Options{})
+			devices.RegisterRetention(w, sweep)
+			return w
+		}))
+		// The Schedule's keeper ends with ctx; the drain waits for it, so it never calls
+		// Temporal after the deferred temporalClient.Close.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			devices.KeepRetentionSchedule(ctx, temporalClient, temporal.DevicesQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if devicesArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
+			"so their uploads stay held")
 	}
 	return serve(ctx, servers, func(drain context.Context) {
 		for _, stop := range stopWorkers {
@@ -495,7 +530,10 @@ var areaPackages = []areaRoutes{
 
 // callerPackages are the packages whose areas are mounted for a caller of their own (the
 // key), not for the agent.
-var callerPackages = map[string]areaRoutes{inventory.Caller: inventory.Areas}
+var callerPackages = map[string]areaRoutes{
+	inventory.Caller:   inventory.Areas,
+	camerarelay.Caller: camerarelay.Areas,
+}
 
 // publicAreas is a package's public routes by area name, over the pool, with the KEKs.
 // newRouter serves each behind the one person-auth gate (internal/auth); an area may have

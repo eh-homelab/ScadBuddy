@@ -122,6 +122,12 @@ flowchart LR
   `filament_preset_mirror_again` or `filament_resolve_unknown_tray`. Without the address no
   worker starts, the reads serve, and each write answers 503 `writes_not_configured` (plan
   ruling P22).
+- **Devices worker (#8251).** With `SCADBUDDY_TEMPORAL_ADDRESS` set and the area `devices`
+  named, core also runs an unversioned Temporal worker on the task queue `devices`
+  (`SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`; `tools/go/core/internal/devices/retention.go`). It
+  runs the workflow `DeviceRetention` and its activity `devices.sweep_retention`, which the
+  Schedule `scadbuddy-device-retention-<queue>` starts every hour; core makes or updates that
+  Schedule at each start. Without the address the retention does not run, and core logs that.
 - **History subscriber.** `internal/history` writes the property and parameter history from
   the event stream (row `history` of `event_subscribers`). A payload it cannot store stops
   its cursor; the row's `stopped_seq` names that event, and the API's scrape exports it as
@@ -137,8 +143,8 @@ flowchart LR
   `SCADBUDDY_DATABASE_URL` (`scadbuddy/worker.py:1091-1094`) and refuses the `local` store
   (`scadbuddy/worker.py:222-256`). The S3 keys come from its
   CRUD settings route, which answers no Bambuddy key (#7882) (`scadbuddy/api/crud_render.py:199-220`).
-- **Zone.** Runs template Python and openscad; holds a 15-minute `crud.render` credential
-  and the store keys. See trust-boundaries, "Where untrusted code runs".
+- **Zone.** Runs template Python and openscad; holds a 15-minute credential (`crud.render`,
+  and `crud.blobs` for its uploads through core since #8584) and the store keys. See trust-boundaries, "Where untrusted code runs".
 
 ## Print worker
 
@@ -189,7 +195,7 @@ Fetches a new spool type's slicer presets per printer model and nozzle from
 ["Profile-fetch worker"](../../README.md#profile-fetch-worker-6625).
 
 - **Worker.** `python -m scadbuddy.profile_fetch` (`scadbuddy/profile_fetch/__main__.py:32`)
-  polls `profile-fetch` with the `ProfileFetch`, `TdfpSearch` and `TdfpCreate` workflows, one activity at a time, and `profile-fetch-search` for a search's activity alone, in a slot of its own (#7062, `scadbuddy/profile_fetch/worker.py:74-109`).
+  polls `profile-fetch` with the `ProfileFetch`, `TdfpSearch` and `TdfpCreate` workflows, one activity at a time, and `profile-fetch-search` for a search's activity alone, in a slot of its own (#7062, `scadbuddy/profile_fetch/worker.py:75-111`).
   It reads the API URL, a service proof and Temporal's address, reaches the API only as
   CRUD caller `profile-fetch` (area `runs`, `scadbuddy/api/crud_areas.py:250`), and calls the
   browser service over HTTP. It refuses a database secret, the KEK and the site login
@@ -198,6 +204,11 @@ Fetches a new spool type's slicer presets per printer model and nozzle from
   (`scadbuddy/profile_fetch/browser.py:364`) runs Chromium on the site and holds only the
   site login (`SCADBUDDY_TDFP_EMAIL`, `SCADBUDDY_TDFP_PASSWORD`). It refuses a service proof
   and a Temporal or API address (`scadbuddy/profile_fetch/settings.py:38`, `:96-102`).
+- **Replicas (#8712).** Three of each. Each browser pod signs in on its own and runs one
+  step at a time; the Service sends each call to any of them, since every step opens its own
+  page (`scadbuddy/profile_fetch/site.py` `_signed_in`). No worker sends `DELETE /session`;
+  a browser pod closes its own browser after a step that fails `browser` or `timeout`
+  (`scadbuddy/profile_fetch/browser.py` `_on_site`).
 - **Image.** `scadbuddy-profile-fetch`, Dockerfile stage `profile-fetch` (`Dockerfile:654`).
 
 ## Camera relay and recorders

@@ -58,7 +58,8 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   account uuid; since #8612 the ended sessions under `projects/` and each session's files),
   `internal/registry` (the client of core's `…/crud/fleet-rotator/machines` routes and the
   blob store's presigned PUT, a `fleet` PAT from `--token-file`, https only),
-  `internal/report` (changed rows only, the live ones all every 5 minutes),
+  `internal/report` (changed rows only, the live ones all every 5 minutes except a row core
+  refused with 422, which waits until it changes),
   `internal/upload` (transcripts in line-ended chunks past core's offset, whole files by
   SHA-256, the backfill capped), `internal/watch` (inotify), `internal/update` (auto-update
   from signed releases, #8588) and `internal/rotator` (transcript credential events and the

@@ -242,6 +242,13 @@ class InlineStarter:
         except ApplicationError as refused:
             raise WorkflowRefused(refused.details[0]) from None
 
+    async def astart_and_wait(
+        self, workflow: str, arg: Mapping[str, Any], *, id: str, wait: float | None = WAIT
+    ) -> Done | WorkflowAccepted:
+        """`start_and_wait` for a route on the event loop (#8795). The steps' own sync
+        writes must not block the loop, so they run as `start_and_wait` runs them."""
+        return await asyncio.to_thread(self.start_and_wait, workflow, arg, id=id, wait=wait)
+
     async def _run(self, workflow: str, arg: dict[str, Any], workflow_id: str) -> Any:
         if workflow == FULFIL_ORDER_ITEM:
             return await self._fulfil(arg, workflow_id)

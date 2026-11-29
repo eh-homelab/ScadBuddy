@@ -18,6 +18,7 @@ from pydantic import (
     Field,
     ValidationError,
     ValidatorFunctionWrapHandler,
+    field_serializer,
     field_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
@@ -43,7 +44,7 @@ def as_utc(value: None) -> None: ...
 def as_utc(value: datetime | None) -> datetime | None: ...
 def as_utc(value: datetime | None) -> datetime | None:
     """A Bambuddy time as an aware one: a naive time reads as UTC, which is what
-    Bambuddy writes (`Spool`)."""
+    Bambuddy writes (`BambuddyModel` applies it to every time field)."""
     if value is None or value.tzinfo is not None:
         return value
     return value.replace(tzinfo=UTC)
@@ -51,6 +52,27 @@ def as_utc(value: datetime | None) -> datetime | None:
 
 class BambuddyModel(BaseModel):
     model_config = ConfigDict(extra="ignore")
+
+    @field_validator("*")
+    @classmethod
+    def _naive_as_utc(cls, value: Any) -> Any:
+        """Every Bambuddy time is UTC but naive on the wire (an archive's ``started_at``
+        is ``2026-11-28T16:40:57.990768``, measured on prod 2026-11-28, #8654). It is
+        made aware here, once for every model, so every route that relays one sends
+        its zone, and a browser does not read it as local time."""
+        return as_utc(value) if isinstance(value, datetime) else value
+
+
+class BambuddyRequest(BambuddyModel):
+    """A body ScadBuddy sends to Bambuddy. Its times are read aware like any model's, and
+    go out naive UTC, as Bambuddy's columns store them (#8654): the mirror of the base
+    validator, so a request body added later with a time field sends it the same way."""
+
+    @field_serializer("*")
+    def _naive_utc_out(self, value: Any) -> Any:
+        if isinstance(value, datetime):
+            return value.astimezone(UTC).replace(tzinfo=None)
+        return value
 
 
 class PresetRef(BambuddyModel):
@@ -187,11 +209,6 @@ class MaintenanceHistoryEntry(BambuddyModel):
     performed_at: datetime
     hours_at_maintenance: float
     notes: str | None = None
-
-    @field_validator("performed_at")
-    @classmethod
-    def _utc(cls, value: datetime) -> datetime:
-        return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 class PrinterMaintenanceOverview(BambuddyModel):
@@ -853,7 +870,8 @@ class Folder(BambuddyModel):
     archive_id: int | None = None
     is_external: bool = False
     #: When a file in it last changed (Bambuddy's ``latest_activity_at``): the picker's
-    #: "modified" order (#3651). Naive, in UTC, as Bambuddy writes it.
+    #: "modified" order (#3651). Bambuddy sends it naive UTC; the model reads it as aware
+    #: UTC (`BambuddyModel`, #8654).
     latest_activity_at: datetime | None = None
     children: list[Folder] = Field(default_factory=list)
 
@@ -948,7 +966,8 @@ class LibraryListRow(BambuddyModel):
     thumbnail_path: str | None = None
     print_count: int = 0
     sliced_for_model: str | None = None
-    #: When it was added to the library; naive, and UTC like Bambuddy's other times.
+    #: When it was added to the library. Bambuddy sends it naive UTC; the model reads it
+    #: as aware UTC (`BambuddyModel`, #8654).
     created_at: datetime | None = None
     #: Indexed from an external folder: a delete cannot be undone (#2167).
     is_external: bool = False
@@ -1188,11 +1207,6 @@ class SpoolKProfile(BambuddyModel):
     setting_id: str | None = None
     created_at: datetime | None = None
 
-    @field_validator("created_at")
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
-
 
 class SpoolSupplier(BambuddyModel):
     """One of a spool's supplier links, as ``GET /inventory/spools`` nests it: Bambuddy's
@@ -1218,11 +1232,6 @@ class BbSupplier(BambuddyModel):
     note: str | None = None
     updated_at: datetime | None = None
 
-    @field_validator("updated_at")
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
-
 
 class BbLocation(BambuddyModel):
     """A row of ``GET /api/v1/inventory/locations``: Bambuddy's ``LocationResponse``
@@ -1232,11 +1241,6 @@ class BbLocation(BambuddyModel):
     name: str
     identifier: str | None = None
     updated_at: datetime | None = None
-
-    @field_validator("updated_at")
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
 
 
 class CatalogFilament(BambuddyModel):
@@ -1338,13 +1342,6 @@ class Spool(BambuddyModel):
     encode_time: datetime | None = None
     weight_used_baseline: float = 0.0
 
-    @field_validator(
-        "updated_at", "last_weighed_at", "last_dried_at", "archived_at", "created_at", "encode_time"
-    )
-    @classmethod
-    def _utc(cls, value: datetime | None) -> datetime | None:
-        return as_utc(value)
-
     @property
     def remaining_g(self) -> float:
         """What the label says minus what has been used, floored at zero."""
@@ -1370,11 +1367,6 @@ class SpoolUsage(BambuddyModel):
     percent_used: float | None = None
     status: str | None = None
     created_at: datetime
-
-    @field_validator("created_at")
-    @classmethod
-    def _utc(cls, value: datetime) -> datetime:
-        return as_utc(value)
 
 
 class AppMessageResult(BambuddyModel):
@@ -1646,8 +1638,8 @@ class Project(BambuddyModel):
     queue_count: int = 0
     total_items: int = 0
     completed_count: int = 0
-    #: Naive, in UTC, as Bambuddy writes it (#3651: a project with no folder yet sorts
-    #: by when it was made).
+    #: When it was made (#3651: a project with no folder yet sorts by it). Bambuddy sends
+    #: it naive UTC; the model reads it as aware UTC (`BambuddyModel`, #8654).
     created_at: datetime | None = None
 
 
@@ -1663,7 +1655,7 @@ class ProjectCreate(BambuddyModel):
     url: str | None = None
 
 
-class QueueItemCreate(BambuddyModel):
+class QueueItemCreate(BambuddyRequest):
     """``POST /api/v1/queue/`` — Bambuddy's ``PrintQueueItemCreate`` in full.
 
     Every default here is Bambuddy's own, so an unset field and an omitted one mean the
@@ -1685,6 +1677,7 @@ class QueueItemCreate(BambuddyModel):
     filament_overrides: list[dict[str, Any]] | None = None
     archive_id: int | None = None
     library_file_id: int | None = None
+    #: Sent naive UTC, as Bambuddy stores it (`BambuddyRequest`, #8654).
     scheduled_time: datetime | None = None
     require_previous_success: bool = False
     auto_off_after: bool = False

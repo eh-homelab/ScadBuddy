@@ -91,8 +91,10 @@ from scadbuddy.orders.lifecycle import (
     NewModelItem,
     NewRequestItem,
     OrderEdit,
+    Ready,
     ShipmentEdit,
     ShipmentInput,
+    StockCall,
     check_submitted,
     stale_attempt,
 )
@@ -3328,8 +3330,16 @@ def _scoped(by: Actor, key: str | None) -> str | None:
     return None if key is None else f"{by.kind}:{by.principal or ''}:{key}"
 
 
-def _stock_answer[T](answer: T | WorkflowAccepted) -> T | JSONResponse:
-    """A stock change's answer, or 202 with its workflow while it still runs."""
+async def _stock_write[T](
+    orders: OrdersComponent, prepare: Callable[[], StockCall[T] | Ready[T]]
+) -> T | JSONResponse:
+    """A stock change (`Lifecycle.stock`): ``prepare`` runs in a worker thread, and the wait
+    for its workflow on the event loop (#8795). Its answer, or 202 with its workflow while
+    it still runs; its refusal as a problem."""
+    try:
+        answer = await orders.lifecycle.stock(prepare)
+    except LifecycleError as error:
+        raise refused(error) from None
     if isinstance(answer, WorkflowAccepted):
         return accepted_response(answer)
     return answer
@@ -3372,8 +3382,9 @@ async def accept_fulfilment(
     # The workflow's id is the item key (`Lifecycle._parts_key`), so the header changes
     # nothing here: the same accept sent again attaches to its run.
     del idempotency_key
-    return _stock_answer(
-        await _run(lambda: orders.lifecycle.accept_fulfilment(order_id, item_id, fulfilment_id, by))
+    return await _stock_write(
+        orders,
+        lambda: orders.lifecycle.accept_fulfilment_call(order_id, item_id, fulfilment_id, by),
     )
 
 
@@ -3411,12 +3422,11 @@ async def fulfil_items(
 ) -> list[Fulfilment] | JSONResponse:
     check_path(order_id)
     by = current_actor()
-    return _stock_answer(
-        await _run(
-            lambda: orders.lifecycle.fulfil_items(
-                order_id, body.items, by, request_key=_scoped(by, idempotency_key)
-            )
-        )
+    return await _stock_write(
+        orders,
+        lambda: orders.lifecycle.fulfil_items_call(
+            order_id, body.items, by, request_key=_scoped(by, idempotency_key)
+        ),
     )
 
 
@@ -3457,11 +3467,11 @@ async def unfulfil_item(
     # The workflow's id is the item key, as for an accept.
     del idempotency_key
 
-    def unfulfil() -> OrderItem | WorkflowAccepted:
+    def unfulfil() -> StockCall[OrderItem]:
         allowed = settings.snapshot().runtime.orders_allow_unfulfil
-        return orders.lifecycle.unfulfil_item(order_id, item_id, by, allowed=allowed)
+        return orders.lifecycle.unfulfil_item_call(order_id, item_id, by, allowed=allowed)
 
-    return _stock_answer(await _run(unfulfil))
+    return await _stock_write(orders, unfulfil)
 
 
 # -- shipments (§6.3) --------------------------------------------------------------------------
