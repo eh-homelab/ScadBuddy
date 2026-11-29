@@ -229,7 +229,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   // #7167 — the spools whose home dry box waits to be told which spool goes in.
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
   // #8683 — the spools a native print run waits for, to be loaded.
-  const { spools: awaited, refresh: refreshAwaited } = useAwaitedSpools()
+  const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
   const waitingEntries = attention.counts?.waiting ?? NO_WAITING
   // Built from whichever reads have answered, so a failing one hides none of the others; null
   // until one has (unknown is not "nothing waits"). The toasts skip what waited at a source's
@@ -254,9 +254,9 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const needsItems = useMemo(
     () =>
       agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown
-        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [])
+        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays)
         : null,
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, waitingEntries, grants, pairings, unknown, homes, awaited],
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, waitingEntries, grants, pairings, unknown, homes, awaited, awaitedTrays],
   )
   const refreshNeeds = useCallback(() => {
     refreshAttention()
@@ -316,8 +316,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   )
   const homeNotices = useMemo(() => (homes !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], homes)) : null), [homes])
   const awaitedNotices = useMemo(
-    () => (awaited !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], awaited)) : null),
-    [awaited],
+    () => (awaited !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], awaited, awaitedTrays)) : null),
+    [awaited, awaitedTrays],
   )
   const pairingNotices = useMemo(() => needsYouNotices(needsYouItems(NO_WAITING, null, pairings)), [pairings])
   const navigate = useNavigate()
