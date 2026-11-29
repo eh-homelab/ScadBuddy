@@ -20,6 +20,8 @@ export interface ScanOffer {
   field: string
   code: string
   n: number
+  /** #8787 — false: fill the field and look it up, but never send by itself or open the picker (a code from an address, not a read on this page). */
+  send?: boolean
 }
 
 /** What the field says under it: a code it took (with the row's name and a spool's colour once looked up), why it refuses one, or a lookup in flight. */
@@ -55,6 +57,7 @@ export function ScanField({
   value,
   onChange,
   onMatch,
+  onPending,
   autoFocus,
   common,
   offer,
@@ -65,6 +68,8 @@ export function ScanField({
   onChange: (next: string) => void
   /** #8787 — a scan named a row the field takes, by this code. */
   onMatch?: (code: string) => void
+  /** #8787 — whether the field holds typed text that is not its answer yet, so another field's read must not send the form without it. */
+  onPending?: (pending: boolean) => void
   autoFocus?: boolean
   common?: Record<string, unknown>
   offer?: ScanOffer
@@ -78,6 +83,12 @@ export function ScanField({
   const latest = useRef(0)
   const input = useRef<HTMLInputElement>(null)
   const spools = takesSpools(expects)
+  const pending = text.trim() !== '' && text.trim() !== value
+  useEffect(() => {
+    onPending?.(pending)
+    // Only the flag's change matters; the callback is new on every draw.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending])
 
   const refuse = (why: string) => {
     onChange('')
@@ -191,7 +202,7 @@ export function ScanField({
     if (!offer || offered === undefined) return
     setText(offer.code)
     input.current?.focus()
-    void look(offer.code, true)
+    void look(offer.code, offer.send !== false)
     // Only a new scan (its number) acts; the offer's other parts come with it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [offered])
@@ -259,7 +270,11 @@ export function ScanField({
           aria-label="Pick the spool"
           className="flex flex-col gap-2 rounded-xl border border-border bg-muted/40 p-3 text-sm"
           onKeyDown={(event) => {
-            if (event.key === 'Escape') back()
+            if (event.key === 'Escape') {
+              // The picker's own Escape: a dialog around the form stays open.
+              event.stopPropagation()
+              back()
+            }
             // Enter in the picker's search never sends the form.
             if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault()
           }}

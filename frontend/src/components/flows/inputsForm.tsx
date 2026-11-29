@@ -79,10 +79,13 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
   const [auto, setAuto] = useState<AutoSend | null>(null)
   // The values as last drawn: a read's lookup ends after other fields may have changed.
   const current = useRef(values)
+  // #8787 — scan fields that hold typed text not yet taken: a read elsewhere waits for them.
+  const pending = useRef(new Set<string>())
   useEffect(() => {
     current.current = values
   }, [values])
   const matched = (field: InputField, value: string, note: string) => {
+    if ([...pending.current].some((name) => name !== field.name)) return
     if (!answer || !autoSends(fields, { ...current.current, [field.name]: value }, field)) return
     setAuto((was) => ({ n: (was?.n ?? 0) + 1, note }))
   }
@@ -106,6 +109,7 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
       expect={expect}
       offer={offer?.field === field.name ? offer : undefined}
       onMatch={(next, note) => matched(field, next, note)}
+      onPending={(on) => (on ? pending.current.add(field.name) : pending.current.delete(field.name))}
       onChange={(next) => {
         onChange?.()
         setValues((now) => ({ ...now, [field.name]: next }))
@@ -137,10 +141,12 @@ function Field({
   offer,
   onChange,
   onMatch,
+  onPending,
 }: {
   offer?: ScanOffer
   /** #8787 — a scan or a photo filled the field with `next`; `note` says so. */
   onMatch?: (next: string, note: string) => void
+  onPending?: (pending: boolean) => void
   taskId?: string
   expect?: InputsOptions['expect']
   field: InputField
@@ -245,7 +251,7 @@ function Field({
 
   let control
   if (plain && (field.widget === 'scan' || scanKinds)) {
-    control = <ScanField common={common} id={id} expects={scanKinds ? { kinds: scanKinds } : field.expects} value={String(value)} onChange={onChange} onMatch={(code) => onMatch?.(code, `Sent ${code}`)} offer={offer} />
+    control = <ScanField common={common} id={id} expects={scanKinds ? { kinds: scanKinds } : field.expects} value={String(value)} onChange={onChange} onMatch={(code) => onMatch?.(code, `Sent ${code}`)} onPending={onPending} offer={offer} />
   } else if (plain && taskId && (field.widget === 'photo' || field.widget === 'file')) {
     control = (
       <UploadField

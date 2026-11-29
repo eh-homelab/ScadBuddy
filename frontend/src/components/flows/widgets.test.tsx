@@ -371,6 +371,28 @@ describe('a scan that matches sends the answer by itself (#8787)', () => {
     expect(screen.queryByRole('group', { name: 'Pick the spool' })).not.toBeInTheDocument()
   })
 
+  it('checks a pick against the field: a spool the field does not expect is refused and not sent', async () => {
+    camera = installCamera('S-4')
+    const { user, onSubmit } = draw({ spool: spool({ expects: { codes: ['S-3'] } }) }, { required: ['spool'] })
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    const search = await screen.findByLabelText('Find a spool')
+    await user.clear(search)
+    await user.type(search, 'Gold')
+    await user.click(await screen.findByRole('radio', { name: /^S-9 Gold/ }))
+    expect(await screen.findByText(/S-3/)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /^Spool/ })).not.toHaveValue('S-9')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('waits when another scan field holds typed text that is not taken yet', async () => {
+    camera = installCamera('S-9')
+    const { user, onSubmit } = draw({ spool: spool(), shelf: spool({ title: 'Shelf', expects: { kinds: ['location'] } }) }, { required: ['spool'] })
+    await user.type(screen.getByRole('textbox', { name: /^Shelf/ }), 'L-')
+    await user.click(screen.getAllByRole('button', { name: 'Scan' })[0]!)
+    await waitFor(() => expect(screen.getByRole('textbox', { name: /^Spool/ })).toHaveValue('S-9'))
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it('goes back to the scan from the picker and sends nothing', async () => {
     camera = installCamera('L-1')
     const { user, onSubmit } = draw({ spool: spool() }, { required: ['spool'] })

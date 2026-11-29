@@ -133,7 +133,9 @@ a value that is not a boolean is refused when the prompt opens (`widget_problems
 `frontend/src/lib/scanAutoSend.ts` `autoSends` on the web and `TaskForm.AutoSends` in the app.
 The answer takes the normal route and idempotency key: a 409 shows that the task was answered
 elsewhere, and a 422 shows its problems and keeps the read in the field. A sent answer says what
-it sent ("Sent S-36").
+it sent ("Sent S-36"). The code page (`/x/<code>`) fills a waiting task's field from its
+address but never sends it, because any link can open that address: the person taps Answer.
+A read also waits while another scan field holds typed text that is not its answer yet.
 
 **A read with no match opens the picker** (#8787). A scan that the check refuses, a code that
 names nothing, a place for a spool field, an unbound tag, or text that names nothing does not
@@ -141,7 +143,7 @@ only show its reason. In a field that takes spools (no `expects`, the kind `spoo
 spool's code), the web opens the spool picker under the field: `IdentifySpool`'s "Pick by
 hand" (`HandWay`), with the read in its search (the code, else the text; a maker's barcode
 searches `gtin` and picks a single match by itself, as #8372 does). A pick fills the field, and
-the rule above may then send it. "Back to the scan" (or Escape) closes the picker and sends
+the rule above may then send it. A pick is checked against the field's `expects` first, and a spool the field does not expect is refused and not sent. "Back to the scan" (or Escape) closes the picker and sends
 nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
 its pick step puts the read's code into the field's code entry: the person types or fixes the
 spool's code and presses Enter. A field that takes no spool only shows the reason.
