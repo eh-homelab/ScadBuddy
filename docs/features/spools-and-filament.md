@@ -324,6 +324,8 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   type's insert's), null when none is known (#8760). The rank
   key is: spools with no place first, then spools of the reported material, then the nearest
   colour (a spool with no colour last), then the spool number; archived spools are left out.
+  A tray that reports no material and no colour has no candidates (#8836), because nothing
+  ranks the spools.
   `POST …/{id}/dismiss` deletes a row (204, or 404 `tray_gone`). A dismiss is only for a slot
   that is no longer there: a spool that is still loaded comes back on the next report.
   `POST …/{id}/resolve` takes `{spool_id or code, reading_g or net_weight_g, seen_at}` and answers
@@ -366,7 +368,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   `no_empty_weight` the dialog offers "Link with … g of filament", which sends the number as
   `net_weight_g`, and a link to the spool's page, where the person sets its insert.
 - **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
-  `IdentifySpool`. The ranked candidates come first, under "Suggested". Below them, the person
+  `IdentifySpool`. The ranked candidates, if any, come first, under "Suggested". Below them, the person
   can name the spool in each way that the other dialogs have (#8758):
   - "Scan a label, barcode or tag" (`identify/SpoolScanWay.tsx`). As the Scan button of the task
     fields does it (`ScanButton`, #8550), every reader that the device has listens at once, and

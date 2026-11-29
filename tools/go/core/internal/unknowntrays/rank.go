@@ -87,8 +87,12 @@ func SameMaterial(material string, s SpoolRow, keys map[string]map[string]bool) 
 // Rank is the tray's candidates, at most limit. An archived spool is left out. The order:
 // unplaced spools first, then the spools of the tray's material, then the nearest colour
 // (a spool with no colour to compare last), then the number. keys holds each material's
-// catalog keys by material id.
+// catalog keys by material id. A tray that reports no material and no colour has no
+// candidates (#8836): nothing ranks the spools, so a list would only be the first numbers.
 func Rank(row Row, spools []SpoolRow, keys map[string]map[string]bool, limit int) []Candidate {
+	if catalogKey(row.Material) == "" && row.ColourRGBA == nil {
+		return []Candidate{}
+	}
 	ranked := RankBy(row.Material, row.ColourRGBA, spools, keys, nil, limit)
 	out := make([]Candidate, 0, len(ranked))
 	for _, r := range ranked {
