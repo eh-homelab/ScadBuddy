@@ -160,4 +160,35 @@ describe('the Ledger tab', () => {
     await ledger()
     expect(document.querySelector('form')).toBeNull()
   })
+
+  it('returns focus to the Spool button after a pick and after Escape', async () => {
+    const { user } = renderPage(page())
+    await ledger()
+    const button = () => screen.getByRole('button', { name: /^Spool: / })
+    await user.click(button())
+    await user.click(await within(await screen.findByRole('dialog')).findByRole('radio', { name: /S-4\b/ }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(button()).toHaveFocus())
+    await user.click(button())
+    await screen.findByRole('dialog')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(button()).toHaveFocus())
+  })
+
+  it('names the spool by its number while the spools load, then by its code', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/filament/spools', async () => {
+        await held
+      }),
+    )
+    renderPage(page(), { route: '/filament/ledger?spool=19' })
+    expect(await screen.findByRole('button', { name: 'Spool: #19' })).toBeInTheDocument()
+    release()
+    expect(await screen.findByRole('button', { name: /Spool: S-19/ })).toBeInTheDocument()
+  })
 })

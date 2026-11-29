@@ -198,8 +198,8 @@ export function LedgerTab() {
               {chosenColour && <span className="text-muted-foreground">{chosenColour}</span>}
             </Button>
             {spoolNumber && (
-              <Button type="button" size="sm" variant="ghost" aria-label="Clear spool" onClick={() => set('spool', '')}>
-                Clear
+              <Button type="button" size="sm" variant="ghost" onClick={() => set('spool', '')}>
+                Clear spool
               </Button>
             )}
           </div>
