@@ -700,6 +700,22 @@ describe('filament spool tools', () => {
     expect(tool('filament_spools_bulk_archive').risk).toBe('write')
   })
 
+  it('sends `unplaced` on a restore for a tray, and never on an archive (#8707)', async () => {
+    const bodies: unknown[] = []
+    const answer = { changed: [ROW], unchanged: [], not_found: [] }
+    server.use(
+      ...['bulk-archive', 'bulk-restore'].map((route) =>
+        http.post(`${SPOOLS}/${route}`, async ({ request }) => {
+          bodies.push(await request.json())
+          return HttpResponse.json(answer)
+        }),
+      ),
+    )
+    await runTool(tool('filament_spools_bulk_archive'), { spool_ids: [ROW], archived: false, unplaced: true }, ctx())
+    await runTool(tool('filament_spools_bulk_archive'), { spool_ids: [ROW], archived: true, unplaced: true }, ctx())
+    expect(bodies).toEqual([{ spool_ids: [ROW], unplaced: true }, { spool_ids: [ROW] }])
+  })
+
   it('lists the spools that need a type, reads one and its ledger', async () => {
     server.use(
       http.get(SPOOLS, ({ request }) => {

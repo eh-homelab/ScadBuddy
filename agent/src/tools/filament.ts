@@ -2025,23 +2025,25 @@ const tools: Tool[] = [
       'changed gets its own ledger event, and an archived one loses its open tag binding, as filament_spool_archive does. ' +
       'Answers `changed`, `unchanged` (already so) and `not_found` (ids with no spool). A restore of a spool whose place ' +
       'is a dry box that another spool holds is a 409 `box_full` naming it (`occupant_id`), and none is changed; tell the ' +
-      'user. Only what the user says. Writes ' +
+      'user. `unplaced: true` (restore only, #8707) is for spools you link to a tray next (link_tray_spool): each spool ' +
+      'restored leaves its old place first, so a full dry box refuses none; its home stays. Only what the user says. Writes ' +
       "ScadBuddy; with tag sync on (filament_sync.tags), an archived spool's tag is then cleared in Bambuddy.",
     input: z.object({
       spool_ids: z.array(z.string().uuid()).min(1).max(500),
       archived: z.boolean().default(true),
+      unplaced: z.boolean().default(false),
     }),
     risk: 'write',
     source: SOURCE,
     routes: ['POST /api/v1/filament/spools/bulk-archive', 'POST /api/v1/filament/spools/bulk-restore'],
     summarize: ({ spool_ids, archived }) =>
       `${archived ? 'Archive' : 'Restore'} ${spool_ids.length} ${spool_ids.length === 1 ? 'spool' : 'spools'}`,
-    handler: async ({ spool_ids, archived }, { backend }) =>
+    handler: async ({ spool_ids, archived, unplaced }, { backend }) =>
       json(
         await ok(
           archived
             ? backend.POST('/api/v1/filament/spools/bulk-archive', { body: { spool_ids } })
-            : backend.POST('/api/v1/filament/spools/bulk-restore', { body: { spool_ids } }),
+            : backend.POST('/api/v1/filament/spools/bulk-restore', { body: { spool_ids, ...(unplaced ? { unplaced } : {}) } }),
           `${archived ? 'archive' : 'restore'} the spools`,
         ),
       ),

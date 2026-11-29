@@ -1,8 +1,8 @@
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../api/client'
-import { getSpool } from '../../api/filament'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { api, ApiError } from '../../api/client'
+import { bulkArchiveSpools, getSpool } from '../../api/filament'
 import type { FilamentSpool, SpoolOption, UnknownTray } from '../../api/types'
 import { howFull, linkKey, linkOf, useDeclinedTrays } from '../../lib/trays'
 import { spoolId } from '../../mocks/features/filament/seed'
@@ -272,6 +272,33 @@ describe('TrayQuestion on the native path', () => {
       expect(link).toHaveBeenCalledWith(printer, 3, 3, { spool_id: spoolId(2) })
     })
 
+    it('says the spool has no place now when the native link fails after its restore (#8856)', async () => {
+      // S-1 sits on a shelf; archived, a restore for a tray takes it out of that place.
+      await bulkArchiveSpools([spoolId(1)], true)
+      vi.spyOn(api, 'linkTraySpool').mockRejectedValue(new ApiError(409, 'the tray changed'))
+      const onAssigned = vi.fn()
+      const { user } = renderPage(<TrayQuestion native={{ printer }} tray={{ ...tray, candidates: [] }} spools={[]} onAssigned={onAssigned} onDecline={vi.fn()} />)
+      await typeCode(user, 'S-1')
+      await user.click(await screen.findByRole('button', { name: 'Link S-1' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('S-1 is restored and has no place now, but it is not linked to the tray. the tray changed')
+      expect(onAssigned).not.toHaveBeenCalled()
+      const spool = await getSpool(spoolId(1))
+      expect(spool.archived_at).toBeNull()
+      expect(spool.location_id).toBeNull()
+    })
+
+    it('does not say "no place now" when the restored spool had no place (#8857)', async () => {
+      // S-9 has no place, so the restore takes it out of none.
+      await bulkArchiveSpools([spoolId(9)], true)
+      vi.spyOn(api, 'linkTraySpool').mockRejectedValue(new ApiError(409, 'the tray changed'))
+      const { user } = renderPage(<TrayQuestion native={{ printer }} tray={{ ...tray, candidates: [] }} spools={[]} onAssigned={vi.fn()} onDecline={vi.fn()} />)
+      await typeCode(user, 'S-9')
+      await user.click(await screen.findByRole('button', { name: 'Link S-9' }))
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent('S-9 is restored, but it is not linked to the tray. the tray changed')
+      expect(alert).not.toHaveTextContent('no place now')
+    })
+
     describe('a restore that ends late (#8765)', () => {
       /** An archived spool named by code, its restore held until `release`. */
       async function startRestore(change: 'unmount' | 'tray') {
@@ -345,6 +372,13 @@ describe('TrayQuestion on the native path', () => {
 
     it("restores an archived spool before Bambuddy's path records it, and a candidate pick replaces it", async () => {
       const assign = vi.spyOn(api, 'assignTraySpool').mockResolvedValue({ spool_id: 19, printer_id: 1, ams_id: 3, tray_id: 3 })
+      // #8840 review: Bambuddy's path leaves ScadBuddy's place alone, so its restore is a plain one.
+      const restores: unknown[] = []
+      const listen = async ({ request }: { request: Request }) => {
+        if (request.url.endsWith('/filament/spools/bulk-restore')) restores.push(await request.clone().json())
+      }
+      server.events.on('request:start', listen)
+      onTestFinished(() => void server.events.removeListener('request:start', listen))
       const onAssigned = vi.fn()
       const { user } = renderPage(<TrayQuestion printerId={1} tray={tray} spools={[black, empty]} onAssigned={onAssigned} onDecline={vi.fn()} />)
       await user.click(screen.getByRole('button', { name: 'Find another spool' }))
@@ -360,6 +394,7 @@ describe('TrayQuestion on the native path', () => {
       await waitFor(() => expect(onAssigned).toHaveBeenCalled())
       expect(assign).toHaveBeenCalledWith(1, 3, 3, 19)
       expect((await getSpool(spoolId(19))).archived_at).toBeNull()
+      expect(restores).toEqual([{ spool_ids: [spoolId(19)] }])
     })
   })
 

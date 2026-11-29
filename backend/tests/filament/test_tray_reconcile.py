@@ -423,3 +423,8 @@ def test_a_spool_in_an_untyped_tray_stays_there(pg_pool: PgPool) -> None:
     assert _moves(pg_pool, grey) == []
     (row,) = [r for r in inventory.rows() if r.spool.id == grey]
     assert row.loaded is not None and (row.loaded.ams_id, row.loaded.tray_id) == (2, 1)
+    # #8801: `view` lists the untyped tray too (`occupied_trays`), with no material, and
+    # the spool it holds.
+    (trays,) = inventory.view().trays
+    (shown,) = [t for t in trays.trays if (t.ams_id, t.tray_id) == (2, 1)]
+    assert shown.material is None and shown.spool_id == grey

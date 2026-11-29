@@ -10,7 +10,7 @@ service credential (`exchange_source`), waits until the CRUD service serves its 
 polls `DEFAULT_QUEUE` for `ProfileFetch` runs and for 3DFP searches and creates (`TdfpSearch`,
 `TdfpCreate`, #7025), one activity at a time (Decision 16), and a search's activity on a
 queue of its own (`workflow.search_queue`, #7062), whose one slot never waits for an export
-(R-7062-1). Three of these workers run, beside three browser pods behind one Service; any
+(R-7062-1). Several of these workers may run, beside several browser pods behind one Service; any
 worker's step may run on any browser, one step at a time on each (#8712). It does
 not sign in at start: the browser service does, and the first export asks it to again when it
 has no signed-in browser. It imports no database code (`tests/profile_fetch/test_worker.py`).

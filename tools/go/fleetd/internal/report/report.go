@@ -82,7 +82,9 @@ func New(reg Registry, machine discover.Machine, refresh time.Duration) *Reporte
 // Report sends the machine when due and each row that changed or is due. A route-missing
 // 404 stops the scan: the rows not sent are tried again at the next one, and it is logged
 // once until a send succeeds. An unknown-machine 404 registers the machine and sends the row
-// once more. A row core refuses with 422 is logged once and not sent again until it changes.
+// once more; a failed registration stops the scan as a failed machine send does, so a machine
+// core refuses is never taken as the session's refusal (#8804). A row core refuses with 422 is
+// logged once and not sent again until it changes.
 // Other failures are logged and the row is tried again at the next scan.
 func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 	now := r.now()
@@ -126,9 +128,10 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 		}
 		err := r.reg.PutSession(ctx, r.machine.ID, row)
 		if errors.Is(err, registry.ErrUnknownMachine) {
-			if err = r.putMachine(ctx, now); err == nil {
-				err = r.reg.PutSession(ctx, r.machine.ID, row)
+			if merr := r.putMachine(ctx, now); merr != nil {
+				return r.failed(merr)
 			}
+			err = r.reg.PutSession(ctx, r.machine.ID, row)
 		}
 		if errors.Is(err, registry.ErrRouteMissing) {
 			return r.failed(err)

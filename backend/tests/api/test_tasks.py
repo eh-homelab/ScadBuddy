@@ -606,8 +606,24 @@ def test_a_device_answer_is_the_owners_via_the_device(
     "bad", ["another task", "another route", "expired", "wrong mac", "with a credential"]
 )
 def test_a_bad_assertion_answers_as_anonymous(
-    client: TestClient, app: FastAPI, task: str, rows: Rows, harness: Harness, bad: str
+    client: TestClient,
+    app: FastAPI,
+    task: str,
+    rows: Rows,
+    harness: Harness,
+    bad: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # A refusal log of the test's own, so no other test's line holds this one back (#8850).
+    monkeypatch.setattr(tasks_api, "REFUSALS", tasks_api.RefusalLog())
+    caplog.set_level(logging.WARNING, logger=tasks_api.__name__)
+    reason = {
+        "another task": "other_task",
+        "another route": "bad_mac",
+        "expired": "expired",
+        "wrong mac": "bad_mac",
+    }.get(bad)
     headers = device_header(app, task)
     if bad == "another task":
         headers = device_header(app, str(uuid.uuid4()))
@@ -625,6 +641,12 @@ def test_a_bad_assertion_answers_as_anonymous(
         issued = credentials.issue("projects", "bootstrap", rate_limited=False)
         headers["Authorization"] = f"Bearer {issued.token}"
     response = post(client, task, GOOD, **headers)
+    logged = [r.getMessage() for r in caplog.records if r.name == tasks_api.__name__]
+    # A credential the route refuses is refused before the header is read: no line.
+    assert logged == (
+        [] if reason is None else [f"a device assertion was refused on {ROUTE_ANSWER}: {reason}"]
+    )
+    assert headers[DEVICE_ASSERTION_HEADER] not in caplog.text
     if bad == "with a credential":
         # A credential is the caller, whatever the header says.
         assert response.status_code == 403, response.text

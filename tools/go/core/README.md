@@ -208,6 +208,9 @@ deletes the tray's row in one transaction.
   `no_ams_kind` and `tag_clash` (its detail is the activity's message); 404 `code_unknown` and
   `spool_missing`; 422 `no_empty_weight` and `reading_below_empty`. Any other type is a 500
   with no message.
+- Roll out the API before core, or with it. The API's `filament_resolve_unknown_tray` activity
+  takes `reading_g` since #8760. An older activity refuses core's body with `net_weight_g: null`
+  (a 500 with no message).
 - It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
   `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
@@ -337,6 +340,130 @@ refusal is a 403 with no body and no upgrade, what Starlette sends when Python c
 (1008) before it accepts it (`fleet_token_test.go`). A `read` or `write` token on
 another caller's CRUD route stays 401, as Python's guard answers it. The bootstrap proofs keep
 working until #8367 retires them for machines.
+
+Area `fleet-logins` † (`internal/secrets/fleet_logins.go`, #7984; spec
+`docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.2) is the
+login rotator's secret path. It needs the KEK, and the machine routes read area `fleet`'s
+`fleet_machines`, so name both. Caller `fleet-rotator` (and a `fleet` token, through
+`AddForToken`, as the registry `PUT`s) gets these routes under
+`/api/v1/internal/crud/fleet-rotator`. Each names a `machine_id` that the caller's token or proof
+must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
+machine leases, writes back, records and rotates only for its own machines:
+
+- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?}`: the login
+  a config dir uses. A lease is optional (owner, 2026-11-28: "login is shared across machines. we
+  try to lease, but we fall back to a working one. a lease should be optional"). A config dir
+  holds one lease or one shared use: asked again, the route answers it with the row's current
+  login, and reveals no other. A rotation names what it replaces (`replacing`: a lease with its
+  `lease_epoch`, a shared use with none; else 409 `lease-stale`); while that one is still held
+  (§6.6 step 5 releases it last) the dir holds its successor too, and asked again the route
+  answers that successor. Otherwise, among the `claude_login` rows whose scope is `fleet` or
+  `both` and that are usable (not disabled, not cooling down, of no account with a login cooling
+  down, sealed under the current KEK), by priority:
+  1. A free one (no live lease, and no live shared use) is leased to the dir (`FOR UPDATE SKIP
+     LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
+     and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
+     shared: null, recovers_at: null}`.
+  2. Else the dir shares a usable one, with no lease (`FOR SHARE`): one no machine leases first
+     (a shared use cannot write back to a leased row), then by priority, then the one fewest
+     other dirs hold. It may be one its own machine leases in another dir: a lease is optional,
+     so a machine with more config dirs than free logins still gets a login for each. That is a
+     `fleet_login_uses` row (machine, dir, credential, since, last_seen), and the answer `{mode:
+     "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null}`. `epoch` is the
+     row's, which events name.
+  3. Else `{mode: null, lease: null, shared: null, recovers_at}`, the soonest time one is usable
+     again (null when none recovers on its own).
+
+  So a machine may lease a row in one dir and share it in another (#8611). `POST /events`
+  names the dir to tell them apart.
+
+  `login` is the `claudeAiOauth` object, the only secret these routes answer. A row that does not
+  open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
+  a time. A machine fetches the stored login again by asking again with no `replacing`: fleetd
+  does that after an `authentication_failed`, since another machine's refresh may have rotated
+  the refresh token. A held row that is disabled or cooling down (itself or its account) is
+  answered with no login (`login: null`) and its `recovers_at` (null when disabled), as the pick
+  would reveal no such row: an adoption can take a cooling row, and asking again after it
+  reveals nothing until the row is usable (#8611).
+
+  With `holds_sha256` (an adoption: the dir already holds a login, which fleetd keeps), the
+  caller sends the SHA-256, in hex, of the refresh token the dir holds, never the token. Core
+  opens each fleet login that is not disabled and takes the one whose stored refresh token has
+  that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
+  login (`login: null`): an adoption never reveals. A hash no stored login has is 409
+  `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
+- `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
+  seals the login over the row (the AAD of every credential row). It never sets or changes the
+  row's account: a row with an `account_uuid` takes only a login that names the same one, and a
+  row with none keeps none (only a person's add sets it). The row's health and `epoch` stay.
+  - With `lease_epoch`: the machine holds the lease at that epoch, else 409 `lease-stale`. A
+    login of another account or none is 409 `another-account`. The lease's end moves to now + 24
+    hours. While another dir shares the row, the login must also be newer (below).
+  - With `config_dir` and `previous_sha256`: the dir has a live shared use of the row, else 409
+    `lease-stale`. No machine holds a live lease of the row, else 409 `leased-elsewhere`: then
+    only the lessee writes back. `previous_sha256` is the SHA-256 of the refresh token this login
+    replaced, and it must be the stored login's, else 409 `older-login`: so the caller held the
+    stored login. The stored and the new login must both name one account, else 422
+    `account-changed`. The new `expiresAt` must be later than the stored one (else 409
+    `older-login`: the machine then fetches the stored one with `POST /leases`) and at most 24
+    hours on (else 422 `expires-too-late`). No lease's end moves. Every shared write-back is
+    audited, each refusal too.
+  - A stored login that does not open or does not read fails closed: 409 `credential-sealed`. The 10 s timeout and what
+  fleetd does on a failure are the client's (§6.6 step 3).
+- `POST /leases/{credential}/renew` `{machine_id, lease_epoch}`: moves the lease's end to now +
+  24 hours (409 `lease-stale`). A lease no one renews or writes back for 24 hours ends, and its
+  write-back, renew and release are then 409 `lease-stale` too: any
+  machine may then lease the row, which moves `lease_epoch` on, so the old holder's epoch is
+  stale (migration `20261128T1530Z_credential_lease_dir_expiry.sql`).
+- `DELETE /leases/{credential}?machine_id=&lease_epoch=`: the release, at that epoch (409
+  `lease-stale`); `lease_epoch` moves on. `?machine_id=&config_dir=` ends the dir's shared use of
+  the row instead (409 `lease-stale` when it has none). A shared use also ends when its machine
+  has made no registry `PUT /machines/{id}` and no call on the use for 15 minutes (fleetd sends
+  that `PUT` every 5 minutes).
+- `POST /events` `{machine_id, entry_uuid, session_id?, credential_id, epoch, kind, reason?,
+  until?, reset_source?, holds_sha256?, config_dir?}`: `kind` is `rate_limit` (needs `until`), `permanent`, `transient`
+  (each needs a `reason`) or `recovery`, written as the agent's `cooling_down`, `disabled`,
+  `transient` and `used` health writes, keyed by the row's `epoch`. A rate limit's `until` is
+  from now to 7 days on, else 422: Claude's usage windows are five hours and a week
+  (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
+  login the machine leases (a lease that has not ended) or uses (a live shared use), else 409
+  `not-leased`. A machine may lease a row in one config dir and share it in another (#8611), so
+  the event names its dir. With `config_dir`, core decides by that dir: its live lease of the
+  row takes the lease rules, its live shared use the shared rules, and neither is 409
+  `not-leased`. Without it (an older fleetd), a machine with any live shared use of the row
+  takes the shared rules, even if it also leases the row in another dir: that fails closed.
+  Else the machine's lease takes the lease rules. A shared use's
+  `rate_limit` cools the account as a lessee's does: a usage limit
+  is the account's. A shared use's `permanent` disables the row only when `epoch` is the row's
+  current epoch and `holds_sha256` is the SHA-256 of the stored refresh token. Otherwise core
+  records the event and answers 409 `stale-copy`, so a stale copy disables nothing. `fleet_credential_events` keeps one row per
+  `entry_uuid`: a repeat answers `{duplicate: true}` and writes nothing. A rate limit also cools
+  every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
+  answers their ids as `cooled`.
+- `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
+  reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
+  verified_at?}`, the check written whole (`result` `pending`, `passed`, `failed`, `no-answer`
+  or `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
+  `unknown-rotation`).
+
+Each lease, reveal, write-back, release, rotation and check writes an `ai_audit` row of kind
+`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
+`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`; a lease with no
+login is `refused`), naming the token's
+person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
+`wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
+publishes to the event log, so none takes the event-log lock.
+
+The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
+fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
+row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
+`claude_login` (scope `fleet`) or another kind whose scope is `fleet` or `both` (422 otherwise).
+It answers `{credential}`, never the secret, and writes an `ai_audit` row `fleet.add`. Only a
+person signed in themselves (a `login` or `break_glass` session cookie with `X-ScadBuddy-Request:
+1`) may call it, in every `SCADBUDDY_AUTH_MODE`, not only in `enforce`: a token, a service or no
+one is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
+the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
+opens no `claude_login` and no `fleet` row (`agentsOwn`).
 
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
@@ -804,7 +931,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
 | `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
-| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. 403 `no_delegation` |
+| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, callable, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. `callable` is the call route's own rule (`Store.callable`): a call to a device whose `callable` is false is 409 `offline`, so a caller calls only a device whose `callable` is true (#8772). 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
 | `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
 | `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
@@ -928,7 +1055,11 @@ SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows
 `tasks_enabled` are on (#8574), `task:<id>` only for a task it may read (its owner's or nobody's, at
 one of its places), at most 8 distinct task topics in one subscribe frame; any other topic is an
 `unknown topics` error. Each `task.changed` frame is read again before it is sent: a device gets it
-only for a task it may read, and only while both switches are on. Its socket closes with 4401 on
+only while both switches are on, and only for a task it may read, or one its socket already knows whose row is gone.
+The socket knows the open tasks its list read shows (read at the `tasks` subscribe and at each
+resync), the open tasks it got a frame for, and each `task:<id>` it follows (at a resync, only one the device
+may still read, read again). So a known task's last
+frame still reaches the device after its run was deleted and its row is gone. A failed read refuses a task frame, but a known task stays known. A socket knows at most `MaxKnownTasks` tasks, and logs a warning once when it is full. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is

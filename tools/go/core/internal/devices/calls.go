@@ -172,11 +172,11 @@ func (s *Store) call(r *http.Request) (any, error) {
 	var (
 		owner, name string
 		caps        []string
-		seen        *time.Time
+		front       *time.Time
 	)
 	// A call goes to a phone whose app is in front (front_at), not one only listening behind.
 	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, front_at FROM devices
-		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &seen)
+		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &front)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, notFound("device")
 	}
@@ -190,7 +190,7 @@ func (s *Store) call(r *http.Request) (any, error) {
 		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
 			"The device did not announce "+method+".", "method_not_announced")
 	}
-	if !s.online(seen) {
+	if !s.callable(front) {
 		return nil, offline()
 	}
 	now := s.now()

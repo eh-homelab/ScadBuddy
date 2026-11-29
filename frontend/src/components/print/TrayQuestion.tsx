@@ -159,13 +159,22 @@ export function TrayQuestion({ tray, spools, held, onAssigned, onDecline, ...tar
     setError(null)
     try {
       if (spool.archived_at != null) {
-        const failed = await restoreSpool(spool.id)
+        // #8840 review: only the native link moves the spool into the tray, so only it restores
+        // with no place. Bambuddy's path records the tray in Bambuddy and leaves ScadBuddy's
+        // place as it was, so its restore puts the spool back in its old place.
+        const failed = await restoreSpool(spool.id, { forTray: target.native != null })
         if (run !== runs.current) return
         if (failed !== null) return setError(failed)
         // Restored: a second click (after a failed link) does not restore again.
-        setOther({ ...spool, archived_at: null })
+        setOther({ ...spool, archived_at: null, ...(target.native && { location_id: null }) })
       }
-      const restored = spool.archived_at != null ? `${spoolCode(spool)} is restored, but it is not linked to the tray. ` : ''
+      // A native restore took the spool out of its old place, so the text says where it is now.
+      const restored =
+        spool.archived_at == null
+          ? ''
+          : target.native && spool.location_id
+            ? `${spoolCode(spool)} is restored and has no place now, but it is not linked to the tray. `
+            : `${spoolCode(spool)} is restored, but it is not linked to the tray. `
       try {
         if (target.native) {
           const link = { spool_id: spool.id }

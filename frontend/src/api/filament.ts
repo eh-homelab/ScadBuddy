@@ -225,9 +225,15 @@ export type ConsumedResetDone = Schemas['ConsumedResetDone']
 export const resetSpoolsConsumed = (spoolIds: string[]) =>
   request<ConsumedResetDone>(`${BASE}/spools/reset-consumed`, json('POST', { spool_ids: spoolIds }))
 
-/** #7151 — archive (`true`) or restore several spools in one request; each spool's outcome is in the answer. */
-export const bulkArchiveSpools = (spoolIds: string[], archived: boolean) =>
-  request<SpoolsArchived>(`${BASE}/spools/${archived ? 'bulk-archive' : 'bulk-restore'}`, json('POST', { spool_ids: spoolIds }))
+/**
+ * #7151 — archive (`true`) or restore several spools in one request; each spool's outcome is in the answer.
+ * #8707: a restore with `unplaced` (the caller moves the spools at once) takes each spool out of its old place.
+ */
+export const bulkArchiveSpools = (spoolIds: string[], archived: boolean, { unplaced = false }: { unplaced?: boolean } = {}) =>
+  request<SpoolsArchived>(
+    `${BASE}/spools/${archived ? 'bulk-archive' : 'bulk-restore'}`,
+    json('POST', { spool_ids: spoolIds, ...(!archived && unplaced ? { unplaced: true } : {}) }),
+  )
 
 /** Only a spool that never printed (409 otherwise: archive it). */
 export const deleteSpool = (id: string) => request<void>(`${BASE}/spools/${seg(id)}`, { method: 'DELETE' })

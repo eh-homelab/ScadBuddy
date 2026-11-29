@@ -285,7 +285,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   again on the next report. The
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
-- **A loaded tray with no type** (#8661) is an unknown spool too. This is an untagged spool that
+- **A loaded tray with no type** (#8661) is an unknown spool too. This is a spool that
   nobody set a type for on the printer: the report has no `tray_type` (with or without an RFID key, see the next bullet), but the
   presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
   (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and the colour
@@ -299,7 +299,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
   RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
   is not asked again. A report that shows the tray empty in between unloads the spool, so a
-  swap does not hide. Every read that decides which tray holds a spool reads the untyped tray
+  swap does not hide. These reads see the untyped tray
   as capture does (`occupied_trays`, #8668): the shelf of the SB tray view, a spool's tray on
   the spools page (`FilamentInventory.rows`), the tray reconcile and the manual link
   (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for
@@ -361,12 +361,13 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 - **The dialog's weight** (#8760) is "Weight on the scale (g)": the whole spool as it goes into
-  the AMS, sent as `reading_g`. When the person picks a spool, an empty field takes the reading
+  the AMS, sent as `reading_g` when an empty weight is known or could not be read. When the person picks a spool, an empty field takes the reading
   that the AMS's remain percent means: that share of the label weight plus the spool's empty
   weight. With no empty weight known it stays empty. A candidate's empty weight comes from the
-  list; a spool named in another way takes its effective insert's from the insert catalog. On 422
-  `no_empty_weight` the dialog offers "Link with … g of filament", which sends the number as
-  `net_weight_g`, and a link to the spool's page, where the person sets its insert.
+  list; a spool named in another way takes its effective insert's from the insert catalog. For a spool known to have no empty weight, the dialog offers "Link with … g of
+  filament" at once, turns "Link spool" off and sends no `reading_g`. It makes the same offer on 422 `no_empty_weight`
+  (a spool whose empty weight could not be read from the insert catalog). The choice sends the
+  number as `net_weight_g`, beside a link to the spool's page, where the person sets its insert.
 - **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
   `IdentifySpool`. The ranked candidates, if any, come first, under "Suggested". Below them, the person
   can name the spool in each way that the other dialogs have (#8758):
@@ -417,7 +418,13 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
   fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
   The restore and its error text are `frontend/src/lib/spoolRestore.ts` `restoreSpool`, which
-  the print dialog's pickers use too.
+  the print dialog's pickers use too. A restore that a ScadBuddy tray link follows (this dialog,
+  and `TrayQuestion` on a native printer) sends `unplaced: true` (#8707): the spool leaves its old
+  place first (a `moved` event to no place), so a dry box that another spool holds now does not
+  refuse it with `box_full`. Its home stays. If `TrayQuestion`'s native link then fails and the
+  spool had a place, its text says that the spool has no place now. `TrayQuestion` on Bambuddy's
+  path records the tray in Bambuddy only, and the slot picker's "Restore and use" links no tray,
+  so both are a plain restore, back into the old place.
 
 ### The print dialog's spool pickers (#8703)
 
@@ -554,7 +561,8 @@ A dry box is a place of a dry-storage kind (`dry_storage` on the kind), with cap
 archived, and with no printer (#7167, `backend/scadbuddy/filament/dry_box.py` `BOX`). Capacity
 was only a number before; for a dry box it is now enforced. A box holds one spool. A move into
 a box that holds another spool is a 409 `box_full` naming it (`occupant_id`), and so are a
-bulk create and a bulk restore. A change that makes a place a box while it holds two spools or
+bulk create and a bulk restore (a bulk restore with `unplaced` takes the spool out of its old
+place instead, #8707). A change that makes a place a box while it holds two spools or
 more (its kind, its capacity or its kind's `dry_storage` flag) is a 422 `box_has_many`. A
 place of another kind, or with another capacity, keeps capacity as a number only. A box is a
 place, so its label is the place label, `L-<n>`; the row of every place on the Locations tab

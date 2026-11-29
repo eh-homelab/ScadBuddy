@@ -282,7 +282,7 @@ same way, `vite.config.ts`).
   `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillReading`)
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
   name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
-  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the scale's reading of the whole spool, "Weight on the scale (g)", prefilled from the remain percent plus the empty weight (#8760); on 422 `no_empty_weight` it offers "Link with … g of filament" (`net_weight_g`) or the spool's page; "Link spool";
+  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the scale's reading of the whole spool, "Weight on the scale (g)", prefilled from the remain percent plus the empty weight (#8760); for a spool known to have no empty weight (`emptyWeightG === null`) it offers "Link with … g of filament" (`net_weight_g`) or the spool's page at once and sends no `reading_g`, and it makes the same offer on 422 `no_empty_weight` (the insert catalog unreadable); "Link spool";
   "Read the tag again", `ReadTagAgain.tsx`, #8758, sends the AMS slot refresh for a tray whose report gave no tag;
   "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
@@ -304,9 +304,9 @@ same way, `vite.config.ts`).
   credential), `DeviceCall` (starts one call, follows `device:call:<id>` with `useSubscription`, reads
   `GET /devices/calls/{id}` on each `'resync'` for the events in log order, polls while the socket is down and past the deadline,
   and gives the parent the result's `read_id`) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
-  `code.scan` on a phone whose app is in front (`in_front`), then the read to `POST /filament/tags/reads {read_id}` or
-  `POST /scan/codes {read_id}`; the pairing button when no phone is in front; nothing on a 404. Mocks
-  `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a device in front and plays its events 400 ms apart
+  `code.scan` on a phone core says is `callable` (core's call rule, #8772; not `online` or `in_front`), then the read to `POST /filament/tags/reads {read_id}` or
+  `POST /scan/codes {read_id}`; the pairing button when no phone is callable; nothing on a 404. Mocks
+  `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB

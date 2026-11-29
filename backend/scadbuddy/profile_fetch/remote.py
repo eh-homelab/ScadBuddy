@@ -11,8 +11,8 @@ with ``Authorization: Bearer <token>`` (the token read by `intake_worker.runner.
 from the file `TOKEN_FILE_ENV` names, in both processes):
 
 - ``POST /session``: open the browser and sign in, when the service has no signed-in
-  browser; else nothing. ``DELETE /session``: close the browser. The worker no longer sends
-  it (#8712): the Service spreads calls over three browser pods, so it would close whichever
+  browser; else nothing. ``DELETE /session``: close the browser. The worker does not send
+  it (#8712): the Service spreads calls over every browser pod, so it would close whichever
   browser it reached, not the one that failed. The service closes its own browser after a
   step that fails ``browser`` or ``timeout`` (`browser.RESET_KINDS`), and it still answers a
   worker of an older image during a roll.
@@ -102,8 +102,8 @@ class ExportAsk(SpoolAsk):
 class RemoteSite:
     """`steps.Site` over the browser service's RPC (the module docstring). Use it as an async
     context manager; its exit closes only its own connection, never the service's browser:
-    another worker's step may be next on that browser (#8712; a search's client did so
-    already, R-7062-3). A step that fails ``browser`` or ``timeout`` is closed by the
+    another worker's step may be next on that browser (#8712,
+    R-7062-3). A step that fails ``browser`` or ``timeout`` is closed by the
     service itself, under its lock (R-7062-4, #8712)."""
 
     def __init__(

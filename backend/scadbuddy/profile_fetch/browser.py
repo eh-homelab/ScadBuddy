@@ -19,7 +19,7 @@ call must carry the token (``Authorization: Bearer <token>``, compared with
 `hmac.compare_digest`): without it the answer is 401 before any byte of the body is read. One
 step runs at a time (a lock), on one signed-in browser (`steps.SiteHolder`); each step opens
 its own page path first, so a 3DFP search takes its turn between an export's steps (#7062,
-R-7062-2), and so do the steps of other workers. Three of these pods run, each with its own
+R-7062-2), and so do the steps of other workers. Several of these pods may run, each with its own
 sign-in to the one 3DFP account, behind one Service that sends each call to any of them
 (#8712): no step needs state a previous step left in a browser. When the worker goes away
 during a step (its activity was cancelled or timed out), the service cancels the step and
@@ -28,7 +28,7 @@ only, and the browser stays open for the export (R-7062-3). One that went away w
 still waited for its turn runs nothing and leaves the browser open. No worker sends
 ``DELETE /session`` (R-7062-3, #8712). A step that itself fails ``browser`` or ``timeout``
 closes the browser here, while it still holds the lock, so no other step is running on it;
-the next step signs in again (R-7062-4, for every step since #8712).
+the next step signs in again (R-7062-4, every step, #8712).
 
 At start it serves, then signs in. A login refused on three tries (`LOGIN_RETRY_DELAYS`
 apart), or a browser that does not launch (Chromium's sandbox cannot start, plan
@@ -95,8 +95,8 @@ BODY_TIMEOUT: Final = 10.0
 BROWSER_DID_NOT_START: Final = "the browser did not start"
 #: The pauses between the start's sign-in tries after a refused login (#6941): three tries.
 LOGIN_RETRY_DELAYS: Final = (10.0, 30.0)
-#: A step's failures that close the browser on the service, under the lock (R-7062-4; every
-#: step since #8712): the worker's `activities.FRESH_BROWSER_KINDS`, which this module cannot
+#: A step's failures that close the browser on the service, under the lock (R-7062-4, every
+#: step, #8712): the worker's `activities.FRESH_BROWSER_KINDS`, which this module cannot
 #: import.
 RESET_KINDS: Final[frozenset[str]] = frozenset({"browser", "timeout"})
 
@@ -302,7 +302,7 @@ class BrowserService:
         """``step`` on the signed-in browser; a failure as its kind only. A failure of a
         kind in `RESET_KINDS` closes the browser here, while this step still holds the lock,
         so no other step runs on it; the next step signs in again (R-7062-4). Every step
-        does so since #8712: the worker's ``DELETE /session`` could reach another pod."""
+        does so (#8712): a worker's ``DELETE /session`` could reach another pod."""
         try:
             return await step(await self._sites.get())
         except SiteError as error:
@@ -325,7 +325,8 @@ class BrowserService:
         return await self._on_site(signed_in)
 
     async def _close(self, ask: bytes) -> Answer:
-        # No worker sends it since #8712; a worker of an older image may during a roll.
+        # Served for a worker of an older image during a roll; no worker of this image
+        # sends it (#8712).
         await self._sites.drop()
         return _json(200, {})
 

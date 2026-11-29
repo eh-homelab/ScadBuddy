@@ -459,6 +459,17 @@ describe('the filament mocks', () => {
       expect((await getSpool(spoolId(7))).archived_at).not.toBeNull()
     })
 
+    it('an unplaced bulk restore takes the spool out of its taken box and keeps its home (#8707)', async () => {
+      await boxTakenAfterArchive()
+      const box = (await getSpool(spoolId(1))).location_id
+      expect(await bulkArchiveSpools([spoolId(7)], false, { unplaced: true })).toMatchObject({ changed: [spoolId(7)] })
+      const row = await getSpool(spoolId(7))
+      expect(row.archived_at).toBeNull()
+      expect(row.location_id).toBeNull()
+      expect(row.home_location_id).toBe(box)
+      expect((await getSpool(spoolId(1))).location_id).toBe(box)
+    })
+
     it('a bulk restore of two archived spools in one box restores neither: the first is the second one’s occupant', async () => {
       await boxTakenAfterArchive()
       await bulkArchiveSpools([spoolId(1)], true)
