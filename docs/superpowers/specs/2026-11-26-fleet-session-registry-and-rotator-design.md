@@ -335,18 +335,22 @@ Where the accounts live:
   is not the new one. If it still loses the race, it logs that and goes on: sessions switch on
   the `.credentials.json` mtime alone, as #7982 measured, and the `oauthAccount` change only
   starts the faster sibling-login check (§3).
-- While it holds a lease it writes the login back after each refresh (a change of
-  `.credentials.json`'s mtime that it did not cause), so the pool keeps the live refresh token.
+- While it holds a lease or a shared use it writes the login back after each refresh (a change
+  of `.credentials.json`'s mtime that it did not cause), so the pool keeps the live refresh
+  token.
 - When no credential is usable, it records that, waits until the soonest `recovers_at`, and
   then rotates. It never loops faster than once a minute per config dir **(call)**.
 - It never logs a token, and it reads secrets only into memory.
 - As built (#7988, #7989; `tools/go/fleetd/internal/rotator`, README "Transcript events" and
   "Login rotation"), the builder's calls:
-  - **A dir fleetd never leased.** It leases for a dir only when the dir has no login. A dir
-    with a login fleetd did not lease is left as it is (logged once): fleetd never overwrites
-    a login it cannot write back. To hand one over, a person adds its login to the pool and
-    removes `.credentials.json`. This answers §8's "session started before the service": such
-    a dir sends no events, since core takes events only for a leased login.
+  - **A lease is optional** (owner, 2026-11-28: "login is shared across machines. we try to
+    lease, but we fall back to a working one. a lease should be optional"). A dir holds a lease
+    or a shared use; fleetd treats both alike, but never renews a shared use.
+  - **A dir fleetd never leased.** A dir with no login gets a lease or a shared use, installed.
+    A dir whose login is the pool's is adopted: fleetd sends the SHA-256 of its refresh token
+    (`holds_sha256`), core answers the row with no login, and the file is kept. A dir whose
+    login is not the pool's (409 `not-held`) is left as it is, logged once, and asked again
+    every 10 minutes. This answers §8's "session started before the service".
   - **The credential of an event** is the lease whose login was in the dir at the entry's
     `timestamp`. An entry within 10 s after a rotation is the login before's (a request in
     flight during the rename).
@@ -354,10 +358,24 @@ Where the accounts live:
     `--state-dir`, with the pending releases beside it. During a rotation it also keeps the
     successor and the SHA-256 of its login, so a stop between steps resolves at start: the
     file's login says which lease to release.
-  - **409 `lease-stale`** (a lease that ended): fleetd stops using that lease and leases again,
-    installing over the old login only when the dir still holds that account's login (or
-    none). 409 `another-account` on a write-back (a person's `/login`): it releases its lease
-    and leaves the login.
+  - **409 `lease-stale`** (a lease or use that ended): fleetd stops using it, keeps its
+    `stored_sha256`, and adopts the row again at the next step (the file is kept), or installs
+    one in a dir with none. Claude Code may have refreshed the dir's login while the use lapsed
+    (core unreachable, or fleetd stopped, for over 15 minutes), and core's adoption matches only
+    the stored refresh token's hash. So fleetd adopts first with the stored hash it kept, then
+    writes the dir's newer login back (`previous_sha256` that hash, or the lease's
+    `lease_epoch`); only on 409 `not-held` does it adopt by the file's own hash. A restart does
+    the same with the state file's `stored_sha256`. 409
+    `another-account` or 422 `account-changed` on a write-back (a person's `/login`): it
+    releases its lease or use and leaves the login.
+  - **A shared use's write-back** names `previous_sha256`, the SHA-256 of the refresh token core
+    stores as fleetd last knew it (`stored_sha256` in the state file). On 409 `older-login`
+    fleetd installs the stored login; on 409 `leased-elsewhere` it keeps the dir's login and
+    logs once. In a rotation's step 3 both are no failure.
+  - **An authentication failure** of the dir's login waits until fleetd has asked core for the
+    row's current login (another machine's refresh may have rotated the refresh token). A new
+    login is installed and no failure is sent; the same login sends the failure. With core
+    down, it is sent after 10 minutes. A shared use's permanent failure carries `holds_sha256`.
   - **Renew** every hour. The default cooldown is 1 minute (the agent's
     `DEFAULT_COOLDOWN_MS`), and `until` is held inside core's 7 days. When core names no
     `recovers_at`, fleetd asks again after 10 minutes. It stops wanting a rotation once the

@@ -271,14 +271,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		// The kinds' cached tracking and life_basis come from the code's catalog, which a
 		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
 		// logged, and core serves on.
-		go func() {
-			changed, err := store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
-			if err != nil {
-				slog.Error("the kinds' tracking and life_basis were not refreshed", "error", err.Error())
-				return
-			}
-			slog.Info("the kinds' tracking and life_basis are refreshed", "changed", changed)
-		}()
+		go refreshKinds(ctx, func(ctx context.Context) (int, error) {
+			return store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
+		})
 		stopWorkers = append(stopWorkers, startWorker(ctx, "inventory", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.InventoryQueue, worker.Options{
 				Interceptors: []interceptor.WorkerInterceptor{record},
@@ -313,6 +308,50 @@ func namesArea(areas, area string) bool {
 		}
 	}
 	return false
+}
+
+// refreshTries is how many times refreshKinds runs the refresh before it gives up.
+const refreshTries = 5
+
+// refreshRetry is how long refreshKinds waits after the first failed try. Each next wait
+// is twice the one before.
+var refreshRetry = time.Second
+
+// refreshKinds runs refresh, the start-time refresh of the kinds' cached tracking and
+// life_basis (#8731), and tries again after a failure, at most refreshTries times (#8743).
+// A failure at start can be transient: a pool that is not ready yet, or a deadlock victim of
+// a concurrent write. Each line names the tries and the time since the first try, so a slow
+// or failed refresh shows in the log. A try that succeeds is logged even when ctx ended
+// just after it, since the refresh committed. When ctx ends (core stops) after a failed try
+// or during a wait, it stops and logs nothing: a cancelled try is no failure of the refresh.
+func refreshKinds(ctx context.Context, refresh func(context.Context) (int, error)) {
+	start := time.Now()
+	wait := refreshRetry
+	for try := 1; ; try++ {
+		changed, err := refresh(ctx)
+		elapsed := time.Since(start).String()
+		if err == nil {
+			slog.Info("the kinds' tracking and life_basis are refreshed",
+				"changed", changed, "tries", try, "elapsed", elapsed)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if try == refreshTries {
+			slog.Error("the kinds' tracking and life_basis were not refreshed",
+				"error", err.Error(), "tries", try, "elapsed", elapsed)
+			return
+		}
+		slog.Warn("the kinds' tracking and life_basis refresh failed; it runs again",
+			"error", err.Error(), "try", try, "wait", wait.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
 }
 
 // workerRetry is how long the worker waits before it asks Temporal again.

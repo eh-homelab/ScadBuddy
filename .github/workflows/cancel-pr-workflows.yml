@@ -53,7 +53,7 @@ jobs:
           # interrupted. Match by display name (the `name:` field at the top
           # of each workflow file).
           #
-          # - "Create Follow-Up Issues from PR" fires on the
+          # - "Create Follow-Up Issues from PR" fires on every merge, and on the
           #   `claude-make-follow-up-issues` label, which is typically applied
           #   right around close/merge; cancelling it silently drops the
           #   follow-up issues the merge gate counts on.

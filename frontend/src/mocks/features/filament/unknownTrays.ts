@@ -34,6 +34,8 @@ function seededTray(): UnknownSpoolTray {
     remain_pct: null,
     first_seen_at: '2026-11-26T09:00:00.000000Z',
     seen_at: SEEN_AT,
+    // #8758: the AMS read no tag in the tray, as C2 on prod.
+    tag_read: false,
     candidates: [],
   }
 }
