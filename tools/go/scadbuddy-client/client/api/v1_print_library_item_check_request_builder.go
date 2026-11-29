@@ -16,10 +16,11 @@ type V1PrintLibraryItemCheckRequestBuilder struct {
 
 // V1PrintLibraryItemCheckRequestBuilderPostQueryParameters as “/print/outputs/{id}/check“, on the file as it stands in Bambuddy (#755, #760); its slots read from the file itself, as “/choices“ reads them (#2550), and its presets from the dialog's kept catalogue (#4196). A native run's check (D2) builds no client (D3).
 type V1PrintLibraryItemCheckRequestBuilderPostQueryParameters struct {
-	Max_objects      *int32 "uriparametername:\"max_objects\""
-	Max_paint_digits *int32 "uriparametername:\"max_paint_digits\""
-	Max_triangles    *int32 "uriparametername:\"max_triangles\""
-	Max_visits       *int32 "uriparametername:\"max_visits\""
+	Max_objects           *int32 "uriparametername:\"max_objects\""
+	Max_paint_code_digits *int32 "uriparametername:\"max_paint_code_digits\""
+	Max_paint_digits      *int32 "uriparametername:\"max_paint_digits\""
+	Max_triangles         *int32 "uriparametername:\"max_triangles\""
+	Max_visits            *int32 "uriparametername:\"max_visits\""
 	// Also read the process's own value of each part setting (`process_part_settings`, #5627), which the dialog's Settings for this colour open on: one more read of the process preset's values.
 	Process_values *bool "uriparametername:\"process_values\""
 }
@@ -37,7 +38,7 @@ type V1PrintLibraryItemCheckRequestBuilderPostRequestConfiguration struct {
 // NewV1PrintLibraryItemCheckRequestBuilderInternal instantiates a new V1PrintLibraryItemCheckRequestBuilder and sets the default values.
 func NewV1PrintLibraryItemCheckRequestBuilderInternal(pathParameters map[string]string, requestAdapter i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestAdapter) *V1PrintLibraryItemCheckRequestBuilder {
 	m := &V1PrintLibraryItemCheckRequestBuilder{
-		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/check{?max_objects*,max_paint_digits*,max_triangles*,max_visits*,process_values*}", pathParameters),
+		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/check{?max_objects*,max_paint_code_digits*,max_paint_digits*,max_triangles*,max_visits*,process_values*}", pathParameters),
 	}
 	return m
 }

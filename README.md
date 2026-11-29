@@ -417,8 +417,10 @@ on shutdown.
   #2087): one read may spend at most `SCADBUDDY_READ_MAX_OBJECTS` distinct objects
   (default 200, at most 2000), `SCADBUDDY_READ_MAX_VISITS` objects visited through
   components (20000, at most 200000), `SCADBUDDY_READ_MAX_TRIANGLES` triangles
-  (5000000, at most 10000000) and `SCADBUDDY_READ_MAX_PAINT_DIGITS` digits of Bambu
-  Studio painting (20000000, at most 50000000). Settings can change each, at once
+  (5000000, at most 10000000), `SCADBUDDY_READ_MAX_PAINT_DIGITS` digits of Bambu
+  Studio painting (20000000, at most 50000000), and
+  `SCADBUDDY_READ_MAX_PAINT_CODE_DIGITS` digits of painting on one triangle (65536, at most
+  1000000). Settings can change each, at once
   (Projects & files, Advanced). One request may override any of them: `read_budget`
   in an arrange's or a print check's body, `?max_triangles=` and the like on
   `GET /print/library/{id}/objects` and `/preview.glb`. The ceilings bound what the

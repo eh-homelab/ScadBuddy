@@ -82,6 +82,44 @@ def test_a_code_past_the_length_cap_is_refused_before_it_is_expanded() -> None:
         remap(long, {1: 2})
 
 
+def _full_tree(depth: int) -> str:
+    """A valid code of a triangle split into four ``depth`` times, its leaves painted
+    extruders 1 and 2 in turn, as Bambu Studio's ``TriangleSelector::serialize`` packs it:
+    bits read from the last digit's lowest bit."""
+    bits: list[int] = []
+    leaf = 0
+
+    def put(value: int, count: int) -> None:
+        bits.extend((value >> bit) & 1 for bit in range(count))
+
+    def node(level: int) -> None:
+        nonlocal leaf
+        if level:
+            put(3, 2)
+            put(0, 2)
+            for _ in range(4):
+                node(level - 1)
+        else:
+            put(0, 2)
+            put(1 + leaf % 2, 2)
+            leaf += 1
+
+    node(depth)
+    bits += [0] * (-len(bits) % 4)
+    nibbles = [sum(bits[at + bit] << bit for bit in range(4)) for at in range(0, len(bits), 4)]
+    return "".join(f"{nibble:X}" for nibble in reversed(nibbles))
+
+
+def test_a_finely_painted_triangle_past_4096_digits_reads() -> None:
+    # A painted figure's triangle carried a 6,280-digit code; a cap of 4,096 refused its
+    # plate preview with "the 3MF could not be read (ValueError)".
+    code = _full_tree(6)
+
+    assert len(code) > 4096
+    assert states(code) == {1, 2}
+    assert remap(code, {1: 3}) != code
+
+
 # A real split code from Bambuddy library file 688: leaves of extruder 0 and 1.
 MIXED = "00400644002044A3003003"
 # Split in two (sides 01, special side 0), both halves extruder 2.

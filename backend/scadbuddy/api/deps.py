@@ -706,6 +706,9 @@ def get_read_budget(
     max_visits: Annotated[int | None, Query(gt=0, le=CEILINGS["max_visits"])] = None,
     max_triangles: Annotated[int | None, Query(ge=0)] = None,
     max_paint_digits: Annotated[int | None, Query(gt=0, le=CEILINGS["max_paint_digits"])] = None,
+    max_paint_code_digits: Annotated[
+        int | None, Query(gt=0, le=CEILINGS["max_paint_code_digits"])
+    ] = None,
 ) -> ReadBudget:
     """What a GET's read of a library 3MF may spend (#2087): the settings in effect, then
     any budget the query overrides, each at most its ceiling."""
@@ -714,6 +717,7 @@ def get_read_budget(
         max_visits=max_visits,
         max_triangles=max_triangles,
         max_paint_digits=max_paint_digits,
+        max_paint_code_digits=max_paint_code_digits,
     )
     return budget_of(state.settings, override)
 

@@ -1060,6 +1060,7 @@ export const settingsDefaults = {
   read_max_visits: 20_000,
   read_max_triangles: 0,
   read_max_paint_digits: 20_000_000,
+  read_max_paint_code_digits: 65_536,
   render_timeout: 120,
   template_activity_max_timeout: 1800,
   render_concurrency: 2,

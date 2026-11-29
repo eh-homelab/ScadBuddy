@@ -16,11 +16,12 @@ type V1PrintLibraryItemPreviewGlbRequestBuilder struct {
 
 // V1PrintLibraryItemPreviewGlbRequestBuilderGetQueryParameters plate “plate“ of the file, read from the 3MF a print of it slices (#1753), as an output's “preview.glb“ is read from its own: its parts in their colours, where the file places them. A file ScadBuddy cannot read a mesh from (sliced, not a 3MF or STL, damaged, past a read budget, #2087) is a 422 saying why; a plate it lacks is a 404.
 type V1PrintLibraryItemPreviewGlbRequestBuilderGetQueryParameters struct {
-	Max_objects      *int32 "uriparametername:\"max_objects\""
-	Max_paint_digits *int32 "uriparametername:\"max_paint_digits\""
-	Max_triangles    *int32 "uriparametername:\"max_triangles\""
-	Max_visits       *int32 "uriparametername:\"max_visits\""
-	Plate            *int32 "uriparametername:\"plate\""
+	Max_objects           *int32 "uriparametername:\"max_objects\""
+	Max_paint_code_digits *int32 "uriparametername:\"max_paint_code_digits\""
+	Max_paint_digits      *int32 "uriparametername:\"max_paint_digits\""
+	Max_triangles         *int32 "uriparametername:\"max_triangles\""
+	Max_visits            *int32 "uriparametername:\"max_visits\""
+	Plate                 *int32 "uriparametername:\"plate\""
 }
 
 // V1PrintLibraryItemPreviewGlbRequestBuilderGetRequestConfiguration configuration for the request such as headers, query parameters, and middleware options.
@@ -36,7 +37,7 @@ type V1PrintLibraryItemPreviewGlbRequestBuilderGetRequestConfiguration struct {
 // NewV1PrintLibraryItemPreviewGlbRequestBuilderInternal instantiates a new V1PrintLibraryItemPreviewGlbRequestBuilder and sets the default values.
 func NewV1PrintLibraryItemPreviewGlbRequestBuilderInternal(pathParameters map[string]string, requestAdapter i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestAdapter) *V1PrintLibraryItemPreviewGlbRequestBuilder {
 	m := &V1PrintLibraryItemPreviewGlbRequestBuilder{
-		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/preview.glb{?max_objects*,max_paint_digits*,max_triangles*,max_visits*,plate*}", pathParameters),
+		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/preview.glb{?max_objects*,max_paint_code_digits*,max_paint_digits*,max_triangles*,max_visits*,plate*}", pathParameters),
 	}
 	return m
 }

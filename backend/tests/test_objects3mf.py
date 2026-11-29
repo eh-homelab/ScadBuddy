@@ -564,6 +564,19 @@ def test_painting_counts_against_a_budget_each_time_its_mesh_is_placed() -> None
         read_objects(twice, budget=budget)
 
 
+def test_a_paint_code_past_its_read_budget_is_refused_naming_it() -> None:
+    # "481" is a split triangle (tests/test_paint.py): three digits, read under a budget
+    # of three and refused under one of two, with the setting to raise named (#8984).
+    payload = bambu_project(
+        items=[at(0, 0)],
+        parts={1: (_box(20, 10, 5), "normal_part", 1)},
+        triangle_extra=' paint_color="481"',
+    )
+    assert read_objects(payload, budget=ReadBudget(max_paint_code_digits=3))
+    with pytest.raises(UnreadableObjectsError, match="max_paint_code_digits read budget"):
+        read_objects(payload, budget=ReadBudget(max_paint_code_digits=2))
+
+
 def test_a_painted_piece_loads_back_with_its_painting(tmp_path: Path) -> None:
     body = _box(20, 10, 5)
     payload = bambu_project(
