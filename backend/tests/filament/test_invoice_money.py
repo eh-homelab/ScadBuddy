@@ -161,6 +161,7 @@ PACK_CASES: list[tuple[str, int, int]] = [
     ("10", 3, 1),
     ("20.00005", 1, 1),
     ("7", 6, 4),
+    ("6.0005", 6, 3),
 ]
 
 DIFFERENCE_CASES: list[tuple[str, list[str], str]] = [

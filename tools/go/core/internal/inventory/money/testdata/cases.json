@@ -404,6 +404,12 @@
       "quantity": "6",
       "pack_size": "4",
       "price": "4.6667"
+    },
+    {
+      "line_total": "6.0005",
+      "quantity": "6",
+      "pack_size": "3",
+      "price": "3.0003"
     }
   ],
   "difference": [

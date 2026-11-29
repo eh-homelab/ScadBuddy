@@ -55,7 +55,9 @@ func Quantize(r *big.Rat) *big.Rat {
 	return roundHalfUp(r, scale)
 }
 
-// String is r at four places, rounded as Quantize, as a plain decimal string.
+// String is r at four places, rounded as Quantize, as a plain decimal string. A result
+// that rounds to zero from below prints "0.0000", where Python's str prints "-0.0000";
+// the two values are equal.
 func String(r *big.Rat) string {
 	return Quantize(r).FloatString(4)
 }
@@ -70,7 +72,9 @@ func sum(values []*big.Rat) *big.Rat {
 
 // Spread shares total by weights with the largest remainder at 0.0001, so the shares sum
 // to total at four places. All-zero weights share equally. Ties go to the lowest index.
-// A negative total is ErrInvoiceMath.
+// A negative total is ErrInvoiceMath. Go divides exactly, and Python's Decimal keeps 28
+// significant digits; the two agree because numeric(12,4) amounts stay far below that
+// limit.
 func Spread(total *big.Rat, weights []*big.Rat) ([]*big.Rat, error) {
 	if total.Sign() < 0 {
 		return nil, fmt.Errorf("%w: cannot share a negative total", ErrInvoiceMath)
