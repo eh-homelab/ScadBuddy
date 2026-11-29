@@ -7,7 +7,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -234,18 +234,31 @@ async def test_the_spools_a_waiting_run_names_are_listed_as_awaited(
     ]
     waiting = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
 
-    def awaits(number: int) -> PrintRunResult:
-        spool = AwaitedSpool(slot_id=1, sb_number=number, label=f"S-{number}")
+    since = datetime(2026, 11, 28, 9, tzinfo=UTC)
+
+    def awaits(number: int, **extra: object) -> PrintRunResult:
+        spool = AwaitedSpool.model_validate(
+            {"slot_id": 1, "sb_number": number, "label": f"S-{number}", "since": since, **extra}
+        )
         return waiting.model_copy(update={"lan_awaiting_spools": [spool]})
 
     stopped = awaits(numbers[1]).model_copy(
         update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
     )
-    for run_id, result in [("waits", awaits(numbers[0])), ("stopped", stopped)]:
+    # A spool whose trays could not be read is not known to be missing: nobody is asked.
+    unread = awaits(numbers[2], unread=True)
+    for run_id, result in [
+        ("waits", awaits(numbers[0])),
+        ("stopped", stopped),
+        ("unread", unread),
+    ]:
         await accept(store, run_id, run_id=run_id, wf_run=run_id)
         await store.succeed(run_id, "demo", result)
-    assert [spool.number for spool in spools.list(awaited=True)] == [numbers[0]]
-    assert [spool.number for spool in spools.list(awaited=False)] == numbers[1:]
+    [listed] = spools.list(awaited=True)
+    assert listed.number == numbers[0] and listed.awaited_since == since
+    others = spools.list(awaited=False)
+    assert [spool.number for spool in others] == numbers[1:]
+    assert all(spool.awaited_since is None for spool in others)
 
 
 async def test_a_queued_runs_place_counts_the_printers_runs_waiting_before_it(

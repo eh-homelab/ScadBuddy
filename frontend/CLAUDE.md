@@ -299,9 +299,10 @@ same way, `vite.config.ts`).
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
   `ColourMatchSwitch` on a native run too. A run that waits for its spools shows them in
-  `LanRunControls` (`awaiting_spools`); `lib/awaitedSpools.ts` `useAwaitedSpools` reads
-  `GET /filament/spools?awaited=true`, and `needsYou.ts` lists each as the kind `spool-wait`
-  (source `awaited`). Mocks: `mocks/features/filament/index.ts` `setMockAwaitedSpools`.
+  `LanRunControls` (`awaiting_spools`, with the AMS side a spool must go into, `side`);
+  `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
+  `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
+  `awaited_since`). Mocks: `mocks/features/filament/index.ts` `setMockAwaitedSpools`.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in Filament → Locations' place form, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads

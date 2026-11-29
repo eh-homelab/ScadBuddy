@@ -1468,6 +1468,10 @@ class Spool(_Row):
     #: Server-computed (#7682): ``last_drift_g`` is at or over the setting
     #: ``filament_weighing_drift_notice_g``, either way.
     drift_notice: bool = False
+    #: Server-computed (#8683), in the ``awaited`` list only: when a native print run first
+    #: waited for this spool to be loaded. ``None`` in any other list, or for a wait
+    #: recorded before it.
+    awaited_since: datetime | None = None
     #: #7703 (spec 6.3b): the required keys it has no value for, and its defined keys
     #: whose value does not fit; both empty for an archived spool.
     missing_properties: list[str] = Field(default_factory=list)

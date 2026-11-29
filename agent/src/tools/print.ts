@@ -571,7 +571,7 @@ const PRINT_OUTPUT_INPUT = withSource({
         .optional()
         .describe(
           "Bambuddy's queue waits for a tray of each slot's colour before it starts (#6218); a native run " +
-            'queues on the printer until a tray holds each chosen spool, and off it is refused when one is in no tray (#8683). Omitted, it is ' +
+            'queues on the printer until a tray on the nozzle\'s side holds each chosen spool, and off it is refused when one is in no such tray (#8683). Omitted, it is ' +
             "what the model or file remembers (get_print_choices `model_choices.force_colour_match`) when the call " +
             'leaves another choice to the dialog, else true',
         ),

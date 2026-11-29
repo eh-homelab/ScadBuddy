@@ -328,6 +328,10 @@ class LanSpoolsInput(BaseModel):
     plan: FilamentPlan
     spools: dict[int, SpoolOption] = Field(default_factory=dict)
     wait: bool = False
+    #: The side each slot prints from, as the 3MF states it (`NozzlePlan`, #2166): a tray
+    #: on the other side does not count (`trays.sides_of`). Empty in a history from
+    #: before it: every tray counts.
+    sides: dict[int, Literal["L", "R"]] = Field(default_factory=dict)
 
 
 class LanSpools(BaseModel):
@@ -411,6 +415,9 @@ class LanPrintInput(BaseModel):
     rack_algorithm: RackAlgorithm = DEFAULT_ALGORITHM
     rack_position: int | None = None
     spools: dict[int, SpoolOption] = Field(default_factory=dict)
+    #: As `LanSpoolsInput.sides` (#8683): ``_tray_mapped`` maps an SB spool only to a
+    #: tray that feeds its slot's side. Empty in an input from before it.
+    sides: dict[int, Literal["L", "R"]] = Field(default_factory=dict)
 
 
 class LanWaitInput(BaseModel):

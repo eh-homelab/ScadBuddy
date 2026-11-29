@@ -15,12 +15,14 @@ from scadbuddy.bambuddy.trays import (
     held_tray_plan,
     not_loaded_refusal,
     other_options,
+    sides_of,
     spools_in_trays,
     tray_spool_id,
     unheld_numbers,
 )
 from scadbuddy.filament.models import HeldSpool, HeldTray, OtherSpool, SbSpools, TrayPlace
-from tests.bambuddy.test_extruders import fts_status
+from scadbuddy.printers.progress import awaited_text
+from tests.bambuddy.test_extruders import fts_status, mapped_status
 
 
 def _held(number: int, **extra: object) -> HeldSpool:
@@ -121,3 +123,50 @@ def test_an_awaited_spool_says_where_it_is() -> None:
     assert awaited.storage_location == "Shelf B" and awaited.loaded_in is None
     tray = SpoolOption(spool_id=-1, material="PLA", colour="#9D432C", colour_word="red")
     assert awaited_spool(2, None, tray, None, "p1").label == "PLA red"
+
+
+# The owner's decision of 2026-11-29 (#8683): a start maps a slot only to a tray that feeds
+# the nozzle the slice prints it from. `mapped_status` wires AMS 0 to the right nozzle and
+# AMS 1 to the left, with no Filament Track Switch; `fts_status` has the switch.
+
+
+def test_a_spool_on_the_slices_side_maps() -> None:
+    status = mapped_status()
+    mapped, waiting = spools_in_trays(_plan(9), {}, status, _in_tray(9, 0, 1), {1: "R"})
+    assert waiting == [] and mapped.slots[0].spool_id == tray_spool_id(0, 1)
+
+
+def test_a_spool_on_the_other_side_waits() -> None:
+    status = mapped_status()
+    plan = _plan(9)
+    mapped, waiting = spools_in_trays(plan, {}, status, _in_tray(9, 0, 1), {1: "L"})
+    assert waiting == [1] and mapped == plan
+    awaited = awaited_spool(1, 9, None, None, "p1", sides_of(1, {1: "L"}, status))
+    assert awaited.side == "L"
+    assert awaited_text(awaited) == "S-9 into the left AMS"
+
+
+def test_a_colour_on_the_other_side_waits() -> None:
+    status = mapped_status()
+    # Planned on AMS 0 slot 1 for the left nozzle; the colour is only in AMS 0 (right).
+    chosen = SpoolOption(spool_id=tray_spool_id(0, 0), material="PLA", colour="#00B1B7")
+    plan = _plan(tray_spool_id(0, 0))
+    mapped, waiting = spools_in_trays(plan, {1: chosen}, status, None, {1: "L"})
+    assert waiting == [1] and mapped == plan
+
+
+def test_the_track_switch_counts_every_tray() -> None:
+    status = fts_status()
+    assert sides_of(1, {1: "L"}, status) is None
+    mapped, waiting = spools_in_trays(_plan(9), {}, status, _in_tray(9, 0, 1), {1: "L"})
+    assert waiting == [] and mapped.slots[0].spool_id == tray_spool_id(0, 1)
+
+
+def test_with_colour_match_off_a_spool_on_the_other_side_is_refused_by_side() -> None:
+    status = mapped_status()
+    plan = held_tray_plan(_plan(9), _in_tray(9, 0, 1), status, {1: "L"})
+    assert unheld_numbers(plan) == [9]
+    refusal = not_loaded_refusal(9, "H2C", sides_of(1, {1: "L"}, status))
+    assert "S-9" in refusal and "H2C's left AMS" in refusal
+    same = held_tray_plan(_plan(9), _in_tray(9, 0, 1), status, {1: "R"})
+    assert same.slots[0].spool_id == tray_spool_id(0, 1)

@@ -16,11 +16,15 @@ import { cn } from '@/lib/utils'
 
 type Sent = 'stop' | 'clear'
 
-/** #8683 — where an awaited spool is now, as the run's reason says it (`printers/progress.py` `awaited_text`). */
+/**
+ * #8683 — where an awaited spool is now and where it must go, as the run's reason says it
+ * (`printers/progress.py` `awaited_text`): only a tray on the nozzle's side can feed it
+ * on a dual-nozzle printer without the Filament Track Switch (`side`).
+ */
 function awaitedWhere(spool: AwaitedSpool): string | null {
-  if (spool.loaded_in) return `in ${spool.loaded_in}`
-  if (spool.storage_location) return `stored in ${spool.storage_location}`
-  return null
+  const now = spool.loaded_in ? `in ${spool.loaded_in}` : spool.storage_location ? `stored in ${spool.storage_location}` : null
+  const into = spool.side ? `load it into the ${spool.side === 'L' ? 'left' : 'right'} AMS` : null
+  return [now, into].filter(Boolean).join('; ') || null
 }
 
 /**

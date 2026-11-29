@@ -225,6 +225,13 @@ own 3MF parser produces:
   The run strip (`LanRunControls`) and "Needs you" (`GET /filament/spools?awaited=true`)
   say which spool to load and where it is; Stop ends the wait. Off, the run maps each slot
   to the tray it planned, or is refused with a 422 that names a chosen spool in no tray.
+  At a start a slot takes only a tray that feeds the nozzle the slice prints it from (the
+  side the 3MF's `filament_map` states, `PlannedRun.nozzle_plan`); a same-colour fallback
+  does too. A spool or colour on the other side counts as not loaded: on, the run waits
+  and says "… into the left AMS"; off, the 422 names the side. With the Filament Track
+  Switch every tray counts. The run never slices again for the other side: a new slice
+  would change the file the check and an order's quote were made on (the owner's decision
+  of 2026-11-29 on #8683).
 - `required_filament_types`: the materials of the chosen spools.
 
 For the slice itself, a spool names its own preset (`slicer_filament`, e.g. `GFG00`),

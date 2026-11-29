@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import partial
 from typing import Any, Literal
 
@@ -48,6 +48,7 @@ from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 
 with workflow.unsafe.imports_passed_through():
     from scadbuddy.bambuddy.dispatch import QueueOutcome, SliceStarted
+    from scadbuddy.bambuddy.extruders import Side
     from scadbuddy.bambuddy.filaments import FilamentPlan
     from scadbuddy.bambuddy.models import ProcessValue
     from scadbuddy.bambuddy.options import lan_calibrations
@@ -249,6 +250,9 @@ def _lan_failed(
         step == "spools"
         and isinstance(error, ActivityError)
         and isinstance(error.cause, TemporalTimeoutError)
+        # The wait's bound only: the one read before it times out on its start-to-close,
+        # and keeps its own words.
+        and error.cause.type == TimeoutType.SCHEDULE_TO_CLOSE
     ):
         detail = (
             f"No tray of the printer held the spools chosen for plate {next_id} within"
@@ -416,6 +420,24 @@ def _waits_for_spools(input: PrintRunInput, planned: PlannedRun) -> bool:
     )
 
 
+def _sides(planned: PlannedRun) -> dict[int, Side]:
+    """The side each slot prints from, as the 3MF states it (`PlannedRun.nozzle_plan`,
+    #2166): what a start's tray must feed (#8683). Empty with no nozzle plan."""
+    plan = planned.nozzle_plan
+    return {slot.slot_id: slot.side for slot in plan.slots} if plan is not None else {}
+
+
+def _stamped(
+    awaiting: list[AwaitedSpool], before: list[AwaitedSpool], now: datetime
+) -> list[AwaitedSpool]:
+    """``awaiting`` with each slot's ``since``: when the run first waited for it, kept
+    from ``before`` (the result's last list), else ``now`` (the workflow's clock)."""
+    earlier = {spool.slot_id: spool.since for spool in before if spool.since is not None}
+    return [
+        spool.model_copy(update={"since": earlier.get(spool.slot_id, now)}) for spool in awaiting
+    ]
+
+
 def _sliced_by(
     started: SliceStarted | NativeSliced,
 ) -> tuple[int | None, str | None, NativeSliced | None]:
@@ -459,7 +481,13 @@ class _PlateStarts:
         """``plan`` mapped to the trays that hold its spools now, or the spools no tray
         holds yet (#8683, `SPOOL_WAIT_PATCH`). With ``wait``, until a tray holds each,
         within `LAN_WAIT_BOUND`, as ``lan_wait`` waits."""
-        read = LanSpoolsInput(printer=planned.printer, plan=plan, spools=plate.spools, wait=wait)
+        read = LanSpoolsInput(
+            printer=planned.printer,
+            plan=plan,
+            spools=plate.spools,
+            wait=wait,
+            sides=_sides(planned),
+        )
         if wait:
             waited: LanSpools = await workflow.execute_activity(
                 LAN_SPOOLS_ACTIVITY,
@@ -694,6 +722,7 @@ class _PlateStarts:
                     rack_algorithm=planned.rack_algorithm,
                     rack_position=planned.rack_position,
                     spools=plate.spools,
+                    sides=_sides(planned),
                 ),
                 result_type=LanStarted,
                 start_to_close_timeout=LAN_PRINT_TIMEOUT,
@@ -1325,7 +1354,7 @@ class PrintRunWorkflow(_PlateStarts):
             update={
                 "lan_waiting": [entry[0].plate_id for entry, _ in starts],
                 "lan_queued": queued,
-                "lan_awaiting_spools": awaiting,
+                "lan_awaiting_spools": _stamped(awaiting, [], workflow.now()),
                 "lan_stopped": _LAN_CANCELLED if self.cancel_absorbed else None,
             }
         )
@@ -1535,6 +1564,7 @@ class LanSequenceWorkflow(_PlateStarts):
         names them (``lan_awaiting_spools``). A run that waited reads the printer again,
         as its first check did, and waits it out while it is busy: another run may have
         printed meanwhile. The result it returns names no spool."""
+        waited = list(result.lan_awaiting_spools)
         while True:
             self.step = "spools"
             checked = await self._lan_spools(
@@ -1543,7 +1573,8 @@ class LanSequenceWorkflow(_PlateStarts):
             if not checked.awaiting:
                 # Recorded with the start, which follows at once.
                 return checked.plan, result.model_copy(update={"lan_awaiting_spools": []})
-            result = result.model_copy(update={"lan_awaiting_spools": checked.awaiting})
+            waited = _stamped(checked.awaiting, waited, workflow.now())
+            result = result.model_copy(update={"lan_awaiting_spools": waited})
             self.row = await self._lan_update(input, accepted, result)
             self._stop_if_cancelled()
             await self._lan_spools(planned, plate, input.request.filament_plan, wait=True)

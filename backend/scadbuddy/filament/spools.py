@@ -100,6 +100,7 @@ _SPOOL_FIELDS = tuple(
         "hours_outside_dry",
         "needs_drying",
         "drift_notice",
+        "awaited_since",
         *m.COMPLETENESS,
     }
 )
@@ -115,11 +116,20 @@ _AWAITING_HOME = (
 #: start, not stopped, whose result names the spool in ``lan_awaiting_spools`` (the
 #: plan's ``force_colour_match`` is on and no tray of its printer holds it yet). The run
 #: predicate is `bambuddy/runs.py` `_in_use`'s, so the read is ``print_runs_lan_waiting``'s.
-_AWAITED = (
-    "number IN (SELECT (awaited->>'sb_number')::int FROM print_runs r,"
+_AWAITED_ROWS = (
+    "FROM print_runs r,"
     " jsonb_array_elements(COALESCE(r.result->'lan_awaiting_spools', '[]'::jsonb)) awaited"
     " WHERE r.status = 'succeeded' AND r.result->'lan_waiting' <> '[]'::jsonb"
-    " AND r.result->>'lan_stopped' IS NULL AND awaited->>'sb_number' IS NOT NULL)"
+    " AND r.result->>'lan_stopped' IS NULL AND awaited->>'sb_number' IS NOT NULL"
+    # One whose trays could not be read is not known to be missing: nobody is asked.
+    " AND COALESCE(awaited->>'unread', 'false') <> 'true'"
+)
+_AWAITED = f"number IN (SELECT (awaited->>'sb_number')::int {_AWAITED_ROWS})"
+#: When a run first waited for each awaited spool (``since``), the earliest per number.
+_AWAITED_SINCE = (
+    "SELECT (awaited->>'sb_number')::int AS number,"
+    f" min((awaited->>'since')::timestamptz) AS since {_AWAITED_ROWS}"
+    " GROUP BY (awaited->>'sb_number')::int"
 )
 _TYPE_COLUMNS = ", ".join(f for f in m.SpoolType.model_fields if f not in m.COMPLETENESS)
 _TAG_COLUMNS = ", ".join(m.Tag.model_fields)
@@ -699,7 +709,14 @@ class FilamentSpoolStore:
             rows = conn.execute(
                 f"SELECT {_SPOOL_COLUMNS} FROM filament_spools{clause} ORDER BY number"
             ).fetchall()
-            return _hydrate(conn, rows, defaults, self._clock())
+            spools = _hydrate(conn, rows, defaults, self._clock())
+            if not awaited or not spools:
+                return spools
+            since = {row["number"]: row["since"] for row in conn.execute(_AWAITED_SINCE)}
+            return [
+                spool.model_copy(update={"awaited_since": since.get(spool.number)})
+                for spool in spools
+            ]
 
     def _clock(self) -> datetime | None:
         return None if self._now is None else self._now()

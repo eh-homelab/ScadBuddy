@@ -65,6 +65,7 @@ from scadbuddy.bambuddy.trays import (
     held_tray_plan,
     not_loaded_refusal,
     seen_trays,
+    sides_of,
     unheld_numbers,
 )
 from scadbuddy.core.heartbeat import heartbeating
@@ -505,8 +506,9 @@ class LanActivities:
     ) -> LanPrintInput:
         """``input`` with each SB spool its plan names mapped to the tray that holds it
         now (#8683), from the report this start read: ``ams_mapping`` takes tray ids
-        only. A spool that no tray holds, or trays that cannot be read, refuse the start
-        with a 422 that names the spool."""
+        only. A spool that no tray on its slot's side holds (``input.sides``), or trays
+        that cannot be read, refuse the start with a 422 that names the spool, and the
+        side when one counts."""
         if not any(slot.spool_id > 0 for slot in input.plan.slots):
             return input
         held: HeldTrays | None = None
@@ -519,8 +521,16 @@ class LanActivities:
                     "the SB spools in the trays could not be read before a LAN start",
                     extra={"printer": row.id, "error": type(error).__name__},
                 )
-        plan = held_tray_plan(input.plan, held)
-        refused = [not_loaded_refusal(number, row.name) for number in unheld_numbers(plan)]
+        # Only a tray that feeds the nozzle the slice prints the slot from (#8683, the
+        # owner's decision of 2026-11-29): a spool on the other side is not loaded.
+        plan = held_tray_plan(input.plan, held, printer, input.sides)
+        side_of_number = {
+            slot.spool_id: sides_of(slot.slot_id, input.sides, printer) for slot in plan.slots
+        }
+        refused = [
+            not_loaded_refusal(number, row.name, side_of_number.get(number))
+            for number in unheld_numbers(plan)
+        ]
         if refused:
             raise _refused(" ".join(refused), status_code=status.HTTP_422_UNPROCESSABLE_CONTENT)
         return input.model_copy(update={"plan": plan})

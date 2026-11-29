@@ -84,7 +84,9 @@ export function needsYouItems(
     ...homes.map(
       (spool): NeedsYouItem => ({ kind: 'home-return', key: `home-return:${spool.id}`, ...(spool.home_asked_at ? { since: spool.home_asked_at } : {}), spool }),
     ),
-    ...awaited.map((spool): NeedsYouItem => ({ kind: 'spool-wait', key: `spool-wait:${spool.id}`, spool })),
+    ...awaited.map(
+      (spool): NeedsYouItem => ({ kind: 'spool-wait', key: `spool-wait:${spool.id}`, ...(spool.awaited_since ? { since: spool.awaited_since } : {}), spool }),
+    ),
   ]
   const at = (item: NeedsYouItem) => (item.since ? Date.parse(item.since) : Number.POSITIVE_INFINITY)
   return items.sort((a, b) => at(a) - at(b))

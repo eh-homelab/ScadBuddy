@@ -27,6 +27,7 @@ from scadbuddy.printers.lan_models import (
 from scadbuddy.printers.progress import (
     AWAITING_CLEAR,
     AWAITING_SPOOLS,
+    AWAITING_TRAY_READ,
     IDLE_SINCE,
     MOVED_ON,
     NOT_HEARD,
@@ -588,6 +589,22 @@ async def test_a_run_waiting_for_its_spools_names_each_and_where_it_is() -> None
         AWAITING_SPOOLS.format(
             spools="S-12 Bambu PLA Red (stored in A), S-13 PLA Blue (in X1C)", printer="H2C"
         )
+    ]
+
+
+async def test_a_run_whose_trays_could_not_be_read_asks_no_one_to_load_a_spool() -> None:
+    """#8683: a spool ``unread`` (the trays' read failed) is not known to be missing, so
+    the controls list no spool to load and the reason says the trays are read again."""
+    unread = AwaitedSpool(slot_id=1, sb_number=12, label="S-12 Bambu PLA Red", unread=True)
+    result = PrintRunResult(
+        library_file_id=41, copies=1, path="native", lan_waiting=[1], lan_awaiting_spools=[unread]
+    )
+    value = ({"subtask_name": "", "gcode_state": "IDLE"}, at(seconds=10))
+    progress = await _lan(_run(result), value).read("o" * 32)
+    assert progress is not None and progress.lan_run is not None
+    assert progress.lan_run.awaiting_spools == []
+    assert [copy.waiting_reason for copy in progress.copies_detail] == [
+        AWAITING_TRAY_READ.format(printer="H2C")
     ]
 
 

@@ -879,8 +879,16 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`PrintRunResult.lan_awaiting_spools`) and its sequence waits, reads the printer again,
   then starts with those trays mapped. Off, the check and `print_plan` refuse a chosen
   spool in no tray with a 422, and `lan_print` maps SB numbers to trays (`_tray_mapped`).
+  At a start only a tray that feeds the nozzle the slice prints the slot from counts
+  (`LanSpoolsInput.sides` and `LanPrintInput.sides`, from `PlannedRun.nozzle_plan`;
+  `trays.sides_of`, `feeds_side`; every tray with the Filament Track Switch): a spool or
+  colour on the other side waits, named with its side ("… into the left AMS"), or with
+  the flag off is refused by side. The run never slices again (the owner's decision of
+  2026-11-29 on #8683). A failed read of the trays' SB spools is tried again, then marks
+  each SB slot `unread`: the run waits and reads again, and asks no one to load it.
   The card (`PrintRuns.lan_waiting`) and `queue_place` put such a run after the runs that
-  can print; `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you".
+  can print; `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
+  each with `awaited_since` (the earliest `AwaitedSpool.since`), never an `unread` one.
   A change to what a native run reads must keep `e2e-stack/`'s recorder pass at zero.
   A native file's associations (#6395): `print_library/associations.py` (`RELATIONS`, the
   one list; `library_file_associations`), routes `api/library_associations.py`, which adds

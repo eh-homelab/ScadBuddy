@@ -39,6 +39,7 @@ from scadbuddy.bambuddy.progress import CopyProgress, LanRunControl, PrintProgre
 from scadbuddy.bambuddy.runs import LatestRun, PrintRun, read_latest
 from scadbuddy.bambuddy.stages import Stage
 from scadbuddy.bambuddy.subject import PrintSubject
+from scadbuddy.bambuddy.trays import side_word
 from scadbuddy.core.problems import DATABASE_ERRORS
 from scadbuddy.printers.lan_models import (
     BUSY_STATES,
@@ -209,6 +210,9 @@ QUEUED_PLATE = (
 #: the plan's ``force_colour_match`` is on and no tray of the printer holds each. One
 #: `awaited_text` per spool follows it.
 AWAITING_SPOOLS = "Waiting for {spools} to be loaded into {printer}."
+#: The next print while the printer's trays could not be read (#8683, an awaited spool
+#: ``unread``): whether a tray holds the spool is not known, so no one is asked to load it.
+AWAITING_TRAY_READ = "Waiting to read {printer}'s trays: ScadBuddy reads them again shortly."
 #: A queued run's first print once its printer reads idle (#6871, a restart, say): the
 #: report no longer names the print before, but the plate may still hold it.
 QUEUED_IDLE = (
@@ -259,12 +263,22 @@ def idle_now(state: object) -> bool:
 
 def awaited_text(spool: AwaitedSpool) -> str:
     """How a reason names one spool a run waits for (#8683): "S-12 Bambu PLA Red (stored
-    in Shelf A)", "… (in X1C)" when another printer's tray holds it."""
+    in Shelf A)", "… (in X1C)" when another printer's tray holds it, and "… into the left
+    AMS" when only a tray on that side can feed it."""
+    text = spool.label
     if spool.loaded_in:
-        return f"{spool.label} (in {spool.loaded_in})"
-    if spool.storage_location:
-        return f"{spool.label} (stored in {spool.storage_location})"
-    return spool.label
+        text = f"{text} (in {spool.loaded_in})"
+    elif spool.storage_location:
+        text = f"{text} (stored in {spool.storage_location})"
+    if spool.side is not None:
+        text = f"{text} into the {side_word(spool.side)} AMS"
+    return text
+
+
+def known_awaited(spools: list[AwaitedSpool]) -> list[AwaitedSpool]:
+    """The awaited spools a person can load (#8683): not the ``unread`` ones, whose trays
+    could not be read."""
+    return [spool for spool in spools if not spool.unread]
 
 
 def lan_control(
@@ -290,7 +304,7 @@ def lan_control(
         queued_for_print=result.lan_queued is not None
         and (printing is True or (printing is None and result.lan_queued.job is not None)),
         printer_idle=result.lan_queued is not None and idle,
-        awaiting_spools=result.lan_awaiting_spools,
+        awaiting_spools=known_awaited(result.lan_awaiting_spools),
     )
 
 
@@ -358,11 +372,14 @@ class LanProgress:
             for plate in started
         ]
         reasons = [WAITING] * len(result.lan_waiting)
-        if reasons and result.lan_awaiting_spools:
+        known = known_awaited(result.lan_awaiting_spools)
+        if reasons and known:
             reasons[0] = AWAITING_SPOOLS.format(
-                spools=", ".join(awaited_text(spool) for spool in result.lan_awaiting_spools),
+                spools=", ".join(awaited_text(spool) for spool in known),
                 printer=name or "the printer",
             )
+        elif reasons and result.lan_awaiting_spools:
+            reasons[0] = AWAITING_TRAY_READ.format(printer=name or "the printer")
         elif reasons and result.lan_awaiting_clear:
             reasons[0] = AWAITING_CLEAR.format(printer=name or "the printer")
         elif reasons and control is not None and control.queued_for_print:

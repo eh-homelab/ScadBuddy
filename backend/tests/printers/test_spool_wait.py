@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
+from temporalio.exceptions import ActivityError, RetryState, TimeoutType
+from temporalio.exceptions import TimeoutError as TemporalTimeoutError
 
 from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
@@ -18,6 +20,7 @@ from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.spool_wait import spools_now
 from scadbuddy.spools.models import SeenTray
 from scadbuddy.workflows.print_models import LanSpoolsInput
+from scadbuddy.workflows.printing import _lan_failed
 from tests.bambuddy.test_extruders import fts_status
 
 PRINTER = str(uuid4())
@@ -111,18 +114,21 @@ async def test_a_failed_trays_read_is_tried_again(monkeypatch: pytest.MonkeyPatc
     reads = _Broken(fails=2)
     checked = await spools_now(reads, _row(), fts_status(), _input(), describe=False)
     assert reads.tries == 3
-    assert [awaited.slot_id for awaited in checked.awaiting] == [1]
+    # The third try read the trays: none holds S-12, so it is awaited, and known.
+    assert [(awaited.slot_id, awaited.unread) for awaited in checked.awaiting] == [(1, False)]
 
 
 async def test_a_lasting_failed_read_waits_for_an_sb_spool_and_never_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A plan that names an SB spool keeps waiting, to be read again on the next poll."""
+    """A plan that names an SB spool keeps waiting, to be read again on the next poll. It is
+    not known to be missing (``unread``), so no one is asked to load it, and where it is
+    stored is not read."""
     monkeypatch.setattr(spool_wait, "TRAY_READ_RETRIES", (0.0, 0.0))
     reads = _Broken(fails=99)
-    checked = await spools_now(reads, _row(), fts_status(), _input(), describe=False)
-    assert reads.tries == 3
-    assert [awaited.slot_id for awaited in checked.awaiting] == [1]
+    checked = await spools_now(reads, _row(), fts_status(), _input())
+    assert reads.tries == 3 and reads.rows_read == 0
+    assert [(awaited.slot_id, awaited.unread) for awaited in checked.awaiting] == [(1, True)]
 
 
 async def test_a_lasting_failed_read_still_maps_a_plan_of_trays(
@@ -139,3 +145,26 @@ async def test_a_lasting_failed_read_still_maps_a_plan_of_trays(
     checked = await spools_now(_Broken(fails=99), _row(), fts_status(), plan_input)
     assert checked.awaiting == []
     assert checked.plan.slots[0].spool_id == tray
+
+
+def _timed_out(kind: TimeoutType) -> ActivityError:
+    error = ActivityError(
+        "activity timed out",
+        scheduled_event_id=1,
+        started_event_id=2,
+        identity="w",
+        activity_type="lan_spools",
+        activity_id="1",
+        retry_state=RetryState.TIMEOUT,
+    )
+    error.__cause__ = TemporalTimeoutError("timed out", type=kind, last_heartbeat_details=[])
+    return error
+
+
+def test_only_the_spool_waits_bound_says_no_tray_held_them() -> None:
+    """The wait's ``schedule_to_close`` is the run's days-long bound; the one read before
+    it timing out on its ``start_to_close`` is not, and keeps its own words."""
+    bound = _lan_failed(_timed_out(TimeoutType.SCHEDULE_TO_CLOSE), "spools", 1, 1)
+    assert bound.message.startswith("No tray of the printer held the spools")
+    read = _lan_failed(_timed_out(TimeoutType.START_TO_CLOSE), "spools", 1, 1)
+    assert "No tray of the printer held" not in read.message
