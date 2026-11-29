@@ -320,8 +320,9 @@ same way, `vite.config.ts`).
   `awaited_since`). A run that waits because a chosen tray lost its planned colour names no
   SB spool (#8841): the same hook reads `GET /filament/awaited-trays`, and each slot is a
   `spool-wait` item with `tray` in place of `spool` (`spoolWaitTitle`, `awaitedTrayTitle`:
-  the material and colour, the AMS side and the printer), keyed by run and slot. A failed
-  or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
+  the material and colour, the AMS side and the printer), keyed by run and slot, from its own
+  source `awaited-trays` (#8995): each source is known once its own read answered, so a failed
+  spools read holds up no tray toast. A failed or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
   `setMockAwaitedSpools`, `setMockAwaitedTrays`.
   A queued run's place (#8908): `QueuedPanel` shows the progress's `lan_run.queue_place`,
   counted at each read, and only before the first progress read the run's
