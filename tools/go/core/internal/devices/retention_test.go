@@ -118,6 +118,71 @@ func TestRetentionHoldsAnUnheldTagReadsDeviceBlob(t *testing.T) {
 	}
 }
 
+// A tag merge that moves a tag read's tag_id while the sweep fills that row's device_blob_key
+// makes the sweep wait, not fail: the merge takes no lock on a device read, so the two
+// cannot deadlock. After the merge commits, the sweep names the blob on the moved row.
+func TestRetentionWaitsForATagMerge(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	old, key := h.readCall("", d)
+	h.endedAgo(old, 8*day)
+	var row, other string
+	if err := h.pool.QueryRow(t.Context(), `WITH tag AS (
+		INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'DC999BE3') RETURNING id)
+	INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
+		SELECT tag.id, 'app', 'DC999BE3', r.id FROM tag, device_reads r WHERE r.call_id = $1::uuid
+		RETURNING id::text`, old).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.pool.QueryRow(t.Context(), `INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', '04AABBCC') RETURNING id::text`).
+		Scan(&other); err != nil {
+		t.Fatal(err)
+	}
+	merge, err := h.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer merge.Rollback(context.Background()) //nolint:errcheck // a no-op after the commit
+	if _, err := merge.Exec(t.Context(), `UPDATE filament_tag_reads SET tag_id = $2::uuid WHERE id = $1::uuid`,
+		row, other); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		got Swept
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		got, err := h.retention().Sweep(context.Background())
+		done <- result{got, err}
+	}()
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		if h.count(`SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+			AND wait_event_type = 'Lock' AND query LIKE '%named AS%'`) > 0 {
+			break
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("the sweep did not wait for the merge: %+v %v", r.got, r.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the sweep never waited on the merge's row lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := merge.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatal(r.err)
+	}
+	expect(t, r.got, Swept{Calls: 1, Reads: 1, Holds: 1})
+	expect(t, h.count(`SELECT count(*) FROM filament_tag_reads WHERE id = $1::uuid AND tag_id = $2::uuid
+		AND device_blob_key = $3`, row, other, key), 1)
+}
+
 func TestRetentionRunsTwiceAndInBatches(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pair("")

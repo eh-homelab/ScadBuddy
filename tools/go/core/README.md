@@ -852,7 +852,10 @@ A call stays for `SCADBUDDY_DEVICE_CALL_RETENTION` after it ended. Then one tran
 the `device_calls` row, its `device_reads` row (`ON DELETE CASCADE`) and its uploads' holds
 (`device_call`, the call's id), and the blob sweep takes the bytes after its grace. A call that is
 still open with a deadline that far back (its pod's timer was lost) goes too. Revoking a device
-deletes none of its calls: the retention takes them in time. The sweep deletes 500 calls per
+deletes none of its calls: the retention takes them in time. A read's id and `blob_key` that a
+caller kept (the assistant's device tools hand them on) go stale then: `GET
+/api/v1/devices/reads/{id}` answers 404, and the bytes stay only while a consumer's row holds
+them. The sweep deletes 500 calls per
 transaction, skips a call another transaction holds locked, and can run twice. A batch waits at
 most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times out, or loses a
 deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
