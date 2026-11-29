@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -543,6 +543,38 @@ describe('UnknownSpoolDialog (#7143)', () => {
       await within(dialog).findByLabelText('Net weight (g)')
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(within(dialog).queryByRole('button', { name: 'Read the tag again' })).toBeNull()
+    })
+
+    it('asks for no AMS view of a tray whose tag the AMS read', async () => {
+      const sent = requests()
+      const { dialog } = await show({ printer_id: h2cRow.id, tag_read: true })
+      await within(dialog).findByLabelText('Net weight (g)')
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(sent.filter((one) => one.endsWith('/ams'))).toEqual([])
+    })
+
+    it('reads the AMS again when the tab shows again, so the line follows the hotend', async () => {
+      const { dialog } = await show({ printer_id: h2cRow.id })
+      const button = await within(dialog).findByRole('button', { name: 'Read the tag again' })
+      expect(button).toBeEnabled()
+      setAmsLoaded(0)
+      document.dispatchEvent(new Event('visibilitychange'))
+      await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Read the tag again' })).toBeDisabled())
+    })
+
+    it('reads the AMS again every 10 seconds while it is shown', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+      try {
+        const { dialog } = await show({ printer_id: h2cRow.id })
+        expect(await within(dialog).findByRole('button', { name: 'Read the tag again' })).toBeEnabled()
+        setAmsLoaded(0)
+        await act(async () => {
+          vi.advanceTimersByTime(10_000)
+        })
+        await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Read the tag again' })).toBeDisabled())
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('is not offered where the printer has no LAN link', async () => {
