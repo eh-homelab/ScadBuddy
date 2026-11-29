@@ -1,4 +1,4 @@
-import { useCallback, useId, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import type { Spool } from '../api/filament'
 import type { FilamentOptions, FilamentWarning, SlotChoice, SlotNeed, SpoolOption } from '../api/types'
@@ -386,7 +386,6 @@ function SlotFinder({
       const option = now.offered.find((one) => one.sb_spool_id === spool.id)
       if (option && spool.archived_at == null) return now.onChoose(option.spool_id)
       if (spool.archived_at != null && now.onReread && !now.trays) return setArchived(spool)
-      if (spool.archived_at != null) return setError(`${spoolCode(spool)} is archived, and this print takes only a spool in a tray of the printer.`)
       if (now.trays) return setError(`${spoolCode(spool)} is in no tray of this printer. Load it into a tray, or pick a spool that is loaded.`)
       // Newer than the options read (a spool made from a tag): read them again with it.
       if (now.onReread) return now.onReread(now.slotId, spool.number)
@@ -395,10 +394,21 @@ function SlotFinder({
     [latest],
   )
 
+  // A restore that ends after the finder unmounted, or moved to another slot, does nothing.
+  const restoreRun = useRef(0)
+  useEffect(() => {
+    restoreRun.current += 1
+    return () => {
+      restoreRun.current += 1
+    }
+  }, [slotId])
+
   async function restore(spool: Spool) {
+    const run = ++restoreRun.current
     setBusy(true)
     setError(null)
     const failed = await restoreSpool(spool.id)
+    if (run !== restoreRun.current) return
     setBusy(false)
     if (failed !== null) return setError(failed)
     setArchived(null)
