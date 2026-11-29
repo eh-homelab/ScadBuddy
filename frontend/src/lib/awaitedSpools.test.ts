@@ -43,4 +43,22 @@ describe('useAwaitedSpools (#8841)', () => {
     await waitFor(() => expect(result.current.spools).toEqual([]))
     expect(result.current.trays).toEqual([])
   })
+
+  // #8995: a failed spools read must not hide the tray waits. The spools are an empty list in the
+  // render that sets the trays, so the shell knows source `awaited` and announces the trays once.
+  it('gives the trays with an empty spools list when the spools read fails', async () => {
+    server.use(
+      http.get('/api/v1/filament/spools', () => HttpResponse.json({ status: 500, title: 'Internal Server Error' }, { status: 500 })),
+      http.get('/api/v1/filament/awaited-trays', () => HttpResponse.json([RED])),
+    )
+    const seen: { spools: unknown; trays: number }[] = []
+    const { result } = renderHook(() => {
+      const read = useAwaitedSpools()
+      seen.push({ spools: read.spools, trays: read.trays.length })
+      return read
+    })
+    await waitFor(() => expect(result.current.spools).toEqual([]))
+    expect(result.current.trays).toEqual([RED])
+    expect(seen.filter((render) => render.spools !== null).every((render) => render.trays === 1)).toBe(true)
+  })
 })

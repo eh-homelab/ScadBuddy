@@ -35,7 +35,10 @@ export const awaitedTrayTitle = (tray: Pick<AwaitedTray, 'label' | 'side' | 'pri
 /**
  * The awaited spools and tray colours: read at once, every `ATTENTION_POLL_MS` (as the home
  * returns are), and when the tab comes back into view. A failed read keeps the last answer. The
- * spools are null until a read answered; the trays are empty until then.
+ * spools are null until a read answered; the trays are empty until then. When the trays answer
+ * and the spools read fails before any spools read answered, the spools are an empty list (#8995):
+ * the shell then knows source `awaited` and announces the tray waits. A later spools read does
+ * not announce those trays again, because the source is known already.
  */
 export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray[]; refresh: () => void } {
   const [spools, setSpools] = useState<Spool[] | null>(null)
@@ -65,6 +68,8 @@ export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray
     void Promise.all([spoolsRead, traysRead]).then(([nextSpools, nextTrays]) => {
       if (!live.current) return
       if (nextSpools !== undefined) setSpools(nextSpools)
+      // A failed spools read with trays that answered: no spool is known to wait yet (#8995).
+      else if (nextTrays !== undefined) setSpools((last) => last ?? [])
       if (nextTrays !== undefined) setTrays(nextTrays)
     }).finally(() => {
       inflight.current = false

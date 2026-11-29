@@ -390,6 +390,33 @@ def test_a_queued_runs_card_reads_whether_the_print_it_waits_for_still_runs(
     assert card["lan_run"]["queued"] and not card["lan_run"]["queued_for_print"]
 
 
+def test_a_queued_runs_controls_answer_its_place_read_now(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#8995: a plate-cleared and a stop answer the run with its place counted when they
+    answer, as ``GET /print/runs/{run_id}`` does, never the stale place the run stored."""
+    printer = _printer(client)
+    queued = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        lan_awaiting_clear=True,
+        # A stale stored place: no older run waits on the printer now.
+        lan_queued=LanQueued(state="FINISH", job=None, place=3),
+    )
+    run_id = _run(client, workflow_reaper, queued, printer=printer)
+    _sequence(workflow_reaper, run_id, sequences)
+
+    cleared = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert cleared.status_code == 202, cleared.text
+    assert cleared.json()["result"]["lan_queued"]["place"] == 1
+
+    stopped = client.post(f"/api/v1/print/runs/{run_id}/stop")
+    assert stopped.status_code == 202, stopped.text
+    assert stopped.json()["result"]["lan_queued"]["place"] == 1
+
+
 def test_a_hanging_describe_never_stops_the_hold_reap(
     monkeypatch: pytest.MonkeyPatch,
     app_run_holds_sweep_off: Callable[[AppState], Coroutine[Any, Any, None]],
