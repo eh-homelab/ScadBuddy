@@ -36,9 +36,11 @@ from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.printers.component import PRINTERS, Printers
 from scadbuddy.printers.lan_models import LanQueued, LanStarted, LanStopped
 from scadbuddy.printers.models import LanLink, PrinterCreate
+from scadbuddy.workflows.commands import AlreadyClosedError
 from scadbuddy.workflows.print_models import (
     LAN_SEQUENCE_WORKFLOW,
     PLATE_CLEARED_SIGNAL,
+    AcceptAnswer,
     SourceSpec,
     lan_sequence_id,
 )
@@ -467,6 +469,108 @@ def test_a_queued_runs_start_repeat_answers_its_place_read_now(
         )
     )
 
+    assert isinstance(repeated, PrintRun)
+    assert response.status_code == 200
+    assert repeated.id == run_id and repeated.repeated
+    assert repeated.result is not None and repeated.result.lan_queued is not None
+    assert repeated.result.lan_queued.place == 1
+
+
+def test_a_queued_runs_follow_answers_its_place_read_now(
+    client: TestClient, workflow_reaper: WorkflowReaper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9020: a start answered 202 and then followed (``follow_run``, as
+    ``POST /api/v1/commands/{workflow_id}/updates/{update_id}`` follows it) answers the run
+    with the place counted now, never the stale place the run stored. The ``accepted``
+    Update answers the stored run."""
+    printer = _printer(client)
+    queued = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        # A stale stored place: no older run waits on the printer now.
+        lan_queued=LanQueued(state="FINISH", job=None, place=3),
+    )
+    run_id = _run(client, workflow_reaper, queued, printer=printer)
+    state = _state(client)
+    stored = workflow_reaper.run(state.print_runs.store.get(run_id))
+    assert stored is not None
+
+    async def answered(*args: Any, **kwargs: Any) -> AcceptAnswer:
+        return AcceptAnswer(run=stored)
+
+    monkeypatch.setattr(printing_api, "follow_update", answered)
+
+    followed = workflow_reaper.run(
+        printing_api.follow_run(state.print_runs, f"print-{run_id}", "u")
+    )
+
+    assert followed.id == run_id
+    assert followed.result is not None and followed.result.lan_queued is not None
+    assert followed.result.lan_queued.place == 1
+
+
+def test_a_queued_runs_closed_start_repeat_answers_its_place_read_now(
+    client: TestClient, workflow_reaper: WorkflowReaper, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9020: a start sent again after its execution closed (``AlreadyClosedError``)
+    answers the run our record holds (200) with the place counted now, never the stale
+    place the run stored. The first look finds no row, as when the row was written after
+    it; the look after the closed start finds it."""
+    printer = _printer(client)
+    subject = PrintSubject.output("o" * 32)
+    request = PrintRunRequest(
+        filament_plan=FilamentPlan(slots=[]),
+        choices=PrintChoices(nozzles=[NozzleChoice(size="0.4")]),
+        request_id=uuid.uuid4().hex,
+    )
+    queued = PrintRunResult(
+        library_file_id=41,
+        copies=1,
+        path="native",
+        lan_waiting=[1],
+        # A stale stored place: no older run waits on the printer now.
+        lan_queued=LanQueued(state="FINISH", job=None, place=3),
+    )
+    run_id = _run(
+        client,
+        workflow_reaper,
+        queued,
+        printer=printer,
+        key=run_key(subject.run_subject, request),
+    )
+    state = _state(client)
+    store = state.print_runs.store
+    find = store.find
+    looks: list[str] = []
+
+    async def found_after_the_first(key: str, *, has_request_id: bool) -> PrintRun | None:
+        looks.append(key)
+        if len(looks) == 1:
+            return None
+        return await find(key, has_request_id=has_request_id)
+
+    async def closed(*args: Any, **kwargs: Any) -> AcceptAnswer:
+        raise AlreadyClosedError
+
+    monkeypatch.setattr(store, "find", found_after_the_first)
+    monkeypatch.setattr(printing_api, "start_command", closed)
+    response = Response()
+
+    repeated = workflow_reaper.run(
+        printing_api.accept_run(
+            state.print_runs,
+            response,
+            subject=subject,
+            slug="demo",
+            request=request,
+            source=SourceSpec(kind="output", output_id="o" * 32),
+            activity=state.components.get(ACTIVITY),
+        )
+    )
+
+    assert len(looks) == 2
     assert isinstance(repeated, PrintRun)
     assert response.status_code == 200
     assert repeated.id == run_id and repeated.repeated
