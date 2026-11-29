@@ -10,6 +10,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from scadbuddy.bambuddy.filaments import FilamentWarning
+from scadbuddy.bambuddy.options import LanCalibrations
 from scadbuddy.bambuddy.stages import Stage
 
 
@@ -32,10 +33,14 @@ class ProjectFile(BaseModel):
     use_ams: bool
     ams_mapping: list[int]
     bed_type: str = "auto"
-    flow_cali: bool = False
     timelapse: bool = False
     layer_inspect: bool = True
     md5: str
+    #: Bed levelling, flow dynamics, nozzle offset and vibration calibration (#8725).
+    calibrations: LanCalibrations = Field(default_factory=LanCalibrations)
+    #: Whether the printer has two nozzles: only such a printer takes nozzle offset
+    #: calibration (`lan.calibration_fields`).
+    dual_nozzle: bool = False
     #: One physical nozzle id per filament slot on a rack printer
     #: (`printers.nozzle_mapping`); ``None`` sends no field, and the firmware picks.
     nozzle_mapping: list[int] | None = None
