@@ -21,6 +21,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import SpanKind
 from pydantic import ValidationError
 
+from scadbuddy.crud.storefront import EDGE_AREAS
 from scadbuddy.storefront.__main__ import main
 from scadbuddy.storefront.app import create_app
 from scadbuddy.storefront.settings import (
@@ -72,19 +73,8 @@ def crud_mock() -> Iterator[respx.Router]:
         router.get("/api/v1/internal/crud/storefront/areas", name="areas").respond(
             200,
             json={
-                "areas": [
-                    "listings",
-                    "renders",
-                    "drafts",
-                    "requests",
-                    "pay",
-                    "turnstile",
-                    "accounts",
-                    "order",
-                    "models",
-                    "variants",
-                    "file-prices",
-                ]
+                # Every area the edge waits for, so a new one never hangs the lifespan.
+                "areas": sorted(EDGE_AREAS)
             },
             headers=CRUD,
         )
