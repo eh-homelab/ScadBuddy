@@ -16,10 +16,11 @@ type V1PrintLibraryItemRunRequestBuilder struct {
 
 // V1PrintLibraryItemRunRequestBuilderPostQueryParameters as “/print/outputs/{id}/run“ (202, then follow “GET /print/runs/{id}“; a repeat of the same request is its run, #742; its “accepted_fixes“ checked and applied as there, #284), on the file as it stands in Bambuddy. A sliced file is queued as it is, with no slice (#2671), and never refused: one sliced for another printer model or a nozzle the printer lacks queues with a warning that says so. A file deleted in Bambuddy is its 404, before the 202. The run's “subject“ is “library:<file id>“, and so is its “output_id“, which older clients read. The file's filament slots go with the run, read from the file as “/choices“ read them (#2550).
 type V1PrintLibraryItemRunRequestBuilderPostQueryParameters struct {
-	Max_objects      *int32 "uriparametername:\"max_objects\""
-	Max_paint_digits *int32 "uriparametername:\"max_paint_digits\""
-	Max_triangles    *int32 "uriparametername:\"max_triangles\""
-	Max_visits       *int32 "uriparametername:\"max_visits\""
+	Max_objects           *int32 "uriparametername:\"max_objects\""
+	Max_paint_code_digits *int32 "uriparametername:\"max_paint_code_digits\""
+	Max_paint_digits      *int32 "uriparametername:\"max_paint_digits\""
+	Max_triangles         *int32 "uriparametername:\"max_triangles\""
+	Max_visits            *int32 "uriparametername:\"max_visits\""
 }
 
 // V1PrintLibraryItemRunRequestBuilderPostRequestConfiguration configuration for the request such as headers, query parameters, and middleware options.
@@ -35,7 +36,7 @@ type V1PrintLibraryItemRunRequestBuilderPostRequestConfiguration struct {
 // NewV1PrintLibraryItemRunRequestBuilderInternal instantiates a new V1PrintLibraryItemRunRequestBuilder and sets the default values.
 func NewV1PrintLibraryItemRunRequestBuilderInternal(pathParameters map[string]string, requestAdapter i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestAdapter) *V1PrintLibraryItemRunRequestBuilder {
 	m := &V1PrintLibraryItemRunRequestBuilder{
-		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/run{?max_objects*,max_paint_digits*,max_triangles*,max_visits*}", pathParameters),
+		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/run{?max_objects*,max_paint_code_digits*,max_paint_digits*,max_triangles*,max_visits*}", pathParameters),
 	}
 	return m
 }
