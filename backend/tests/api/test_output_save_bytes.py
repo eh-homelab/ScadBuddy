@@ -30,6 +30,7 @@ from scadbuddy.main import create_app
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.native import NativeLibrary
+from scadbuddy.print_library.store import NativeFile
 from scadbuddy.store.content_models import StoreFullError
 from scadbuddy.store.index import Pool
 from tests.api.conftest import PNG_BYTES, wait_for_job
@@ -286,11 +287,13 @@ def _quote_save(client: TestClient) -> tuple[dict[str, Any], NativeLibrary]:
 
 
 def test_a_quote_saved_again_after_a_move_files_no_second_copy(
-    native_s3_client: TestClient,
+    native_s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#8896: the second save of one quote's output id, after the user moved the filed
-    copy out of the template folder, finds that copy by the output's id. It files
-    nothing, and the moved copy stays where the user put it."""
+    """#8896, #8895: the second save of one quote's output id, after the user moved the
+    filed copy out of the template folder, finds that copy by the output's id. It stages
+    no upload and files nothing, and the moved copy stays where the user put it. The
+    output was filed once, so a repeated save never files it again while any row names
+    it, whether the id is a quote's or the operation's own."""
     client = native_s3_client
     body, native = _quote_save(client)
     kind = _state(client).components.get(OPERATIONS).kinds["output_create"]
@@ -301,10 +304,20 @@ def test_a_quote_saved_again_after_a_move_files_no_second_copy(
     assert filed.filed and filed.folder_id is not None
     gifts = native.rows.create_folder("Gifts", None).id
     client.portal.call(partial(native.update_file, filed.id, folder_id=gifts, filed=False))
+    staged: list[str] = []
+    stage = native.stage
+
+    async def recorded(*args: Any, **kwargs: Any) -> NativeFile:
+        row = await stage(*args, **kwargs)
+        staged.append(row.blob_key)
+        return row
+
+    monkeypatch.setattr(native, "stage", recorded)
 
     again = client.portal.call(kind.run, body, {})
 
     assert again["id"] == first["id"]
+    assert staged == []
     assert [row.id for row in native.rows.rows_for_output(first["id"])] == [filed.id]
     assert native.rows.files(filed.folder_id) == []
     moved = native.rows.file(filed.id)

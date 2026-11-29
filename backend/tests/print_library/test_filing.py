@@ -53,16 +53,26 @@ async def test_filing_twice_files_once(native: NativeLibrary, three_mf: Path) ->
 
 
 async def test_a_retried_filing_after_the_copy_was_trashed_files_none(
-    native: NativeLibrary, three_mf: Path
+    native: NativeLibrary, three_mf: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A trashed filed copy still counts as filed, so a retry after the user trashed it
     does not file it again; the trashed copy is the answer (#4120). So the caller gets
     back a row with ``deleted_at`` set, and that is intended, not a bug: the user threw
-    the copy away, and a retry must not put it back."""
+    the copy away, and a retry must not put it back. The retry uploads nothing (#8903)."""
     meta = _meta("f" * 32)
     first = await file_output(native, meta, three_mf, "Name Sign")
     assert [f.id for f in await native.trash([first.id])] == [first.id]
+    staged: list[str] = []
+    stage = native.stage
+
+    async def recorded(*args: Any, **kwargs: Any) -> NativeFile:
+        row = await stage(*args, **kwargs)
+        staged.append(row.blob_key)
+        return row
+
+    monkeypatch.setattr(native, "stage", recorded)
     again = await file_output(native, meta, three_mf, "Name Sign")  # the retry
+    assert staged == []
     assert again.id == first.id and again.deleted_at is not None
     assert native.rows.filed_for_output(meta.id) == []
     assert [f.id for f in native.rows.rows_for_output(meta.id)] == [first.id]
