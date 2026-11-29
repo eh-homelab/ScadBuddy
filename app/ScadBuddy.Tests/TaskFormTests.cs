@@ -364,6 +364,31 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AnUnknownCodeInThePickStepDoesNotSend()
+	{
+		// #8828 — the code has a spool's shape, but core's lookup names nothing.
+		var spool = JsonNode.Parse("""{"kinds":["spool"]}""")!.AsObject();
+		Assert.True(TaskForm.CodeFits("S-99999", spool));
+		var unknown = TaskForm.ScanOf("""{"code":null,"resolved":null,"fits":false}""")!;
+		Assert.False(TaskForm.PickFills(unknown));
+		// A found spool the field takes fills it; a found row it does not take does not.
+		Assert.True(TaskForm.PickFills(TaskForm.ScanOf("""{"code":"S-36","resolved":{"kind":"spool","name":"Gold"},"fits":true}""")!));
+		Assert.False(TaskForm.PickFills(TaskForm.ScanOf("""{"code":"L-29","resolved":{"kind":"location","name":"Shelf"},"fits":false}""")!));
+	}
+
+	[Fact]
+	public void APickedCodeIsLookedUpAsATagWithOneTextRecord()
+	{
+		// The body of core's task-scan test (taskmedia_test.go labelTag): one UTF-8 text record, no UID.
+		var tag = JsonNode.Parse(TaskForm.CodeTag("S-36"))!.AsObject();
+		Assert.Equal("", tag["uid"]!.GetValue<string>());
+		var record = Assert.Single(tag["records"]!.AsArray())!.AsObject();
+		Assert.Equal("text", record["recordType"]!.GetValue<string>());
+		Assert.Equal("utf-8", record["encoding"]!.GetValue<string>());
+		Assert.Equal("532d3336", record["dataHex"]!.GetValue<string>());
+	}
+
+	[Fact]
 	public void ASingleConfirmIsTheSendButton()
 	{
 		Assert.Equal("The plate is clear", TaskForm.SendText(TaskForm.Fields(Fixture("field-confirm").Schema)!));

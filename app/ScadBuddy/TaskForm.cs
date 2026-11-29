@@ -407,7 +407,32 @@ public static class TaskForm
 	/// it only says why it does not fit.
 	/// </summary>
 	public static ReadOutcome OutcomeOf(ScanResult result, JsonObject? expects) =>
-		result is { Code: not null, Fits: true } ? ReadOutcome.Match : TakesSpools(expects) ? ReadOutcome.Picker : ReadOutcome.Refuse;
+		PickFills(result) ? ReadOutcome.Match : TakesSpools(expects) ? ReadOutcome.Picker : ReadOutcome.Refuse;
+
+	/// <summary>
+	/// #8828 — whether a lookup (<c>task-scan</c>'s answer) fills the field and may send the
+	/// answer: it names a row, and the field takes that row. The pick step looks a typed code up
+	/// first, so an unknown code never sends by itself.
+	/// </summary>
+	public static bool PickFills(ScanResult lookup) => lookup is { Code: not null, Fits: true };
+
+	/// <summary>
+	/// #8828 — a typed code as <c>task-scan</c> looks it up: a tag with one UTF-8 text record that
+	/// holds the code, and no UID (core's <c>tagDump</c>, the record fields as the Web NFC wire
+	/// names them). Core has no other device route that looks a code up.
+	/// </summary>
+	public static string CodeTag(string code) => new JsonObject
+	{
+		["uid"] = "",
+		["tech"] = "typed",
+		["blocks"] = new JsonArray(),
+		["records"] = new JsonArray(new JsonObject
+		{
+			["recordType"] = "text",
+			["encoding"] = "utf-8",
+			["dataHex"] = Convert.ToHexString(System.Text.Encoding.UTF8.GetBytes(code)).ToLowerInvariant(),
+		}),
+	}.ToJsonString();
 
 	/// <summary>The spool picker's search for a read with no match: the code it named (<c>L-29</c>), else nothing.</summary>
 	public static string PickerSearch(ScanResult result) => result.Code ?? "";

@@ -301,13 +301,15 @@ sealed class PhotoControl : TaskControl
 /// #8787 — a read that matches (<see cref="TaskForm.OutcomeOf"/>) raises <c>Matched</c>, and the
 /// page may send the answer by itself. A read with no match, in a field that takes spools,
 /// opens the pick step: the read's code goes into the code entry, and the person types or fixes
-/// the spool's code and presses Enter, which fills the field and raises <c>Matched</c>. "Back to
-/// the scan" clears it and sends nothing. The app has no spool list: core gives a paired phone
-/// no route that lists spools.
+/// the spool's code and presses Enter. Enter looks the code up (<c>task-scan</c>, #8828), and
+/// only a found row that the field takes fills the field and raises <c>Matched</c>; any other
+/// code keeps the step open and says why. "Back to the scan" clears it and sends nothing. The
+/// app has no spool list: core gives a paired phone no route that lists spools.
 /// </summary>
 sealed class ScanControl : TaskControl
 {
 	const string Misfit = "That is not one of the codes this question asks for.";
+	const string Unknown = "No spool has that code. Check the label and type it again.";
 	readonly string taskId;
 	readonly Page page;
 	readonly Entry code;
@@ -315,6 +317,7 @@ sealed class ScanControl : TaskControl
 	readonly VerticalStackLayout picker = new() { Spacing = 8, IsVisible = false };
 	string? value;
 	bool picking;
+	bool looking;
 
 	// What a typed code must be: the scan field's expects, or an entity field's kind.
 	JsonObject? Expects => Field.Expects ?? (Field.EntityKind is { } kind ? new JsonObject { ["kinds"] = new JsonArray(kind) } : null);
@@ -332,13 +335,10 @@ sealed class ScanControl : TaskControl
 			found.Content = null;
 			Show(null);
 		};
-		code.Completed += (_, _) =>
+		code.Completed += async (_, _) =>
 		{
 			Typed();
-			if (!picking || value is null) return;
-			// A pick fills the field as a matching read does.
-			ClosePicker();
-			RaiseMatched($"Sent {value}");
+			if (picking && value is not null) await Pick(value);
 		};
 		code.Unfocused += (_, _) => Typed();
 		var back = TaskTheme.Quiet("Back to the scan");
@@ -422,21 +422,54 @@ sealed class ScanControl : TaskControl
 					Show(why);
 					return;
 			}
-			ClosePicker();
-			code.Text = result.Code;
-			value = result.Code;
-			found.Content = TaskTheme.Card(new VerticalStackLayout
-			{
-				Spacing = 2,
-				Children = { TaskTheme.Body(result.Name ?? result.Code!, 17), TaskTheme.Small(result.Code!) },
-			}, 12);
-			RaiseMatched($"Sent {result.Code}");
+			Fill(result);
 		}
 		catch (Exception error)
 		{
 			Show(error is InvalidOperationException ? error.Message : "The read was not looked up. Check the connection and read it again.");
 		}
 		finally { button.IsEnabled = true; }
+	}
+
+	/// <summary>A read or a lookup that matched: the field shows what the code names, and the page may send.</summary>
+	void Fill(ScanResult result)
+	{
+		ClosePicker();
+		code.Text = result.Code;
+		value = result.Code;
+		found.Content = TaskTheme.Card(new VerticalStackLayout
+		{
+			Spacing = 2,
+			Children = { TaskTheme.Body(result.Name ?? result.Code!, 17), TaskTheme.Small(result.Code!) },
+		}, 12);
+		RaiseMatched($"Sent {result.Code}");
+	}
+
+	/// <summary>
+	/// #8828 — Enter in the pick step. The code has the right shape, but only core knows if a row
+	/// has it: look it up as a read is, and fill the field only for a found row the field takes.
+	/// </summary>
+	async Task Pick(string typed)
+	{
+		if (looking) return;
+		looking = true;
+		try
+		{
+			var result = await TaskInbox.Instance.Scan(taskId, Field.Name, TaskForm.CodeTag(typed), null, null);
+			// The person changed the code during the lookup: this answer is for an old code.
+			if (TaskForm.CanonicalCode(code.Text ?? "") != typed) return;
+			if (TaskForm.PickFills(result))
+			{
+				Fill(result);
+				return;
+			}
+			Show(result.Code is not null ? Misfit : Unknown);
+		}
+		catch (Exception error)
+		{
+			Show(error is InvalidOperationException ? error.Message : "The code was not looked up. Check the connection and press Enter again.");
+		}
+		finally { looking = false; }
 	}
 
 	public override JsonNode? Value
