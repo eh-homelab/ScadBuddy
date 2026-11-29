@@ -183,6 +183,24 @@ def test_a_reading_takes_off_the_empty_weight(pg_pool: PgPool) -> None:
     assert data["empty_source"] == "insert"
 
 
+def test_a_reading_equal_to_the_empty_weight_books_zero_and_keeps_the_label_weight(
+    pg_pool: PgPool,
+) -> None:
+    """#8832: an empty spool on the scale is 0 g of filament, and 0 g is no label weight."""
+    printer = _printer(pg_pool)
+    spool, _ = _spool(pg_pool, 1000, _insert(pg_pool, 250))
+    row = _tray(pg_pool, printer)
+
+    body = _body(row, spool_id=spool, net_weight_g=None, reading_g=250)
+    resolve_unknown_tray(_filament(pg_pool), pg_pool, body)
+
+    assert _label(pg_pool, spool) == 1000
+    weighed = [e for e in _events(pg_pool, spool) if e["kind"] == "weighed"]
+    assert len(weighed) == 1 and weighed[0]["grams_after"] == 0
+    with pg_pool.connection() as conn:
+        assert rows_on(conn, printer) == []
+
+
 @pytest.mark.parametrize(
     ("insert_g", "reading", "code"),
     [(None, 1230, NO_EMPTY_WEIGHT), (250, 200, READING_BELOW_EMPTY)],
