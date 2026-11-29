@@ -393,8 +393,8 @@ every `…/files/uploads` and `…/files/commits` and refuses both with 409 `upl
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
 `session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
 caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
-`transcripts` token, the agent and a person's session get 403 there. A 404 (area `fleet-files`
-not served) means off.
+`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
+credential). A 404 (area `fleet-files` not served) means off.
 
 A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
 next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten

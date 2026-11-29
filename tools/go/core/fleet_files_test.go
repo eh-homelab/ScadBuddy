@@ -382,7 +382,9 @@ func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
 	transcripts, _ := accessToken(f.api, "transcripts")
 	expect(t, f.do("GET", rotatorBase+"/settings", "", bearer(transcripts)).status, 403)
 	expect(t, f.do("GET", rotatorBase+"/settings", "", bearer(f.token)).status, 403)
-	expect(t, f.do("GET", rotatorBase+"/settings", "", cookie(f.cookie)).status/100, 4)
+	got = f.do("GET", rotatorBase+"/settings", "", cookie(f.cookie))
+	expect(t, got.status, 401)
+	expect(t, got.body["reason"], "no_credential")
 	// The fleet token still reads no file.
 	expect(t, f.read("content", "?path=transcript.jsonl", bearer(f.fleetToken)).status, 403)
 }

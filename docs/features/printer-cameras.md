@@ -60,8 +60,8 @@ flowchart LR
   MediaMTX's runtime list (`Relay.check_silence`). When it has not changed for 30 s, the relay
   restarts the pull, as `camera.reconnect` does. While the source stays silent, the wait
   doubles after each restart, up to 5 min, and goes back to 30 s once bytes come.
-- **The recorders** (`python -m scadbuddy.camera.recorder`, `camera/recorder.py`) run as two
-  pods. Each MediaMTX reads every recorded printer from the relay with the read user and
+- **The recorders** (`python -m scadbuddy.camera.recorder`, `camera/recorder.py`) run as three
+  pods (eh-homelab/clusters `applications/scadbuddy-camera/camera-recorder.yaml`). Each MediaMTX reads every recorded printer from the relay with the read user and
   writes fMP4 segments under `/segments`. MediaMTX's `runOnRecordSegmentComplete` hook calls
   the controller. For each printer, the recorder that holds the lease (`camera_leases`,
   20 s, renewed every 5 s) is the leader. The leader puts each segment in the bucket, oldest
@@ -79,8 +79,8 @@ flowchart LR
   arrives: a lost hook's file waits `ADOPT_AGE` (12 s), then an upload pass (5 s) and at most
   `INDEX_EVERY` (8 s) of puts. `/v3/paths/list` is read at most once per half tick: the
   stall checks in that time share the read, including one still in flight. Each release adds one to `scadbuddy_camera_stall_releases_total`.
-  When both recorders cannot index (the bucket is down, or the API answers the lease route but fails the index route), they hand the lease back
-  and forth every 25 to 30 s (a leader releases at its sixth stalled tick, and the other
+  When no recorder can index (the bucket is down, or the API answers the lease route but fails the index route), they hand the lease back
+  and forth every 25 to 30 s (a leader releases at its sixth stalled tick, and another
   recorder takes the lease at its next tick), and that counter shows it in the "Stall
   releases" panel of the dashboard's "Cameras" row (#7998, #8187). If the API
   does not answer at all, no lease moves: the leader stops leading after `LEASE_SECONDS`,

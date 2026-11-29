@@ -2756,12 +2756,12 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   `camera-relay`, `auth/exchange.py` `SERVICE_ACCOUNTS`). A Service on port 8554 (RTSP)
   for the recorders. It is the only part that holds printers' access codes, in memory only;
   it gives them to MediaMTX through the control API, never through a file.
-- **`scadbuddy-camera-recorder`.** Two replicas with pod anti-affinity, so one node's loss
-  leaves the standby. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
+- **`scadbuddy-camera-recorder`.** Three replicas with pod anti-affinity, so one node's loss
+  leaves the standbys. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
   readiness probe below and `minReadySeconds: 30`, and keep a PodDisruptionBudget with
-  `minAvailable: 1`: the standby holds what the index has not reached, so one pod down leaves
-  no gap. Without the readiness probe, Kubernetes counts a new recorder available at once and
-  stops the other one before the new one holds any video. ServiceAccount `scadbuddy-camera` (CRUD caller
+  `maxUnavailable: 1`: each standby holds what the index has not reached, so one pod down
+  leaves no gap. Without the readiness probe, Kubernetes counts a new recorder available at
+  once and stops another one before the new one holds any video. ServiceAccount `scadbuddy-camera` (CRUD caller
   `camera`). Both containers mount one `emptyDir` at `/segments` with `sizeLimit` =
   `SCADBUDDY_CAMERA_DISK_MAX_BYTES` + 25% (2.5 GiB for the default 2 GiB): the recorder's cap
   counts finished segments only, and MediaMTX writes one open segment per printer beside
