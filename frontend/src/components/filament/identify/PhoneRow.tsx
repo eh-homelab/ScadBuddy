@@ -5,7 +5,7 @@ import type { TagReadResult } from '../../../api/filament'
 import type { CodeScan } from '../../../api/scan'
 import { AddDevice } from '../../devices/AddDevice'
 import { DeviceCall, type CallEnd } from '../../devices/DeviceCall'
-import { awayText, decodeDeviceRead, usePhones } from '../../devices/phoneReads'
+import { awayText, decodeDeviceRead, usePhones, type Decoded } from '../../devices/phoneReads'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
@@ -15,10 +15,12 @@ const OFFERED: { method: DeviceMethod; label: string; icon: typeof NfcIcon }[] =
 ]
 const METHODS = OFFERED.map(({ method }) => method)
 
-interface Run {
+interface Run<T> {
   key: number
   deviceId: string
   method: DeviceMethod
+  /** What `onStart` gave for this call: its answer carries it back. */
+  token: T
 }
 
 /**
@@ -28,21 +30,23 @@ interface Run {
  * the code scan to `onCodes`, so each takes the path of the browser's own tag or photo read.
  * A paired phone with its app not in front gets a line that says to open the app; with no
  * paired phone, a small "Pair a phone" shows the pairing QR code (`AddDevice`). Where core does
- * not serve the devices routes (404), nothing shows. `onStart` runs as a call begins.
+ * not serve the devices routes (404), nothing shows. `onStart` runs as a call begins. What it
+ * gives goes back with that call's answer, so the caller can drop the answer of a read that is
+ * no longer the newest.
  */
-export function PhoneRow({
+export function PhoneRow<T>({
   onStart,
   onTag,
   onCodes,
   onFail,
 }: {
-  onStart: () => void
-  onTag: (result: TagReadResult) => void
-  onCodes: (scan: CodeScan) => void
-  onFail: (message: string) => void
+  onStart: () => T
+  onTag: (result: TagReadResult, token: T) => void
+  onCodes: (scan: CodeScan, token: T) => void
+  onFail: (message: string, token: T) => void
 }) {
   const phones = usePhones(METHODS)
-  const [run, setRun] = useState<Run | null>(null)
+  const [run, setRun] = useState<Run<T> | null>(null)
   const [calling, setCalling] = useState(false)
   const [decoding, setDecoding] = useState(false)
   const runs = useRef(0)
@@ -62,23 +66,27 @@ export function PhoneRow({
   function begin(method: DeviceMethod) {
     if (!device) return
     runs.current += 1
-    onStart()
+    const token = onStart()
     setCalling(true)
-    setRun({ key: runs.current, deviceId: device.id, method })
+    setRun({ key: runs.current, deviceId: device.id, method, token })
   }
 
-  async function ended(method: DeviceMethod, end: CallEnd) {
+  async function ended({ method, token }: Run<T>, end: CallEnd) {
     setCalling(false)
     // A call that did not finish stays on screen: `DeviceCall` says why.
     if (end.outcome !== 'done') return
     setDecoding(true)
-    const decoded = await decodeDeviceRead(method, end)
+    let decoded: Decoded | null
+    try {
+      decoded = await decodeDeviceRead(method, end)
+    } finally {
+      if (mounted.current) setDecoding(false)
+    }
     if (!mounted.current || !decoded) return
-    setDecoding(false)
     setRun(null)
-    if (decoded.kind === 'failed') onFail(decoded.message)
-    else if (decoded.kind === 'tag') onTag(decoded.result)
-    else onCodes(decoded.scan)
+    if (decoded.kind === 'failed') onFail(decoded.message, token)
+    else if (decoded.kind === 'tag') onTag(decoded.result, token)
+    else onCodes(decoded.scan, token)
   }
 
   if (!device) {
@@ -121,7 +129,7 @@ export function PhoneRow({
       </div>
       {run && (
         <div className="text-[13px]">
-          <DeviceCall key={run.key} deviceId={run.deviceId} method={run.method} onEnd={(end) => void ended(run.method, end)} />
+          <DeviceCall key={run.key} deviceId={run.deviceId} method={run.method} onEnd={(end) => void ended(run, end)} />
         </div>
       )}
       {decoding && (

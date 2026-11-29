@@ -35,17 +35,17 @@ const isSearch = (found: object): found is CodeSearch => 'search' in found && ty
 
 /** What the code way gives `control`: a code scan another reader made (the phone's camera) goes the photo's path. */
 export interface CodeTools {
-  /** Before a read: the thing named so far is no longer named, and the last sentence goes. */
-  start: () => void
-  /** A code scan's answer, read as a photo's is. */
-  takeScan: (scan: CodeScan) => Promise<void>
-  /** A sentence that says why nothing is named. */
-  say: (text: string) => void
+  /** Before a read: the thing named so far is no longer named, and the last sentence goes. It gives the read's number. */
+  start: () => number
+  /** The code scan of read `mine` (the number `start` gave), read as a photo's is. */
+  takeScan: (scan: CodeScan, mine: number) => Promise<void>
+  /** A sentence of read `mine` that says why nothing is named. */
+  say: (text: string, mine: number) => void
 }
 
 /**
  * The code way of `IdentifySpool` and `IdentifyPlace`: a typed code, always; the camera where
- * `BarcodeDetector` exists and `camera` allows it (not in a frame), else a photo the server
+ * `BarcodeDetector` exists and `camera` allows it (not in a frame); and a photo the server
  * reads (#8155), which a 404 hides. `fromText` resolves a typed or scanned text, `fromCode` the
  * code the photo's first code of `kind` names; each gives the thing, or the sentence why none.
  * `onIdentified` gets null as soon as nothing is named any more. When a lookup gives a
@@ -160,9 +160,8 @@ export function CodeWay<T extends object>({
     return null
   }
 
-  /** Another reader's code scan, which began with `start`: it is the newest read unless one began since. */
-  async function takeScan(scan: CodeScan) {
-    const mine = reads.current
+  /** Another reader's code scan of read `mine`, which began with `start`: it names nothing when a read began since. */
+  async function takeScan(scan: CodeScan, mine: number) {
     const search = await scanAnswer(scan, mine)
     if (search !== null) answer({ search }, mine)
   }
@@ -188,7 +187,7 @@ export function CodeWay<T extends object>({
     if (search !== null) answer({ search }, mine)
   }
 
-  useImperativeHandle(control, () => ({ start: () => void start(), takeScan, say: (text) => answer(text, reads.current) }))
+  useImperativeHandle(control, () => ({ start, takeScan, say: answer }))
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-dashed px-3 py-2.5">

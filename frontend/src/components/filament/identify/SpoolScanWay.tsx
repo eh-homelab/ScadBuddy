@@ -16,7 +16,6 @@ import { Button } from '@/components/ui/button'
 
 type OnIdentified = (spool: Spool | null) => void
 
-
 const SPOOL_COPY: CodeCopy = { label: 'Spool code', placeholder: 'S-142', noLabel: 'No spool label or barcode was found in the photo. Take it again, or type the code.' }
 
 /** A 4-byte UID with no NDEF records, as a Bambu tag's side gives: a browser reads no more of it (Web NFC is NDEF only). */
@@ -51,6 +50,12 @@ interface TapAnswer {
   found: Spool | string | null
 }
 
+/** A Web NFC tap's answer, and the read number the tap got at its start. */
+interface TapRead {
+  answer: TapAnswer
+  mine: number
+}
+
 /** What a tag read names: the spool that holds the tag, or the code its records hold. */
 async function answerOf(read: Omit<TapAnswer, 'found'>, allowArchived: boolean, fromCode: (code: string) => Promise<Spool | string>): Promise<TapAnswer> {
   const { result } = read
@@ -65,7 +70,7 @@ async function answerOf(read: Omit<TapAnswer, 'found'>, allowArchived: boolean, 
 
 /**
  * #8758 — the picker's one Scan way, as `ScanButton` (#8550) does it: everything that can read
- * a label, a barcode or a tag listens at once, and the first read wins.
+ * a label, a barcode or a tag listens at once, and the newest read wins.
  * - The phone app first (#8704, `PhoneRow`): its tag read takes the Web NFC tag's path below,
  *   and its code scan takes the photo's path (`CodeWay`'s `takeScan`).
  * - The code way (`CodeWay`): a typed code, the live camera where `BarcodeDetector` is (not in a
@@ -97,11 +102,11 @@ export function SpoolScanWay({
   const [tagSaid, setTagSaid] = useState<string | null>(null)
   const unknowns = useRef(0)
   /**
-   * The newest read's number, and the tag read's: a tag's answer names a spool only while no
-   * read began after it (the code way's own reads bump it through `onRead`).
+   * The newest read's number: a tag's answer names a spool only while no read began after it
+   * (the code way's own reads bump it through `onRead`). Each read keeps the number it got at
+   * its start and gives it back with its answer.
    */
   const reads = useRef(0)
-  const tagRead = useRef(0)
   const code = useRef<CodeTools>(null)
   const mounted = useRef(true)
   useEffect(() => {
@@ -130,8 +135,7 @@ export function SpoolScanWay({
   }
 
   /** The phone's tag read: core read the whole tag (a Bambu tag's blocks too), so there is no unseen side. */
-  async function phoneTag(result: TagReadResult) {
-    const mine = tagRead.current
+  async function phoneTag(result: TagReadResult, mine: number) {
     try {
       take(await answerOf({ uid: result.tag?.tag_uid ?? '', records: [], result, blocks: true }, allowArchived, fromCode), mine)
     } catch (cause) {
@@ -154,28 +158,27 @@ export function SpoolScanWay({
       control={code}
       lead={
         <PhoneRow
-          onStart={() => {
-            tagRead.current = newRead()
-            code.current?.start()
-          }}
-          onTag={(result) => void phoneTag(result)}
-          onCodes={(scan) => void code.current?.takeScan(scan)}
-          onFail={(message) => code.current?.say(message)}
+          onStart={() => ({ tag: newRead(), code: code.current?.start() ?? 0 })}
+          onTag={(result, run) => void phoneTag(result, run.tag)}
+          onCodes={(scan, run) => void code.current?.takeScan(scan, run.code)}
+          onFail={(message, run) => code.current?.say(message, run.code)}
         />
       }
     >
       {nfc === 'ok' && (
         <NfcListen
           read={async (reading) => {
+            // `useTagReads` calls `onTap` just before `read`: this is the tap's number.
+            const mine = reads.current
             const { result, blocks } = await postTap(reading.uid, reading.records)
-            return answerOf({ uid: reading.uid, records: reading.records, result, blocks }, allowArchived, fromCode)
+            return { answer: await answerOf({ uid: reading.uid, records: reading.records, result, blocks }, allowArchived, fromCode), mine }
           }}
           onTap={() => {
-            tagRead.current = newRead()
+            newRead()
             // The code way's reads that are out no longer name a spool either.
             code.current?.start()
           }}
-          onAnswer={(answer) => take(answer, tagRead.current)}
+          onAnswer={({ answer, mine }) => take(answer, mine)}
         />
       )}
       {unseenSide && (
@@ -205,12 +208,12 @@ export function SpoolScanWay({
 }
 
 /** Web NFC while the Scan way is open (`useTagReads`): the newest tap's answer names the spool. */
-function NfcListen({ read, onTap, onAnswer }: { read: (reading: Reading) => Promise<TapAnswer>; onTap: () => void; onAnswer: (answer: TapAnswer) => void }) {
+function NfcListen({ read, onTap, onAnswer }: { read: (reading: Reading) => Promise<TapRead>; onTap: () => void; onAnswer: (read: TapRead) => void }) {
   const { error } = useTagReads({ read, onTap, onAnswer })
   return (
-<>
-  <p className="flex items-center gap-2 text-[13px]">
-    <span className="relative flex size-4 items-center justify-center" aria-hidden="true">
+    <>
+      <p className="flex items-center gap-2 text-[13px]">
+        <span className="relative flex size-4 items-center justify-center" aria-hidden="true">
           {!error && <span className="absolute inset-0 rounded-full bg-primary/40 motion-safe:animate-ping" />}
           <NfcIcon className="relative size-4 text-primary" />
         </span>

@@ -803,6 +803,81 @@ describe('IdentifySpool (#7167)', () => {
       expect(screen.queryByRole('button', { name: 'Tap on my phone' })).toBeNull()
       expect(screen.queryByRole('button', { name: 'Pair a phone' })).toBeNull()
     })
+
+    /** Holds the decode of the phone's read (a POST to `path` with a `read_id`) until `release`; `out` is true once it is held. */
+    function holdPhoneDecode(path: string, answer: () => Response | undefined) {
+      let release!: () => void
+      const held = new Promise<void>((resolve) => (release = resolve))
+      const state = { out: false, release: () => release() }
+      server.use(
+        http.post(path, async ({ request }) => {
+          const body = (await request.clone().json()) as { read_id?: string }
+          if (!body.read_id) return undefined
+          state.out = true
+          await held
+          return answer()
+        }),
+      )
+      return state
+    }
+
+    it('keeps the spool a typed code names after a phone scan started (review of 07cf90f)', async () => {
+      queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+      const phone = holdPhoneDecode('/api/v1/scan/codes', () => undefined)
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Scan on my phone' }))
+      await waitFor(() => expect(phone.out).toBe(true))
+      await user.type(screen.getByLabelText('Spool code'), 'S-3{Enter}')
+      await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(3) }))
+      phone.release()
+      await waitFor(() => expect(screen.queryByText('Decoding the read…')).toBeNull())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(identified(onIdentified)).toEqual([expect.objectContaining({ id: spoolId(3) })])
+      expect(last(onIdentified)).toMatchObject({ id: spoolId(3) })
+    })
+
+    it('keeps the spool a typed code names when an older phone call fails (review of 07cf90f)', async () => {
+      const phone = holdPhoneDecode('/api/v1/scan/codes', () => HttpResponse.json({ title: 'Error', status: 500, detail: 'the decoder broke' }, { status: 500 }))
+      const { user, onIdentified } = show()
+      await user.click(screen.getByRole('radio', { name: SCAN }))
+      await user.click(await screen.findByRole('button', { name: 'Scan on my phone' }))
+      await waitFor(() => expect(phone.out).toBe(true))
+      await user.type(screen.getByLabelText('Spool code'), 'S-3{Enter}')
+      await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(3) }))
+      phone.release()
+      await waitFor(() => expect(screen.queryByText('Decoding the read…')).toBeNull())
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(last(onIdentified)).toMatchObject({ id: spoolId(3) })
+      expect(screen.queryByText(/could not decode the read/)).toBeNull()
+    })
+
+    describe('with Web NFC', () => {
+      let stub: NdefStub
+      beforeEach(() => {
+        stub = installNdefStub()
+      })
+      afterEach(() => stub.restore())
+
+      it('keeps the spool of a Web NFC tap made while a phone tap is out (review of 07cf90f)', async () => {
+        const spool = (number: number) => HttpResponse.json({ next: 'open_spool', spool: { id: spoolId(number), number, archived_at: null }, tag: null, decoded: null, draft: null })
+        // msw tries the newest handler first: the held phone read, then the browser's tap.
+        server.use(http.post('/api/v1/filament/tags/reads', () => spool(5)))
+        const phone = holdPhoneDecode('/api/v1/filament/tags/reads', () => spool(3))
+        const { user, onIdentified } = show()
+        await user.click(screen.getByRole('radio', { name: SCAN }))
+        await waitFor(() => expect(stub.scanning).toBe(true))
+        await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
+        await waitFor(() => expect(phone.out).toBe(true))
+        stub.tap({ serialNumber: '04:05:05:05:05:05:05', records: [] })
+        await waitFor(() => expect(last(onIdentified)).toMatchObject({ id: spoolId(5) }))
+        phone.release()
+        await waitFor(() => expect(screen.queryByText('Decoding the read…')).toBeNull())
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        expect(identified(onIdentified)).toEqual([expect.objectContaining({ id: spoolId(5) })])
+        expect(last(onIdentified)).toMatchObject({ id: spoolId(5) })
+      })
+    })
   })
 
   describe('layout (#8758)', () => {
