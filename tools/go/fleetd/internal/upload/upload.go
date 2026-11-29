@@ -1,6 +1,7 @@
 // Package upload sends each session's transcripts and files to core's blob store (#8612;
 // tools/go/core/README.md "A session's files"). It reads where each upload stands from core
-// once, at its first pass, so a restart resumes from core's offsets, and sends only what core
+// at its first pass, so a restart resumes from core's offsets, and again after core answers
+// offset-mismatch or chunk-differs, and sends only what core
 // lacks: a transcript's bytes past core's offset, in chunks that end on a line, and a whole
 // file when its bytes differ from core's. A transcript that shrank, or whose bytes under
 // core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
