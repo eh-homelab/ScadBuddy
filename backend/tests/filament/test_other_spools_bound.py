@@ -4,9 +4,12 @@ toward Temporal's payload limit."""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
+
+import pytest
 
 from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
@@ -142,3 +145,27 @@ async def test_a_bb_plan_with_no_link_keeps_nothing_past_the_bound() -> None:
     assert sb is not None
     numbers = {other.spool.number for other in sb.others}
     assert 1500 not in numbers and len(numbers) == OTHER_SPOOLS_MAX
+
+
+class _BrokenLinks(_Reads):
+    async def bb_to_sb(self, ids: Sequence[int]) -> dict[int, int]:
+        raise OSError("the links could not be read")
+
+
+async def test_a_bb_plan_whose_links_cannot_be_read_is_still_bounded(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """#8959: a failed mapping keeps none of the plan's ids, and the plan is still read,
+    bounded; the failure is logged by its type."""
+    rows = _rows()
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=1500)])
+    with caplog.at_level(logging.WARNING):
+        sb = await read_sb_spools(_BrokenLinks(rows), _row(), fts_status(), plan)
+    assert sb is not None
+    numbers = {other.spool.number for other in sb.others}
+    assert 1500 not in numbers and SPOOLS not in numbers
+    assert len(numbers) == OTHER_SPOOLS_MAX
+    [record] = [
+        r for r in caplog.records if "could not map its Bambuddy spool ids" in r.getMessage()
+    ]
+    assert record.__dict__["error"] == "OSError"
