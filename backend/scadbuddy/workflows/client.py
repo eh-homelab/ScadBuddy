@@ -32,6 +32,7 @@ from scadbuddy.bambuddy.follow import FOLLOW_SLOTS
 from scadbuddy.bambuddy.runs import PrintRunStore
 from scadbuddy.operations.store import OperationStore
 from scadbuddy.workflows.activities import RenderActivities
+from scadbuddy.workflows.blob_upload import BlobUpload
 from scadbuddy.workflows.commands import (
     CONNECT_MARGIN_SECONDS,
     DESCRIBE_SECONDS,
@@ -142,7 +143,8 @@ def render_worker(
     return Worker(
         client,
         task_queue=task_queue,
-        workflows=[TemplatePipeline, RenderPiece, RenderPreview, MigrateInputs],
+        # BlobUpload (#8741): the uploads a render worker's activities start and wait on.
+        workflows=[TemplatePipeline, RenderPiece, RenderPreview, MigrateInputs, BlobUpload],
         activities=[*activities.all(), *pipeline.all()],
         workflow_runner=sandboxed_runner(),
         max_concurrent_activities=max_concurrent_activities,

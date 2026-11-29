@@ -1039,8 +1039,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Download spool folder",
             "Where the API, and a render worker where it is set, keeps its temporary"
             " files: copies of cached downloads and of the library files it reads, the"
-            " slicer's and print worker's uploads, slice files, thumbnail copies and"
-            " order archive copies. Unset, they go under the data volume's cache folder.",
+            " slicer's and print worker's uploads, a render worker's uploads through core,"
+            " slice files, thumbnail copies and order archive copies. Unset, they go under"
+            " the data volume's cache folder.",
         ),
         "blob_cache_dir": SettingDoc(
             "Piece cache folder",

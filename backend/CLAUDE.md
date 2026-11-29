@@ -1465,7 +1465,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `migrate.py` and `workflows/store_migration.py` copy blobs between backends in two
   phases (copy and record, then flip `store_backend` and restart; `api/store.py`
   `/store/migrate`). `api_uploads.py` (#8584) is the render worker's upload of its pieces and
-  outputs through core's area `blobs` (`ApiUploads`: begin, PUT, commit, each retried;
+  outputs through core's area `blobs`: each upload is one Temporal workflow,
+  `workflows/blob_upload.py` `BlobUpload` (#8741, id `blob-upload:<kind>:<sha256>`, so callers of the
+  same bytes share a run; PINNED on the render queue), whose begin, put and commit activities
+  (`UploadActivities`) run on the process's own queue (`worker.py` `upload_process_id`), where the
+  bytes are spooled (`<spool>/blob-uploads/<process id>/`, a folder per process, since replicas may
+  share the spool; a start removes only other folders' files older than `STALE_AFTER`); Temporal retries them, and a commit's
+  `upload_expired` or `upload_not_received` starts a new begin in the run (`ApiUploads`,
   `ApiUploadS3Backend`), with the store's keys only for a blob that area does not take, as
   `SCADBUDDY_RENDER_BLOB_UPLOADS` says (README); the worker's reads and deletes still use the keys.
 
