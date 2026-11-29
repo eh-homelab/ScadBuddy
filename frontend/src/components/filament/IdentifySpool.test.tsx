@@ -685,7 +685,7 @@ describe('IdentifySpool (#7167)', () => {
     })
 
     /** Holds both property-text routes until `release`; a held read then falls through to the mock's answer. */
-    /** The kind routes whose property texts `HandWay` reads, and `holdPropertyTexts` holds. */
+    /** The kind routes whose property texts `HandWay` reads: `holdPropertyTexts` holds them, and the failing-read test fails them. */
     const HELD_TEXTS = ['/api/v1/entity-kinds/spool/properties', '/api/v1/entity-kinds/spool_type/properties']
 
     function holdPropertyTexts() {
@@ -735,7 +735,7 @@ describe('IdentifySpool (#7167)', () => {
 
     it('shows the rows when a property-text read fails (#8977)', async () => {
       const fail = () => HttpResponse.json({ title: 'Internal Server Error', status: 500, detail: 'boom' }, { status: 500 })
-      server.use(http.get('/api/v1/entity-kinds/spool/properties', fail), http.get('/api/v1/entity-kinds/spool_type/properties', fail))
+      server.use(...HELD_TEXTS.map((path) => http.get(path, fail)))
       const { user } = show()
       await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
       const list = await screen.findByRole('radiogroup', { name: 'Spools' })
