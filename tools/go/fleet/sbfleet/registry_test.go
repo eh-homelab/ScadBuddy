@@ -226,15 +226,24 @@ func TestChatRegistryLastSeenOnALivePage(t *testing.T) {
 	if session == sessionJSON || strings.Contains(session, `"live":false`) {
 		t.Fatal("the fixture is not an all-live page with a newer second host")
 	}
-	r, _ := newRegistry(t, 200, `{"sessions":[`+session+`],"more":false}`)
-	list, _, err := ChatRegistry(r).Sessions(context.Background(), 0)
-	if err != nil {
-		t.Fatal(err)
+	// Core sends the hosts most recently seen first (#8969): the 13:00 laptop, then devbox.
+	// The fixture's own order, devbox first, checks that the newest host wins in any order.
+	laptop := strings.TrimSuffix(strings.SplitN(session, hostJSON+",", 2)[1], "]}")
+	newestFirst := strings.Replace(session, hostJSON+","+laptop, laptop+","+hostJSON, 1)
+	if newestFirst == session {
+		t.Fatal("the fixture's hosts were not swapped")
 	}
-	if len(list) != 1 || len(list[0].Hosts) != 2 {
-		t.Fatalf("read %+v", list)
-	}
-	if want := time.Date(2026, 11, 26, 13, 0, 0, 0, time.UTC); !list[0].LastSeen.Equal(want) {
-		t.Errorf("LastSeen %v, want the newest live host's %v", list[0].LastSeen, want)
+	for name, page := range map[string]string{"core's order": newestFirst, "oldest first": session} {
+		r, _ := newRegistry(t, 200, `{"sessions":[`+page+`],"more":false}`)
+		list, _, err := ChatRegistry(r).Sessions(context.Background(), 0)
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if len(list) != 1 || len(list[0].Hosts) != 2 {
+			t.Fatalf("%s: read %+v", name, list)
+		}
+		if want := time.Date(2026, 11, 26, 13, 0, 0, 0, time.UTC); !list[0].LastSeen.Equal(want) {
+			t.Errorf("%s: LastSeen %v, want the newest live host's %v", name, list[0].LastSeen, want)
+		}
 	}
 }
