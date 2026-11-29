@@ -236,6 +236,7 @@ const (
 	taskA = "1b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c41"
 	taskB = "2b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c42"
 	taskC = "3b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c43"
+	taskD = "4b2e7c10-1d4f-4a8b-b6c3-5e0f2a7d9c44"
 )
 
 // A task:<id> is known only once its subscribe is followed: a frame refused for another topic,
@@ -323,11 +324,13 @@ func TestTheKnownTasksCapLogsOnce(t *testing.T) {
 // A resync's list read replaces the known tasks, but each task:<id> the socket follows stays
 // known, though the list read does not show it.
 func TestAResyncKeepsTheFollowedTaskTopics(t *testing.T) {
-	x := deviceSession(t, &taskTokens{followed: []string{taskC}})
-	x.topics["tasks"], x.topics["task:"+taskA] = true, true
-	x.knownTasks[taskA], x.knownTasks[taskB] = true, true
+	// taskA's topic is followed and the device may read it; taskD's topic is followed, but the
+	// device may no longer read it, so the resync does not make it known again.
+	x := deviceSession(t, &taskTokens{followed: []string{taskC}, visible: map[string]bool{taskA: true}})
+	x.topics["tasks"], x.topics["task:"+taskA], x.topics["task:"+taskD] = true, true, true
+	x.knownTasks[taskA], x.knownTasks[taskB], x.knownTasks[taskD] = true, true, true
 	x.learnTasks(context.Background(), true)
-	if !x.knownTasks[taskA] || x.knownTasks[taskB] || !x.knownTasks[taskC] || len(x.knownTasks) != 2 {
+	if !x.knownTasks[taskA] || x.knownTasks[taskB] || !x.knownTasks[taskC] || x.knownTasks[taskD] || len(x.knownTasks) != 2 {
 		t.Fatalf("known after a resync: %v", x.knownTasks)
 	}
 }

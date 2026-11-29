@@ -280,13 +280,29 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 		slog.WarnContext(ctx, "could not read a device's tasks", "error", err.Error())
 		return
 	}
+	// A resync keeps each followed task:<id> known only while the device may still read it,
+	// read now: a task the device lost (a place it no longer has) does not come back as known.
+	var kept []string
+	if reset {
+		x.mu.Lock()
+		var topics []string
+		for t := range x.topics {
+			if id, ok := strings.CutPrefix(t, "task:"); ok {
+				topics = append(topics, id)
+			}
+		}
+		x.mu.Unlock()
+		for _, id := range topics {
+			if ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, id); ok && err == nil {
+				kept = append(kept, id)
+			}
+		}
+	}
 	x.mu.Lock()
 	if reset {
 		clear(x.knownTasks)
-		for t := range x.topics {
-			if id, ok := strings.CutPrefix(t, "task:"); ok {
-				x.knowTask(ctx, id)
-			}
+		for _, id := range kept {
+			x.knowTask(ctx, id)
 		}
 	}
 	for _, id := range ids {
