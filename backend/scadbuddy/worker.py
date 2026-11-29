@@ -1381,8 +1381,10 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
     reports = RemoteReports(blocking)
     # A LAN print's progress is its printer's report (plan 2026-10-16 Task 9). The
     # worker hears no ``print.run`` (#5298), so it keeps no run (`RecentRuns`): each read
-    # asks the API for the subject's newest run.
-    lan = LanProgress(print_runs.latest_for_output, printers, reports)
+    # asks the API for the subject's newest run, and a queued run's place (#8908).
+    lan = LanProgress(
+        print_runs.latest_for_output, printers, reports, places=print_runs.queue_place
+    )
 
     async def read_progress(meta: OutputMeta) -> PrintProgress | None:
         # As the API's: the follow links archives too (#306), which the rack's settle

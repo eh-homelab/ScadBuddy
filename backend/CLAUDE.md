@@ -894,6 +894,14 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   dialog's list (`route_trays`) is not bounded.
   The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
   `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
+  A queued run's place is counted when it is shown (#8908, `printers/progress.py`
+  `live_place`): `GET /print/runs/{run_id}` answers `result.lan_queued.place` read again,
+  and the progress gives it as `lan_run.queue_place`. The place a run stored when it
+  checked the printer can be stale, so nothing shows it.
+  A native run that waits for a tray's planned colour (no SB number) is listed for
+  "Needs you" by `GET /filament/awaited-trays` (#8841, `filament/spools.py`
+  `awaited_trays`): the run's printer, the slot, the material and colour (`label`), the
+  nozzle side and `since`, never an `unread` one.
   The sequence asks for a cleared plate only while none was said since the printer's last
   print ended (`LanSequenceWorkflow.plate_is_clear`); `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
   each with `awaited_since` (the earliest `AwaitedSpool.since`), never an `unread` one.
