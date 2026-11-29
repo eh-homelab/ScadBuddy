@@ -163,8 +163,16 @@ export function locationExists(id: string): boolean {
 /** #7169 — the spool types, archived ones too, for the inventory mock's `nextItemNumber`. */
 export const mockTypes = (): readonly { number: number }[] => state.types
 
+/** #8683 — the SB numbers a native print run waits for (`GET /spools?awaited=true`); none by default. */
+let awaitedNumbers: number[] = []
+
+export function setMockAwaitedSpools(numbers: number[]) {
+  awaitedNumbers = [...numbers]
+}
+
 export function reset() {
   state = seed()
+  awaitedNumbers = []
   tdfpCreates.clear()
   tdfpNext = TDFP_FIRST_NEW
   colourSyncs = []
@@ -2330,6 +2338,14 @@ export const tagOf = (tagId: string): S['Tag'] | undefined => tagById(tagId)
 /** `catalog.find_by_key`: the id of the row whose name or alias has `name`'s key (a subtype's within `material`). */
 export const findByKey = (kind: Aliased, name: string, material: string | null = null) => keyHolder(kind, name, material, undefined, false)?.id ?? null
 
+/** `empty_weight.effective_on` (#7682): the spool's effective insert's empty weight; null with none or no such spool. */
+export function effectiveEmptyWeight(spool: string): number | null {
+  const row = state.spools.find((one) => one.id === spool)
+  if (!row) return null
+  const insert = state.catalogs['insert-types'].find((one) => one.id === view(row).effective?.insert_type_id)
+  return insert?.empty_weight_g ?? null
+}
+
 /**
  * #7143 — links a spool to a printer's tray, as `link_on` does: the spool moves to the tray's
  * place (made as the AMS tray places of `seed.ts` are, under the AMS unit's place when it has
@@ -2725,10 +2741,12 @@ export const handlers = [
     const search = new URL(request.url).searchParams
     const needsType = search.get('needs_type')
     const awaitingHome = search.get('awaiting_home')
+    const awaited = search.get('awaited')
     return HttpResponse.json(
       listed(flag(request, 'include_archived'))
         .filter((row) => needsType === null || (needsType === 'true') === !row.type_id)
         .filter((row) => awaitingHome === null || (awaitingHome === 'true') === awaitsHome(row))
+        .filter((row) => awaited === null || (awaited === 'true') === awaitedNumbers.includes(row.number))
         .map(view),
     )
   }),

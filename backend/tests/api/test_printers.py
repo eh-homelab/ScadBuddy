@@ -5,6 +5,7 @@ Bambuddy has to link. The LAN access code never comes back."""
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
@@ -21,7 +22,8 @@ from scadbuddy.printers.lan_models import LanReport
 from tests.api.test_send import API, configure
 from tests.bambuddy.conftest import recording
 from tests.printers.conftest import KEK
-from tests.support.printers import MERGED_BY
+from tests.support.order_stock import GatedStarter, thread_id
+from tests.support.printers import MERGED_BY, printer_stock_unit
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -615,3 +617,42 @@ def test_a_virtual_printer_row_takes_no_bambuddy_link(client: TestClient) -> Non
         bambuddy_printers(bambuddy_printer(4, None))
         response = client.put(f"/api/v1/printers/{pid}/bambuddy", json={"bambuddy_printer_id": 4})
     assert response.status_code == 409, response.text
+
+
+@respx.mock
+def test_a_link_that_merges_waits_on_the_event_loop_not_in_a_worker_thread(
+    client: TestClient,
+) -> None:
+    """#8814: while a link waits for its `MergePrinter` workflow, the wait runs on the
+    app's loop thread, and another request is served meanwhile."""
+    configure(client)
+    bambuddy_printers(bambuddy_printer(4, SERIAL))
+    printers = registry(client)
+    synthetic = printers.store.ensure_bambuddy(
+        4, serial=None, name="H2C", model="H2C", by=MERGED_BY
+    )
+    # A stock unit names the synthetic row, so the merge is a workflow.
+    printer_stock_unit(printers.store.pool, synthetic.id)
+    mine = create(client)
+    gated = GatedStarter(printers.store.merges)
+    printers.store.merges = gated
+    portal = client.portal
+    assert portal is not None
+    loop_thread = portal.call(thread_id)
+
+    with ThreadPoolExecutor(1) as pool:
+        link = pool.submit(
+            client.put, f"/api/v1/printers/{mine['id']}/bambuddy", json={"bambuddy_printer_id": 4}
+        )
+        try:
+            assert gated.entered.wait(30), "the link never started its merge workflow"
+            # The wait runs on the loop thread, and the app still answers.
+            assert gated.threads == [loop_thread]
+            assert client.get(f"/api/v1/printers/{synthetic.id}").status_code == 200
+        finally:
+            gated.gate.set()
+        response = link.result(timeout=60)
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == mine["id"]
+    assert response.json()["bambuddy_printer_id"] == 4
+    assert client.get(f"/api/v1/printers/{synthetic.id}").status_code == 404

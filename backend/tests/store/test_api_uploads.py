@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from scadbuddy.auth.service_credentials import SCOPES, ServiceAuth
 from scadbuddy.core.settings import Settings
@@ -317,8 +318,9 @@ async def test_a_blob_core_does_not_take_goes_up_with_the_keys(
 
 
 async def test_another_kind_or_a_larger_blob_never_reaches_core(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, spans: InMemorySpanExporter
 ) -> None:
+    spans.clear()
     core, direct = Core(), Direct(monkeypatch)
     backend = ApiUploadS3Backend(SETTINGS, uploads(core))
     await backend.upload("font", b"a font", name="n", scope=SCOPE)
@@ -326,6 +328,16 @@ async def test_another_kind_or_a_larger_blob_never_reaches_core(
     await backend.upload("piece", big, name="n", scope=SCOPE, digest=("0" * 64, (256 << 20) + 1))
     assert [kind for kind, _ in direct.sent] == ["font", "piece"]
     assert core.begins == []
+    # Only the piece is marked: a kind core never takes leaves the rollout's spans alone.
+    marked = [
+        (
+            dict(s.attributes or {}).get("scadbuddy.blob_kind"),
+            dict(s.attributes or {}).get("scadbuddy.blob_upload.path"),
+        )
+        for s in spans.get_finished_spans()
+        if s.name == "store.upload"
+    ]
+    assert marked == [("piece", "direct")]
     await backend.aclose()
 
 

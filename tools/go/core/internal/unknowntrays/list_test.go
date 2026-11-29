@@ -80,8 +80,32 @@ func TestListNamesPrinterSlotAndPlace(t *testing.T) {
 	}
 	if len(tray.Candidates) != 1 || tray.Candidates[0].SpoolID != spool ||
 		tray.Candidates[0].Material != "PLA" || tray.Candidates[0].LabelWeightG == nil ||
-		*tray.Candidates[0].LabelWeightG != 1000 || !strings.HasPrefix(tray.Candidates[0].Code, "S-") {
+		*tray.Candidates[0].LabelWeightG != 1000 || !strings.HasPrefix(tray.Candidates[0].Code, "S-") ||
+		tray.Candidates[0].EmptyWeightG != nil {
 		t.Errorf("candidates %+v", tray.Candidates)
+	}
+}
+
+// #8760: a candidate carries its effective empty weight, its type's insert's when it has no
+// insert of its own.
+func TestListGivesEachCandidatesEmptyWeight(t *testing.T) {
+	pool := testdb.New(t)
+	printer(t, pool)
+	unknown(t, pool, 0, 1, "PLA", "#FF0000FF")
+	insert := text(t, pool, `INSERT INTO filament_insert_types (name, empty_weight_g)
+		VALUES ('Reel 8760', 250) RETURNING id::text`)
+	kind := text(t, pool, `INSERT INTO filament_spool_types (code, material_id, rgba, label_weight_g, insert_type_id)
+		VALUES ('PLA-8760', $1, '#FF0000FF', 1000, $2) RETURNING id::text`, material(t, pool, "PLA"), insert)
+	exec(t, pool, `INSERT INTO filament_spools (type_id, label_weight_g) VALUES ($1, 1000)`, kind)
+	got, err := List(context.Background(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Trays) != 1 || len(got.Trays[0].Candidates) != 1 {
+		t.Fatalf("%+v", got.Trays)
+	}
+	if w := got.Trays[0].Candidates[0].EmptyWeightG; w == nil || *w != 250 {
+		t.Errorf("empty weight %v", w)
 	}
 }
 
@@ -94,6 +118,9 @@ func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
 	exec(t, pool, `UPDATE filament_unknown_trays SET tag_uid = '04A1B2C3' WHERE id = $1`, tagged)
 	uuidOnly := unknown(t, pool, 0, 2, "PLA", "#0000FFFF")
 	exec(t, pool, `UPDATE filament_unknown_trays SET tray_uuid = 'A1B2C3D4E5F60718293A4B5C6D7E8F90' WHERE id = $1`, uuidOnly)
+	// #8818: a Bambu tag whose type the AMS has not read yet (an untyped row with a key, #8669).
+	untyped := unknown(t, pool, 0, 3, "", "#FFFFFFFF")
+	exec(t, pool, `UPDATE filament_unknown_trays SET tag_uid = '04D4E5F6' WHERE id = $1`, untyped)
 	got, err := List(context.Background(), pool)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +129,7 @@ func TestListSaysWhetherTheTrayHasATag(t *testing.T) {
 	for _, tray := range got.Trays {
 		read[tray.ID] = tray.TagRead
 	}
-	if read[bare] || !read[tagged] || !read[uuidOnly] {
+	if read[bare] || !read[tagged] || !read[uuidOnly] || read[untyped] {
 		t.Errorf("tag_read %v", read)
 	}
 }

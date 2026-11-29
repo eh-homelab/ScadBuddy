@@ -11,9 +11,9 @@ import { StationPage } from './StationPage'
 
 // #8062 — the shop-floor screen for one place's open tasks.
 
-const scanSchema = (expects: Record<string, unknown>) => ({
+const scanSchema = (expects: Record<string, unknown>, more: Record<string, unknown> = {}) => ({
   type: 'object',
-  properties: { spool: { type: 'string', title: 'Spool', 'x-sb-widget': 'scan', expects } },
+  properties: { spool: { type: 'string', title: 'Spool', 'x-sb-widget': 'scan', expects, ...more } },
   required: ['spool'],
 })
 
@@ -122,7 +122,8 @@ describe('the station page', () => {
   })
 
   it('takes a field that names both a kind and a code by either', async () => {
-    addTask({ id: 'both', title: 'Either', place: 'L-2', schema: scanSchema({ kinds: ['spool'], codes: ['L-2'] }) })
+    // Waits for Send (#8787), so the second scan finds the task still open.
+    addTask({ id: 'both', title: 'Either', place: 'L-2', schema: scanSchema({ kinds: ['spool'], codes: ['L-2'] }, { 'x-sb-autosubmit': false }) })
     const { user } = station()
     const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
     await user.type(scan, 'L-2{Enter}')

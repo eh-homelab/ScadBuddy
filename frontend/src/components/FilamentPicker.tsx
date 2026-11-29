@@ -287,12 +287,15 @@ function SpoolTile({
   showSides: boolean
   matches: boolean
 }) {
-  const name = colourName(spool, trays)
+  // #8683 — on a native run only this printer's trays are drawn as trays; the SB spools
+  // after them are drawn as on Bambuddy's path, with where each is.
+  const tray = trays && spool.tray_only === true
+  const name = colourName(spool, tray)
   const code = trayCode(spool)
-  const left = remaining(spool, trays)
-  const where = trays ? null : loadedLabel(spool, printerId)
-  const away = !trays && spool.loaded && printerId != null && spool.loaded.printer_id !== printerId
-  const said = trays ? trayChoiceLabel(spool) : [spoolLabel(spool), where].filter(Boolean).join(', ')
+  const left = remaining(spool, tray)
+  const where = tray ? null : loadedLabel(spool, printerId)
+  const away = !tray && spool.loaded && printerId != null && spool.loaded.printer_id !== printerId
+  const said = tray ? trayChoiceLabel(spool) : [spoolLabel(spool), where].filter(Boolean).join(', ')
   const label = [said, left === '—' ? 'amount left unknown' : `${left} left`, usedBy ? `used by slot ${usedBy}` : null]
     .filter(Boolean)
     .join(', ')
@@ -317,7 +320,7 @@ function SpoolTile({
         <span className="min-w-0 flex-1">
           <span className={cn('block truncate font-medium', matches || checked ? 'text-foreground' : '')}>{name}</span>
           <span className="block truncate text-[11px] text-muted-foreground">
-            {[spool.material, trays ? null : spool.brand].filter(Boolean).join(' · ')}
+            {[spool.material, tray ? null : spool.brand].filter(Boolean).join(' · ')}
           </span>
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5 text-[11px] text-muted-foreground">
@@ -519,17 +522,18 @@ export function FilamentPicker({
     })
 
   /**
-   * #3818 — a native run's choices are the printer's loaded trays (plan 2026-10-18 D1):
-   * every one a choice of its own, naming the SB spool it holds (#6262). A shelf spool
-   * (loaded nowhere) is only for linking, in the tray question, never a print choice.
+   * #3818 — a native run's choices start with the printer's loaded trays (plan 2026-10-18
+   * D1), every one a choice of its own, naming the SB spool it holds (#6262). The SB spools
+   * no tray of it holds follow (#8683): those in another printer, then the shelf. A run
+   * that chooses one waits for it to be loaded, with "Force colour match" on.
    */
   const trays = fromTrays(options)
-  const spools = (options.spools ?? []).filter((spool) =>
-    trays
-      ? spool.loaded !== null && spool.loaded !== undefined
-      : !spool.tray_only ||
-        offeredTrays?.has(spool.spool_id) ||
-        plan.some((choice) => choice.spool_id === spool.spool_id),
+  const spools = (options.spools ?? []).filter(
+    (spool) =>
+      trays ||
+      !spool.tray_only ||
+      offeredTrays?.has(spool.spool_id) ||
+      plan.some((choice) => choice.spool_id === spool.spool_id),
   )
   const slots = options.slots ?? []
   const suggested = options.suggested ?? []
@@ -562,8 +566,8 @@ export function FilamentPicker({
   const isOpen = (slotId: number) => chosenFor(slotId) === null || opened.has(slotId)
   // The filters narrow the open lists; with every slot showing only its spool they
   // would filter nothing.
-  // A native run's trays are a few slots, not an inventory: nothing to filter (#3818).
-  const anyOpen = !trays && slots.some((slot) => isOpen(slot.slot_id))
+  // A native run offers the inventory after its trays (#8683), so it filters as well.
+  const anyOpen = slots.some((slot) => isOpen(slot.slot_id))
 
   return (
     <section className="space-y-3">
@@ -651,7 +655,7 @@ export function FilamentPicker({
         {slots.map((slot) => {
           const need = slotNeed(slot, copies)
           const chosen = chosenFor(slot.slot_id)
-          const matched = trays ? spools : filterSpools(spools, filters, need)
+          const matched = filterSpools(spools, filters, need)
           /**
            * The chosen spool is always on the list, even when the filters exclude it.
            * A radio group whose checked member is not rendered shows nothing selected,
@@ -665,7 +669,8 @@ export function FilamentPicker({
               ? matched
               : [...spools.filter((spool) => spool.spool_id === chosen), ...matched]
           const heading = `filament-slot-${slot.slot_id}-heading`
-          const reasons = chosenSpool ? choiceReasons(slot, chosenSpool, trays, plate) : []
+          const chosenTray = trays && chosenSpool?.tray_only === true
+          const reasons = chosenSpool ? choiceReasons(slot, chosenSpool, chosenTray, plate) : []
           return (
             // min-w-0: without it the slot grows to its widest row and runs off a phone's
             // screen (#944).
@@ -713,7 +718,7 @@ export function FilamentPicker({
                   >
                     <span aria-hidden="true">→</span>
                     <SpoolChip spool={chosenSpool} />
-                    prints in {colourName(chosenSpool, trays)}
+                    prints in {colourName(chosenSpool, chosenTray)}
                     {showSides && chosenSpool.side && (
                       <SideBadge side={chosenSpool.side} testId={`slot-side-${slot.slot_id}`} />
                     )}
@@ -736,7 +741,7 @@ export function FilamentPicker({
                   aria-labelledby={heading}
                   value={chosen === null ? '' : String(chosen)}
                   onValueChange={(next) => choose(slot.slot_id, Number(next))}
-                  className={cn('flex flex-wrap items-start gap-x-4 gap-y-2.5', !trays && listOpen && 'max-h-96 overflow-y-auto pr-1')}
+                  className={cn('flex flex-wrap items-start gap-x-4 gap-y-2.5', listOpen && 'max-h-96 overflow-y-auto pr-1')}
                 >
                   {/* Closed, the chosen tile stays in the group it has when open, its heading
                       hidden: the same keys keep the same tile, so the focus and the radio

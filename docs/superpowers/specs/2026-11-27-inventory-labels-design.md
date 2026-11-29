@@ -24,7 +24,7 @@ All read from the code on main at `105dec6c5` (2026-11-27), unless the line says
 - The letters in use are `L`, `S` and `K`. Searched with `grep` over `backend/scadbuddy`,
   `tools/go`, `frontend/src`, `agent/src` (`format_code("…"`, `"X-"+`, `` `X-${ ``, the two
   prefix maps) and over `docs/` (`` `X-<n>` ``). No other letter is used for a code.
-- Go core has a copy: `tools/go/core/internal/scan/resolve.go` `prefixes`, with the same
+- Go core has a copy: `tools/go/core/internal/codes/resolve.go` `prefixes`, with the same
   three entries (`K` since #8310). Its comment says a new prefix in `PREFIXES` is a new entry
   there too. It serves the photo scan (`POST /api/v1/scan/codes`). Python serves
   `GET /api/v1/codes/{code}` (`api/codes.py`) and the NFC tag read
@@ -77,7 +77,7 @@ All read from the code on main at `105dec6c5` (2026-11-27), unless the line says
   `frontend/src/pages/inventory/ItemPage.tsx`, `KindsPage.tsx`, `pages/inventory/api.ts`,
   `lib/inventoryLinks.ts`, `mocks/features/inventory.ts` and `mocks/features/filament/index.ts`.
   It does not touch `codes/`, `filament/label*.py`, `LabelsPage.tsx`, `Label.tsx`,
-  `resolvedCode.ts` or `scan/resolve.go`.
+  `resolvedCode.ts` or `codes/resolve.go`.
 
 ## Decisions
 
@@ -173,7 +173,7 @@ Decisions of this design (each one is my call):
 ## Overlap with PR #8323
 
 - No overlap: `codes/`, `api/codes.py`, `filament/label*.py`, `filament/models.py`
-  `LabelsRequest`, `api/filament.py` `render_labels`, `scan/resolve.go`, `resolvedCode.ts`,
+  `LabelsRequest`, `api/filament.py` `render_labels`, `codes/resolve.go`, `resolvedCode.ts`,
   `Label.tsx`, `LabelsPage.tsx`, `TypePage.tsx`, `mocks/features/filament/seed.ts`, the
   migration. The work is two PRs. PR A (the numbers, the resolve on both sides with
   `resolvedCode.ts`, and the labels file) starts now and touches none of #8323's files.

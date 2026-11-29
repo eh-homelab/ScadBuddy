@@ -22,7 +22,7 @@ function posted(action: 'stop' | 'plate-cleared', status = 202) {
 }
 
 function controls(control: Partial<LanRunControl> = {}) {
-  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, ...control }} printerName="H2C" />)
+  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], ...control }} printerName="H2C" />)
 }
 
 describe('LanRunControls (#4942, #4939)', () => {
@@ -94,5 +94,28 @@ describe('LanRunControls · a run queued on a busy printer', () => {
     const text = screen.getByTestId('lan-run-controls')
     expect(text).toHaveTextContent('Queued until the plate of H2C is clear: it holds a print that has ended.')
     expect(text).not.toHaveTextContent('the print it is running')
+  })
+
+  it('names each spool a run waits for and where it is, and still stops it (#8683)', async () => {
+    const calls = posted('stop')
+    controls({
+      waiting: 1,
+      awaiting_spools: [
+        { slot_id: 1, sb_number: 12, label: 'S-12 Bambu PLA Red', storage_location: 'Shelf A', loaded_in: null, unread: false },
+        { slot_id: 2, sb_number: 13, label: 'S-13 PLA Blue', storage_location: null, loaded_in: 'X1C', unread: false },
+        // Only a tray on the left nozzle's side can feed it (no Filament Track Switch).
+        { slot_id: 3, sb_number: 14, label: 'S-14 PETG Grey', storage_location: 'Shelf B', loaded_in: null, side: 'L', unread: false },
+      ],
+    })
+    const strip = screen.getByTestId('lan-run-awaiting-spools')
+    expect(strip).toHaveTextContent('Waiting for these spools to be loaded into H2C')
+    expect(strip).toHaveTextContent('S-12 Bambu PLA Red, stored in Shelf A')
+    expect(strip).toHaveTextContent('S-13 PLA Blue, in X1C')
+    expect(strip).toHaveTextContent('S-14 PETG Grey, stored in Shelf B; load it into the left AMS')
+    expect(screen.queryByRole('button', { name: /Plate is clear/ })).not.toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Stop the rest' }))
+    await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop them' }))
+    await waitFor(() => expect(calls).toEqual([RUN]))
   })
 })

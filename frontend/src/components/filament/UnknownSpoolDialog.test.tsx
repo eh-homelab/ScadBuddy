@@ -88,10 +88,10 @@ describe('UnknownSpoolDialog (#7143)', () => {
     // The seeded value has microseconds, which a Date round trip would cut to milliseconds.
     expect(new Date(tray.seen_at).toISOString()).not.toBe(tray.seen_at)
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '980')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
-    expect(posts).toEqual([{ spool_id: spoolId(9), net_weight_g: 980, seen_at: tray.seen_at }])
+    expect(posts).toEqual([{ spool_id: spoolId(9), reading_g: 980, seen_at: tray.seen_at }])
     expect((posts[0] as { seen_at: string }).seen_at).toBe('2026-11-26T09:30:00.123456Z')
     expect(onResolved.mock.calls[0]?.[0]).toMatchObject({ id: spoolId(9), number: 9, code: 'S-9' })
   })
@@ -116,32 +116,97 @@ describe('UnknownSpoolDialog (#7143)', () => {
     expect(within(dialog).queryByText('The printer reports')).not.toBeInTheDocument()
   })
 
-  it('fills the weight from the remain percent when a candidate is picked and the field is empty', async () => {
+  it('fills the scale reading from the remain percent and the empty weight when a candidate is picked and the field is empty (#8760)', async () => {
     const { dialog } = await show({ remain_pct: 50 })
-    // Spool #6 has a label weight of 1000 g.
-    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
-    expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('500')
-    // A weight the person typed stays.
-    await userEvent.clear(within(dialog).getByLabelText('Net weight (g)'))
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '480')
+    // Spool #9 holds 1000 g on a 180 g cardboard spool: half of it weighs 680 g on the scale.
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('480')
+    expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('680')
+    expect(within(dialog).getByText('The whole spool as it goes into the AMS.')).toBeInTheDocument()
+    expect(within(dialog).getByText('The empty spool weighs 180 g; it is taken off the reading.')).toBeInTheDocument()
+    // A weight the person typed stays.
+    await userEvent.clear(within(dialog).getByLabelText('Weight on the scale (g)'))
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '480')
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-10\b/ }))
+    expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('480')
   })
 
-  it("fills the weight again from the new spool's label weight when the field holds only the last prefill", async () => {
+  it("fills the reading again from the new spool's weights when the field holds only the last prefill", async () => {
     const { dialog } = await show({ remain_pct: 50 })
-    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
-    expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('500')
-    // Spool #10 has a label weight of 500 g.
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
+    expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('680')
+    // Spool #10 has a label weight of 500 g on a 180 g cardboard spool.
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-10\b/ }))
-    expect(within(dialog).getByLabelText('Net weight (g)')).toHaveValue('250')
+    expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('430')
+    // Spool #6 has no empty weight: no prefill.
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
+    expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('')
+    expect(within(dialog).getByText('ScadBuddy knows no empty weight for S-6 yet.')).toBeInTheDocument()
+  })
+
+  it('prefills the reading of a spool named by its code from its insert (#8760)', async () => {
+    const { dialog } = await show({ remain_pct: 50 })
+    await byCode(dialog, 'S-1')
+    await waitFor(() => expect(within(dialog).getByLabelText('Weight on the scale (g)')).toHaveValue('750'))
+  })
+
+  it('links no earlier pick while the named spool\'s empty weight is read (#8766 review)', async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/filament/catalog/insert-types', async () => {
+        await gate
+        return undefined
+      }),
+    )
+    const posts = recorded()
+    const { dialog } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
+    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeEnabled()
+    await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
+    await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-1{Enter}')
+    // S-1 is named, but its empty weight is not read yet: S-6 is not the target any more.
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled())
+    release()
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeEnabled())
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    await waitFor(() => expect(posts).toHaveLength(1))
+    expect(posts[0]).toMatchObject({ spool_id: spoolId(1) })
+  })
+
+  it('says nothing of the empty weight when the insert catalog cannot be read (#8766 review)', async () => {
+    server.use(http.get('/api/v1/filament/catalog/insert-types', () => problem(503, 'unavailable', 'down')))
+    const { dialog } = await show()
+    await byCode(dialog, 'S-1')
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(within(dialog).queryByText(/knows no empty weight/)).toBeNull()
+    expect(within(dialog).queryByText(/The empty spool weighs/)).toBeNull()
+    expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
+  })
+
+  it('offers to read the number as the filament left when the spool has no empty weight (#8760)', async () => {
+    const posts = recorded()
+    const { tray, dialog, onResolved } = await show()
+    await userEvent.click(within(dialog).getByRole('radio', { name: /S-6\b/ }))
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    const alert = await within(dialog).findByRole('alert')
+    expect(alert).toHaveTextContent('ScadBuddy knows no empty weight for S-6, so it cannot take the spool off 500 g.')
+    expect(within(alert).getByRole('link', { name: 'Set the empty weight of S-6' })).toHaveAttribute('href', `/filament/spools/${spoolId(6)}`)
+    expect(onResolved).not.toHaveBeenCalled()
+    await userEvent.click(within(alert).getByRole('button', { name: 'Link with 500 g of filament' }))
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    expect(posts).toEqual([
+      { spool_id: spoolId(6), reading_g: 500, seen_at: tray.seen_at },
+      { spool_id: spoolId(6), net_weight_g: 500, seen_at: tray.seen_at },
+    ])
   })
 
   it('says when the tray changed, and reads the list again', async () => {
     server.use(http.post(RESOLVE, () => problem(409, 'tray_changed', 'the tray changed')))
     const { dialog, refresh } = await show()
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '980')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('This tray changed since the dialog opened. Close it and open it again.')
     expect(refresh).toHaveBeenCalled()
@@ -152,7 +217,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     await userEvent.click(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' }))
     await userEvent.type(within(dialog).getByLabelText('Spool code'), 'S-999{Enter}')
     expect(await within(dialog).findByText('No spool has the code S-999.')).toBeInTheDocument()
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
   })
 
@@ -160,7 +225,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     server.use(http.post(RESOLVE, () => problem(409, 'spool_archived', 'That spool is archived.')))
     const { dialog, onResolved } = await show()
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('That spool is archived now. Turn on Show archived in Pick by hand and pick it again. Link spool restores it.')
     expect(onResolved).not.toHaveBeenCalled()
@@ -170,13 +235,14 @@ describe('UnknownSpoolDialog (#7143)', () => {
     [404, 'spool_missing', 'no spool x', 'That spool does not exist now. Choose another spool.'],
     [409, 'no_ams_kind', 'no kind', 'No location kind is marked AMS, so the tray has no place. Mark one in Filament, Catalog, Location kinds, then try again.'],
     [409, 'tag_clash', 'The tag on AMS-A slot 2 is on S-3.', 'The tag in this tray is on another spool. The tag on AMS-A slot 2 is on S-3.'],
-    [422, 'invalid_input', 'net_weight_g: more than 0 and at most 100000', 'The server refused the request: net_weight_g: more than 0 and at most 100000.'],
+    [422, 'invalid_input', 'reading_g: more than 0 and at most 100000', 'The server refused the request: reading_g: more than 0 and at most 100000.'],
+    [422, 'reading_below_empty', "The reading is below the spool's empty weight.", 'The number is less than the empty spool weighs. Weigh the whole spool, as it goes into the AMS.'],
     [500, null, 'Internal Server Error', 'The server could not link the spool. Try again.'],
   ])('says what a %i %s means', async (status, code, detail, text) => {
     server.use(http.post(RESOLVE, () => problem(status, code, detail)))
     const { dialog, onResolved } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent(text)
     expect(onResolved).not.toHaveBeenCalled()
@@ -186,7 +252,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     resolvePendingOnce()
     const { dialog, refresh, onResolved } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('The link did not finish in time, and it can still finish.')
     expect(refresh).toHaveBeenCalled()
@@ -197,7 +263,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     resolveWritesOff()
     const { dialog } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(within(dialog).getByRole('alert')).toHaveTextContent('New spool from this tray'))
     expect(within(dialog).getByRole('link', { name: 'Open Locations' })).toHaveAttribute('href', '/filament/locations')
@@ -207,7 +273,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     server.use(http.post(RESOLVE, () => problem(409, null, 'Something else is in the way.')))
     const { dialog } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('Something else is in the way.')
     server.use(http.post(RESOLVE, () => problem(404, null, 'Not Found')))
@@ -222,7 +288,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const link = within(dialog).getByRole('button', { name: 'Link spool' })
     await byCode(dialog, 'S-1')
     expect(link).toBeDisabled()
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     expect(link).toBeEnabled()
   })
 
@@ -242,16 +308,16 @@ describe('UnknownSpoolDialog (#7143)', () => {
     // A poll lists the same tray with a newer `seen_at` while the dialog is open.
     rerender(ui({ ...tray, seen_at: '2026-11-26T09:45:00.654321Z' }))
     await userEvent.click(within(dialog).getByRole('radio', { name: /S-9\b/ }))
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '980')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '980')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
-    expect(posts).toEqual([{ spool_id: spoolId(9), net_weight_g: 980, seen_at: '2026-11-26T09:30:00.123456Z' }])
+    expect(posts).toEqual([{ spool_id: spoolId(9), reading_g: 980, seen_at: '2026-11-26T09:30:00.123456Z' }])
   })
 
   it('stays open when the tray is gone, says so, and only closes on Close dialog', async () => {
     const { dialog, onOpenChange, ui, rerender, tray } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
     rerender(ui(tray, true))
     expect(within(dialog).getByText(/This tray is not waiting any more\./)).toHaveAttribute('role', 'status')
     expect(within(dialog).getByRole('button', { name: 'Link spool' })).toBeDisabled()
@@ -265,7 +331,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const posts = recorded()
     const { dialog, onResolved } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '640{Enter}')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '640{Enter}')
     await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
     expect(posts).toHaveLength(1)
     expect(within(dialog).getByRole('button', { name: 'Link spool' })).toHaveAttribute('type', 'submit')
@@ -275,7 +341,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     const posts = recorded()
     const { dialog, onResolved } = await show()
     await byCode(dialog, 'S-1')
-    await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '{Enter}')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '{Enter}')
     expect(onResolved).not.toHaveBeenCalled()
     expect(posts).toEqual([])
   })
@@ -301,10 +367,10 @@ describe('UnknownSpoolDialog (#7143)', () => {
       expect(within(dialog).queryByLabelText('Spool code')).toBeNull()
       await byCode(dialog, 'S-1')
       expect(within(within(dialog).getByRole('radiogroup', { name: 'Suggested' })).getByRole('radio', { name: /S-9\b/ })).toHaveAttribute('aria-checked', 'false')
-      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '640')
+      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '640')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
-      expect(posts).toEqual([{ spool_id: spoolId(1), net_weight_g: 640, seen_at: tray.seen_at }])
+      expect(posts).toEqual([{ spool_id: spoolId(1), reading_g: 640, seen_at: tray.seen_at }])
     })
 
     it('narrows the list by the search box', async () => {
@@ -369,14 +435,14 @@ describe('UnknownSpoolDialog (#7143)', () => {
       await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
       await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
       expect(within(dialog).getByText(/is archived\./)).toHaveTextContent('S-19 is archived. Link spool restores it, then links it to this tray.')
-      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
       const restore = sent.indexOf('POST /api/v1/filament/spools/bulk-restore')
       const resolve = sent.findIndex((line) => /\/unknown-trays\/[^/]+\/resolve$/.test(line))
       expect(restore).toBeGreaterThanOrEqual(0)
       expect(restore).toBeLessThan(resolve)
-      expect(posts).toEqual([{ spool_id: spoolId(19), net_weight_g: 500, seen_at: tray.seen_at }])
+      expect(posts).toEqual([{ spool_id: spoolId(19), reading_g: 500, seen_at: tray.seen_at }])
     })
 
     it('links nothing when the restore fails, and says why', async () => {
@@ -386,7 +452,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
       const list = await byHand(dialog)
       await userEvent.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
       await userEvent.click(await within(list).findByRole('radio', { name: /S-19\b/ }))
-      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       expect(await within(dialog).findByRole('alert')).toHaveTextContent('ScadBuddy could not restore the spool: spool_ids: not valid')
       expect(onResolved).not.toHaveBeenCalled()
@@ -407,18 +473,37 @@ describe('UnknownSpoolDialog (#7143)', () => {
       const posts = recorded()
       const { dialog } = await show()
       await byCode(dialog, 'S-19')
-      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       expect(await within(dialog).findByRole('alert')).toHaveTextContent(`ScadBuddy could not restore the spool: ${box} holds S-4. Take S-4 out of ${box}, or pick another spool.`)
       expect(posts).toEqual([])
     })
 
-    it('says the spool is restored but not linked when the link fails after the restore', async () => {
+    it('restores an archived spool once when the reading becomes the filament left (#8766 review)', async () => {
+    let first = true
+    server.use(
+      http.post(RESOLVE, () => {
+        if (!first) return undefined
+        first = false
+        return problem(422, 'no_empty_weight', 'S-19 has no empty weight.')
+      }),
+    )
+    const sent = requests()
+    const { dialog, onResolved } = await show()
+    await byCode(dialog, 'S-19')
+    await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+    await userEvent.click(await within(dialog).findByRole('button', { name: 'Link with 500 g of filament' }))
+    await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
+    expect(sent.filter((line) => line === 'POST /api/v1/filament/spools/bulk-restore')).toHaveLength(1)
+  })
+
+  it('says the spool is restored but not linked when the link fails after the restore', async () => {
       server.use(http.post(RESOLVE, () => problem(409, 'tag_clash', 'The tag on AMS-A slot 2 is on S-3.')))
       const sent = requests()
       const { dialog, onResolved } = await show()
       await byCode(dialog, 'S-19')
-      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       expect(await within(dialog).findByRole('alert')).toHaveTextContent(
         'S-19 is restored, but it is not linked to the tray. The tag in this tray is on another spool. The tag on AMS-A slot 2 is on S-3.',
@@ -434,7 +519,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
       const { dialog, onResolved } = await show()
       await byCode(dialog, 'S-19')
       expect(within(dialog).getByText(/is archived\./)).toHaveTextContent('S-19 is archived.')
-      await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '500')
+      await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '500')
       await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
       await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
       expect(sent).toContain('POST /api/v1/filament/spools/bulk-restore')
@@ -454,10 +539,10 @@ describe('UnknownSpoolDialog (#7143)', () => {
         await waitFor(() => expect(stub.scanning).toBe(true))
         stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
         expect(await within(dialog).findByText(/Link spool links/)).toHaveTextContent('Link spool links S-3 to this tray.')
-        await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '900')
+        await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '900')
         await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
         await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
-        expect(posts).toEqual([{ spool_id: spoolId(3), net_weight_g: 900, seen_at: tray.seen_at }])
+        expect(posts).toEqual([{ spool_id: spoolId(3), reading_g: 900, seen_at: tray.seen_at }])
       })
 
       it('makes a spool from a new tag, then links it', async () => {
@@ -469,8 +554,10 @@ describe('UnknownSpoolDialog (#7143)', () => {
         const before = (await listSpools({ includeArchived: true })).map((spool) => spool.id)
         await userEvent.click(await within(dialog).findByRole('button', { name: 'Make a spool from this tag' }))
         await within(dialog).findByText(/Link spool links/)
-        await userEvent.type(within(dialog).getByLabelText('Net weight (g)'), '1000')
+        await userEvent.type(within(dialog).getByLabelText('Weight on the scale (g)'), '1000')
         await userEvent.click(within(dialog).getByRole('button', { name: 'Link spool' }))
+        // A spool made from a tag has no insert, so no empty weight: the number is linked as the filament (#8760).
+        await userEvent.click(await within(dialog).findByRole('button', { name: 'Link with 1000 g of filament' }))
         await waitFor(() => expect(onResolved).toHaveBeenCalledTimes(1))
         const sentId = (posts[0] as { spool_id: string }).spool_id
         expect(sentId).toMatch(/^[0-9a-f-]{36}$/)
@@ -540,7 +627,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
 
     it('is not offered for a tray whose tag the AMS read', async () => {
       const { dialog } = await show({ printer_id: h2cRow.id, tag_read: true })
-      await within(dialog).findByLabelText('Net weight (g)')
+      await within(dialog).findByLabelText('Weight on the scale (g)')
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(within(dialog).queryByRole('button', { name: 'Read the tag again' })).toBeNull()
     })
@@ -548,7 +635,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
     it('asks for no AMS view of a tray whose tag the AMS read', async () => {
       const sent = requests()
       const { dialog } = await show({ printer_id: h2cRow.id, tag_read: true })
-      await within(dialog).findByLabelText('Net weight (g)')
+      await within(dialog).findByLabelText('Weight on the scale (g)')
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(sent.filter((one) => one.endsWith('/ams'))).toEqual([])
     })
@@ -600,7 +687,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
 
     it('is not offered where the printer has no LAN link', async () => {
       const { dialog } = await show()
-      await within(dialog).findByLabelText('Net weight (g)')
+      await within(dialog).findByLabelText('Weight on the scale (g)')
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(within(dialog).queryByRole('button', { name: 'Read the tag again' })).toBeNull()
     })

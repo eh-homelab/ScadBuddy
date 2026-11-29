@@ -82,7 +82,7 @@ function AnswerForm({
   /** The last answer that may have landed, and its key: the same answer follows it. */
   const unsure = useRef<{ body: string; key: string } | null>(null)
 
-  async function send(answer: Record<string, unknown>) {
+  async function send(answer: Record<string, unknown>, sent?: { note: string }) {
     const body = JSON.stringify(answer)
     const key = unsure.current?.body === body ? unsure.current.key : newRequestId()
     setBusy(true)
@@ -93,7 +93,7 @@ function AnswerForm({
       try {
         await api.answerTask(task.id, answer, key)
         unsure.current = null
-        toast({ title: 'Answer sent', detail: task.title })
+        toast({ title: sent?.note ?? 'Answer sent', detail: task.title })
         onClosed('sent')
       } catch (caught) {
         unsure.current = mayHaveRun(caught) ? { body, key } : null
@@ -126,7 +126,7 @@ function AnswerForm({
         taskId={task.id}
         expect={weightExpected(task.context)}
         offer={offer}
-        onSubmit={(answer) => void send(answer)}
+        onSubmit={(answer, sent) => void send(answer, sent)}
       />
     </div>
   )

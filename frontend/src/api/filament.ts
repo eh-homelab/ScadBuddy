@@ -160,8 +160,10 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 // -- spools ---------------------------------------------------------------------------
 
 /** `awaitingHome` (#7167) keeps only the spools asked which spool goes into their home dry box. */
-export const listSpools = (options: { includeArchived?: boolean; needsType?: boolean; awaitingHome?: boolean } = {}) =>
-  request<Spool[]>(`${BASE}/spools${query({ include_archived: options.includeArchived || undefined, needs_type: options.needsType, awaiting_home: options.awaitingHome })}`)
+export const listSpools = (options: { includeArchived?: boolean; needsType?: boolean; awaitingHome?: boolean; awaited?: boolean } = {}) =>
+  request<Spool[]>(
+    `${BASE}/spools${query({ include_archived: options.includeArchived || undefined, needs_type: options.needsType, awaiting_home: options.awaitingHome, awaited: options.awaited })}`,
+  )
 
 export const getSpool = (id: string) => request<SpoolDetail>(`${BASE}/spools/${seg(id)}`)
 

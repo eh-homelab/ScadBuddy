@@ -41,3 +41,22 @@ describe('needsYouItems: the home return (#7167)', () => {
     ])
   })
 })
+
+describe('needsYouItems: a spool a print waits for (#8683)', () => {
+  it('lists it after the dated items, from its own source, with one notice', () => {
+    const awaited = { id: 's7', number: 7 } as unknown as Spool
+    const items = needsYouItems([], null, [], [tray('2026-11-26T09:00:00Z')], [], [awaited])
+    expect(items.map((item) => item.key)).toEqual(['unknown_spool:t1', 'spool-wait:s7'])
+    expect(sourceOf(items[1]!)).toBe('awaited')
+    expect(needsYouNotices([items[1]!])).toEqual([
+      { id: 'spool-wait:s7', sessionId: null, reason: 'spool_wait', message: 'A print waits for S-7 to be loaded', href: '/activity#needs-you' },
+    ])
+  })
+
+  it('orders it by when the run first waited for it (awaited_since)', () => {
+    const awaited = { id: 's8', number: 8, awaited_since: '2026-11-26T08:00:00Z' } as unknown as Spool
+    const items = needsYouItems([], null, [], [tray('2026-11-26T09:00:00Z')], [], [awaited])
+    expect(items.map((item) => item.key)).toEqual(['spool-wait:s8', 'unknown_spool:t1'])
+    expect(items[0]!.since).toBe('2026-11-26T08:00:00Z')
+  })
+})
