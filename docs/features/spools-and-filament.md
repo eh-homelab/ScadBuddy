@@ -299,7 +299,7 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
   RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
   is not asked again. A report that shows the tray empty in between unloads the spool, so a
-  swap does not hide. Every read that decides which tray holds a spool reads the untyped tray
+  swap does not hide. These reads see the untyped tray
   as capture does (`occupied_trays`, #8668): the shelf of the SB tray view, a spool's tray on
   the spools page (`FilamentInventory.rows`), the tray reconcile and the manual link
   (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for

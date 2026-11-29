@@ -217,10 +217,9 @@ def untyped_trays(status: PrinterStatus) -> list[SeenTray]:
 
 def occupied_trays(status: PrinterStatus) -> list[SeenTray]:
     """Every tray that holds a spool: :func:`seen_trays`, then :func:`untyped_trays`
-    (#8661). Capture reads it, and every read that decides which tray holds a spool reads
-    it too (#8668: the SB tray view's shelf, `FilamentInventory.rows`, `reconcile_trays`
-    and the manual link). The print mapping reads `seen_trays` alone: it needs a
-    material."""
+    (#8661). Capture reads it, and so do the SB tray view's shelf, `FilamentInventory.rows`,
+    `reconcile_trays`, `tray_presets`, `view` and the manual link (#8668). The print
+    mapping reads `seen_trays` alone: it needs a material."""
     return [*seen_trays(status), *untyped_trays(status)]
 
 
