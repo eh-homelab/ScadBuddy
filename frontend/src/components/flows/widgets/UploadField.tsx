@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { resolveCode } from '../../../api/filament'
 import { entityApi, type EntityAttachment } from '../../entities/api'
 import { Input } from '@/components/ui/input'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import type { InputField } from '../../../lib/flowInputs'
 import { misfit } from '../../../lib/scanMisfit'
 
@@ -132,19 +133,26 @@ export function UploadField({
       {photos.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <p className="text-[12px] text-muted-foreground">Or pick a photo it has</p>
-          <div role="radiogroup" aria-label="Its photos" className="flex flex-wrap gap-2">
+          <ToggleGroup
+            type="single"
+            aria-label="Its photos"
+            spacing={2}
+            className="flex flex-wrap"
+            value={picked ?? ''}
+            onValueChange={(id) => {
+              const photo = photos.find((one) => one.id === id)
+              if (photo) choose(photo)
+            }}
+          >
             {photos.map((photo) => {
               const on = picked === photo.id
               return (
-                <button
+                <ToggleGroupItem
                   key={photo.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
+                  value={photo.id}
                   aria-label={photo.filename}
                   disabled={state.busy}
-                  onClick={() => choose(photo)}
-                  className={`relative size-20 overflow-hidden rounded-md border bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring ${on ? 'border-primary ring-2 ring-primary' : 'border-border hover:border-foreground/40'}`}
+                  className={`relative size-20 overflow-hidden rounded-md border bg-muted p-0 ${on ? 'border-primary ring-2 ring-primary' : 'border-border hover:border-foreground/40'}`}
                 >
                   <img
                     src={entityApi.attachmentThumbnailUrl(photo.entity, photo.id)}
@@ -162,10 +170,10 @@ export function UploadField({
                       <CheckIcon className="size-3" aria-hidden />
                     </span>
                   )}
-                </button>
+                </ToggleGroupItem>
               )
             })}
-          </div>
+          </ToggleGroup>
         </div>
       )}
       {state.busy && (
