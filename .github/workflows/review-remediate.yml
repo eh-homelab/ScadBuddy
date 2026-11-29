@@ -129,6 +129,12 @@ jobs:
           name: review
           path: ${{ runner.temp }}/review
 
+      # The agent can edit any file it can read, so `.git` is saved now and put
+      # back before git runs again: an edited config could set `core.fsmonitor`
+      # or a filter, which git runs as a command.
+      - name: Save the repo's git directory
+        run: cp -a .git "$RUNNER_TEMP/git-saved"
+
       - name: Apply the fixes
         id: fix
         continue-on-error: true
@@ -141,7 +147,7 @@ jobs:
           settings: |
             {
               "permissions": {
-                "deny": ["Write", "NotebookEdit", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "WebFetch", "WebSearch"]
+                "deny": ["Write", "NotebookEdit", "Edit(.git/**)", "MultiEdit(.git/**)", "Bash(git add:*)", "Bash(git commit:*)", "Bash(git push:*)", "WebFetch", "WebSearch"]
               }
             }
           prompt: |
@@ -176,14 +182,21 @@ jobs:
             End with a short list: each finding, and whether you fixed it or
             skipped it (and why).
 
-      # Only tracked files' content changes go into the patch; anything else
-      # the agent touched (untracked files, .git) stays behind on this runner.
+      # Only tracked files' content changes go into the patch; untracked files
+      # stay behind on this runner. `.git` is the copy saved before the agent
+      # ran, and git reads no global or system config here.
       - name: Make the patch
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: "1"
         run: |
           set -euo pipefail
+          rm -rf .git
+          cp -a "$RUNNER_TEMP/git-saved" .git
           mkdir -p "$RUNNER_TEMP/patch"
-          git -c core.hooksPath=/dev/null diff --binary --no-ext-diff HEAD > "$RUNNER_TEMP/patch/fix.patch"
-          git -c core.hooksPath=/dev/null diff --no-ext-diff --stat HEAD
+          g() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+          g diff --binary --no-ext-diff --no-textconv HEAD > "$RUNNER_TEMP/patch/fix.patch"
+          g diff --no-ext-diff --no-textconv --stat HEAD
           [ -s "$RUNNER_TEMP/patch/fix.patch" ] || echo "::notice::The agent changed nothing."
 
       - name: Hand on the patch
