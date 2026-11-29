@@ -19,8 +19,15 @@ const SEEN_AT = '2026-11-26T09:30:00.123456Z'
 const problem = (status: number, code: string, detail: string) =>
   HttpResponse.json({ type: 'about:blank', title: detail, status, detail, code }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 
-function seededTray(): UnknownSpoolTray {
-  return {
+/**
+ * The kind of tray seeded: `no-tag`, a PLA tray whose AMS read no tag (#8758); or `untyped-tag`, a
+ * Bambu tag whose type the AMS has not read yet (#8819): the report gave a tag but no material, so
+ * the row has the material `""` and `tag_read` false, and the dialog offers "Read the tag again".
+ */
+export type SeededTrayKind = 'no-tag' | 'untyped-tag'
+
+function seededTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
+  const tray: UnknownSpoolTray = {
     id: '00000000-0000-4000-8000-00000000a143',
     printer_id: H2C.printer_id,
     printer_name: H2C.printer_name,
@@ -39,6 +46,7 @@ function seededTray(): UnknownSpoolTray {
     tag_read: false,
     candidates: [],
   }
+  return kind === 'untyped-tag' ? { ...tray, material: '', colour_rgba: '#FFFFFFFF' } : tray
 }
 
 /**
@@ -48,12 +56,14 @@ function seededTray(): UnknownSpoolTray {
 let trays: UnknownSpoolTray[] = []
 
 /**
- * A Playwright test puts the tray before the page loads: `"1"` under this `sessionStorage` key,
- * read once at load (as `pendingInput.ts` does).
+ * A Playwright test puts the tray before the page loads: `"1"` under this `sessionStorage` key
+ * (`"untyped-tag"` for that kind), read once at load (as `pendingInput.ts` does).
  */
 export const UNKNOWN_TRAY_SEED_KEY = 'scadbuddy.mock.unknown-tray'
 try {
-  if (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(UNKNOWN_TRAY_SEED_KEY) === '1') trays = [seededTray()]
+  const seed = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(UNKNOWN_TRAY_SEED_KEY) : null
+  if (seed === '1') trays = [seededTray()]
+  else if (seed === 'untyped-tag') trays = [seededTray('untyped-tag')]
 } catch {
   // Nothing seeded.
 }
@@ -68,8 +78,8 @@ export function reset() {
 }
 
 /** Puts the one unmatched tray (H2C, AMS-A slot 2) in the mock; returns it with its candidates. */
-export function seedUnknownTray(): UnknownSpoolTray {
-  trays = [seededTray()]
+export function seedUnknownTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
+  trays = [seededTray(kind)]
   return { ...trays[0]!, candidates: candidates() }
 }
 
