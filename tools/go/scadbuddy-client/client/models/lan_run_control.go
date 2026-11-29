@@ -17,6 +17,8 @@ type LanRunControl struct {
 	awaiting_spools []AwaitedSpoolable
 	// The printer_idle property
 	printer_idle *bool
+	// The queue_place property
+	queue_place LanRunControl_LanRunControl_queue_placeable
 	// The queued property
 	queued *bool
 	// The queued_for_print property
@@ -27,6 +29,100 @@ type LanRunControl struct {
 	waiting *int32
 	// The waiting_for_trays property
 	waiting_for_trays *bool
+}
+
+// LanRunControl_LanRunControl_queue_place composed type wrapper for classes int32, LanRunControl_queue_placeMember1able
+type LanRunControl_LanRunControl_queue_place struct {
+	// Composed type representation for type int32
+	integer *int32
+	// Composed type representation for type LanRunControl_queue_placeMember1able
+	lanRunControl_queue_placeMember1 LanRunControl_queue_placeMember1able
+}
+
+// NewLanRunControl_LanRunControl_queue_place instantiates a new LanRunControl_LanRunControl_queue_place and sets the default values.
+func NewLanRunControl_LanRunControl_queue_place() *LanRunControl_LanRunControl_queue_place {
+	m := &LanRunControl_LanRunControl_queue_place{}
+	return m
+}
+
+// CreateLanRunControl_LanRunControl_queue_placeFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateLanRunControl_LanRunControl_queue_placeFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewLanRunControl_LanRunControl_queue_place()
+	if parseNode != nil {
+		if val, err := parseNode.GetInt32Value(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetInteger(val)
+		} else if val, err := parseNode.GetObjectValue(CreateLanRunControl_queue_placeMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(LanRunControl_queue_placeMember1able); ok {
+				result.SetLanRunControlQueuePlaceMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *LanRunControl_LanRunControl_queue_place) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetInteger gets the integer property value. Composed type representation for type int32
+// returns a *int32 when successful
+func (m *LanRunControl_LanRunControl_queue_place) GetInteger() *int32 {
+	return m.integer
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *LanRunControl_LanRunControl_queue_place) GetIsComposedType() bool {
+	return true
+}
+
+// GetLanRunControlQueuePlaceMember1 gets the LanRunControl_queue_placeMember1 property value. Composed type representation for type LanRunControl_queue_placeMember1able
+// returns a LanRunControl_queue_placeMember1able when successful
+func (m *LanRunControl_LanRunControl_queue_place) GetLanRunControlQueuePlaceMember1() LanRunControl_queue_placeMember1able {
+	return m.lanRunControl_queue_placeMember1
+}
+
+// Serialize serializes information the current object
+func (m *LanRunControl_LanRunControl_queue_place) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetInteger() != nil {
+		err := writer.WriteInt32Value("", m.GetInteger())
+		if err != nil {
+			return err
+		}
+	} else if m.GetLanRunControlQueuePlaceMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetLanRunControlQueuePlaceMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetInteger sets the integer property value. Composed type representation for type int32
+func (m *LanRunControl_LanRunControl_queue_place) SetInteger(value *int32) {
+	m.integer = value
+}
+
+// SetLanRunControlQueuePlaceMember1 sets the LanRunControl_queue_placeMember1 property value. Composed type representation for type LanRunControl_queue_placeMember1able
+func (m *LanRunControl_LanRunControl_queue_place) SetLanRunControlQueuePlaceMember1(value LanRunControl_queue_placeMember1able) {
+	m.lanRunControl_queue_placeMember1 = value
+}
+
+type LanRunControl_LanRunControl_queue_placeable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetInteger() *int32
+	GetLanRunControlQueuePlaceMember1() LanRunControl_queue_placeMember1able
+	SetInteger(value *int32)
+	SetLanRunControlQueuePlaceMember1(value LanRunControl_queue_placeMember1able)
 }
 
 // NewLanRunControl instantiates a new LanRunControl and sets the default values.
@@ -110,6 +206,16 @@ func (m *LanRunControl) GetFieldDeserializers() map[string]func(i878a80d2330e89d
 		}
 		return nil
 	}
+	res["queue_place"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateLanRunControl_LanRunControl_queue_placeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetQueuePlace(val.(LanRunControl_LanRunControl_queue_placeable))
+		}
+		return nil
+	}
 	res["queued"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetBoolValue()
 		if err != nil {
@@ -181,6 +287,12 @@ func (m *LanRunControl) GetQueuedForPrint() *bool {
 	return m.queued_for_print
 }
 
+// GetQueuePlace gets the queue_place property value. The queue_place property
+// returns a LanRunControl_LanRunControl_queue_placeable when successful
+func (m *LanRunControl) GetQueuePlace() LanRunControl_LanRunControl_queue_placeable {
+	return m.queue_place
+}
+
 // GetRunId gets the run_id property value. The run_id property
 // returns a *string when successful
 func (m *LanRunControl) GetRunId() *string {
@@ -233,6 +345,12 @@ func (m *LanRunControl) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0
 	}
 	{
 		err := writer.WriteBoolValue("queued_for_print", m.GetQueuedForPrint())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("queue_place", m.GetQueuePlace())
 		if err != nil {
 			return err
 		}
@@ -294,6 +412,11 @@ func (m *LanRunControl) SetQueuedForPrint(value *bool) {
 	m.queued_for_print = value
 }
 
+// SetQueuePlace sets the queue_place property value. The queue_place property
+func (m *LanRunControl) SetQueuePlace(value LanRunControl_LanRunControl_queue_placeable) {
+	m.queue_place = value
+}
+
 // SetRunId sets the run_id property value. The run_id property
 func (m *LanRunControl) SetRunId(value *string) {
 	m.run_id = value
@@ -317,6 +440,7 @@ type LanRunControlable interface {
 	GetPrinterIdle() *bool
 	GetQueued() *bool
 	GetQueuedForPrint() *bool
+	GetQueuePlace() LanRunControl_LanRunControl_queue_placeable
 	GetRunId() *string
 	GetWaiting() *int32
 	GetWaitingForTrays() *bool
@@ -325,6 +449,7 @@ type LanRunControlable interface {
 	SetPrinterIdle(value *bool)
 	SetQueued(value *bool)
 	SetQueuedForPrint(value *bool)
+	SetQueuePlace(value LanRunControl_LanRunControl_queue_placeable)
 	SetRunId(value *string)
 	SetWaiting(value *int32)
 	SetWaitingForTrays(value *bool)
