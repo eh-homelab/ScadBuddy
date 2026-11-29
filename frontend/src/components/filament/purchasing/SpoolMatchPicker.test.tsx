@@ -89,7 +89,7 @@ describe('the spools a line may fill (#6707)', () => {
     }
   })
 
-  it('counts only the candidates in the trigger, and stays enabled with a stale id', () => {
+  it('counts only the candidates in the trigger', () => {
     renderPage(<Held candidates={[open]} quantity={2} start={['gone', open.id]} onChange={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Fills existing spools, line 1' })).toHaveTextContent('Fills existing spools (1)')
   })
