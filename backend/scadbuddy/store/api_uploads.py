@@ -39,6 +39,7 @@ import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, BinaryIO, Final, cast
 
@@ -113,6 +114,15 @@ GRANT_TTL: Final = 3600.0
 #: A spooled file's name: ``<kind>-<sha256>-<uuid hex>`` (`_spool`). An activity takes no
 #: other name, and never a path, so its input reaches no file outside the spool.
 SPOOL_NAME: Final = re.compile(r"[a-z_]+-[0-9a-f]{64}-[0-9a-f]{32}")
+#: A process's id: its own folder of the spool and its activity queue's suffix, its host
+#: name and a random part (`worker.upload_process_id`).
+PROCESS_ID: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,200}")
+#: A file in another process's folder older than this has no live run: no run outlives
+#: `run_timeout` of the largest upload, and the hour's margin covers a clock step.
+STALE_AFTER: Final = run_timeout(max(API_UPLOAD_KINDS.values())).total_seconds() + 3600.0
+#: How often a put heartbeats while its request is open, beside the chunks it reads: S3's
+#: answer after the last chunk of a large body may take longer than `PUT_HEARTBEAT`.
+PUT_BEAT_S: Final = 15.0
 
 
 class ApiUploadDeclinedError(Exception):
@@ -151,7 +161,8 @@ class UploadActivities:
     ) -> None:
         self._crud = crud
         self._store = store
-        self._spool = spool
+        #: This process's own folder of the spool (`ApiUploads.prepare` sets it).
+        self.spool = spool
         self._clock = clock
         self._grants: dict[str, tuple[float, str, dict[str, str]]] = {}
 
@@ -172,7 +183,7 @@ class UploadActivities:
             raise ApplicationError(
                 "not a spooled file's name", type="bad_spool_name", non_retryable=True
             )
-        root = self._spool.resolve()
+        root = self.spool.resolve()
         path = (root / name).resolve()
         if path.parent != root:
             raise ApplicationError(
@@ -239,18 +250,24 @@ class UploadActivities:
                 "the upload's spooled bytes are gone", type="source_gone", non_retryable=True
             )
         headers = {**granted, "Content-Length": str(ask.size)}
+        sent = [0]
+        beating = asyncio.create_task(_beat(sent))
         with span("store.api_upload.put", kind=SpanKind.CLIENT) as current:
             current.set_attribute("http.request.method", "PUT")
             current.set_attribute("server.address", "s3")
             try:
                 response = await self._store.put(
-                    url, content=_chunks(path), headers=headers, timeout=_timeout(ask.size)
+                    url, content=_chunks(path, sent), headers=headers, timeout=_timeout(ask.size)
                 )
             except httpx.TransportError as error:
                 # Not the error's text: an httpx error can quote the URL.
                 raise ApplicationError(
                     f"blob put: {type(error).__name__}", type="put_failed"
                 ) from None
+            finally:
+                beating.cancel()
+                with suppress(asyncio.CancelledError):
+                    await beating
             current.set_attribute("http.response.status_code", response.status_code)
         status = response.status_code
         if status // 100 == 2:
@@ -297,17 +314,46 @@ class UploadActivities:
         await asyncio.to_thread(path.unlink, missing_ok=True)
 
 
-async def _chunks(path: Path) -> AsyncIterator[bytes]:
-    """The file's bytes from its start, each chunk read in a thread; a heartbeat per chunk."""
+async def _beat(sent: list[int]) -> None:
+    """Heartbeat every `PUT_BEAT_S` while a put's request is open, with the bytes read."""
+    while True:
+        await asyncio.sleep(PUT_BEAT_S)
+        activity.heartbeat(sent[0])
+
+
+async def _chunks(path: Path, sent: list[int]) -> AsyncIterator[bytes]:
+    """The file's bytes from its start, each chunk read in a thread; a heartbeat per chunk.
+    ``sent`` counts the bytes read."""
     handle = await asyncio.to_thread(path.open, "rb")
     try:
-        sent = 0
         while chunk := await asyncio.to_thread(handle.read, PUT_CHUNK):
-            sent += len(chunk)
-            activity.heartbeat(sent)
+            sent[0] += len(chunk)
+            activity.heartbeat(sent[0])
             yield chunk
     finally:
         await asyncio.to_thread(handle.close)
+
+
+def _sweep(root: Path, own: Path, now: float) -> None:
+    """Remove what other processes left in the spool ``root`` once it is older than
+    `STALE_AFTER`. A live upload's file is newer, so a start never takes a file a run of
+    another process still reads, though the replicas share the root."""
+    cutoff = now - STALE_AFTER
+    for entry in root.iterdir():
+        if entry == own:
+            continue
+        try:
+            if entry.is_dir() and not entry.is_symlink():
+                for file in entry.iterdir():
+                    if file.lstat().st_mtime < cutoff:
+                        file.unlink(missing_ok=True)
+                if entry.stat().st_mtime < cutoff:
+                    entry.rmdir()  # only once empty, else OSError
+            elif entry.lstat().st_mtime < cutoff:
+                entry.unlink(missing_ok=True)
+        except OSError:
+            # Another process removed it first, or the folder still holds a newer file.
+            continue
 
 
 def _spool(spool: Path, kind: str, sha256: str, data: BlobData) -> Path:
@@ -337,13 +383,15 @@ def _failure(failed: WorkflowFailureError) -> Exception:
 
 class ApiUploads:
     """Stores bytes through core's area ``blobs`` with the render worker's credential: one
-    `BlobUpload` run per upload. ``spool`` is this worker's directory for the bytes a run
-    sends; `bind` clears it."""
+    `BlobUpload` run per upload. ``spool`` is the spool's root, which other processes may
+    share (the data volume's ``cache/`` when ``SCADBUDDY_SPOOL_DIR`` is unset): `prepare`
+    gives this process a folder of its own in it."""
 
     def __init__(
         self, crud: CrudClient, spool: Path, *, store: httpx.AsyncClient | None = None
     ) -> None:
         self._store = store or httpx.AsyncClient()
+        self._root = spool
         self._spool = spool
         self.activities = UploadActivities(crud, self._store, spool)
         self._client: Client | None = None
@@ -353,17 +401,36 @@ class ApiUploads:
     async def aclose(self) -> None:
         await self._store.aclose()
 
-    def bind(self, client: Client, *, workflow_queue: str, activity_queue: str) -> Worker:
-        """The worker of this process's ``activity_queue``, which runs the activities of every
-        run this process starts. The runs themselves go on ``workflow_queue`` (the render
-        queue, whose worker registers `BlobUpload`). Files a process before this one left in
-        the spool are removed: no run of this queue can read them."""
-        shutil.rmtree(self._spool, ignore_errors=True)
-        self._spool.mkdir(parents=True, exist_ok=True)
+    @property
+    def spool(self) -> Path:
+        """This process's own folder of the spool, once `prepare` ran."""
+        return self._spool
+
+    def prepare(self, process: str, *, now: float | None = None) -> Path:
+        """Make ``<spool>/<process>``, this process's own folder: its uploads are spooled
+        there and its activities read only there. Another process's folder is left alone,
+        but for what is older than `STALE_AFTER` (`_sweep`), since the replicas may share
+        the spool's root."""
+        if PROCESS_ID.fullmatch(process) is None or ".." in process:
+            raise ValueError(f"not a process id: {process!r}")
+        own = self._root / process
+        own.mkdir(parents=True, exist_ok=True)
+        _sweep(self._root, own, time.time() if now is None else now)
+        self._spool = own
+        self.activities.spool = own
+        return own
+
+    def bind(self, client: Client, *, workflow_queue: str, process: str) -> Worker:
+        """The worker of this process's own activity queue,
+        ``<workflow_queue>-blob-uploads-<process>``, which runs the activities of every run
+        this process starts, over its folder ``<spool>/<process>`` (`prepare`). The runs
+        themselves go on ``workflow_queue`` (the render queue, whose worker registers
+        `BlobUpload`)."""
+        self.prepare(process)
         self._client = client
         self._workflow_queue = workflow_queue
-        self._activity_queue = activity_queue
-        return Worker(client, task_queue=activity_queue, activities=self.activities.all())
+        self._activity_queue = f"{workflow_queue}-blob-uploads-{process}"
+        return Worker(client, task_queue=self._activity_queue, activities=self.activities.all())
 
     async def start(
         self, kind: BlobKind, sha256: str, size: int, path: Path
@@ -404,16 +471,19 @@ class ApiUploads:
         path = await asyncio.to_thread(_spool, self._spool, kind, sha256, data)
         try:
             handle = await self.start(kind, sha256, size, path)
-            result = await handle.result()
-        except asyncio.CancelledError:
-            # The run may still read the file: its release removes it.
+        except BaseException:
+            # No run names the file.
+            await asyncio.to_thread(path.unlink, missing_ok=True)
             raise
+        # Any end of the wait but the run's own (a cancel, a lost answer from Temporal) leaves
+        # the file to the run's release: the run, and callers that joined it, may still read
+        # it. A file no release takes (a run that never got to its release) is swept with
+        # its folder at a later start, once `STALE_AFTER` has passed.
+        try:
+            result = await handle.result()
         except WorkflowFailureError as failed:
             await asyncio.to_thread(path.unlink, missing_ok=True)
             raise _failure(failed) from None
-        except BaseException:
-            await asyncio.to_thread(path.unlink, missing_ok=True)
-            raise
         # The run's release removed it, unless this caller joined another caller's run.
         await asyncio.to_thread(path.unlink, missing_ok=True)
         if result.declined is not None:

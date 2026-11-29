@@ -1090,13 +1090,11 @@ def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
     return ApiUploads(crud, spool)
 
 
-def upload_activity_queue(settings: Settings) -> str:
-    """This process's own task queue for its uploads' activities (#8741): only this process
-    holds the bytes it spooled, so no other worker may run them."""
-    return (
-        f"{settings.temporal_task_queue_render}-blob-uploads-"
-        f"{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
-    )
+def upload_process_id() -> str:
+    """This process's id for its uploads (#8741): its own activity queue's suffix and its own
+    folder of the spool. Only this process holds the bytes it spooled, so no other worker
+    may run their activities, and the replicas may share the spool's root."""
+    return f"{socket.gethostname()}-{uuid.uuid4().hex[:12]}"
 
 
 async def run_worker(
@@ -1198,7 +1196,7 @@ async def _serve_render(
                     uploads.bind(
                         client,
                         workflow_queue=settings.temporal_task_queue_render,
-                        activity_queue=upload_activity_queue(settings),
+                        process=upload_process_id(),
                     )
                 )
             await _serve_polling(

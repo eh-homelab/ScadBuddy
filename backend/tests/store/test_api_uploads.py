@@ -4,8 +4,10 @@ The workflow itself is `test_blob_upload_workflow.py`'s."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
+import os
 import uuid
 from pathlib import Path
 from typing import Any
@@ -20,6 +22,7 @@ from scadbuddy.auth.service_credentials import SCOPES, ServiceAuth
 from scadbuddy.core.settings import Settings
 from scadbuddy.crud.client import CrudClient, CrudUnavailableError
 from scadbuddy.library.settings_store import S3Settings
+from scadbuddy.store import api_uploads
 from scadbuddy.store.api_uploads import (
     ApiUploadDeclinedError,
     ApiUploads,
@@ -28,7 +31,7 @@ from scadbuddy.store.api_uploads import (
 )
 from scadbuddy.store.content_models import BlobData, BlobKind, BlobScope
 from scadbuddy.store.s3 import S3ContentBackend, object_key
-from scadbuddy.worker import render_uploads, upload_activity_queue
+from scadbuddy.worker import render_uploads, upload_process_id
 from scadbuddy.workflows.blob_upload import BeginInput, Begun, CommitInput, PutInput
 from tests.conftest import UNUSED_DATABASE_URL, UNUSED_TEMPORAL_ADDRESS
 from tests.support.blob_core import Core, Source, digest, problem
@@ -461,12 +464,70 @@ def test_direct_turns_the_new_path_off(tmp_path: Path) -> None:
     assert render_uploads(direct, crud) is None
 
 
-def test_each_process_runs_its_uploads_on_a_queue_of_its_own(tmp_path: Path) -> None:
-    settings = Settings(
-        database_url=UNUSED_DATABASE_URL,
-        temporal_address=UNUSED_TEMPORAL_ADDRESS,
-        data_dir=tmp_path,
-        temporal_task_queue_render="render",
+def test_each_process_has_an_id_of_its_own() -> None:
+    first, second = upload_process_id(), upload_process_id()
+    assert first != second
+    assert api_uploads.PROCESS_ID.fullmatch(first) is not None
+
+
+async def test_two_workers_on_one_shared_spool_keep_each_others_uploads(
+    tmp_path: Path,
+) -> None:
+    """The replicas share the spool's root when SCADBUDDY_SPOOL_DIR is unset: a second
+    worker's start removes nothing the first one's runs read, only what is past
+    `STALE_AFTER`."""
+    root = tmp_path / "spool"
+    first, second = Core().uploads(root), Core().uploads(root)
+    own = first.prepare("pod-a-1")
+    live = await asyncio.to_thread(api_uploads._spool, own, "piece", digest(BODY)[0], BODY)
+    # A process gone for long: its folder and a file older than any upload can run.
+    gone = root / "pod-z-9"
+    gone.mkdir()
+    stale = gone / f"piece-{digest(BODY)[0]}-{uuid.uuid4().hex}"
+    stale.write_bytes(BODY)
+    now = stale.stat().st_mtime + api_uploads.STALE_AFTER + 60
+    os.utime(live, (now, now))
+    os.utime(own, (now, now))
+    assert second.prepare("pod-b-2", now=now) == root / "pod-b-2"
+    assert live.read_bytes() == BODY
+    assert not stale.exists() and not gone.exists()
+    # Each worker's activities read only its own folder.
+    name = live.name
+    await ActivityEnvironment().run(second.activities.release, name)
+    assert live.exists()
+    await ActivityEnvironment().run(first.activities.release, name)
+    assert not live.exists()
+    await first.aclose()
+    await second.aclose()
+
+
+def test_a_process_id_is_never_a_path(tmp_path: Path) -> None:
+    uploads = Core().uploads(tmp_path / "spool")
+    for process in ["", "..", "../x", "a/b", "/abs"]:
+        with pytest.raises(ValueError):
+            uploads.prepare(process)
+
+
+async def test_a_put_heartbeats_while_its_request_waits_for_the_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(api_uploads, "PUT_BEAT_S", 0.01)
+    core = Core()
+    activities = core.activities(tmp_path / "spool")
+    upload_id = await begun(activities)
+    core.gate = asyncio.Event()
+    beats: list[Any] = []
+    env = ActivityEnvironment()
+    env.on_heartbeat = beats.append
+    put = asyncio.create_task(
+        env.run(
+            activities.put,
+            PutInput(upload_id=upload_id, name=spooled(tmp_path, BODY), size=len(BODY)),
+        )
     )
-    first, second = upload_activity_queue(settings), upload_activity_queue(settings)
-    assert first.startswith("render-blob-uploads-") and first != second
+    async with asyncio.timeout(10):
+        while len(beats) < 5:
+            await asyncio.sleep(0.01)
+    core.gate.set()
+    assert (await put).restart is None
+    assert beats[-1] == len(BODY)
