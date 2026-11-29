@@ -343,7 +343,8 @@ async def test_an_answer_the_worker_refuses_closes_no_browser() -> None:
 
     error = await _export_from(answer)
     assert error.kind == "browser"
-    assert seen and all(method != "DELETE" for method, _ in seen), seen
+    assert ("POST", "/export") in seen, seen
+    assert all(method != "DELETE" for method, _ in seen), seen
 
 
 async def test_an_answer_that_is_not_utf8_is_refused() -> None:
