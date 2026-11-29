@@ -14,6 +14,7 @@ from `SbSpoolReads.rows`.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from typing import Protocol
@@ -40,6 +41,34 @@ class TrayReads(Protocol):
     ) -> list[FilamentInventorySpool]: ...
 
 
+#: How often a failed read of the SB spool in each tray is tried again, and the pause
+#: before each try: a CRUD call that blinked (a deploy, a dropped connection) answers on
+#: a later one.
+TRAY_READ_RETRIES = (0.5, 2.0)
+
+
+async def _held(reads: TrayReads | None, row: PrinterRow, status: PrinterStatus) -> TrayView | None:
+    """The SB spool in each tray ``status`` shows, tried again after `TRAY_READ_RETRIES`.
+    ``None`` with no reads, or when every try failed, which is logged by its type: the
+    plan is then mapped on the trays alone (`trays.spools_in_trays`), so a plan of trays
+    still prints, and a slot that names an SB spool waits, to be read again on the next
+    poll. The run never fails on it."""
+    if reads is None:
+        return None
+    for pause in (*TRAY_READ_RETRIES, None):
+        try:
+            return await reads.trays(UUID(row.id), seen_trays(status))
+        except Exception as error:
+            if pause is None:
+                logger.warning(
+                    "the SB spools in the trays could not be read; mapping on the trays alone",
+                    extra={"printer": row.id, "error": type(error).__name__},
+                )
+                return None
+            await asyncio.sleep(pause)
+    return None
+
+
 async def spools_now(
     reads: TrayReads | None,
     row: PrinterRow,
@@ -53,7 +82,7 @@ async def spools_now(
     says where it is now; a failed read of that is logged by its type, and they are then
     named by the plan alone. A wait's poll does not describe them: it reads only whether
     a tray holds each."""
-    held = await reads.trays(UUID(row.id), seen_trays(status)) if reads is not None else None
+    held = await _held(reads, row, status)
     plan, waiting = spools_in_trays(input.plan, input.spools, status, held)
     if not waiting:
         return LanSpools(plan=plan)

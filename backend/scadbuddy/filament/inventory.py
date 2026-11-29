@@ -1055,13 +1055,23 @@ async def route_trays(
     """The SB spool in each tray ``status`` (registry printer ``row``'s, as its LAN report
     reads) shows, the shelf, and every SB spool no tray of this printer holds
     (``others``, #8683: the dialog's print choices after the trays): a Postgres read, in
-    a thread. ``None`` without all three, and the dialog then shows the trays alone."""
+    a thread. ``None`` without all three, and the dialog then shows the trays alone. A
+    failed read of the other spools is logged by its type and leaves ``others`` empty, as
+    `read_sb_spools` does: the trays are still offered."""
     if inventory is None or row is None or status is None:
         return None
 
     def read() -> TrayView:
         view = inventory.trays(UUID(row.id), seen_trays(status))
-        return view.model_copy(update={"others": _others_of(view, inventory.rows(), row.id)})
+        try:
+            rows = inventory.rows()
+        except Exception as error:
+            logger.warning(
+                "the SB spools no tray holds could not be read; offering the trays",
+                extra={"printer": row.id, "error": type(error).__name__},
+            )
+            return view
+        return view.model_copy(update={"others": _others_of(view, rows, row.id)})
 
     return await asyncio.to_thread(read)
 

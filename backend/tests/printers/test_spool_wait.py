@@ -7,10 +7,13 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import pytest
+
 from scadbuddy.bambuddy.filaments import FilamentPlan, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.filament.models import FilamentInventorySpool, Spool, TrayHolder, TrayView
+from scadbuddy.printers import spool_wait
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.spool_wait import spools_now
 from scadbuddy.spools.models import SeenTray
@@ -88,3 +91,51 @@ async def test_a_loaded_spool_maps_to_its_tray() -> None:
     checked = await spools_now(_Reads(view, []), _row(), fts_status(), _input())
     assert checked.awaiting == []
     assert checked.plan.slots[0].spool_id == tray_spool_id(1, 2)
+
+
+class _Broken(_Reads):
+    def __init__(self, fails: int) -> None:
+        super().__init__(TrayView(trays=[], shelf=[]), [])
+        self.fails = fails
+        self.tries = 0
+
+    async def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
+        self.tries += 1
+        if self.tries <= self.fails:
+            raise ConnectionError("the API is away")
+        return self.view
+
+
+async def test_a_failed_trays_read_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(spool_wait, "TRAY_READ_RETRIES", (0.0, 0.0))
+    reads = _Broken(fails=2)
+    checked = await spools_now(reads, _row(), fts_status(), _input(), describe=False)
+    assert reads.tries == 3
+    assert [awaited.slot_id for awaited in checked.awaiting] == [1]
+
+
+async def test_a_lasting_failed_read_waits_for_an_sb_spool_and_never_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan that names an SB spool keeps waiting, to be read again on the next poll."""
+    monkeypatch.setattr(spool_wait, "TRAY_READ_RETRIES", (0.0, 0.0))
+    reads = _Broken(fails=99)
+    checked = await spools_now(reads, _row(), fts_status(), _input(), describe=False)
+    assert reads.tries == 3
+    assert [awaited.slot_id for awaited in checked.awaiting] == [1]
+
+
+async def test_a_lasting_failed_read_still_maps_a_plan_of_trays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A plan that names trays only goes on with the trays."""
+    monkeypatch.setattr(spool_wait, "TRAY_READ_RETRIES", (0.0, 0.0))
+    tray = tray_spool_id(0, 0)
+    plan_input = LanSpoolsInput(
+        printer=PRINTER,
+        plan=FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=tray)]),
+        spools={},
+    )
+    checked = await spools_now(_Broken(fails=99), _row(), fts_status(), plan_input)
+    assert checked.awaiting == []
+    assert checked.plan.slots[0].spool_id == tray
