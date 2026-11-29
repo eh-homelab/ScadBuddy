@@ -95,7 +95,9 @@ the tool `fleet_sessions` and the reads of `NewSessionsHandler` (spec
   (`cwd`, `config_dir`, `transcript_path`, `worktree_root`), git facts (`git_remote`,
   `git_branch`, `git_head`), Claude Code facts (`cc_version`, `kind`, `entrypoint`,
   `name`, `status`), the credential (`CredentialInfo`: id, name, kind, last 4 characters),
-  the last rate limit and its reset, and its last seen.
+  the last rate limit and its reset, and its last seen. It gives only the hosts where the
+  session still runs: the host leaves out each row of an ended session, and a session with
+  no other row. A nil handle, pid or `cwd` is a fact the host does not know, shown as null.
 - These types are the whole view. No secret, token or email has a field, so a host cannot
   pass one through.
 - `ListSessions(ctx, limit)` sets each host's `stale` when its last seen is more than

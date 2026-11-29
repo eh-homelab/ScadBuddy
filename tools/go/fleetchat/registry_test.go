@@ -33,11 +33,11 @@ func ptr[T any](v T) *T { return &v }
 // registrySessions is one session on two machines: devbox seen now, the laptop an hour ago.
 func registrySessions(now time.Time) []SessionInfo {
 	return []SessionInfo{{
-		SessionID: sidA, Handle: sidA[:8], LastSeen: now,
+		SessionID: sidA, Handle: ptr(sidA[:8]), LastSeen: now,
 		Hosts: []HostInfo{{
 			Machine: MachineInfo{ID: strings.Repeat("ab", 32), Hostname: "devbox", OS: "linux", OSUser: "u",
 				ServiceVersion: "0.1.0", LastSeen: now},
-			PID: 4242, Cwd: "/home/u/repo", ConfigDir: "/home/u/.claude", WorktreeRoot: ptr("/home/u/repo"),
+			PID: ptr[int64](4242), Cwd: ptr("/home/u/repo"), ConfigDir: "/home/u/.claude", WorktreeRoot: ptr("/home/u/repo"),
 			GitRemote: ptr("git@github.com:o/r.git"), GitBranch: ptr("main"),
 			GitHead: ptr(strings.Repeat("0123456789", 4)), CCVersion: ptr("2.1.332"), Status: ptr("busy"),
 			Credential:      &CredentialInfo{ID: "c1", Name: ptr("Main"), Kind: "claude_login", Last4: "wxyz"},
@@ -45,7 +45,7 @@ func registrySessions(now time.Time) []SessionInfo {
 		}, {
 			Machine: MachineInfo{ID: strings.Repeat("cd", 32), Hostname: "laptop", OS: "linux", OSUser: "u",
 				ServiceVersion: "0.1.0", LastSeen: now.Add(-time.Hour)},
-			PID: 7, Cwd: "/home/u/laptop", ConfigDir: "/home/u/.claude", LastSeen: now.Add(-time.Hour),
+			PID: ptr[int64](7), Cwd: ptr("/home/u/laptop"), ConfigDir: "/home/u/.claude", LastSeen: now.Add(-time.Hour),
 		}},
 	}}
 }
@@ -95,6 +95,43 @@ func TestListSessionsWithoutRegistry(t *testing.T) {
 	svc := NewService(newFakeStore(), newFakeBus(), DefaultConfig())
 	if _, err := svc.ListSessions(context.Background(), 0); !errors.Is(err, ErrNoRegistry) {
 		t.Errorf("got %v; want ErrNoRegistry", err)
+	}
+}
+
+// TestSessionsUnknownFactsAreNull: a session with no handle and a host that sent no pid or
+// cwd (as a row of an ended session can be) show null, never 0 or "", which read as a live
+// process.
+func TestSessionsUnknownFactsAreNull(t *testing.T) {
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	reg := &fakeRegistry{sessions: []SessionInfo{{SessionID: sidA, LastSeen: now, Hosts: []HostInfo{{
+		Machine:   MachineInfo{ID: strings.Repeat("ab", 32), Hostname: "devbox", LastSeen: now},
+		ConfigDir: "/home/u/.claude", LastSeen: now,
+	}}}}}
+	srv := httptest.NewServer(NewSessionsHandler(newRegistryService(reg, now)))
+	defer srv.Close()
+	res, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var page struct {
+		Sessions []struct {
+			Handle any `json:"handle"`
+			Hosts  []struct {
+				PID any `json:"pid"`
+				Cwd any `json:"cwd"`
+			} `json:"hosts"`
+		} `json:"sessions"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Sessions) != 1 || len(page.Sessions[0].Hosts) != 1 {
+		t.Fatalf("page %+v", page)
+	}
+	s := page.Sessions[0]
+	if s.Handle != nil || s.Hosts[0].PID != nil || s.Hosts[0].Cwd != nil {
+		t.Errorf("handle %v, pid %v, cwd %v; want null for each", s.Handle, s.Hosts[0].PID, s.Hosts[0].Cwd)
 	}
 }
 

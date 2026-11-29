@@ -32,14 +32,16 @@ var ErrNoRegistry = errors.New("this fleet has no session registry")
 // Registry reads the session registry.
 type Registry interface {
 	// Sessions is up to limit sessions (1 to MaxSessionsPage), the most recently seen
-	// first, and whether more wait.
+	// first, and whether more wait. It gives only the hosts where the session still runs:
+	// a host leaves out a row of a session that has ended, and a session with no such row.
 	Sessions(ctx context.Context, limit int) ([]SessionInfo, bool, error)
 }
 
 // SessionInfo is a session and the machines it runs on, the most recently seen first.
+// Handle is nil when fleet chat has no handle for the session.
 type SessionInfo struct {
 	SessionID string     `json:"session_id"`
-	Handle    string     `json:"handle"`
+	Handle    *string    `json:"handle"`
 	LastSeen  time.Time  `json:"last_seen"`
 	Hosts     []HostInfo `json:"hosts"`
 }
@@ -48,8 +50,8 @@ type SessionInfo struct {
 // not report. Stale is set by the Service: LastSeen is more than StaleAfter ago.
 type HostInfo struct {
 	Machine         MachineInfo     `json:"machine"`
-	PID             int64           `json:"pid"`
-	Cwd             string          `json:"cwd"`
+	PID             *int64          `json:"pid"`
+	Cwd             *string         `json:"cwd"`
 	ConfigDir       string          `json:"config_dir"`
 	TranscriptPath  *string         `json:"transcript_path"`
 	WorktreeRoot    *string         `json:"worktree_root"`
