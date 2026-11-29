@@ -668,18 +668,26 @@ func (f *Fleet) session(r *http.Request, p crud.Params) (any, error) {
 }
 
 // sessions is up to limit sessions, each with all its hosts, the most recently seen session
-// first (by its newest host), and whether more wait.
+// first (by its newest host), and whether more wait. With ?live=true it reads only the live
+// hosts (#8926): limit counts the sessions with a live host, a session with none is left
+// out, and the order and each session's last_seen come from its live hosts alone.
 func (f *Fleet) sessions(r *http.Request, _ crud.Params) (any, error) {
 	limit, err := pageLimit(r)
 	if err != nil {
 		return nil, err
 	}
+	live, err := queryBool(r, "live")
+	if err != nil {
+		return nil, err
+	}
 	rows, err := f.Pool.Query(r.Context(), `WITH page AS (
 			SELECT session_id, max(last_seen) AS seen FROM fleet_session_hosts
+			WHERE live OR NOT $2::boolean
 			GROUP BY session_id ORDER BY seen DESC, session_id LIMIT $1)
 		`+sessionSelect+`
 		JOIN page p ON p.session_id = h.session_id
-		ORDER BY p.seen DESC, h.session_id, `+hostOrder, limit+1)
+		WHERE h.live OR NOT $2::boolean
+		ORDER BY p.seen DESC, h.session_id, `+hostOrder, limit+1, live)
 	if err != nil {
 		return nil, err
 	}

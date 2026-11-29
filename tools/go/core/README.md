@@ -269,7 +269,9 @@ socket frame, the typed kinds' fields, and the topic rules. The backend's
 
 The same area serves the session registry (`internal/fleet/registry.go`, #7985). Caller
 `fleet` reads `GET /sessions` (`?limit=`, as the inbox: the most recently seen session
-first, by its newest host, and `more`) and `GET /sessions/{session_id}` (404 reason
+first, by its newest host, and `more`; with `?live=true`, only the live hosts, so `limit`
+counts the sessions with a live host and the order and `last_seen` come from those hosts,
+#8926) and `GET /sessions/{session_id}` (404 reason
 `unknown-session`). One session id can run on several machines at once, so each session is
 its `session_id`, `handle`, `last_seen` (the newest host's) and `hosts`, one per machine,
 the most recently seen first: each host with its machine and its credential's `id`,

@@ -22,7 +22,8 @@ func TestChatRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.last(t); got.Query != "limit=7" {
+	// The view asks core for live sessions, so limit counts the sessions with a live host.
+	if got := f.last(t); got.Path != base+"/sessions" || got.Query != "limit=7&live=true" {
 		t.Fatalf("core saw %+v", got)
 	}
 	// The ended host and the session with no live host are left out.
@@ -45,6 +46,47 @@ func TestChatRegistry(t *testing.T) {
 	}
 	if c := list[0].Hosts[2].Credential; c == nil || c.ID != "c-gone" || c.Last4 != "" || c.Name != nil {
 		t.Errorf("a credential that is gone: %+v", c)
+	}
+}
+
+// TestChatRegistryLastSeenIsALiveHosts: an ended host seen after every live host does not set
+// the view's LastSeen; the newest live host's does.
+func TestChatRegistryLastSeenIsALiveHosts(t *testing.T) {
+	newer := strings.Replace(endedHostJSON, `"last_seen":"2026-11-26T07:00:00Z"`, `"last_seen":"2026-11-26T13:00:00Z"`, 1)
+	// The session's own last_seen is the ended host's, as core's raw list sends it.
+	session := strings.Replace(sessionJSON, `"handle":"0a1b2c3d","last_seen":"2026-11-26T12:00:00.5Z"`,
+		`"handle":"0a1b2c3d","last_seen":"2026-11-26T13:00:00Z"`, 1)
+	session = strings.Replace(session, `"hosts":[`, `"hosts":[`+newer+",", 1)
+	if session == sessionJSON || !strings.Contains(session, "13:00:00Z") {
+		t.Fatal("the fixture did not change")
+	}
+	r, _ := newRegistry(t, 200, `{"sessions":[`+session+`],"more":false}`)
+	list, _, err := ChatRegistry(r).Sessions(context.Background(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || len(list[0].Hosts) != 2 {
+		t.Fatalf("read %+v", list)
+	}
+	if want := time.Date(2026, 11, 26, 12, 0, 0, 500_000_000, time.UTC); !list[0].LastSeen.Equal(want) {
+		t.Errorf("LastSeen %v, want the newest live host's %v", list[0].LastSeen, want)
+	}
+}
+
+// TestRegistryLiveSessions: LiveSessions sends core's live filter, with or without a limit.
+func TestRegistryLiveSessions(t *testing.T) {
+	r, f := newRegistry(t, 200, `{"sessions":[],"more":false}`)
+	if _, _, err := r.LiveSessions(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.last(t); got.Path != base+"/sessions" || got.Query != "live=true" {
+		t.Fatalf("core saw %+v", got)
+	}
+	if _, _, err := r.LiveSessions(context.Background(), 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.last(t); got.Query != "limit=3&live=true" {
+		t.Fatalf("core saw %+v", got)
 	}
 }
 
@@ -154,6 +196,7 @@ func TestRegistrySessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := f.last(t)
+	// The raw list sends no live filter: it reads every row.
 	if got.Path != base+"/sessions" || got.Query != "limit=2" {
 		t.Fatalf("core saw %+v", got)
 	}

@@ -55,7 +55,7 @@ func TestSessionsRoute(t *testing.T) {
 	if res.StatusCode != 200 {
 		t.Fatalf("GET /api/sessions: %d %s", res.StatusCode, body)
 	}
-	if len(asked) != 1 || asked[0] != "GET /api/v1/internal/crud/fleet/sessions?limit=5" {
+	if len(asked) != 1 || asked[0] != "GET /api/v1/internal/crud/fleet/sessions?limit=5&live=true" {
 		t.Errorf("core saw %v", asked)
 	}
 	var page fleetchat.SessionsPage
