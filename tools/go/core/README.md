@@ -1057,8 +1057,9 @@ one of its places), at most 8 distinct task topics in one subscribe frame; any o
 `unknown topics` error. Each `task.changed` frame is read again before it is sent: a device gets it
 only while both switches are on, and only for a task it may read, or one its socket already knows whose row is gone.
 The socket knows the open tasks its list read shows (read at the `tasks` subscribe and at each
-resync), the open tasks it got a frame for, and each `task:<id>` it follows. So a known task's last
-frame still reaches the device after its run was deleted and its row is gone. Its socket closes with 4401 on
+resync), the open tasks it got a frame for, and each `task:<id>` it follows (at a resync, only one the device
+may still read, read again). So a known task's last
+frame still reaches the device after its run was deleted and its row is gone. A failed read refuses a task frame, but a known task stays known. A socket knows at most `MaxKnownTasks` tasks, and logs a warning once when it is full. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is

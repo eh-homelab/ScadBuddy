@@ -285,9 +285,14 @@ type session struct {
 	sub    *bus.Sub
 	mu     sync.Mutex
 	topics map[string]bool
-	// knownTasks is the open tasks a device socket was told of (taskFrameAllowed), under mu.
+	// knownTasks is the tasks a device socket knows (taskFrameAllowed), under mu: the open
+	// tasks of its list reads and of its frames, and each task:<id> it follows. A task can stay
+	// known after it closes: a task:<id> topic knows its task in any state, and a list read that
+	// ran before a task's closing frame can add it back.
 	knownTasks map[string]bool
-	checks     chan bus.Value
+	// knownFull is set once knownTasks was full (knowTask), under mu.
+	knownFull bool
+	checks    chan bus.Value
 	// link is the socket's ended span; tracer starts the spans of its later work.
 	link   trace.Link
 	tracer trace.Tracer
@@ -596,6 +601,10 @@ func (x *session) frame(ctx context.Context, m message) error {
 		if x.topics[t] || len(x.topics) < MaxTopics {
 			x.topics[t] = true
 			accepted = append(accepted, t)
+			// topicAllowed read that the device may read this task.
+			if id, ok := strings.CutPrefix(t, "task:"); ok && x.who.device != "" {
+				x.knowTask(ctx, id)
+			}
 		} else {
 			refused = append(refused, t)
 		}

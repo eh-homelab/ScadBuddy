@@ -43,14 +43,15 @@ type DeviceTokens interface {
 	CallVisible(ctx context.Context, call, principal string) bool
 	// TasksVisible says whether the device may follow the task topics now (#8574): the
 	// setting device_task_answers and the device's own switch, and, for a task id, that the
-	// device may read that task. task "" asks for the setting and the switch only.
-	TasksVisible(ctx context.Context, device, task string) bool
+	// device may read that task. task "" asks for the setting and the switch only. An error
+	// is a failed read, which says nothing about the device: the answer is then false.
+	TasksVisible(ctx context.Context, device, task string) (bool, error)
 	// TasksFollowed is the ids of the open tasks the device follows now: the tasks its list
-	// read shows. It is empty when the device may not read tasks.
+	// read shows. It is empty when the device may not read tasks. An error is a failed read.
 	TasksFollowed(ctx context.Context, device string) ([]string, error)
-	// TaskGone says whether the task has no row now (its run was deleted). A failed read is
-	// false.
-	TaskGone(ctx context.Context, task string) bool
+	// TaskGone says whether the task has no row now (its run was deleted). An error is a
+	// failed read: the answer is then false.
+	TaskGone(ctx context.Context, task string) (bool, error)
 }
 
 // MaxKnownTasks is the most task ids one device socket keeps as known (knownTasks).
@@ -155,7 +156,8 @@ func taskTopic(t bus.Value) bool {
 
 // topicAllowed says whether this socket may follow t: a device its own topic and, while it
 // may answer tasks, the task topics; a person
-// the realtime topics, and the topic of a call whose device it owns or that it made.
+// the realtime topics, and the topic of a call whose device it owns or that it made. A failed
+// read refuses the topic. A task:<id> becomes known only once frame follows it.
 func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 	if x.who.device != "" {
 		if t.Kind == 's' && t.Str == DeviceTopicPrefix+x.who.device {
@@ -172,13 +174,8 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 		if t.Str != "tasks" {
 			task = strings.TrimPrefix(t.Str, "task:")
 		}
-		ok := x.s.Devices.TasksVisible(ctx, x.who.device, task)
-		if ok && task != "" {
-			x.mu.Lock()
-			x.knowTask(task)
-			x.mu.Unlock()
-		}
-		return ok
+		ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, task)
+		return ok && err == nil
 	}
 	if t.Kind == 's' && callTopic.MatchString(t.Str) {
 		if x.s.Devices == nil {
@@ -197,7 +194,8 @@ func (x *session) topicAllowed(ctx context.Context, t bus.Value) bool {
 // its places), so the tasks topic tells it of no other task, and a place the device lost stops
 // a known task's frames too. Only a known task (knownTasks) whose row is gone passes on the
 // setting and the switch alone: its run was deleted, and its last frame must still reach the
-// device. Any other event, and a person's socket, pass.
+// device. A failed read refuses the frame, but only a refusal the reads gave stops a known task
+// being known. Any other event, and a person's socket, pass.
 func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 	if x.who.device == "" || e == nil || e.Kind != "task.changed" {
 		return true
@@ -211,21 +209,31 @@ func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 	x.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	ok := x.s.Devices.TasksVisible(ctx, x.who.device, id)
+	ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, id)
+	failed := err != nil
 	if !ok && known {
-		ok = x.s.Devices.TasksVisible(ctx, x.who.device, "") && x.s.Devices.TaskGone(ctx, id)
+		on, err := x.s.Devices.TasksVisible(ctx, x.who.device, "")
+		failed = failed || err != nil
+		gone := false
+		if on {
+			gone, err = x.s.Devices.TaskGone(ctx, id)
+			failed = failed || err != nil
+		}
+		ok = on && gone
 	}
 	if !ok {
-		x.mu.Lock()
-		delete(x.knownTasks, id)
-		x.mu.Unlock()
+		if !failed {
+			x.mu.Lock()
+			delete(x.knownTasks, id)
+			x.mu.Unlock()
+		}
 		return false
 	}
 	// Only an open task's deletion is announced (tasks/store.py delete_for_run_in), so the
 	// socket keeps only the open tasks it was told of.
 	x.mu.Lock()
 	if e.Text("state") == "open" {
-		x.knowTask(id)
+		x.knowTask(ctx, id)
 	} else {
 		delete(x.knownTasks, id)
 	}
@@ -233,18 +241,28 @@ func (x *session) taskFrameAllowed(ctx context.Context, e *bus.Event) bool {
 	return true
 }
 
-// knowTask adds id to the tasks this socket was told of, while there is room. x.mu is held.
-func (x *session) knowTask(id string) {
+// knowTask adds id to the tasks this socket knows, while there is room. Past MaxKnownTasks the
+// task is not known, and the socket logs a warning once. x.mu is held.
+func (x *session) knowTask(ctx context.Context, id string) {
+	if x.knownTasks[id] {
+		return
+	}
 	if len(x.knownTasks) < MaxKnownTasks {
 		x.knownTasks[id] = true
+		return
+	}
+	if !x.knownFull {
+		x.knownFull = true
+		slog.WarnContext(ctx, "a device socket knows the most tasks it keeps; a deleted task past them sends no last frame",
+			"device", x.who.device, "max", MaxKnownTasks)
 	}
 }
 
 // learnTasks reads the open tasks a device socket that follows the tasks topic is told of by
 // its list read, as its known tasks: at the subscribe and at each resync. With reset (the
-// resync, in pump's own goroutine) they replace the known tasks; without it (the subscribe, on
-// the read goroutine) they are added, so a task pump learned meanwhile stays known. A failed
-// read keeps what the socket knows.
+// resync, in pump's own goroutine) they replace the known tasks, and each task:<id> the socket
+// follows stays known; without it (the subscribe, on the read goroutine) they are added, so a
+// task pump learned meanwhile stays known. A failed read keeps what the socket knows.
 func (x *session) learnTasks(ctx context.Context, reset bool) {
 	if x.who.device == "" {
 		return
@@ -262,12 +280,42 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 		slog.WarnContext(ctx, "could not read a device's tasks", "error", err.Error())
 		return
 	}
+	// A resync keeps each followed task:<id> known only while the device may still read it,
+	// read now: a task the device lost (a place it no longer has) does not come back as known.
+	var kept, topics []string
+	if reset {
+		x.mu.Lock()
+		wasKnown := map[string]bool{}
+		for t := range x.topics {
+			if id, ok := strings.CutPrefix(t, "task:"); ok {
+				topics = append(topics, id)
+				wasKnown[id] = x.knownTasks[id]
+			}
+		}
+		x.mu.Unlock()
+		// A failed read keeps a task that was known before the resync.
+		for _, id := range topics {
+			if ok, err := x.s.Devices.TasksVisible(ctx, x.who.device, id); ok && err == nil || err != nil && wasKnown[id] {
+				kept = append(kept, id)
+			}
+		}
+	}
 	x.mu.Lock()
 	if reset {
+		// A task:<id> the read goroutine accepted during the reads above is not in the copy:
+		// it was read then (topicAllowed), so it stays known.
+		for t := range x.topics {
+			if id, ok := strings.CutPrefix(t, "task:"); ok && !slices.Contains(topics, id) && x.knownTasks[id] {
+				kept = append(kept, id)
+			}
+		}
 		clear(x.knownTasks)
+		for _, id := range kept {
+			x.knowTask(ctx, id)
+		}
 	}
 	for _, id := range ids {
-		x.knowTask(id)
+		x.knowTask(ctx, id)
 	}
 	x.mu.Unlock()
 }
