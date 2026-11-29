@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final, Literal, Protocol
@@ -35,7 +35,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
-from scadbuddy.bambuddy.filaments import colour_distance
+from scadbuddy.bambuddy.filaments import FilamentPlan, colour_distance
 from scadbuddy.bambuddy.models import PrinterStatus, SpoolAssignment
 from scadbuddy.bambuddy.trays import (
     CLOSE_COLOUR,
@@ -1110,11 +1110,18 @@ async def route_trays(
 
 
 def _others_of(
-    view: TrayView, rows: Sequence[FilamentInventorySpool], printer_id: str
+    view: TrayView,
+    rows: Sequence[FilamentInventorySpool],
+    printer_id: str,
+    *,
+    limit: int | None = None,
+    keep: Collection[int] = (),
 ) -> list[m.OtherSpool]:
     """``rows`` less the spools ``view``'s trays hold, as `models.other_spools`."""
     here = {tray.spool.id for tray in view.trays if tray.spool is not None}
-    return m.other_spools([row for row in rows if row.spool.id not in here], printer_id)
+    return m.other_spools(
+        [row for row in rows if row.spool.id not in here], printer_id, limit=limit, keep=keep
+    )
 
 
 class SbSpoolReads(Protocol):
@@ -1162,7 +1169,10 @@ class PoolSbSpoolReads:
 
 
 async def read_sb_spools(
-    reads: SbSpoolReads | None, row: PrinterRow | None, status: PrinterStatus | None
+    reads: SbSpoolReads | None,
+    row: PrinterRow | None,
+    status: PrinterStatus | None,
+    plan: FilamentPlan | None = None,
 ) -> SbSpools | None:
     """What a native plan reads of SB spools (#6262): the SB spool in each tray
     ``status`` shows, every other unarchived SB spool (``others``, #8683: the shelf and
@@ -1173,7 +1183,9 @@ async def read_sb_spools(
     ``tray_uuid``). ``None`` without all three, and ``None`` when the trays' read fails,
     which is logged by its type: the plan is then made on the trays alone, never failed.
     A failed read of the other spools is logged the same way and leaves ``others``
-    empty."""
+    empty. ``others`` holds at most `models.OTHER_SPOOLS_MAX` spools (#8842), and every
+    SB spool ``plan`` names besides, so a large inventory does not grow what the plan
+    carries; the dialog's own list (`route_trays`) is not bounded."""
     from scadbuddy.bambuddy.resolver import PRINTER_MODEL
 
     if reads is None or row is None or status is None:
@@ -1198,7 +1210,8 @@ async def read_sb_spools(
             extra={"printer": row.id, "error": type(error).__name__},
         )
         rows = []
-    others = _others_of(held, rows, row.id)
+    keep = {slot.spool_id for slot in plan.slots if slot.spool_id > 0} if plan else set()
+    others = _others_of(held, rows, row.id, limit=m.OTHER_SPOOLS_MAX, keep=keep)
     # Each row carries its effective presets, so no second read names them.
     shown = {other.spool.number for other in others}
     presets = presets | {row.spool.number: row.presets for row in rows if row.spool.number in shown}

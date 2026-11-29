@@ -296,6 +296,7 @@ def lan_control(
         return None
     if not result.lan_waiting or result.lan_stopped is not None:
         return None
+    known = known_awaited(result.lan_awaiting_spools)
     return LanRunControl(
         run_id=run.id,
         waiting=len(result.lan_waiting),
@@ -304,7 +305,8 @@ def lan_control(
         queued_for_print=result.lan_queued is not None
         and (printing is True or (printing is None and result.lan_queued.job is not None)),
         printer_idle=result.lan_queued is not None and idle,
-        awaiting_spools=known_awaited(result.lan_awaiting_spools),
+        awaiting_spools=known,
+        waiting_for_trays=bool(result.lan_awaiting_spools) and not known,
     )
 
 

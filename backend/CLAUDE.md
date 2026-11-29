@@ -885,7 +885,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   colour on the other side waits, named with its side ("… into the left AMS"), or with
   the flag off is refused by side. The run never slices again (the owner's decision of
   2026-11-29 on #8683). A failed read of the trays' SB spools is tried again, then marks
-  each SB slot `unread`: the run waits and reads again, and asks no one to load it.
+  each SB slot `unread`: the run waits and reads again, and asks no one to load it. A
+  first check with no report of the printer at all (fresh or stored) does the same
+  (`spool_wait.unread_spools`, #8842). While every awaited spool is `unread`, the run's
+  `LanRunControl.waiting_for_trays` is true and the strip says the trays are read again.
+  The plan carries at most `filament/models.py` `OTHER_SPOOLS_MAX` of the SB spools no
+  tray holds (`read_sb_spools`, #8842), and every spool the plan names besides; the
+  dialog's list (`route_trays`) is not bounded.
   The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
   `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
   The sequence asks for a cleared plate only while none was said since the printer's last

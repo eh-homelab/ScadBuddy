@@ -39,6 +39,9 @@ function awaitedWhere(spool: AwaitedSpool): string | null {
  * #8683 — a run whose plan forces the colour match waits, before a print, until a tray of
  * the printer holds each spool it chose (`awaiting_spools`): it names each and where it is
  * now, and starts on its own once they are loaded. Stop still stops it.
+ *
+ * #8842 — while the printer's trays cannot be read (`waiting_for_trays`), no spool is
+ * known to be missing: it says the trays are read again, as the run's reason does.
  */
 export function LanRunControls({
   control,
@@ -94,7 +97,9 @@ export function LanRunControls({
         </div>
       ) : (
       <p>
-        {control.awaiting_clear
+        {control.waiting_for_trays
+          ? `Waiting to read the trays of ${printer}: ScadBuddy reads them again shortly. ${waiting} still to start.`
+          : control.awaiting_clear
           ? `The printer has finished. Clear the plate of ${printer}, then start the next print. ${waiting} still to start.`
           : control.queued && control.queued_for_print
             ? `Queued until ${printer} has finished the print it is running. ${waiting} still to start.`

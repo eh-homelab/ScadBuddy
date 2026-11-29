@@ -1,0 +1,119 @@
+"""#8842 — a native plan carries at most `OTHER_SPOOLS_MAX` of the SB spools no tray holds,
+and every spool the plan names besides, so a large inventory does not grow its reads
+toward Temporal's payload limit."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
+
+from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.models import SlotChoice, SpoolAssignment
+from scadbuddy.bambuddy.resolver import PRINTER_MODEL
+from scadbuddy.filament.inventory import read_sb_spools
+from scadbuddy.filament.models import (
+    OTHER_SPOOLS_MAX,
+    EffectivePreset,
+    FilamentInventorySpool,
+    TrayPlace,
+    TrayView,
+    other_spools,
+)
+from scadbuddy.printers.models import PrinterRow
+from scadbuddy.spools.models import SeenTray
+from tests.bambuddy.test_extruders import fts_status
+from tests.printers.test_spool_wait import inventory_spool
+
+PRINTER = str(uuid4())
+#: The inventory: far more spools than a plan carries.
+SPOOLS = 2000
+#: What the plan's reads may weigh as JSON with that inventory: half of the 512 KB from
+#: which Temporal warns of a large payload (it refuses one of 2 MB:
+#: https://docs.temporal.io/self-hosted-guide/defaults).
+PAYLOAD_MAX = 256 * 1024
+
+
+def _presets(number: int) -> list[EffectivePreset]:
+    return [
+        EffectivePreset(
+            printer_model=model,
+            nozzle_diameter=nozzle,
+            slicer_filament=f"GFL{number:05d}",
+            slicer_filament_name=f"Spool {number} PLA @BBL {model} {nozzle} nozzle",
+            overridden=False,
+        )
+        for model in (PRINTER_MODEL, "X1C")
+        for nozzle in ("0.2", "0.4", "0.6", "0.8")
+    ]
+
+
+def _rows() -> list[FilamentInventorySpool]:
+    rows = []
+    for number in range(1, SPOOLS + 1):
+        row = inventory_spool(number, f"Shelf {number % 40}")
+        spool = row.spool.model_copy(update={"grams_left": float(SPOOLS - number)})
+        loaded = None
+        if number == SPOOLS - 1:
+            # The least filament left, but in another printer: the dialog lists it first.
+            loaded = TrayPlace(
+                printer_id=str(uuid4()),
+                bambuddy_printer_id=None,
+                printer_name="X1C",
+                ams_id=0,
+                tray_id=1,
+            )
+        update = {"spool": spool, "loaded": loaded, "presets": _presets(number)}
+        rows.append(row.model_copy(update=update))
+    return rows
+
+
+class _Reads:
+    def __init__(self, rows: list[FilamentInventorySpool]) -> None:
+        self.listed = rows
+
+    async def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
+        return TrayView(trays=[], shelf=[])
+
+    async def presets(self, numbers: Sequence[int]) -> dict[int, list[EffectivePreset]]:
+        return {}
+
+    async def rows(self, bb_assignments: Sequence[SpoolAssignment]) -> list[FilamentInventorySpool]:
+        return self.listed
+
+    async def bb_to_sb(self, ids: Sequence[int]) -> dict[int, int]:
+        return {}
+
+
+def _row() -> PrinterRow:
+    now = datetime.now(UTC)
+    return PrinterRow(
+        id=PRINTER, name="H2C", serial="S", model="H2C", created_at=now, updated_at=now
+    )
+
+
+async def test_a_large_inventory_is_bounded_and_keeps_the_spools_the_plan_names() -> None:
+    rows = _rows()
+    # The plan names the spool with the least filament left on the shelf: past the bound.
+    plan = FilamentPlan(slots=[SlotChoice(slot_id=1, spool_id=SPOOLS)])
+    sb = await read_sb_spools(_Reads(rows), _row(), fts_status(), plan)
+    assert sb is not None
+    numbers = [other.spool.number for other in sb.others]
+    assert len(numbers) == OTHER_SPOOLS_MAX + 1
+    assert SPOOLS in numbers and SPOOLS in sb.spool_presets
+    # The spool in another printer is kept, then the most filament left.
+    assert SPOOLS - 1 in numbers
+    assert set(numbers) == {*range(1, OTHER_SPOOLS_MAX), SPOOLS - 1, SPOOLS}
+    assert set(sb.spool_presets) == set(numbers)
+    assert len(sb.model_dump_json()) <= PAYLOAD_MAX
+    # Unbounded, the same inventory is far past it.
+    every = other_spools(rows, PRINTER)
+    assert len(every) == SPOOLS
+    assert len(sb.model_copy(update={"others": every}).model_dump_json()) > PAYLOAD_MAX
+
+
+def test_an_inventory_within_the_bound_is_kept_whole_in_its_order() -> None:
+    rows = _rows()[:10]
+    assert [o.spool.number for o in other_spools(rows, PRINTER, limit=OTHER_SPOOLS_MAX)] == list(
+        range(1, 11)
+    )

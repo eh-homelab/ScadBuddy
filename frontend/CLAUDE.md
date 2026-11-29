@@ -313,7 +313,8 @@ same way, `vite.config.ts`).
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
   `ColourMatchSwitch` on a native run too. A run that waits for its spools shows them in
-  `LanRunControls` (`awaiting_spools`, with the AMS side a spool must go into, `side`);
+  `LanRunControls` (`awaiting_spools`, with the AMS side a spool must go into, `side`;
+  `waiting_for_trays` while the trays cannot be read, #8842);
   `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
   `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
   `awaited_since`). Mocks: `mocks/features/filament/index.ts` `setMockAwaitedSpools`.

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
@@ -1675,12 +1675,27 @@ class OtherSpool(BaseModel):
     loaded: TrayPlace | None = None
 
 
-def other_spools(rows: Sequence[FilamentInventorySpool], printer_id: str) -> list[OtherSpool]:
+#: The most other spools a native plan carries (#8842, `inventory.read_sb_spools`): the
+#: plan's reads go to the print worker and into operation requests, so a large inventory
+#: must not grow them toward Temporal's payload limit. The spools the plan names are kept
+#: past it; the rest are the dialog's order (`trays.other_options`): those loaded in
+#: another printer first, then the most filament left.
+OTHER_SPOOLS_MAX = 100
+
+
+def other_spools(
+    rows: Sequence[FilamentInventorySpool],
+    printer_id: str,
+    *,
+    limit: int | None = None,
+    keep: Collection[int] = (),
+) -> list[OtherSpool]:
     """The unarchived ``rows`` (`FilamentInventory.rows`) as :class:`OtherSpool`, for
     registry printer ``printer_id``. The caller leaves out the spools its trays hold. A
     row placed in this printer's tray, but not held there by the report read now, is
-    on the shelf: no tray of this printer feeds it."""
-    return [
+    on the shelf: no tray of this printer feeds it. With ``limit``, at most that many,
+    in the dialog's order, and every spool whose SB number is in ``keep`` besides."""
+    others = [
         OtherSpool(
             spool=HeldSpool.of(row.spool),
             storage_location=row.spool.names.location,
@@ -1693,6 +1708,13 @@ def other_spools(rows: Sequence[FilamentInventorySpool], printer_id: str) -> lis
         for row in rows
         if row.spool.archived_at is None
     ]
+    if limit is None or len(others) <= limit:
+        return others
+    ranked = sorted(
+        others, key=lambda other: (other.loaded is None, -(other.spool.grams_left or 0.0))
+    )
+    shown = {id(other) for other in ranked[:limit]}
+    return [other for other in others if id(other) in shown or other.spool.number in keep]
 
 
 class SbSpools(BaseModel):
@@ -1702,7 +1724,8 @@ class SbSpools(BaseModel):
     sends them in the operation's request, out of its key (``unkeyed``: the API's read,
     not the client's request). ``trays`` are the trays that hold one; ``others`` the SB
     spools no tray of this printer holds (#8683: the shelf and other printers' trays, a
-    print choice after the trays); ``spool_presets`` the presets of both, by SB number.
+    print choice after the trays; at most `OTHER_SPOOLS_MAX` and the ones the plan names,
+    #8842); ``spool_presets`` the presets of both, by SB number.
     It is a held view itself (:data:`HeldTrays`, with no shelf: the tray questions read
     the dialog's own `TrayView`) and a `filament/presets.py` `SpoolPresetSource`; a
     native plan has no Bambuddy client, so it names no Bambuddy spool."""

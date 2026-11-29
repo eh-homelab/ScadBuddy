@@ -25,6 +25,8 @@ type LanRunControl struct {
 	run_id *string
 	// The waiting property
 	waiting *int32
+	// The waiting_for_trays property
+	waiting_for_trays *bool
 }
 
 // NewLanRunControl instantiates a new LanRunControl and sets the default values.
@@ -39,6 +41,8 @@ func NewLanRunControl() *LanRunControl {
 	m.SetQueued(&queuedValue)
 	queued_for_printValue := false
 	m.SetQueuedForPrint(&queued_for_printValue)
+	waiting_for_traysValue := false
+	m.SetWaitingForTrays(&waiting_for_traysValue)
 	return m
 }
 
@@ -146,6 +150,16 @@ func (m *LanRunControl) GetFieldDeserializers() map[string]func(i878a80d2330e89d
 		}
 		return nil
 	}
+	res["waiting_for_trays"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetBoolValue()
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetWaitingForTrays(val)
+		}
+		return nil
+	}
 	return res
 }
 
@@ -177,6 +191,12 @@ func (m *LanRunControl) GetRunId() *string {
 // returns a *int32 when successful
 func (m *LanRunControl) GetWaiting() *int32 {
 	return m.waiting
+}
+
+// GetWaitingForTrays gets the waiting_for_trays property value. The waiting_for_trays property
+// returns a *bool when successful
+func (m *LanRunControl) GetWaitingForTrays() *bool {
+	return m.waiting_for_trays
 }
 
 // Serialize serializes information the current object
@@ -230,6 +250,12 @@ func (m *LanRunControl) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0
 		}
 	}
 	{
+		err := writer.WriteBoolValue("waiting_for_trays", m.GetWaitingForTrays())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteAdditionalData(m.GetAdditionalData())
 		if err != nil {
 			return err
@@ -278,6 +304,11 @@ func (m *LanRunControl) SetWaiting(value *int32) {
 	m.waiting = value
 }
 
+// SetWaitingForTrays sets the waiting_for_trays property value. The waiting_for_trays property
+func (m *LanRunControl) SetWaitingForTrays(value *bool) {
+	m.waiting_for_trays = value
+}
+
 type LanRunControlable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
@@ -288,6 +319,7 @@ type LanRunControlable interface {
 	GetQueuedForPrint() *bool
 	GetRunId() *string
 	GetWaiting() *int32
+	GetWaitingForTrays() *bool
 	SetAwaitingClear(value *bool)
 	SetAwaitingSpools(value []AwaitedSpoolable)
 	SetPrinterIdle(value *bool)
@@ -295,4 +327,5 @@ type LanRunControlable interface {
 	SetQueuedForPrint(value *bool)
 	SetRunId(value *string)
 	SetWaiting(value *int32)
+	SetWaitingForTrays(value *bool)
 }

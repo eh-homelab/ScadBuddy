@@ -22,7 +22,7 @@ function posted(action: 'stop' | 'plate-cleared', status = 202) {
 }
 
 function controls(control: Partial<LanRunControl> = {}) {
-  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], ...control }} printerName="H2C" />)
+  render(<LanRunControls control={{ run_id: RUN, waiting: 2, awaiting_clear: false, queued: false, queued_for_print: false, printer_idle: false, awaiting_spools: [], waiting_for_trays: false, ...control }} printerName="H2C" />)
 }
 
 describe('LanRunControls (#4942, #4939)', () => {
@@ -117,5 +117,14 @@ describe('LanRunControls · a run queued on a busy printer', () => {
     await user.click(screen.getByRole('button', { name: 'Stop the rest' }))
     await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Stop them' }))
     await waitFor(() => expect(calls).toEqual([RUN]))
+  })
+
+  it('says the trays are read again while they cannot be read, and asks for no spool (#8842)', () => {
+    controls({ waiting: 1, waiting_for_trays: true })
+    const text = screen.getByTestId('lan-run-controls')
+    expect(text).toHaveTextContent('Waiting to read the trays of H2C: ScadBuddy reads them again shortly. 1 print still to start.')
+    expect(text).not.toHaveTextContent('each once the printer has finished the one before')
+    expect(screen.queryByTestId('lan-run-awaiting-spools')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop the rest' })).toBeEnabled()
   })
 })
