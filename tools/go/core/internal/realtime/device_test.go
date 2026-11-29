@@ -187,11 +187,16 @@ type taskTokens struct {
 	tokens
 	visible, failing, gone map[string]bool
 	followed               []string
+	// onVisible, when set, runs at each TasksVisible read.
+	onVisible func()
 }
 
 var errRead = errors.New("the database did not answer")
 
 func (f *taskTokens) TasksVisible(_ context.Context, _ string, task string) (bool, error) {
+	if f.onVisible != nil {
+		f.onVisible()
+	}
 	if f.failing[task] {
 		return false, errRead
 	}
@@ -316,7 +321,7 @@ func TestTheKnownTasksCapLogsOnce(t *testing.T) {
 	if len(x.knownTasks) != MaxKnownTasks {
 		t.Fatalf("%d tasks known", len(x.knownTasks))
 	}
-	if n := strings.Count(out.String(), "level=WARN"); n != 1 {
+	if n := strings.Count(out.String(), "a device socket knows the most tasks it keeps"); n != 1 {
 		t.Fatalf("%d warnings: %s", n, out.String())
 	}
 }
@@ -331,6 +336,24 @@ func TestAResyncKeepsTheFollowedTaskTopics(t *testing.T) {
 	x.knownTasks[taskA], x.knownTasks[taskB], x.knownTasks[taskD] = true, true, true
 	x.learnTasks(context.Background(), true)
 	if !x.knownTasks[taskA] || x.knownTasks[taskB] || !x.knownTasks[taskC] || x.knownTasks[taskD] || len(x.knownTasks) != 2 {
+		t.Fatalf("known after a resync: %v", x.knownTasks)
+	}
+}
+
+// A task:<id> subscribe the read goroutine accepts while a resync reads its topics stays known.
+func TestATaskTopicFollowedDuringAResyncStaysKnown(t *testing.T) {
+	f := &taskTokens{visible: map[string]bool{taskA: true}}
+	x := deviceSession(t, f)
+	x.topics["tasks"], x.topics["task:"+taskA] = true, true
+	f.onVisible = func() {
+		// As frame does for an accepted task:<id>: the topic, then the known task.
+		x.mu.Lock()
+		x.topics["task:"+taskD] = true
+		x.knowTask(context.Background(), taskD)
+		x.mu.Unlock()
+	}
+	x.learnTasks(context.Background(), true)
+	if !x.knownTasks[taskA] || !x.knownTasks[taskD] {
 		t.Fatalf("known after a resync: %v", x.knownTasks)
 	}
 }

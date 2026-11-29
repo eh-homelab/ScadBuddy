@@ -282,10 +282,9 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 	}
 	// A resync keeps each followed task:<id> known only while the device may still read it,
 	// read now: a task the device lost (a place it no longer has) does not come back as known.
-	var kept []string
+	var kept, topics []string
 	if reset {
 		x.mu.Lock()
-		var topics []string
 		wasKnown := map[string]bool{}
 		for t := range x.topics {
 			if id, ok := strings.CutPrefix(t, "task:"); ok {
@@ -303,6 +302,13 @@ func (x *session) learnTasks(ctx context.Context, reset bool) {
 	}
 	x.mu.Lock()
 	if reset {
+		// A task:<id> the read goroutine accepted during the reads above is not in the copy:
+		// it was read then (topicAllowed), so it stays known.
+		for t := range x.topics {
+			if id, ok := strings.CutPrefix(t, "task:"); ok && !slices.Contains(topics, id) && x.knownTasks[id] {
+				kept = append(kept, id)
+			}
+		}
 		clear(x.knownTasks)
 		for _, id := range kept {
 			x.knowTask(ctx, id)
