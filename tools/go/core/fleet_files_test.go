@@ -587,3 +587,30 @@ func TestACommitWithNoFreeSlotIsBusy(t *testing.T) {
 	obj, _ := f.object("fleet/sessions/" + f.session + "/files/" + path)
 	expect(t, obj, string(body))
 }
+
+// A commit kept waiting past fileInsertLockTimeout by a write to its machine's row (#8949) is
+// a 409 file-busy that names no other commit of that file, and the same upload commits after.
+func TestACommitThatTimesOutOnItsMachineIsBusy(t *testing.T) {
+	f := newFilesAPI(t)
+	path, body := "scratchpad/machine.txt", []byte("the notes")
+	upload := f.stage(path, body, "text/plain")
+
+	ctx := context.Background()
+	tx, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM fleet_machines WHERE id = $1 FOR UPDATE`, machineID); err != nil {
+		t.Fatal(err)
+	}
+	busy := f.commitNow(path, upload)
+	expect(t, busy.status, 409)
+	expect(t, busy.body["reason"], "file-busy")
+	expect(t, busy.body["detail"], "another write kept the commit waiting: commit the upload again")
+
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, f.commitNow(path, upload).status, 200)
+}
