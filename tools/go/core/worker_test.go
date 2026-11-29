@@ -357,3 +357,47 @@ func TestARefreshCancelledByAStopLogsNothing(t *testing.T) {
 		t.Fatalf("logs %v", logs.lines)
 	}
 }
+
+// A stop during the wait after a failed try ends refreshKinds at once: no second try, and
+// no failure logged (#8744).
+func TestARefreshStoppedDuringItsWaitLogsNoFailure(t *testing.T) {
+	logs := setRefreshRetry(t, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	tries := 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		refreshKinds(ctx, func(context.Context) (int, error) {
+			tries++
+			return 0, errors.New("deadlock detected")
+		})
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !logs.has("refresh failed; it runs again"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the first try did not fail")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refreshKinds did not stop during its wait")
+	}
+	if tries != 1 || logs.has("were not refreshed") {
+		t.Fatalf("tries %d, logs %v", tries, logs.lines)
+	}
+}
+
+// A try that succeeds is logged even when ctx ended just after it (#8744).
+func TestARefreshThatCommittedIsLoggedAfterAStop(t *testing.T) {
+	logs := setRefreshRetry(t, time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	refreshKinds(ctx, func(context.Context) (int, error) {
+		cancel()
+		return 1, nil
+	})
+	if !logs.has("the kinds' tracking and life_basis are refreshed") {
+		t.Fatalf("logs %v", logs.lines)
+	}
+}

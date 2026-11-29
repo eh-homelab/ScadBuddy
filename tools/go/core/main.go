@@ -321,20 +321,21 @@ var refreshRetry = time.Second
 // life_basis (#8731), and tries again after a failure, at most refreshTries times (#8743).
 // A failure at start can be transient: a pool that is not ready yet, or a deadlock victim of
 // a concurrent write. Each line names the tries and the time since the first try, so a slow
-// or failed refresh shows in the log. When ctx ends (core stops), it stops and logs nothing:
-// a cancelled try is no failure of the refresh.
+// or failed refresh shows in the log. A try that succeeds is logged even when ctx ended
+// just after it, since the refresh committed. When ctx ends (core stops) after a failed try
+// or during a wait, it stops and logs nothing: a cancelled try is no failure of the refresh.
 func refreshKinds(ctx context.Context, refresh func(context.Context) (int, error)) {
 	start := time.Now()
 	wait := refreshRetry
 	for try := 1; ; try++ {
 		changed, err := refresh(ctx)
-		if ctx.Err() != nil {
-			return
-		}
 		elapsed := time.Since(start).String()
 		if err == nil {
 			slog.Info("the kinds' tracking and life_basis are refreshed",
 				"changed", changed, "tries", try, "elapsed", elapsed)
+			return
+		}
+		if ctx.Err() != nil {
 			return
 		}
 		if try == refreshTries {
