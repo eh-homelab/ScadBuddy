@@ -47,9 +47,6 @@ const (
 	batchLockWait = 20 * time.Second
 	// beatEvery is how often a batch heartbeats while its statement runs.
 	beatEvery = 15 * time.Second
-	// RetentionMigration is the migration that gives the tag reads written before #8251 their
-	// hold of a device read's blob. The sweep deletes nothing until the API has applied it.
-	RetentionMigration = "20261128T2057Z_device_call_retention"
 
 	// RetentionActivity is the sweep's activity.
 	RetentionActivity = "devices.sweep_retention"
@@ -95,12 +92,19 @@ type Swept struct {
 // ended now) is skipped: the next sweep takes it. The reads CTE counts the reads in the
 // statement's snapshot on purpose: the reads go by the call's ON DELETE CASCADE, which no
 // RETURNING can see, and a read that waits for a consumer's FOR SHARE lock is still deleted
-// and counted.
+// and counted. The kept CTE writes each tag read's hold of its device read's blob, as
+// (tag_read, <tag read id>; the holder kind of internal/tagreads, which imports this package),
+// in case the row has none: one an older core wrote, or one written before the migration's
+// backfill ran. A tag read that holds it already is not changed.
 const sweepBatch = `WITH old AS (
 	SELECT id FROM device_calls
 	WHERE (ended_at IS NOT NULL AND ended_at < $1) OR (outcome IS NULL AND deadline < $1)
 	ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED),
 reads AS (SELECT count(*) AS n FROM device_reads WHERE call_id IN (SELECT id FROM old)),
+kept AS (INSERT INTO blob_refs (key, holder_kind, holder_id)
+	SELECT r.blob_key, 'tag_read', t.id::text FROM filament_tag_reads t
+	JOIN device_reads r ON r.id = t.device_read_id
+	WHERE r.call_id IN (SELECT id FROM old) ON CONFLICT DO NOTHING RETURNING 1),
 holds AS (DELETE FROM blob_refs WHERE holder_kind = '` + Holder + `'
 	AND holder_id IN (SELECT id::text FROM old) RETURNING 1),
 calls AS (DELETE FROM device_calls WHERE id IN (SELECT id FROM old) RETURNING 1)
@@ -120,17 +124,6 @@ func (r *CallRetention) Sweep(ctx context.Context) (Swept, error) {
 	}
 	cutoff := now().UTC().Add(-r.Keep)
 	var total Swept
-	// A core that starts before the API has migrated would delete the only hold of an older
-	// tag read's device blob: wait for the backfill, and sweep at the next tick.
-	var migrated bool
-	if err := r.Pool.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM scadbuddy_migrations WHERE id = $1)",
-		RetentionMigration).Scan(&migrated); err != nil {
-		return total, err
-	}
-	if !migrated {
-		slog.WarnContext(ctx, "the device retention waits for the API's migration", "migration", RetentionMigration)
-		return total, nil
-	}
 	for {
 		got, err := r.batch(ctx, cutoff, batch, total)
 		if err != nil {

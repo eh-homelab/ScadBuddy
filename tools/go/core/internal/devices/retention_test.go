@@ -65,26 +65,29 @@ func TestRetentionDeletesAnOldCallAndReleasesItsUpload(t *testing.T) {
 	expect(t, h.count(`SELECT count(*) FROM devices WHERE id = $1::uuid`, d.id), 1)
 }
 
-// Before the API has applied the retention's migration (its tag_read backfill), the sweep
-// deletes nothing. Once the migration is in the ledger, it sweeps.
-func TestRetentionWaitsForItsMigration(t *testing.T) {
+// A tag read made from a call's read that holds none of the read's blob (an older core wrote
+// it, or the migration's backfill ran before it) gets that hold from the sweep that deletes
+// the call, so the bytes stay with the history row.
+func TestRetentionHoldsAnUnheldTagReadsDeviceBlob(t *testing.T) {
 	h := newHarness(t, auth.Off)
 	d := h.pair("")
-	old, _ := h.readCall("", d)
+	old, key := h.readCall("", d)
 	h.endedAgo(old, 8*day)
-	h.sql(`DELETE FROM scadbuddy_migrations WHERE id = $1`, RetentionMigration)
+	var row string
+	if err := h.pool.QueryRow(t.Context(), `WITH tag AS (
+		INSERT INTO filament_tags (kind, tag_uid) VALUES ('other', 'DC999BE3') RETURNING id)
+	INSERT INTO filament_tag_reads (tag_id, source, uid, device_read_id)
+		SELECT tag.id, 'app', 'DC999BE3', r.id FROM tag, device_reads r WHERE r.call_id = $1::uuid
+		RETURNING id::text`, old).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
 	got, err := h.retention().Sweep(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	expect(t, got, Swept{})
-	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE id = $1::uuid`, old), 1)
-	h.sql(`INSERT INTO scadbuddy_migrations (id) VALUES ($1)`, RetentionMigration)
-	got, err = h.retention().Sweep(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
 	expect(t, got, Swept{Calls: 1, Reads: 1, Holds: 1})
+	expect(t, h.count(`SELECT count(*) FROM blob_refs WHERE key = $1 AND holder_kind = 'tag_read' AND holder_id = $2`,
+		key, row), 1)
 }
 
 func TestRetentionRunsTwiceAndInBatches(t *testing.T) {

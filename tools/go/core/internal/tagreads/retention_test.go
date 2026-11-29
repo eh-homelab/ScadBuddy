@@ -59,9 +59,12 @@ func TestADeviceReadUsedByATagReadKeepsItsBytes(t *testing.T) {
 		if got := holds(); got != int64(1) {
 			t.Errorf("%s: the tag read's hold went: %v", read, got)
 		}
-		// The history row keeps its device_read_id as a plain record.
+		// The history row keeps its device_read_id as a plain record, and names the held blob.
 		if got := h.one("SELECT device_read_id::text FROM filament_tag_reads WHERE id = $1::uuid", row); got != read {
 			t.Errorf("%s: device_read_id = %v", read, got)
+		}
+		if got := h.one("SELECT device_blob_key FROM filament_tag_reads WHERE id = $1::uuid", row); got != key {
+			t.Errorf("%s: device_blob_key = %v, not %s", read, got, key)
 		}
 	}
 }
@@ -267,5 +270,15 @@ func TestTheRetentionMigrationHoldsAnOlderDeviceTagRead(t *testing.T) {
 	}
 	if got := holds(inline); len(got) != 0 {
 		t.Errorf("the inline tag read holds %v", got)
+	}
+	// The migration also names each row's device blob, and leaves an inline row's empty.
+	for id, want := range map[string]*string{older: ptr("tag_dump-older"), held: ptr("tag_dump-held"), inline: nil} {
+		var got *string
+		if err := pool.QueryRow(ctx, "SELECT device_blob_key FROM filament_tag_reads WHERE id = $1::uuid", id).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if (got == nil) != (want == nil) || (got != nil && *got != *want) {
+			t.Errorf("tag read %s: device_blob_key %v, not %v", id, got, want)
+		}
 	}
 }

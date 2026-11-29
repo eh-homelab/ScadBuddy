@@ -856,9 +856,9 @@ deletes none of its calls: the retention takes them in time. The sweep deletes 5
 transaction, skips a call another transaction holds locked, and can run twice. A batch waits at
 most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times out, or loses a
 deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
-heartbeats before each try and every 15 s while it runs. Until the API has applied migration
-`20261128T2057Z_device_call_retention` (it is in `scadbuddy_migrations`), a sweep deletes nothing
-and logs that it waits, so no older tag read loses its only hold.
+heartbeats before each try and every 15 s while it runs. In the same transaction, a batch writes
+the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one an
+older core wrote during a deploy, say), so no tag read loses its only hold.
 
 A consumer of a read holds the bytes under its own row, so the read's bytes stay after the
 call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in
@@ -869,7 +869,9 @@ writes that hold, in the same transaction, so a sweep that deletes the call wait
 is in place. A code scan whose read the sweep took first is a 404 `read_not_found` and writes no
 row. A tag read in that case writes its history row without a hold of the read's blob, because
 Python has already recorded the read. Neither has a foreign key to `device_reads`: a history row
-keeps its `device_read_id` as a plain record.
+keeps its `device_read_id` as a plain record, and names the read's blob in `device_blob_key`
+(written with the row; the migration filled it for the rows before it), so the held bytes can
+be found after the read row goes.
 
 The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,
 both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). Core keeps the

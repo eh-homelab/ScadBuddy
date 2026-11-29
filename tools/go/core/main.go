@@ -301,6 +301,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	if devicesArea && temporal != nil {
 		sweep := &devices.CallRetention{Pool: pool, Keep: retention}
+		slog.Info("the device calls' retention runs", "retention", retention.String(), "queue", temporal.DevicesQueue)
 		stopWorkers = append(stopWorkers, startWorker(ctx, "devices", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.DevicesQueue, worker.Options{})
 			devices.RegisterRetention(w, sweep)
