@@ -6,7 +6,7 @@ import { getSpool, listSpools } from '../../api/filament'
 import type { UnknownSpoolTray } from '../../api/unknownTrays'
 import { listUnknownTrays } from '../../api/unknownTrays'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { resolvePendingOnce, resolveWritesOff, seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
+import { resolvePendingOnce, resolveWritesOff, seedUnknownTray, type SeededTrayKind } from '../../mocks/features/filament/unknownTrays'
 import type { PrinterRow } from '../../api/types'
 import { amsSent, setAmsLoaded, setAmsTrayNow } from '../../mocks/features/printerAmsSlots'
 import { initialPrinters, setLanLinked } from '../../mocks/features/printers'
@@ -33,8 +33,8 @@ function recorded() {
 const problem = (status: number, code: string | null, detail: string) =>
   HttpResponse.json({ title: detail, status, detail, ...(code ? { code } : {}) }, { status, headers: { 'Content-Type': 'application/problem+json' } })
 
-async function show(change: Partial<UnknownSpoolTray> = {}) {
-  seedUnknownTray()
+async function show(change: Partial<UnknownSpoolTray> = {}, kind?: SeededTrayKind) {
+  seedUnknownTray(kind)
   const listed = (await listUnknownTrays()).trays[0]!
   const tray = { ...listed, ...change }
   const refresh = vi.fn()
@@ -619,6 +619,13 @@ describe('UnknownSpoolDialog (#7143)', () => {
       setLanLinked(h2cRow.id)
       setAmsLoaded(null)
       setAmsTrayNow(null)
+    })
+
+    it('offers it for a Bambu tag whose type the AMS has not read yet (#8819)', async () => {
+      const { tray, dialog } = await show({ printer_id: h2cRow.id }, 'untyped-tag')
+      expect(tray.material).toBe('')
+      expect(tray.tag_read).toBe(false)
+      expect(await within(dialog).findByRole('button', { name: 'Read the tag again' })).toBeEnabled()
     })
 
     it('asks, then sends the AMS slot refresh, and says what happens next', async () => {
