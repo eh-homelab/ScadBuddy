@@ -278,6 +278,7 @@ def test_the_printers_card_names_the_runs_controls(
         "printer_idle": False,
         "awaiting_spools": [],
         "waiting_for_trays": False,
+        "queue_place": None,
     }
     assert card["awaiting_plate_clear"] is True
 
@@ -371,7 +372,8 @@ def test_a_queued_runs_card_reads_whether_the_print_it_waits_for_still_runs(
         copies=1,
         path="native",
         lan_waiting=[1],
-        lan_queued=LanQueued(state="RUNNING", job=STARTED, place=1),
+        # A stale stored place (#8908): what is shown is counted when it is read.
+        lan_queued=LanQueued(state="RUNNING", job=STARTED, place=3),
     )
     run_id = _run(client, workflow_reaper, queued, printer=printer)
     _sequence(workflow_reaper, run_id, sequences)
@@ -379,6 +381,9 @@ def test_a_queued_runs_card_reads_whether_the_print_it_waits_for_still_runs(
     printers.reports.put(printer, {"gcode_state": "RUNNING"}, datetime.now(UTC))
     (card,) = client.get("/api/v1/print/printers/now").json()["printers"]
     assert card["lan_run"]["queued"] and card["lan_run"]["queued_for_print"]
+    assert card["lan_run"]["queue_place"] == 1
+    answer = client.get(f"/api/v1/print/runs/{run_id}").json()
+    assert answer["result"]["lan_queued"]["place"] == 1
 
     printers.reports.put(printer, {"gcode_state": "FINISH"}, datetime.now(UTC))
     (card,) = client.get("/api/v1/print/printers/now").json()["printers"]
