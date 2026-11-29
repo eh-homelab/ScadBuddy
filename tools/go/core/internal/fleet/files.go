@@ -595,21 +595,54 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 	return out, nil
 }
 
-// fileLockTimeout is how long a file's commit waits for another commit of the same file.
-const fileLockTimeout = "30s"
+// FileLockTimeout is how long a file's commit waits for another commit of the same file,
+// which only another core process can hold while FileCommitSlots has one slot. It is a var
+// so that a test can make it short; a test sets it before its server starts.
+var FileLockTimeout = 10 * time.Second
+
+// FileCommitSlots caps the file commits that run at once in this process. A commit holds a
+// pool connection and the file's row lock while the store writes the object, and the store's
+// record takes a second connection from the same pool (poolMax in main.go). One slot keeps
+// file commits to two connections, so a burst of commits, to one path or to many, never
+// takes the whole pool. A commit waits for its slot without a connection.
+var FileCommitSlots = make(chan struct{}, 1)
+
+// FileCommitWait is how long a file's commit waits for a slot in FileCommitSlots. A commit
+// that gets none is a 409 file-busy, as one that waits too long for the row lock. It is a
+// var so that a test can make it short; a test sets it before its server starts.
+var FileCommitWait = 5 * time.Second
+
+// fileBusy is the 409 of a file's commit that another commit kept waiting. The upload stays
+// good to commit again.
+func fileBusy() error {
+	return httpx.WithReason(http.StatusConflict,
+		"another commit of that file is running: commit the upload again", "file-busy")
+}
 
 // commitFile stores a file's upload at its key, over the bytes there, and records it as the
 // file's bytes, its size and its media type. One transaction holds the file's row FOR UPDATE
 // from before the overwrite until the row's update commits. There is one row per (session,
 // path), and one key (FileName) too, so two commits to one file never interleave: the
 // object, its store_blobs row and file_sha256 end as one commit's. A commit that waits longer
-// than fileLockTimeout is a 409 file-busy, and the upload stays good to commit again. When
+// than FileCommitWait for a slot, or longer than FileLockTimeout for the row, is a 409
+// file-busy, and the upload stays good to commit again. When
 // the update fails after the overwrite, the row keeps the old SHA-256, so the next begin of
 // the new bytes is not answered recorded, and the upload runs again.
 func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, error) {
+	wait := time.NewTimer(FileCommitWait)
+	defer wait.Stop()
+	select {
+	case FileCommitSlots <- struct{}{}:
+		defer func() { <-FileCommitSlots }()
+	case <-wait.C:
+		return nil, fileBusy()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	var out fileState
 	err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", fileLockTimeout); err != nil {
+		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)",
+			strconv.FormatInt(FileLockTimeout.Milliseconds(), 10)+"ms"); err != nil {
 			return err
 		}
 		// A row made here takes the upload's media type below, in this transaction.
@@ -641,8 +674,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 	})
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "55P03" {
-		return nil, httpx.WithReason(http.StatusConflict,
-			"another commit of that file is running: commit the upload again", "file-busy")
+		return nil, fileBusy()
 	}
 	if err != nil {
 		return nil, err
