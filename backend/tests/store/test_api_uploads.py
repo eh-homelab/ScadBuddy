@@ -527,7 +527,18 @@ def test_any_host_name_gives_a_process_id(monkeypatch: pytest.MonkeyPatch, host:
     assert api_uploads.PROCESS_ID.fullmatch(process) is not None and ".." not in process
     # The host part is cut to 100 characters, then any "." or "-" at its ends is dropped.
     assert len(process) <= 100 + 1 + 12 and not process.startswith((".", "-"))
-    assert ".-" not in process and "-." not in process[:-13]
+
+
+@pytest.mark.parametrize(
+    ("host", "part"),
+    [("a" * 99 + ".-tail", "a" * 99), ("a._b", "a.-b"), ("_x_", "x"), ("b" * 150, "b" * 100)],
+)
+def test_a_host_name_becomes_the_ids_host_part(
+    monkeypatch: pytest.MonkeyPatch, host: str, part: str
+) -> None:
+    monkeypatch.setattr(socket, "gethostname", lambda: host)
+    process = upload_process_id()
+    assert process[: -len("-") - 12] == part
 
 
 async def test_a_put_heartbeats_while_its_request_waits_for_the_answer(
