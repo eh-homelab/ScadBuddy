@@ -89,6 +89,11 @@ describe('the spools a line may fill (#6707)', () => {
     }
   })
 
+  it('counts only the candidates in the trigger, and stays enabled with a stale id', () => {
+    renderPage(<Held candidates={[open]} quantity={2} start={['gone', open.id]} onChange={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Fills existing spools, line 1' })).toHaveTextContent('Fills existing spools (1)')
+  })
+
   it('keeps "replaces <cost>/kg" visible for a ticked costed spool', async () => {
     const { user, dialog, list } = await show({ candidates: [open, costed], quantity: 2, onChange: vi.fn() })
     await user.click(await within(list).findByRole('checkbox', { name: /S-2\b/ }))

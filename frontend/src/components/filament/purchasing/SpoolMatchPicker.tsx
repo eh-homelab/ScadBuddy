@@ -38,7 +38,7 @@ export function SpoolMatchPicker({
   return (
     <>
       <Button type="button" variant="outline" size="sm" disabled={none} aria-label={`Fills existing spools, line ${line}`} onClick={() => setOpen(true)}>
-        {none ? 'No spool to fill' : `Fills existing spools${value.length ? ` (${value.length})` : ''}`}
+        {none ? 'No spool to fill' : `Fills existing spools${selected.length ? ` (${selected.length})` : ''}`}
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="sm:max-w-2xl">
@@ -54,8 +54,8 @@ export function SpoolMatchPicker({
               {notes.map((spool) => (
                 <li key={spool.id}>
                   Spool #{spool.number}
-                  {spool.archived_at ? ': used up. It takes the cost and stays archived.' : ''}
-                  {spool.cost_per_kg !== null ? `${spool.archived_at ? ' ' : ': '}The line replaces ${money(spool.cost_per_kg)}/kg.` : ''}
+                  {spool.archived_at ? ' is used up. It takes the cost and stays archived.' : '.'}
+                  {spool.cost_per_kg !== null ? ` The line replaces ${money(spool.cost_per_kg)}/kg.` : ''}
                 </li>
               ))}
             </ul>
