@@ -140,8 +140,9 @@ func anotherPersonsSession() error {
 
 // claim makes the session its writer's when it has no owner yet, and refuses a writer of
 // another principal. A machine of the same principal may write it: a session moves. The
-// owner row is held FOR KEY SHARE until the transaction ends.
-func claim(ctx context.Context, tx pgx.Tx, session string, own owner) error {
+// caller has checked that own owns machineID. The owner row is held FOR KEY SHARE until the
+// transaction ends.
+func claim(ctx context.Context, tx pgx.Tx, session, machineID string, own owner) error {
 	who := own.who()
 	if who == "" {
 		return anotherPersonsSession()
@@ -150,15 +151,52 @@ func claim(ctx context.Context, tx pgx.Tx, session string, own owner) error {
 		ON CONFLICT (session_id) DO NOTHING`, session, who); err != nil {
 		return err
 	}
-	var principal string
-	if err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
-		session).Scan(&principal); err != nil {
+	principal, _, err := sessionPrincipal(ctx, tx, session, machineID, own)
+	if err != nil {
 		return err
 	}
 	if principal != who {
 		return anotherPersonsSession()
 	}
 	return nil
+}
+
+// machinePrincipal is the owner that migration 20261128T1745Z_fleet_session_owners gave a
+// session whose machine's token row was gone: no person is known, only the machine.
+func machinePrincipal(machineID string) string { return "machine:" + machineID }
+
+// sessionPrincipal is the principal of the session's owner row, held FOR KEY SHARE, and false
+// when the session has no row. The caller has checked that own owns machineID. A session owned
+// by machinePrincipal(machineID) becomes the person's of the fleet token that owns that
+// machine now (#8755): that token took the machine over, after an admin deleted the old row.
+func sessionPrincipal(ctx context.Context, tx pgx.Tx, session, machineID string, own owner) (string, bool, error) {
+	if own.token != nil {
+		if _, err := tx.Exec(ctx, `UPDATE fleet_session_owners SET principal = $2
+			WHERE session_id = $1 AND principal = $3`, session, own.principal, machinePrincipal(machineID)); err != nil {
+			return "", false, err
+		}
+	}
+	var principal string
+	err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
+		session).Scan(&principal)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return principal, true, nil
+}
+
+// adopt gives the sessions owned by machinePrincipal(id) to the person of the fleet token that
+// registers machine id or takes it over (#8755). A proof has no person, so it adopts none.
+func adopt(ctx context.Context, tx pgx.Tx, id string, own owner) error {
+	if own.token == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE fleet_session_owners SET principal = $1 WHERE principal = $2`,
+		own.principal, machinePrincipal(id))
+	return err
 }
 
 func same(a, b *string) bool { return (a == nil) == (b == nil) && (a == nil || *a == *b) }
@@ -322,6 +360,9 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 					VALUES ($1, $2, $3, $4, $5, $6, $7)
 				ON CONFLICT (id) DO NOTHING
 				RETURNING `+machineColumns, id, hostname, os, user, version, own.proof, own.token).Scan(m.targets()...)
+			if err == nil {
+				return adopt(ctx, tx, id, own)
+			}
 			if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -342,10 +383,16 @@ func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error)
 		if err := f.mayTake(ctx, tx, row, own); err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, `UPDATE fleet_machines AS m SET hostname = $2, os = $3, os_user = $4,
+		if err := tx.QueryRow(ctx, `UPDATE fleet_machines AS m SET hostname = $2, os = $3, os_user = $4,
 				service_version = $5, proof_name = $6, token_id = $7, last_seen = now(), updated_at = now()
 			WHERE id = $1
-			RETURNING `+machineColumns, id, hostname, os, user, version, own.proof, own.token).Scan(m.targets()...)
+			RETURNING `+machineColumns, id, hostname, os, user, version, own.proof, own.token).Scan(m.targets()...); err != nil {
+			return err
+		}
+		if same(row.proof, own.proof) && same(row.token, own.token) {
+			return nil
+		}
+		return adopt(ctx, tx, id, own)
 	})
 	if err != nil {
 		return nil, err
@@ -468,7 +515,7 @@ func (f *Fleet) putSession(r *http.Request, p crud.Params) (any, error) {
 		if !same(row.proof, own.proof) || !same(row.token, own.token) {
 			return anotherProof()
 		}
-		if err := claim(ctx, tx, session, own); err != nil {
+		if err := claim(ctx, tx, session, machineID, own); err != nil {
 			return err
 		}
 		// Only a live session is an agent of fleet chat (#8612): an ended one makes no

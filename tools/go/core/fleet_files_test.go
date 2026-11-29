@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
@@ -387,4 +388,106 @@ func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
 	expect(t, got.body["reason"], "no_credential")
 	// The fleet token still reads no file.
 	expect(t, f.read("content", "?path=transcript.jsonl", bearer(f.fleetToken)).status, 403)
+}
+
+// stage begins a file's upload and PUTs its bytes, as fleetd does, and answers the upload id
+// for a commit later.
+func (f *filesAPI) stage(path string, body []byte, mediaType string) string {
+	f.t.Helper()
+	begin := f.rotator("POST", onMachine+f.session+"/files/uploads", object("path", path,
+		"size", len(body), "sha256", sum(body), "media_type", mediaType))
+	if begin.status != 200 || begin.body["recorded"] != false {
+		f.t.Fatalf("begin %s: %d %s", path, begin.status, begin.raw)
+	}
+	up := begin.body["upload"].(map[string]any)
+	req, _ := http.NewRequest("PUT", up["url"].(string), strings.NewReader(string(body)))
+	for k, v := range up["headers"].(map[string]any) {
+		req.Header.Set(k, v.(string))
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	res.Body.Close()
+	return up["upload_id"].(string)
+}
+
+// commitAsync commits a staged upload from any goroutine: it never calls t.Fatal.
+func (f *filesAPI) commitAsync(path, upload string) (int, error) {
+	req, err := http.NewRequest("POST", f.url+rotatorBase+onMachine+f.session+"/files/commits",
+		strings.NewReader(object("path", path, "upload_id", upload)))
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+f.fleetToken)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer res.Body.Close()
+	_, _ = io.ReadAll(res.Body)
+	return res.StatusCode, nil
+}
+
+// Two commits of other bytes to one path (#8753) end as one of them: the object, its
+// store_blobs row and the file's file_sha256 name the same bytes.
+func TestTwoCommitsToOneFileEndAsOne(t *testing.T) {
+	f := newFilesAPI(t)
+	path := "scratchpad/notes.txt"
+	one, two := []byte("the first machine's notes"), []byte("the second machine's notes, longer")
+	ids := []string{f.stage(path, one, "text/plain"), f.stage(path, two, "text/plain")}
+	var wg sync.WaitGroup
+	statuses := make([]int, len(ids))
+	errs := make([]error, len(ids))
+	for i, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			statuses[i], errs[i] = f.commitAsync(path, id)
+		}()
+	}
+	wg.Wait()
+	for i := range ids {
+		if errs[i] != nil || statuses[i] != 200 {
+			t.Fatalf("commit %d: %d %v", i, statuses[i], errs[i])
+		}
+	}
+	name := "fleet/sessions/" + f.session + "/files/" + path
+	obj, ok := f.object(name)
+	if !ok || (obj != string(one) && obj != string(two)) {
+		t.Fatalf("object: %q %v", obj, ok)
+	}
+	want := sum([]byte(obj))
+	expect(t, f.text(`SELECT file_sha256 FROM fleet_session_files WHERE session_id = $1 AND path = $2`,
+		f.session, path), want)
+	expect(t, f.text(`SELECT sha256 FROM store_blobs WHERE key = $1`, name), want)
+	expect(t, f.read("content", "?path="+path, cookie(f.cookie)).raw, obj)
+}
+
+// A file's commit records the upload's own media type (#8753), and a file sent again with
+// another type takes it: with new bytes at the commit, with the same bytes at the begin.
+func TestAFileKeepsTheMediaTypeItWasSentWith(t *testing.T) {
+	f := newFilesAPI(t)
+	path := "uploads/picture"
+	mediaType := func() string {
+		return f.text(`SELECT media_type FROM fleet_session_files WHERE session_id = $1 AND path = $2`, f.session, path)
+	}
+	png := []byte("\x89PNG not really")
+	// A begin that is never committed leaves its type; the commit records its own upload's.
+	f.stage(path, png, "text/plain")
+	expect(t, f.upload(path, 0, 0, png, "image/png").status, 200)
+	expect(t, mediaType(), "image/png")
+	expect(t, f.read("content", "?path="+path, cookie(f.cookie)).header.Get("Content-Type"), "image/png")
+
+	// New bytes with another type take that type at their commit.
+	webp := []byte("RIFF not really WEBP")
+	expect(t, f.upload(path, 0, 0, webp, "image/webp").status, 200)
+	expect(t, mediaType(), "image/webp")
+
+	// The same bytes with another type are recorded, and take that type.
+	again := f.upload(path, 0, 0, webp, "image/jpeg")
+	expect(t, again.status, 200)
+	expect(t, again.body["recorded"], true)
+	expect(t, mediaType(), "image/jpeg")
 }

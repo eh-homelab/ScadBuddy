@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
@@ -351,13 +352,11 @@ func (g target) file(ctx context.Context, tx pgx.Tx, mediaType string) (fileStat
 	}
 	// The session is its first writer's person's: a machine of another principal writes
 	// none of its files and never moves them to itself, whatever rows it has.
-	var principal string
-	err := tx.QueryRow(ctx, `SELECT principal FROM fleet_session_owners WHERE session_id = $1 FOR KEY SHARE`,
-		g.session).Scan(&principal)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	principal, owned, err := sessionPrincipal(ctx, tx, g.session, g.machineID, g.own)
+	if err != nil {
 		return fileState{}, err
 	}
-	if err == nil && principal != g.own.who() {
+	if owned && principal != g.own.who() {
 		return fileState{}, anotherPersonsSession()
 	}
 	var found bool
@@ -464,6 +463,11 @@ func (f *Files) begin(r *http.Request, p crud.Params) (any, error) {
 		}
 		if g.kind == "file" {
 			if s.FileSHA256 != nil && *s.FileSHA256 == sum {
+				// The same bytes with another media type take that type: no commit follows.
+				if _, err := tx.Exec(ctx, `UPDATE fleet_session_files SET media_type = $2, updated_at = now()
+					WHERE id = $1 AND media_type <> $2`, s.ID, mediaType); err != nil {
+					return err
+				}
 				recorded = &s
 			}
 			return nil
@@ -520,30 +524,28 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
-	if g.kind == "transcript" {
-		// Refuse what would not be recorded before the bytes are stored.
-		err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
-			s, err := g.file(ctx, tx, transcriptMediaType)
-			if err != nil {
-				return err
-			}
-			if s.Kind != g.kind {
-				return wrongKind()
-			}
-			if c, err := chunkAt(ctx, tx, s.ID, generation, offset); err != nil || c != nil {
-				return err
-			}
-			return next(s, generation, offset)
-		})
+	if g.kind == "file" {
+		return f.commitFile(ctx, g, upload)
+	}
+	// Refuse what would not be recorded before the bytes are stored.
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		s, err := g.file(ctx, tx, transcriptMediaType)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		if s.Kind != g.kind {
+			return wrongKind()
+		}
+		if c, err := chunkAt(ctx, tx, s.ID, generation, offset); err != nil || c != nil {
+			return err
+		}
+		return next(s, generation, offset)
+	})
+	if err != nil {
+		return nil, err
 	}
-	name := FileName(g.session, g.path)
-	if g.kind == "transcript" {
-		name = ChunkName(g.session, g.path, generation, offset)
-	}
-	committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, g.kind == "file")
+	name := ChunkName(g.session, g.path, generation, offset)
+	committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload, name, false)
 	if err != nil {
 		return nil, err
 	}
@@ -555,21 +557,6 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		}
 		if s.Kind != g.kind {
 			return wrongKind()
-		}
-		if g.kind == "file" {
-			_, err := tx.Exec(ctx, `UPDATE fleet_session_files SET machine_id = $2,
-					generation = CASE WHEN file_sha256 IS DISTINCT FROM $3 THEN generation + 1 ELSE generation END,
-					file_sha256 = $3, uploaded_bytes = $4, blob_key = $5, updated_at = now()
-				WHERE id = $1`, s.ID, g.machineID, committed.SHA256, committed.Size, committed.Key)
-			if err != nil {
-				return err
-			}
-			rows, err := tx.Query(ctx, stateSelect+` WHERE f.id = $1`, s.ID)
-			if err != nil {
-				return err
-			}
-			out, err = pgx.CollectExactlyOneRow(rows, scanState)
-			return err
 		}
 		c, err := chunkAt(ctx, tx, s.ID, generation, offset)
 		if err != nil {
@@ -600,6 +587,61 @@ func (f *Files) commit(r *http.Request, p crud.Params) (any, error) {
 		out.LastChunk = &chunkRef{Offset: offset, Size: committed.Size, SHA256: committed.SHA256}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// fileLockTimeout is how long a file's commit waits for another commit of the same file.
+const fileLockTimeout = "30s"
+
+// commitFile stores a file's upload at its key, over the bytes there, and records it as the
+// file's bytes, its size and its media type. One transaction holds the file's row FOR UPDATE
+// from before the overwrite until the row's update commits. There is one row per (session,
+// path), and one key (FileName) too, so two commits to one file never interleave: the
+// object, its store_blobs row and file_sha256 end as one commit's. A commit that waits longer
+// than fileLockTimeout is a 409 file-busy, and the upload stays good to commit again. When
+// the update fails after the overwrite, the row keeps the old SHA-256, so the next begin of
+// the new bytes is not answered recorded, and the upload runs again.
+func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, error) {
+	var out fileState
+	err := pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true)", fileLockTimeout); err != nil {
+			return err
+		}
+		// A row made here takes the upload's media type below, in this transaction.
+		s, err := g.file(ctx, tx, "application/octet-stream")
+		if err != nil {
+			return err
+		}
+		if s.Kind != g.kind {
+			return wrongKind()
+		}
+		committed, err := f.Blobs.CommitNamed(ctx, g.uploader(), blobstore.FleetKinds, upload,
+			FileName(g.session, g.path), true)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE fleet_session_files SET machine_id = $2,
+				generation = CASE WHEN file_sha256 IS DISTINCT FROM $3 THEN generation + 1 ELSE generation END,
+				file_sha256 = $3, uploaded_bytes = $4, blob_key = $5, media_type = $6, updated_at = now()
+			WHERE id = $1`, s.ID, g.machineID, committed.SHA256, committed.Size, committed.Key,
+			committed.MediaType); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, stateSelect+` WHERE f.id = $1`, s.ID)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectExactlyOneRow(rows, scanState)
+		return err
+	})
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "55P03" {
+		return nil, httpx.WithReason(http.StatusConflict,
+			"another commit of that file is running: commit the upload again", "file-busy")
+	}
 	if err != nil {
 		return nil, err
 	}

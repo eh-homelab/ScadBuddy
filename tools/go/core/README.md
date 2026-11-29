@@ -482,6 +482,10 @@ is the person's whose machine wrote it first (`fleet_session_owners.principal`: 
 token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
 of another principal is refused that session, its rows and its files, 403
 `session-of-another-person`; a machine of the same principal writes it, since a session moves.
+The migration gave `machine:<id>` to a session whose machine's token row was gone (no person is
+known). The fleet token that owns machine `<id>` now takes such a session for its person: when it
+registers the machine or takes it over, and at the session's next write or file write from that
+machine (#8755). Only an admin's delete of the old machine row lets a token take that machine.
 
 ### A session's files (#8612)
 
@@ -518,7 +522,7 @@ row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
 |---|---|---|
 | `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
 | `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
-| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs` |
+| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; a commit that waits on another past 30 s is 409 `file-busy`. The same bytes begun again with another `media_type` take that type |
 
 Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
 "Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on

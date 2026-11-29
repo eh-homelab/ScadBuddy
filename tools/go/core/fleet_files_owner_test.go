@@ -71,6 +71,70 @@ func TestASessionIsItsFirstPersons(t *testing.T) {
 	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).status, 200)
 }
 
+// The owner migration gave machine:<id> to a session whose machine's token row was gone
+// (#8755). The fleet token that owns that machine now takes the session for its person: at
+// the session's write, at a file's write, and when it registers the machine. Another person's
+// machine never takes it.
+func TestAMachineBackfilledSessionIsTheReplacementTokensPersons(t *testing.T) {
+	f := newFilesAPI(t)
+	owner := func(session string) string {
+		return f.text(`SELECT principal FROM fleet_session_owners WHERE session_id = $1`, session)
+	}
+	backfilled := func(machine string) string {
+		session := uuid()
+		f.sql(`INSERT INTO fleet_session_owners (session_id, principal) VALUES ($1, $2)`, session, "machine:"+machine)
+		return session
+	}
+	bobToken, _ := accessTokenOf(f.api, "fleet", "user:https://idp.example#bob")
+	bobMachine := "7" + machineID[1:]
+	expect(t, f.do("PUT", rotatorBase+"/machines/"+bobMachine, machineBody(), bearer(bobToken)).status, 200)
+	onBob := rotatorBase + "/machines/" + bobMachine + "/sessions/"
+
+	// The session write: bob's machine is refused, alice's machine (its replacement token) takes it.
+	session := backfilled(machineID)
+	got := f.do("PUT", onBob+session, sessionBody(), bearer(bobToken))
+	expect(t, got.status, 403)
+	expect(t, got.body["reason"], "session-of-another-person")
+	expect(t, owner(session), "machine:"+machineID)
+	expect(t, f.rotator("PUT", onMachine+session, sessionBody("pid", 77)).status, 200)
+	expect(t, owner(session), alice)
+	got = f.do("PUT", onBob+session, sessionBody(), bearer(bobToken))
+	expect(t, got.status, 403)
+	expect(t, got.body["reason"], "session-of-another-person")
+
+	// A file's write: the session's row on alice's machine is there, its owner is the machine.
+	files := backfilled(machineID)
+	f.sql(`INSERT INTO fleet_session_hosts (session_id, machine_id, config_dir, live)
+		VALUES ($1, $2, '/c', false)`, files, machineID)
+	f.sql(`INSERT INTO fleet_session_hosts (session_id, machine_id, config_dir, live)
+		VALUES ($1, $2, '/c', false)`, files, bobMachine)
+	body := []byte("{\"bob\":1}\n")
+	begin := object("path", "transcript.jsonl", "generation", 0, "offset", 0, "size", len(body), "sha256", sum(body))
+	got = f.do("POST", onBob+files+"/files/uploads", begin, bearer(bobToken))
+	expect(t, got.status, 403)
+	expect(t, got.body["reason"], "session-of-another-person")
+	expect(t, owner(files), "machine:"+machineID)
+	f.session = files
+	expect(t, f.upload("transcript.jsonl", 0, 0, []byte("{\"alice\":1}\n"), "").status, 200)
+	expect(t, owner(files), alice)
+	expect(t, f.read("content", "?path=transcript.jsonl", cookie(f.cookie)).status, 200)
+	bob := signIn(f.api, "user:https://idp.example#bob")
+	expect(t, f.read("content", "?path=transcript.jsonl", cookie(bob)).status, 404)
+
+	// The machine's registration: an admin deleted the old row, and alice's new token registers
+	// the machine again. Bob's new machine takes only its own machine's sessions.
+	other := "9" + machineID[1:]
+	moved := backfilled(other)
+	kept := backfilled("a" + machineID[1:])
+	second, _ := accessToken(f.api, "fleet")
+	expect(t, f.do("PUT", rotatorBase+"/machines/"+other, machineBody(), bearer(second)).status, 200)
+	expect(t, owner(moved), alice)
+	bobOther := "b" + machineID[1:]
+	expect(t, f.do("PUT", rotatorBase+"/machines/"+bobOther, machineBody(), bearer(bobToken)).status, 200)
+	expect(t, owner(kept), "machine:a"+machineID[1:])
+	expect(t, owner(moved), alice)
+}
+
 // A file is served inert on the API's origin: an attachment, sandboxed, never sniffed, and
 // only an inert type is named; any other type is application/octet-stream.
 func TestAFileIsServedInert(t *testing.T) {
