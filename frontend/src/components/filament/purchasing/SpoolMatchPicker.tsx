@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import type { Spool } from '../../../api/filament'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { spoolCode } from '../../../lib/homeReturns'
 import { HandWay } from '../IdentifySpool'
 
 /**
@@ -53,9 +54,8 @@ export function SpoolMatchPicker({
             <ul className="flex flex-col gap-0.5 text-[12px] text-muted-foreground">
               {notes.map((spool) => (
                 <li key={spool.id}>
-                  Spool #{spool.number}
-                  {spool.archived_at ? ' is used up. It takes the cost and stays archived.' : '.'}
-                  {spool.cost_per_kg !== null ? ` The line replaces ${money(spool.cost_per_kg)}/kg.` : ''}
+                  {spool.archived_at ? `${spoolCode(spool)} is used up. It takes the cost and stays archived.` : `${spoolCode(spool)}:`}
+                  {spool.cost_per_kg !== null ? `${spool.archived_at ? ' The' : ' the'} line replaces ${money(spool.cost_per_kg)}/kg.` : ''}
                 </li>
               ))}
             </ul>

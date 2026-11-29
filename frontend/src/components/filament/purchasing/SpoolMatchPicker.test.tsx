@@ -82,7 +82,7 @@ describe('the spools a line may fill (#6707)', () => {
       await user.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
       await user.click(await within(list).findByRole('checkbox', { name: /S-19\b/ }))
       expect(onChange).toHaveBeenLastCalledWith([spent.id])
-      expect(within(dialog).getByText(/Spool #19.*used up/)).toBeInTheDocument()
+      expect(within(dialog).getByText('S-19 is used up. It takes the cost and stays archived.')).toBeInTheDocument()
       expect(writes).toEqual([])
     } finally {
       server.events.removeListener('request:start', listen)
@@ -102,6 +102,6 @@ describe('the spools a line may fill (#6707)', () => {
   it('keeps "replaces <cost>/kg" visible for a ticked costed spool', async () => {
     const { user, dialog, list } = await show({ candidates: [open, costed], quantity: 2, onChange: vi.fn() })
     await user.click(await within(list).findByRole('checkbox', { name: /S-2\b/ }))
-    expect(within(dialog).getByText(/Spool #2.*replaces 21\.40\/kg/)).toBeInTheDocument()
+    expect(within(dialog).getByText('S-2: the line replaces 21.40/kg.')).toBeInTheDocument()
   })
 })

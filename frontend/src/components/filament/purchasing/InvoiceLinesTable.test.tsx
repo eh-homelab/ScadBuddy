@@ -48,7 +48,7 @@ describe('the invoice lines table', () => {
     expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeInTheDocument()
     expect(within(list).getByRole('checkbox', { name: /S-2\b/ })).toBeChecked()
     expect(within(list).queryByRole('checkbox', { name: /S-3\b/ })).toBeNull()
-    expect(within(screen.getByRole('dialog')).getByText(/Spool #2.*replaces \$9\.00\/kg/)).toBeInTheDocument()
+    expect(within(screen.getByRole('dialog')).getByText('S-2: the line replaces $9.00/kg.')).toBeInTheDocument()
   })
 
   it('marks nothing when no filled spool has a cost', () => {

@@ -224,6 +224,7 @@ describe('the scan page (#7273)', () => {
     await user.type(search, 'Teal')
     const matches = await screen.findByRole('radiogroup', { name: 'Spools' })
     await user.click(await within(matches).findByRole('radio', { name: /Teal/ }))
+    await user.click(await screen.findByRole('button', { name: 'Bind to S-6' }))
     expect(await screen.findByRole('region', { name: 'Spool #6' })).toBeInTheDocument()
     const tag = (await listTags()).find((one) => one.tag_uid === '04102030405060')!
     expect(tag.spool_number).toBe(6)

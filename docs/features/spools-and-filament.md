@@ -461,18 +461,21 @@ keeps its own rules.
 
 - **Bind an unknown tag** (scan page, `scan/NewTag.tsx`). The ranked `TagCandidates` stay on
   top with their reasons. "Pick by hand" is under "Bind to a spool" and replaces the old search
-  box. It has no scan or tag way, because the page itself reads the tag. A pick posts
-  `bind_spool_id`. After a failed bind the alert shows, and a click or Space on the same spool
-  tries again (`HandWay`'s opt-in `pickAgain`).
+  box. It has no scan or tag way, because the page itself reads the tag. A pick only selects the
+  spool (an arrow key picks too). The "Bind to S-n" button under the list posts `bind_spool_id`.
+  It is disabled while a bind runs. After a failed bind the alert names the spool, and the same
+  button tries again. The "This is spool #N" buttons on the ranked candidates stay as they are.
 - **An invoice line's "Fills existing spools"** (`purchasing/SpoolMatchPicker.tsx`). A dialog
   holds "Pick by hand" in its tick mode (`multiple`): only the line's candidates show (`narrow`),
   and at most the line's quantity can be ticked. A used-up spool shows under "Show archived" and
   is never restored: it takes the line's cost and stays archived. Under the list, each ticked
-  spool says "is used up" or "The line replaces <cost>/kg". The chooser drops a ticked spool that
+  spool says "S-n is used up. It takes the cost and stays archived." or "S-n: the line replaces
+  <cost>/kg." The chooser drops a ticked spool that
   is no longer a candidate, and its button counts only candidates.
 - **The Ledger's spool filter** (`pages/filament/LedgerTab.tsx`). A Spool button opens "Pick by
-  hand" in a dialog, with "Show archived", because an archived spool has a ledger. A pick puts
-  `spool=<number>` in the URL. "Clear spool" removes it.
+  hand" in a dialog, with "Show archived", because an archived spool has a ledger. A pick only
+  selects the spool. The "Show S-n's events" button puts `spool=<number>` in the URL and closes
+  the dialog. "Clear spool" removes it.
 
 `ScanField.tsx` (a task's spool field) already opens "Pick by hand" when a scan names no spool
 (#8787). The "From a spool" select in Settings, AMS slots is not changed here: the Printers page

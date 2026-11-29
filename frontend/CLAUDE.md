@@ -339,7 +339,7 @@ same way, `vite.config.ts`).
   phone app first, `identify/PhoneRow.tsx` "Tap on my phone" and "Scan on my phone", or "Pair a
   phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
   every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
-  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow`, `allowArchived` and `multiple` (tick mode; the caller owns `selected`) are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
   an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
   the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a

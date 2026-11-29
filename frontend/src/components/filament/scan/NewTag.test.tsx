@@ -94,36 +94,79 @@ describe('NewTag (#7273)', () => {
     expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toBeInTheDocument()
   })
 
-  it('binds a picked spool through the shared list, and keeps the list after a failed bind (#8756)', async () => {
+  describe('the shared list binds only on "Bind to S-n" (#8756)', () => {
     const uid = '04:01:02:03:04:05:0b'
-    const result = { ...(await postTagRead({ uid, records: [] })), candidates: [{ spool_id: '11111111-1111-4111-8111-111111111111', number: 41, reasons: ['same_material'] }] } as TagReadResult
-    const bodies: Record<string, unknown>[] = []
-    let refuse = true
-    server.use(
-      http.post('*/api/v1/filament/tags/reads', async ({ request }) => {
-        bodies.push((await request.clone().json()) as Record<string, unknown>)
-        if (!refuse) return undefined
-        refuse = false
-        return HttpResponse.json({ type: 'about:blank', title: 'Conflict', status: 409, detail: 'spool is archived' }, { status: 409 })
-      }),
-    )
-    const bound = vi.fn<(next: TagReadResult) => void>()
-    const { user } = renderPage(<NewTag uid={uid} records={[]} result={result} onBound={bound} />)
-    expect(screen.getByRole('heading', { name: 'Is it one of these spools?' })).toBeInTheDocument()
-    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
-    const radios = await within(list).findAllByRole('radio')
-    const first = radios[0]!
-    expect(radios.length).toBeGreaterThan(1)
-    await user.click(first)
-    expect(await screen.findByRole('alert')).toHaveTextContent('spool is archived')
-    expect(bound).not.toHaveBeenCalled()
-    expect(bodies).toHaveLength(1)
-    expect(bodies[0]!.bind_spool_id).toEqual(expect.any(String))
-    expect(within(screen.getByRole('radiogroup', { name: 'Spools' })).getAllByRole('radio').length).toBe(radios.length)
-    await user.click(first)
-    await waitFor(() => expect(bound).toHaveBeenCalledOnce())
-    expect(bodies).toHaveLength(2)
-    expect(bodies[1]!.bind_spool_id).toBe(bodies[0]!.bind_spool_id)
+    const candidate = { spool_id: '11111111-1111-4111-8111-111111111111', number: 41, reasons: ['same_material'] }
+    const read = async () => ({ ...(await postTagRead({ uid, records: [] })), candidates: [candidate] }) as TagReadResult
+
+    it('ArrowDown through the list posts no bind', async () => {
+      const result = await read()
+      const bodies: Record<string, unknown>[] = []
+      server.use(
+        http.post('*/api/v1/filament/tags/reads', async ({ request }) => {
+          bodies.push((await request.clone().json()) as Record<string, unknown>)
+          return undefined
+        }),
+      )
+      const bound = vi.fn<(next: TagReadResult) => void>()
+      const { user } = renderPage(<NewTag uid={uid} records={[]} result={result} onBound={bound} />)
+      const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+      const first = (await within(list).findAllByRole('radio'))[0]!
+      first.focus()
+      // Radix checks the row that took focus only while the arrow key is held.
+      await user.keyboard('{ArrowDown>}')
+      await waitFor(() => expect(screen.getByRole('button', { name: /^Bind to S-\d+$/ })).toBeEnabled())
+      await user.keyboard('{/ArrowDown}')
+      expect(bodies.filter((body) => body.bind_spool_id)).toHaveLength(0)
+      expect(bound).not.toHaveBeenCalled()
+    })
+
+    it('a pick and "Bind to S-n" post once; after a 409 the same button posts again', async () => {
+      const result = await read()
+      const bodies: Record<string, unknown>[] = []
+      let refuse = true
+      server.use(
+        http.post('*/api/v1/filament/tags/reads', async ({ request }) => {
+          bodies.push((await request.clone().json()) as Record<string, unknown>)
+          if (!refuse) return undefined
+          refuse = false
+          return HttpResponse.json({ type: 'about:blank', title: 'Conflict', status: 409, detail: 'spool is archived' }, { status: 409 })
+        }),
+      )
+      const bound = vi.fn<(next: TagReadResult) => void>()
+      const { user } = renderPage(<NewTag uid={uid} records={[]} result={result} onBound={bound} />)
+      expect(screen.getByRole('heading', { name: 'Is it one of these spools?' })).toBeInTheDocument()
+      const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+      const radios = await within(list).findAllByRole('radio')
+      expect(radios.length).toBeGreaterThan(1)
+      await user.click(radios[0]!)
+      expect(bodies).toHaveLength(0)
+      await user.click(await screen.findByRole('button', { name: /^Bind to S-\d+$/ }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('spool is archived')
+      expect(bound).not.toHaveBeenCalled()
+      expect(bodies).toHaveLength(1)
+      expect(bodies[0]!.bind_spool_id).toEqual(expect.any(String))
+      expect(within(screen.getByRole('radiogroup', { name: 'Spools' })).getAllByRole('radio').length).toBe(radios.length)
+      await user.click(screen.getByRole('button', { name: /^Bind to S-\d+$/ }))
+      await waitFor(() => expect(bound).toHaveBeenCalledOnce())
+      expect(bodies).toHaveLength(2)
+      expect(bodies[1]!.bind_spool_id).toBe(bodies[0]!.bind_spool_id)
+    })
+
+    it('names the picked spool on the button and in a failed bind\'s alert', async () => {
+      const result = await read()
+      server.use(
+        http.post('*/api/v1/filament/tags/reads', () => HttpResponse.error()),
+      )
+      const { user } = renderPage(<NewTag uid={uid} records={[]} result={result} onBound={() => {}} />)
+      const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+      const radios = await within(list).findAllByRole('radio')
+      await user.click(radios[1]!)
+      const button = await screen.findByRole('button', { name: /^Bind to S-\d+$/ })
+      const code = /S-\d+/.exec(button.textContent ?? '')![0]
+      await user.click(button)
+      expect(await screen.findByRole('alert')).toHaveTextContent(`bind the tag to spool ${code}`)
+    })
   })
 
   it('a new tag spool shows the required fields and sends them with the create (#7703)', async () => {

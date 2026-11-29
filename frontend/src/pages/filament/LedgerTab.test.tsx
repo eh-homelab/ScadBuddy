@@ -116,7 +116,7 @@ describe('the Ledger tab', () => {
     expect(screen.getByRole('combobox', { name: 'Kind' })).toHaveTextContent('Dried')
   })
 
-  it('opens the shared spool list from the Spool button; a pick sets spool=<number> and closes it', async () => {
+  it('opens the shared spool list from the Spool button; a pick and "Show S-4\'s events" set spool=<number> and close it', async () => {
     const { user } = renderPage(page())
     await ledger()
     expect(screen.getByRole('button', { name: 'Spool: Any spool' })).toBeInTheDocument()
@@ -124,9 +124,25 @@ describe('the Ledger tab', () => {
     await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(await within(dialog).findByRole('radio', { name: /S-4\b/ }))
+    await user.click(await within(dialog).findByRole('button', { name: "Show S-4's events" }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(search()).toBe('?spool=4')
     expect(await screen.findByRole('button', { name: /Spool: S-4/ })).toBeInTheDocument()
+  })
+
+  it('an arrow key through the list neither closes the dialog nor changes the URL', async () => {
+    const { user } = renderPage(page())
+    await ledger()
+    await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
+    const dialog = await screen.findByRole('dialog')
+    const first = (await within(dialog).findAllByRole('radio'))[0]!
+    first.focus()
+    // Radix checks the row that took focus only while the arrow key is held.
+    await user.keyboard('{ArrowDown>}')
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Show S-\d+'s events$/ })).toBeEnabled())
+    await user.keyboard('{/ArrowDown}')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(search()).toBe('')
   })
 
   it('Clear spool removes spool from the URL', async () => {
@@ -146,6 +162,7 @@ describe('the Ledger tab', () => {
     expect(within(dialog).queryByRole('radio', { name: /S-19\b/ })).toBeNull()
     await user.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
     await user.click(await within(dialog).findByRole('radio', { name: /S-19\b/ }))
+    await user.click(await within(dialog).findByRole('button', { name: "Show S-19's events" }))
     await waitFor(() => expect(search()).toBe('?spool=19'))
   })
 
@@ -166,7 +183,9 @@ describe('the Ledger tab', () => {
     await ledger()
     const button = () => screen.getByRole('button', { name: /^Spool: / })
     await user.click(button())
-    await user.click(await within(await screen.findByRole('dialog')).findByRole('radio', { name: /S-4\b/ }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(await within(dialog).findByRole('radio', { name: /S-4\b/ }))
+    await user.click(within(dialog).getByRole('button', { name: "Show S-4's events" }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     await waitFor(() => expect(button()).toHaveFocus())
     await user.click(button())

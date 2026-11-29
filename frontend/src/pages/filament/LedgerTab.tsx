@@ -9,7 +9,7 @@ import { grams } from '../../components/filament/spoolsQuery'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { HandWay } from '../../components/filament/IdentifySpool'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { spoolCode } from '../../lib/homeReturns'
@@ -99,6 +99,8 @@ export function LedgerTab() {
   const [busy, setBusy] = useState(false)
   const [byNumber, setByNumber] = useState<Map<number, Spool> | null>(null)
   const [choosing, setChoosing] = useState(false)
+  /** The spool the dialog's list has picked. An arrow key picks too, so a pick alone never filters: "Show … events" does. */
+  const [picked, setPicked] = useState<Spool | null>(null)
   const latest = useRef(0)
 
   useEffect(() => {
@@ -192,7 +194,12 @@ export function LedgerTab() {
         <div className="flex flex-col gap-1 text-muted-foreground">
           Spool
           <div className="flex items-center gap-1">
-            <Button type="button" variant="outline" size="sm" aria-label={`Spool: ${spoolName}`} className="h-8 gap-2 text-[13px] font-normal" onClick={() => setChoosing(true)}>
+            <Button type="button" variant="outline" size="sm" className="h-8 gap-2 text-[13px] font-normal" onClick={() => {
+                setPicked(null)
+                setChoosing(true)
+              }}
+            >
+              <span className="sr-only">Spool:</span>{' '}
               {chosenRgba && <RgbaSwatch rgba={chosenRgba} size="sm" />}
               <span>{spoolName}</span>
               {chosenColour && <span className="text-muted-foreground">{chosenColour}</span>}
@@ -256,14 +263,20 @@ export function LedgerTab() {
             <DialogTitle>Filter by spool</DialogTitle>
             <DialogDescription>Pick the spool whose events you want. Turn on Show archived to pick a used-up spool.</DialogDescription>
           </DialogHeader>
-          <HandWay
-            allowArchived
-            onIdentified={(spool) => {
-              if (!spool) return
-              set('spool', String(spool.number))
-              setChoosing(false)
-            }}
-          />
+          <HandWay allowArchived onIdentified={setPicked} />
+          <DialogFooter>
+            <Button
+              type="button"
+              disabled={!picked}
+              onClick={() => {
+                if (!picked) return
+                set('spool', String(picked.number))
+                setChoosing(false)
+              }}
+            >
+              {picked ? `Show ${spoolCode(picked)}'s events` : 'Show the spool’s events'}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
       {unknownSpool && <p className="text-[13px] text-muted-foreground">No spool has the number {spoolNumber}.</p>}

@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import { ApiError } from '../../../api/client'
 import { postTagRead, type DecodedSpool, type NdefRecord, type Spool, type TagReadResult } from '../../../api/filament'
 import { filamentLinks } from '../../../lib/filamentLinks'
+import { spoolCode } from '../../../lib/homeReturns'
 import { DefinedFields } from '../../entities/DefinedFields'
 import { HandWay } from '../IdentifySpool'
 import { RgbaSwatch } from '../RgbaSwatch'
@@ -117,6 +118,8 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
   const headingId = useId()
   const [binding, setBinding] = useState(false)
   const [bindError, setBindError] = useState<string | null>(null)
+  // The spool the shared list has picked. An arrow key picks too, so a pick alone binds nothing: "Bind to S-n" does.
+  const [picked, setPicked] = useState<Spool | null>(null)
   // #7703 and the kept spool of a failed bind (`made`): the next tap binds it, and makes none.
   const { schema, defined, setDefined, fieldErrors, made, busy: making, error: makeError, create: makeAndBind } = useSpoolFromTag(uid, records, result.draft)
   const busy = binding || making
@@ -137,7 +140,7 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
     try {
       onBound(await postTagRead({ uid, tag_type: null, records, bind_spool_id: spool.id }))
     } catch (cause) {
-      setBindError(reasonOf(cause, `ScadBuddy could not bind the tag to spool #${spool.number}. Try again.`))
+      setBindError(`ScadBuddy could not bind the tag to spool ${spoolCode(spool)}. ${reasonOf(cause, 'Try again.')}`)
     } finally {
       setBinding(false)
     }
@@ -171,7 +174,12 @@ export function NewTag({ uid, records, result, onBound, held, onHeld }: NewTagPr
         <h2 id={headingId} className="font-medium">
           Bind to a spool
         </h2>
-        <HandWay pickAgain onIdentified={(spool) => spool && void choose(spool)} />
+        <HandWay onIdentified={setPicked} />
+        {picked && (
+          <Button type="button" className="h-12 text-base" disabled={busy} onClick={() => void choose(picked)}>
+            <LinkIcon /> Bind to {spoolCode(picked)}
+          </Button>
+        )}
       </section>
     </div>
   )
