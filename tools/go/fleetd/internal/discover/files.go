@@ -31,6 +31,7 @@ type File struct {
 	SessionID  string
 	Path       string
 	Abs        string
+	Root       string
 	Transcript bool
 	Live       bool
 	MediaType  string
@@ -187,10 +188,16 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 				continue
 			}
 			path := filepath.Join(dir, "paste-cache", hash+".txt")
-			if st, err := os.Lstat(path); err == nil && st.Mode().IsRegular() && st.Size() <= s.o.FileMax {
-				files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: r.Live,
-					MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+			st, err := os.Lstat(path)
+			if err != nil || !st.Mode().IsRegular() {
+				continue
 			}
+			if st.Size() > s.o.FileMax {
+				s.skip(path, "it is larger than the upload limit")
+				continue
+			}
+			files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: r.Live,
+				MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
 		}
 	}
 	out := Result{Files: files}
@@ -213,16 +220,66 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	return out
 }
 
+// isDir is whether path is a dir and not a symlink.
+func isDir(path string) bool {
+	st, err := os.Lstat(path)
+	return err == nil && st.IsDir()
+}
+
+// tmpOK is whether TmpRoot may be read: a dir, not a symlink, owned by this uid and of mode
+// 0700, so no other local user made it or can write in it. Otherwise it is logged once and
+// no tmp file is scanned.
+func (s *Scanner) tmpOK() bool {
+	if s.o.TmpRoot == "" {
+		return false
+	}
+	st, err := os.Lstat(s.o.TmpRoot)
+	if err != nil {
+		return false
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	switch {
+	case !st.IsDir():
+		s.skip(s.o.TmpRoot, "the tmp root is a symlink or not a dir")
+	case !ok || int(sys.Uid) != os.Getuid():
+		s.skip(s.o.TmpRoot, "the tmp root is not owned by this user")
+	case st.Mode().Perm() != 0o700:
+		s.skip(s.o.TmpRoot, "the tmp root's mode is not 0700")
+	default:
+		return true
+	}
+	return false
+}
+
+// tmpDirs is each wanted session's <slug>/<session> dir under TmpRoot, by session id; a slug
+// or session dir that is a symlink is left out.
+func (s *Scanner) tmpDirs(want func(id string) bool) map[string]string {
+	out := map[string]string{}
+	if !s.tmpOK() {
+		return out
+	}
+	slugs, _ := os.ReadDir(s.o.TmpRoot)
+	for _, slug := range slugs {
+		dir := filepath.Join(s.o.TmpRoot, slug.Name())
+		if !slug.IsDir() || !isDir(dir) {
+			continue
+		}
+		sessions, _ := os.ReadDir(dir)
+		for _, e := range sessions {
+			id := strings.ToLower(e.Name())
+			path := filepath.Join(dir, e.Name())
+			if _, dup := out[id]; dup || !want(id) || !e.IsDir() || !isDir(path) {
+				continue
+			}
+			out[id] = path
+		}
+	}
+	return out
+}
+
 // tmpOf is the session's dir under TmpRoot, or "".
 func (s *Scanner) tmpOf(id string) string {
-	if s.o.TmpRoot == "" {
-		return ""
-	}
-	dirs, _ := filepath.Glob(filepath.Join(s.o.TmpRoot, "*", id))
-	if len(dirs) == 0 {
-		return ""
-	}
-	return dirs[0]
+	return s.tmpDirs(func(got string) bool { return got == id })[id]
 }
 
 // full reads every session under projects/ and keeps the ended ones' rows and files. A
@@ -266,14 +323,10 @@ func (s *Scanner) full() {
 			delete(s.heads, path)
 		}
 	}
-	if s.o.TmpRoot != "" {
-		dirs, _ := filepath.Glob(filepath.Join(s.o.TmpRoot, "*", "*"))
-		for _, d := range dirs {
-			id := strings.ToLower(filepath.Base(d))
-			if p, ok := places[id]; ok && p.tmp == "" {
-				p.tmp = d
-				places[id] = p
-			}
+	for id, d := range s.tmpDirs(func(id string) bool { _, ok := places[id]; return ok }) {
+		if p := places[id]; p.tmp == "" {
+			p.tmp = d
+			places[id] = p
 		}
 	}
 	files := map[string][]File{}
@@ -304,20 +357,25 @@ func (s *Scanner) files(id string, live bool, p place) []File {
 			}
 		}
 	}
-	if p.dir != "" {
-		out = append(out, s.walk(id, live, filepath.Join(p.dir, "uploads", id), "uploads")...)
+	if uploads := filepath.Join(p.dir, "uploads"); p.dir != "" && isDir(uploads) {
+		out = append(out, s.walk(id, live, uploads, filepath.Join(uploads, id), "uploads")...)
 	}
-	if p.tmp != "" {
-		out = append(out, s.walk(id, live, filepath.Join(p.tmp, "scratchpad"), "scratchpad")...)
-		out = append(out, s.walk(id, live, filepath.Join(p.tmp, "tasks"), "tasks")...)
+	if p.tmp != "" && s.tmpOK() && isDir(filepath.Dir(p.tmp)) && isDir(p.tmp) {
+		out = append(out, s.walk(id, live, s.o.TmpRoot, filepath.Join(p.tmp, "scratchpad"), "scratchpad")...)
+		out = append(out, s.walk(id, live, s.o.TmpRoot, filepath.Join(p.tmp, "tasks"), "tasks")...)
 	}
 	return out
 }
 
-// walk is the regular files under root, as <prefix>/<relative path>: no symlink is followed,
-// nothing outside root is read, a name core would refuse and a file past FileMax are skipped.
-func (s *Scanner) walk(id string, live bool, root, prefix string) []File {
+// walk is the regular files under root, as <prefix>/<relative path>: root must be a dir and
+// not a symlink, no symlink under it is followed, nothing outside it is read, and a name core
+// would refuse and a file past FileMax are skipped. base is the checked dir above root from
+// which Open opens each file without following a symlink.
+func (s *Scanner) walk(id string, live bool, base, root, prefix string) []File {
 	var out []File
+	if !isDir(root) {
+		return nil
+	}
 	var visit func(dir, rel string, depth int)
 	visit = func(dir, rel string, depth int) {
 		entries, err := os.ReadDir(dir)
@@ -355,7 +413,7 @@ func (s *Scanner) walk(id string, live bool, root, prefix string) []File {
 					s.skip(path, "its path is too long")
 					continue
 				}
-				out = append(out, File{SessionID: id, Path: p, Abs: path, Live: live, MediaType: mediaTypeOf(name),
+				out = append(out, File{SessionID: id, Path: p, Abs: path, Root: base, Live: live, MediaType: mediaTypeOf(name),
 					Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
 			}
 		}

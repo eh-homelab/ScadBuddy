@@ -107,7 +107,8 @@ fleetd version
    between read the live sessions only). A session whose process has ended is sent as
    `live: false`, with the cwd, version and branch of its transcript's first line that names
    a cwd, once, and again only when it changes; at most 20 such rows a scan, after the live
-   ones. A row core refuses waits `--refresh` before it is tried again. A transcript's
+   ones. Such a row has no git facts (worktree root, HEAD, remote): core keeps the ones a
+   live row sent before, so a session first seen ended never has them. A row core refuses waits `--refresh` before it is tried again. A transcript's
    `{"type":"continued-in","continuedInSessionId":…}` entry, in its last 64 KiB, is sent as
    `continued_in_session_id`.
 5. Beside the scans, when uploads are on (see "Uploads are off by default"), it uploads each
@@ -176,9 +177,17 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
-reads nothing outside the dir, at most 8 levels deep. It skips a file larger than 32 MiB
-(core's limit) and a name with a character core does not keep, and logs each once. An
-empty file is not uploaded.
+reads nothing outside the dir, at most 8 levels deep. A walked dir (`uploads/<session>`,
+`scratchpad`, `tasks`) and each dir above it under `<config dir>/uploads/` or the tmp root
+(`uploads/` itself, `<project slug>`, `<session>`) must be a dir and not a symlink, or it
+is not walked. It reads the tmp root only when the tmp root is a dir (not a symlink) owned
+by fleetd's user and of mode `0700`, as Claude Code makes it. Otherwise it logs that once and
+uploads no scratchpad or task file, because another local user could have made
+`/tmp/claude-<uid>` first. At upload it opens each walked file again from that root, one
+dir at a time with `O_NOFOLLOW`, and reads it only when it is a regular file, so a file or
+dir that became a symlink after the scan is not read. It skips a file larger than 32 MiB
+(core's limit, a paste too) and a name with a character core does not keep, and logs each
+once. An empty file is not uploaded.
 
 ## What it reads
 

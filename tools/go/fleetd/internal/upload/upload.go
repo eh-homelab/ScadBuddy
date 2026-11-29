@@ -278,22 +278,26 @@ func stampOf(st os.FileInfo) stamp {
 	return s
 }
 
-// open is the file and its stat, unless all of it is in core since it last changed.
+// open is the file and its stat, unless all of it is in core since it last changed. It is
+// opened with discover.Open, which follows no symlink under the file's root, and a file that
+// is gone, became a symlink or is no longer regular since the scan is skipped.
 func (u *Uploader) open(f discover.File) (*os.File, stamp, bool, error) {
-	st, err := os.Lstat(f.Abs)
+	h, err := discover.Open(f)
 	if err != nil {
-		return nil, stamp{}, false, nil // gone since the scan
+		if discover.Refused(err) {
+			return nil, stamp{}, false, nil
+		}
+		return nil, stamp{}, false, err
 	}
-	if !st.Mode().IsRegular() {
-		return nil, stamp{}, false, nil
+	st, err := h.Stat()
+	if err != nil {
+		_ = h.Close()
+		return nil, stamp{}, false, err
 	}
 	s := stampOf(st)
 	if d, ok := u.done[key(f.SessionID, f.Path)]; ok && d == s {
+		_ = h.Close()
 		return nil, s, false, nil
-	}
-	h, err := os.Open(f.Abs)
-	if err != nil {
-		return nil, s, false, err
 	}
 	return h, s, true, nil
 }

@@ -14,6 +14,7 @@ func TestTheScansBetweenFullScansReadTheLiveOnes(t *testing.T) {
 	cfg := t.TempDir()
 	proc := t.TempDir()
 	tmp := t.TempDir()
+	privateTmp(t, tmp)
 	write(t, filepath.Join(proc, "100", "stat"), fakeStat(100, "5000"))
 	write(t, filepath.Join(cfg, "sessions", "100.json"),
 		`{"pid":100,"sessionId":"`+sessionLive+`","cwd":"/work/live","procStart":"5000"}`)

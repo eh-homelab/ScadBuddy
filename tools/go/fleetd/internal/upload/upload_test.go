@@ -530,3 +530,40 @@ func TestAFailingEndedFileDoesNotFailThePass(t *testing.T) {
 		t.Fatal("a live file's failure was not answered")
 	}
 }
+
+// A file swapped for a symlink between the scan and the upload, or whose dir under its root
+// was, is not read: the bytes it points at never go up.
+func TestAFileSwappedForASymlinkIsNotSent(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	root, outside := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "id_ed25519")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := file(t, root, "scratchpad/notes.txt", "mine", true, 0)
+	f.Root = root
+	if err := os.Remove(f.Abs); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, f.Abs); err != nil {
+		t.Fatal(err)
+	}
+	_ = u.Pass(context.Background(), []discover.File{f})
+
+	g := file(t, root, "tasks/b1.output", "mine", true, 0)
+	g.Root = root
+	if err := os.RemoveAll(filepath.Join(root, "tasks")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "b1.output"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "tasks")); err != nil {
+		t.Fatal(err)
+	}
+	_ = u.Pass(context.Background(), []discover.File{g})
+	if len(core.states) != 0 || core.puts != 0 {
+		t.Fatalf("sent %v, %d puts", core.states, core.puts)
+	}
+}
