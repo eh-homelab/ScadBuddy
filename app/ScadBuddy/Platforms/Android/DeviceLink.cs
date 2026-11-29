@@ -185,6 +185,8 @@ public sealed class DeviceLink
 				}
 				// Core lists open calls only to a device in front: the beat that puts it in front
 				// reads them, as a subscribed read may have come first and found none (#8624).
+				// With no catchUpNow yet (Socket has not started), no subscribed came yet either:
+				// its read comes after this beat, so the order of Open's two starts does not matter.
 				if (DeviceProtocol.CatchUpAfterBeat(lastAccepted, inFront, (int)answer.StatusCode))
 				{
 					Action? now;
