@@ -47,8 +47,10 @@ public sealed class DeviceLink
 	static readonly TimeSpan TasksEvery = TimeSpan.FromMinutes(5);
 	CancellationTokenSource? link;
 	RunningCall? running;
-	// The open link's catch-up: a call that ends starts it, so a listed call that waited runs next.
+	// The open link's catch-up: a call that ends while a listed call waited starts it, so a listed call that waited runs next.
 	Action? catchUpNow;
+	// Whether a listed call waits for the running one: only then does the call's end read the list.
+	bool listedWaiting;
 	// The calls already run: a call is never run twice, even if its frame comes again, or both
 	// its frame and the open-calls list bring it. The socket gives no replay (its subscribe takes
 	// no "since", and a "check" tells only that a topic changed), so after each "subscribed" for
@@ -212,7 +214,7 @@ public sealed class DeviceLink
 	{
 		// One per link: a read of the open calls left running by a dropped socket still frees it.
 		var catchUp = new CatchUpGate();
-		// A call that ends reads the list again, so the listed calls run one after another.
+		// A call that ends while a listed call waited reads the list again, so the listed calls run one after another.
 		Action again = () => CatchUp(p, catchUp, stop);
 		lock (gate) catchUpNow = again;
 		try { await Dial(p, catchUp, stop); }
@@ -383,7 +385,11 @@ public sealed class DeviceLink
 		lock (gate)
 		{
 			if (seen.Contains(call.Call)) return;
-			if (listed && running is not null) return;
+			if (listed && running is not null)
+			{
+				listedWaiting = true;
+				return;
+			}
 			seen.Enqueue(call.Call);
 			if (seen.Count > 64) seen.Dequeue();
 			if (running is null)
@@ -435,7 +441,8 @@ public sealed class DeviceLink
 		lock (gate)
 		{
 			if (running == run) running = null;
-			next = catchUpNow;
+			next = listedWaiting ? catchUpNow : null;
+			listedWaiting = false;
 		}
 		run.Cancel.Dispose();
 		// A listed call that waited for this one runs now.

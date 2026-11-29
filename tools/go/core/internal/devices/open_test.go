@@ -75,6 +75,8 @@ func TestOpenCallsLeaveEndedAndExpired(t *testing.T) {
 	done := h.start("", d, `{"method":"nfc.read","args":{},"timeout_s":60}`)
 	expectStatus(t, h.post(d, done, "result", `{"outcome":"error","error":"no_tag"}`), 204)
 	short := h.start("", d, `{"method":"code.scan","args":{},"timeout_s":5}`)
+	// A second apart, so the open calls' order (sent_at, then id) does not tie (#8761).
+	h.clock.add(time.Second)
 	long := h.start("", d, `{"method":"camera.capture","args":{},"timeout_s":60}`)
 	expectIDs(t, h.openOf(d), short, long)
 	// Past short's deadline, before any timer or read has ended it.
