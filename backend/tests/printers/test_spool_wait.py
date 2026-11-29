@@ -194,6 +194,27 @@ async def test_no_report_at_all_waits_for_each_sb_spool_unread() -> None:
     assert checked.plan == plan_input.plan
 
 
+async def test_no_report_at_all_keeps_a_tray_slot_and_waits_only_for_the_sb_slot() -> None:
+    """#8932: a first check with no report, on a plan of a tray slot and an SB slot. The
+    tray slot keeps its tray and waits for nothing; only the SB slot waits ``unread``."""
+    tray = tray_spool_id(1, 3)
+    plan_input = LanSpoolsInput(
+        printer=PRINTER,
+        plan=FilamentPlan(
+            slots=[SlotChoice(slot_id=1, spool_id=tray), SlotChoice(slot_id=2, spool_id=12)]
+        ),
+        spools={2: SpoolOption(spool_id=12, material="PLA", sb_number=12)},
+    )
+    activities = _NoReport(
+        LanDeps(printers=cast(PrinterStore, None), settings_store=cast(Any, None))
+    )
+    checked = await ActivityEnvironment().run(activities.lan_spools, plan_input)
+    [tray_slot, sb_slot] = checked.plan.slots
+    assert (tray_slot.slot_id, tray_slot.spool_id) == (1, tray)
+    assert (sb_slot.slot_id, sb_slot.spool_id) == (2, 12)
+    assert [(a.slot_id, a.sb_number, a.unread) for a in checked.awaiting] == [(2, 12, True)]
+
+
 async def test_no_report_at_all_with_a_plan_of_trays_waits_for_nothing() -> None:
     tray = tray_spool_id(0, 0)
     plan_input = LanSpoolsInput(
