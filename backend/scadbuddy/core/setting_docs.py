@@ -242,6 +242,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Bambu Studio colour painting, counted once for every copy of a painted object."
             " At most 50,000,000.",
         ),
+        "read_max_paint_code_digits": SettingDoc(
+            "Painting of one triangle read from a library file (digits)",
+            "Bambu Studio writes a longer code for a triangle painted more finely. A file with"
+            " a longer one is refused, saying so. At most 1,000,000.",
+        ),
         # -- Uploads -------------------------------------------------------------------
         "media_upload_max_bytes": SettingDoc(
             "Largest media upload",

@@ -171,6 +171,7 @@ const MORE_THAN_ZERO = new Set([
   'read_max_visits',
   'read_max_triangles',
   'read_max_paint_digits',
+  'read_max_paint_code_digits',
 ])
 
 function envName(name: string): string {
