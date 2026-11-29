@@ -61,22 +61,24 @@ def lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 
 @pytest.mark.usefixtures("clock")
 @pytest.mark.parametrize(
-    ("reason", "value", "key", "caller"),
+    ("reason", "made", "key", "caller"),
     [
-        ("not_anonymous", header(), KEY, Service("projects", frozenset())),
-        ("no_key", header(), None, ANONYMOUS),
+        ("not_anonymous", {}, KEY, Service("projects", frozenset())),
+        ("no_key", {}, None, ANONYMOUS),
         ("malformed", "a.b.c.d", KEY, ANONYMOUS),
-        ("other_task", header(task="5d0c7e2a-1b3f-4a6e-9c8d-7e6f5a4b3c2d"), KEY, ANONYMOUS),
-        ("bad_mac", header(route=ROUTE_PHOTO), KEY, ANONYMOUS),
+        ("other_task", {"task": "5d0c7e2a-1b3f-4a6e-9c8d-7e6f5a4b3c2d"}, KEY, ANONYMOUS),
+        ("bad_mac", {"route": ROUTE_PHOTO}, KEY, ANONYMOUS),
     ],
 )
 def test_a_refusal_logs_the_route_and_the_reason_and_never_the_header(
     caplog: pytest.LogCaptureFixture,
     reason: str,
-    value: str,
+    made: dict[str, str] | str,
     key: bytes | None,
     caller: Service,
 ) -> None:
+    # Minted here, not at collection: the assertion expires 60 s after it is made.
+    value = header(**made) if isinstance(made, dict) else made
     caplog.set_level(logging.DEBUG, logger=LOGGER)
     assert device_answerer(auth(key), caller, value, ROUTE_ANSWER, TASK) is None
     assert lines(caplog) == [f"a device assertion was refused on {ROUTE_ANSWER}: {reason}"]
