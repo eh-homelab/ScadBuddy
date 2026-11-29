@@ -3345,8 +3345,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   would be, and its capture read back (`Payments._take_approval`): by the same sweep after
   its captures (`read_approvals` over `approvals_due`, the open and failed requests
   `APPROVAL_READ_FIRST_MINUTES` after they opened, doubled per read up to a day, for
-  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run, the fewest reads first, then the
-  earliest due; migration
+  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run, the requests never read first, the
+  oldest first, then every other one by its due time, the earliest first, so a read
+  request's wait is bounded, #8992; migration
   `…_payment_approval_reads.sql`), and by the storefront's return page (`/o?token=<PayPal
   order>`, edge `POST /pay/return`, CRUD area `pay-return`, `Payments.settle_return`): only
   a submitted storefront order's request (`storefront_request_by_ref`, checked before any
