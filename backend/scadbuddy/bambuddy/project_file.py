@@ -218,7 +218,9 @@ async def file_into_project(
     instead of a project (#3651), once per (folder, target).
 
     The folder is created and linked if the project has none (:func:`folder_for`). The
-    edit link is noted on a new file only: a reused one already carries it.
+    edit link is noted on a new file, and on a reused one that carries none: an earlier
+    run recorded the upload and stopped before the note, and the retry finds the file
+    reused (#8473). A reused file that carries a link keeps it.
     """
     if project_id is not None:
         folder_id = await folder_for(client, project_id)
@@ -230,10 +232,8 @@ async def file_into_project(
     ensured = await ensure_copy(
         client, store, uploads, meta, settings, target=target, folder_id=folder_id, stem=stem
     )
-    link = (
-        await attach_edit_link(client, ensured.library_file_id, meta, settings)
-        if ensured.created
-        else None
+    link = await attach_edit_link(
+        client, ensured.library_file_id, meta, settings, if_missing=not ensured.created
     )
     return ProjectFile(
         project_id=project_id,
