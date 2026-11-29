@@ -26,6 +26,7 @@ import logging
 import shutil
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -56,8 +57,13 @@ KEEP_NEWEST: Final = 5
 #: The bundle's assets directory and the Vite manifest the storefront closure is read from.
 ASSETS_DIR: Final = "assets"
 MANIFEST: Final = Path(".vite") / "manifest.json"
-#: How often a pod reads the build list again for a name none of its known builds has.
-LIST_EVERY_S: Final = 10.0
+#: The least time between two reads of the build list. A pod reads the list again when it
+#: gets an asset name that none of its known builds has, so a build that another pod
+#: published after the last read is found within this time (#8817). The floor is short
+#: because the read is one small index query (`RETENTION` and `KEEP_NEWEST` keep few
+#: rows). It is still a floor: a stream of guessed names costs a pod at most one read per
+#: floor, not one per request.
+LIST_EVERY_S: Final = 1.0
 
 
 @dataclass(frozen=True)
@@ -149,9 +155,12 @@ class SharedAssets:
     none, it finds only this pod's own files. Each other build's blob is unpacked once
     into ``cache_dir/<key>`` (on the API's data volume, which the replicas share)."""
 
-    def __init__(self, bundle: Path, cache_dir: Path) -> None:
+    def __init__(
+        self, bundle: Path, cache_dir: Path, *, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.bundle = bundle
         self.cache_dir = cache_dir
+        self._clock = clock
         self.own = build_of(bundle)
         self._content: ContentStore | None = None
         self._builds: dict[str, Build] = {}
@@ -211,9 +220,9 @@ class SharedAssets:
         if content is None:
             return False
         async with self._list_lock:
-            if time.monotonic() - self._listed_at < LIST_EVERY_S:
+            if self._clock() - self._listed_at < LIST_EVERY_S:
                 return False
-            self._listed_at = time.monotonic()
+            self._listed_at = self._clock()
             try:
                 stats = await asyncio.to_thread(content.index.stats, [KIND], backend=content.name)
             except Exception:
