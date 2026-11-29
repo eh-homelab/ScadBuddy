@@ -319,7 +319,7 @@ func TestARefreshThatFailsRunsAgain(t *testing.T) {
 		t.Fatalf("tries %d, want 3", tries)
 	}
 	if !logs.has("refresh failed; it runs again") || !logs.has("the kinds' tracking and life_basis are refreshed") {
-		t.Fatalf("logs %v", logs.lines)
+		t.Fatalf("logs %v", logs.snapshot())
 	}
 }
 
@@ -335,7 +335,7 @@ func TestARefreshGivesUpAfterItsTries(t *testing.T) {
 		t.Fatalf("tries %d, want %d", tries, refreshTries)
 	}
 	if !logs.has("the kinds' tracking and life_basis were not refreshed") {
-		t.Fatalf("logs %v", logs.lines)
+		t.Fatalf("logs %v", logs.snapshot())
 	}
 }
 
@@ -354,7 +354,7 @@ func TestARefreshCancelledByAStopLogsNothing(t *testing.T) {
 	}
 	// Only the refresh's own lines count: another test's late goroutine can log here too.
 	if logs.has("tracking and life_basis") {
-		t.Fatalf("logs %v", logs.lines)
+		t.Fatalf("logs %v", logs.snapshot())
 	}
 }
 
@@ -385,7 +385,7 @@ func TestARefreshStoppedDuringItsWaitLogsNoFailure(t *testing.T) {
 		t.Fatal("refreshKinds did not stop during its wait")
 	}
 	if tries != 1 || logs.has("were not refreshed") {
-		t.Fatalf("tries %d, logs %v", tries, logs.lines)
+		t.Fatalf("tries %d, logs %v", tries, logs.snapshot())
 	}
 }
 
@@ -398,6 +398,6 @@ func TestARefreshThatCommittedIsLoggedAfterAStop(t *testing.T) {
 		return 1, nil
 	})
 	if !logs.has("the kinds' tracking and life_basis are refreshed") {
-		t.Fatalf("logs %v", logs.lines)
+		t.Fatalf("logs %v", logs.snapshot())
 	}
 }

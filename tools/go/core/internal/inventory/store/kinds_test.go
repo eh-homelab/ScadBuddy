@@ -910,10 +910,27 @@ func TestRefreshDerivedWaitsForAKindSave(t *testing.T) {
 		changed, err := RefreshDerived(ctx, pool, k.Cat)
 		refreshed <- result{changed, err}
 	}()
-	select {
-	case r := <-refreshed:
-		t.Fatalf("the refresh did not wait for the tree lock: %d %v", r.changed, r.err)
-	case <-time.After(200 * time.Millisecond):
+	// The refresh waits on the tree lock: pg_locks shows an advisory lock it has asked for and
+	// not been granted. That holds however slow the machine is (#8785).
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		select {
+		case r := <-refreshed:
+			t.Fatalf("the refresh did not wait for the tree lock: %d %v", r.changed, r.err)
+		default:
+		}
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks
+			WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))`).
+			Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the refresh never waited on an advisory lock")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if err := save.Commit(ctx); err != nil {
 		t.Fatal(err)
