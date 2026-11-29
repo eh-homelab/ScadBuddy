@@ -95,10 +95,15 @@ type Swept struct {
 //
 // lockCalls picks at most $2 calls that ended before $1 (or are still open with a deadline
 // before $1) and locks them. A call another transaction holds locked (one being ended now) is
-// skipped: the next sweep takes it.
-const lockCalls = `SELECT coalesce(array_agg(id::text), '{}') FROM (SELECT id FROM device_calls
-	WHERE (ended_at IS NOT NULL AND ended_at < $1) OR (outcome IS NULL AND deadline < $1)
-	ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED) old`
+// skipped: the next sweep takes it. Each half reads its own partial index (device_calls_ended,
+// device_calls_open) oldest first; a row both halves lock but the last LIMIT drops stays locked
+// only until the batch commits.
+const lockCalls = `WITH ended AS (SELECT id FROM device_calls WHERE ended_at IS NOT NULL AND ended_at < $1
+	ORDER BY ended_at LIMIT $2 FOR UPDATE SKIP LOCKED),
+lost AS (SELECT id FROM device_calls WHERE outcome IS NULL AND deadline < $1
+	ORDER BY deadline LIMIT $2 FOR UPDATE SKIP LOCKED)
+SELECT coalesce(array_agg(id::text), '{}') FROM
+	(SELECT id FROM ended UNION SELECT id FROM lost LIMIT $2) old`
 
 // lockReads then locks those calls' reads, in full, before the sweep writes a hold or a tag
 // read: a consumer takes FOR SHARE on the read before it writes those rows, so both lock in the

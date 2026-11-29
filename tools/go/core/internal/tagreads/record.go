@@ -333,18 +333,15 @@ func insertRead(ctx context.Context, tx pgx.Tx, row historyRow) (string, error) 
 			return "", err
 		}
 	}
-	if deviceBlob != nil {
-		if err := nameBlob(ctx, tx, id, deviceBlob); err != nil {
-			return "", err
-		}
-	}
+	// A new row's device_blob_key is the insert trigger's (filament_tag_reads_device_blob).
 	return id, nil
 }
 
-// nameBlob writes the device read's blob key, which the row holds, in its device_blob_key when
-// that is empty, so the key stays after the sweep deletes the device_reads row (the keep
-// trigger allows that one fill). Before the API has applied the migration that adds the
-// column, it writes nothing: the sweep fills it later.
+// nameBlob writes the device read's blob key, which a second post's first row holds, in its
+// device_blob_key when that is empty (a row from before the migration's insert triggers), so
+// the key stays after the sweep deletes the device_reads row (the keep trigger allows that one
+// fill). Before the API has applied the migration that adds the column, it writes nothing: the
+// sweep fills it later.
 func nameBlob(ctx context.Context, tx pgx.Tx, id string, blob any) error {
 	applied, err := devices.MigrationApplied(ctx, tx, devices.RetentionMigration)
 	if err != nil || !applied {

@@ -878,8 +878,8 @@ is in place. A code scan whose read the sweep took first is a 404 `read_not_foun
 row. A tag read in that case writes its history row without a hold of the read's blob, because
 Python has already recorded the read. Neither has a foreign key to `device_reads`: a history row
 keeps its `device_read_id` as a plain record, and names the blob it holds in `device_blob_key`,
-so the held bytes can be found after the read row goes. Core writes it with the row, and leaves
-it null when the sweep took the read first. A row without it gets it once: from the migration
+so the held bytes can be found after the read row goes. The insert trigger below writes it with
+the row, and leaves it null when the sweep took the read first. A row without it gets it once: from the migration
 for the rows before it, from a second post of the same read, or from the sweep. The keep
 trigger `filament_tag_reads_keep` allows that one fill of an empty `device_blob_key`, as it
 allows a tag merge to move `tag_id`; it refuses any other change. The migration also adds two
