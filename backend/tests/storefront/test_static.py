@@ -357,6 +357,19 @@ def test_a_client_scanning_names_gets_only_so_many_asks(
         assert crud_mock["other_build"].call_count == FALLBACK_MISSES
 
 
+def test_a_client_rotating_through_its_ipv6_allocation_shares_one_count() -> None:
+    misses = FallbackMisses()
+    calls = 0
+    for n in range(FALLBACK_MISSES + 3):
+        # A distinct /64 of one /48 each time, as a host rotating addresses would use.
+        address = f"2001:db8:7:{n:x}::1"
+        if misses.allowed(address):
+            calls += 1
+            misses.note(address)
+    assert calls == FALLBACK_MISSES
+    assert misses.allowed("2001:db8:8::1")
+
+
 def test_the_fallback_limit_counts_each_client_and_forgets_after_the_window() -> None:
     now = 0.0
     misses = FallbackMisses(limit=2, max_clients=2, clock=lambda: now)

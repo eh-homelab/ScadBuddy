@@ -225,12 +225,15 @@ class RequestLimit:
 
 
 class FallbackMisses:
-    """#8684: per client (`client_key`), the asks for another build's ``/assets/`` file
-    that the API refused in the last `WINDOW`. A client with `limit` of them gets no more
-    asks until the oldest leaves the window, so scanning distinct names costs the API at
-    most `limit` calls a minute per client, beside `static.MissingNames`, which bounds the
-    calls per name. The table holds at most ``max_clients``; past it, after a sweep of the
-    idle ones, new clients share `OVERFLOW`."""
+    """#8684: per client, the asks for another build's ``/assets/`` file that the API
+    refused in the last `WINDOW`. A client with `limit` of them gets no more asks until the
+    oldest leaves the window, so scanning distinct names costs the API at most `limit`
+    calls a minute per client, beside `static.MissingNames`, which bounds the calls per
+    name. A client is an IPv4 address or a whole IPv6 /48 (`IPV6_ALLOCATION`): a host that
+    rotates through its allocation shares one count. A page's own chunks are never
+    refused, so a /48 of real visitors does not reach it. The table holds at most
+    ``max_clients``; past it, after a sweep of the idle ones, new clients share
+    `OVERFLOW`."""
 
     def __init__(
         self,
@@ -268,6 +271,7 @@ class FallbackMisses:
 
     def _key(self, address: str) -> str:
         key = client_key(address)
+        key = _allocation(key) or key
         if key in self._misses or len(self._misses) < self._max_clients:
             return key
         return OVERFLOW
