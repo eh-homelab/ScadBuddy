@@ -160,4 +160,9 @@ type Stock interface {
 	// units in stock, each at its own cost.
 	EstimateLots(ctx context.Context, q pgx.Tx, item string, qty *big.Rat) (*big.Rat, bool, error)
 	EstimateUnits(ctx context.Context, q pgx.Tx, item string, qty *big.Rat) (*big.Rat, bool, error)
+	// SpoolTypeOf is the spool type of an item and its label grams.
+	SpoolTypeOf(ctx context.Context, tx pgx.Tx, item string) (typeID string, labelG int64, err error)
+	// CreateSpool is spools.py create_on for a unit: its spool and the `created` event.
+	CreateSpool(ctx context.Context, tx pgx.Tx, unit wire.Unit, typeID string, gramsLeft, costPerKg *wire.Decimal,
+		ref wire.SpoolRef, by json.RawMessage) (string, error)
 }

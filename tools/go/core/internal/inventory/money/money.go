@@ -175,6 +175,12 @@ func Allocate(totals []*big.Rat, shipping *big.Rat) ([]*big.Rat, error) {
 	return out, nil
 }
 
+// CostPerKg is invoice_money.py spool_cost_per_kg for one spool: what it cost over its
+// grams in kilograms, at four places. grams must be above 0.
+func CostPerKg(cost *big.Rat, grams int64) *big.Rat {
+	return Quantize(new(big.Rat).Quo(new(big.Rat).Mul(cost, big.NewRat(1000, 1)), big.NewRat(grams, 1)))
+}
+
 // PricePerPack is the price of one pack: lineTotal over qty units, times pack.
 func PricePerPack(lineTotal *big.Rat, qty, pack *big.Rat) *big.Rat {
 	p := new(big.Rat).Quo(lineTotal, qty)

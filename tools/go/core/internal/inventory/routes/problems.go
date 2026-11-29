@@ -22,7 +22,7 @@ import (
 // price_from_invoice (409). K3's invoice codes: invoice_not_found (404); invoice_exists
 // (with existing_invoice_id), invoice_confirmed and import_run_changed (409);
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
-// invoice_out_of_range (422).
+// invoice_out_of_range (422). K3's spool codes: spool_refused and spool_type_refused (409).
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
@@ -36,6 +36,7 @@ var Codes = map[string]int{
 	"wrong_counting": 409, "recost_orders_moved": 409,
 	"supplier_exists": 409, "supplier_archived": 409, "offer_exists": 409, "price_from_invoice": 409,
 	"invoice_exists": 409, "invoice_confirmed": 409, "import_run_changed": 409,
+	"spool_refused": 409, "spool_type_refused": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,

@@ -3,11 +3,14 @@ one transaction, idempotent by state, and refused whole."""
 
 from __future__ import annotations
 
+import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -622,3 +625,123 @@ def test_a_claimed_spools_own_label_weight_sets_its_cost_per_kg(shop: Shop) -> N
     assert claimed.cost_per_kg == D("42.8000")  # 21.40 a spool over 0.5 kg
     others = [r for r in shop.spool_rows(invoice.id) if r["id"] != spool]
     assert [r["cost_per_kg"] for r in others] == [D("21.4000")]
+
+
+#: Go's parity golden (#9006, K3 plan Task 7): what Python's confirm writes for the spools
+#: of a fixture invoice, which Go's `TestTheGoSpoolMatchesThePythonSpool` holds
+#: `filament.receive` to. `UPDATE_GO_SPOOL_GOLDEN=1` rewrites it.
+GO_SPOOL_GOLDEN = (
+    Path(__file__).resolve().parents[3]
+    / "tools/go/core/internal/inventory/store/testdata/confirm_spools.json"
+)
+#: The columns the K3 migration added, which the old schema does not have.
+_K3_COLUMNS = frozenset({"unit_id", "item_id"})
+_BLANKED = frozenset({"id", "seq", "number", "created_at", "updated_at"})
+
+
+def _old_store(shop: Shop) -> bool:
+    with shop.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.tables WHERE table_name = 'filament_invoice_lines'"
+            " AND table_type = 'BASE TABLE'"
+        ).fetchone()
+    return row is not None
+
+
+def _labelled(value: Any, labels: dict[str, str]) -> Any:
+    if isinstance(value, dict):
+        return {k: _labelled(v, labels) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_labelled(v, labels) for v in value]
+    if isinstance(value, str):
+        return labels.get(value, value)
+    return value
+
+
+def _row(row: dict[str, Any], labels: dict[str, str]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in sorted(row.items()):
+        if key in _BLANKED or key in _K3_COLUMNS:
+            continue
+        if (key == "at" or key.endswith("_at")) and value is not None:
+            value = "<time>"
+        out[key] = _labelled(value, labels)
+    return out
+
+
+def _rows(conn: Any, sql: str, *args: Any) -> list[dict[str, Any]]:
+    return [r["row"] for r in conn.execute(sql, args).fetchall()]
+
+
+def test_write_go_spool_golden(shop: Shop) -> None:
+    if not _old_store(shop):
+        pytest.skip(
+            "the K3 migration renamed the tables this store writes; the golden was written"
+            " with the store and schema of main before K3"
+        )
+    type_id = shop.type_id()
+    loose = shop.spools.create(SpoolCreate(material_id=shop.material()), actor="ann").id
+    proposed = shop.type_body(
+        "PLA-NEW",
+        material_id=None,
+        material_name="PLA",
+        brand_name="Golden Brand",
+        rgba="#112233FF",
+        colour_name="Navy",
+        label_weight_g=750,
+    )
+    invoice = shop.draft(
+        [
+            InvoiceLineIn(
+                description="PLA white",
+                quantity=3,
+                unit_price=D(10),
+                line_subtotal=D(30),
+                type_id=type_id,
+                update_spool_ids=[loose],
+            ),
+            InvoiceLineIn(
+                description="PLA navy", quantity=1, unit_price=D(10), proposed_type=proposed
+            ),
+        ]
+    )
+    done, _ = _confirm(shop, invoice)
+    labels = {f"invoice:{invoice.id}": "invoice:<invoice>", str(invoice.id): "<invoice>"}
+    labels |= {str(line.id): f"<line {line.position}>" for line in done.lines}
+    with shop.pool.connection() as conn:
+        for table, kind, key in (
+            ("filament_spool_types", "spool_type", "code"),
+            ("filament_materials", "material", "name"),
+            ("filament_brands", "brand", "name"),
+        ):
+            for row in conn.execute(f"SELECT id::text AS id, {key} AS key FROM {table}"):
+                labels[row["id"]] = f"<{kind} {row['key']}>"
+        spools = _rows(
+            conn,
+            "SELECT to_jsonb(s) AS row FROM filament_spools s JOIN filament_invoice_lines l"
+            " ON l.id = s.invoice_line_id WHERE l.invoice_id = %s ORDER BY s.number",
+            invoice.id,
+        )
+        labels |= {row["id"]: f"<spool {n}>" for n, row in enumerate(spools, start=1)}
+        events = _rows(
+            conn,
+            "SELECT to_jsonb(e) AS row FROM filament_spool_events e"
+            " JOIN filament_spools s ON s.id = e.spool_id"
+            " WHERE e.ref_kind = 'invoice_line' AND s.id = ANY(%s) ORDER BY s.number, e.seq",
+            [UUID(row["id"]) for row in spools],
+        )
+        types = _rows(
+            conn, "SELECT to_jsonb(t) AS row FROM filament_spool_types t WHERE code = 'PLA-NEW'"
+        )
+        brands = _rows(
+            conn, "SELECT to_jsonb(b) AS row FROM filament_brands b WHERE name = 'Golden Brand'"
+        )
+    got = {
+        "spools": [_row(r, labels) for r in spools],
+        "events": [_row(r, labels) for r in events],
+        "spool_types": [_row(r, labels) for r in types],
+        "brands": [_row(r, labels) for r in brands],
+    }
+    if os.environ.get("UPDATE_GO_SPOOL_GOLDEN") == "1":
+        GO_SPOOL_GOLDEN.write_text(json.dumps(got, indent=2, sort_keys=True) + "\n")
+    assert json.loads(GO_SPOOL_GOLDEN.read_text()) == got

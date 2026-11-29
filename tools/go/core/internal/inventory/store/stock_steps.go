@@ -133,7 +133,8 @@ func checkReceiveUnits(in wire.ReceiveUnits) error {
 }
 
 // ReceiveUnits is phase 2 receive_units: count units in_stock, each with a receive move.
-// With no cost_minor their cost is unknown. A blank serial is stored as null.
+// With no cost_minor their cost is unknown. A blank serial is stored as null. Units received
+// on an invoice line (in.Line) have origin invoice_line and the line's id.
 func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveUnits, by json.RawMessage) ([]wire.Unit, error) {
 	if err := checkReceiveUnits(in); err != nil {
 		return nil, err
@@ -150,6 +151,10 @@ func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wir
 	if len(serials) == 0 {
 		serials = make([]string, in.Count)
 	}
+	origin, line := "manual", (*string)(nil)
+	if in.Line != nil {
+		origin, line = "invoice_line", &in.Line.LineID
+	}
 	made := []string{}
 	for _, raw := range serials {
 		var serial *string
@@ -159,9 +164,9 @@ func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wir
 		var id string
 		var at time.Time
 		err := tx.QueryRow(ctx, `INSERT INTO stock_units (item_id, serial, name, location_id, cost_minor, cost_unknown,
-			origin, created_by) VALUES ($1::uuid, $2, $3, $4::uuid, $5::numeric, $6, 'manual', $7::jsonb)
+			origin, invoice_line_id, created_by) VALUES ($1::uuid, $2, $3, $4::uuid, $5::numeric, $6, $7, $8::uuid, $9::jsonb)
 			RETURNING id::text, received_at`,
-			item.ID, serial, in.Name, in.LocationID, arg(unitCost), unknown, string(by)).Scan(&id, &at)
+			item.ID, serial, in.Name, in.LocationID, arg(unitCost), unknown, origin, line, string(by)).Scan(&id, &at)
 		switch {
 		case isCode(err, "23505"):
 			return nil, serialExists(deref(serial))

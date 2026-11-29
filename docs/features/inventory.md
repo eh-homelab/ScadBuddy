@@ -94,7 +94,14 @@ The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
 `step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
 is `handler_not_built`. `unit_installed` stays. Since K3 (#9006) Go makes filament items and
 their offers, so it answers no `filament_item_refused`; Python's routes answer it until K3's
-forwarders replace them.
+forwarders replace them. A filament item's receive step is `filament.receive`
+(`handlers/filament_receive.go`): `receive.units`, then one spool per unit in the same
+transaction, of the item's spool type, at its label grams, with `cost_per_kg` the unit's cost
+over those grams (`store/spools.go` `CreateSpool`, a port of `filament/spools.py`
+`create_on` and its `created` event). `store/spools.go` `AdoptSpool` and
+`store/spool_types.go` `CreateSpoolType` are the other spool writes an invoice confirm
+makes; `TestTheGoSpoolMatchesThePythonSpool` holds them to the rows Python's confirm wrote
+(`store/testdata/confirm_spools.json`).
 
 The public contract only grew (R-K1-6). Kinds and items gain the class keys, `special_type`,
 `steps` and `incomplete_steps`. `tracking`, `life_basis`, `life_hours`, `life_months` and

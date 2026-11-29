@@ -5,6 +5,10 @@
       "consumed_g": 50,
       "received": [
         {
+          "kind_id": "filament",
+          "qty": "1"
+        },
+        {
           "kind_id": "hardware",
           "qty": "2"
         }

@@ -51,9 +51,9 @@ func (r *Registry) For(step Step, id string) (any, error) {
 	return impl, nil
 }
 
-// Default is the full catalog (Builtin) with the handlers K1 builds, writing through st:
-// the defaults of the counted classes and refuse. Every other handler is ErrNotBuilt until
-// its phase builds it (R-K1-7).
+// Default is the full catalog (Builtin) with the handlers that are built, writing through
+// st: the defaults of the counted classes, refuse, and filament.receive (K3). Every other
+// handler is ErrNotBuilt until its phase builds it (R-K1-7).
 func Default(st Stock) *Registry {
 	r := &Registry{Catalog: Builtin()}
 	for id, impl := range map[string]any{
@@ -66,6 +66,7 @@ func Default(st Stock) *Registry {
 		"retire.default":   retireDefault{st},
 		"cost.lot_fifo":    costLotFIFO{st},
 		"cost.unit":        costUnit{st},
+		"filament.receive": filamentReceive{st},
 	} {
 		r.Implement(id, impl)
 	}

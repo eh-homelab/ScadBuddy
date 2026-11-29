@@ -69,6 +69,35 @@ type ReceiveUnits struct {
 	Serials    []string `json:"serials,omitempty"`
 	LocationID *string  `json:"location_id,omitempty"`
 	Name       string   `json:"name,omitempty"`
+	// Line is the invoice line the units are received on (origin invoice_line). Only Go
+	// sets it (an invoice confirm): no body decodes it.
+	Line *LineRef `json:"-"`
+}
+
+// LineRef is an invoice line and its invoice.
+type LineRef struct {
+	InvoiceID string
+	LineID    string
+}
+
+// SpoolRef is what a spool's ledger event names (filament_spool_events): the ref_kind and
+// ref_id of the write that booked it (both empty for none), and the actor text.
+type SpoolRef struct {
+	Kind  string
+	ID    string
+	Actor string
+}
+
+// ActorText is api/filament.py actor for an Actor object: the text a ledger event names
+// the actor by, its principal, else "anonymous".
+func ActorText(by json.RawMessage) string {
+	var a struct {
+		Principal *string `json:"principal"`
+	}
+	if json.Unmarshal(by, &a) == nil && a.Principal != nil && *a.Principal != "" {
+		return *a.Principal
+	}
+	return "anonymous"
 }
 
 // UseInput is models.py UseInput, plus the order and order item an order's take names.
