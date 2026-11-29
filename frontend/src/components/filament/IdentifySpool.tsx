@@ -291,7 +291,7 @@ const productOf = (spool: Spool) => [spool.names?.brand, spool.names?.material, 
  *
  * With `multiple` (#8756) each row is a checkbox and `selected` holds the ticked ids. A row past
  * `max` is off unless ticked. The list calls `multiple.onChange`, never `onIdentified`, and
- * names no spool by itself after a scan.
+ * names no spool by itself after a scan. Then `onIdentified` is not needed.
  */
 export function HandWay({
   onIdentified,
@@ -301,13 +301,15 @@ export function HandWay({
   narrow,
   multiple,
 }: {
-  onIdentified: OnIdentified
   initialSearch?: string
   fromScan?: boolean
   allowArchived?: boolean
   narrow?: (spool: Spool) => boolean
-  multiple?: { selected: readonly string[]; max: number; onChange: (next: string[]) => void }
-}) {
+} & (
+  | { onIdentified: OnIdentified; multiple?: undefined }
+  | { onIdentified?: OnIdentified; multiple: { selected: readonly string[]; max: number; onChange: (next: string[]) => void } }
+)) {
+  const ticks = multiple !== undefined
   const [showArchived, setShowArchived] = useState(false)
   const [loaded, setSpools] = useState<Spool[] | null>(null)
   /** The spools the list may show: the caller's `narrow` of what was read. */
@@ -403,22 +405,22 @@ export function HandWay({
   // A pick that the list read again does not hold (an archived spool, once "Show archived" is
   // off) is cleared. A spool restored since then is in the new list, so its pick stays.
   useEffect(() => {
-    if (multiple || picked === null || spools === null || spools.some((one) => one.id === picked)) return
+    if (ticks || picked === null || spools === null || spools.some((one) => one.id === picked)) return
     setPicked(null)
-    onIdentified(null)
-  }, [spools, picked, onIdentified, multiple])
+    onIdentified?.(null)
+  }, [spools, picked, onIdentified, ticks])
 
   const settled = (spools !== null || error !== null) && properties !== null && typeProperties !== null
   const looking = fromScan && !settled
   useEffect(() => {
     if (decided.current || !settled) return
     decided.current = true
-    if (multiple) return
+    if (ticks) return
     const only = found.length === 1 ? found[0]! : null
     if (!only) return
     setPicked(only.id)
-    onIdentified(only)
-  }, [settled, found, onIdentified, multiple])
+    onIdentified?.(only)
+  }, [settled, found, onIdentified, ticks])
 
   /** After an edit of the box or a filter, the scan names no spool by itself. */
   const edited = () => {
@@ -502,12 +504,15 @@ export function HandWay({
           const spool = spools?.find((one) => one.id === next)
           if (!spool) return
           setPicked(spool.id)
-          onIdentified(spool)
+          onIdentified?.(spool)
         }}
         className={LIST_CLASS}
       >
         {!looking &&
-          found.map((spool) => <SpoolRow key={spool.id} spool={spool} id={`${ids}-${spool.id}`} control={<RadioGroupItem value={spool.id} id={`${ids}-${spool.id}`} />} />)}
+          found.map((spool) => {
+            const id = `${ids}-${spool.id}`
+            return <SpoolRow key={spool.id} spool={spool} id={id} control={<RadioGroupItem value={spool.id} id={id} />} />
+          })}
       </RadioGroup>
       )}
       {pickedSpool && <SpoolDetails spool={pickedSpool} id={`${ids}-details`} open={open} onToggle={() => setOpen(!open)} />}
@@ -539,8 +544,8 @@ function FilterRow<V extends string>({
 const LIST_CLASS = '@container max-h-72 gap-0.5 overflow-y-auto rounded-lg border p-1 sm:max-h-[min(55dvh,36rem)]'
 
 /**
- * One spool of the list: its control (a radio, or a checkbox in a multi list), its colour and its label. Only radios are in the group, so
- * the list is one tab stop. In a list at least 32rem wide (`@lg`) the product, the grams and the
+ * One spool of the list: its control (a radio, or a checkbox in a multi list), its colour and its label. A radio list is one tab stop.
+ * In a tick list, each box is its own tab stop. In a list at least 32rem wide (`@lg`) the product, the grams and the
  * place stand in columns; in a narrower one they share a second line.
  */
 function SpoolRow({ spool, id, control }: { spool: Spool; id: string; control: ReactNode }) {

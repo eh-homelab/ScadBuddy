@@ -1032,7 +1032,7 @@ describe('HandWay with several spools (#8756)', () => {
     const [selected, setSelected] = useState<string[]>(start)
     return (
       <HandWay
-        onIdentified={onIdentified ?? (() => undefined)}
+        onIdentified={onIdentified}
         allowArchived={allowArchived}
         multiple={{
           selected,
