@@ -417,7 +417,10 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
   fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
   The restore and its error text are `frontend/src/lib/spoolRestore.ts` `restoreSpool`, which
-  the print dialog's pickers use too.
+  the print dialog's pickers use too. A restore for a tray (this dialog and `TrayQuestion`)
+  sends `unplaced: true` (#8707): the spool leaves its old place first (a `moved` event to no
+  place), so a dry box that another spool holds now does not refuse it with `box_full`. Its
+  home stays. The slot picker's "Restore and use" is a plain restore, back into the old place.
 
 ### The print dialog's spool pickers (#8703)
 
@@ -554,7 +557,8 @@ A dry box is a place of a dry-storage kind (`dry_storage` on the kind), with cap
 archived, and with no printer (#7167, `backend/scadbuddy/filament/dry_box.py` `BOX`). Capacity
 was only a number before; for a dry box it is now enforced. A box holds one spool. A move into
 a box that holds another spool is a 409 `box_full` naming it (`occupant_id`), and so are a
-bulk create and a bulk restore. A change that makes a place a box while it holds two spools or
+bulk create and a bulk restore (a bulk restore with `unplaced` takes the spool out of its old
+place instead, #8707). A change that makes a place a box while it holds two spools or
 more (its kind, its capacity or its kind's `dry_storage` flag) is a 422 `box_has_many`. A
 place of another kind, or with another capacity, keeps capacity as a number only. A box is a
 place, so its label is the place label, `L-<n>`; the row of every place on the Locations tab

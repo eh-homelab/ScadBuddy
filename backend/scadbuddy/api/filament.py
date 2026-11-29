@@ -2173,16 +2173,23 @@ async def bulk_archive_spools(
         extra="; no tag is bound back",
         refusal=(
             ", but a spool whose place is a dry box that another spool holds is a 409 with "
-            "`code` `box_full` and `occupant_id`, and then none is changed (#7167)."
+            "`code` `box_full` and `occupant_id`, and then none is changed (#7167). With "
+            "`unplaced` (a caller that moves the spools at once, such as a link to a tray), "
+            "each spool restored first leaves its old place (a `moved` event to no place), "
+            "so a full box refuses none; its home stays (#8707)."
         ),
     ),
 )
 async def bulk_restore_spools(
-    filament: FilamentDep, caller: CallerDep, body: m.SpoolIds
+    filament: FilamentDep, caller: CallerDep, body: m.SpoolsRestore
 ) -> m.SpoolsArchived:
     try:
         return await asyncio.to_thread(
-            filament.spools.bulk_archive, body.spool_ids, False, actor=actor(caller)
+            filament.spools.bulk_archive,
+            body.spool_ids,
+            False,
+            actor=actor(caller),
+            unplaced=body.unplaced,
         )
     except BoxFullError as exc:
         raise _refused(exc) from None
