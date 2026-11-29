@@ -3,6 +3,7 @@ package upload
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -442,6 +443,44 @@ func TestUploadsOnAfterATransientErrorThenTrue(t *testing.T) {
 	}
 }
 
+// A request that timed out (http.Client's timeout matches context.DeadlineExceeded) while
+// fleetd's own context is live is transient: it is tried again.
+func TestUploadsOnAfterARequestTimeoutThenTrue(t *testing.T) {
+	logs(t)
+	var calls int
+	timeout := func() (registry.Settings, error) {
+		return registry.Settings{}, fmt.Errorf("GET settings: %w", context.DeadlineExceeded)
+	}
+	if !Enabled(context.Background(), settings(&calls, timeout, on), false, noSleep) {
+		t.Fatal("uploads are off after a request timeout then true")
+	}
+	if calls != 2 {
+		t.Fatalf("calls %d, want 2", calls)
+	}
+}
+
+// A write that timed out is tried again; once fleetd's own context ends, it is not.
+func TestRetryTriesATimedOutCallAgain(t *testing.T) {
+	u := newUploader(newCore())
+	var calls int
+	err := u.retry(context.Background(), func() error {
+		if calls++; calls == 1 {
+			return fmt.Errorf("PUT: %w", context.DeadlineExceeded)
+		}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("err %v, calls %d, want nil after 2", err, calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 0
+	_ = u.retry(ctx, func() error { calls++; return fmt.Errorf("PUT: %w", context.DeadlineExceeded) })
+	if calls != 1 {
+		t.Fatalf("calls %d after fleetd's context ended, want 1", calls)
+	}
+}
+
 // --no-upload forces uploads off and never asks core.
 func TestNoUploadForcesUploadsOff(t *testing.T) {
 	buf := logs(t)
@@ -550,6 +589,19 @@ func TestARefusedEndedFileWaits(t *testing.T) {
 	_ = u.Pass(context.Background(), []discover.File{ended})
 	if core.begins != 2 {
 		t.Fatalf("not tried again after refusedWait: %d", core.begins)
+	}
+}
+
+// A live file core refuses for good (a 4xx that is not 429) does not fail the pass, so
+// Run's pause does not grow for the other sessions.
+func TestARefusedLiveFileDoesNotFailThePass(t *testing.T) {
+	logs(t)
+	core := newCore()
+	core.refuse = map[string]bool{"scratchpad/bad.txt": true}
+	u := newUploader(core)
+	live := file(t, t.TempDir(), "scratchpad/bad.txt", "x", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
+		t.Fatalf("a refused live file failed the pass: %v", err)
 	}
 }
 

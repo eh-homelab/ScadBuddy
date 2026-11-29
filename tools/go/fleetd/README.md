@@ -130,8 +130,9 @@ fleetd version
    is charged only for bytes that are PUT, after core began the upload. A session core has
    no row of yet (404 `unknown-session`) is left for a minute. A failed upload of an ended
    session's file is logged and tried at a next pass, or after 10 minutes when core refused
-   it (a 4xx but a 429); only a live file's failure (or a
-   failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes.
+   it (a 4xx but a 429); only a live file's failure that core did not refuse that way (or a
+   failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes. A refused
+   live file is logged and tried at each pass.
 
 Core's answers:
 

@@ -151,7 +151,7 @@ func Enabled(ctx context.Context, read func(context.Context) (registry.Settings,
 	var s registry.Settings
 	var err error
 	for i := 0; i < settingsAttempts; i++ {
-		if s, err = read(ctx); err == nil || !transient(err) {
+		if s, err = read(ctx); err == nil || !transient(ctx, err) {
 			break
 		}
 		if i < settingsAttempts-1 {
@@ -252,7 +252,9 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 		if err != nil && !errors.Is(err, errAgain) {
 			slog.Warn("fleetd: uploading a session file failed", "session", f.SessionID, "path", f.Path, "err", err)
-			if first == nil && (f.Live || ctx.Err() != nil) {
+			// A live file core refused for good is logged, not the pass's error, so Run's
+			// pause does not grow for every other session.
+			if first == nil && (f.Live && !refused(err) || ctx.Err() != nil) {
 				first = err
 			}
 		}
@@ -493,8 +495,10 @@ func refused(err error) bool {
 }
 
 // transient is a failure worth trying again now: no answer, a 5xx, a 429 or a failed PUT.
-func transient(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+// It is decided by ctx, not by the error's type: http.Client's timeout matches
+// context.DeadlineExceeded too, and that request is worth trying again while ctx is live.
+func transient(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if errors.Is(err, registry.ErrRouteMissing) {
@@ -510,7 +514,7 @@ func transient(err error) bool {
 func (u *Uploader) retry(ctx context.Context, do func() error) error {
 	var err error
 	for i := 0; i < attempts; i++ {
-		if err = do(); err == nil || !transient(err) {
+		if err = do(); err == nil || !transient(ctx, err) {
 			return err
 		}
 		if i < attempts-1 {
