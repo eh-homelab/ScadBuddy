@@ -22,7 +22,7 @@ from scadbuddy.crud.render import BASE, RemoteJobProjection
 from scadbuddy.render.job_models import Job, JobNotFoundError, QueueFullError, StepInfo
 from scadbuddy.render.projection import JobProjection
 from scadbuddy.workflows.models import ACCEPT_ATTEMPTS
-from scadbuddy.workflows.pipelines import PROJECT_TIMEOUT
+from scadbuddy.workflows.pipelines import ACCEPT_RETRY, PROJECT_TIMEOUT
 from tests.crud.crud_support import served_render_jobs
 
 pytestmark = pytest.mark.requires_postgres
@@ -109,18 +109,22 @@ async def _seed(projection: JobProjection, job: Job) -> Job:
 async def _accept_as_the_activity(remote: RemoteJobProjection, job: Job) -> Job:
     """An accept as `render_accept` sends it under `pipelines.ACCEPT_RETRY`: a read
     timeout (``transport``) fails the attempt, and the next attempt sends the accept
-    again, which finds the row by its workflow ids. Only the last attempt's error is
-    raised. On a loaded runner one round trip to the server on this test's loop can
+    again, which finds the row by its workflow ids. Between attempts it waits as
+    `ACCEPT_RETRY` does (1 s, then 2 s). Any other error is raised at once, and so is the
+    last attempt's error. On a loaded runner one round trip to the server on this test's loop can
     pass `ACCEPT_TIMEOUT` before the route's own code runs (#8561: the route's patched
     accept answered 2.6 s after the request, job 140902346012). That timeout is a lost
     answer, and production sends the accept again; a test of a resend does the same, so
     the lost answer is one more resend that must write nothing new."""
+    wait = ACCEPT_RETRY.initial_interval.total_seconds() if ACCEPT_RETRY.initial_interval else 1.0
     for attempt in range(1, ACCEPT_ATTEMPTS + 1):
         try:
             return await _accept(remote, job)
         except CrudUnavailableError as error:
             if error.failure != "transport" or attempt == ACCEPT_ATTEMPTS:
                 raise
+        await asyncio.sleep(wait)
+        wait *= ACCEPT_RETRY.backoff_coefficient
     raise AssertionError("unreachable")
 
 
@@ -313,6 +317,7 @@ async def test_a_database_out_of_reach_at_the_accept_route_passes(
         raise psycopg.OperationalError("connection refused")
 
     monkeypatch.setattr(projection, "accept", unreachable)
+    # Sent as the activity sends it: a loaded runner's lost answer is one more try (#8855).
     with pytest.raises(CrudUnavailableError) as failed:
-        await _accept(jobs, _job())
+        await _accept_as_the_activity(jobs, _job())
     assert failed.value.failure == "database_unavailable" and failed.value.passes
