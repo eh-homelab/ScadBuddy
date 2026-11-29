@@ -315,6 +315,18 @@ public class DeviceProtocolTests
 		Assert.Equal("""{"foreground":false}""", DeviceProtocol.Heartbeat(false));
 	}
 
+	// #8624: core lists open calls only to a device in front, so the beat that puts it in front reads them.
+	[Theory]
+	[InlineData(null, true, 204, true)]
+	[InlineData(false, true, 204, true)]
+	[InlineData(true, true, 204, false)]
+	[InlineData(null, false, 204, false)]
+	[InlineData(true, false, 204, false)]
+	[InlineData(null, true, 500, false)]
+	[InlineData(false, true, 401, false)]
+	public void AForegroundBeatAfterBehindReadsTheOpenCalls(bool? lastAccepted, bool foreground, int status, bool want) =>
+		Assert.Equal(want, DeviceProtocol.CatchUpAfterBeat(lastAccepted, foreground, status));
+
 	// #8263: the catch-up on the calls sent while the socket was down.
 
 	[Fact]

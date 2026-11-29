@@ -127,6 +127,17 @@ public static class DeviceProtocol
 	/// <summary>The heartbeat's body: whether the app is in front, the only time core sends it an NFC call.</summary>
 	public static string Heartbeat(bool foreground) => new JsonObject { ["foreground"] = foreground }.ToJsonString();
 
+	/// <summary>
+	/// Whether a heartbeat's answer starts a read of the open calls. Core lists the open calls
+	/// only to a device in front (front_at, #8624). On a resume the socket's <c>subscribed</c>
+	/// can come before the first foreground heartbeat, and its read then gets an empty list. So
+	/// the first accepted (2xx) foreground beat after none, or after a beat behind, reads again.
+	/// <paramref name="lastAccepted"/> is the foreground value of this link's last accepted beat,
+	/// or null when none was accepted yet.
+	/// </summary>
+	public static bool CatchUpAfterBeat(bool? lastAccepted, bool foreground, int status) =>
+		status is >= 200 and < 300 && foreground && lastAccepted != true;
+
 	static readonly string[] TaskStates = ["open", "answered", "cancelled", "expired"];
 
 	/// <summary>

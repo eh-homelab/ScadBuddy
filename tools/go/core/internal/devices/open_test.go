@@ -113,3 +113,36 @@ func TestOpenCallsRefuseAllButADevice(t *testing.T) {
 		})
 	}
 }
+
+// #8624: open calls follow the call route's online rule, front_at. A device in front reads
+// its open calls. A device behind reads none, though each request moves its last_seen_at.
+func TestOpenCallsOnlyInFront(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	call := h.start("", d, `{"method":"nfc.read","args":{},"timeout_s":60}`)
+	expectIDs(t, h.openOf(d), call)
+	// The app went behind: front_at is null, last_seen_at is fresh.
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":false}`), 204)
+	expect(t, h.count(`SELECT count(*) FROM devices WHERE front_at IS NULL`), 1)
+	expectIDs(t, h.openOf(d))
+	// Back in front: the call is listed again.
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	expectIDs(t, h.openOf(d), call)
+}
+
+// A front_at older than OnlineWindow is behind too, even with a fresh last_seen_at.
+func TestOpenCallsNoneWhenFrontAtIsOld(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	call := h.start("", d, `{"method":"nfc.read","args":{},"timeout_s":120}`)
+	h.clock.add(OnlineWindow - time.Second)
+	expectIDs(t, h.openOf(d), call)
+	h.clock.add(2 * time.Second)
+	// This read moves last_seen_at to now, but front_at stays older than OnlineWindow.
+	expectIDs(t, h.openOf(d))
+	expect(t, h.count(`SELECT count(*) FROM devices WHERE last_seen_at > front_at`), 1)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	expectIDs(t, h.openOf(d), call)
+}

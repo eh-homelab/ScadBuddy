@@ -166,6 +166,8 @@ public sealed class DeviceLink
 
 	async Task Heartbeat(Pairing p, CancellationToken stop)
 	{
+		// The foreground value of this link's last accepted beat (DeviceProtocol.CatchUpAfterBeat).
+		bool? lastAccepted = null;
 		while (!stop.IsCancellationRequested)
 		{
 			CancellationToken woken;
@@ -181,6 +183,15 @@ public sealed class DeviceLink
 					Ended(p, null);
 					return;
 				}
+				// Core lists open calls only to a device in front: the beat that puts it in front
+				// reads them, as a subscribed read may have come first and found none (#8624).
+				if (DeviceProtocol.CatchUpAfterBeat(lastAccepted, inFront, (int)answer.StatusCode))
+				{
+					Action? now;
+					lock (gate) now = catchUpNow;
+					now?.Invoke();
+				}
+				if (answer.IsSuccessStatusCode) lastAccepted = inFront;
 			}
 			catch (Exception) when (!stop.IsCancellationRequested)
 			{
