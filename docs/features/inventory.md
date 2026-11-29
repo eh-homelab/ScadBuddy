@@ -159,7 +159,7 @@ unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).
 
 An offer (`supplier_offers`) is one item at one supplier, with a SKU, a link and a pack size.
 A SKU is unique per supplier and item, not per supplier, so one SKU may cover several items,
-such as a bundle (D13). The supplier is a `filament_suppliers` row until phase 3 renames it.
+such as a bundle (D13). The supplier is a `suppliers` row.
 Offers are for non-filament items only until phase 3 (D12, Ruling 9; `inventory/offers.py:1-5`).
 
 A price point (`offer_price_points`) is a pack price in any ISO currency (R-7067-11, Ruling 11).
