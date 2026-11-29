@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import type { CostEntry, Order, Payment, PaymentRequestView, ProviderConnect, ProviderStatus } from '../../api/types'
+import type { CostEntry, Order, Payment, PaymentRequestView, ProviderConnect, ProviderStatus, WebhookCheck } from '../../api/types'
 import { newId, now, problem, state } from './orders/state'
 import { closeBalance, lock, settleRequest } from './orders/orders'
 
@@ -31,9 +31,17 @@ let kek = true
 export const setMockKek = (present: boolean) => {
   kek = present
 }
+/** #8676: where the mock's shop expects webhooks, and where the provider sends them. */
+const EXPECTED_WEBHOOK = 'https://shop.example/api/v1/payments/webhooks/fake'
+let registeredWebhook: string | null = EXPECTED_WEBHOOK
+/** The webhook URL the mocked provider holds (null: it could not be read). */
+export function setMockRegisteredWebhook(url: string | null): void {
+  registeredWebhook = url
+}
 export function reset(): void {
   kek = true
   FAKE.reports_currency = false
+  registeredWebhook = EXPECTED_WEBHOOK
 }
 
 function statusOf(id: string): ProviderStatus {
@@ -83,6 +91,14 @@ export const handlers = [
     }
     state.providers = state.providers.filter((p) => p.id !== id)
     return new HttpResponse(null, { status: 204 })
+  }),
+  http.get('/api/v1/payments/providers/:id/webhook', ({ request, params }) => {
+    const id = String(params.id)
+    if (!state.providers.some((p) => p.id === id)) return unknown(request, id)
+    const answer: WebhookCheck = registeredWebhook
+      ? { expected_url: EXPECTED_WEBHOOK, registered_url: registeredWebhook, checked: true, matches: registeredWebhook === EXPECTED_WEBHOOK, error: null }
+      : { expected_url: EXPECTED_WEBHOOK, registered_url: null, checked: false, matches: null, error: 'PayPal did not answer' }
+    return HttpResponse.json(answer)
   }),
   http.post('/api/v1/payments/providers/:id/default', ({ request, params }) => {
     const id = String(params.id)

@@ -61,6 +61,11 @@ class FakeProvider:
         #: What ``read_capture`` answers for a ``provider_ref`` (#4959); ``unknown`` when
         #: a test set nothing.
         self.capture_reads: dict[str, ProviderEvent | CaptureState] = {}
+        #: What ``read_approval`` answers for a ``provider_ref`` (#8676): an event, None, or
+        #: an exception it raises; None when a test set nothing.
+        self.approval_reads: dict[str, ProviderEvent | Exception | None] = {}
+        #: The webhook URL ``registered_webhook_url`` answers (#8676).
+        self.webhook_url: str | None = None
 
     async def verify(self, credential: Credential) -> Verified:
         return Verified(account_label=f"Fake account {credential.settings.get('account', '')}")
@@ -92,6 +97,17 @@ class FakeProvider:
         self, credential: Credential, provider_ref: str
     ) -> ProviderEvent | CaptureState:
         return self.capture_reads.get(provider_ref, "unknown")
+
+    async def read_approval(
+        self, credential: Credential, provider_ref: str
+    ) -> ProviderEvent | None:
+        found = self.approval_reads.get(provider_ref)
+        if isinstance(found, Exception):
+            raise found
+        return found
+
+    async def registered_webhook_url(self, credential: Credential) -> str | None:
+        return self.webhook_url
 
     async def parse_webhook(
         self, credential: Credential, headers: Mapping[str, str], body: bytes

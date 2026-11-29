@@ -78,6 +78,8 @@ export function PayPage() {
   const [checkout, setCheckout] = useState<PayCheckout | null | undefined>(token ? undefined : null)
   const [error, setError] = useState<string | null>(null)
   const [approved, setApproved] = useState(false)
+  /** #8676: the shop's own answer after the approval: it captures it, so no webhook is needed. */
+  const [received, setReceived] = useState(false)
   const container = useRef<HTMLDivElement>(null)
   const [canGoBack] = useState(cameFromOrderPage)
 
@@ -89,6 +91,7 @@ export function PayPage() {
     setCheckout(undefined)
     setError(null)
     setApproved(false)
+    setReceived(false)
     store.payCheckout(token).then(
       (found) => live && setCheckout(found),
       (caught: unknown) => {
@@ -114,6 +117,12 @@ export function PayPage() {
           createOrder: () => Promise.resolve(checkout.paypal_order_id),
           onApprove: () => {
             setApproved(true)
+            // The shop reads the approved order and captures it; "received" comes only
+            // from its answer. A failed ask leaves the thanks as it is.
+            store.payReturn(checkout.paypal_order_id).then(
+              (answer) => live && setReceived(answer.status === 'paid'),
+              () => undefined,
+            )
             return Promise.resolve()
           },
           onError: () => setError('PayPal could not take this payment. Try again in a moment.'),
@@ -155,7 +164,7 @@ export function PayPage() {
           <p className="sf-hint">{`For order ${checkout.order_number}`}</p>
           {approved ? (
             <>
-              <p role="status">Thanks. We will confirm your payment shortly.</p>
+              <p role="status">{received ? 'Thank you. Your payment is received.' : 'Thanks. We will confirm your payment shortly.'}</p>
               {canGoBack ? (
                 <button type="button" className="sf-button" onClick={() => navigate(-1)}>
                   Back to your order
