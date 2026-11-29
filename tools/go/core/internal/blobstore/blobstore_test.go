@@ -545,6 +545,9 @@ func (h *harness) post(path, credential string, body any) (int, map[string]any) 
 
 const core = "core:crud.blobs"
 
+// render is the render worker's credential, which begins pieces and outputs only (#8584).
+const render = "render:crud.blobs"
+
 func ask(body []byte) map[string]any {
 	sum := sha256.Sum256(body)
 	return map[string]any{"kind": "tag_dump", "size": len(body), "sha256": hex.EncodeToString(sum[:]),
@@ -617,7 +620,7 @@ func TestAPieceIsCommittedThroughASpooledFile(t *testing.T) {
 		body := bytes.Repeat([]byte(kind+" bytes "), 300_000) // about 3 MiB
 		ticket := ask(body)
 		ticket["kind"] = kind
-		status, upload := h.post("/uploads", core, ticket)
+		status, upload := h.post("/uploads", render, ticket)
 		if status != http.StatusOK {
 			t.Fatal(kind, status, upload)
 		}
@@ -626,7 +629,7 @@ func TestAPieceIsCommittedThroughASpooledFile(t *testing.T) {
 		}
 		sum := sha256.Sum256(body)
 		sha := hex.EncodeToString(sum[:])
-		status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil)
+		status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil)
 		want := map[string]any{"key": kind + "-" + sha, "sha256": sha, "size": float64(len(body))}
 		if status != http.StatusOK || !reflect.DeepEqual(got, want) {
 			t.Fatal(kind, status, got)
@@ -650,12 +653,12 @@ func TestACommitWithNoRoomToSpoolIsBusy(t *testing.T) {
 	body := []byte("the piece")
 	ticket := ask(body)
 	ticket["kind"] = "piece"
-	_, upload := h.post("/uploads", core, ticket)
+	_, upload := h.post("/uploads", render, ticket)
 	if got := put(t, upload, body); got != http.StatusOK {
 		t.Fatal(got)
 	}
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
-	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil)
+	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil)
 	if status != http.StatusServiceUnavailable || got["reason"] != "store_busy" {
 		t.Fatal(status, got)
 	}
@@ -663,7 +666,7 @@ func TestACommitWithNoRoomToSpoolIsBusy(t *testing.T) {
 		t.Fatal("a commit that could not spool removed the staging object")
 	}
 	t.Setenv("TMPDIR", t.TempDir())
-	if status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil); status != http.StatusOK {
+	if status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil); status != http.StatusOK {
 		t.Fatal(status, got)
 	}
 }
@@ -677,12 +680,12 @@ func TestALongerStagingObjectIsRefused(t *testing.T) {
 	body := []byte("the piece asked for")
 	ticket := ask(body)
 	ticket["kind"] = "piece"
-	_, upload := h.post("/uploads", core, ticket)
+	_, upload := h.post("/uploads", render, ticket)
 	h.s3.noChecksum = true
 	if got := put(t, upload, append(append([]byte{}, body...), " and more"...)); got != http.StatusOK {
 		t.Fatal(got)
 	}
-	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", core, nil)
+	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil)
 	if status != http.StatusUnprocessableEntity || got["reason"] != "upload_mismatch" {
 		t.Fatal(status, got)
 	}
@@ -969,12 +972,14 @@ func TestARefusedUpload(t *testing.T) {
 		status     int
 		reason     string
 	}{
-		"no credential":                  {"", ask(body), 401, "no_credential"},
-		"another scope":                  {"fleet:crud.fleet", ask(body), 403, "out_of_scope"},
-		"a kind not listed":              {core, map[string]any{"kind": "font", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
-		"a piece too large":              {core, map[string]any{"kind": "piece", "size": uploadMax + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
-		"a photo, which only Put stores": {core, map[string]any{"kind": "scan_image", "size": 4, "sha256": ask(body)["sha256"], "media_type": "image/jpeg"}, 422, "kind_not_allowed"},
-		"too large":                      {core, map[string]any{"kind": "tag_dump", "size": 64<<10 + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
+		"no credential":                   {"", ask(body), 401, "no_credential"},
+		"another scope":                   {"fleet:crud.fleet", ask(body), 403, "out_of_scope"},
+		"a kind not listed":               {core, map[string]any{"kind": "font", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a piece too large":               {render, map[string]any{"kind": "piece", "size": uploadMax + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
+		"a piece of another caller":       {core, map[string]any{"kind": "piece", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a tag dump of the render worker": {render, ask(body), 422, "kind_not_allowed"},
+		"a photo, which only Put stores":  {core, map[string]any{"kind": "scan_image", "size": 4, "sha256": ask(body)["sha256"], "media_type": "image/jpeg"}, 422, "kind_not_allowed"},
+		"too large":                       {core, map[string]any{"kind": "tag_dump", "size": 64<<10 + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
 	} {
 		status, got := h.post("/uploads", c.credential, c.body)
 		if status != c.status || got["reason"] != c.reason {

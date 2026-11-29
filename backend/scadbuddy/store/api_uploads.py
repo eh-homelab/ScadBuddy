@@ -15,12 +15,12 @@ activities). It is the smallest client that does the job: the worker's own `Crud
 for the two calls to core (its credential, retries and stale-credential refresh) and one
 `httpx` client for the PUT, which carries no credential and no trace header.
 
-`ApiUploadS3Backend` is the S3 backend with this as its upload. A blob core does not take
-(a kind or size past `blobstore.UploadKinds`, an old core, a credential without
+`ApiUploadS3Backend` is the S3 backend with this as its upload. A piece or output core does
+not take (a size past `blobstore.UploadKinds`, an old core, a credential without
 ``crud.blobs`` past the client's budget, a store core calls not configured) goes up with the
 store's keys, as before, logged and marked on its span; so the traces say when the new path
-carries the load. Reads, HEADs and deletes still use the keys: removing them from the render
-pod needs those moved too (#8584).
+carries the load. A blob of another kind goes up with the keys, unmarked. Reads, HEADs and
+deletes still use the keys: removing them from the render pod needs those moved too (#8584).
 """
 
 from __future__ import annotations
@@ -58,7 +58,8 @@ MEDIA_TYPE: Final = "application/octet-stream"
 #: blob goes up with the keys: short, so a render does not wait out a rollout.
 BEGIN_BUDGET: Final = 10.0
 #: A commit may wait 10 s for a slot and 30 s for the object's lock, then 503 store_busy,
-#: which the client retries: its budget leaves room for two such waits.
+#: which the client retries: its budget leaves room for two such waits, on top of one whole
+#: request (`_wait_s`), so a commit whose answer was lost after a long wait is sent again.
 COMMIT_BUDGET: Final = 120.0
 #: The waits between the PUT's tries after a transport failure, a 5xx or a 429.
 PUT_BACKOFF: Final = (0.5, 1.0, 2.0, 4.0)
@@ -84,9 +85,13 @@ class ApiUploadError(Exception):
     which carry a signature."""
 
 
+def _wait_s(size: int) -> float:
+    """A PUT's or a commit's bound in seconds: two minutes, plus a second per MiB."""
+    return 120.0 + size / (1 << 20)
+
+
 def _timeout(size: int) -> httpx.Timeout:
-    """A PUT's or a commit's bound: two minutes, plus a second per MiB."""
-    return httpx.Timeout(120.0 + size / (1 << 20), connect=10.0)
+    return httpx.Timeout(_wait_s(size), connect=10.0)
 
 
 class ApiUploads:
@@ -209,7 +214,7 @@ class ApiUploads:
         response = await self._crud.request(
             "POST",
             f"{BASE}/uploads/{upload_id}/commit",
-            budget=COMMIT_BUDGET,
+            budget=COMMIT_BUDGET + _wait_s(size),
             timeout=_timeout(size),
         )
         committed = response.json()
@@ -257,9 +262,13 @@ class ApiUploadS3Backend(S3ContentBackend):
             digest = await traced_thread(
                 "store.digest", blob_digest, data, attributes={"scadbuddy.blob_kind": kind}
             )
+        if kind not in API_UPLOAD_KINDS:
+            # A kind core never takes goes up with the keys, unmarked: the `store.upload`
+            # spans' path then counts the render's pieces and outputs only.
+            return await super().upload(kind, data, name=name, scope=scope, digest=digest)
         sha256, size = digest
         key = object_key(self.settings.prefix, kind, sha256)
-        if kind in API_UPLOAD_KINDS and await self.exists(key):
+        if await self.exists(key):
             # The store holds these bytes already: no PUT and no commit, as
             # `S3ContentBackend.upload` skips the object (a HEAD, with the keys, as every
             # HEAD of this worker still is).
@@ -276,11 +285,10 @@ class ApiUploadS3Backend(S3ContentBackend):
             except ApiUploadDeclinedError as declined:
                 current.set_attribute("scadbuddy.blob_upload.path", "direct")
                 current.set_attribute("scadbuddy.blob_upload.declined", declined.reason)
-                if kind in API_UPLOAD_KINDS:
-                    logger.warning(
-                        "core took no upload of this blob; storing it with the store's keys",
-                        extra={"kind": kind, "size": size, "reason": declined.reason},
-                    )
+                logger.warning(
+                    "core took no upload of this blob; storing it with the store's keys",
+                    extra={"kind": kind, "size": size, "reason": declined.reason},
+                )
             else:
                 current.set_attribute("scadbuddy.blob_upload.path", "api")
                 return key
