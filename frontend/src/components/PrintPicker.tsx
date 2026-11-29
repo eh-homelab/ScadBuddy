@@ -89,7 +89,7 @@ import { NozzleStep } from './print/NozzleStep'
 import { PartSettingsDisclosure } from './print/PartSettingsDisclosure'
 import { PreviewPane } from './print/PreviewPane'
 import { TrayQuestion } from './print/TrayQuestion'
-import { linkKey, linkOf, useDeclinedTrays } from '../lib/trays'
+import { linkKey, linkOf, spoolIdOf, useDeclinedTrays } from '../lib/trays'
 import { PrintVerdict } from './print/PrintVerdict'
 import { PlatePreviewDialog } from './print/PlatePreviewDialog'
 import { PlatesToPrint } from './print/PlatesToPrint'
@@ -1412,7 +1412,7 @@ export function PrintPicker({
     () =>
       new Set([
         ...(filaments?.spools ?? []).flatMap((spool) => (spool.loaded && spool.sb_spool_id ? [spool.sb_spool_id] : [])),
-        ...(claimed?.links ?? []).map((key) => key.replace(/^spool:/, '')),
+        ...(claimed?.links ?? []).map(spoolIdOf),
       ]),
     [filaments, claimed],
   )

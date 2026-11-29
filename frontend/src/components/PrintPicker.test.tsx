@@ -12,6 +12,7 @@ import { printersState } from '../mocks/features/printers'
 import { HOT_PRINTER, NO_BAMBUDDY, SHELF_NUMBER, hotFilaments, setHotPath } from '../mocks/features/hotPath'
 import { MULTI_PLATE_FILE } from '../mocks/features/library'
 import { startedFresh } from '../mocks/features/printPreview'
+import { spoolId } from '../mocks/features/filament/seed'
 import { H2C_FILE, H2C_FILENAME } from '../mocks/h2c'
 import { addMockOutput, lastArrangeRequest, problem, resetMockState, setMockSettings } from '../mocks/handlers'
 import { emitRealtime } from '../mocks/realtime'
@@ -787,6 +788,50 @@ describe('PrintPicker', () => {
     const saved = remember.mock.calls[0]![1] as { filament_plan: unknown }
     expect(saved.filament_plan).toEqual(expect.arrayContaining([{ slot_id: 1, spool_id: spool }]))
     expect(saved).not.toHaveProperty('ids')
+  })
+
+  it("carries a restored archived spool into its slot on Bambuddy's path, and keeps the other picks (#8703)", async () => {
+    const restored = {
+      spool_id: 19,
+      material: 'PLA',
+      colour: '#1A1A1A',
+      color_name: 'Black',
+      remaining_g: 800,
+      storage_location: null,
+      sb_spool_id: spoolId(19),
+      sb_number: 19,
+    }
+    let restoredYet = false
+    server.use(
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          filaments: {
+            ...choicesView.filaments,
+            spools: [...(choicesView.filaments?.spools ?? []), ...(restoredYet ? [restored] : [])],
+          },
+        }),
+      ),
+    )
+    const listen = ({ request }: { request: Request }) => {
+      if (request.method === 'POST' && new URL(request.url).pathname.endsWith('/bulk-restore')) restoredYet = true
+    }
+    server.events.on('request:start', listen)
+    const { bodies } = watch('POST', '/run')
+    const { user } = renderPicker()
+    await loaded()
+    const slot1 = slot1Radios().checked.value
+    await user.click(screen.getByTestId('change-slot-2'))
+    await user.click(screen.getByTestId('find-spool-2'))
+    await user.click(screen.getByRole('radio', { name: 'QR code' }))
+    await user.type(screen.getByLabelText('Spool code'), 'S-19{Enter}')
+    await user.click(await screen.findByRole('button', { name: 'Restore and use' }))
+    await waitFor(() => expect(within(screen.getByTestId('filament-slot-2')).getByTestId('spool-19')).toBeChecked())
+    await user.click(screen.getByRole('button', { name: /^Print$/ }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).toMatchObject({
+      filament_plan: { slots: expect.arrayContaining([{ slot_id: 1, spool_id: Number(slot1) }, { slot_id: 2, spool_id: 19 }]) },
+    })
   })
 
   /** Slot 1's checked spool, and one that is not. */
