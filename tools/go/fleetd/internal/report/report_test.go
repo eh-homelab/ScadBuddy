@@ -372,3 +372,23 @@ func TestARefusedSessionThatGoesIsForgotten(t *testing.T) {
 		t.Fatalf("the session that came back: %+v", got)
 	}
 }
+
+// Sent names only the sessions core took a row of: a row core refused is not sent.
+func TestSentNamesTheRowsCoreTook(t *testing.T) {
+	reg := &fakeRegistry{sessionErr: []error{nil, &registry.ProblemError{Status: 422}}}
+	r := newReporter(reg, &clock{time.Unix(1_800_000_000, 0)})
+	r.logRefused = func(string, error) {}
+	got := rows("busy", "idle")
+	_ = r.Report(context.Background(), got)
+	if !r.Sent(got[0].SessionID) {
+		t.Error("a row core took is not sent")
+	}
+	if r.Sent(got[1].SessionID) {
+		t.Error("a row core refused is sent")
+	}
+	// A session that leaves the scan stays sent: core keeps its row.
+	_ = r.Report(context.Background(), nil)
+	if !r.Sent(got[0].SessionID) {
+		t.Error("a session that left the scan is no longer sent")
+	}
+}

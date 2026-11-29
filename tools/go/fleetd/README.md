@@ -127,12 +127,17 @@ fleetd version
    is safe. The live sessions' files go first; the ended ones follow at `--backfill-rate`,
    for at most a minute a pass, checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
-   is charged only for bytes that are PUT, after core began the upload. A session core has
-   no row of yet (404 `unknown-session`) is left for a minute. A failed upload of an ended
+   is charged only for bytes that are PUT, after core began the upload. A session's files
+   wait until core took its row in this run (step 3 or 4), unless core already holds a file
+   of the session, so the first backfill sends no upload that core would answer 404
+   `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
+   a minute. Core refuses a file for good with a 4xx that is not a 429 or a 409 `file-busy`.
+   A 409 `file-busy` (core got no row lock or commit slot in time) is transient, as a 5xx and
+   a 429 are: fleetd tries it again at once and at the next pass. A failed upload of an ended
    session's file is logged and tried at a next pass, or after 10 minutes when core refused
-   it (a 4xx but a 429); only a live file's failure that core did not refuse that way (or a
-   failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes. A refused
-   live file is logged and tried at each pass.
+   it for good. A live file core refused for good is logged once and not read again until its
+   size, mtime or inode changes. Only a live file's failure that core did not refuse for good
+   (or a failure of the whole pass) makes the next pass wait, from 5 s up to 5 minutes.
 
 Core's answers:
 

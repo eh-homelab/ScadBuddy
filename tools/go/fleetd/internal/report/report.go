@@ -2,7 +2,8 @@
 // live row again after the refresh interval, so core's last_seen stays fresh. A row of an
 // ended session (#8612) is sent once, and again only when it changes, at most endedPerScan
 // a scan after the live ones, so a machine's history reaches core without a burst. A row
-// core refused with 422, live or ended, is not sent again until it changes.
+// core refused with 422, live or ended, is not sent again until it changes. Sent says which
+// sessions core took a row of in this run, so the uploads wait for a session's row.
 package report
 
 import (
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
@@ -40,7 +42,7 @@ type Result struct {
 	Sessions, Ended, Sent, Failed int
 }
 
-// Reporter remembers what core has. It is not safe for concurrent use.
+// Reporter remembers what core has. It is not safe for concurrent use, but Sent is.
 type Reporter struct {
 	reg     Registry
 	machine discover.Machine
@@ -61,6 +63,18 @@ type Reporter struct {
 	logRefused      func(session string, reason error)
 	// Last is the last Report's counts.
 	Last Result
+
+	// acked is each session core took a row of in this run. It only grows: core keeps a
+	// session's row when the session leaves the scan.
+	ackMu sync.Mutex
+	acked map[string]bool
+}
+
+// Sent is whether core took a row of session in this run. It is safe for concurrent use.
+func (r *Reporter) Sent(session string) bool {
+	r.ackMu.Lock()
+	defer r.ackMu.Unlock()
+	return r.acked[session]
 }
 
 // DefaultEndedPerScan is how many ended sessions' rows one scan sends at most.
@@ -70,6 +84,7 @@ const DefaultEndedPerScan = 20
 func New(reg Registry, machine discover.Machine, refresh time.Duration) *Reporter {
 	return &Reporter{reg: reg, machine: machine, refresh: refresh, now: time.Now, rows: map[string]sent{},
 		failedAt: map[string]time.Time{}, endedPerScan: DefaultEndedPerScan, refused: map[string]refusal{},
+		acked: map[string]bool{},
 		logRouteMissing: func() {
 			slog.Warn("fleetd: core answered 404 with no reason, so it has no registry route yet (an older core during a rollout?); trying again at each scan")
 		},
@@ -164,6 +179,9 @@ func (r *Reporter) Report(ctx context.Context, rows []discover.Row) error {
 		delete(r.failedAt, row.SessionID)
 		r.rows[row.SessionID] = sent{row: row, at: now}
 		delete(r.refused, row.SessionID)
+		r.ackMu.Lock()
+		r.acked[row.SessionID] = true
+		r.ackMu.Unlock()
 	}
 	// A session gone from the scan is forgotten, so it is sent whole if it comes back.
 	for id := range r.rows {
