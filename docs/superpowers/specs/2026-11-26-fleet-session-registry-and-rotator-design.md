@@ -358,8 +358,14 @@ Where the accounts live:
     `--state-dir`, with the pending releases beside it. During a rotation it also keeps the
     successor and the SHA-256 of its login, so a stop between steps resolves at start: the
     file's login says which lease to release.
-  - **409 `lease-stale`** (a lease or use that ended): fleetd stops using it and adopts the dir's
-    login again at the next step (the file is kept), or installs one in a dir with none. 409
+  - **409 `lease-stale`** (a lease or use that ended): fleetd stops using it, keeps its
+    `stored_sha256`, and adopts the row again at the next step (the file is kept), or installs
+    one in a dir with none. Claude Code may have refreshed the dir's login while the use lapsed
+    (core unreachable, or fleetd stopped, for over 15 minutes), and core's adoption matches only
+    the stored refresh token's hash. So fleetd adopts first with the stored hash it kept, then
+    writes the dir's newer login back (`previous_sha256` that hash, or the lease's
+    `lease_epoch`); only on 409 `not-held` does it adopt by the file's own hash. A restart does
+    the same with the state file's `stored_sha256`. 409
     `another-account` or 422 `account-changed` on a write-back (a person's `/login`): it
     releases its lease or use and leaves the login.
   - **A shared use's write-back** names `previous_sha256`, the SHA-256 of the refresh token core

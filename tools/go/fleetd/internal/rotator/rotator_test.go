@@ -76,6 +76,10 @@ type fakeCore struct {
 	withheld map[string]string
 	// raw, when set, is POST /leases's answer as is.
 	raw string
+	// strict: a write-back is checked and stored as core does it. A shared one's previous_sha256
+	// must be the stored login's (else 409 older-login), and the login it takes is then the row's
+	// stored login.
+	strict bool
 }
 
 func newFake(t *testing.T) *fakeCore {
@@ -154,6 +158,17 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		dup := f.events[id]
 		f.events[id] = true
 		_ = json.NewEncoder(w).Encode(map[string]any{"duplicate": dup, "transition": nil, "cooled": []string{}})
+	case f.strict && r.Method == http.MethodPut && strings.HasPrefix(path, "/leases/"):
+		id := strings.TrimPrefix(path, "/leases/")
+		if body["config_dir"] != nil && body["previous_sha256"] != refreshSHA([]byte(f.loginOf(id))) {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"detail": "older login", "reason": "older-login"})
+			return
+		}
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal(b, &raw)
+		f.stored[id] = string(raw["login"])
+		_, _ = fmt.Fprintf(w, `{"credential":{"id":%q,"epoch":3}}`, id)
 	case key == "POST /rotations":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))
@@ -1238,5 +1253,128 @@ func TestResumeAfterAStopMidRotation(t *testing.T) {
 				t.Fatalf("state %+v", got)
 			}
 		})
+	}
+}
+
+// A shared use lapses (core down, or fleetd stopped, for over 15 minutes) while Claude Code
+// refreshes the dir's login, so the refresh token core stores is dead. fleetd adopts the row
+// again by the stored token's SHA-256 (kept across the loss and a restart), then writes the
+// dir's newer login back over it: the live login reaches the pool and the dir holds the row.
+func TestALapsedUseReAdoptsByTheStoredTokenAndWritesTheNewerLoginBack(t *testing.T) {
+	check := func(t *testing.T, e *env) {
+		t.Helper()
+		adopt := e.core.bodies("POST /leases")
+		if len(adopt) == 0 || adopt[0].body["holds_sha256"] != refreshSHA([]byte(newLogin)) {
+			t.Fatalf("adoptions %v", adopt)
+		}
+		wb := e.core.bodies("PUT /leases/new")
+		if len(wb) == 0 {
+			t.Fatalf("no write-back: %v", e.core.keys())
+		}
+		last := wb[len(wb)-1].body
+		if last["previous_sha256"] != refreshSHA([]byte(newLogin)) || last["config_dir"] != e.cfg {
+			t.Errorf("write-back %v", last)
+		}
+		e.core.mu.Lock()
+		stored := e.core.loginOf("new")
+		e.core.mu.Unlock()
+		if stored != newRefreshed {
+			t.Errorf("core stores %s", stored)
+		}
+		st := e.state0()
+		if st.Lease == nil || st.Lease.CredentialID != "new" || !st.Lease.Shared ||
+			st.Lease.StoredSHA != refreshSHA([]byte(newRefreshed)) || st.LostStoredSHA != "" {
+			t.Fatalf("state %+v", st)
+		}
+		if e.login() != newRefreshed {
+			t.Fatalf("file %s", e.login())
+		}
+	}
+	t.Run("lease-stale on the write-back", func(t *testing.T) {
+		e := sharedEnv(t)
+		e.core.strict = true
+		r := e.rotator()
+		e.start(r)
+		e.core.queue("PUT /leases/new", answer{status: 409, reason: "lease-stale"})
+		time.Sleep(10 * time.Millisecond)
+		e.setLogin(newRefreshed)
+		r.Step(context.Background(), e.rows())
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"PUT /leases/new", "POST /leases", "PUT /leases/new"})
+		check(t, e)
+	})
+	t.Run("lease-stale, then a restart", func(t *testing.T) {
+		e := sharedEnv(t)
+		e.core.strict = true
+		r := e.rotator()
+		e.start(r)
+		e.core.queue("PUT /leases/new", answer{status: 409, reason: "lease-stale"})
+		e.core.queue("POST /leases", answer{status: 503})
+		time.Sleep(10 * time.Millisecond)
+		e.setLogin(newRefreshed)
+		r.Step(context.Background(), e.rows())
+		if st := e.state0(); st.Lease != nil || st.LostStoredSHA != refreshSHA([]byte(newLogin)) {
+			t.Fatalf("state after the loss %+v", st)
+		}
+		r.Close()
+		e.core.reset()
+		r = e.rotator()
+		r.Step(context.Background(), e.rows())
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases", "PUT /leases/new"})
+		check(t, e)
+	})
+	t.Run("a restart", func(t *testing.T) {
+		e := sharedEnv(t)
+		e.core.strict = true
+		e.setLogin(newRefreshed)
+		r := e.rotator()
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases", "PUT /leases/new"})
+		check(t, e)
+	})
+	t.Run("the stored token is not held either", func(t *testing.T) {
+		// Another machine wrote the dir's login back already: the adoption by the stored hash is
+		// not-held, and the one by the file's own hash takes the row.
+		e := sharedEnv(t)
+		e.core.strict = true
+		e.core.stored["new"] = newRefreshed
+		e.setLogin(newRefreshed)
+		r := e.rotator()
+		r.Step(context.Background(), e.rows())
+		adopt := e.core.bodies("POST /leases")
+		if len(adopt) != 2 || adopt[0].body["holds_sha256"] != refreshSHA([]byte(newLogin)) ||
+			adopt[1].body["holds_sha256"] != refreshSHA([]byte(newRefreshed)) {
+			t.Fatalf("adoptions %v", adopt)
+		}
+		if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "new" {
+			t.Fatalf("state %+v", st)
+		}
+	})
+}
+
+// Held authentication failures are in the state file: a restart inside AuthCheckMax keeps them,
+// and they are sent once the window ends.
+func TestHeldAuthFailuresSurviveARestart(t *testing.T) {
+	e := sharedEnv(t)
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("POST /leases", answer{status: 503})
+	e.appendRaw(authLine(t, limitUUID, clockStart))
+	r.Step(context.Background(), e.rows())
+	if st := e.state0(); len(st.AuthHeld) != 1 {
+		t.Fatalf("state %+v", st)
+	}
+	r.Close()
+	e.core.reset()
+	e.core.queue("POST /leases", answer{status: 503}, answer{status: 503})
+	e.clock.add(AuthCheckMax)
+	r = e.rotator()
+	r.Step(context.Background(), e.rows())
+	if ev := e.core.bodies("POST /events"); len(ev) != 1 || ev[0].body["entry_uuid"] != limitUUID {
+		t.Fatalf("events %v", e.core.keys())
+	}
+	if st := e.state0(); len(st.AuthHeld) != 0 {
+		t.Fatalf("state %+v", st)
 	}
 }

@@ -46,6 +46,16 @@ type dirState struct {
 	// its login: at start, the file's login says whether the rotation got to the rename.
 	Next      *heldLease `json:"next,omitempty"`
 	NextLogin string     `json:"next_login_sha256,omitempty"`
+	// LostStoredSHA is the stored_sha256 of the lease or shared use the dir held last, kept when
+	// it ended. Claude Code may have refreshed the dir's login since, and then core's stored
+	// refresh token is dead: fleetd adopts the row again by this hash and writes the dir's newer
+	// login back over it.
+	LostStoredSHA string `json:"lost_stored_sha256,omitempty"`
+	// AuthHeld are authentication failures of the dir's current login, held until fleetd has
+	// fetched the pool's login again; AuthSince is the first one's time. They are kept here so a
+	// restart does not drop them.
+	AuthHeld  []EventBody `json:"auth_held,omitempty"`
+	AuthSince time.Time   `json:"auth_since,omitzero"`
 }
 
 // stateKey names a config dir's files: the first 16 hex of the SHA-256 of its path.

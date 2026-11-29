@@ -251,9 +251,15 @@ stored login, the new login is of the same account, ends later, and ends within 
   "rotator routes not on this server yet" once, keeps the registry going, and tries again at
   each scan.
 - **409 `lease-stale`** (on a renew, write-back, release or a rotation's lease): the lease or
-  shared use has ended. fleetd stops using it and never sends that call again. At the next step
-  it adopts the dir's login again when that is the pool's (the file is kept), and installs a
-  login only in a dir with none.
+  shared use has ended. fleetd stops using it and never sends that call again, but keeps its
+  `stored_sha256` (as `lost_stored_sha256`). At the next step it adopts the row again, and the
+  file is kept. A use can lapse (core unreachable, or fleetd stopped, for over 15 minutes) while
+  Claude Code refreshes the dir's login. Then core's stored refresh token is dead, and core's
+  adoption matches only the stored token's hash. So fleetd first adopts with `holds_sha256` set
+  to the stored hash it kept, then writes the dir's newer login back: a shared use names that
+  hash as `previous_sha256`, a lease its `lease_epoch`. Only when core answers 409 `not-held` to
+  that too does fleetd adopt by the file's own hash. A restart does the same with the
+  `stored_sha256` of the use in its state file. fleetd installs a login only in a dir with none.
 - **409 `older-login`** on a shared write-back: another machine refreshed the login. fleetd asks
   core for the stored login and installs it, only while the dir still holds the login fleetd
   read. With `--no-rotate` fleetd installs nothing: it logs this once and keeps the dir's login.
@@ -269,7 +275,10 @@ In `--state-dir` (mode 0700), per config dir, named by the first 16 hex of the S
 the dir's path. No file holds a token or a login.
 
 - `<key>.json` (0600): the dir's lease (`credential_id`, `lease_epoch`, the row's `epoch`,
-  when its login went in, its `accountUuid`). During a rotation it also holds the successor
+  when its login went in, its `accountUuid`, `stored_sha256`). After a lease or use ended, the
+  `stored_sha256` it had (`lost_stored_sha256`), until the dir holds a row again. The
+  authentication failures that wait for the pool's login to be fetched again (`auth_held`,
+  `auth_since`), so a restart does not drop them. During a rotation it also holds the successor
   and the SHA-256 of its login. At start, the file's login says whether a stopped rotation
   got to its rename: then the old lease is released, else the new one.
 - `<key>.pending.json` (0600): the leases whose release failed. fleetd releases them at

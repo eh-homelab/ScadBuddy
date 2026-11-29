@@ -149,8 +149,8 @@ func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopti
 		LeaseEpoch int64           `json:"lease_epoch"`
 		Login      json.RawMessage `json:"login"`
 	}
+	// The answer's mode is not read: lease and shared say the same.
 	var out struct {
-		Mode       *string `json:"mode"`
 		Lease      *part   `json:"lease"`
 		Shared     *part   `json:"shared"`
 		RecoversAt *string `json:"recovers_at"`
