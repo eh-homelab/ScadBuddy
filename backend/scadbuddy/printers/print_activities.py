@@ -90,7 +90,13 @@ from scadbuddy.printers.lan import (
 )
 from scadbuddy.printers.lan_command_models import LanCommandInput, LanCommandReply, tries
 from scadbuddy.printers.lan_commands import refusal
-from scadbuddy.printers.lan_models import LanReport, LanStarted, ProjectFile, busy_with
+from scadbuddy.printers.lan_models import (
+    BUSY_STATES,
+    LanReport,
+    LanStarted,
+    ProjectFile,
+    busy_with,
+)
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.nozzle_mapping import choose_nozzles, read_rack_plan
 from scadbuddy.printers.progress import lan_ended, shows
@@ -412,6 +418,7 @@ class LanActivities:
         the workflow bounds the wait."""
         row, lan = await self._printer(input.printer)
         report: tuple[dict[str, Any], datetime] | None = None
+        printed = False
         if not input.wait:
             try:
                 fresh = await lan.probe(timeout=LAN_PROBE_TIMEOUT)
@@ -424,12 +431,13 @@ class LanActivities:
             if report is None and self.d.reports is not None:
                 report = await asyncio.to_thread(self.d.reports.get, input.printer)
             if report is not None:
+                printed = printed or report[0].get("gcode_state") in BUSY_STATES
                 printer = report_status(row, report, now=datetime.now(UTC))
                 checked = await spools_now(
                     self.d.sb_spools, row, printer, input, describe=not input.wait
                 )
                 if not input.wait or not checked.awaiting:
-                    return checked
+                    return checked.model_copy(update={"printed": printed})
             elif not input.wait:
                 # Nothing read: the start reads the printer again and maps what it can.
                 return LanSpools(plan=input.plan)

@@ -1179,8 +1179,9 @@ class PrintRunWorkflow(_PlateStarts):
     async def _print_lan(
         self, input: PrintRunInput, accepted: Accepted, planned: PlannedRun
     ) -> PrintRun:
-        """A LAN run of several plates or copies (#4541), or of one print planned with
-        ``queue_when_busy`` (#6871). The printer has no queue, and a
+        """A LAN run of several plates or copies (#4541), of one print planned with
+        ``queue_when_busy`` (#6871), or of one print whose plan's ``force_colour_match``
+        is on (#8683, `SPOOL_WAIT_PATCH`). The printer has no queue, and a
         second ``project_file`` replaces the print it runs, so the run is the queue, as
         Bambuddy's is on its path: every plate is sliced first (a slice that fails then
         starts nothing), then each plate's copies start in turn, plate by plate as
@@ -1290,7 +1291,8 @@ class PrintRunWorkflow(_PlateStarts):
             # the rest too, so the waiting copies never read as queued for good.
             return await self._lan_stop(input, accepted, row, row.result or result)
         if len(starts) == 1:
-            # One print, taken here through `BUSY_PATCH`: nothing is left to start.
+            # One print, taken here through `BUSY_PATCH` or `SPOOL_WAIT_PATCH`: nothing is
+            # left to start.
             return row
         later = [
             LanStart(
@@ -1490,6 +1492,11 @@ class LanSequenceWorkflow(_PlateStarts):
         self.clears = 0
         #: What the loop was doing when it stopped, for the reason it records.
         self.step: LanStep = "wait"
+        #: The plate is said clear since the printer's last print ended (#8683): set when
+        #: a wait takes a plate-cleared signal, reset when this run starts a print or when
+        #: a read shows the printer printing again. A read that judges the ended plate
+        #: (`_lan_check` with ``plate_clear``) asks for a clear only while it is false.
+        self.plate_is_clear = False
 
     @workflow.signal(name=PLATE_CLEARED_SIGNAL)
     def plate_cleared(self, starts: int) -> None:
@@ -1517,6 +1524,8 @@ class LanSequenceWorkflow(_PlateStarts):
         printer busy (#8683). The result it returns says neither wait."""
         while True:
             if queued.job is not None:
+                # Another print runs: its plate is not clear once it ends.
+                self.plate_is_clear = False
                 self.step = "wait"
                 await workflow.execute_activity(
                     LAN_WAIT_ACTIVITY,
@@ -1539,6 +1548,7 @@ class LanSequenceWorkflow(_PlateStarts):
                 )
             except TimeoutError:
                 raise _ClearTimeoutError from None
+            self.plate_is_clear = True
             self.step = "start"
             # Read again before the upload: a print started meanwhile is waited out too.
             # The plate was just said clear.
@@ -1564,8 +1574,8 @@ class LanSequenceWorkflow(_PlateStarts):
         names them (``lan_awaiting_spools``). A run that waited reads the printer again,
         as its first check did, and waits it out while it is busy: another run may have
         printed meanwhile, whatever ``lan_queue_when_busy`` says. It asks for a cleared
-        plate there only before the run's first start. The result it returns names no
-        spool."""
+        plate there only while none was said since the printer's last print ended
+        (``plate_is_clear``). The result it returns names no spool."""
         waited = list(result.lan_awaiting_spools)
         while True:
             self.step = "spools"
@@ -1579,13 +1589,18 @@ class LanSequenceWorkflow(_PlateStarts):
             result = result.model_copy(update={"lan_awaiting_spools": waited})
             self.row = await self._lan_update(input, accepted, result)
             self._stop_if_cancelled()
-            await self._lan_spools(planned, plate, input.request.filament_plan, wait=True)
+            loaded = await self._lan_spools(planned, plate, input.request.filament_plan, wait=True)
+            if loaded.printed:
+                # The printer printed while the run waited: a plate said clear before
+                # that print is not clear now.
+                self.plate_is_clear = False
             self.step = "start"
-            # The ended plate is judged only before this run's first start: for a later
-            # one the plate was said clear already, and the printer still reads FINISH
-            # from the print before until the next starts (review of 8819ec6).
+            # The printer still reads FINISH from the print before until the next one
+            # starts, so a plate said clear since it ended is not asked for again.
             busy = await self._lan_check(
-                planned, accepted.run.id, plate_clear=planned.plate_clear and not result.lan
+                planned,
+                accepted.run.id,
+                plate_clear=planned.plate_clear and not self.plate_is_clear,
             )
             if busy is not None:
                 result = await self._wait_busy(
@@ -1647,6 +1662,7 @@ class LanSequenceWorkflow(_PlateStarts):
                             )
                         except TimeoutError:
                             raise _ClearTimeoutError from None
+                        self.plate_is_clear = True
                         # Recorded with the next start, which follows at once.
                         result = result.model_copy(update={"lan_awaiting_clear": False})
                 # A run queued for its spools alone (#8683) has started nothing and waited
@@ -1675,6 +1691,8 @@ class LanSequenceWorkflow(_PlateStarts):
                     plan=mapped,
                 )
                 taken = taken.model_copy(update={"plate_id": plate_id})
+                # This print's plate is not clear once it ends.
+                self.plate_is_clear = False
                 # A queued run's first start (#6871, #8683) names the slice and its file,
                 # as a run that started at once does (`finish_run`): only a queued run's
                 # sequence starts with no print started.

@@ -886,8 +886,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the flag off is refused by side. The run never slices again (the owner's decision of
   2026-11-29 on #8683). A failed read of the trays' SB spools is tried again, then marks
   each SB slot `unread`: the run waits and reads again, and asks no one to load it.
-  The card (`PrintRuns.lan_waiting`) and `queue_place` put such a run after the runs that
-  can print; `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
+  The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
+  `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
+  The sequence asks for a cleared plate only while none was said since the printer's last
+  print ended (`LanSequenceWorkflow.plate_is_clear`); `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
   each with `awaited_since` (the earliest `AwaitedSpool.since`), never an `unread` one.
   A change to what a native run reads must keep `e2e-stack/`'s recorder pass at zero.
   A native file's associations (#6395): `print_library/associations.py` (`RELATIONS`, the

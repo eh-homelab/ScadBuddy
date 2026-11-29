@@ -184,9 +184,11 @@ async def test_lan_waiting_reads_each_printers_oldest_run_with_prints_to_start(
 async def test_a_run_waiting_for_its_spools_never_hides_a_run_that_can_print(
     store: PrintRunStore, jobs: JobProjection
 ) -> None:
-    """#8683: the card shows a printer's oldest run that does not wait for a spool, and a
-    run's place counts no run that does: a run waiting for its spools blocks none behind
-    it. A printer whose every waiting run waits for spools shows the oldest of them."""
+    """#8683: the card shows a printer's oldest run that does not wait for a spool: a run
+    waiting for its spools blocks none behind it. A printer whose every waiting run waits
+    for spools shows the oldest of them. A run's place counts an older run that waits for
+    its spools (review of b51e915): once they are loaded it may go back to the busy queue
+    ahead of the newer run, and the place the newer run recorded stays true."""
     printers = PrinterStore(jobs.pool, KEK)
     one = printers.create(PrinterCreate(serial="01P00A000000001", name="One")).id
     two = printers.create(PrinterCreate(serial="01P00A000000002", name="Two")).id
@@ -215,7 +217,8 @@ async def test_a_run_waiting_for_its_spools_never_hides_a_run_that_can_print(
         one: "ready",
         two: "only-spools",
     }
-    assert await store.queue_place(one, "ready") == 1
+    assert await store.queue_place(one, "ready") == 2
+    assert await store.queue_place(one, "spools") == 1
 
 
 async def test_the_spools_a_waiting_run_names_are_listed_as_awaited(

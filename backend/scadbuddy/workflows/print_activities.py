@@ -83,6 +83,7 @@ from scadbuddy.library.settings_store import PrintSettings, SettingsReader, Stor
 from scadbuddy.print_library.copies import NATIVE_PROJECT_REFUSAL
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.reads import NativeCopies, reads_for
+from scadbuddy.printers import spool_wait
 from scadbuddy.printers.hot_path import hot_path_native, native_backends
 from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.store import PrinterStore
@@ -111,11 +112,6 @@ from scadbuddy.workflows.print_models import (
 from scadbuddy.workflows.printing import CLIENT_ACCEPTING, UNWAITED
 
 logger = logging.getLogger(__name__)
-
-#: The pauses before a native plan reads the SB spools in its trays again, when it names
-#: an SB spool and ``force_colour_match`` is off (#8683): a CRUD call that blinked (a
-#: deploy, a dropped connection) answers on a later try.
-SB_READ_RETRIES = (0.5, 2.0)
 
 #: Seconds ``print_finish`` gives remembering the project, well under its 60 s timeout:
 #: an attempt that timed out would be retried without limit (review #1061).
@@ -542,12 +538,13 @@ class PrintActivities:
         printer_name: str | None,
     ) -> SbSpools | None:
         """``sb``, else, for a plan that names an SB spool (#8683, ``force_colour_match``
-        off), the read tried again after `SB_READ_RETRIES`. A read that still fails is not
+        off), the read tried again after `spool_wait.TRAY_READ_RETRIES`, the pauses a
+        spool wait's read takes too. A read that still fails is not
         "not loaded": it refuses the run with a 503 that says the trays could not be read
         and nothing was sent, so a person can try again."""
         if sb is not None or not any(slot.spool_id > 0 for slot in plan.slots):
             return sb
-        for pause in SB_READ_RETRIES:
+        for pause in spool_wait.TRAY_READ_RETRIES:
             await asyncio.sleep(pause)
             again = await self._sb_spools(prepared)
             if again is not None:

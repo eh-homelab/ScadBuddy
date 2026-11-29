@@ -1159,9 +1159,7 @@ async def test_a_later_plates_spool_wait_asks_for_no_second_clear(
         # The second copy's spool comes out of its tray before the plate is cleared.
         reads.loaded = False
         await sequence.signal(PLATE_CLEARED_SIGNAL, 1)
-        async with asyncio.timeout(60):
-            while not any(update.lan_awaiting_spools for update in fake.updates):
-                await asyncio.sleep(0.1)
+        await _awaiting_spools(fake)
         reads.loaded = True
 
     fake, run = await _run(
@@ -1180,7 +1178,148 @@ async def test_a_later_plates_spool_wait_asks_for_no_second_clear(
     result = run.result
     assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
     assert len(fake_lan.project_files()) == 2
-    assert sum(update.lan_awaiting_clear for update in fake.updates) == 1
+    assert _clear_waits(fake) == 1
+
+
+def _spool_wait(update: PrintRunResult) -> bool:
+    """``update`` is the spool wait's own: it names spools and no busy or clear wait (a
+    busy queue's result may name its spools too)."""
+    return (
+        bool(update.lan_awaiting_spools)
+        and update.lan_queued is None
+        and not update.lan_awaiting_clear
+    )
+
+
+async def _awaiting_spools(fake: NativeFake) -> None:
+    """Until the run has recorded its spool wait."""
+    async with asyncio.timeout(60):
+        while not any(_spool_wait(update) for update in fake.updates):
+            await asyncio.sleep(0.1)
+
+
+def _clear_waits(fake: NativeFake) -> int:
+    """How many waits for a cleared plate the run recorded."""
+    return sum(update.lan_awaiting_clear for update in fake.updates)
+
+
+async def test_a_busy_queue_then_a_spool_wait_asks_for_no_second_clear(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8683 (review of b51e915): a run queued on a busy printer whose spool is in no tray
+    waits for the print to end and one plate-cleared signal, then for its spool. The
+    printer still reads FINISH, but the plate was said clear since that print ended, so
+    the run starts with no second clear."""
+    busy(fake_lan)
+    reads = LoadedLater()
+
+    async def clear_then_load(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _queued(fake)
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        await _awaiting_clear(fake)
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(PLATE_CLEARED_SIGNAL, 0)
+        await _awaiting_spools(fake)
+        reads.loaded = True
+
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        queue_when_busy=True,
+        sb_spools=reads,
+        during=clear_then_load,
+    )
+    assert run.status == "succeeded"
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert len(fake_lan.project_files()) == 1
+    assert _clear_waits(fake) == 1
+
+
+async def test_a_print_during_a_spool_wait_asks_for_a_new_clear(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8683: the plate said clear once, the run waits for its spool. Meanwhile the
+    printer runs another print, which ends: that plate is not clear, so once the spool
+    is loaded the run asks again before it starts."""
+    busy(fake_lan)
+    reads = LoadedLater()
+    seen: dict[str, Any] = {}
+
+    async def clear_print_then_load(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        sequence = client.get_workflow_handle(lan_sequence_id("run-1"))
+        await _queued(fake)
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        await _awaiting_clear(fake)
+        await sequence.signal(PLATE_CLEARED_SIGNAL, 0)
+        await _awaiting_spools(fake)
+        # Another print starts and ends while the run waits for its spool.
+        busy(fake_lan)
+        await asyncio.sleep(1.0)
+        fake_lan.printer.state.update(gcode_state="FINISH")
+        reads.loaded = True
+        await _awaiting_clear(fake, 2)
+        seen["sent_before_clear"] = len(fake_lan.project_files())
+        await sequence.signal(PLATE_CLEARED_SIGNAL, 0)
+
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        queue_when_busy=True,
+        sb_spools=reads,
+        during=clear_print_then_load,
+    )
+    assert seen["sent_before_clear"] == 0
+    assert run.status == "succeeded"
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert len(fake_lan.project_files()) == 1
+    assert _clear_waits(fake) == 2
+
+
+async def test_a_run_queued_for_spools_alone_asks_for_a_clear_once(
+    client: Client, pg_pool: PgPool, fake_lan: FakeLan, registry_native: str
+) -> None:
+    """#8683: a run queued for its spools alone, on a printer that holds an ended print,
+    has had no plate said clear: once the spool is loaded it asks once, and starts on
+    that one signal."""
+    busy(fake_lan, "FINISH")
+    reads = LoadedLater()
+    seen: dict[str, Any] = {}
+
+    async def load_then_clear(client: Client, arg: PrintRunInput, fake: NativeFake) -> None:
+        await _awaiting_spools(fake)
+        reads.loaded = True
+        await _awaiting_clear(fake)
+        seen["sent_before_clear"] = len(fake_lan.project_files())
+        await client.get_workflow_handle(lan_sequence_id("run-1")).signal(PLATE_CLEARED_SIGNAL, 0)
+
+    fake, run = await _run(
+        client,
+        pg_pool,
+        registry_native,
+        blobs=Blobs(),
+        plan=SHELF,
+        reports=FakeReports(fake_lan),
+        plate_clear=True,
+        sb_spools=reads,
+        during=load_then_clear,
+    )
+    assert seen["sent_before_clear"] == 0
+    assert run.status == "succeeded"
+    result = run.result
+    assert result is not None and result.lan_waiting == [] and result.lan_stopped is None
+    assert len(fake_lan.project_files()) == 1
+    assert _clear_waits(fake) == 1
 
 
 async def test_a_run_without_the_setting_never_waits_for_a_clear(

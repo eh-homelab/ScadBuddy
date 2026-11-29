@@ -27,7 +27,6 @@ from scadbuddy.printers import spool_wait
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.spool_wait import spools_now
 from scadbuddy.spools.models import SeenTray
-from scadbuddy.workflows import print_activities as workflow_activities
 from scadbuddy.workflows.print_activities import PrintActivities
 from scadbuddy.workflows.print_models import LanSpoolsInput
 from scadbuddy.workflows.printing import _lan_failed
@@ -196,7 +195,7 @@ class _Plans(PrintActivities):
 async def test_colour_match_off_reads_the_trays_again_then_maps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(workflow_activities, "SB_READ_RETRIES", (0.0, 0.0))
+    monkeypatch.setattr(spool_wait, "TRAY_READ_RETRIES", (0.0, 0.0))
     plans = _Plans(fails=1)
     got = await plans._sb_spools_again(cast(Any, None), _input().plan, None, "H2C")
     assert got == SbSpools() and plans.reads == 2
@@ -206,7 +205,7 @@ async def test_colour_match_off_with_trays_that_cannot_be_read_is_no_not_loaded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A read that keeps failing is a 503 that says so, never "S-12 is not loaded"."""
-    monkeypatch.setattr(workflow_activities, "SB_READ_RETRIES", (0.0, 0.0))
+    monkeypatch.setattr(spool_wait, "TRAY_READ_RETRIES", (0.0, 0.0))
     with pytest.raises(ApiError) as refused:
         await _Plans(fails=99)._sb_spools_again(cast(Any, None), _input().plan, None, "H2C")
     assert refused.value.status == 503

@@ -341,6 +341,9 @@ class LanSpools(BaseModel):
 
     plan: FilamentPlan
     awaiting: list[AwaitedSpool] = Field(default_factory=list)
+    #: A report the wait read showed the printer printing (`lan_models.BUSY_STATES`): a
+    #: plate said clear before the wait is not clear now (#8683).
+    printed: bool = False
 
 
 class SlicedSource(BaseModel):

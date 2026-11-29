@@ -361,7 +361,7 @@ class PrintRunStore:
     async def lan_waiting(self, printers: list[str]) -> dict[str, PrintRun]:
         """Each of ``printers``' oldest succeeded native run with prints still to start,
         neither all started nor stopped (#4942), by printer, in one read: the Prints page
-        card's controls. Oldest, as `queue_place` orders them (#6871): the run told it is
+        card's controls. Oldest, as `queue_place` counts them (#6871): the run told it is
         first in a busy printer's queue is the one whose controls the card shows. A run
         that waits for its spools (#8683, ``lan_awaiting_spools``) comes after every run
         that does not, so it never hides the controls of a run behind it that can print;
@@ -373,9 +373,9 @@ class PrintRunStore:
     async def queue_place(self, printer: str, run_id: str) -> int:
         """Where ``run_id`` stands on ``printer`` (#6871): 1 plus the printer's older
         succeeded native runs with prints still to start, neither all started nor
-        stopped, nor waiting for their spools (#8683: those start when their spools are
-        loaded, whatever their place). A run queued on a busy printer says it, and
-        nothing orders by it."""
+        stopped. A run that waits for its spools counts too (#8683): it may go back to
+        the busy queue once they are loaded, and a place a newer run recorded then stays
+        true. A run queued on a busy printer says it, and nothing orders by it."""
         return await asyncio.to_thread(self._queue_place, printer, run_id)
 
     async def record_lan_stopped(self, run_id: str, stopped: LanStopped) -> PrintRun | None:
@@ -557,8 +557,8 @@ class PrintRunStore:
 
     def _lan_waiting(self, printers: list[str]) -> dict[str, PrintRun]:
         # The predicate is `print_runs_lan_waiting`'s, so the read is that index's. The
-        # order is `_queue_place`'s: oldest first, a run waiting for its spools after the
-        # rest (#8683).
+        # order is oldest first, as `_queue_place` counts, but a run waiting for its spools
+        # comes after the rest (#8683).
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT ON (printer) {_COLUMNS} FROM print_runs"
@@ -579,7 +579,6 @@ class PrintRunStore:
                 " WHERE printer = %s::uuid AND status = 'succeeded'"
                 " AND result->'lan_waiting' <> '[]'::jsonb"
                 " AND result->>'lan_stopped' IS NULL AND id <> %s"
-                f" AND NOT {_AWAITS_SPOOLS}"
                 " AND created_at < COALESCE("
                 "  (SELECT created_at FROM print_runs WHERE id = %s), 'infinity')",
                 (printer, run_id, run_id),
