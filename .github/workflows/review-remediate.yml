@@ -261,7 +261,7 @@ jobs:
           sed 's/^/  /' "$RUNNER_TEMP/allowed.txt"
 
           # A handed-on file that is not allowed is reported and left out.
-          extra="$(cd "$edited" && find . -type f -o -type l | sed 's#^\./##' \
+          extra="$(find "$edited" \( -type f -o -type l \) -printf '%P\n' \
             | grep -vxF -f "$RUNNER_TEMP/allowed.txt" || true)"
           if [ -n "$extra" ]; then
             echo "::warning::Ignored handed-on files that no finding names:"
