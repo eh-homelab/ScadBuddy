@@ -223,12 +223,11 @@ async def get_printer_ams(
     owner = UUID(row.id)
     model = sc.preset_model(row)
     seen = seen_trays(status)
-    saved, places, holders = await asyncio.gather(
+    saved, places, linked = await asyncio.gather(
         asyncio.to_thread(printers.command_data.slot_presets, owner),
         asyncio.to_thread(filament.locations.ams_units, owner),
-        asyncio.to_thread(filament.inventory.trays, owner, seen),
+        asyncio.to_thread(filament.inventory.holders, owner, seen),
     )
-    linked = {(h.ams_id, h.tray_id): h.spool for h in holders.trays if h.spool is not None}
     presets = await asyncio.to_thread(_presets_of, filament, [s.id for s in linked.values()])
     nozzles = {(a, t.id): sc.nozzle_of(status, a, t.id) for a, t in every_tray(status)}
     catalogue = None

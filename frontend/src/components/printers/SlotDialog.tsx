@@ -13,6 +13,7 @@ import type {
   SlotView,
 } from '../../api/types'
 import { spoolCode } from '../../lib/homeReturns'
+import { useLatest } from '../../lib/useLatest'
 import { IdentifySpool } from '../filament/IdentifySpool'
 import { ChoiceSelect, LabeledInput } from '../settings/form'
 import { Said, stopped, usePrinterCommand } from '../settings/usePrinterCommand'
@@ -42,7 +43,7 @@ import { cn } from '@/lib/utils'
  * A named spool's suggested preset comes first. Another row sends its preset id and name with
  * the spool, and "Remember for this spool" (on each time) stores that row as the spool's own
  * preset for the printer's model and nozzle once the configure has answered (`presetMemory.ts`).
- * After an answer, the slot's saved preset follows what was sent, and `onWrote` gets the view with the slot's sent values.
+ * After an answer, the slot's saved preset follows what was sent, and `onWrote` gets the card's newest view with the slot's sent values.
  *
  * A slot with an RFID tag (`rfid`) shows the tag's values and offers no way to set it. A slot
  * whose preset is not its linked spool's (`preset_mismatch`) says so and offers "Use the spool's
@@ -123,8 +124,13 @@ function viewWith(view: AmsView, amsId: number, trayId: number, sent: SlotConfig
                     nozzle_temp_min: sent.nozzle_temp_min,
                     nozzle_temp_max: sent.nozzle_temp_max,
                     saved_preset: saved,
-                    // As the server: the linked spool's preset is set and is not the slot's, and the slot has no tag.
-                    preset_mismatch: !slot.rfid && slot.spool_preset_id ? slot.spool_preset_id !== sent.preset_id : false,
+                    ...(sent.spool_id != null && sent.spool_id !== slot.spool_id
+                      ? // Another spool: the next read says which spool the slot holds and whether its preset matches.
+                        { spool_id: null, spool_number: null, spool_grams_left: null, spool_preset_id: null, preset_mismatch: false }
+                      : {
+                          // As the server: the linked spool's preset is set and is not the slot's, and the slot has no tag.
+                          preset_mismatch: !slot.rfid && slot.spool_preset_id ? slot.spool_preset_id !== sent.preset_id : false,
+                        }),
                   },
             ),
           },
@@ -182,6 +188,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const ids = useId()
   // The card's newest view: the page passes it on each read and each write.
   const { printerId, printerName, unit, view, slot } = target
+  /** The view a write's answer builds on: a read can land while the configure runs. */
+  const latestView = useLatest(view)
   const commands = usePrinterCommand(printerId)
   const [way, setWay] = useState<Way>('spool')
   const [spool, setSpool] = useState<Spool | null>(null)
@@ -212,7 +220,9 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   /** Counts the remembered presets: each one reads the spool's choices again, so its suggestion moves. */
   const [remembered, setRemembered] = useState(0)
   const listed = useChoices(target, everyMaterial || !material ? {} : { material })
-  const forSpool = useChoices(target, spool ? { spool_id: spool.id } : null, remembered)
+  // The spool's material limits its list; its suggestion comes first all the same.
+  const spoolMaterial = spool?.names?.material
+  const forSpool = useChoices(target, spool ? { spool_id: spool.id, ...(spoolMaterial ? { material: spoolMaterial } : {}) } : null, remembered)
   const reason = listed.choices ? listReason(listed.choices) : null
   const advancedOpen = advanced ?? reason !== null
 
@@ -229,7 +239,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const chosenPresetRow = presetRows.find((row) => row.slicer_filament === presetRow) ?? null
   const rememberKey = keyOf(forSpool.choices)
   const offersRemember = way === 'spool' && spool !== null && chosenSpoolRow !== null && !chosenSpoolRow.suggested && rememberKey !== null
-  const slotColour = slot.colour && HEX.test(slot.colour) ? slot.colour : null
+  // An empty slot's tray colour is stale: the preset way asks for one.
+  const slotColour = slot.filled && slot.colour && HEX.test(slot.colour) ? slot.colour : null
   const pickedColour = HEX.test(colour) ? (colour.startsWith('#') ? colour : `#${colour}`).toUpperCase() : null
 
   async function configure(body: SlotConfigureBody, extra: { presetSource?: PresetSource; remember?: { spool: Spool; key: PresetKey; row: SlotPresetChoice } } = {}) {
@@ -266,7 +277,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         warn = true
         text += ` The slot’s saved preset was not changed: ${problem(cause, 'it could not be saved.')}`
       }
-      onWrote(viewWith(view, unit.ams_id, slot.tray_id, sent, saved))
+      onWrote(viewWith(latestView.current, unit.ams_id, slot.tray_id, sent, saved))
       if (extra.remember) {
         const { spool: named, key, row } = extra.remember
         try {

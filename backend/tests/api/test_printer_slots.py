@@ -240,6 +240,26 @@ def test_the_view_names_the_linked_spool_and_a_mismatch(
     )
 
 
+def test_the_view_names_each_linked_spool(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
+    report = tagged(report, 1, tray_color="445566FF", tray_type="PLA", tray_info_idx="GFA00")
+    pid = lan_printer(client, report)
+    named: dict[int, tuple[str, int]] = {}
+    for tray in (0, 1):
+        spool = preset_spool(client, BASIC)
+        linked = client.put(f"{slot(pid, 0, tray)}/spool", json={"spool_id": str(spool)})
+        assert linked.status_code == 200, linked.text
+        named[tray] = (str(spool), linked.json()["number"])
+
+    slots = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"]
+
+    assert {s["tray_id"]: (s["spool_id"], s["spool_number"]) for s in slots[:2]} == named
+    assert [s["spool_preset_id"] for s in slots[:2]] == ["GFA00", "GFA00"]
+    assert all(s["spool_id"] is None for s in slots[2:])
+
+
 def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[PresetChoice]) -> None:
     key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
     report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)

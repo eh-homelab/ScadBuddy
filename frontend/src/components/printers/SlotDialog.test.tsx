@@ -3,9 +3,9 @@ import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from '../../api/client'
 import { setSpoolPresets, type PresetInput } from '../../api/filament'
-import type { AmsView } from '../../api/types'
+import type { AmsView, SlotView } from '../../api/types'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { H2C, H2C_SPOOL_ID, setAmsBusy, setAmsPrinting, setAmsUnconfirmed, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
+import { H2C, H2C_SPOOL_ID, setAmsBusy, setAmsPrinting, setAmsUnconfirmed, setMockAms, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import { mockSettings } from '../../mocks/handlers'
@@ -22,10 +22,11 @@ const MATTE = 'Bambu PLA Matte @BBL H2C'
 const P1S_ROW: PresetInput = { printer_model: 'P1S', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL P1S' }
 
 /** The bodies of the requests that match `method` and end with `suffix`, as they leave. */
-let sent: { method: string; path: string; body: unknown; key: string | null }[]
+let sent: { method: string; path: string; search: URLSearchParams; body: unknown; key: string | null }[]
 const listen = async ({ request }: { request: Request }) => {
   const body = request.method === 'GET' ? null : await request.clone().json().catch(() => null)
-  sent.push({ method: request.method, path: new URL(request.url).pathname, body, key: request.headers.get('Idempotency-Key') })
+  const url = new URL(request.url)
+  sent.push({ method: request.method, path: url.pathname, search: url.searchParams, body, key: request.headers.get('Idempotency-Key') })
 }
 const bodies = (method: string, suffix: string) => sent.filter((one) => one.method === method && one.path.endsWith(suffix)).map((one) => one.body)
 
@@ -430,4 +431,93 @@ it('turns "Set slot" off while a command runs', async () => {
   await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled())
   release()
   await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeEnabled())
+})
+
+/** The H2C's AMS-A as the mock holds it, with `change` made to the slot of `tray`. */
+async function withSlot(tray: number, change: Partial<SlotView>) {
+  const before = await api.printerAms(H2C)
+  const units = before.units.map((unit) =>
+    unit.ams_id !== 0 ? unit : { ...unit, slots: unit.slots.map((one) => (one.tray_id === tray ? { ...one, ...change } : one)) },
+  )
+  setMockAms(H2C, { units, nozzles: before.nozzles })
+}
+
+/** Holds each slots read from now until the returned function runs; a held read then goes on to the mock. */
+function holdReads() {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get('/api/v1/printers/:id/ams', async () => {
+      await held
+    }),
+  )
+  return release
+}
+
+it('asks for a colour on an empty slot with a stale tray colour', async () => {
+  await withSlot(3, { colour: '#123456FF' })
+  const { user, dialog } = await open('AMS-A slot 4')
+  await user.click(within(dialog).getByRole('radio', { name: 'Choose a preset' }))
+  await user.type(within(dialog).getByRole('textbox', { name: 'Colour' }), '#00AE42')
+  await user.click(await within(dialog).findByRole('radio', { name: /^Shop PLA/ }))
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  await waitFor(() => expect(bodies('POST', '/trays/0/3/configure')).toEqual([expect.objectContaining({ colour: '#00AE42' })]))
+})
+
+it('lists only the spool material’s presets, with the suggestion first', async () => {
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+
+  const rows = within(await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })).getAllByRole('radio')
+  expect(rows[0]).toHaveAccessibleName(expect.stringContaining('Suggested'))
+  expect(rows.some((row) => /PETG/.test(row.textContent ?? ''))).toBe(false)
+  const spoolReads = sent.filter((one) => one.method === 'GET' && one.path.endsWith('/trays/0/2/preset-choices') && one.search.has('spool_id'))
+  expect(spoolReads.map((one) => one.search.get('material'))).toContain('PLA')
+})
+
+it('builds the written view on a read that landed while the configure ran', async () => {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.post('/api/v1/printers/:id/trays/:ams/:tray/configure', async () => {
+      await held
+    }),
+  )
+  const { user } = renderPage(<PrintersPage />)
+  const third = await swatch('AMS-A slot 3')
+  const fourth = await swatch('AMS-A slot 4')
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  await pickS3(user, dialog)
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+  await waitFor(() => expect(bodies('POST', '/trays/0/2/configure')).toHaveLength(1))
+
+  // A read lands while the configure runs: slot 4 now holds filament.
+  await withSlot(3, { filled: true, material: 'ABS', colour: '#202020FF', preset_name: 'Shop ABS' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument())
+  const releaseReads = holdReads()
+  release()
+
+  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+  expect(within(fourth).getByText('Shop ABS')).toBeInTheDocument()
+  releaseReads()
+})
+
+it('drops the old spool’s mismatch when another spool sets the slot', async () => {
+  await withSlot(2, { spool_id: '00000000-0000-4000-8000-0000000000e9', spool_number: 9, spool_preset_id: 'GFA01', preset_mismatch: true })
+  const { user } = renderPage(<PrintersPage />)
+  const third = await swatch('AMS-A slot 3')
+  expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  await pickS3(user, dialog)
+  const releaseReads = holdReads()
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  await waitFor(() => expect(within(third).getByText('Shop PLA')).toBeInTheDocument())
+  expect(within(third).queryByRole('img', { name: 'Preset does not match the spool', hidden: true })).toBeNull()
+  releaseReads()
 })

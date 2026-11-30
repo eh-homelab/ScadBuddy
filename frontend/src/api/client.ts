@@ -2662,8 +2662,8 @@ export const api = {
     const params = new URLSearchParams()
     if (query.spool_id) params.set('spool_id', query.spool_id)
     if (query.material) params.set('material', query.material)
-    const suffix = params.size > 0 ? `?${params}` : ''
-    return request<SlotPresetChoices>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset-choices${suffix}`)
+    const qs = params.toString()
+    return request<SlotPresetChoices>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset-choices${qs ? `?${qs}` : ''}`)
   },
   setSlotPreset: (id: string, ams: number, tray: number, body: SlotPresetBody) =>
     request<SavedSlotPreset>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset`, {
