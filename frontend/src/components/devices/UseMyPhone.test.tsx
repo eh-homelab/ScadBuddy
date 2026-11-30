@@ -28,6 +28,20 @@ it('reads a tag on the online phone and opens the spool the read names', async (
   expect(sent).toEqual({ read_id: expect.stringMatching(/^read-/) })
 })
 
+it('cancels the open call when the person leaves the page (#9097)', async () => {
+  setStepMs(10_000)
+  const cancels: string[] = []
+  server.events.on('request:start', ({ request }) => {
+    if (request.method === 'POST' && request.url.endsWith('/cancel')) cancels.push(request.url)
+  })
+  onTestFinished(() => server.events.removeAllListeners())
+  const { user, unmount } = renderPage(<UseMyPhone />)
+  await user.click(await screen.findByRole('button', { name: 'Read a tag' }))
+  await screen.findByText('Hold the tag to the back of the phone.')
+  unmount()
+  await waitFor(() => expect(cancels).toHaveLength(1))
+})
+
 it('scans a code on the phone and links what it names', async () => {
   setStepMs(10)
   server.use(

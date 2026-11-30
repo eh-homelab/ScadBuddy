@@ -19,6 +19,10 @@ const (
 	// KindTransient: the endpoint or the network failed; the login is fine. Callers drop
 	// these events: design §6.4 ignores server_error and the like.
 	KindTransient Kind = "transient"
+	// KindAnswer: an assistant entry with no API error, which ParseAnswer reads. Only a Tail
+	// with Answers set returns one; it says nothing of the login, only that the session
+	// answered (the post-rotation check, #7990).
+	KindAnswer Kind = "answer"
 )
 
 // ResetSource is where a rate limit's reset came from.
@@ -89,7 +93,34 @@ func classify(category, text string) Kind {
 	return KindTransient
 }
 
-var apiErrorMarker = []byte(`"isApiErrorMessage":true`)
+var (
+	apiErrorMarker  = []byte(`"isApiErrorMessage":true`)
+	assistantMarker = []byte(`"type":"assistant"`)
+)
+
+// ParseAnswer reads one transcript JSONL line as an answer: an entry of type assistant that
+// is not an API error. Only Kind, UUID, SessionID and Timestamp are set. A line without the
+// text `"type":"assistant"` returns false before any JSON parse.
+func ParseAnswer(line []byte) (Event, bool) {
+	if !bytes.Contains(line, assistantMarker) || bytes.Contains(line, apiErrorMarker) {
+		return Event{}, false
+	}
+	var e struct {
+		Type              string `json:"type"`
+		IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
+		UUID              string `json:"uuid"`
+		SessionID         string `json:"sessionId"`
+		Timestamp         string `json:"timestamp"`
+	}
+	if err := json.Unmarshal(line, &e); err != nil || e.Type != "assistant" || e.IsAPIErrorMessage {
+		return Event{}, false
+	}
+	ev := Event{Kind: KindAnswer, UUID: e.UUID, SessionID: e.SessionID}
+	if ts, err := time.Parse(time.RFC3339Nano, e.Timestamp); err == nil {
+		ev.Timestamp = ts.UTC()
+	}
+	return ev, true
+}
 
 // entry is the part of a transcript line that ParseEntry reads. encoding/json drops
 // every other field.

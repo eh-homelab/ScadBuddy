@@ -15,6 +15,7 @@ export const FAILED: Record<CallOutcome, string> = {
   offline: 'The device went offline. Open the ScadBuddy app on it, then try again.',
   timeout: 'The device did not finish in time. Try again.',
   denied: 'The request was denied.',
+  cancelled: 'The call was cancelled.',
 }
 
 export const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : undefined)

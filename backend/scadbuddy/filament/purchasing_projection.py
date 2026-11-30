@@ -342,13 +342,16 @@ def shopping_patch(body: pm.ShoppingItemPatch) -> dict[str, Any]:
 def purchasing_metrics(body: Mapping[str, Any]) -> mm.PurchasingMetrics:
     """Go's `PurchasingMetrics` as the filament one: the series of filament items only, one
     per spool type, supplier and currency (an offer's ``pack_uom`` does not split it), with
-    each point's price per kg, by type code, supplier name and currency; and the spend."""
+    each point's price per kg, by type code, supplier name and currency, in the order Go's
+    points were written (``on_date``, then ``created_at``); and the spend."""
     series: dict[tuple[str, str, str], mm.PriceSeries] = {}
+    points: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
     for found in body["prices"]:
         if found["type_id"] is None:
             continue
-        kept = series.setdefault(
-            (found["type_id"], found["supplier_id"], found["currency"]),
+        key = (found["type_id"], found["supplier_id"], found["currency"])
+        series.setdefault(
+            key,
             mm.PriceSeries(
                 type_id=found["type_id"],
                 type_label=found["type_label"],
@@ -358,12 +361,12 @@ def purchasing_metrics(body: Mapping[str, Any]) -> mm.PurchasingMetrics:
                 points=[],
             ),
         )
-        kept.points += [
+        points.setdefault(key, []).extend(found["points"])
+    for key, kept in series.items():
+        kept.points = [
             mm.PricePerKg(on_date=p["on_date"], price_per_kg=p["price_per_kg"])
-            for p in found["points"]
+            for p in sorted(points[key], key=lambda p: (p["on_date"], p["created_at"]))
         ]
-    for kept in series.values():
-        kept.points.sort(key=lambda p: p.on_date)
     return mm.PurchasingMetrics(
         prices=sorted(
             series.values(),
@@ -373,15 +376,21 @@ def purchasing_metrics(body: Mapping[str, Any]) -> mm.PurchasingMetrics:
     )
 
 
+def plain(value: object) -> str:
+    """A query value as Go's `plainDecimal` reads it: a decimal with no exponent
+    (``Decimal("1E+2")`` is ``"100"``)."""
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
+
+
 def cost_query(query: pm.CostQuery, currency: str) -> dict[str, str]:
     """A filament cost query as Go's `/cost-per-unit` query: a spool is a pack of
     ``net_weight_g`` grams, so the cost is per kg."""
     return {
-        "price": str(query.price),
-        "tax": str(query.tax),
-        "shipping": str(query.shipping),
-        "quantity": str(query.quantity),
-        "pack_size": str(query.net_weight_g),
+        "price": plain(query.price),
+        "tax": plain(query.tax),
+        "shipping": plain(query.shipping),
+        "quantity": plain(query.quantity),
+        "pack_size": plain(query.net_weight_g),
         "uom": "g",
         "currency": currency,
     }

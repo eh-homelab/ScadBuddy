@@ -24,7 +24,7 @@ reset, and when each machine last reported it (`stale` after 10 minutes). They r
 config dir, the credentials it moved from and to (id, name, kind and last 4 characters), the
 reason, when, and the check of each told session (`verified_at` once one passed). It reads
 core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
-`limit`, `after` and `machine_id`. `POST /api/continue` is not built yet (#8693, waits on #7990).
+`limit`, `after` and `machine_id`. `POST /api/continue` is not built yet (#8693 part 2). After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
 ## How it works
 
@@ -115,8 +115,10 @@ name, its description and its reject message. It starts with `rotator`, the logi
   `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8003, `backend/scadbuddy/auth/exchange.py`). The
   credential passes only while that file is there; core reads the same directory (#8172).
   fleetd's `fleet` access token (#8041) reaches the two registry `PUT`s, not this route
-  (`crud.Router.AddForToken` mounts only those), so a machine's token posts as no virtual
-  sender. #8367 retires the machines' bootstrap proofs; the route then needs another way in.
+  (`crud.Router.AddForToken` mounts only those), so a machine's token posts no text of its
+  own as a virtual sender. Its one way to a `rotator` message is
+  `POST …/fleet-rotator/rotations/{id}/continue` (#7990): core's fixed continue text, only to
+  the sessions that machine's own rotation names on that machine. #8367 retires the machines' bootstrap proofs; the route then needs another way in.
 - A `fleet_send` DM to a name that is all hex digits but no handle is a 422 (the handle's
   check), not a 404: no virtual sender's name is all hex.
 - A `fleet_send` DM to a virtual sender's name is refused: core answers 422, reason

@@ -7,6 +7,7 @@ package wire
 // when the item is a filament item (its spool type's label weight).
 type PricePerUnit struct {
 	OnDate       string  `json:"on_date"`
+	CreatedAt    string  `json:"created_at"`
 	PricePerUnit string  `json:"price_per_unit"`
 	PricePerKg   *string `json:"price_per_kg"`
 }

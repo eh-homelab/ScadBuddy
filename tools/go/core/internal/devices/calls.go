@@ -416,6 +416,69 @@ func (s *Store) getCall(r *http.Request) (any, error) {
 	return s.view(r.Context(), id)
 }
 
+// cancel ends an open call for its caller (#9097): outcome cancelled, its approval cancelled,
+// and device.call_failed on device:<id> and device:call:<id>, so the app closes its call screen.
+// Only the caller that made it may, as confirm checks it (a service names its person in
+// {on_behalf_of}); anyone else gets a 404. A call that has ended, or whose deadline has passed,
+// is not cancelled: the answer is its view, as getCall's, either way.
+func (s *Store) cancel(r *http.Request) (any, error) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if !crud.IsUUID(id) {
+		return nil, notFound("call")
+	}
+	var b *crud.Body
+	if r.ContentLength != 0 {
+		var err error
+		if b, err = crud.ReadBody(r, "on_behalf_of"); err != nil {
+			return nil, err
+		}
+	}
+	kind, who, err := s.callerOf(r, b)
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
+		if err := b.Err(); err != nil {
+			return nil, err
+		}
+	}
+	now := s.now()
+	device := ""
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		c, err := s.loadCall(ctx, tx, id, " FOR UPDATE OF c")
+		if err != nil {
+			return err
+		}
+		if c.caller != who || c.CallerKind != kind {
+			return notFound("call")
+		}
+		// Past its deadline the call ends as expire says (view runs it), not cancelled.
+		if c.Outcome != nil || !now.Before(time.Time(c.Deadline)) {
+			return nil
+		}
+		if err := end(ctx, tx, id, "cancelled", map[string]any{"error": "cancelled"}, now); err != nil {
+			return err
+		}
+		if c.PendingActionID != nil {
+			// The call's approval can do nothing now: it leaves the pending actions, as at expire.
+			if _, err := tx.Exec(ctx, `UPDATE ai_approvals SET decision = 'cancelled', decided_at = $2
+				WHERE id = $1::uuid AND decision IS NULL`, *c.PendingActionID, now); err != nil {
+				return err
+			}
+		}
+		device = c.DeviceID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if device != "" {
+		s.publishFailed(context.WithoutCancel(ctx), id, device, "cancelled", "the caller cancelled the call")
+	}
+	return s.view(ctx, id)
+}
+
 // viewer is who reads a call or a read, for visibleTo: a person (kind ""), or a delegate
 // service as its caller kind for the person it names in ?on_behalf_of=.
 func (s *Store) viewer(r *http.Request) (kind, who string, err error) {
@@ -457,8 +520,12 @@ func (s *Store) wait(ctx context.Context, id string) (any, error) {
 			if *v.Call.Outcome == "done" || *v.Call.Outcome == "error" {
 				return v, nil
 			}
+			detail := "The call ended at its deadline: " + *v.Call.Outcome + "."
+			if *v.Call.Outcome == "cancelled" {
+				detail = "The caller cancelled the call."
+			}
 			return nil, &httpx.Problem{Status: http.StatusGatewayTimeout,
-				Detail:     "The call ended at its deadline: " + *v.Call.Outcome + ".",
+				Detail:     detail,
 				Extensions: []httpx.Field{{Key: "reason", Value: *v.Call.Outcome}, {Key: "call_id", Value: id}}}
 		}
 		select {

@@ -45,8 +45,11 @@ AUTO_ADD_SETTING: Final = "filament_shopping_auto_add_empty"
 #: What moved a spool into empty: its grams reached 0, or it was archived.
 EmptyCause = Literal["ran_out", "archived"]
 _CAUSE_WORDS: Final[dict[str, str]] = {"ran_out": "ran out", "archived": "was archived"}
-#: The transaction-scoped try-lock that one item key is checked and added under.
+#: The transaction-scoped try-lock that one text key is checked and added under.
 _LOCK: Final = "scadbuddy:filament:shopping_auto:"
+#: The lock of one item: Go's store/shopping.go shoppingLock, so a Go count or retire of the
+#: item and an emptied spool of its type add one pending row between them.
+_ITEM_LOCK: Final = "scadbuddy:inventory:shopping_auto:"
 
 
 def add_for_empty_on(
@@ -98,7 +101,7 @@ def _add_for_empty(
         item_id: UUID | None = names["item_id"]
         locked = conn.execute(
             "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS ok",
-            (_LOCK + str(type_id),),
+            (_ITEM_LOCK + str(item_id),),
         ).fetchone()
     else:
         values = {n: spool[n] for n in _TEXT}
