@@ -63,7 +63,10 @@ export function SpoolTiles({
   )
 }
 
-/** Tiles of at least 9.5rem, as many to a line as fit; one scroll area, as the List has. */
+/**
+ * Tiles of at least 9.5rem, as many to a line as fit; one scroll area, as the List has. The arrow
+ * keys follow the DOM order (Radix's radio group): Up and Left go to the previous tile, Down and Right to the next.
+ */
 const GRID = 'grid max-h-72 grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] content-start gap-1.5 overflow-y-auto rounded-lg border p-1.5 sm:max-h-[min(55dvh,36rem)]'
 
 /** The control, invisible, over the whole tile (its own ring and dot hidden; the tile draws them). */

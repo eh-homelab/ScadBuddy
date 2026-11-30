@@ -1072,14 +1072,34 @@ describe('HandWay with several spools (#8756)', () => {
     expect(other).toBeEnabled()
   })
 
+  it('opens a tick list on a remembered Tiles (#8704)', async () => {
+    serveSettings({ style: 'tiles', way: null, remember: true })
+    renderPage(<Several max={2} onChange={vi.fn()} />)
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Spools' })).toHaveAttribute('data-style', 'tiles'))
+  })
+
   it('offers List and Tiles only, and shows the List for a remembered Palette (#8704)', async () => {
     serveSettings({ style: 'palette', way: null, remember: true })
-    renderPage(<Several max={2} onChange={vi.fn()} />)
-    const styles = screen.getByRole('radiogroup', { name: 'Picker style' })
-    expect(within(styles).getAllByRole('radio').map((one) => one.getAttribute('aria-label'))).toEqual(['List', 'Tiles'])
-    const list = await screen.findByRole('group', { name: 'Spools' })
-    expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeInTheDocument()
+    // A single-pick picker beside it shows when the read has answered: both share the choice.
+    renderPage(
+      <>
+        <section aria-label="Ticks">
+          <Several max={2} onChange={vi.fn()} />
+        </section>
+        <section aria-label="One">
+          <HandWay onIdentified={vi.fn()} />
+        </section>
+      </>,
+    )
+    const one = screen.getByRole('region', { name: 'One' })
+    await waitFor(() => expect(within(one).getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'palette'))
+    const ticks = screen.getByRole('region', { name: 'Ticks' })
+    const styles = within(ticks).getByRole('radiogroup', { name: 'Picker style' })
+    expect(within(styles).getAllByRole('radio').map((each) => each.getAttribute('aria-label'))).toEqual(['List', 'Tiles'])
     expect(within(styles).getByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true')
+    const list = within(ticks).getByRole('group', { name: 'Spools' })
+    expect(list).toHaveAttribute('data-style', 'list')
+    expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeInTheDocument()
   })
 
   it('ticks tiles up to max, as the List does, and never calls onIdentified (#8704)', async () => {
@@ -1111,11 +1131,23 @@ describe('HandWay with several spools (#8756)', () => {
   })
 })
 
-/** Answers `GET /settings` with `spool_picker`; records every PUT body. */
-function serveSettings(spoolPicker: Settings['spool_picker']) {
+/** A promise a test opens by hand, so no timer decides the order. */
+function gate() {
+  let open!: () => void
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open }
+}
+
+/** Answers `GET /settings` with `spool_picker`, once `until` is open; records every PUT body. */
+function serveSettings(spoolPicker: Settings['spool_picker'], until?: Promise<void>) {
   const puts: Record<string, unknown>[] = []
   server.use(
-    http.get('/api/v1/settings', () => HttpResponse.json({ ...mockSettings(), spool_picker: spoolPicker })),
+    http.get('/api/v1/settings', async () => {
+      await until
+      return HttpResponse.json({ ...mockSettings(), spool_picker: spoolPicker })
+    }),
     http.put('/api/v1/settings', async ({ request }) => {
       const body = (await request.json()) as Record<string, unknown>
       puts.push(body)
@@ -1216,5 +1248,45 @@ describe('HandWay styles (#8704)', () => {
     hand()
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Tiles' })).toHaveAttribute('aria-checked', 'true'))
     expect(screen.getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'tiles')
+  })
+
+  describe('a remembered Palette, through IdentifySpool', () => {
+    const PALETTE = { style: 'palette', way: null, remember: true } as const
+
+    it('focuses the search when "Pick by hand" opens it', async () => {
+      serveSettings(PALETTE)
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+      await waitFor(() => expect(screen.getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'palette'))
+      expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toHaveFocus()
+    })
+
+    it('focuses the search when the read answers after "Pick by hand"', async () => {
+      const read = gate()
+      serveSettings(PALETTE, read.opened)
+      const { user } = show()
+      await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+      expect(screen.getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'list')
+      expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveFocus()
+      read.open()
+      await waitFor(() => expect(screen.getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'palette'))
+      expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toHaveFocus()
+    })
+
+    it('keeps the focus in another field the person moved it to before the read answers', async () => {
+      const read = gate()
+      serveSettings(PALETTE, read.opened)
+      const { user } = renderPage(
+        <>
+          <input aria-label="Note" />
+          <IdentifySpool onIdentified={vi.fn()} />
+        </>,
+      )
+      await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+      await user.click(screen.getByRole('textbox', { name: 'Note' }))
+      read.open()
+      await waitFor(() => expect(screen.getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'palette'))
+      expect(screen.getByRole('textbox', { name: 'Note' })).toHaveFocus()
+    })
   })
 })

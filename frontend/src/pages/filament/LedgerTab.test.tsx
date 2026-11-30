@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { useLocation } from 'react-router'
 import { server } from '../../mocks/server'
+import { mockSettings } from '../../mocks/handlers'
 import { spoolId } from '../../mocks/features/filament/seed'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
@@ -144,6 +145,16 @@ describe('the Ledger tab', () => {
     await user.keyboard('{/ArrowDown}')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     expect(search()).toBe('')
+  })
+
+  it("puts the focus in the dialog's search box for a remembered Palette (#8704)", async () => {
+    server.use(http.get('/api/v1/settings', () => HttpResponse.json({ ...mockSettings(), spool_picker: { style: 'palette', way: null, remember: true } })))
+    const { user } = renderPage(page())
+    await ledger()
+    await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
+    const dialog = await screen.findByRole('dialog')
+    await waitFor(() => expect(within(dialog).getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'palette'))
+    expect(within(dialog).getByRole('searchbox', { name: 'Find a spool' })).toHaveFocus()
   })
 
   it('Clear spool removes spool from the URL', async () => {

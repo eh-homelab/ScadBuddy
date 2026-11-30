@@ -330,14 +330,18 @@ export function HandWay({
   const shown = ticks && style === 'palette' ? 'list' : style
   const root = useRef<HTMLDivElement>(null)
   const box = useRef<HTMLInputElement>(null)
+  /** What had the focus when the list opened: the "Pick by hand" button, or a dialog's trigger. */
+  const [focusAtOpen] = useState(() => document.activeElement)
 
-  // The Palette puts the focus in the search box, unless the focus is elsewhere on the page (a
-  // remembered Palette that a late read gives must not take it from another field).
+  // The Palette puts the focus in the search box when it opens, also when a late read gives a
+  // remembered Palette. It moves the focus only if the person has not moved it since the list
+  // opened: the focus is still where it was then, on the body, or in the list. So a late read
+  // never takes it from another field, or from where a dialog's own autofocus put it.
   useEffect(() => {
     if (shown !== 'palette') return
     const now = document.activeElement
-    if (!now || now === document.body || root.current?.contains(now)) box.current?.focus()
-  }, [shown])
+    if (!now || now === document.body || now === focusAtOpen || root.current?.contains(now)) box.current?.focus()
+  }, [shown, focusAtOpen])
 
   useEffect(() => {
     let alive = true
