@@ -213,3 +213,24 @@ func TestAClosedOrdersEntryIsReplacedAndLogged(t *testing.T) {
 	f.refused("inventory.LineLinkSet", 422, "link_consumer_twice", p("line_id", line), map[string]any{"links": []any{
 		to("order:" + o), to("order_item:" + oi)}})
 }
+
+// A link outlives the order or printer it names (the entity stays for the link): the
+// confirm writes no consumer row for it and answers, not a 500.
+func TestALinkToADeletedOrderOrPrinterIsNoTarget(t *testing.T) {
+	f := newFixture(t)
+	a := printer(f, "Gone")
+	o, oi := order(f, "o5", "accepted")
+	pending := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "Hotend", "quantity": 1, "unit_price": "10", "kind": "expense"},
+		map[string]any{"description": "Magnets", "quantity": 1, "unit_price": "10", "kind": "expense"})
+	lines := linesOf(pending)
+	setLinks(f, id(lines[0]), to("printer:"+a))
+	setLinks(f, id(lines[1]), to("order:"+o))
+	exec(f, `DELETE FROM order_items WHERE id = $1`, oi)
+	exec(f, `DELETE FROM orders WHERE id = $1`, o)
+	exec(f, `DELETE FROM printers WHERE id = $1::uuid`, a)
+	confirmInvoice(f, id(pending))
+	if m, e := maintenance(f), costEntries(f); len(m) != 0 || len(e) != 0 {
+		t.Fatalf("%v %v", m, e)
+	}
+}

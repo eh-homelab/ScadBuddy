@@ -41,8 +41,7 @@ func lineNotFound(id string) error {
 	return &Refused{Status: 404, Code: "invoice_line_not_found", Detail: fmt.Sprintf("no invoice line %s", id)}
 }
 
-// lineHead is a line's kind and its invoice's status, currency and date, FOR UPDATE of the
-// line.
+// lineHead is a line's kind and its invoice's status and currency, FOR UPDATE of the line.
 type lineHead struct {
 	kind, status, currency string
 }
@@ -63,7 +62,7 @@ func lockLine(ctx context.Context, tx pgx.Tx, lineID string) (lineHead, error) {
 // SetLineLinks is LineLinkSet: the line's links are these, in order, for a draft or a
 // confirmed line of any kind. The old links' consumer rows go first, then the old links;
 // the new links are written, and for a confirmed expense line their consumer rows
-// (writeConsumers). invoice_line_not_found, bad_input (a share on some links only, an
+// (writeNew). invoice_line_not_found, bad_input (a share on some links only, an
 // entity named twice, a share that is not above 0), the entity reference codes, and
 // link_consumer_twice and link_currency of an expense line.
 func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineLinkInput, by Actor) (wire.LineLinkList, error) {
@@ -213,7 +212,11 @@ func consumerTargets(ctx context.Context, tx pgx.Tx, lineID, currency string) ([
 		t := target{link: l.id}
 		switch l.kind {
 		case "printer":
-			t.printer = l.ref
+			// A deleted printer is no target: the link keeps its entity, not the row.
+			if err := tx.QueryRow(ctx, `SELECT id::text FROM printers WHERE id = $1::uuid`, l.ref).
+				Scan(&t.printer); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
 		case "unit":
 			var printer *string
 			if err := tx.QueryRow(ctx, `SELECT printer_id::text FROM stock_units WHERE id = $1::uuid`, l.ref).
@@ -235,11 +238,17 @@ func consumerTargets(ctx context.Context, tx pgx.Tx, lineID, currency string) ([
 		case t.printer != "":
 			key = "printer:" + t.printer
 		case t.order != "":
-			key = "order:" + t.order
 			var orderCurrency string
-			if err := tx.QueryRow(ctx, `SELECT currency FROM orders WHERE id = $1`, t.order).Scan(&orderCurrency); err != nil {
+			err := tx.QueryRow(ctx, `SELECT currency FROM orders WHERE id = $1`, t.order).Scan(&orderCurrency)
+			if errors.Is(err, pgx.ErrNoRows) {
+				// A deleted order is no target, as a deleted unit or order item is.
+				t.order, t.item = "", ""
+				break
+			}
+			if err != nil {
 				return nil, err
 			}
+			key = "order:" + t.order
 			if orderCurrency != currency {
 				return nil, &Refused{Status: 409, Code: "link_currency",
 					Detail: fmt.Sprintf("order %s is in %s and the invoice in %s: its cost entry cannot take the line's cost",
@@ -288,7 +297,7 @@ func writeNew(ctx context.Context, tx pgx.Tx, lineID string, by Actor) (map[stri
 	if err != nil {
 		return nil, moneyRefusal(err)
 	}
-	task := description
+	task := strings.TrimSpace(description)
 	if utf8.RuneCountInString(task) > taskMax {
 		task = string([]rune(task)[:taskMax])
 	}
@@ -303,7 +312,7 @@ func writeNew(ctx context.Context, tx pgx.Tx, lineID string, by Actor) (map[stri
 			var event string
 			if err := tx.QueryRow(ctx, `INSERT INTO printer_maintenance_events (id, printer, task, performed_at, consumables,
 				origin, source, created_by) VALUES (gen_random_uuid(), $1::uuid, $2, $3::date::timestamptz, $4::numeric,
-				'scadbuddy', $5, $6) RETURNING id::text`, t.printer, strings.TrimSpace(task), performed,
+				'scadbuddy', $5, $6) RETURNING id::text`, t.printer, task, performed,
 				money.String(amounts[i]), lineSource(lineID), wire.ActorText(by)).Scan(&event); err != nil {
 				return nil, rangeErr(err)
 			}

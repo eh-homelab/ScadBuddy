@@ -195,6 +195,9 @@ func spreadNew(ctx context.Context, tx pgx.Tx, old []wire.InvoiceLine, ids []str
 	if taxLeft.Sign() < 0 {
 		taxLeft = new(big.Rat)
 	}
+	if shipLeft.Sign() < 0 {
+		shipLeft = new(big.Rat)
+	}
 	subtotals, given := make([]*big.Rat, len(rows)), make([]*big.Rat, len(rows))
 	for i, r := range rows {
 		subtotals[i], given[i] = r.subtotal, r.tax
