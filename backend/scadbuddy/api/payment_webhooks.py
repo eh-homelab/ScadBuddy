@@ -95,7 +95,10 @@ async def read_body(request: Request) -> bytes:
 async def receive_webhook(
     provider: str, request: Request, payments: PaymentsDep, later: BackgroundTasks
 ) -> WebhookAnswer:
-    arrived = datetime.now(UTC)
+    # Taken once the body is read whole, before its handling, so a capture the handling
+    # makes sorts after it, and a slow body cannot date its row back past the hourly cap
+    # on unverified deliveries (`deliveries.UNVERIFIED_PER_HOUR`).
+    arrived: datetime | None = None
     raw = [(name.decode("latin-1"), value.decode("latin-1")) for name, value in request.headers.raw]
     receipt = WebhookReceipt()
     body: bytes | None = None
@@ -119,6 +122,7 @@ async def receive_webhook(
 
     try:
         body = await read_body(request)
+        arrived = datetime.now(UTC)
         answer = await _answer(provider, request, payments, later, body, receipt)
     except ApiError as refused:
         await keep(refused.status, _problem_name(refused.type))

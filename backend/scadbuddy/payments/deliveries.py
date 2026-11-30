@@ -246,7 +246,7 @@ class WebhookDeliveries:
     ) -> str | None:
         """Keep one delivery; its id, or None when even the row failed (logged). ``body``
         None is a body refused before it was read whole (413). ``received_at`` is when the
-        delivery arrived (the row's write time when None): the row is written once it is
+        delivery's body was read whole (the row's write time when None): the row is written once it is
         answered, after any capture its handling made. The row is written first
         (`_reserve`), then the payload is stored and the row settled (`_settle`)."""
         delivery_id = str(uuid.uuid4())
