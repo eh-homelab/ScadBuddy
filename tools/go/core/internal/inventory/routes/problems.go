@@ -25,7 +25,7 @@ import (
 // invoice_not_reconciled (with difference) and invoice_line_refused (409; a refusal of a
 // line's step keeps its own code, and each names the line's position); the amend's
 // invoice_not_confirmed (409, plan Task 10); the links' invoice_line_not_found (404),
-// link_currency (409) and link_consumer_twice (422, plan Task 11);
+// link_currency and link_order_not_submitted (409), and link_consumer_twice (422, plan Task 11);
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
 // invoice_out_of_range (422). K3's spool codes: spool_refused and spool_type_refused (409).
 // K3's shopping list codes (plan Task 12): shopping_item_not_found (404) and
@@ -44,7 +44,7 @@ var Codes = map[string]int{
 	"supplier_exists": 409, "supplier_archived": 409, "offer_exists": 409, "price_from_invoice": 409,
 	"invoice_exists": 409, "invoice_confirmed": 409, "import_run_changed": 409,
 	"invoice_no_lines": 409, "invoice_supplier_archived": 409, "invoice_currency": 409, "invoice_not_reconciled": 409,
-	"invoice_line_refused": 409, "invoice_not_confirmed": 409, "link_currency": 409,
+	"invoice_line_refused": 409, "invoice_not_confirmed": 409, "link_currency": 409, "link_order_not_submitted": 409,
 	"spool_refused": 409, "spool_type_refused": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
