@@ -226,7 +226,9 @@ def test_the_retention_setting_prunes_old_deliveries_and_their_holds(
     state = getattr(s3_client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     deliveries = state.components.get(PAYMENTS).deliveries
     stored = state.settings_store.load()
-    assert deliveries.prune(stored.payment_webhook_retention_days) == 1
+    # The app's housekeeping activity prunes with the same setting and can run first
+    # (#9110), so the count of this call is 0 or 1; the rows and holds left are fixed.
+    assert deliveries.prune(stored.payment_webhook_retention_days) in (0, 1)
     assert [r["id"] for r in s3_client.get(DELIVERIES).json()] == [new["id"]]
     with psycopg.connect(pg_conninfo) as conn:
         holds = conn.execute(
