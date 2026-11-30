@@ -287,6 +287,28 @@ async def test_a_result_schema_with_a_pattern_is_refused_before_the_session_star
     assert served.calls == []
 
 
+async def test_a_remote_schema_ref_is_refused_before_the_session_starts(
+    outward: Outward, sessions: tuple[Sessions, str]
+) -> None:
+    """#9049: only a local `$ref` is allowed. A remote one is refused before any step or
+    session starts, so jsonschema never fetches it."""
+    served, queue = sessions
+    schema = {"$ref": "https://example.invalid/door.json"}
+    run_id = await outward.run(
+        script(
+            "try:",
+            f"    await agent('Size the door', [], {schema!r})",
+            "except Exception as e:",
+            "    return str(e)",
+        ),
+        tools_queue=queue,
+    )
+    run = await outward.finished(run_id)
+    assert "result_schema cannot use a $ref other than #" in (run.result or "")
+    assert run.steps == []
+    assert served.calls == []
+
+
 IMAGE = {"name": "b" * 64 + ".png", "mediaType": "image/png", "bytes": 68}
 
 
