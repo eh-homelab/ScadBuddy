@@ -89,7 +89,8 @@ export function SourceWorkbench({
   // #8638 — the library being pinned from a fix, what the last pin did, and a count
   // that asks OpenSCAD again once the pin has landed.
   const [pinning, setPinning] = useState<string | null>(null)
-  const [pinned, setPinned] = useState<{ name: string; error?: string } | null>(null)
+  // The note says what the last pin did for the source on screen; an edit ends it.
+  const [pinned, setPinned] = useState<{ name: string; error?: string; source: string } | null>(null)
   const [pins, setPins] = useState(0)
 
   const settled = useDebounced(source, CHECK_DEBOUNCE_MS)
@@ -216,12 +217,13 @@ export function SourceWorkbench({
     try {
       const record = await api.pinModelLibrary(slug, fix.name, { url: fix.url, ref: fix.ref })
       onPinned?.(record)
-      setPinned({ name: fix.name })
+      setPinned({ name: fix.name, source })
       setPins((count) => count + 1)
     } catch (cause) {
       setPinned({
         name: fix.name,
         error: cause instanceof ApiError ? cause.detail : `Could not pin ${fix.name}. Try again.`,
+        source,
       })
     } finally {
       setPinning(null)
@@ -306,7 +308,12 @@ export function SourceWorkbench({
             {error}
           </p>
         )}
-        <PinFixes fixes={fixes} pinning={pinning} pinned={pinned} onPin={(fix) => void pin(fix)} />
+        <PinFixes
+          fixes={fixes}
+          pinning={pinning}
+          pinned={pinned?.source === source ? pinned : null}
+          onPin={(fix) => void pin(fix)}
+        />
         <CheckReport check={check} checking={checking} />
       </div>
 

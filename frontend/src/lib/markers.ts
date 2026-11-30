@@ -1,4 +1,4 @@
-import type { Diagnostic, PinLibraryFix } from '../api/types'
+import type { Diagnostic, ModelSummary, PinLibraryFix } from '../api/types'
 
 /** The owner string every marker this app sets carries, so it can replace its own. */
 export const MARKER_OWNER = 'openscad-check'
@@ -78,4 +78,14 @@ export function pinFixes(diagnostics: Diagnostic[]): PinLibraryFix[] {
 /** #8638 — what the quick fix and the check report's button say. */
 export function pinTitle(fix: PinLibraryFix): string {
   return `Pin ${fix.name} ${fix.ref} to this model`
+}
+
+/**
+ * #8638 — the save `base` after a pin. A pin is a revision of the model that leaves the
+ * source as it is, so a save may go on from it, but only when the pin is the one
+ * revision since `base`. Anything else in between (another tab's save) keeps `base`,
+ * so that save still gets its 409 and the compare view.
+ */
+export function baseAfterPin(base: string | undefined, record: Pick<ModelSummary, 'version' | 'previous_version'>) {
+  return base && record.version && record.previous_version === base ? record.version : base
 }

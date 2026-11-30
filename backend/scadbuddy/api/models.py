@@ -6,7 +6,7 @@ import json
 import logging
 import math
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -44,7 +44,7 @@ from scadbuddy.api.deps import (
     PathsDep,
     SlugPath,
 )
-from scadbuddy.api.library_pins import pin_fixer, require_library_names
+from scadbuddy.api.library_pins import pin_fixer, require_library_names, with_pin_fixes
 from scadbuddy.api.limits import MAX_TEXT_BODY_BYTES, ClientGoneError, unless_the_client_leaves
 from scadbuddy.api.operations import (
     OPERATION_RESPONSES,
@@ -701,7 +701,7 @@ async def _guard_source(
     force: bool,
     limit: asyncio.Semaphore,
     context: Path | None = None,
-    fixer: PinFixer | None = None,
+    fixer: Callable[[], PinFixer] | None = None,
 ) -> CheckedSource | None:
     """Parse-check the source, unless the caller insisted on saving it regardless.
 
@@ -726,19 +726,19 @@ async def _guard_source(
         if fixer is not None and check.diagnostics:
             # A missing library file says which library to pin (#8638).
             check = check.model_copy(
-                update={"diagnostics": await asyncio.to_thread(with_pin_fixes, check, fixer)}
+                update={
+                    "diagnostics": await asyncio.to_thread(
+                        with_pin_fixes, check.diagnostics, missing_of, fixer
+                    )
+                }
             )
         raise _rejected(NotOpenSCADError(why, check.log_tail), check)
     return checked
 
 
-def with_pin_fixes(check: SourceCheck, fixer: PinFixer) -> list[Diagnostic]:
-    """``check``'s diagnostics, each missing library file with its pin fix (#8638).
-    Reads model.json files: off the loop."""
-    return [
-        d.model_copy(update={"fix": fixer.fix(missing_target(d.message))})
-        for d in check.diagnostics
-    ]
+def missing_of(diagnostic: Diagnostic) -> str | None:
+    """The file an OpenSCAD diagnostic says is missing, for its pin fix (#8638)."""
+    return missing_target(diagnostic.message)
 
 
 @router.post(
@@ -1367,8 +1367,12 @@ async def check_model_source(
         raise ApiError(499, str(error)) from None
     if body.slug and context is not None and checked.diagnostics:
         # A missing library file says which library to pin (#8638).
-        fixer = pin_fixer(body.slug, catalogue, paths, libraries)
-        checked.diagnostics = await asyncio.to_thread(with_pin_fixes, checked, fixer)
+        checked.diagnostics = await asyncio.to_thread(
+            with_pin_fixes,
+            checked.diagnostics,
+            missing_of,
+            partial(pin_fixer, body.slug, catalogue, paths, libraries),
+        )
     return checked
 
 
@@ -1924,7 +1928,7 @@ async def _save_source(
         # The model's own directory, so a replacement that includes a sibling file is
         # checked — and has its schema derived — against the files it will really see.
         context=paths.model_dir(slug),
-        fixer=pin_fixer(slug, catalogue, paths, libraries),
+        fixer=partial(pin_fixer, slug, catalogue, paths, libraries),
     )
     try:
         record = await asyncio.to_thread(

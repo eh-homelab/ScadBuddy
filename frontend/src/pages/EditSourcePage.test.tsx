@@ -140,11 +140,16 @@ describe('EditSourcePage', () => {
   })
 
   it('pins a library the source includes and the model does not pin (#8638)', async () => {
+    // The page's base: the model's version when it loads.
+    const { version } = await api.replaceSource('name-keychain', keychainSource)
     const pinLibrary = api.pinModelLibrary
-    // A pin is a revision of the model; the save then goes on from it.
-    const pin = vi
-      .spyOn(api, 'pinModelLibrary')
-      .mockImplementation(async (...args) => ({ ...(await pinLibrary(...args)), version: 'f'.repeat(40) }))
+    // A pin is a revision of the model; when it is the only one since the page's base,
+    // the save goes on from it.
+    const pin = vi.spyOn(api, 'pinModelLibrary').mockImplementation(async (...args) => ({
+      ...(await pinLibrary(...args)),
+      previous_version: version,
+      version: 'f'.repeat(40),
+    }))
     const replace = vi.spyOn(api, 'replaceSource')
     const { user } = renderEdit()
     const editor = await screen.findByLabelText('OpenSCAD source')
@@ -166,14 +171,49 @@ describe('EditSourcePage', () => {
     const save = screen.getByRole('button', { name: 'Save source' })
     await waitFor(() => expect(save).toBeEnabled())
     await user.click(save)
-    expect(await screen.findByRole('heading', { name: 'Customizer' })).toBeInTheDocument()
-    expect(replace).toHaveBeenCalledWith(
-      'name-keychain',
-      'include <BOSL2/std.scad>\ncuboid(10);\n',
-      false,
-      undefined,
-      'f'.repeat(40),
+    // The save goes on from the pin's revision (the mock's pin moves no version, so it
+    // answers this save with its 409; the real route takes it).
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith(
+        'name-keychain',
+        'include <BOSL2/std.scad>\ncuboid(10);\n',
+        false,
+        undefined,
+        'f'.repeat(40),
+      ),
     )
+    pin.mockRestore()
+    replace.mockRestore()
+  })
+
+  it('keeps the save base when another revision landed before the pin (#8638)', async () => {
+    const { version } = await api.replaceSource('name-keychain', keychainSource)
+    const pinLibrary = api.pinModelLibrary
+    // Another tab saved between this page's load and its pin: the pin's previous
+    // revision is not the page's base, so the save still checks against what it loaded.
+    const pin = vi.spyOn(api, 'pinModelLibrary').mockImplementation(async (...args) => ({
+      ...(await pinLibrary(...args)),
+      previous_version: 'e'.repeat(40),
+      version: 'f'.repeat(40),
+    }))
+    const replace = vi.spyOn(api, 'replaceSource')
+    const { user } = renderEdit()
+    const editor = await screen.findByLabelText('OpenSCAD source')
+    await user.clear(editor)
+    await user.click(editor)
+    await user.paste('include <BOSL2/std.scad>\ncuboid(10);\n')
+
+    await user.click(await screen.findByRole('button', { name: 'Pin BOSL2 v2.0.761 to this model' }))
+    expect(await screen.findByText('Pinned BOSL2 to this model.')).toBeInTheDocument()
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: /^Pin BOSL2/ })).not.toBeInTheDocument(),
+    )
+    const save = screen.getByRole('button', { name: 'Save source' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+
+    await waitFor(() => expect(replace).toHaveBeenCalled())
+    expect(replace.mock.calls.at(-1)?.[4]).toBe(version)
     pin.mockRestore()
     replace.mockRestore()
   })

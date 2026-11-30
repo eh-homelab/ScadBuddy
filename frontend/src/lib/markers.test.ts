@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Diagnostic, PinLibraryFix } from '../api/types'
-import { pinActions, pinFixes, toMarkers } from './markers'
+import { baseAfterPin, pinActions, pinFixes, toMarkers } from './markers'
 
 const SOURCE = 'size = 10;\n  cube([size, size, size)\n'
 
@@ -87,5 +87,22 @@ describe('pinFixes (#8638)', () => {
     const gears = { ...MISSING, line: 2, message: "Can't open library 'BOSL2/gears.scad'." }
     const syntax: Diagnostic = { severity: 'error', message: 'Parser error: syntax error' }
     expect(pinFixes([syntax, MISSING, gears])).toEqual([BOSL2])
+  })
+})
+
+describe('baseAfterPin (#8638)', () => {
+  const base = 'a'.repeat(40)
+  const pinned = 'b'.repeat(40)
+
+  it('moves past a pin that is the only revision since the base', () => {
+    expect(baseAfterPin(base, { version: pinned, previous_version: base })).toBe(pinned)
+  })
+
+  it('keeps the base when another revision came between', () => {
+    expect(baseAfterPin(base, { version: pinned, previous_version: 'c'.repeat(40) })).toBe(base)
+  })
+
+  it('keeps no base as none', () => {
+    expect(baseAfterPin(undefined, { version: pinned, previous_version: base })).toBeUndefined()
   })
 })

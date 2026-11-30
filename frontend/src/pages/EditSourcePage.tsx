@@ -13,6 +13,7 @@ import { countConflicts } from '../lib/upstream'
 import { useSubscription } from '../lib/realtime'
 import { MAIN_SOURCE } from '../lib/sourceFiles'
 import { useAsync } from '../lib/useAsync'
+import { baseAfterPin } from '../lib/markers'
 
 /** The read of the record a save's `base` comes from failed. */
 class RecordUnreadError extends Error {
@@ -181,9 +182,9 @@ export function EditSourcePage() {
 
   return (
     <SourceWorkbench
-      // #8638 — a pin from a fix is a revision that leaves the source as it is:
-      // the save goes on from it rather than being refused as made against an older one.
-      onPinned={(record) => setBase(record.version ?? undefined)}
+      // #8638 — a pin from a fix is a revision that leaves the source as it is.
+      // `baseAfterPin` moves the base past it only when nothing else landed between.
+      onPinned={(record) => setBase((current) => baseAfterPin(current, record))}
       breadcrumb={
         <>
           <Link to={modelPath(slug)} className="shrink-0 text-sm text-muted-foreground hover:text-foreground">

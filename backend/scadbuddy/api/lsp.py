@@ -27,7 +27,7 @@ from scadbuddy.api.deps import (
     StateDep,
 )
 from scadbuddy.api.libraries import LibraryName
-from scadbuddy.api.library_pins import pin_fixer
+from scadbuddy.api.library_pins import pin_fixer, with_pin_fixes
 from scadbuddy.api.models import (
     MAX_SOURCE_CHARS,
     MAX_THUMBNAIL_BYTES,
@@ -567,21 +567,17 @@ async def post_lsp_diagnostics(body: LspDiagnosticsRequest, state: StateDep) -> 
             raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from None
     if body.slug is not None and any(d.message == FILE_NOT_FOUND for d in found):
         # `file not found!` names no file: the statement on its line does (#8638).
-        slug = body.slug
         lines = body.source.splitlines()
 
-        def fixed_all(items: list[LspDiagnostic]) -> list[LspDiagnostic]:
-            # pin_fixer reads model.json files: built here, off the loop.
-            fixer = pin_fixer(slug, state.catalogue, state.paths, state.libraries)
+        def missing(d: LspDiagnostic) -> str | None:
+            if d.message != FILE_NOT_FOUND or d.line > len(lines):
+                return None
+            return statement_target(lines[d.line - 1])
 
-            def fixed(d: LspDiagnostic) -> LspDiagnostic:
-                if d.message != FILE_NOT_FOUND or d.line > len(lines):
-                    return d
-                return d.model_copy(
-                    update={"fix": fixer.fix(statement_target(lines[d.line - 1]))}
-                )
-
-            return [fixed(d) for d in items]
-
-        found = await asyncio.to_thread(fixed_all, found)
+        found = await asyncio.to_thread(
+            with_pin_fixes,
+            found,
+            missing,
+            partial(pin_fixer, body.slug, state.catalogue, state.paths, state.libraries),
+        )
     return LspDiagnostics(available=True, diagnostics=found)

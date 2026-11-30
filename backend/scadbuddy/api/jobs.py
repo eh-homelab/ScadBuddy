@@ -9,6 +9,7 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -37,8 +38,8 @@ from scadbuddy.api.deps import (
     SlugPath,
     StateDep,
 )
-from scadbuddy.api.library_pins import pin_fixer
-from scadbuddy.api.models import require_model, require_model_exists
+from scadbuddy.api.library_pins import pin_fixer, with_pin_fixes
+from scadbuddy.api.models import missing_of, require_model, require_model_exists
 from scadbuddy.api.operations import (
     RETRY_FOLLOWS,
     TEMPORAL_UNAVAILABLE_PROBLEM,
@@ -58,7 +59,6 @@ from scadbuddy.library.history import (
     GitError,
     RevisionNotFoundError,
 )
-from scadbuddy.library.includes import missing_target
 from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.geometry import NoSuchPlateError
 from scadbuddy.render.glb import BoundingBox, read_glb
@@ -812,12 +812,11 @@ async def get_model_diagnostics(
     if job is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no finished render of {slug!r} is on record")
     # A missing library file says which library to pin, against the pins of now (#8638).
-    fixer = pin_fixer(slug, catalogue, paths, libraries)
     diagnostics = await asyncio.to_thread(
-        lambda: [
-            d.model_copy(update={"fix": fixer.fix(missing_target(d.message))})
-            for d in job.diagnostics
-        ]
+        with_pin_fixes,
+        job.diagnostics,
+        missing_of,
+        partial(pin_fixer, slug, catalogue, paths, libraries),
     )
     return ModelDiagnostics(
         job_id=job.id,

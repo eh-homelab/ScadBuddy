@@ -8,8 +8,9 @@ model routes cannot import the library routes back.
 from __future__ import annotations
 
 import contextlib
+import logging
 import re
-from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from functools import partial
 
 from fastapi import status
@@ -22,6 +23,7 @@ from scadbuddy.library.libraries import (
     NAME_PATTERN,
     CheckoutGate,
     InstallPermits,
+    LibraryDeclarationError,
     LibraryError,
     LibraryFetchError,
     LibraryNotFoundError,
@@ -30,7 +32,11 @@ from scadbuddy.library.libraries import (
     ModelLibrary,
     declared_libraries,
 )
+from scadbuddy.library.lsp_diagnostics import LspDiagnostic
 from scadbuddy.operations.kinds import to_thread_to_end
+from scadbuddy.render.diagnostics import Diagnostic
+
+logger = logging.getLogger(__name__)
 
 #: The most curated libraries one create may pin (#444). The create holds
 #: :meth:`CheckoutGate.pinning` across every clone, so removals wait on all of them;
@@ -154,3 +160,26 @@ def pin_fixer(
         candidates=Candidates(catalogue=libraries.entries(), pin_index=catalogue.library_pin_index),
         libraries_root=paths.libraries,
     )
+
+
+def with_pin_fixes[Fixable: (Diagnostic, LspDiagnostic)](
+    items: list[Fixable],
+    target_of: Callable[[Fixable], str | None],
+    make_fixer: Callable[[], PinFixer],
+) -> list[Fixable]:
+    """``items``, each one ``target_of`` names a missing file for with its pin fix
+    (#8638). Reads model.json files, so it runs off the loop, and only when some item
+    names a file. A model.json that cannot be read gives no fixes, not a failure: the
+    diagnostics are the answer, the fix is extra."""
+    targets = [target_of(item) for item in items]
+    if not any(targets):
+        return items
+    try:
+        fixer = make_fixer()
+    except (LibraryDeclarationError, OSError, ValueError):
+        logger.warning("no pin fixes: the model's libraries could not be read", exc_info=True)
+        return items
+    return [
+        item.model_copy(update={"fix": fixer.fix(target)}) if target else item
+        for item, target in zip(items, targets, strict=True)
+    ]

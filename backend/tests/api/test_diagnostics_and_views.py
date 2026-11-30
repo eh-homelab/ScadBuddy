@@ -111,6 +111,29 @@ def test_a_missing_library_in_a_render_carries_the_pin_fix(
     assert body["diagnostics"][1]["fix"] is None
 
 
+def test_an_unreadable_model_json_gives_no_fix_rather_than_a_failure(
+    app: FastAPI, client: TestClient, model: str, paths: DataPaths
+) -> None:
+    """The diagnostics are the answer; the pin fix is extra (#8638)."""
+    _render(client, model)
+    projection = getattr(app.state, STATE_ATTR).projection
+    now = datetime.now(UTC)
+    job = Job(id="d" * 32, slug=model, created_at=now)
+    projection.accept(job, "planted", workflow_id="render-planted-broken", run_id="r")
+    job.state = "done"
+    job.finished_at = now + timedelta(minutes=1)
+    job.diagnostics = [
+        Diagnostic(severity="warning", message="Can't find include file 'BOSL2/std.scad'.", line=1)
+    ]
+    assert projection.finish(job)
+    paths.model_meta(model).write_text("{not json", encoding="utf-8")
+
+    response = client.get(f"/api/v1/models/{model}/diagnostics")
+
+    assert response.status_code == 200, response.text
+    assert [d["fix"] for d in response.json()["diagnostics"]] == [None]
+
+
 def test_the_check_gives_a_missing_library_its_pin_fix(client: TestClient, model: str) -> None:
     body = client.post(
         "/api/v1/models/check", json={"source": "// %%NOBOSL2%%\nwidth = 10;\n", "slug": model}
