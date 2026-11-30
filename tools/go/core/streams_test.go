@@ -387,6 +387,13 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 	e := s.publish("model.updated", httpx.Field{Key: "slug", Value: "e"})
 	expect(t, sock.text(), `{"type":"event","id":"`+e+`","kind":"model.updated","topics":["models"],"data":{"slug":"e"}}`)
 
+	// The hub offers an event to its subscribers before it records it as Live, so the frame
+	// can reach the test first. Gap only once e is recorded, or Live is e again after it (#9125).
+	for deadline := time.Now().Add(5 * time.Second); s.hub.Live() != e; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hub's live id is %q, not %q", s.hub.Live(), e)
+		}
+	}
 	s.hub.Gap()
 	expect(t, sock.text(), `{"type":"resync"}`)
 	sock.send(1, `{"type":"subscribe","topics":["fonts"]}`)

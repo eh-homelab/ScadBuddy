@@ -24,7 +24,12 @@ reset, and when each machine last reported it (`stale` after 10 minutes). They r
 config dir, the credentials it moved from and to (id, name, kind and last 4 characters), the
 reason, when, and the check of each told session (`verified_at` once one passed). It reads
 core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
-`limit`, `after` and `machine_id`. `POST /api/continue` is not built yet (#8693 part 2). After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
+`limit`, `after` and `machine_id`. The fleet server's `POST /api/continue` (#8693) tells every
+live session, one machine's live sessions or one live session "The Claude login may have
+changed. Continue the task you were doing." from `rotator`: the body names the target alone
+(`{"all": true}`, `{"machine_id"}` or `{"session_id"}`), never text, and core allows each
+target once a minute (429 `continue-too-soon` with `retry_at` otherwise). It calls core's
+`POST …/fleet/continue` with the same credential (`tools/go/core/README.md`, area `fleet`). After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
 ## How it works
 
@@ -190,11 +195,14 @@ token that registered it, and each row names exactly one of the two) and `servic
   the exchange and the binary, against fakes.
 - `tools/go/fleetchat/*_test.go`: the service and the MCP server.
 - `tools/go/fleet/api_test.go`, `tools/go/fleetchat/registry_test.go`,
-  `tools/go/fleetchat/rotations_test.go`: `/api/sessions`, `/api/rotations` and
+  `tools/go/fleetchat/rotations_test.go`, `tools/go/fleetchat/continue_test.go`:
+  `/api/sessions`, `/api/rotations`, `/api/continue` and
   `fleet_sessions`, with a check that no response holds a field named like a secret or a
   token-shaped value, even when core sends one.
 - `tools/go/core/fleet_rotations_test.go`: core's rotations read: caller `fleet` only, no
   secret, pages.
+- `tools/go/core/fleet_continue_person_test.go`: a person's continue: each target tells only
+  live sessions with a fleet agent, once a minute per target, and the body takes a target only.
 - `backend/tests/api/test_crud_fleet_changes.py`: the change stream.
 
 ## Limits and known issues
