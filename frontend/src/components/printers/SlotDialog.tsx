@@ -1,5 +1,5 @@
-import { ChevronRightIcon, LayersIcon, SpoolIcon } from 'lucide-react'
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { ChevronRightIcon, LayersIcon, NfcIcon, SpoolIcon, TriangleAlertIcon } from 'lucide-react'
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { api, ApiError, mayHaveRun } from '../../api/client'
 import type { Spool } from '../../api/filament'
 import type {
@@ -19,6 +19,8 @@ import { Said, stopped, usePrinterCommand } from '../settings/usePrinterCommand'
 import { Spinner } from '../ui/spinner'
 import type { SlotTarget } from './PrinterCard'
 import { rememberSpoolPreset, type PresetKey } from './presetMemory'
+import { SlotActions } from './SlotActions'
+import { lockReason } from './slotLock'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -42,6 +44,11 @@ import { cn } from '@/lib/utils'
  * preset for the printer's model and nozzle once the configure has answered (`presetMemory.ts`).
  * After an answer, the slot's saved preset follows what was sent, as Settings → Printers did,
  * and `onWrote` gets the view with the slot's sent values.
+ *
+ * A slot with an RFID tag (`rfid`) shows the tag's values and offers no way to set it. A slot
+ * whose preset is not its linked spool's (`preset_mismatch`) says so and offers "Use the spool's
+ * preset", which sends the configure with the spool alone. `SlotActions` holds the slot's
+ * commands (Load, Unload, Read the tag again, Reset) below the ways.
  */
 
 type PresetSource = NonNullable<SlotPresetBody['preset_source']>
@@ -72,14 +79,6 @@ const unconfirmed = (message: string) => message !== 'sent'
 
 /** A write the printer has not answered yet (its route's 202): it was sent, and runs. */
 const WAITING: Message = { text: 'Sent to the printer. Waiting for it to answer.', warn: false }
-
-/** Why the slot takes no write now; `null` when it does. */
-function lockReason(view: AmsView): string | null {
-  if (!view.connected) return `ScadBuddy has not heard from ${view.name} lately. Slot changes wait until it reports again.`
-  if (view.printing) return `${view.name} is printing. Slot changes wait until the print has ended.`
-  if (view.ams_busy) return 'The AMS is busy. Slot changes wait until it is idle.'
-  return null
-}
 
 /** Why the answer lists no presets; `null` when it can. */
 function listReason(choices: SlotPresetChoices): string | null {
@@ -197,6 +196,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   /** A configure that may have reached the printer: "Set slot" goes, so it is not sent again. */
   const [unsure, setUnsure] = useState(false)
   const [message, setMessage] = useState<Message | null>(null)
+  /** A slot command of `SlotActions` runs: "Set slot" waits for it. */
+  const [commanding, setCommanding] = useState(false)
 
   // The card reads the slots again as the dialog opens.
   const { refresh } = target.ams
@@ -212,7 +213,9 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const advancedOpen = advanced ?? reason !== null
 
   const locked = lockReason(view)
-  const writable = locked === null && !busy && !unsure
+  const writable = locked === null && !busy && !unsure && !commanding
+  /** A tagged slot takes its values from the tag: the dialog shows them and asks nothing. */
+  const tagged = slot.rfid
 
   const spoolRows = forSpool.choices ? rowsOf(forSpool.choices) : []
   const chosenSpoolRow = spoolRows.find((row) => row.slicer_filament === spoolRow) ?? null
@@ -307,6 +310,11 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
     })
   }
 
+  /** Sets the slot from its linked spool, so it takes the spool's preset (the one-click fix). */
+  function takeSpoolPreset() {
+    if (slot.spool_id) void configure({ spool_id: slot.spool_id })
+  }
+
   // A preset way write needs a material: the row's, else the slot's.
   const ready =
     way === 'spool'
@@ -334,34 +342,56 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
       </DialogHeader>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
-        <ToggleGroup
-          type="single"
-          variant="outline"
-          aria-label="How do you set the slot?"
-          value={way}
-          onValueChange={(next) => next && setWay(next as Way)}
-          className="flex-wrap"
-        >
-          <ToggleGroupItem value="spool">
-            <SpoolIcon /> Choose a spool
-          </ToggleGroupItem>
-          <ToggleGroupItem value="preset">
-            <LayersIcon /> Choose a preset
-          </ToggleGroupItem>
-        </ToggleGroup>
-
         {/* Mounted always, so the lock coming or going is announced. */}
         <p role="status" className="text-[13px] text-warn empty:sr-only">
           {locked}
         </p>
-        {reason && <p className="text-[13px] text-muted-foreground">{reason}</p>}
-        {listed.error && (
+
+        {tagged && <TagValues slot={slot} />}
+
+        {!tagged && slot.preset_mismatch && slot.spool_id && (
+          <div className="flex flex-col gap-2 rounded-lg border border-warn/40 bg-warn/5 px-3 py-2.5 sm:flex-row sm:items-center">
+            <p className="flex min-w-0 flex-1 gap-2 text-[13px]">
+              <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
+              <span>
+                The spool{slot.spool_number != null ? ` ${spoolCode({ number: slot.spool_number })}` : ''} has the preset{' '}
+                <span className="font-medium">{slot.spool_preset_id}</span>. The slot has{' '}
+                <span className="font-medium">{slot.preset_name ?? slot.preset_id ?? 'no preset'}</span>
+                {slot.preset_name && slot.preset_id ? ` (${slot.preset_id})` : ''}.
+              </span>
+            </p>
+            <Button type="button" size="sm" variant="outline" className="shrink-0 self-start sm:self-auto" disabled={!writable} onClick={takeSpoolPreset}>
+              Use the spool’s preset
+            </Button>
+          </div>
+        )}
+
+        {!tagged && (
+          <ToggleGroup
+            type="single"
+            variant="outline"
+            aria-label="How do you set the slot?"
+            value={way}
+            onValueChange={(next) => next && setWay(next as Way)}
+            className="flex-wrap"
+          >
+            <ToggleGroupItem value="spool">
+              <SpoolIcon /> Choose a spool
+            </ToggleGroupItem>
+            <ToggleGroupItem value="preset">
+              <LayersIcon /> Choose a preset
+            </ToggleGroupItem>
+          </ToggleGroup>
+        )}
+
+        {!tagged && reason && <p className="text-[13px] text-muted-foreground">{reason}</p>}
+        {!tagged && listed.error && (
           <p role="alert" className="text-[13px] text-warn">
             {listed.error}
           </p>
         )}
 
-        {way === 'spool' && (
+        {!tagged && way === 'spool' && (
           <div className="flex flex-col gap-4">
             <IdentifySpool
               initialSearch={material}
@@ -401,7 +431,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           </div>
         )}
 
-        {way === 'preset' && (
+        {!tagged && way === 'preset' && (
           <section aria-label="Presets" className="flex flex-col gap-2">
             {material && (
               <div className="flex items-center gap-2">
@@ -447,19 +477,23 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           </section>
         )}
 
-        <Collapsible open={advancedOpen} onOpenChange={setAdvanced}>
-          <CollapsibleTrigger asChild>
-            <Button type="button" size="sm" variant="ghost" aria-expanded={advancedOpen} className="-ml-2 self-start">
-              <ChevronRightIcon className={advancedOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
-              Advanced
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent>
-            {advancedOpen && (
-              <ConfigureForm slot={slot} disabled={!writable} onSubmit={(body, presetSource) => void configure(body, { presetSource })} />
-            )}
-          </CollapsibleContent>
-        </Collapsible>
+        {!tagged && (
+          <Collapsible open={advancedOpen} onOpenChange={setAdvanced}>
+            <CollapsibleTrigger asChild>
+              <Button type="button" size="sm" variant="ghost" aria-expanded={advancedOpen} className="-ml-2 self-start">
+                <ChevronRightIcon className={advancedOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
+                Advanced
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent>
+              {advancedOpen && (
+                <ConfigureForm slot={slot} disabled={!writable} onSubmit={(body, presetSource) => void configure(body, { presetSource })} />
+              )}
+            </CollapsibleContent>
+          </Collapsible>
+        )}
+
+        <SlotActions target={target} disabled={busy} onBusy={setCommanding} onDone={setMessage} />
       </div>
 
       <DialogFooter className="m-0 shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
@@ -469,7 +503,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         <Button type="button" variant="outline" onClick={onClose}>
           {message ? 'Done' : 'Cancel'}
         </Button>
-        {!unsure && (
+        {!unsure && !tagged && (
           <Button type="button" disabled={!writable || !ready} onClick={setSlot}>
             {busy && <Spinner />}
             Set slot
@@ -477,6 +511,44 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         )}
       </DialogFooter>
     </DialogContent>
+  )
+}
+
+/** The values a tagged slot took from its spool's RFID tag, as the printer reports them. */
+function TagValues({ slot }: { slot: SlotView }) {
+  const colour = slot.colour && HEX.test(slot.colour) ? slot.colour.slice(0, 7) : null
+  const range = slot.nozzle_temp_min != null && slot.nozzle_temp_max != null ? `${slot.nozzle_temp_min}–${slot.nozzle_temp_max} °C` : null
+  const rows: { term: string; value: ReactNode }[] = [
+    { term: 'Material', value: slot.material ?? 'Not given' },
+    {
+      term: 'Colour',
+      value: colour ? (
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden="true" className="size-3 rounded-sm ring-1 ring-foreground/20" style={{ backgroundColor: colour }} />
+          <span className="tabular-nums">{colour.toUpperCase()}</span>
+        </span>
+      ) : (
+        'Not given'
+      ),
+    },
+    { term: 'Preset', value: slot.preset_name ?? slot.preset_id ?? 'Not given' },
+    { term: 'Nozzle temperature', value: range ? <span className="tabular-nums">{range}</span> : 'Not given' },
+  ]
+  return (
+    <section aria-label="The values from the tag" className="flex flex-col gap-2">
+      <p className="flex items-center gap-1.5 text-[13px] text-muted-foreground">
+        <NfcIcon aria-hidden="true" className="size-4" />
+        The printer read these values from the spool’s RFID tag. To change them, read the tag again.
+      </p>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border px-3 py-2.5 text-[13px]">
+        {rows.map((row) => (
+          <div key={row.term} className="contents">
+            <dt className="text-muted-foreground">{row.term}</dt>
+            <dd className="min-w-0 font-medium break-words">{row.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
   )
 }
 

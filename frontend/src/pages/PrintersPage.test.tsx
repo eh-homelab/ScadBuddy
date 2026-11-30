@@ -223,3 +223,18 @@ it('closes the slot dialog when its printer leaves the list, and shows no old vi
   expect(await swatches(back)).toHaveLength(4)
   expect(screen.queryByRole('dialog')).toBeNull()
 })
+
+it('renames an AMS unit on its card', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  const { user } = renderPage(<PrintersPage />)
+  const h2c = await card(H2C_NAME)
+  await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
+  await user.type(within(h2c).getByRole('textbox', { name: 'Label for AMS-A' }), 'Left AMS')
+  await user.click(within(h2c).getByRole('button', { name: 'Save' }))
+
+  expect(await within(h2c).findByText('Labelled AMS-A “Left AMS”.')).toBeInTheDocument()
+  expect(amsFor(H2C).units[0]!.label).toBe('Left AMS')
+  expect(await within(h2c).findByRole('heading', { name: 'Left AMS (AMS-A)', level: 3 })).toBeInTheDocument()
+  expect(within(h2c).getByRole('group', { name: 'Left AMS (AMS-A)' })).toBeInTheDocument()
+})

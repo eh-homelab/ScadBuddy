@@ -1,12 +1,17 @@
-import { useEffect, useRef } from 'react'
+import { PencilIcon } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
+import { api, ApiError } from '../../api/client'
 import type { AmsUnitView, AmsView, NozzleView, SlotView } from '../../api/types'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
 import { SlotSwatch } from './SlotSwatch'
 import { usePrinterAms, type PrinterAms } from './usePrinterAms'
+import { Said } from '../settings/usePrinterCommand'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
@@ -35,7 +40,8 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
  * #8948 — one printer on the Printers page: its name, activity, link and model, its nozzles, and
  * each AMS unit and external holder with a swatch per slot, from `usePrinterAms`. A printer with
  * no LAN link shows no slots, only the reason and a link to Settings → Printers. A failed read
- * shows its detail in an alert, beside the last good slots when there are any.
+ * shows its detail in an alert, beside the last good slots when there are any. An AMS unit's
+ * heading has a rename button: the label names the unit and its place in ScadBuddy.
  */
 export function PrinterCard({
   card,
@@ -131,10 +137,15 @@ export function PrinterCard({
             const unitId = `${id}-unit-${unit.ams_id}`
             return (
               <div key={unit.ams_id} role="group" aria-labelledby={unitId}>
-                <h3 id={unitId} className="mb-1 px-1.5 text-xs font-medium text-muted-foreground">
+                <UnitHeading printerId={printer.id} unit={unit} headingId={unitId} onSaved={refresh}>
                   {name}
-                  {unit.label && unit.label !== unit.unit && <span className="font-normal"> ({unit.unit})</span>}
-                </h3>
+                  {unit.label && unit.label !== unit.unit && (
+                    <>
+                      {' '}
+                      <span className="font-normal">({unit.unit})</span>
+                    </>
+                  )}
+                </UnitHeading>
                 <ul className="grid grid-cols-2 gap-1 min-[420px]:grid-cols-4">
                   {unit.slots.map((slot) => (
                     <li key={slot.tray_id} className="min-w-0">
@@ -154,5 +165,111 @@ export function PrinterCard({
         </div>
       )}
     </section>
+  )
+}
+
+/** Why a saved label named no place, as the label route answers it; empty when it did. */
+function placeText(problem: string | null | undefined): string {
+  if (problem === 'no_ams_kind') return ' Its place was not named: no location kind is marked AMS.'
+  if (problem === 'no_printer') return ' Its place was not named: the printer was deleted meanwhile.'
+  return ''
+}
+
+/**
+ * An AMS unit's heading and its rename. The field opens in place; Save sends the label, and an
+ * empty field clears it (`api.setAmsLabel`, `api.clearAmsLabel`). The external holder has no
+ * label to set.
+ */
+function UnitHeading({
+  printerId,
+  unit,
+  headingId,
+  onSaved,
+  children,
+}: {
+  printerId: string
+  unit: AmsUnitView
+  headingId: string
+  onSaved: () => void
+  children: ReactNode
+}) {
+  const fieldId = useId()
+  const [renaming, setRenaming] = useState(false)
+  const [label, setLabel] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [message, setMessage] = useState<{ text: string; warn: boolean } | null>(null)
+  const renamable = unit.ams_id !== 255
+
+  async function save(event: FormEvent) {
+    event.preventDefault()
+    const next = label.trim()
+    const clear = next === ''
+    setSaving(true)
+    setMessage(null)
+    try {
+      const saved = clear ? await api.clearAmsLabel(printerId, unit.ams_id) : await api.setAmsLabel(printerId, unit.ams_id, next)
+      const place = placeText(saved.place_problem)
+      setMessage({ text: clear ? `Cleared the label of ${unit.unit}.${place}` : `Labelled ${unit.unit} “${next}”.${place}`, warn: place !== '' })
+      setRenaming(false)
+      onSaved()
+    } catch (cause) {
+      setMessage({ text: cause instanceof ApiError ? cause.detail : 'Could not save the label.', warn: true })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="mb-1 px-1.5">
+      <div className="flex min-h-6 items-center gap-1">
+        <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
+          {children}
+        </h3>
+        {renamable && !renaming && (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Rename ${unit.unit}`}
+            className="text-muted-foreground"
+            onClick={() => {
+              setLabel(unit.label ?? '')
+              setMessage(null)
+              setRenaming(true)
+            }}
+          >
+            <PencilIcon />
+          </Button>
+        )}
+      </div>
+      {renaming && (
+        <form onSubmit={(event) => void save(event)} aria-label={`Rename ${unit.unit}`} className="mt-1 flex flex-wrap items-center gap-1.5">
+          <label htmlFor={fieldId} className="sr-only">
+            Label for {unit.unit}
+          </label>
+          <Input
+            id={fieldId}
+            // The field opens on a press of the rename button, so it takes the focus.
+            autoFocus
+            value={label}
+            maxLength={100}
+            placeholder={unit.unit}
+            onChange={(event) => setLabel(event.target.value)}
+            onKeyDown={(event) => event.key === 'Escape' && setRenaming(false)}
+            className="h-7 w-48 text-xs"
+          />
+          <Button type="submit" size="xs" disabled={saving}>
+            Save
+          </Button>
+          <Button type="button" size="xs" variant="ghost" disabled={saving} onClick={() => setRenaming(false)}>
+            Cancel
+          </Button>
+          <p className="basis-full text-[11.5px] text-muted-foreground">
+            The label also names this unit’s place in ScadBuddy. An empty label clears it.
+          </p>
+        </form>
+      )}
+      <Said message={message} />
+    </div>
   )
 }

@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 import { setSpoolPresets, type PresetInput } from '../../api/filament'
 import type { AmsView } from '../../api/types'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { H2C, setAmsBusy, setAmsPrinting, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
+import { H2C, H2C_SPOOL_ID, setAmsBusy, setAmsPrinting, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import { mockSettings } from '../../mocks/handlers'
@@ -22,10 +22,10 @@ const MATTE = 'Bambu PLA Matte @BBL H2C'
 const P1S_ROW: PresetInput = { printer_model: 'P1S', nozzle_diameter: '0.4', slicer_filament: 'GFA00', slicer_filament_name: 'Bambu PLA Basic @BBL P1S' }
 
 /** The bodies of the requests that match `method` and end with `suffix`, as they leave. */
-let sent: { method: string; path: string; body: unknown }[]
+let sent: { method: string; path: string; body: unknown; key: string | null }[]
 const listen = async ({ request }: { request: Request }) => {
   const body = request.method === 'GET' ? null : await request.clone().json().catch(() => null)
-  sent.push({ method: request.method, path: new URL(request.url).pathname, body })
+  sent.push({ method: request.method, path: new URL(request.url).pathname, body, key: request.headers.get('Idempotency-Key') })
 }
 const bodies = (method: string, suffix: string) => sent.filter((one) => one.method === method && one.path.endsWith(suffix)).map((one) => one.body)
 
@@ -273,4 +273,52 @@ it('opens a remembered scan way paused, not the hand way', async () => {
   await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' })).toHaveAttribute('aria-checked', 'true'))
   expect(within(dialog).getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
   expect(within(dialog).queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
+})
+
+it('shows a tagged slot’s values and asks nothing', async () => {
+  const { dialog } = await open('AMS-A slot 1')
+  const values = within(dialog).getByRole('region', { name: 'The values from the tag' })
+  expect(within(values).getByText('PLA')).toBeInTheDocument()
+  expect(within(values).getByText('Bambu PLA Basic')).toBeInTheDocument()
+  expect(within(values).getByText('190–230 °C')).toBeInTheDocument()
+  expect(within(dialog).queryByRole('radio', { name: 'Choose a spool' })).toBeNull()
+  expect(within(dialog).queryByRole('radio', { name: 'Choose a preset' })).toBeNull()
+  expect(within(dialog).queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
+  expect(within(dialog).queryByRole('button', { name: 'Set slot' })).toBeNull()
+  expect(within(dialog).getByRole('button', { name: 'Read the tag again' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Unload' })).toBeInTheDocument()
+})
+
+it('uses the spool preset in one click', async () => {
+  const { user, dialog } = await open('AMS-A slot 2')
+  expect(within(dialog).getByText('GFA00')).toBeInTheDocument()
+  await user.click(within(dialog).getByRole('button', { name: 'Use the spool’s preset' }))
+
+  await waitFor(() => expect(bodies('POST', '/trays/0/1/configure')).toEqual([{ spool_id: H2C_SPOOL_ID }]))
+})
+
+it('asks before it unloads and sends once', async () => {
+  const { user, dialog } = await open('AMS-A slot 1')
+  await user.click(within(dialog).getByRole('button', { name: 'Unload' }))
+  expect(within(dialog).getByText(`Unload AMS-A slot 1 on ${H2C_NAME}?`)).toBeInTheDocument()
+  expect(bodies('POST', '/trays/0/0/unload')).toEqual([])
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+
+  expect(await within(dialog).findByText('Unload: sent to AMS-A slot 1.')).toBeInTheDocument()
+  const unloads = sent.filter((one) => one.method === 'POST' && one.path.endsWith('/trays/0/0/unload'))
+  expect(unloads).toHaveLength(1)
+  expect(unloads[0]!.key).toEqual(expect.any(String))
+})
+
+it('turns the writes off while the printer prints', async () => {
+  setAmsPrinting(true)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+
+  expect(within(dialog).getByText(`${H2C_NAME} is printing. Slot changes wait until the print has ended.`)).toHaveAttribute('role', 'status')
+  expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled()
+  const commands = within(dialog).getByRole('region', { name: 'Commands for AMS-A slot 3' })
+  const buttons = within(commands).getAllByRole('button')
+  expect(buttons.map((button) => button.textContent)).toEqual(['Load', 'Read the tag again', 'Reset'])
+  for (const button of buttons) expect(button).toBeDisabled()
 })
