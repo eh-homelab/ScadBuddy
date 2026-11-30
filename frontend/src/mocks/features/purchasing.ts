@@ -674,11 +674,9 @@ const itemsOrdered = () => {
 /** An entity ref `kind:ref`, as `EntityRefText` checks it. */
 const ENTITY_REF = /^[a-z_]{1,40}:.+$/
 
+// The filament offers are laid before each route answers by the inventory mock's catch-all
+// (`inventory.ts` `ready`), which answers every `/api/v1/inventory/*` route first.
 export const handlers = [
-  // Lays the filament offers in the inventory mock's store before a purchasing route answers.
-  http.all(`${BASE}/*`, () => {
-    seedPurchasingOffers()
-  }),
   // -- suppliers
   http.get(`${BASE}/suppliers`, ({ request }) => {
     const all = flag(request, 'archived')
