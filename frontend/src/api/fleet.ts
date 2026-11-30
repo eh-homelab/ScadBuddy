@@ -1,6 +1,7 @@
 /**
- * #7994 — the fleet server's read-only views (`tools/go/fleetchat` `registry.go`
- * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`). The fleet server is not
+ * #7994 — the fleet server's views (`tools/go/fleetchat` `registry.go`
+ * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`) and its continue
+ * (`continue.go` `NewContinueHandler`). The fleet server is not
  * the API, so `schema.d.ts` has no types for them: the types below follow its JSON. The
  * browser reaches them on its own origin under `/fleet/api/`, which only the LAN host
  * routes to the fleet server (eh-homelab/clusters#4657). On any other host the path is
@@ -120,7 +121,29 @@ export class FleetReadError extends Error {
   }
 }
 
+/** A continue the fleet refused because the target was continued less than a minute ago. */
+export class FleetContinueTooSoonError extends Error {
+  readonly retryAt: Date
+
+  constructor(retryAt: Date) {
+    super('This target was continued less than a minute ago.')
+    this.name = 'FleetContinueTooSoonError'
+    this.retryAt = retryAt
+  }
+}
+
+/** A continue whose machine or session the fleet does not know. */
+export class FleetUnknownTargetError extends Error {
+  constructor(detail: string) {
+    super(detail)
+    this.name = 'FleetUnknownTargetError'
+  }
+}
+
 const isJson = (response: Response) => /^application\/(problem\+)?json\b/i.test(response.headers.get('Content-Type') ?? '')
+
+const field = (body: unknown, name: string): string | undefined =>
+  typeof body === 'object' && body !== null && name in body && typeof (body as Record<string, unknown>)[name] === 'string' ? ((body as Record<string, unknown>)[name] as string) : undefined
 
 async function readFleet<T>(path: string, signal?: AbortSignal): Promise<T> {
   // `manual`: a front door that sends the browser to a sign-in page answers a redirect,
@@ -129,10 +152,7 @@ async function readFleet<T>(path: string, signal?: AbortSignal): Promise<T> {
   if (response.type === 'opaqueredirect' || response.status === 404 || (response.ok && !isJson(response))) throw new FleetAbsentError()
   if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
   const body: unknown = await response.json()
-  if (!response.ok) {
-    const detail = typeof body === 'object' && body !== null && 'detail' in body && typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`
-    throw new FleetReadError(response.status, detail)
-  }
+  if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)
   return body as T
 }
 
@@ -146,6 +166,46 @@ export function readRotations(options: { after?: string; limit?: number } = {}, 
   if (options.after) query.set('after', options.after)
   const text = query.toString()
   return readFleet<RotationsPage>(text ? `rotations?${text}` : 'rotations', signal)
+}
+
+/** Who a continue tells: every live session, one machine's, or one session. */
+export type ContinueTarget = { all: true } | { machine_id: string } | { session_id: string }
+
+/** A session the continue told, and the seq of the message it was sent. */
+export interface ContinueTold {
+  session_id: string
+  seq: number
+}
+
+/**
+ * `POST /api/continue`: the fleet tells the target's live sessions its fixed continue
+ * message; the request carries the target only, never text. An empty `told` is an answer:
+ * no session of the target was live. The refusals are {@link FleetContinueTooSoonError}
+ * (once a minute per target), {@link FleetUnknownTargetError} (a 404 the fleet server
+ * answers), and {@link FleetAbsentError} where the host does not route the path, as for the
+ * reads; anything else is a {@link FleetReadError}.
+ */
+export async function continueFleet(target: ContinueTarget, signal?: AbortSignal): Promise<ContinueTold[]> {
+  const response = await fetch('/fleet/api/continue', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(target),
+    redirect: 'manual',
+    signal,
+  })
+  // The fleet server's own refusals are JSON; a host without the route answers anything else.
+  if (response.type === 'opaqueredirect' || ((response.ok || response.status === 404 || response.status === 405) && !isJson(response))) throw new FleetAbsentError()
+  if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
+  const body: unknown = await response.json()
+  if (response.status === 429) {
+    const at = Date.parse(field(body, 'retry_at') ?? '')
+    const after = Number(response.headers.get('Retry-After'))
+    throw new FleetContinueTooSoonError(new Date(Number.isFinite(at) ? at : Date.now() + (Number.isFinite(after) && after > 0 ? after : 60) * 1000))
+  }
+  if (response.status === 404) throw new FleetUnknownTargetError(field(body, 'detail') ?? 'no machine or session has that id')
+  if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)
+  const told = typeof body === 'object' && body !== null && 'told' in body && Array.isArray(body.told) ? (body.told as ContinueTold[]) : []
+  return told
 }
 
 /**
