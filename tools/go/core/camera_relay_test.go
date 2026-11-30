@@ -58,6 +58,26 @@ func TestAStandbysAcquireWritesNothing(t *testing.T) {
 	expect(t, after, before)
 }
 
+// The read that lets a standby write nothing never skips the holder's own renew (#9095).
+func TestTheHoldersRenewWrites(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay).body["held"], true)
+	// A lease near its end: a renew that writes moves it well past this.
+	a.sql(`UPDATE camera_relay_leases SET expires_at = now() + interval '1 second'`)
+	got := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay)
+	expect(t, got.body["held"], true)
+	expect(t, got.body["holder"], "relay-a")
+	var left float64
+	if err := a.pool.QueryRow(context.Background(),
+		`SELECT extract(epoch FROM expires_at - now())::float8 FROM camera_relay_leases`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left < 10 {
+		t.Errorf("the renewed lease ends in %.1f s, not a full lease", left)
+	}
+}
+
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {
 	a := newAPI(t, "relay-lease")
 	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
