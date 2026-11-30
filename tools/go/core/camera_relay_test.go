@@ -76,6 +76,11 @@ func TestTheHoldersRenewWrites(t *testing.T) {
 	if left < 10 {
 		t.Errorf("the renewed lease ends in %.1f s, not a full lease", left)
 	}
+	// A holder that comes back with a new pod IP keeps the lease and moves its address (#9152).
+	moved := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.2", "acquire"), relay)
+	expect(t, moved.body["held"], true)
+	expect(t, moved.body["holder"], "relay-a")
+	expect(t, moved.body["address"], "10.0.0.2")
 }
 
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {
