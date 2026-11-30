@@ -189,6 +189,14 @@ def _first(value: str | list[str] | None) -> str | None:
     return value or None
 
 
+def _temp(value: str | list[str] | None) -> int | None:
+    text = _first(value)
+    try:
+        return int(text) if text is not None else None
+    except ValueError:
+        return None
+
+
 def _row(name: str, flat: Flat) -> PresetChoice:
     printers = flat.get("compatible_printers")
     return PresetChoice(
@@ -198,6 +206,8 @@ def _row(name: str, flat: Flat) -> PresetChoice:
         filament_colour=_first(flat.get("default_filament_colour")),
         compatible_printers=list(printers) if isinstance(printers, list) else [],
         filament_id=_first(flat.get("filament_id")),
+        nozzle_temp_min=_temp(flat.get("nozzle_temperature_range_low")),
+        nozzle_temp_max=_temp(flat.get("nozzle_temperature_range_high")),
     )
 
 
@@ -224,9 +234,11 @@ async def catalogue_for(client: BambuddyClient | None, *, native: Profiles | Non
 #: version and the preset's ``sb-`` ref (#7176): what it was answered for (the document's
 #: digest, and the row's name and kind, which `flatten_over` reads beside it), the
 #: answer, and the flattened ``filament_id`` (a slot's ``tray_info_idx``, #7276
-#: R-7276-15). Only the latest is kept per preset, so an edit replaces its entry rather
-#: than adding one.
-_flattens: dict[tuple[Path, str, str], tuple[tuple[str, str, str], bool, str | None]] = {}
+#: R-7276-15) and nozzle temperature range. Only the latest is kept per preset, so an
+#: edit replaces its entry rather than adding one.
+_flattens: dict[
+    tuple[Path, str, str], tuple[tuple[str, str, str], bool, str | None, int | None, int | None]
+] = {}
 
 
 async def with_own(image: Catalogue, profiles: Profiles) -> Catalogue:
@@ -271,12 +283,18 @@ async def _own_choices(
         docs = await profiles.own.documents([row.id for row in unknown])
         for row in unknown:
             doc = docs.get(row.id)
-            ok, filament_id = (
+            ok, filament_id, low, high = (
                 await asyncio.to_thread(_own_flattens_over, profiles, row.name, doc)
                 if doc
-                else (False, None)
+                else (False, None, None, None)
             )
-            _flattens[(root, version, sb_ref(row.id))] = (_own_answered_for(row), ok, filament_id)
+            _flattens[(root, version, sb_ref(row.id))] = (
+                _own_answered_for(row),
+                ok,
+                filament_id,
+                low,
+                high,
+            )
     offered: list[PresetChoice] = []
     for row in rows:
         found = _flattens.get((root, version, sb_ref(row.id)))
@@ -292,6 +310,8 @@ async def _own_choices(
                 filament_colour=row.filament_colour,
                 compatible_printers=list(row.compatible_printers),
                 filament_id=found[2],
+                nozzle_temp_min=found[3],
+                nozzle_temp_max=found[4],
             )
         )
     return offered
@@ -303,12 +323,18 @@ def _own_answered_for(row: OwnRow) -> tuple[str, str, str]:
 
 def _own_flattens_over(
     profiles: Profiles, name: str, doc: dict[str, Any]
-) -> tuple[bool, str | None]:
-    """Whether ``doc`` flattens over the tree, and its flattened ``filament_id``."""
+) -> tuple[bool, str | None, int | None, int | None]:
+    """Whether ``doc`` flattens over the tree, its flattened ``filament_id`` and its
+    nozzle temperature range."""
     try:
         flat = profiles.flatten_over("filament", name, doc)
     except ProfileImageError:
         raise
     except ProfileError:
-        return False, None
-    return True, _first(flat.get("filament_id"))
+        return False, None, None, None
+    return (
+        True,
+        _first(flat.get("filament_id")),
+        _temp(flat.get("nozzle_temperature_range_low")),
+        _temp(flat.get("nozzle_temperature_range_high")),
+    )

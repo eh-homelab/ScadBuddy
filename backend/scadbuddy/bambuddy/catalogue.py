@@ -61,6 +61,8 @@ class PresetChoice(BaseModel):
     filament_colour: str | None = None
     compatible_printers: list[str] = Field(default_factory=list)
     filament_id: str | None = None
+    nozzle_temp_min: int | None = None
+    nozzle_temp_max: int | None = None
 
 
 def _local_list(raw: str | None) -> list[str]:
