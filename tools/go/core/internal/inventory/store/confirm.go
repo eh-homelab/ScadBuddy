@@ -43,6 +43,16 @@ func lineRefused(position int, format string, args ...any) error {
 		Detail: fmt.Sprintf("line %d: %s", position, fmt.Sprintf(format, args...)), Fields: map[string]any{"position": position}}
 }
 
+// linePrice is the line's price for one pack of its offer: its total over the billed
+// units, times the offer's pack. A price that cannot be worked out refuses the line.
+func linePrice(l wire.InvoiceLine, billed, offerPack *big.Rat) (string, error) {
+	price, err := money.PricePerPack(numeric(l.LineTotal), billed, offerPack)
+	if err != nil {
+		return "", lineRefused(l.Position, "its price point cannot be worked out (%v)", err)
+	}
+	return money.String(price), nil
+}
+
 // atLine gives a refusal from one of the line's steps the line's position; it keeps the
 // refusal's code and status. Any other error is returned as it is.
 func atLine(position int, err error) error {
@@ -225,9 +235,13 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 			return err
 		}
 	}
+	price, err := linePrice(l, billed, offerPack)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO offer_price_points (offer_id, price, currency, on_date, source, invoice_line_id)
 		VALUES ($1::uuid, $2::numeric, $3, $4::date, 'invoice', $5::uuid)`,
-		offerID, money.String(money.PricePerPack(numeric(l.LineTotal), billed, offerPack)), run.head.currency, run.head.date,
+		offerID, price, run.head.currency, run.head.date,
 		l.ID); err != nil {
 		if isCode(err, "22003") || isCode(err, "23514") {
 			return lineRefused(l.Position, "its price point cannot be written (%v)", err)

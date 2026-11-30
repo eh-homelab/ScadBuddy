@@ -181,10 +181,14 @@ func CostPerKg(cost *big.Rat, grams int64) *big.Rat {
 	return Quantize(new(big.Rat).Quo(new(big.Rat).Mul(cost, big.NewRat(1000, 1)), big.NewRat(grams, 1)))
 }
 
-// PricePerPack is the price of one pack: lineTotal over qty units, times pack.
-func PricePerPack(lineTotal *big.Rat, qty, pack *big.Rat) *big.Rat {
+// PricePerPack is the price of one pack: lineTotal over qty units, times pack. A qty or
+// pack of 0 or less is ErrInvoiceMath, not a division by zero.
+func PricePerPack(lineTotal *big.Rat, qty, pack *big.Rat) (*big.Rat, error) {
+	if qty.Sign() <= 0 || pack.Sign() <= 0 {
+		return nil, fmt.Errorf("%w: a pack price needs a quantity and a pack size above 0", ErrInvoiceMath)
+	}
 	p := new(big.Rat).Quo(lineTotal, qty)
-	return Quantize(p.Mul(p, pack))
+	return Quantize(p.Mul(p, pack)), nil
 }
 
 // Difference is what the invoice total is above the line totals plus shipping.

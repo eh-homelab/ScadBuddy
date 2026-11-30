@@ -312,8 +312,10 @@ so once at start; so the core container needs the API's bootstrap secret directo
 the variable set.
 
 The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
-`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts as a virtual
-sender such as `rotator` or `github`: `crud.Router.AddForToken` mounts
+`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts its own text
+as a virtual sender such as `rotator` or `github`. Its one path to a `rotator` message is
+`POST /rotations/{id}/continue` (area `fleet-logins`, #7990): core's fixed text, only to its own
+rotation's sessions on that machine. `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
 with `auth.CallerOf`; `crud.ServiceOf` is nil then. One live token is one machine: the first
 `PUT /machines/{id}` records the token's id in `fleet_machines.token_id`, and while that token
@@ -444,14 +446,56 @@ machine leases, writes back, records and rotates only for its own machines:
   answers their ids as `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
   reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
-  verified_at?}`, the check written whole (`result` `pending`, `passed`, `failed`, `no-answer`
-  or `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
-  `unknown-rotation`).
+  verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
+  `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
+  `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
+  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
+  it is kept when the body leaves it out, so a continue never tells it again.
+- `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
+  The body takes no text and no session list. Core tells each session the rotation names
+  with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
+  core builds from the rotation's row ("The Claude login on <hostname> moved to <the
+  to-credential's fleet name, else "another login">. Continue the task you were doing."), and
+  sets its `at`. A session with no fleet agent (no live row, so no fleet chat) is set
+  `unreachable`, and so is one with no row on that machine: it is never told, and the
+  rotation's other sessions are told all the same. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
+  [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
+  not the caller's (403), the rotation is another machine's (403
+  `rotation-of-another-machine`), the rotation is over an hour old (409
+  `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
+  `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
+  rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
+  text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+  a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
+  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
+  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  capture. A machine's token may name any account, so captures are capped: at most
+  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
+  package, counting only bindings whose credential exists), so captures never fill the
+  credential cap every other credential shares; a capture that would make a row past either is
+  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
+  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
+  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
+  one per (machine, account). A second capture of the account on that machine seals its login
+  over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
+  24 hours on), answered `outcome: "updated"`; otherwise it changes nothing and is answered the
+  stored row, `outcome: "kept"`. A first capture is `outcome: "created"`, and so is one after a
+  person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
+  secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
-Each lease, reveal, write-back, release, rotation and check writes an `ai_audit` row of kind
-`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
-`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`; a lease with no
-login is `refused`), naming the token's
+A bound row is its machine's only. Every other machine's lease pick, shared pick, adoption and
+`recovers_at` skip it, and its write-back, renew, release and event on the row are 403
+`machine-bound`. A login a person adds (`POST /api/v1/fleet/logins`) is bound to no machine, so
+every machine may use it (owner, 2026-11-28: "login is shared across machines"). A person deletes
+a captured login in Settings as any fleet login.
+
+Each lease, reveal, write-back, release, rotation, check and capture writes an `ai_audit` row of
+kind `credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
+`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`, `fleet.capture`; a
+lease with no login is `refused`), naming the token's
 person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
@@ -544,9 +588,11 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
 `session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
-caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
-`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
-credential). A 404 (area `fleet-files` not served) means off.
+caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
+and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
+`fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
+signed-in person gets 401 (no service credential). A 404 (area `fleet-files` not served) means
+both are off.
 
 A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
 next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
@@ -986,6 +1032,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
 | `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
+| `POST /api/v1/devices/calls/{id}/cancel` | the caller that made it, as for the confirm | `{on_behalf_of}` for a service | 200 with the view (below). An open call ends `cancelled` (#9097): its approval, if any, is cancelled, and `device.call_failed` (`error` "the caller cancelled the call") goes on `device:<id>` and `device:call:<id>`, so the app closes its call screen. A call that has ended, or whose deadline has passed, keeps the outcome it has or the deadline gives it. 404 `call_not_found` for anyone else |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
 | `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id) until the call's retention (below). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
@@ -1015,7 +1062,8 @@ that the person asked (the agent's CRUD calls carry no turn principal), so the g
 check. By default only
 the device's owner, and the owner's assistant and flows, may call it. `outcome` is null while the
 call is open, then `done`, `error`, `offline` (the device had gone, or gone behind, at the deadline), `timeout` (it
-was in front at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
+was in front at the deadline), `denied` (its approval never came, or was refused) or `cancelled` (its
+caller cancelled it). Core ends a call
 at its deadline: a timer on the pod that took it, and every read of the call. `events` are the
 call's `device.*` events from the event log, oldest first (`{id, kind, at, data}`), at most 1000.
 

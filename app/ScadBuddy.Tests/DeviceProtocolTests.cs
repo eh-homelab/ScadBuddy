@@ -430,4 +430,14 @@ public class DeviceProtocolTests
 		Assert.True(gate.Request());
 		Assert.False(gate.Next());
 	}
+
+	[Theory]
+	[InlineData("/api/v1/devices/tasks", "/api/v1/devices/tasks")]
+	[InlineData("/api/v1/devices/task?id=abc", "/api/v1/devices/task")]
+	[InlineData("/api/v1/devices/calls/open", "/api/v1/devices/calls/open")]
+	[InlineData("/api/v1/devices/calls/" + Call + "/result", "/api/v1/devices/calls/{call}/result")]
+	[InlineData("/api/v1/devices/calls/" + Call + "/events", "/api/v1/devices/calls/{call}/events")]
+	[InlineData("/api/v1/devices/uploads?call=" + Call + "&kind=tag_dump", "/api/v1/devices/uploads")]
+	public void ARequestsSpanNamesItsRouteNotItsIds(string path, string route) =>
+		Assert.Equal(route, DeviceProtocol.RouteOf(path));
 }

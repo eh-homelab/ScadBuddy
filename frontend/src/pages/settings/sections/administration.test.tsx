@@ -152,6 +152,26 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_session_files_upload: false })
   })
 
+  it('turns fleetd\'s login capture on and off; off by default (#9063)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const capture = within(region()).getByRole('switch', { name: /Capture/ })
+    expect(capture).not.toBeChecked()
+
+    await user.click(capture)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ fleet_capture_logins: true })
+    await waitFor(async () => expect((await api.getSettings()).fleet_capture_logins).toBe(true))
+    await landed(put, 0)
+
+    await user.click(within(region()).getByRole('switch', { name: /Capture/ }))
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_capture_logins: false })
+  })
+
   it('keeps the retention fields under Advanced', async () => {
     renderSettingsSection(<Administration />)
     await loaded()

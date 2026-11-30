@@ -69,7 +69,15 @@ func TestSettingsReadsTheUploadSetting(t *testing.T) {
 		_, _ = w.Write([]byte(`{"session_files_upload":true}`))
 	}
 	s, err := c.Settings(ctx)
-	if err != nil || !s.SessionFilesUpload {
+	if err != nil || !s.SessionFilesUpload || s.CaptureLogins {
+		t.Fatalf("%+v %v", s, err)
+	}
+	// #9063: the same answer names whether fleetd captures logins.
+	f.next = func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"session_files_upload":false,"capture_logins":true}`))
+	}
+	if s, err = c.Settings(ctx); err != nil || s.SessionFilesUpload || !s.CaptureLogins {
 		t.Fatalf("%+v %v", s, err)
 	}
 	f.next = func(w http.ResponseWriter) { w.WriteHeader(404) }

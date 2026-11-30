@@ -374,12 +374,21 @@ func run(cfg config, stderr io.Writer) int {
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, Known: rep.Sent})
 	// The uploads run beside the scans, so a long backfill never holds the registry back;
 	// each pass takes the newest scan's files. They are off unless core's setting is on, read
-	// once at start (#8612); the scans and the registry rows run either way.
+	// once at start (#8612); the scans and the registry rows run either way. The same read says
+	// whether the rotator captures a dir's login that is not in the pool (#9063).
+	settings, settingsErr := upload.ReadSettings(ctx, client.Settings, nil)
+	readAtStart := func(context.Context) (registry.Settings, error) { return settings, settingsErr }
+	capture := settingsErr == nil && settings.CaptureLogins
+	if capture {
+		slog.Info("fleetd: login capture is on: core's setting fleet_capture_logins is on")
+	} else {
+		slog.Info("fleetd: login capture is off: core's setting fleet_capture_logins is off or did not read")
+	}
 	files := make(chan []discover.File, 1)
 	uploads := make(chan struct{})
 	go func() {
 		defer close(uploads)
-		if upload.Enabled(ctx, client.Settings, cfg.NoUpload, nil) {
+		if upload.Enabled(ctx, readAtStart, cfg.NoUpload, nil) {
 			up.Run(ctx, files)
 		}
 	}()
@@ -389,7 +398,8 @@ func run(cfg config, stderr io.Writer) int {
 	rows := make(chan []discover.Row, 1)
 	var rotating sync.WaitGroup
 	rot, err := rotator.New(rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
-		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate})
+		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate,
+		CaptureLogins: capture, Hostname: m.Hostname})
 	if err != nil {
 		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
 		rot = nil

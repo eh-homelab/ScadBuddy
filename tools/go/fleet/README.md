@@ -235,7 +235,7 @@ safe on the LAN. They take no body; `/api/sessions` takes no query parameter but
 `/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
-waits on #7990 (#8693).
+is not built yet (#8693 part 2); a machine's own continue after a rotation is core's (#7990).
 
 | Flag | Environment | Default |
 |---|---|---|

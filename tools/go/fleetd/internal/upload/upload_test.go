@@ -454,6 +454,18 @@ func TestUploadsOnAfterATransientErrorThenTrue(t *testing.T) {
 	}
 }
 
+// #9063: fleetd reads the settings once at start for the uploads and the login capture; a
+// transient failure is tried again, and the answer's capture_logins comes back as read.
+func TestReadSettingsKeepsTheCaptureSetting(t *testing.T) {
+	var calls int
+	unavailable := func() (registry.Settings, error) { return registry.Settings{}, &registry.ProblemError{Status: 503} }
+	capture := func() (registry.Settings, error) { return registry.Settings{CaptureLogins: true}, nil }
+	s, err := ReadSettings(context.Background(), settings(&calls, unavailable, capture), noSleep)
+	if err != nil || !s.CaptureLogins || s.SessionFilesUpload || calls != 2 {
+		t.Fatalf("%+v %v, calls %d", s, err, calls)
+	}
+}
+
 // A request that timed out (http.Client's timeout matches context.DeadlineExceeded) while
 // fleetd's own context is live is transient: it is tried again.
 func TestUploadsOnAfterARequestTimeoutThenTrue(t *testing.T) {

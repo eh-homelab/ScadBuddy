@@ -63,9 +63,9 @@ export interface Pairing {
 /**
  * How a call ended; `null` while it is open. A deadline ends it `timeout` (device online),
  * `offline` (device gone) or `denied` (never sent: its approval did not come); a revoke ends it
- * `offline`.
+ * `offline`; its caller's cancel (`cancelCall`) ends it `cancelled`.
  */
-export type CallOutcome = 'done' | 'error' | 'offline' | 'timeout' | 'denied'
+export type CallOutcome = 'done' | 'error' | 'offline' | 'timeout' | 'denied' | 'cancelled'
 
 export interface DeviceCallRow {
   id: string
@@ -163,6 +163,12 @@ export async function startCall(deviceId: string, method: DeviceMethod, args: Re
 }
 
 export const getCall = (callId: string) => request<CallView>(`/devices/calls/${seg(callId)}`)
+
+/**
+ * #9097 — ends the caller's open call (`calls.go` `cancel`): the phone closes its call screen.
+ * A call that has ended answers as it is.
+ */
+export const cancelCall = (callId: string) => request<CallView>(`/devices/calls/${seg(callId)}/cancel`, { method: 'POST' })
 
 /** Task 6: the tag decoder takes a device read in place of inline records. */
 export const tagReadFromDevice = (readId: string) => postTagRead({ read_id: readId })

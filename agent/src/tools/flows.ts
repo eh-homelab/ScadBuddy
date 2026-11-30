@@ -142,7 +142,7 @@ export const flowTools: Tool[] = [
       "route's body, filament_plan (send ids: 'sb' with the ScadBuddy spool numbers reads return) and choices; returns {run_id, status, may_have_queued, error}) and " +
       "`arrange(request)` (the arrange route's body; returns {job_id, status, output_id, error}). " +
       '`agent(prompt, skills, result_schema, images=None)` starts a durable agent session as the run\'s starter and returns ' +
-      'its answer (skills a list, maybe empty; with a JSON Schema the JSON value it answered, else its text), and ' +
+      'its answer (skills a list, maybe empty; with a JSON Schema the JSON value it answered, else its text; the schema cannot use pattern, patternProperties, propertyNames, format regex, $dynamicRef, $recursiveRef, or a $ref other than #, #/$defs/<name> or #/definitions/<name>), and ' +
       '`ask_session(session_id, message, images=None)` sends to a durable session the starter owns and returns its answer; ' +
       "a session's own outward calls wait for approval in its chat. `tool(name, args)` calls a tool as the " +
       "run's starter and returns its text: one of ScadBuddy's, or an enabled plugin's or http_request named " +
