@@ -1591,8 +1591,9 @@ _PATTERN_KEYWORDS = ("pattern", "patternProperties", "propertyNames")
 _SCHEMA_MAPS = frozenset({"properties", "$defs", "definitions", "dependentSchemas", "dependencies"})
 #: The only `$ref` a result_schema may use: the root, or one entry of `$defs` or
 #: `definitions`. A ref to any other place (a name map, a data value, another document) makes
-#: jsonschema read what it finds there as a schema, which the walk did not check as one.
-_LOCAL_REF = re.compile(r"#(/(\$defs|definitions)/[^/]+)?")
+#: jsonschema read what it finds there as a schema, which the walk did not check as one. No
+#: `%`: `referencing` decodes it before it splits the pointer, so `%2F` would add a step.
+_LOCAL_REF = re.compile(r"#(/(\$defs|definitions)/[^/%]+)?")
 #: Keywords that resolve a reference at validation time, and cannot be bound to a local place.
 _DYNAMIC_REFS = ("$dynamicRef", "$recursiveRef")
 

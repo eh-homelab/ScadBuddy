@@ -44,6 +44,11 @@ from scadbuddy.workflows.flow_tools import _pattern_keyword
             "a $ref other than # or #/$defs/<name>",
         ),
         ({"$ref": "https://example.invalid/door.json"}, "a $ref other than # or #/$defs/<name>"),
+        # `referencing` decodes `%2F` before it splits the pointer: this reaches the `const`.
+        (
+            {"$ref": "#/$defs/x%2Fconst", "$defs": {"x": {"const": {"type": "string"}}}},
+            "a $ref other than # or #/$defs/<name>",
+        ),
         ({"$dynamicRef": "#meta"}, "$dynamicRef"),
         ({"$recursiveRef": "#"}, "$recursiveRef"),
     ],
