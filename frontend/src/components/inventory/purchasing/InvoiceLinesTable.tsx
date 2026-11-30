@@ -14,7 +14,7 @@ import type { ItemKind, Offer } from '../../../pages/inventory/api'
 import { EntityLink } from '../../filament/EntityLink'
 import { SpoolLink } from '../../filament/SpoolLink'
 import { TD, TH } from '../../filament/formClasses'
-import { billedOf, blankLine, countText, fillable, receivedGap, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
+import { billedOf, blankLine, countText, fillable, receivedGap, receivedOf, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
 import { ItemPicker } from './ItemPicker'
 import { LineLinks } from './LineLinks'
 import { NewItemDialog } from './NewItemDialog'
@@ -134,7 +134,8 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
               const filament = item?.tracking === 'filament'
               const candidate = server ? candidates.get(server.position) : undefined
               const suggested = !row.itemId && !row.proposedItem ? candidate?.items[0] : undefined
-              const billedCount = billed === null ? 1 : Math.max(1, Math.floor(Number(billed)))
+              const received = receivedOf(row, offerPack)
+              const adoptMax = received === null ? 1 : Math.max(1, Math.floor(Number(received)))
               return (
                 <tr
                   key={row.key}
@@ -229,13 +230,13 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
                         </Select>
                       )}
                       {row.kind !== 'expense' && item && filament && (
-                        <FilamentAdopt line={n} row={row} spools={spools} taken={taken(at)} quantity={billedCount} money={money} onChange={(next) => (change(at, { adoptIds: next }), onCommit())} />
+                        <FilamentAdopt line={n} row={row} spools={spools} taken={taken(at)} quantity={adoptMax} money={money} onChange={(next) => (change(at, { adoptIds: next }), onCommit())} />
                       )}
                       {row.kind !== 'expense' && item && !filament && item.tracking !== 'none' && (
                         <StockAdoptPicker
                           line={n}
                           rows={(candidate?.adopt ?? []).filter((one) => one.item_id === row.itemId && !one.spool_id && !taken(at).has(one.lot_id ?? one.unit_id ?? ''))}
-                          max={billedCount}
+                          max={adoptMax}
                           value={row.adoptIds}
                           onChange={(next) => {
                             change(at, { adoptIds: next })

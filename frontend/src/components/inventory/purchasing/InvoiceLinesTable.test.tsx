@@ -76,6 +76,17 @@ describe('the invoice lines table, for every item (#9006 K3)', () => {
     expect(screen.getByRole('row', { name: /Nozzles/ })).toHaveTextContent('1 short')
   })
 
+  // #9149 (ruling 4): a line adopts at most the units it received, short or free.
+  it.each([
+    ['8', 'up to 8'],
+    ['11', 'up to 11'],
+  ])('units received %s for 10 billed offers adoptions %s', async (received, bound) => {
+    const user = userEvent.setup()
+    edit({ ...blankLine(), description: 'Nozzles', quantity: '10', unitPrice: '19.99', itemId: NOZZLE.id, receivedUnits: received, adoptIds: [INVENTORY.NOZZLE_UNIT] })
+    await user.click(screen.getByRole('button', { name: 'Adopts existing stock, line 1' }))
+    expect(within(screen.getByRole('dialog')).getByText(new RegExp(`${bound}\\.`))).toBeInTheDocument()
+  })
+
   // #6700 R-6700-5: a filled spool that has its own cost says what the line replaces.
   it('marks an adopted spool that has a cost with the cost per kg the line replaces', () => {
     edit({ ...blankLine(), description: 'PLA white', quantity: '2', unitPrice: '20', itemId: JADE.id, adoptIds: ['a', 'b'] }, [spool('a', 12, '9.0000'), spool('b', 13, null)])

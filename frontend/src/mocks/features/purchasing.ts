@@ -1021,6 +1021,10 @@ export const handlers = [
     })
   }),
   // -- line links (#9006 Task 11)
+  http.get(`${BASE}/invoice-lines/:id/invoice`, ({ params }) => {
+    const row = state.invoices.find((invoice) => invoice.lines.some((line) => line.id === String(params.id)))
+    return row ? HttpResponse.json(detailView(row)) : problem(404, 'invoice_line_not_found', `no invoice line ${String(params.id)}`)
+  }),
   http.get(`${BASE}/invoice-lines/:id/links`, ({ params }) => {
     const found = lineOf(String(params.id))
     return found ? HttpResponse.json({ links: found.line.links }) : problem(404, 'invoice_line_not_found', `no invoice line ${String(params.id)}`)

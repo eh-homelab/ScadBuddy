@@ -22,6 +22,7 @@ func invoiceRoutes(r *reads) []crud.Route {
 		{Method: "GET", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.candidates)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/file", Handle: wrap(r.invoiceFile)},
 		{Method: "GET", Path: "/invoice-lines/{line_id}/links", Handle: wrap(r.lineLinks)},
+		{Method: "GET", Path: "/invoice-lines/{line_id}/invoice", Handle: wrap(r.lineInvoice)},
 		{Method: "GET", Path: "/entities/{ref}/invoice-lines", Handle: wrap(r.entityLines)},
 	}
 }
@@ -35,6 +36,20 @@ func (s *reads) lineLinks(r *http.Request, p crud.Params) (any, error) {
 	var out wire.LineLinkList
 	err = s.within(r, func(tx pgx.Tx) error {
 		out, err = store.LineLinks(r.Context(), tx, id)
+		return err
+	})
+	return out, err
+}
+
+// lineInvoice is the invoice that holds a line ("Bought on" of a lot or a unit).
+func (s *reads) lineInvoice(r *http.Request, p crud.Params) (any, error) {
+	id, err := pathUUID(p, "line_id")
+	if err != nil {
+		return nil, err
+	}
+	var out wire.InvoiceDetail
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.LineInvoice(r.Context(), tx, id)
 		return err
 	})
 	return out, err

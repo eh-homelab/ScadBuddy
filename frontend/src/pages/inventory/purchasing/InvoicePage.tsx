@@ -36,6 +36,9 @@ import { message } from '../../../components/inventory/purchasing/priceFormat'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { inventoryApi, type ItemKind, type Offer } from '../api'
 
+/** The most items the page reads for the item picker (the items route's own cap). */
+const ITEMS_MAX = 5000
+
 /** How long after a field is left the lines are saved, so a tab through three fields is one save. */
 const SAVE_DELAY_MS = 400
 
@@ -77,6 +80,7 @@ export function InvoicePage() {
   // The keys of the rows the invoice's lines answer, by position: a row keeps its server figures (cost, tax) by key.
   const [savedKeys, setSavedKeys] = useState<string[]>([])
   const [items, setItems] = useState<LineItem[]>([])
+  const [itemsCut, setItemsCut] = useState(false)
   const [kinds, setKinds] = useState<ItemKind[]>([])
   const [offers, setOffers] = useState<Offer[]>([])
   const [candidates, setCandidates] = useState<ReadonlyMap<number, LineCandidates>>(new Map())
@@ -183,10 +187,31 @@ export function InvoicePage() {
       () => undefined,
     )
   }, [])
+  // A line whose item is past the list's cut still shows its item's name.
+  const lineItemIds = invoice?.lines.map((line) => line.item_id).filter((id): id is string => id !== null).join(',') ?? ''
+  useEffect(() => {
+    if (!itemsCut || lineItemIds === '') return
+    let live = true
+    const known = new Set(items.map((item) => item.id))
+    for (const id of new Set(lineItemIds.split(','))) {
+      if (known.has(id)) continue
+      inventoryApi.item(id).then(
+        (item) => live && setItems((rows) => (rows.some((row) => row.id === item.id) ? rows : [...rows, item])),
+        () => undefined,
+      )
+    }
+    return () => {
+      live = false
+    }
+  }, [itemsCut, lineItemIds, items])
   useEffect(() => {
     let live = true
-    inventoryApi.items({ archived: true, limit: 5000 }).then(
-      (rows) => live && setItems(rows),
+    inventoryApi.items({ archived: true, limit: ITEMS_MAX }).then(
+      (rows) => {
+        if (!live) return
+        setItems(rows)
+        setItemsCut(rows.length >= ITEMS_MAX)
+      },
       () => undefined,
     )
     inventoryApi.kinds(true).then(
@@ -511,6 +536,7 @@ export function InvoicePage() {
             <h2 id="invoice-lines-heading" className="text-sm font-semibold tracking-tight">
               Lines
             </h2>
+            {draft && itemsCut && <p className="text-[12px] text-muted-foreground">The item picker lists the first {ITEMS_MAX.toLocaleString()} items only.</p>}
             {draft ? (
               <InvoiceLinesTable
                 editable

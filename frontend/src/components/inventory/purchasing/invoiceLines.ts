@@ -99,6 +99,13 @@ export function billedOf(row: LineDraft, offerPack?: string): string | null {
   return quantity === null || pack === null ? null : mulDecimals(String(quantity), pack)
 }
 
+/** The units a line receives: its "Units received" when that is a count, else the units billed.
+ * A line adopts at most this many rows (the server's bound, ruling 4). */
+export function receivedOf(row: LineDraft, offerPack?: string): string | null {
+  const received = row.receivedUnits.trim() === '' ? null : countOf(row.receivedUnits)
+  return received ?? billedOf(row, offerPack)
+}
+
 /** What came above or below the units billed: `{ free }`, `{ short }`, or `null` for as billed or not yet a number. */
 export function receivedGap(row: LineDraft, offerPack?: string): { free: string } | { short: string } | null {
   const billed = billedOf(row, offerPack)
