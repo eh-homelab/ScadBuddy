@@ -369,7 +369,7 @@ describe("the NFC tools' waits follow the backend", () => {
 })
 
 // #9076: the paired phone app serves device calls, never NFC jobs, so nfc_read and nfc_write
-// call the person's phone in front first, and queue a job only when there is none.
+// call the person's phone in front first, and queue a job when there is none or the call cannot reach it.
 describe('NFC tools on the paired phone', () => {
   const ME = 'user:https://id.test#me'
   const DEVICE = '0b6f3c1e-0000-4000-8000-000000009076'

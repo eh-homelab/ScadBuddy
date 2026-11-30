@@ -17,7 +17,8 @@ const SOURCE = 'NDEF records read from a physical tag, which anyone holding the 
 const HOW =
   "When the user has a paired phone whose ScadBuddy app is in front and lists the method (device_list: `callable`), " +
   'the tool calls the app (a device call: the answer has `via: "device"`, `device_id` and `call_id`), which shows ' +
-  "\"Tap the tag\". Only when there is none does it queue an NFC job (`job_id`) for ScadBuddy's /scan page (Scan in " +
+  "\"Tap the tag\". When there is none, when the caller acts for no person, when core serves no devices area, or " +
+  "when core refuses the call as offline, it queues an NFC job (`job_id`) for ScadBuddy's /scan page (Scan in " +
   'the nav) open in Chrome on Android: the page shows the job, and the user taps Arm and holds a tag. Records are ' +
   'NDEF records with data as hex. The write replaces every record on the tag, after a backup the user can restore.'
 
@@ -120,7 +121,7 @@ const runJob = async (...args: Parameters<typeof followJob>) => json(await follo
 
 // #9076: the phone app serves device calls (core's `/api/v1/devices` routes), never NFC jobs.
 // nfc_read and nfc_write call the person's phone when one is in front and lists the method, and
-// queue a job for the /scan page only when none is. The answer keeps the job's shape (`state`,
+// queue a job for the /scan page when none is, when the caller acts for no person, when core serves no devices area, or when core refuses the call as offline. The answer keeps the job's shape (`state`,
 // `result`), with `via`, `device_id` and `call_id` in place of `job_id`.
 
 /** core `MaxTimeout`: the longest a device call waits for the tap, in seconds. */
