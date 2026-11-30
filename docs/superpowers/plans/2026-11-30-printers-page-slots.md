@@ -693,3 +693,18 @@ git commit -m "feat(printers): Settings points at the Printers page; e2e and doc
 - F10: "move" in Tasks 8 and 9 means copy; Task 10 deletes the old file.
 - F11: the docs keep no new line numbers; a sentence a task rewrites drops its `file:line` references.
 - F12: `...` in the test sketches stands for full calls the implementer writes.
+
+## Build rulings (2026-11-30)
+
+Each is also on eh-homelab/ScadBuddy#8948.
+
+- A linked slot that the printer report does not list gets no nozzle, so it gets no suggestion (Task 2).
+- The test fixture `Bambu PLA Basic @base` gains the nozzle range 190 to 250 °C in the shape its siblings use, because it had none (Task 3).
+- The dialog offers the spool's preset as the suggestion even when it does not fit the printer and nozzle, so the mismatch fix is one click. A spool preset stored as a bare filament id flags a mismatch but gives no suggestion (Task 4).
+- A failed AMS read keeps the last good view. The hook shows "loading" when its printer changes. A read is dropped only when it is older than the last write or the last read that landed. The hook ignores the realtime `resync` signal, as `usePrintersNow` does (Task 6).
+- A deep link scrolls to its printer once more when that card's first read ends, even if the person scrolled meanwhile (Task 7).
+- A printer that leaves the list closes its dialog and drops its view, although the strip keeps such a printer as a stale card today (Task 8).
+- The dialog stays open after a write and shows "Done". Advanced has no "From a spool" select. "Remember for this spool" is a read-modify-write after the configure answers, so two tabs at once can lose one change (Task 8).
+- A slot whose spool came from a tag never flags a preset mismatch, on the server and in the dialog (Task 9).
+- The slot commands get "Clear saved preset", so the reset message points at a control that exists (Task 9).
+- The AMS view reads only the spools on its own printer's trays. The spool way filters the presets by the spool's material, unless that material is missing or "Unknown" (final review).
