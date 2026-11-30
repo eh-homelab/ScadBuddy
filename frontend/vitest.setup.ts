@@ -9,6 +9,7 @@ import { resetRealtime } from './src/lib/realtime'
 import { resetAiAvailability } from './src/agent/chat/availability'
 import { resetMcpMinted } from './src/lib/mcpMintedToken'
 import { resetSpoolPickerChoiceForTests } from './src/lib/spoolPickerChoice'
+import { resetDevicesMissingForTests } from './src/lib/devicesMissing'
 import { clearToasts } from './src/lib/toast'
 import { FakeIntersectionObserver, resetIntersections } from './src/test/intersection'
 import { resending } from './src/test/resend'
@@ -90,6 +91,8 @@ afterEach(async () => {
   resetMcpMinted()
   // #8704 — the spool picker's style is module state, shared by every picker on a page.
   resetSpoolPickerChoiceForTests()
+  // #9030 — the scan button remembers a missing devices route for the page load.
+  resetDevicesMissingForTests()
   resetIntersections()
   // #2372 — the assistant panel remembers per tab; every test starts in a fresh one.
   window.sessionStorage.clear()

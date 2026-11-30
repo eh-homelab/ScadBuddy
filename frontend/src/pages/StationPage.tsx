@@ -97,6 +97,8 @@ function Station({ name, place }: { name: string; place: string }) {
   const scan = useRef<HTMLInputElement>(null)
   const [code, setCode] = useState('')
   const [said, setSaid] = useState('')
+  /** Keystrokes: a tag read that began before one lands nothing (`SpoolScanButton`'s `generation`). */
+  const [keys, setKeys] = useState(0)
   const [offer, setOffer] = useState<Offer | null>(null)
   /** Tasks that wait for one scan: the person picks. */
   const [choices, setChoices] = useState<{ code: string; fits: { task: TaskQuestion; field: string }[] } | null>(null)
@@ -169,6 +171,7 @@ function Station({ name, place }: { name: string; place: string }) {
       >
         <SpoolScanButton
           large
+          generation={keys}
           onRead={(text) => {
             setCode(text)
             scan.current?.focus()
@@ -194,6 +197,7 @@ function Station({ name, place }: { name: string; place: string }) {
             className="h-16 font-mono text-xl md:text-xl"
             onChange={(event) => {
               setSaid('')
+              setKeys((count) => count + 1)
               setCode(event.target.value)
             }}
             // A click on bare page takes the focus to nothing: it comes back. Another field has it for a reason.

@@ -23,6 +23,8 @@ export function CodePage() {
   const { code = '' } = useParams()
   const navigate = useNavigate()
   const [typed, setTyped] = useState('')
+  /** Keystrokes: a tag read that began before one opens nothing (`SpoolScanButton`'s `generation`). */
+  const [keys, setKeys] = useState(0)
   const found = useAsync(() => resolveCode(code), [code])
 
   // A failed read is logged and leaves today's navigation.
@@ -117,8 +119,11 @@ export function CodePage() {
       <h1 className="text-lg font-semibold">{unknown ? `No such code: ${code}` : `Could not look up ${code}`}</h1>
       {found.error && !unknown && <p role="alert" className="text-sm text-destructive">{found.error.message}</p>}
       <form onSubmit={go} className="flex items-start gap-2">
-        <SpoolScanButton small className="min-w-0 flex-1" onRead={scanned} onSpool={(spool) => void navigate(filamentLinks.spool(spool.id))}>
-          <Input aria-label="Code" placeholder="L-12, T-4 or I-9" value={typed} onChange={(event) => setTyped(event.target.value)} autoCapitalize="characters" autoComplete="off" />
+        <SpoolScanButton small generation={keys} className="min-w-0 flex-1" onRead={scanned} onSpool={(spool) => void navigate(filamentLinks.spool(spool.id))}>
+          <Input aria-label="Code" placeholder="L-12, T-4 or I-9" value={typed} onChange={(event) => {
+            setKeys((count) => count + 1)
+            setTyped(event.target.value)
+          }} autoCapitalize="characters" autoComplete="off" />
         </SpoolScanButton>
         <Button type="submit">Open</Button>
       </form>

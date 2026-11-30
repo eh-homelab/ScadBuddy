@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { NdefRecord, Spool, TagReadResult } from '../../api/filament'
 import type { CodeScan } from '../../api/scan'
 import { parseRead } from '../../lib/scanRead'
+import { devicesMissing, markDevicesMissing } from '../../lib/devicesMissing'
 import { isEmbedded } from '../../lib/embed'
 import { nfcSupport, type Reading } from '../../lib/webNfc'
 import { ScanButton } from '../flows/widgets/ScanButton'
@@ -14,6 +15,7 @@ import { UnknownTag } from './identify/UnknownTag'
 import { usable } from './identify/usable'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+
 
 /**
  * #9030 — a search or code box (`children`) with the shared Scan button (`ScanButton`). A read
@@ -64,7 +66,7 @@ export function SpoolScanButton({
    * on every box's mount). A 404 takes the phone's ways out; then the button shows only where the
    * browser reads codes or tags itself (`ScanButton` offers no photo).
    */
-  const [phones, setPhones] = useState(true)
+  const [phones, setPhones] = useState(!devicesMissing())
   /** Whether the browser reads codes or tags itself, as `ScanButton` decides it. */
   const [readsItself] = useState(() => (!isEmbedded() && detectorClass() !== null) || nfcSupport() === 'ok')
 
@@ -131,6 +133,7 @@ export function SpoolScanButton({
       }}
       onFail={phoneSaid}
       onMissing={() => {
+        markDevicesMissing()
         setPhones(false)
         // With no reader of its own, the button goes: say why once.
         if (!readsItself) setSaid('This device reads no codes or tags, and this server pairs no phones. Type the code.')

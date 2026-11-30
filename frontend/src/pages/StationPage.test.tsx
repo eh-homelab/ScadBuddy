@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { server } from '../mocks/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -215,6 +215,36 @@ describe('the station page', () => {
       await waitFor(() => expect(nfc.scanning).toBe(true))
       nfc.tap({ serialNumber: '04:cc', records: [{ recordType: 'url', data: new TextEncoder().encode('https://sb.example.com/datasheet') }] })
       expect(await screen.findByText('This label names no spool or place.')).toBeInTheDocument()
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it('keeps a typed code over a tag read that answers after it (#9030)', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    const nfc = installNdefStub()
+    try {
+      const { user } = station()
+      const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
+      await user.click(within(scan.closest('form')!).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await waitFor(() => expect(held).toBe(true))
+      await user.type(scan, 'gold')
+      release()
+      await waitFor(() => expect(answered).toBe(true))
+      await act(async () => {})
+      expect(screen.getByRole('textbox', { name: 'Scan a code' })).toHaveValue('gold')
     } finally {
       nfc.restore()
     }
