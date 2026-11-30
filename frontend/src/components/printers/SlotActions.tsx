@@ -141,7 +141,7 @@ export function SlotActions({
     if (next) opener.current[next]?.focus()
     focused.current = next
     setReturnTo(null)
-    // firstEnabled reads the buttons the render left; it needs no dependency of its own.
+    // firstEnabled reads this render's shown and the opener refs; the early return makes a re-run on each render harmless.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [returnTo, busy])
   useEffect(() => {
@@ -155,6 +155,7 @@ export function SlotActions({
     const next = firstEnabled()
     if (next) opener.current[next]?.focus()
     focused.current = next
+    // shown is derived from shownKey, which is the stable key for it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shownKey])
   useEffect(() => {

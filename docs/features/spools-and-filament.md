@@ -11,7 +11,7 @@ The **Filament** section is ScadBuddy's own filament inventory. It covers:
 - RFID tags, NTAG labels, and printed QR labels for spools, places, printers, AMS units and slots;
 - a printer's K-profiles (pressure advance) over ScadBuddy's own LAN link: list, set, batch set,
   delete, and ScadBuddy's notes on them;
-- a printer's AMS slots over ScadBuddy's own LAN link: configure a slot by hand, refresh and reset,
+- a printer's AMS slots over ScadBuddy's own LAN link, on the Printers page: set a slot from a spool, a preset or by hand, refresh and reset,
   load and unload; and ScadBuddy's own saved slicer preset per slot and label per AMS unit;
 - a ledger of spool events, with history, metrics and a forecast;
 - key-value properties on spools and spool types (#7026);
@@ -263,8 +263,8 @@ holds the values by hand. A named spool's own preset for the model and nozzle co
 marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
 `GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
 fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
-preset. When the person picks a preset other than the suggested one, "Remember for this spool" (on each
-time) stores it as the spool's own preset for that model and nozzle after the configure answers
+preset. When the person picks a preset other than the suggested one, "Remember for this
+spool" (on each time) stores it as the spool's own preset for that model and nozzle after the configure answers
 (`frontend/src/components/printers/presetMemory.ts`). The slot's commands are in
 `frontend/src/components/printers/SlotActions.tsx`.
 

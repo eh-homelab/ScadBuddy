@@ -26,9 +26,7 @@ the router (`:28-34`), and loads tracing after the first paint (`:50-56`).
 
 Every route sits under `AppShell` (`src/App.tsx:84`); every page but the catalogue and
 Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
-(`src/App.tsx:17-58`). The sidebar lists the pages in `src/components/AppShell.tsx` `NAV`:
-Models, Prints, Printers, Library, Filament, Scan, Devices, Inventory, Orders, Storefront,
-Workflows, Activity, Fleet and Settings.
+(`src/App.tsx:17-58`). The sidebar lists the pages in `src/components/AppShell.tsx` `NAV`.
 
 | Path | Page | Feature doc |
 |---|---|---|
