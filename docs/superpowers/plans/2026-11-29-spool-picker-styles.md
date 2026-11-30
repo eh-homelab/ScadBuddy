@@ -22,10 +22,11 @@
 Each is also on eh-homelab/ScadBuddy#8704.
 
 - The app's settings live only in the Python API (`library/settings_store.py`, `api/settings.py` `PUT /settings`). Go core's `/settings` is the agent's own `ai_settings`, so this field has no Go copy.
-- The row is `spool_picker`, a JSON object `{style: "list" | "tiles" | "palette", way: "pick" | "scan" | "tap" | null}`. Null (no row) is "nothing remembered": the picker opens on List and no way. It joins `REMEMBERED_ROWS`.
+- The row is `spool_picker`, a JSON object `{style: "list" | "tiles" | "palette", way: "pick" | "scan" | null, remember: bool}`. Null (no row) is "nothing remembered": the picker opens on List and no way. It joins `REMEMBERED_ROWS`.
 - Remember defaults on. The row stores `remember` (default true), so Off persists as `{style: "list", way: null, remember: false}` and stops the writes; the picker still switches styles for this screen. "Forget all" deletes the row, which goes back to on (ruling at the Task 2 dispatch, 2026-11-29; it replaced "the toggle's state is the row's presence", which could not keep Off across a reload).
 - In tick mode (`multiple`), the switch offers List and Tiles only. Palette is for a single pick.
 - A caller's `pinned` suggestions keep their own look in every style.
+- The remembered way is `pick` or `scan`: a tag tap goes through the scan way, so `tap` could never be stored (Task 2 review, 2026-11-29). Task 4 maps the picker's `hand` way to `pick`.
 - A failed settings read or write never blocks a pick: the picker falls back to List and says nothing.
 - Settings must show the choice: `RememberedChoices` (`GET`/`DELETE /settings/remembered`) carries `spool_picker`, and the Remembered choices panel lists it (kind "Spool picker", subject "Every spool picker", value like "Tiles, scan") with its own forget (`PUT /settings {spool_picker: null}`). The backend field is in Task 1; the panel row is in Task 4 (Task 1 review, 2026-11-29).
 
