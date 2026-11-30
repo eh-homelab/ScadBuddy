@@ -207,6 +207,45 @@ it('asks for the same limit again after a failed "Show more sessions"', async ()
   expect(limits.at(-1)).toBe(String(SESSIONS_PAGE * 2))
 })
 
+it('asks for the limit on screen after a poll that read the larger limit fails (#9157)', async () => {
+  setFleetSessions(manySessions(SESSIONS_PAGE * 3))
+  let fail = true
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const limits: (string | null)[] = []
+  const seen = ({ request }: { request: Request }) => {
+    const url = new URL(request.url)
+    if (url.pathname === '/fleet/api/sessions') limits.push(url.searchParams.get('limit'))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  server.use(
+    http.get('/fleet/api/sessions', async ({ request }) => {
+      if (fail && new URL(request.url).searchParams.get('limit') === String(SESSIONS_PAGE * 2)) {
+        await held
+        return HttpResponse.json({ status: 502, detail: 'the session registry could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
+      }
+      return undefined
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+  // The click's read waits; a refresh starts meanwhile and reads the larger limit too.
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(limits.filter((l) => l === String(SESSIONS_PAGE * 2))).toHaveLength(2))
+  release()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the sessions: the session registry could not be read')
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+
+  fail = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  expect(limits.at(-1)).toBe(String(SESSIONS_PAGE))
+})
+
 it('renders the fleet’s text as text, never as HTML', async () => {
   const hostile = '<img src=x onerror="alert(1)">'
   setFleetSessions([{ ...one, handle: '<b>h</b>', hosts: [{ ...one.hosts[0]!, git_branch: hostile, cwd: '<script>x()</script>', name: '<i>n</i>' }] }])
