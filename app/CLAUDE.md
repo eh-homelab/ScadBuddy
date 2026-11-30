@@ -177,7 +177,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   A running device call takes every tap (`StartCall`), and a read tells it its progress
   (`ITagProgress`). Within one tap, a MIFARE sector that throws, or whose key is refused, is
   tried again after a reconnect, within the tap's budget (`MifareRead.cs`, pure and tested:
-  the budget, when a read is complete, the toast and the span's error kind; #9096). A read with
+  the budget, the step after each try of a sector (`MifareRead.Step`: retry, advance or give
+  up), when a read is complete, the toast and the span's error kind; #9096). A `Reconnect` that
+  throws ends the read like any other error; that path is Android-only. A read with
   a refused sector or an error stays partial (`Partials`), and the next tap of that UID reads
   only the missing sectors. The `nfc.read` span has `nfc.mifare.retries`, and its status is
   Error when the read is not complete.
