@@ -4,7 +4,6 @@ compiles and runs each with `re`, with no length rule and no deadline."""
 from typing import Any
 
 import pytest
-
 from temporalio import workflow
 
 from scadbuddy.workflows.flow_tools import _check_schema, _pattern_keyword
