@@ -1588,7 +1588,9 @@ _PATTERN_KEYWORDS = ("pattern", "patternProperties", "propertyNames")
 #: Keywords whose value maps names to schemas: the names are not keywords. Data values
 #: (`const`, `enum`, `default`, `examples`) are walked too: a `$ref` can point into one, and
 #: jsonschema then reads it as a schema.
-_SCHEMA_MAPS = frozenset({"properties", "$defs", "definitions", "dependentSchemas", "dependencies"})
+_SCHEMA_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies", "dependentRequired"}
+)
 #: The only `$ref` a result_schema may use: the root, or one entry of `$defs` or
 #: `definitions`. A ref to any other place (a name map, a data value, another document) makes
 #: jsonschema read what it finds there as a schema, which the walk did not check as one. No
@@ -1618,7 +1620,7 @@ def _pattern_keyword(schema: Any) -> str | None:
             if key in _DYNAMIC_REFS:
                 return str(key)
             if key == "$ref" and not (isinstance(value, str) and _LOCAL_REF.fullmatch(value)):
-                return "a $ref other than # or #/$defs/<name>"
+                return "a $ref other than #, #/$defs/<name> or #/definitions/<name>"
             if key in _SCHEMA_MAPS and isinstance(value, dict):
                 stack.extend(value.values())
             else:
@@ -1741,7 +1743,8 @@ async def _agent_session(
     empty). With `result_schema` (a JSON Schema, or None) the answer is the JSON value
     it answered with, checked against the schema; without, its text. The schema cannot
     use `pattern`, `patternProperties`, `propertyNames`, `format: regex`, `$dynamicRef`,
-    `$recursiveRef`, or a `$ref` other than `#` or `#/$defs/<name>` (ValueError).
+    `$recursiveRef`, or a `$ref` other than `#`, `#/$defs/<name>` or `#/definitions/<name>`
+    (ValueError).
     `images` (this run's, from `tool_result`) are sent with the prompt: the session sees
     them as images its user sent, never as text. The session's own outward calls wait for
     approval in its chat, unless the run's grant extends to its sessions and admits them. `grant`
