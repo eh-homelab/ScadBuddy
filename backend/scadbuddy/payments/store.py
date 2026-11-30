@@ -232,7 +232,10 @@ def add_request_details(conn: Conn, request_id: str, details: str) -> str | None
     row = conn.execute(
         "UPDATE payment_requests SET provider_details ="
         " coalesce(provider_details, '{}'::jsonb) || %s::jsonb WHERE id = %s"
-        " RETURNING payment_id",
+        " RETURNING (SELECT p.id FROM order_payments p"
+        " WHERE p.id = payment_requests.payment_id"
+        " AND p.payment_request_id = payment_requests.id"
+        " AND p.provider IS NOT NULL) AS payment_id",
         (details, request_id),
     ).fetchone()
     return None if row is None else row["payment_id"]

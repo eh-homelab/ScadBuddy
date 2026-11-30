@@ -190,7 +190,7 @@ class KeptAnswer(BaseModel):
     answered_at: datetime
     #: The provider's HTTP status; None when it never answered.
     answer_status: int | None
-    #: What ScadBuddy made of it: ``captured``, ``declined``, ``refused``, ``no_answer``.
+    #: What ScadBuddy made of it: ``captured``, ``declined``, ``refused``, ``unavailable``, ``no_answer``.
     answer: str
     body_bytes: int | None
     payload_kept: bool

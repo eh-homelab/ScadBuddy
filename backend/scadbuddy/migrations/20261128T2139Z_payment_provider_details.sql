@@ -9,7 +9,7 @@ ALTER TABLE order_payments ADD COLUMN provider_details jsonb
 ALTER TABLE payment_requests ADD COLUMN provider_details jsonb
   CHECK (provider_details IS NULL OR jsonb_typeof(provider_details) = 'object');
 
--- Each answer a provider gave a call ScadBuddy made for a payment (today PayPal's capture),
+-- Each answer a provider gave a call ScadBuddy made for a payment (the calls the ``call`` CHECK allows),
 -- kept as the webhook deliveries are (`payments/deliveries.py`, #8675): the HTTP status
 -- and what ScadBuddy made of it here; the response headers and exact body one sealed
 -- payload under the API's KEK, AAD `payment_provider_answers:<id>:<provider>`, a `webhook`
