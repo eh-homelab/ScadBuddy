@@ -456,6 +456,18 @@ person or the proof's machine, never a secret. The fleet chat server's caller `f
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
 
+The area gives caller `fleet` one read, under `/api/v1/internal/crud/fleet` (#8693): `GET
+/rotations?limit=&after=&machine_id=`, what the fleet chat server's `GET /api/rotations` shows.
+It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each rotation's `id`,
+`machine_id`, `machine: {id, hostname}`, `config_dir`, `from_credential_id`, `to_credential_id`,
+`from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
+names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
+`created_at` and `updated_at`. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
+rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
+rotator's token and credentials too), and a person's `read` or `write` token 401
+`no_credential`.
+
 The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
 fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
 row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
@@ -664,7 +676,7 @@ The worker asks Temporal's `CheckHealth` every 5 s until it answers, then builds
 starts it. The SDK keeps a worker's first `Start` result, so after a failed start the next try
 builds a new worker. At shutdown core stops the worker within the drain's 20 s. Each write of the inventory is one activity,
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
-`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`,
+`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
 `…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
 the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
@@ -673,8 +685,9 @@ restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…
 are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
 `/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
 `/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
-`…InvoiceLinesReplace`, `…InvoiceDelete` and `…InvoiceSetFile` (the blob key the API stored,
-R-K3-9), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+`…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9) and `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
 `/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
@@ -1255,11 +1268,22 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
   only `spool_id`.
 - Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
-  proposed spool type with a `cost_per_kg` is refused (409 `spool_type_refused`), because Go
-  does not write the price book row that `filament/types.py` `_link_price_book` writes for
-  one. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+  proposed spool type whose names are too long for the price book (over 100 characters) is
+  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
   adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
   the shopping list (`ledger.py` `_check_empty`, R-K3-7).
+- Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
+  409 `invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency` (with `currency`
+  and `shop`), `invoice_not_reconciled` (with `difference`) and `invoice_line_refused`. A
+  refusal of a line's step (a spool, a spool type, a receive) keeps its own code, and each
+  refusal of a line names its `position`. The answer is the invoice with `new_type_ids`; a
+  confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
+  that another item's offer has gets an offer of the line's item, where Python refused the
+  line. A SKU from a line's description has at most 100 characters (the offers' bound), not
+  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  that over its label kilograms. A line's price point is `line_total` over the units billed,
+  times the offer's pack size: the price of one pack. A line of units receives at most 100
+  units (the units' bound).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

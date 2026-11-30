@@ -54,6 +54,14 @@ type InvoiceDetail struct {
 	Lines []InvoiceLine `json:"lines"`
 }
 
+// InvoiceConfirmed is the confirm's answer: the invoice, and the ids of the spool types
+// that its lines' proposed items made (the API starts their profile fetches). The ids are
+// empty when the invoice was confirmed before.
+type InvoiceConfirmed struct {
+	InvoiceDetail
+	NewTypeIDs []string `json:"new_type_ids"`
+}
+
 // Made is a lot or a unit with the line's invoice_line_id: Kind "lot" or "unit", and for a
 // unit with a spool (filament_spools.unit_id) the spool's id.
 type Made struct {

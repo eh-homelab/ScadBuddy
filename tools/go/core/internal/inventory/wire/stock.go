@@ -60,6 +60,9 @@ type ReceiveLot struct {
 	LocationID     *string    `json:"location_id,omitempty"`
 	Note           string     `json:"note,omitempty"`
 	ReceivedAt     *time.Time `json:"received_at,omitempty"`
+	// Line is the invoice line the lot is received on (origin invoice_line). Only Go sets
+	// it (an invoice confirm): no body decodes it.
+	Line *LineRef `json:"-"`
 }
 
 // ReceiveUnits is models.py ReceiveUnits.
@@ -98,6 +101,18 @@ func ActorText(by json.RawMessage) string {
 		return *a.Principal
 	}
 	return "anonymous"
+}
+
+// ReceiveTerm is models.py TermInput: one instance of a term service (a warranty, a
+// plan) that starts at starts_at, at cost_minor in the shop currency (unknown when
+// absent). Covers names what it covers, each `kind:ref` (`unit:<id>`, `item:<id>`).
+// InvoiceLineID is the invoice line that bought it; only a confirm sets it.
+type ReceiveTerm struct {
+	StartsAt      time.Time `json:"starts_at"`
+	CostMinor     *Decimal  `json:"cost_minor,omitempty"`
+	Covers        []string  `json:"covers,omitempty"`
+	Name          string    `json:"name,omitempty"`
+	InvoiceLineID *string   `json:"invoice_line_id,omitempty"`
 }
 
 // UseInput is models.py UseInput, plus the order and order item an order's take names.

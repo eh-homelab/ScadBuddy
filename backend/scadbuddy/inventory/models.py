@@ -10,6 +10,7 @@ from uuid import UUID
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -589,6 +590,21 @@ class ReceiveUnits(BaseModel):
         if self.serials is not None and len(self.serials) != self.count:
             raise ValueError("serials has one entry per unit")
         return self
+
+
+class TermInput(BaseModel):
+    """One instance of a term service (a warranty, a plan): a unit from `starts_at` to
+    the item's `term_months` later, at `cost_minor` in the shop currency (unknown when
+    absent). `covers` names what it covers, each `unit:<id>` or `item:<id>` (#9006)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    starts_at: AwareDatetime
+    cost_minor: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
+    covers: list[Annotated[Text, Field(max_length=MAX_ENTITY_REF)]] = Field(
+        default_factory=list, max_length=100
+    )
+    name: Text = Field(default="", max_length=200)
 
 
 class UseInput(BaseModel):

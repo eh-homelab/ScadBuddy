@@ -20,6 +20,7 @@ LABELS: dict[str, str] = {
     "ItemRestore": "Restore an inventory item",
     "ReceiveLot": "Receive a lot",
     "ReceiveUnits": "Receive units",
+    "ReceiveTerm": "Receive a service term",
     "LotUpdate": "Edit a lot",
     "LotAdjust": "Count a lot",
     "Take": "Take stock",

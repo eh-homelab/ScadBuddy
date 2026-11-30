@@ -495,6 +495,11 @@ to a working one. a lease should be optional"):
 - MCP tool `fleet_sessions`: the same registry, so a session can see who runs where and on which
   account.
 - No route of the fleet server reveals or accepts a secret.
+- Status: `GET /api/sessions` and `fleet_sessions` are built (#7991). `GET /api/rotations` is
+  built (#8693): it reads core's caller-`fleet` route `GET …/crud/fleet/rotations?limit=&after=&machine_id=`
+  (area `fleet-logins`), which answers each rotation's machine, config dir, from and to
+  credential (id, name, kind, last 4), reason, times and check, newest first, and no secret
+  column (`tools/go/core/README.md`, "Area `fleet-logins`"). `POST /api/continue` waits on #7990.
 
 ## 7. Deploying
 

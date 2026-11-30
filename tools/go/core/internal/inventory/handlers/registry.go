@@ -52,21 +52,23 @@ func (r *Registry) For(step Step, id string) (any, error) {
 }
 
 // Default is the full catalog (Builtin) with the handlers that are built, writing through
-// st: the defaults of the counted classes, refuse, and filament.receive (K3). Every other
-// handler is ErrNotBuilt until its phase builds it (R-K1-7).
+// st: the defaults of the counted classes, refuse, and receive.service_term and
+// filament.receive (K3). Every other handler is ErrNotBuilt until its phase builds it
+// (R-K1-7).
 func Default(st Stock) *Registry {
 	r := &Registry{Catalog: Builtin()}
 	for id, impl := range map[string]any{
-		"refuse":           refuse{},
-		"receive.lot":      receiveLot{st},
-		"receive.units":    receiveUnits{st},
-		"consume.lot_fifo": consumeLotFIFO{st},
-		"count.lot":        countLot{st},
-		"move.place":       movePlace{st},
-		"retire.default":   retireDefault{st},
-		"cost.lot_fifo":    costLotFIFO{st},
-		"cost.unit":        costUnit{st},
-		"filament.receive": filamentReceive{st},
+		"refuse":               refuse{},
+		"receive.lot":          receiveLot{st},
+		"receive.units":        receiveUnits{st},
+		"receive.service_term": receiveTerm{st},
+		"consume.lot_fifo":     consumeLotFIFO{st},
+		"count.lot":            countLot{st},
+		"move.place":           movePlace{st},
+		"retire.default":       retireDefault{st},
+		"cost.lot_fifo":        costLotFIFO{st},
+		"cost.unit":            costUnit{st},
+		"filament.receive":     filamentReceive{st},
 	} {
 		r.Implement(id, impl)
 	}

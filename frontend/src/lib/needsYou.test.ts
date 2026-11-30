@@ -72,12 +72,12 @@ describe('needsYouItems: a tray colour a print waits for (#8841)', () => {
     since: '2026-11-26T08:00:00Z',
   }
 
-  it('lists each slot by its since, from the awaited source, naming the material, colour and side', () => {
+  it('lists each slot by its since, from the awaited-trays source, naming the material, colour and side', () => {
     const blue: AwaitedTray = { ...red, slot_id: 1, label: 'PETG blue', side: null, since: '2026-11-26T10:00:00Z' }
     const items = needsYouItems([], null, [], [tray('2026-11-26T09:00:00Z')], [], [], [blue, red])
     expect(items.map((item) => item.key)).toEqual(['spool-wait:r1:2', 'unknown_spool:t1', 'spool-wait:r1:1'])
     expect(items[0]).toEqual({ kind: 'spool-wait', key: 'spool-wait:r1:2', since: '2026-11-26T08:00:00Z', tray: red })
-    expect(sourceOf(items[0]!)).toBe('awaited')
+    expect(sourceOf(items[0]!)).toBe('awaited-trays')
     expect(needsYouNotices([items[0]!, items[2]!])).toEqual([
       { id: 'spool-wait:r1:2', sessionId: null, reason: 'spool_wait', message: 'A print waits for PLA red in the left AMS of H2C', href: '/activity#needs-you' },
       { id: 'spool-wait:r1:1', sessionId: null, reason: 'spool_wait', message: 'A print waits for PETG blue in H2C', href: '/activity#needs-you' },

@@ -13,8 +13,7 @@ describe('useAwaitedSpools (#8841)', () => {
     resetMockState()
   })
 
-  // The shell takes source `awaited` as known once `spools` is set: trays set in a later render
-  // would be toasted as new, though they waited before the page loaded.
+  // Both answers land in one render, so one read changes the list once.
   it('gives the spools and the trays in one render when the trays answer later', async () => {
     server.use(
       http.get('/api/v1/filament/spools', () => HttpResponse.json([])),
@@ -23,10 +22,10 @@ describe('useAwaitedSpools (#8841)', () => {
         return HttpResponse.json([RED])
       }),
     )
-    const seen: { spools: unknown; trays: number }[] = []
+    const seen: { spools: unknown; trays: number | null }[] = []
     const { result } = renderHook(() => {
       const read = useAwaitedSpools()
-      seen.push({ spools: read.spools, trays: read.trays.length })
+      seen.push({ spools: read.spools, trays: read.trays?.length ?? null })
       return read
     })
     await waitFor(() => expect(result.current.spools).not.toBeNull())
@@ -41,6 +40,18 @@ describe('useAwaitedSpools (#8841)', () => {
     )
     const { result } = renderHook(() => useAwaitedSpools())
     await waitFor(() => expect(result.current.spools).toEqual([]))
-    expect(result.current.trays).toEqual([])
+    expect(result.current.trays).toBeNull()
+  })
+
+  // #8995: a failed spools read must not hide the tray waits. The trays are their own source
+  // (`awaited-trays`), so the spools stay null: no stand-in list makes source `awaited` known.
+  it('gives the trays and keeps the spools null when the spools read fails', async () => {
+    server.use(
+      http.get('/api/v1/filament/spools', () => HttpResponse.json({ status: 500, title: 'Internal Server Error' }, { status: 500 })),
+      http.get('/api/v1/filament/awaited-trays', () => HttpResponse.json([RED])),
+    )
+    const { result } = renderHook(() => useAwaitedSpools())
+    await waitFor(() => expect(result.current.trays).toEqual([RED]))
+    expect(result.current.spools).toBeNull()
   })
 })
