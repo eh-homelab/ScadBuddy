@@ -673,8 +673,9 @@ restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…
 are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
 `/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
 `/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
-`…InvoiceLinesReplace`, `…InvoiceDelete` and `…InvoiceSetFile` (the blob key the API stored,
-R-K3-9), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+`…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9) and `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
 `/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
@@ -1259,6 +1260,18 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
   adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
   the shopping list (`ledger.py` `_check_empty`, R-K3-7).
+- Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
+  409 `invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency` (with `currency`
+  and `shop`), `invoice_not_reconciled` (with `difference`) and `invoice_line_refused`. A
+  refusal of a line's step (a spool, a spool type, a receive) keeps its own code, and each
+  refusal of a line names its `position`. The answer is the invoice with `new_type_ids`; a
+  confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
+  that another item's offer has gets an offer of the line's item, where Python refused the
+  line. A SKU from a line's description has at most 100 characters (the offers' bound), not
+  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  that over its label kilograms. A line's price point is `line_total` over the units billed,
+  times the offer's pack size: the price of one pack. A line of units receives at most 100
+  units (the units' bound).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

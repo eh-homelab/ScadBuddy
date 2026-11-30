@@ -25,10 +25,10 @@ var purchasingNames = []string{
 	"inventory.PriceAdd", "inventory.PriceDelete",
 }
 
-// invoiceNames are K3's invoice writes (#9006, plan Task 5).
+// invoiceNames are K3's invoice writes (#9006, plan Tasks 5 and 8).
 var invoiceNames = []string{
 	"inventory.InvoiceCreate", "inventory.InvoiceUpdate", "inventory.InvoiceLinesReplace", "inventory.InvoiceDelete",
-	"inventory.InvoiceSetFile",
+	"inventory.InvoiceSetFile", "inventory.InvoiceConfirm",
 }
 
 // registry records what Register registers.

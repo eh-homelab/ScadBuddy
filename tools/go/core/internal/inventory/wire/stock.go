@@ -60,6 +60,9 @@ type ReceiveLot struct {
 	LocationID     *string    `json:"location_id,omitempty"`
 	Note           string     `json:"note,omitempty"`
 	ReceivedAt     *time.Time `json:"received_at,omitempty"`
+	// Line is the invoice line the lot is received on (origin invoice_line). Only Go sets
+	// it (an invoice confirm): no body decodes it.
+	Line *LineRef `json:"-"`
 }
 
 // ReceiveUnits is models.py ReceiveUnits.

@@ -81,6 +81,11 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_exists: 'This supplier already has an invoice with that number.',
   invoice_confirmed: 'This invoice is confirmed. You can change only its note and its file.',
   import_run_changed: 'Another import changed this invoice since you read it. Read it again, then try again.',
+  invoice_no_lines: 'This invoice has no lines. Add a line before you confirm it.',
+  invoice_supplier_archived: 'The supplier is archived. Restore the supplier or move the invoice to another supplier.',
+  invoice_currency: "The invoice is not in the shop's currency. Change the shop's currency or the invoice's currency.",
+  invoice_not_reconciled: 'The total is not the lines plus shipping. Correct the amounts before you confirm.',
+  invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',
