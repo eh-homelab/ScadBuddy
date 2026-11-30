@@ -3630,9 +3630,9 @@ export const api = {
     return signal ? untilAborted(copy, signal) : copy
   },
 
-  putSettings: (body: SettingsUpdate, signal?: AbortSignal) => {
+  putSettings: (body: SettingsUpdate) => {
     settingsInFlight = undefined
-    return request<Settings>('/settings', { method: 'PUT', body: JSON.stringify(body), signal })
+    return request<Settings>('/settings', { method: 'PUT', body: JSON.stringify(body) })
   },
 
   /** #6153, #6574 — the price book's materials, and the filament types a material can name. */
@@ -3658,7 +3658,7 @@ export const api = {
   /** #322 — what the print dialog remembers. Each entry is forgotten by its own route. */
   getRemembered: () => request<RememberedChoices>('/settings/remembered'),
 
-  forgetAllRemembered: (signal?: AbortSignal) => request<RememberedChoices>('/settings/remembered', { method: 'DELETE', signal }),
+  forgetAllRemembered: () => request<RememberedChoices>('/settings/remembered', { method: 'DELETE' }),
 
   /** #599 — forgets the printer and nozzle one Bambuddy project last printed on. */
   forgetRememberedProject: (projectId: number | string) =>

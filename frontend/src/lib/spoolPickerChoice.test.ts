@@ -395,8 +395,7 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
     await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'palette', way: 'scan', remember: true } }]))
   })
 
-  it('sends the delete after a hung PUT ahead of it times out, sends it once more, then sends a later change', async () => {
-    const limits = manualLimits()
+  it('holds the delete and a later change behind a hung PUT until that PUT ends', async () => {
     const hung = gate()
     const sent: unknown[] = []
     server.use(
@@ -404,7 +403,10 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
       http.put(URL, async ({ request }) => {
         const body = (await request.json()) as { spool_picker: { style: string } | null }
         sent.push(body.spool_picker)
-        if (body.spool_picker?.style === 'tiles') await hung.opened
+        if (body.spool_picker?.style === 'tiles') {
+          await hung.opened
+          return HttpResponse.json({ title: 'Gateway Timeout' }, { status: 504 })
+        }
         return HttpResponse.json({ ...mockSettings(), ...body })
       }),
     )
@@ -414,25 +416,21 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
     await waitFor(() => expect(sent).toHaveLength(1))
     let forgot!: Promise<void>
     act(() => {
-      forgot = forgetSpoolPickerChoice((signal) => api.putSettings({ spool_picker: null }, signal))
+      forgot = forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null }))
     })
     act(() => result.current.setStyle('palette'))
     // The PUT ahead hangs, so neither the delete nor the later PUT is sent.
     expect(sent).toHaveLength(1)
-    // limits[0] is the read's; limits[1] is the hung PUT's.
-    act(() => limits[1]?.controller.abort())
-    expect(limits[1]?.controller.signal.aborted).toBe(true)
+    // The gateway ends the hung PUT with an error.
+    hung.open()
     await act(() => forgot)
     await idle()
-    // The server may still store the aborted PUT, so the delete goes out twice.
     expect(sent).toEqual([
       { style: 'tiles', way: null, remember: true },
-      null,
       null,
       { style: 'palette', way: null, remember: true },
     ])
     expect(result.current.style).toBe('palette')
-    hung.open()
   })
 })
 
@@ -494,12 +492,8 @@ describe('one queue for the read, the saves and the forget (#9051)', () => {
     act(() => result.current.setStyle('palette'))
     await act(() => forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null })))
     await idle()
-    // One each for the read, the save and the forget's delete.
-    expect(limits.map((entry) => [entry.cleared, entry.controller.signal.aborted])).toEqual([
-      [true, false],
-      [true, false],
-      [true, false],
-    ])
+    // The read is the one request with a time limit.
+    expect(limits.map((entry) => [entry.cleared, entry.controller.signal.aborted])).toEqual([[true, false]])
   })
 
   it('marks the choice loaded after a forget made before any read, so a later picker gets its way', async () => {
@@ -511,32 +505,49 @@ describe('one queue for the read, the saves and the forget (#9051)', () => {
     expect(puts).toEqual([])
   })
 
-  it('fails a forget whose delete times out, changes nothing, and saves a later change', async () => {
-    const limits = manualLimits()
-    const hung = gate()
+  it('sends a failed PUT again with the next save', async () => {
+    let failed = false
     const sent: unknown[] = []
     server.use(
-      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: { style: 'tiles', way: 'scan', remember: true } })),
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: null })),
       http.put(URL, async ({ request }) => {
         const body = (await request.json()) as { spool_picker: unknown }
         sent.push(body.spool_picker)
-        if (body.spool_picker === null) await hung.opened
+        if (!failed) {
+          failed = true
+          return HttpResponse.json({ title: 'down' }, { status: 500 })
+        }
         return HttpResponse.json({ ...mockSettings(), ...body })
       }),
     )
     const { result } = renderHook(() => useSpoolPickerChoice())
-    await waitFor(() => expect(result.current.style).toBe('tiles'))
-    const forgot = forgetSpoolPickerChoice((signal) => api.putSettings({ spool_picker: null }, signal))
-    await waitFor(() => expect(sent).toEqual([null]))
-    // limits[0] is the read's; limits[1] is the delete's.
-    act(() => limits[1]?.controller.abort())
-    await act(() => expect(forgot).rejects.toBeDefined())
-    expect(limits[1]?.cleared).toBe(true)
-    expect(result.current).toMatchObject({ style: 'tiles', way: 'scan', remember: true })
-    act(() => result.current.setStyle('palette'))
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    act(() => result.current.setStyle('tiles'))
     await idle()
-    expect(sent).toEqual([null, { style: 'palette', way: 'scan', remember: true }])
-    hung.open()
+    act(() => result.current.setWay('pick'))
+    await idle()
+    expect(sent).toEqual([
+      { style: 'tiles', way: null, remember: true },
+      { style: 'tiles', way: 'pick', remember: true },
+    ])
+  })
+
+  it('does no GET for a read queued behind a forget that succeeds', async () => {
+    let reads = 0
+    server.use(
+      http.get(URL, () => {
+        reads += 1
+        return HttpResponse.json({ title: 'down' }, { status: 500 })
+      }),
+    )
+    const first = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(first.result.current.loaded).toBe(true))
+    const forgot = forgetSpoolPickerChoice(async () => undefined)
+    // The row is not known yet, so this picker queues a read behind the forget.
+    renderHook(() => useSpoolPickerChoice())
+    await act(() => forgot)
+    await idle()
+    expect(reads).toBe(1)
   })
 })
 

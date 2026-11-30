@@ -27,10 +27,13 @@ type Loaded = Choice & { loaded: boolean }
 
 const DEFAULT: Choice = { style: 'list', way: null, remember: true }
 
-/** How long each GET, PUT or delete the store runs may take. A request that takes longer fails. */
+/**
+ * How long the store's read may take; a read that takes longer fails. A write has no time
+ * limit: a write the browser stopped waiting for could still land later, after a newer one.
+ */
 const REQUEST_MS = 30_000
 
-/** A request's time limit. `clear` stops its timer when the request ends. */
+/** The read's time limit. `clear` stops its timer when the read ends. */
 type Deadline = { signal: AbortSignal; clear: () => void }
 
 function timeLimit(): Deadline {
@@ -65,8 +68,6 @@ function freshStore() {
     waitingSaves: 0,
     /** The save at the end of the queue, while it has not started. A change joins it. */
     lastSave: undefined as object | undefined,
-    /** A PUT ended by its time limit. The server may still store it, so the next forget deletes twice. */
-    putAborted: false,
     forgets: new Set<Since>(),
     queue: Promise.resolve() as Promise<void>,
   }
@@ -106,6 +107,11 @@ function startRead(st: Store): void {
   st.reading = true
   st.lastSave = undefined
   void enqueue(st, async () => {
+    // A forget queued ahead of this read deleted the row, so the row is known.
+    if (st.known) {
+      st.reading = false
+      return
+    }
     const limit = deadline()
     try {
       const settings = await api.getSettings(limit.signal)
@@ -143,14 +149,11 @@ function save(st: Store): void {
     const row = now.remember
       ? { style: now.style, way: now.way, remember: true }
       : { style: 'list' as const, way: null, remember: false }
-    const limit = deadline()
     try {
-      await api.putSettings({ spool_picker: row }, limit.signal)
+      await api.putSettings({ spool_picker: row })
     } catch {
-      // A failed or timed-out write keeps the local value, and says nothing.
-      if (limit.signal.aborted) st.putAborted = true
-    } finally {
-      limit.clear()
+      // A failed write keeps the local value and says nothing. The next save sends it again.
+      st.dirty = true
     }
   })
 }
@@ -190,36 +193,20 @@ export function useSpoolPickerChoice() {
   return { ...value, setStyle, setWay, setRemember }
 }
 
-/** Runs `action` with a time limit; the limit's timer stops when `action` ends. */
-async function limited(action: (signal: AbortSignal) => Promise<unknown>): Promise<void> {
-  const limit = deadline()
-  try {
-    await action(limit.signal)
-  } finally {
-    limit.clear()
-  }
-}
-
 /**
  * A forget in Settings (#8704): runs `action`, which deletes the row, in the store's queue:
- * after the read and saves asked for before it, and ahead of those asked for after it.
- * `action` gets a time limit's signal. When the delete succeeds, each field not changed since
- * the forget was asked for goes back to its default. When a PUT ended by its time limit
- * before the forget, the delete is sent once more, and that second answer is not checked. A
- * failed or timed-out delete changes nothing, and the promise rejects with its error.
+ * after the read and saves asked for before it, and ahead of those asked for after it. When
+ * the delete succeeds, each field not changed since the forget was asked for goes back to its
+ * default. A failed delete changes nothing, and the promise rejects with its error.
  */
-export function forgetSpoolPickerChoice(action: (signal: AbortSignal) => Promise<unknown>): Promise<void> {
+export function forgetSpoolPickerChoice(action: () => Promise<unknown>): Promise<void> {
   const st = store
   const since: Since = { keys: new Set(), dirty: false }
   st.forgets.add(since)
   st.lastSave = undefined
   return enqueue(st, async () => {
     try {
-      await limited(action)
-      if (st.putAborted) {
-        st.putAborted = false
-        await limited(action).catch(() => undefined)
-      }
+      await action()
     } finally {
       st.forgets.delete(since)
     }
@@ -234,7 +221,7 @@ export function forgetSpoolPickerChoice(action: (signal: AbortSignal) => Promise
 
 /**
  * For tests only: forgets the shared value and the queue, as a new page would. `limit`
- * replaces the time limit that each GET and PUT gets.
+ * replaces the read's time limit.
  */
 export function resetSpoolPickerChoiceForTests({ limit }: { limit?: () => Deadline } = {}): void {
   store = freshStore()
