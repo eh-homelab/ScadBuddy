@@ -131,7 +131,8 @@ export class BuiltInTools {
 
   /** The set's overrides as the gates apply them now (`builtin:browser`'s switch and each alias's tool folded in); none without a database. */
   async overrides(set: BuiltInToolSet): Promise<StoredOverrides> {
-    return withAliases(registryOverrides(set.tools, this.#access ? await this.#access.rows(REGISTRY_SOURCES) : []), set.tools)
+    const rows = this.#access ? await this.#access.rows(REGISTRY_SOURCES) : []
+    return withAliases(registryOverrides(set.tools, rows), rows, set.tools)
   }
 
   /** Each tool's own stored access, no switch folded in: what `update` patches and the view shows. */
@@ -139,10 +140,16 @@ export class BuiltInTools {
     return itemOverrides(set.tools, this.#access ? await this.#access.rows(REGISTRY_SOURCES) : [])
   }
 
+  /** What Settings shows: each tool's own stored access, with each alias group at the tier the gates apply to all its names (R-K3-19). */
+  async shown(set: BuiltInToolSet): Promise<StoredOverrides> {
+    const rows = this.#access ? await this.#access.rows(REGISTRY_SOURCES) : []
+    return withAliases(itemOverrides(set.tools, rows), rows, set.tools)
+  }
+
   async view(set: BuiltInToolSet): Promise<BuiltInPluginView> {
     const builtIn = builtInNamed(set.name)
     const [overrides, enabled] = await Promise.all([
-      this.stored(set),
+      this.shown(set),
       set.switchable && builtIn ? builtInEnabled(this.#access, builtIn) : Promise.resolve(true),
     ])
     return {

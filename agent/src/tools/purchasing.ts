@@ -678,6 +678,14 @@ export function aliasOf(target: string, name: string): Tool {
   const tool = byName.get(target)
   if (!tool) throw new Error(`no purchasing tool ${target}`)
   const label = `Old name: ${name.replaceAll('_', ' ')}`
+  // An old field the new tool does not take (`type_id`, `update_spool_ids`, ...) is refused by
+  // name, never dropped: a saved call that used it would else run with less than it asked for.
+  const known = new Set(Object.keys(tool.shape))
+  const checked = (args: unknown): unknown => {
+    const unknown = args !== null && typeof args === 'object' ? Object.keys(args).filter((key) => !known.has(key)) : []
+    if (unknown.length > 0) throw new ToolError(`${name} is now \`${target}\`, which does not take ${unknown.map((key) => `\`${key}\``).join(', ')}: see its input`)
+    return args
+  }
   return {
     ...tool,
     name,
@@ -685,6 +693,10 @@ export function aliasOf(target: string, name: string): Tool {
     annotations: { ...tool.annotations, title: label },
     aliasOf: target,
     description: `Alias of \`${target}\` for one release; call \`${target}\`. ${tool.description}`,
+    summarize: (args) => tool.summarize(checked(args)),
+    prepareApproval: async (args, ctx, needs) => tool.prepareApproval(checked(args), ctx, needs),
+    parse: (args) => tool.parse(checked(args)),
+    execute: async (args, ctx) => tool.execute(checked(args), ctx),
   }
 }
 

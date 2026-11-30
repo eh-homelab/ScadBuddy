@@ -200,6 +200,15 @@ describe('purchasing tools', () => {
     expect(sent).toEqual([`POST /api/v1/inventory/offers/${OFFER}/prices`, `PATCH /api/v1/inventory/offers/${OFFER}`])
   })
 
+  it('an old name refuses an old field by name, and a parked old call fails the same way', async () => {
+    const seen = record()
+    await expect(tool('filament_supplier_list').execute({ include_archived: true }, ctx())).rejects.toThrow('`include_archived`')
+    await expect(tool('filament_invoice_upsert').prepareApproval({ invoice_id: INVOICE, fields: {}, update_spool_ids: [] }, ctx())).rejects.toThrow(
+      'filament_invoice_upsert is now `invoice_upsert`, which does not take `update_spool_ids`',
+    )
+    expect(seen).toHaveLength(0)
+  })
+
   it('never lets the model set the import link (#6267)', async () => {
     const seen = record()
     await expect(tool('invoice_upsert').execute({ invoice_id: INVOICE, fields: { import_run_id: 'x' } }, ctx())).rejects.toThrow('import_run_id')
@@ -425,5 +434,19 @@ describe('purchasing aliases and tool access', () => {
     // A tier lowered on the old name before K3 lowers the new tool too: the group is one tool.
     const old = resolver({ filament_invoice_confirm: 'write' }, []).registryOverrides()
     for (const name of ['invoice_confirm', 'filament_invoice_confirm']) expect(await old.of(name)).toEqual({ tier: 'write', disabled: false })
+  })
+
+  // R-K3-19: a row that sets a name back to its default counts, so the stricter row wins.
+  it('a tier set back to the default on the new name raises the old name\'s lower one', async () => {
+    const tiers = { filament_invoice_confirm: 'write', invoice_confirm: 'outward' }
+    const r = resolver(tiers, [])
+    for (const name of ['invoice_confirm', 'filament_invoice_confirm']) expect(await r.registryOverrides().of(name)).toEqual({ disabled: false })
+    expect((await r.registry()).tool_tiers).not.toHaveProperty('filament_invoice_confirm')
+    const tools = new BuiltInTools(memoryAccess(rowsFromOverrides(S, tiers, [])).access)
+    // Settings shows each name at the tier the gate applies, never the alias's own lower row.
+    const shown = (await tools.list()).find((set) => set.name === 'scadbuddy')!
+    expect(shown.tool_tiers).not.toHaveProperty('filament_invoice_confirm')
+    const lowered = (await new BuiltInTools(memoryAccess(rowsFromOverrides(S, { filament_invoice_confirm: 'write' }, [])).access).list()).find((set) => set.name === 'scadbuddy')!
+    expect(lowered.tool_tiers).toMatchObject({ invoice_confirm: 'write', filament_invoice_confirm: 'write' })
   })
 })
