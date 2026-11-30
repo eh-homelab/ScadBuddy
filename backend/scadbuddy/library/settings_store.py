@@ -191,6 +191,7 @@ REMEMBERED_ROWS = (
     "printer_rack_algorithms",
     "printer_rack_algorithm_versions",
     "model_projects",
+    "spool_picker",
 )
 
 
@@ -409,6 +410,15 @@ class ModelProject(BaseModel):
     preset_name: str | None = Field(default=None, max_length=200)
 
 
+class SpoolPickerChoice(BaseModel):
+    """How the spool picker last looked and how a spool last got into it (#8704).
+    ``way`` is ``None`` when none was used. No row means nothing is remembered: the
+    picker opens on the list, with no way."""
+
+    style: Literal["list", "tiles", "palette"]
+    way: Literal["pick", "scan", "tap"] | None = None
+
+
 def model_project_scope(model_id: str, preset_id: str | None) -> str:
     """The ``model_projects`` key for a model and the preset in use (#1660). A model id
     and a preset id never hold a ``/``, so the two cannot run together."""
@@ -625,6 +635,8 @@ class StoredSettings(BambuddyIds):
     #: before filing it elsewhere. Set one key at a time
     #: (:meth:`SettingsStore.set_model_project`).
     model_projects: dict[str, ModelProject] = Field(default_factory=dict)
+    #: #8704: the spool picker's last style and way in. ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
 
     # #88 — remembered print options, least to most specific. All three start empty, so
     # a ScadBuddy that has never been told otherwise queues with Bambuddy's own
@@ -726,6 +738,19 @@ class StoredSettings(BambuddyIds):
             return MessagingBinding.model_validate(value)
         except ValidationError:
             logger.warning("unreadable messaging binding")
+            return None
+
+    @field_validator("spool_picker", mode="before")
+    @classmethod
+    def _readable_spool_picker(cls, value: Any) -> Any:
+        """A row this version cannot read (a newer one wrote it) is nothing remembered,
+        so it cannot stop the settings loading."""
+        if value is None:
+            return None
+        try:
+            return SpoolPickerChoice.model_validate(value)
+        except ValidationError:
+            logger.warning("unreadable spool picker choice")
             return None
 
     @field_validator("storefront_slice_profile", mode="before")
@@ -932,6 +957,8 @@ class SettingsPatch(BaseModel):
     filament_label_server_url: str | None = None
     filament_label_queue: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,127}$")
     filament_label_job_options: LabelJobOptions | None = None
+    #: #8704: the spool picker's style and way in; ``null`` forgets them.
+    spool_picker: SpoolPickerChoice | None = None
 
     # -- the shop's money rules (#5281), stored only; only the user sets them ----------
     #: ``null`` asks no deposit.
