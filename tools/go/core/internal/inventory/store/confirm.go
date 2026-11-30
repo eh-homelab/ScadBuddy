@@ -227,7 +227,7 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 			return err
 		}
 	} else {
-		adopted, err := c.adopt(ctx, tx, run, l, itemID, billed, unitCost)
+		adopted, err := c.adopt(ctx, tx, run, l, itemID, received, unitCost)
 		if err != nil {
 			return err
 		}
@@ -392,14 +392,14 @@ func lineOffer(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 // type's; its unit, the opening unit that a first type gives it included, takes the unit
 // cost and the line. A unit or a lot must be of the line's item and on no invoice line. It
 // answers how much of the line the rows cover: one for a spool or a unit, the received
-// quantity of a lot.
-func (c Confirmer) adopt(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine, itemID string, billed, unitCost *big.Rat) (*big.Rat, error) {
+// quantity of a lot. The line adopts at most the units it received.
+func (c Confirmer) adopt(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.InvoiceLine, itemID string, received, unitCost *big.Rat) (*big.Rat, error) {
 	covered := new(big.Rat)
 	if len(l.AdoptIDs) == 0 {
 		return covered, nil
 	}
-	if big.NewRat(int64(len(l.AdoptIDs)), 1).Cmp(billed) > 0 {
-		return nil, lineRefused(l.Position, "it adopts %d rows but bills %s", len(l.AdoptIDs), text(billed))
+	if big.NewRat(int64(len(l.AdoptIDs)), 1).Cmp(received) > 0 {
+		return nil, lineRefused(l.Position, "it adopts %d rows but receives %s", len(l.AdoptIDs), text(received))
 	}
 	seen := map[string]bool{}
 	cost := arg(unitCost)
