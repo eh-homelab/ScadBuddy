@@ -187,7 +187,7 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect(line.offer_id).not.toBeNull()
   })
 
-  it('adopts a lot on no invoice line and refuses one named twice, of another item, or more than billed', async () => {
+  it('adopts a lot on no invoice line and refuses one named twice, of another item, or more than received', async () => {
     resetMockState()
     const base = { supplier_id: SUPPLIER.AMAZON, invoice_date: '2026-11-16', currency: 'USD', subtotal: '5.99', total: '5.99' }
     const line = { description: 'Hooks', quantity: 1, unit_price: '5.99', item_id: INVENTORY.HOOK }
@@ -196,7 +196,9 @@ describe('the purchasing mocks (#9006 K3)', () => {
     const other = await createInvoice({ ...base, lines: [{ ...line, adopt_ids: [INVENTORY.NOZZLE_UNIT] }] })
     expect((await refusal(confirmInvoice(other.id))).detail).toBe(`line 1: it adopts ${INVENTORY.NOZZLE_UNIT}, which is stock of another item`)
     const many = await createInvoice({ ...base, lines: [{ ...line, adopt_ids: [INVENTORY.HOOK_LOT, spoolId(6)] }] })
-    expect((await refusal(confirmInvoice(many.id))).detail).toBe('line 1: it adopts 2 rows but bills 1')
+    expect((await refusal(confirmInvoice(many.id))).detail).toBe('line 1: it adopts 2 rows but receives 1')
+    const fewer = await createInvoice({ ...base, subtotal: '11.98', total: '11.98', lines: [{ ...line, quantity: 2, received_units: '1', adopt_ids: [INVENTORY.HOOK_LOT, spoolId(6)] }] })
+    expect((await refusal(confirmInvoice(fewer.id))).detail).toBe('line 1: it adopts 2 rows but receives 1')
     const good = await createInvoice({ ...base, lines: [{ ...line, adopt_ids: [INVENTORY.HOOK_LOT] }] })
     const adopted = (await confirmInvoice(good.id)).lines[0]!
     expect(adopted.made).toEqual([{ kind: 'lot', id: INVENTORY.HOOK_LOT, spool_id: null }])
