@@ -99,18 +99,27 @@ func TestAMachineCannotContinueAnotherMachinesSessions(t *testing.T) {
 	l.liveOn(own)
 	l.liveOn(notNamed)
 
-	// The laptop's session, named in this machine's rotation, is not this machine's.
-	theirs := uuid()
+	// The laptop's session, named in this machine's rotation, is not this machine's; a session
+	// with no row anywhere is not either. Neither is told: each is unreachable, and the
+	// rotation's own session is told all the same.
+	theirs, unknown := uuid(), uuid()
 	expect(t, l.do("PUT", rotatorBase+hostPath(laptop, theirs), sessionBody(), bearer(laptopToken)).status, 200)
-	l.named(mine, own, theirs)
-	refused := l.rotator("POST", continuePath(mine), object("machine_id", machineID), 403)
-	expect(t, refused.body["reason"], "session-of-another-machine")
-	for _, s := range []string{own, theirs, notNamed} {
+	l.named(mine, own, theirs, unknown)
+	mixed := l.rotator("POST", continuePath(mine), object("machine_id", machineID), 200)
+	results := map[string]any{}
+	for _, s := range mixed.body["rotation"].(map[string]any)["sessions"].([]any) {
+		e := s.(map[string]any)
+		results[e["session_id"].(string)] = e["result"]
+	}
+	expect(t, results, map[string]any{own: "pending", theirs: "unreachable", unknown: "unreachable"})
+	expect(t, len(mixed.body["told"].([]any)), 1)
+	for s, n := range map[string]int{own: 1, theirs: 0, notNamed: 0} {
 		msgs, _ := l.inboxOf(s)
-		expect(t, len(msgs), 0)
+		expect(t, len(msgs), n)
 	}
 
 	// The laptop cannot continue this machine's rotation, naming either machine.
+	mine = l.rotate(homeDir, "", "", nowUTC())
 	l.named(mine, own)
 	for _, machine := range []string{laptop, machineID} {
 		got := l.do("POST", rotatorBase+continuePath(mine), object("machine_id", machine), bearer(laptopToken))

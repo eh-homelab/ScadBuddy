@@ -59,8 +59,8 @@ type toldMessage struct {
 
 // continueRotation tells each session the rotation names with result pending and no `at` yet:
 // a DM from `rotator`, and `at` set to now. A session with no fleet agent (no live row, so no
-// fleet chat) is marked unreachable. Every named session must have a row on the rotation's
-// machine, else nothing is sent (403 session-of-another-machine).
+// fleet chat) is marked unreachable, and so is one with no row on the rotation's machine: it
+// is never told, and the rotation's other sessions are told all the same.
 func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -132,13 +132,9 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 				s.SessionID, machine).Scan(&mine, &agent); err != nil {
 				return err
 			}
-			if !mine {
-				return httpx.WithReason(http.StatusForbidden,
-					fmt.Sprintf("session %s does not run on the rotation's machine", s.SessionID), "session-of-another-machine")
-			}
 			at := now
 			s.At = &at
-			if !agent {
+			if !mine || !agent {
 				s.Result = "unreachable"
 				continue
 			}

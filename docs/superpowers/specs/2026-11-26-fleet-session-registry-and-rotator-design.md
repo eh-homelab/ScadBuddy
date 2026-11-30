@@ -499,7 +499,8 @@ to a working one. a lease should be optional"):
     core, with its own `fleet` token, at `POST …/fleet-rotator/rotations/{id}/continue
     {machine_id}`. Core checks that the token owns the machine and the rotation is that
     machine's, tells only the sessions that rotation names as `pending` and that have a row on
-    that machine (else 403 `session-of-another-machine`, nothing sent), each once, within an
+    that machine (a named session with no row there is marked `unreachable` and never told,
+    and the others are told all the same), each once, within an
     hour of the rotation, and writes the text itself from the rotation's row (the machine's
     hostname and the to-credential's fleet name, else "another login"). The body takes no text
     and no session list. `POST /virtual-messages`, which takes free text to any agent, stays

@@ -457,11 +457,11 @@ machine leases, writes back, records and rotates only for its own machines:
   core builds from the rotation's row ("The Claude login on <hostname> moved to <the
   to-credential's fleet name, else "another login">. Continue the task you were doing."), and
   sets its `at`. A session with no fleet agent (no live row, so no fleet chat) is set
-  `unreachable`. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
+  `unreachable`, and so is one with no row on that machine: it is never told, and the
+  rotation's other sessions are told all the same. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
   [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
   not the caller's (403), the rotation is another machine's (403
-  `rotation-of-another-machine`), a named session has no row on that machine (403
-  `session-of-another-machine`, nothing sent), the rotation is over an hour old (409
+  `rotation-of-another-machine`), the rotation is over an hour old (409
   `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
   `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
   rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
