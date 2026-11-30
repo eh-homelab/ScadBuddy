@@ -347,7 +347,9 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
 `not-held` sends that login to `POST …/machines/{machine_id}/logins {config_dir, login, name,
 email, account_uuid}` and then adopts it by its hash as above. Core stores it as a fleet login
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
-`fleet-logins`"). The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
+`fleet-logins`"). A dir's login is sent at most once a run. When core answers `outcome: "kept"`
+(this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
+adopts nothing and leaves the dir as it is until it restarts. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
 as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid` (a
 login with none is not captured). The name is the dir's `.claude.json` `oauthAccount`
 `displayName`, else its `emailAddress`, else "Claude login", then " on <hostname>", at most 60

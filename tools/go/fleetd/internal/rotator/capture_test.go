@@ -113,6 +113,34 @@ func TestCoreAtItsCaptureCapStopsItForTheRun(t *testing.T) {
 	}
 }
 
+// A capture answered "kept" (the row of the account holds a newer login, so the dir's hash is
+// still not held) is sent once: the dir is not captured again this run, and is left as it is.
+func TestAKeptCaptureIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.captureKept = true
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases", "POST /machines/" + machineID + "/logins"})
+	for range 3 {
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if n := strings.Count(e.logs.String(), "captured the config dir's Claude login"); n != 0 {
+		t.Fatalf("logged a kept capture as captured:\n%s", e.logs.String())
+	}
+	if n := strings.Count(e.logs.String(), "outcome=kept"); n != 1 {
+		t.Fatalf("logged the kept capture %d times:\n%s", n, e.logs.String())
+	}
+	if st := e.state0(); st.Lease != nil {
+		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
 // The oauthAccount of another account names nothing: the login's own account is sent, and the
 // name falls back to the hostname alone.
 func TestACaptureNamesOnlyTheLoginsOwnAccount(t *testing.T) {

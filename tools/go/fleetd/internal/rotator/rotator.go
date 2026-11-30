@@ -119,6 +119,10 @@ type dir struct {
 	// fetched the pool's login again: another machine's refresh may have rotated the refresh
 	// token, and then the login has not failed (spec §6.6).
 
+	// captured: the dir's login was sent to core's capture route this run; it is never sent
+	// again (#9063).
+	captured bool
+
 	tails  map[string]*tailOf
 	logged map[string]bool
 }

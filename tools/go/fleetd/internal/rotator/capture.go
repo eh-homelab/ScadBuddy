@@ -105,9 +105,11 @@ func captureName(display, email, host string) string {
 
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
 // now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
-// off for the run.
+// off for the run. A dir's login is sent at most once a run: an answer "kept" means the row of
+// the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
+// is left as it is.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
-	if !r.o.CaptureLogins || r.captureOff {
+	if !r.o.CaptureLogins || r.captureOff || d.captured {
 		return false
 	}
 	var own loginAccount
@@ -142,6 +144,12 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		return false
 	case err != nil:
 		r.failed(d, "capturing the config dir's login", err)
+		return false
+	}
+	d.captured = true
+	if outcome == "kept" {
+		slog.Info("fleetd: core holds a newer login of the config dir's account for this machine; fleetd leaves the dir as it is and captures it no more this run",
+			"config_dir", d.path, "credential", id, "outcome", outcome)
 		return false
 	}
 	slog.Info("fleetd: captured the config dir's Claude login into the pool, bound to this machine",

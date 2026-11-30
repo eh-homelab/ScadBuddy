@@ -87,6 +87,9 @@ type fakeCore struct {
 	// must be the stored login's (else 409 older-login), and the login it takes is then the row's
 	// stored login.
 	strict bool
+	// captureKept: a capture answers "kept" and stores nothing, as core does when the row of the
+	// account holds a newer login than the dir's.
+	captureKept bool
 }
 
 func newFake(t *testing.T) *fakeCore {
@@ -189,6 +192,10 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case key == "POST /machines/"+machineID+"/logins":
 		// A capture (#9063): the login is stored as the row "captured", which an adoption by
 		// its hash then finds.
+		if f.captureKept {
+			_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"kept"}`))
+			return
+		}
 		var raw map[string]json.RawMessage
 		_ = json.Unmarshal(b, &raw)
 		f.stored["captured"] = string(raw["login"])
