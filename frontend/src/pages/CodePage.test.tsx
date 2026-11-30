@@ -1,10 +1,14 @@
-import { screen, waitFor } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { http } from 'msw'
 import { Route, Routes, useLocation, useNavigationType } from 'react-router'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import { addTask, setTask } from '../mocks/features/tasks'
 import { L, spoolId } from '../mocks/features/filament/seed'
+import { installCamera } from '../test/cameraStub'
+import { installNdefStub, type NdefStub } from '../test/ndefStub'
 import { renderPage } from '../test/utils'
+import { server } from '../mocks/server'
 import { CodePage } from './CodePage'
 
 function Where() {
@@ -116,11 +120,13 @@ describe('the code page', () => {
     expect(screen.getByRole('textbox', { name: /Spool/ })).toHaveValue('')
   })
 
-  it('shows the result after the answer, and links to the entity', async () => {
+  it('fills the code from the address but waits for Answer (#8787), then shows the result and links to the entity', async () => {
     addTask({ id: 'scan-1', title: 'Check the box', schema: scanSchema })
     const { user } = render('/x/L-3')
     await waitFor(() => expect(screen.getByRole('textbox', { name: /Spool/ })).toHaveValue('L-3'))
     await waitFor(() => expect(screen.getAllByRole('status')[0]).toBeInTheDocument())
+    // Any link can open the address, so it never answers the task by itself.
+    expect(screen.queryByText('Answered.')).toBeNull()
     await user.click(screen.getByRole('button', { name: 'Answer' }))
     expect(await screen.findByText('Answered.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Open L-3' })).toHaveAttribute('href', `/filament/locations/${L.DRY_BOX}`)
@@ -150,5 +156,126 @@ describe('the code page', () => {
   it('keeps the sentence for a ScadBuddy code that is not found (#8372)', async () => {
     render('/x/S-999')
     expect(await screen.findByRole('heading', { name: 'No such code: S-999' })).toBeInTheDocument()
+  })
+})
+
+// #9030 — the code box's scan button.
+describe('the scan button on the code box', () => {
+  const OPENSPOOL_PLA = new TextEncoder().encode('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB","brand":"Generic","min_temp":"220","max_temp":"240"}')
+  let camera: ReturnType<typeof installCamera> | null = null
+  let nfc: NdefStub | null = null
+  afterEach(() => {
+    camera?.restore()
+    nfc?.restore()
+    camera = null
+    nfc = null
+  })
+
+  async function shown() {
+    const view = render('/x/Q-9')
+    expect(await screen.findByRole('heading', { name: 'No such code: Q-9' })).toBeInTheDocument()
+    return view
+  }
+
+  it('opens what a read label names, as a typed code does', async () => {
+    camera = installCamera('https://sb.example.com/x/L-02')
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.SHELF_A}`))
+  })
+
+  it('fills the box with a read, and searches the spools for a code that is not a ScadBuddy code', async () => {
+    camera = installCamera('6975373321234')
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/filament/spools'))
+    expect(new URLSearchParams(screen.getByTestId('query').textContent ?? '').get('q')).toBe('gtin:6975373321234')
+  })
+
+  it('keeps Enter in the new-tag card from submitting the code box', async () => {
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.type(screen.getByRole('textbox', { name: 'Code' }), 'L-2')
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:77:66:55:44:33:36', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+    const card = await screen.findByRole('group', { name: 'New tag' })
+    await user.type(await within(card).findByRole('textbox'), 'L-77{Enter}')
+    expect(screen.getByRole('heading', { name: 'No such code: Q-9' })).toBeInTheDocument()
+    expect(screen.queryByTestId('where')).toBeNull()
+  })
+
+  it('drops a tag answer that lands after another code opened', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(held).toBe(true))
+    await user.type(screen.getByRole('textbox', { name: 'Code' }), 'L-2')
+    await user.click(screen.getByRole('button', { name: 'Open' }))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.SHELF_A}`))
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.SHELF_A}`)
+  })
+
+  it('keeps a typed code over a tag read that answers after it', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(held).toBe(true))
+    await user.type(screen.getByRole('textbox', { name: 'Code' }), 'L-2')
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(screen.queryByTestId('where')).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Code' })).toHaveValue('L-2')
+  })
+
+  it('opens the spool a tag is on', async () => {
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/filament/spools/${spoolId(3)}`))
+  })
+
+  it('offers a new spool for an unknown tag, then opens it', async () => {
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:77:66:55:44:33:33', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+    expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Make a spool from this tag' }))
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toMatch(/^\/filament\/spools\/[0-9a-f-]{36}$/))
+    expect(screen.getByTestId('where')).not.toHaveTextContent(spoolId(3))
   })
 })

@@ -6,7 +6,10 @@ its SHA-256. It is ``sbpat_<id>.<secret>`` (32 random bytes), sent as ``Authoriz
 Bearer``. Its scope is ``read`` (safe methods only) or ``write``; it acts as the person who
 minted it on the ``api`` routes, never on a ``person`` route (`auth/routes.py`). Scope ``fleet``
 (#8041) is fleetd's on a machine: it reaches only core's ``fleet-rotator`` routes, and every
-route here refuses it (`auth/check.py` `auth_check`). A token is a bearer secret: never log one.
+route here refuses it (`auth/check.py` `auth_check`). Scope ``transcripts`` (#8612) is a reader's:
+it reaches only core's fleet read routes (class ``fleet.transcripts``), the person's machines'
+transcripts and session files, and every route here refuses it too. A token is a bearer
+secret: never log one.
 """
 
 from __future__ import annotations
@@ -21,8 +24,8 @@ from typing import Literal
 from scadbuddy.auth.models import PersonalToken
 from scadbuddy.auth.store import Pool
 
-TokenScope = Literal["read", "write", "fleet"]
-#: The scopes that act as their person on the ``api`` routes; ``fleet`` does not.
+TokenScope = Literal["read", "write", "fleet", "transcripts"]
+#: The scopes that act as their person on the ``api`` routes; ``fleet`` and ``transcripts`` do not.
 PERSON_SCOPES: frozenset[str] = frozenset({"read", "write"})
 PREFIX = "sbpat_"
 #: The longest a token may live, and the default.

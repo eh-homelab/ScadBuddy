@@ -66,7 +66,6 @@ from scadbuddy.api.operations import (
 )
 from scadbuddy.api.streaming import ClosingStreamingResponse
 from scadbuddy.auth.component import CallerDep
-from scadbuddy.auth.routes import REQUEST_HEADER
 from scadbuddy.bambuddy.catalogue import (
     catalogue_name_key,
     catalogue_refresh_claim,
@@ -85,7 +84,6 @@ from scadbuddy.bambuddy.destinations import DefaultDestination, default_destinat
 from scadbuddy.bambuddy.filament_ids import filament_material, filament_name
 from scadbuddy.bambuddy.filaments import MAX_PLATES, FilamentOptions
 from scadbuddy.bambuddy.models import DEFAULT_ALGORITHM, RackAlgorithm
-from scadbuddy.bambuddy.options import LAN_CALIBRATION_API_HINT, LAN_CALIBRATION_PROBLEM
 from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.preview import (
     TOOLPATH_HEADERS,
@@ -152,7 +150,6 @@ from scadbuddy.bambuddy.runs import (
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.bambuddy.trays import seen_trays, tray_label
 from scadbuddy.camera.store import CameraStore
-from scadbuddy.core.authorship import current_author
 from scadbuddy.core.problems import (
     DATABASE_ERRORS,
     DATABASE_UNAVAILABLE_PROBLEM,
@@ -181,7 +178,15 @@ from scadbuddy.print_library.component import PrintLibraryDep
 from scadbuddy.print_library.native import NativeLibrary
 from scadbuddy.printers.component import Printers, PrintersDep
 from scadbuddy.printers.lan_models import LanStopped
-from scadbuddy.printers.progress import LanProgress, idle_now, lan_control, printing_now
+from scadbuddy.printers.progress import (
+    LanProgress,
+    QueuePlace,
+    idle_now,
+    lan_control,
+    live_place,
+    printing_now,
+    with_live_place,
+)
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.rack.component import RackUsageDep
 from scadbuddy.rack.rank import Usage, rack_color, rack_positions
@@ -892,11 +897,21 @@ async def _lan_controls(runs: PrintCommands, cards: PrintersNow) -> dict[str, La
         return {}
     # The card's live state: a queued run waits for a print only while one runs (#6871).
     states = {card.id: card.state for card in cards.printers}
-    controls = {
-        printer: lan_control(run, printing_now(states.get(printer)), idle_now(states.get(printer)))
-        for printer, run in waiting.items()
-    }
-    return {printer: control for printer, control in controls.items() if control is not None}
+    controls: dict[str, LanRunControl] = {}
+    for printer, run in waiting.items():
+        state = states.get(printer)
+        control = lan_control(run, printing_now(state), idle_now(state))
+        if control is not None:
+            controls[printer] = control
+    # A queued run's place is counted now, as the progress counts it (#8908), each printer's
+    # at once; `live_place` never raises.
+    queued = [printer for printer, control in controls.items() if control.queued]
+    places = await asyncio.gather(
+        *(live_place(runs.store.queue_place, waiting[printer]) for printer in queued)
+    )
+    for printer, place in zip(queued, places, strict=True):
+        controls[printer] = controls[printer].model_copy(update={"queue_place": place})
+    return controls
 
 
 @router.get(
@@ -1102,7 +1117,6 @@ async def accept_run(
     prepare: Callable[[SourceSpec], Awaitable[SourceSpec]] | None = None,
     http: Request | None = None,
     amend: Amend | None = None,
-    api: bool | None = None,
 ) -> PrintRun | JSONResponse:
     """The 202-and-follow model every print run shares (#470, #742), on Temporal
     (#1052, spec 2026-10-01 §5.1).
@@ -1122,16 +1136,13 @@ async def accept_run(
     ``amend`` lays the accepted analyzer fixes the request names over it (#284,
     ``api/accepted_fixes.py``) for a run that is not a repeat; the key stays the
     request's as sent, so a retry finds its run whatever the fixes do since.
-    ``api`` says the caller is the API or the agent, not the print dialog (#5602), which
-    words a refusal for it; ``None`` tells it from ``http`` (:func:`asked_by_api`).
     """
-    by_api = asked_by_api(http) if api is None else api
     key = run_key(subject.run_subject, request)
     has_request_id = request.request_id is not None
     repeated = await runs.store.find(key, has_request_id=has_request_id)
     if repeated is not None:
         response.status_code = status.HTTP_200_OK
-        return repeated.model_copy(update={"repeated": True})
+        return await _shown(runs, repeated.model_copy(update={"repeated": True}))
     if request.accepted_fixes:
         if amend is None:
             raise ApiError(
@@ -1234,7 +1245,7 @@ async def accept_run(
                 " tell whether it was queued. Check Bambuddy's queue before printing again.",
             ) from None
         response.status_code = status.HTTP_200_OK
-        return closed.model_copy(update={"repeated": True})
+        return await _shown(runs, closed.model_copy(update={"repeated": True}))
     except (CommandStillAcceptingError, CommandClosedError):
         # A closed command recorded nothing, and its execution ended unsuccessfully, so
         # the same request sent again starts a new one.
@@ -1246,11 +1257,20 @@ async def accept_run(
         ) from None
     except (TemporalRefusedError, TemporalUnavailableError) as error:
         raise _temporal_problem(error) from None
-    run = _answered(answer, api=by_api)
+    run = _answered(answer)
     await attribute_request(activity.index, f"print_run:{run.id}")
     if answer.repeated:
         response.status_code = status.HTTP_200_OK
-    return run
+    return await _shown(runs, run)
+
+
+async def _shown(runs: PrintCommands, run: PrintRun) -> PrintRun:
+    """``run`` as a route answers it: a native run queued on a busy printer has its place
+    (``result.lan_queued.place``) read now, never as the run stored it (#8908, #8995).
+    Any other run is answered as it is, with no read."""
+    if run.result is None or run.result.lan_queued is None:
+        return run
+    return await with_live_place(runs.store.queue_place, run)
 
 
 def _temporal_problem(error: TemporalRefusedError | TemporalUnavailableError) -> ApiError:
@@ -1272,35 +1292,13 @@ def _temporal_problem(error: TemporalRefusedError | TemporalUnavailableError) ->
     )
 
 
-def asked_by_api(http: Request | None) -> bool:
-    """Whether a print request comes from a caller of the API or the agent, not the
-    print dialog (#5602): an agent's call names its author (`core/authorship.py`), and
-    every request the page makes carries ``X-ScadBuddy-Request: 1`` (frontend
-    `lib/requestHeader.ts`), which other callers do not send. With no request at hand,
-    only the author tells. It only words a refusal."""
-    if current_author() is not None:
-        return True
-    return http is not None and http.headers.get(REQUEST_HEADER) != "1"
-
-
-def _answered(answer: AcceptAnswer, *, api: bool) -> PrintRun:
-    """The run the `accepted` Update answered, or its refusal raised as its problem.
-    For a caller of the API or the agent (``api``), a LAN calibration refusal on a row
-    that links a Bambuddy printer (``bambuddy_linked``) also names the request's ``path``
-    (#5602, `LAN_CALIBRATION_API_HINT`); the dialog's text stays, and a row Bambuddy does
-    not reach would refuse that path too."""
+def _answered(answer: AcceptAnswer) -> PrintRun:
+    """The run the `accepted` Update answered, or its refusal raised as its problem."""
     if answer.refusal is not None:
         refusal = answer.refusal
-        detail = refusal.detail
-        if (
-            api
-            and refusal.type == LAN_CALIBRATION_PROBLEM
-            and refusal.extensions.get("bambuddy_linked") is True
-        ):
-            detail += LAN_CALIBRATION_API_HINT
         raise ApiError(
             refusal.status,
-            detail,
+            refusal.detail,
             title=refusal.title,
             type_=refusal.type,
             **refusal.extensions,
@@ -1309,18 +1307,15 @@ def _answered(answer: AcceptAnswer, *, api: bool) -> PrintRun:
     return answer.run.model_copy(update={"repeated": answer.repeated})
 
 
-async def follow_run(
-    runs: PrintCommands, workflow_id: str, update_id: str, *, api: bool
-) -> PrintRun:
+async def follow_run(runs: PrintCommands, workflow_id: str, update_id: str) -> PrintRun:
     """The run a print-run route answered 202 for (spec 2026-10-13 §5.3, #2793): its
     `accepted` Update's outcome, answered as `accept_run` answers it. Still not answered,
-    `CommandStillAcceptingError`; not known, `CommandResendError`. ``api`` is
-    `accept_run`'s (:func:`asked_by_api` of the follow)."""
+    `CommandStillAcceptingError`; not known, `CommandResendError`."""
     try:
         answer = await follow_update(runs.client, workflow_id, update_id, result_type=AcceptAnswer)
     except (TemporalRefusedError, TemporalUnavailableError) as error:
         raise _temporal_problem(error) from None
-    return _answered(answer, api=api)
+    return await _shown(runs, _answered(answer))
 
 
 @router.get(
@@ -1338,11 +1333,13 @@ async def get_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     ``failed``, and its message says whether it could have queued.
     Once ``succeeded``, an output's print is followed by ``/outputs/{id}/progress``; a
     library file's has no ScadBuddy progress, and its result links to Bambuddy's queue.
+    A native run queued on a busy printer has its place (``result.lan_queued.place``)
+    read now, never as the run stored it (#8908): ``null`` when it cannot be read.
     """
     run = await runs.store.get(run_id)
     if run is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"there is no print run {run_id}")
-    return run
+    return await _shown(runs, run)
 
 
 #: Why a stop or a plate-cleared finds nothing to act on (#4942, #4939).
@@ -1479,10 +1476,12 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     and the progress shows them cancelled. The print on the printer carries on; one
     being started as the stop arrives still starts. Answers **202** with the run as it
     was read; follow it, or the output's progress, for the stop. A sequence that is no
-    longer running had stopped them already: the run records so and is the answer."""
+    longer running had stopped them already: the run records so and is the answer. A run
+    queued on a busy printer has its place read now, as ``GET /print/runs/{run_id}`` reads
+    it (#8995)."""
     run = await _waiting_run(runs, run_id)
     stopped = await _to_sequence(runs, run_id, lambda handle: handle.cancel())
-    return stopped or run
+    return await _shown(runs, stopped or run)
 
 
 @router.post(
@@ -1500,7 +1499,9 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     the setting says. While it waits its result says so (``lan_awaiting_clear``). This
     tells it the plate is clear, and it starts the next print. Answers **202** with the
     run as it was read; 409 when the run is not waiting for a clear, or its sequence is
-    no longer running (the run then records its prints still to start as stopped)."""
+    no longer running (the run then records its prints still to start as stopped). A run
+    queued on a busy printer has its place read now, as ``GET /print/runs/{run_id}`` reads
+    it (#8995)."""
     run = await _waiting_run(runs, run_id)
     assert run.result is not None  # `_waiting_run` answers a run with a result
     if not run.result.lan_awaiting_clear:
@@ -1512,7 +1513,7 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     )
     if gone is not None:
         raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
-    return run
+    return await _shown(runs, run)
 
 
 @router.post(
@@ -1943,10 +1944,11 @@ async def newest_run(state: AppState, run_subject: str) -> PrintRun | None:
     return await read_latest(state.print_runs.store.latest_for_output, run_subject)
 
 
-def lan_reads(registry: Printers, latest: PrintRun | None) -> LanProgress:
+def lan_reads(registry: Printers, latest: PrintRun | None, places: QueuePlace) -> LanProgress:
     """A LAN print's progress from its printer's report (plan 2026-10-16 Task 9), over
-    the newest run read already: no second query of the runs."""
-    return LanProgress(given_run(latest), registry.store, registry.reports)
+    the newest run read already: no second read of the run. A queued run's place is
+    counted at the read (``places``, #8908)."""
+    return LanProgress(given_run(latest), registry.store, registry.reports, places=places)
 
 
 @router.get(
@@ -1981,7 +1983,8 @@ async def get_progress(
     latest = await newest_run(state, meta.id)
     failed = failure_of(latest)
     progress: PrintProgress | None
-    lan = None if failed is not None else await lan_reads(registry, latest).read(meta.id)
+    places = state.print_runs.store.queue_place
+    lan = None if failed is not None else await lan_reads(registry, latest, places).read(meta.id)
     if lan is not None:
         # A LAN print's progress is its printer's report: no client is built (D3).
         progress = lan

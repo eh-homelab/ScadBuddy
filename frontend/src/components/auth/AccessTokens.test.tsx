@@ -31,7 +31,7 @@ describe('AccessTokens', () => {
     await user.click(screen.getByRole('combobox', { name: 'Scope' }))
     await user.click(await screen.findByRole('option', { name: 'Fleet' }))
     expect(
-      screen.getByText('fleetd on a machine: registers the machine and its Claude sessions; nothing else.'),
+      screen.getByText('fleetd on a machine: registers the machine and its Claude sessions, and uploads their transcripts and files; reads nothing back.'),
     ).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Create token' }))
     expect(await screen.findByLabelText('New token')).toHaveTextContent(/^sbpat_/)

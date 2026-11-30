@@ -60,20 +60,23 @@ type Refused = problem.Refused
 // records nothing, commits nothing and is returned, so the caller (a Temporal activity) can
 // run it again.
 //
-// Go takes the event log's lock before the key's lock; Python's idempotent_write takes the
-// key's lock first. They never share a caller, so they meet only on a hashtext collision,
-// and then Postgres aborts one of the two as a deadlock (a retry).
+// It takes the key's lock first, then the event log's lock (Tx), as Python's
+// idempotent_write does: the key's lock, then the write's set_actor (#8834). Both use one
+// lock class, so on a hashtext collision the two orders would deadlock. A second request
+// with the key also waits on the key's lock without the event log's lock, which every
+// write that publishes needs.
 func Write(ctx context.Context, pool *pgxpool.Pool, w WriteReq, do func(pgx.Tx) (status int, body any, err error)) (Answer, error) {
 	digest, err := inputDigest(w.Input)
 	if err != nil {
 		return Answer{}, err
 	}
 	var answer Answer
-	err = Tx(ctx, pool, w.Actor, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`,
-			lockClass, w.Caller+"\x1f"+w.Key); err != nil {
-			return err
-		}
+	keyLock := func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1::integer, hashtext($2))`,
+			lockClass, w.Caller+"\x1f"+w.Key)
+		return err
+	}
+	err = txAfter(ctx, pool, w.Actor, keyLock, func(tx pgx.Tx) error {
 		reused, err := answerOnce(ctx, tx, w, digest, do, &answer)
 		if err != nil {
 			return err

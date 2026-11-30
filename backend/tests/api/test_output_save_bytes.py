@@ -5,7 +5,10 @@ outputs-in-Postgres spec 2026-11-23 §6.6), and a store with no room fails the s
 from __future__ import annotations
 
 import asyncio
+import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,7 @@ from fastapi.testclient import TestClient
 import scadbuddy.library.output_operations as output_operations
 from scadbuddy.api import outputs as outputs_api
 from scadbuddy.api.deps import STATE_ATTR, AppState
+from scadbuddy.core import events
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.output_bytes import OutputBytes
@@ -23,7 +27,11 @@ from scadbuddy.library.output_rows import OUTPUT_HOLDER
 from scadbuddy.library.outputs import hold_parts
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
+from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.print_library.component import PRINT_LIBRARY
+from scadbuddy.print_library.filing import file_output
+from scadbuddy.print_library.native import NativeLibrary
+from scadbuddy.print_library.store import NativeFile
 from scadbuddy.store.content_models import StoreFullError
 from scadbuddy.store.index import Pool
 from tests.api.conftest import PNG_BYTES, wait_for_job
@@ -219,6 +227,136 @@ def test_create_run_files_from_staged_3mf(
     assert [row.output_id for row in native.rows.filed_rows_for_output(output_id)] == [output_id]
     assert downloads == []
     assert not (_state(client).paths.root / "outputs" / slug).exists()
+
+
+def test_a_save_that_stopped_before_its_filing_is_filed_by_the_next_attempt(
+    native_s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8473: an attempt that saved the output and stopped before its announcement and
+    filing leaves an output the next attempt answers; that attempt announces it and files
+    it from the output's blob, once."""
+    client = native_s3_client
+    created = client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    job_id = _finished_job(client, slug)
+    emit = events.emit
+    calls = 0
+
+    def stopped_first(*args: Any) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the save")
+        emit(*args)
+
+    monkeypatch.setattr("scadbuddy.library.output_operations.emit", stopped_first)
+    saved = client.post(f"/api/v1/models/{slug}/outputs", json={"job_id": job_id}, headers=press())
+    monkeypatch.undo()
+
+    assert saved.status_code == 201, saved.text
+    assert calls == 2
+    output_id = saved.json()["id"]
+    listed = client.get(f"/api/v1/models/{slug}/outputs").json()
+    assert [item["id"] for item in listed] == [output_id]
+    native = _state(client).components.get(PRINT_LIBRARY).native
+    assert native is not None
+    assert [row.output_id for row in native.rows.filed_rows_for_output(output_id)] == [output_id]
+
+
+def _quote_save(client: TestClient) -> tuple[dict[str, Any], NativeLibrary]:
+    """An `output_create` request that names its output id, as a quote's does (#5390),
+    for a finished job of a new template, and the native library it files into."""
+    created = client.post(
+        "/api/v1/models", json={"name": "Widget", "source": "width = 10;\n"}, headers=press()
+    )
+    assert created.status_code == 201, created.text
+    slug = created.json()["slug"]
+    body = {
+        "slug": slug,
+        "job_id": _finished_job(client, slug),
+        "index": 0,
+        "inputs": None,
+        "name": None,
+        "output_id": uuid.uuid4().hex,
+    }
+    native = _state(client).components.get(PRINT_LIBRARY).native
+    assert native is not None
+    return body, native
+
+
+def test_a_quote_saved_again_after_a_move_files_no_second_copy(
+    native_s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8896, #8895: the second save of one quote's output id, after the user moved the
+    filed copy out of the template folder, finds that copy by the output's id. It stages
+    no upload and files nothing, and the moved copy stays where the user put it. The
+    output was filed once, so a repeated save never files it again while any row names
+    it, whether the id is a quote's or the operation's own."""
+    client = native_s3_client
+    body, native = _quote_save(client)
+    kind = _state(client).components.get(OPERATIONS).kinds["output_create"]
+    assert client.portal is not None
+    first = client.portal.call(kind.run, body, {})
+    assert first["id"] == body["output_id"]
+    [filed] = native.rows.rows_for_output(first["id"])
+    assert filed.filed and filed.folder_id is not None
+    gifts = native.rows.create_folder("Gifts", None).id
+    client.portal.call(partial(native.update_file, filed.id, folder_id=gifts, filed=False))
+    staged: list[str] = []
+    stage = native.stage
+
+    async def recorded(*args: Any, **kwargs: Any) -> NativeFile:
+        row = await stage(*args, **kwargs)
+        staged.append(row.blob_key)
+        return row
+
+    monkeypatch.setattr(native, "stage", recorded)
+    # #8939: the skip is `announce_and_file`'s own `rows_for_output` guard, not
+    # `file_output`'s check: `file_output` is never reached.
+    filings: list[object] = []
+
+    async def filing(*args: Any, **kwargs: Any) -> object:
+        filings.append(args)
+        return await file_output(*args, **kwargs)
+
+    monkeypatch.setattr("scadbuddy.library.output_operations.file_output", filing)
+
+    again = client.portal.call(kind.run, body, {})
+
+    assert again["id"] == first["id"]
+    assert staged == []
+    assert filings == []
+    assert [row.id for row in native.rows.rows_for_output(first["id"])] == [filed.id]
+    assert native.rows.files(filed.folder_id) == []
+    moved = native.rows.file(filed.id)
+    assert moved is not None and moved.folder_id == gifts and not moved.filed
+
+
+def test_a_quote_saved_again_after_its_copy_was_deleted_files_one(
+    native_s3_client: TestClient,
+) -> None:
+    """#8896: with the output's copy deleted from the library (trashed, then purged), no
+    copy of the output exists, so the next save of the quote's output id files one."""
+    client = native_s3_client
+    body, native = _quote_save(client)
+    kind = _state(client).components.get(OPERATIONS).kinds["output_create"]
+    assert client.portal is not None
+    first = client.portal.call(kind.run, body, {})
+    [filed] = native.rows.rows_for_output(first["id"])
+    assert [row.id for row in client.portal.call(native.trash, [filed.id])] == [filed.id]
+    cutoff = datetime.now(UTC) + timedelta(seconds=1)
+    assert client.portal.call(native.purge, filed.id, cutoff)
+    assert native.rows.rows_for_output(first["id"]) == []
+
+    again = client.portal.call(kind.run, body, {})
+
+    assert again["id"] == first["id"]
+    [refiled] = native.rows.rows_for_output(first["id"])
+    assert refiled.id != filed.id and refiled.filed and refiled.deleted_at is None
+    assert refiled.folder_id == filed.folder_id
 
 
 def test_thumbnail_store_full_is_507_and_changes_nothing(

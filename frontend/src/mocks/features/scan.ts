@@ -69,16 +69,18 @@ export const handlers = [
   }),
 
   http.post('/api/v1/scan/codes', async ({ request }) => {
-    const body = (await request.json()) as { key: string; source?: ScanSource; location?: CodeScan['location'] }
-    const photo = state.photos.get(body.key)
+    const body = (await request.json()) as { key?: string; read_id?: string; source?: ScanSource; location?: CodeScan['location'] }
+    // #8758: a paired phone's photo (`read_id`, `devices.ts`) holds the queued codes, as a stored photo does.
+    const photo = body.read_id ? { type: 'image/jpeg' } : state.photos.get(body.key ?? '')
     if (!photo) return problem(404, 'image_not_found', 'no such scan photo')
+    const key = body.read_id ? `device_read-${body.read_id}` : body.key!
     const at = new Date().toISOString()
     const scan: CodeScan = {
       id: newId(),
       at,
       source: body.source ?? 'shutter',
       actor: 'user:mock#person',
-      image: { key: body.key, media_type: photo.type },
+      image: { key, media_type: photo.type },
       width: null,
       height: null,
       codes: (state.queued.shift() ?? []).map((code) => ({ ...code, resolved: null })),

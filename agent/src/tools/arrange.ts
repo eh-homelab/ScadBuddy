@@ -112,6 +112,7 @@ export const arrangeTools: Tool[] = [
             .min(0)
             .describe('Only lowers the Settings limit; 0 (no limit) applies only where Settings has none'),
           max_paint_digits: z.number().int().min(1).max(50_000_000),
+          max_paint_code_digits: z.number().int().min(1).max(1_000_000),
         })
         .partial()
         .optional()

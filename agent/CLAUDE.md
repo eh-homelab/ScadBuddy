@@ -402,8 +402,31 @@ opens every one and seals it again byte for byte).
     `spool`; it takes `seen_at` as listed and the user's own choice, never a candidate the agent picks)
     are in `src/tools/filament.ts`. They call the Go routes through `src/api/unknownTrays.ts`, whose
     types are written by hand, because `pnpm gen:api` exports Python's OpenAPI only. There is no
-    dismiss tool (D10). The Go resolve route is not built yet, so the resolve tool gets a 404 until
-    it is. Tests: `test/filament.test.ts`.
+    dismiss tool (D10). The resolve tool's errors name the Go route's code (`resolveOk`: only a code
+    of `RESOLVE_CODES`, #8489), and a 404 with no code says the area `unknown-trays` is off.
+    Tests: `test/filament.test.ts`.
+  - Devices (#8244): `device_list` (read), `device_call` (read for `nfc.read`, `code.scan` and
+    `camera.capture`; `nfc.write` needs the caller's `outward` tier) and `device_call_confirm`
+    (`outward`, `approval: 'none'`) are in `src/tools/devices.ts`, over Go core's device routes
+    (`tools/go/core/internal/devices`) through `src/api/devices.ts`, whose types are written by
+    hand. `device_list` tells the model to call only a device whose `callable` is true (core's call
+    rule, #8772); `online` is only the socket, which stays up while the app is in the back. Each request names the person in `on_behalf_of` (core's delegate rule): the
+    signed-in principal `user:…`, or `anonymous` for the signed-out `browser` user; any other
+    principal (an /mcp token or OIDC client) owns no device and is refused. A
+    call posts with `wait=true` and answers its result and events, and a read as a pointer
+    (`blob_key`, `media_type`), never its bytes. Core holds an assistant's `nfc.write` for a
+    person's approval and answers `pending_action_id`; `device_call_confirm` sends it once
+    approved, so the agent's gate asks for no second approval. `args_too_large` is a 422
+    (#8384). Tests: `test/devices.test.ts`.
+    `nfc_read` and `nfc_write` (`src/tools/nfc.ts`, #9076) use the same routes first: with a
+    person's phone `callable`, `in_front` and listing the method, they make the call (a write
+    waits up to `timeout_s` for core's pending action to be approved, then confirms), read the
+    read's dump through `GET /api/v1/devices/reads/{id}/blob`, and record it inline through
+    `POST /api/v1/filament/tags/reads` (not as `read_id`: core's tag route lets only the
+    device's owner name a read, and the agent calls with its service credential). They answer
+    in the NFC job's shape with `via: "device"`, and queue a job only when there is no such
+    phone, the caller acts for no person, core serves no devices area, or the call is 409
+    `offline`. Tests: `test/nfc.test.ts`.
   - Data: the agent has no database ("Database access" above); the API owns the `ai_*`
     tables and applies their migrations (#5299 D6). The tests make their schemas with
     `test/support/migrations.ts` (`test/support/postgres.ts` `migrateSchema`), and
@@ -611,7 +634,7 @@ opens every one and seals it again byte for byte).
     `manual` preset can be updated. A 404 with no `code` means core does not serve the area yet. `presetOk` then
     throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
     and the wire fixture `test-fixtures/filament/preset-wire.json`.
-  - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, 19 `inventory_*` tools
+  - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools
     (kinds, items, offers and price points, lots, units, moves, and `inventory_operation_get`, which reads a write that answered 202), `read` for the lists and gets and
     `write` for the rest, `inventory_lot_recost` included (Ruling 8); each answer but that one's carries `ui_path`
     from `tools/inventoryLinks.ts`, whose vectors `test-fixtures/inventory/ui-paths.json` the frontend's

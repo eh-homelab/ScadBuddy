@@ -32,11 +32,6 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
       "The labels file (#7157, R-7157-10, #7216): the answer is a PDF, a PNG or a ZIP of PNGs, a binary file that the assistant cannot read as text. The download tools' pattern (outputs.ts `binary`) embeds base64, which images and files never travel as (#2479), or links a GET, and this is a POST. The Labels page downloads it; the assistant reads the codes with filament_printer_labels and the sizes with filament_label_templates.",
   },
   {
-    operation: 'POST /api/v1/filament/tags/reads',
-    reason:
-      "The phone page's own Web NFC reading (#7273): the browser reads the tag. An agent reads a tag through nfc_read, which queues a job that the phone page runs.",
-  },
-  {
     operation: 'POST /api/v1/filament/tags/backups',
     reason:
       "The phone page backs a tag up right before it writes, in the same tap (#7273 G7). An agent's write is backed up by the page when it runs the nfc_write job.",
@@ -131,6 +126,86 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   {
     operation: 'DELETE /api/v1/storefront/listings/{listing_id}',
     reason: "The shop edits listings on the Storefront page (#5282, spec 2026-11-02 §5.3); the assistant drafts and publishes through storefront_listing_draft and storefront_listing_publish (#6131).",
+  },
+  {
+    operation: 'GET /api/v1/inventory/suppliers',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'POST /api/v1/inventory/suppliers',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/suppliers/stats',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/suppliers/{supplier_id}',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'PATCH /api/v1/inventory/suppliers/{supplier_id}',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/suppliers/{supplier_id}/price-sheet',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/items/{item_id}/prices',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'DELETE /api/v1/inventory/prices/{price_id}',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/invoices',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'POST /api/v1/inventory/invoices',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/invoices/{invoice_id}',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'PATCH /api/v1/inventory/invoices/{invoice_id}',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'DELETE /api/v1/inventory/invoices/{invoice_id}',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'PUT /api/v1/inventory/invoices/{invoice_id}/lines',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/invoices/{invoice_id}/candidates',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'POST /api/v1/inventory/invoices/{invoice_id}/confirm',
+    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/invoices/{invoice_id}/file',
+    reason: "An invoice's file is a PDF or photo for people, uploaded and viewed on the invoice's page (#9006, K3); the assistant's invoice tools read the invoice without its bytes.",
+  },
+  {
+    operation: 'POST /api/v1/inventory/invoices/{invoice_id}/file',
+    reason: "An invoice's file is a PDF or photo for people, uploaded and viewed on the invoice's page (#9006, K3); the assistant's invoice tools read the invoice without its bytes.",
+  },
+  {
+    operation: 'GET /api/v1/inventory/offers/{offer_id}',
+    reason: "An offer by id, and restoring an archived one, are the Inventory page's (#9006, K3); the assistant lists offers with inventory_offer_list and edits them with inventory_offer_upsert.",
+  },
+  {
+    operation: 'POST /api/v1/inventory/offers/{offer_id}/restore',
+    reason: "An offer by id, and restoring an archived one, are the Inventory page's (#9006, K3); the assistant lists offers with inventory_offer_list and edits them with inventory_offer_upsert.",
   },
   {
     operation: 'GET /api/v1/inventory/kinds/{kind_id}/schema/history',
@@ -258,6 +333,17 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation: 'POST /api/v1/payments/webhooks/{provider}',
     reason: "A payment provider's call, signed with its own secret (#4957); never an agent's.",
   },
+  ...(
+    [
+      'GET /api/v1/payments/webhook-deliveries',
+      'GET /api/v1/payments/webhook-deliveries/{delivery_id}',
+      'GET /api/v1/payments/webhook-deliveries/{delivery_id}/body',
+    ] as const
+  ).map((operation) => ({
+    operation,
+    reason:
+      "The kept payment webhook deliveries (#8675): a payer's details, opened with the KEK, for a person to inspect or replay. An agent may read them only when a person sets payment_webhook_readers, and the body is raw bytes, which no tool carries (#2479).",
+  })),
   {
     operation: 'POST /api/v1/payments/bank/webhook',
     reason: "Plaid's call for the linked bank account, signed with its own key (#4961); never an agent's.",
@@ -273,6 +359,10 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation,
     reason: "Settings → Payments (#4957): a person connects, disconnects and chooses a provider; its credentials are never an agent's.",
   })),
+  {
+    operation: 'GET /api/v1/payments/providers/{provider}/webhook',
+    reason: 'Settings → Payments (#8676): the webhook address the provider holds, beside the one ScadBuddy expects, for the person who fixes it at the provider.',
+  },
   ...(
     [
       'GET /api/v1/storefront/mail',

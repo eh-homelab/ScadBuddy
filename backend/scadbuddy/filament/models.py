@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar, Final, Literal, Self
@@ -1397,6 +1397,28 @@ class SpoolNames(BaseModel):
     location: str | None = None
 
 
+class AwaitedTray(BaseModel):
+    """A tray colour a native print run waits for (#8841, ``GET /filament/awaited-trays``):
+    the plan's ``force_colour_match`` is on, and the tray chosen for ``slot_id`` no longer
+    holds the material and colour planned. No SB spool is named, so it is not in
+    ``GET /filament/spools?awaited=true``. Loading that filament into a tray of the
+    printer that feeds ``side`` starts the run. It is the run's
+    ``PrintRunResult.lan_awaiting_spools`` entry with no ``sb_number``."""
+
+    run_id: str
+    printer_id: str | None = None
+    #: The printer's name in the registry; ``None`` for a printer no longer in it.
+    printer_name: str | None = None
+    slot_id: int
+    #: The planned material and colour, as a person reads them: "PLA red".
+    label: str
+    #: The nozzle the slice prints the slot from, when a tray on the other side cannot
+    #: feed it (``AwaitedSpool.side``): the filament must go into that side's AMS.
+    side: Literal["L", "R"] | None = None
+    #: When the run first waited for this slot; ``None`` for a wait recorded before it.
+    since: datetime | None = None
+
+
 class Spool(_Row):
     number: int
     type_id: UUID | None
@@ -1468,6 +1490,10 @@ class Spool(_Row):
     #: Server-computed (#7682): ``last_drift_g`` is at or over the setting
     #: ``filament_weighing_drift_notice_g``, either way.
     drift_notice: bool = False
+    #: Server-computed (#8683), in the ``awaited`` list only: when a native print run first
+    #: waited for this spool to be loaded. ``None`` in any other list, or for a wait
+    #: recorded before it.
+    awaited_since: datetime | None = None
     #: #7703 (spec 6.3b): the required keys it has no value for, and its defined keys
     #: whose value does not fit; both empty for an archived spool.
     missing_properties: list[str] = Field(default_factory=list)
@@ -1496,6 +1522,10 @@ class TrayView(BaseModel):
 
     trays: list[TrayHolder]
     shelf: list[Spool]
+    #: The SB spools no tray of this printer holds (#8683): a native run's print choices
+    #: after the trays. Empty where the caller did not read them (the print worker's
+    #: ``…/filament/trays``, whose plan reads them itself, `inventory.read_sb_spools`).
+    others: list[OtherSpool] = Field(default_factory=list)
 
 
 class TrayPlace(BaseModel):
@@ -1656,18 +1686,74 @@ class HeldTray(BaseModel):
     spool: HeldSpool
 
 
+class OtherSpool(BaseModel):
+    """An unarchived SB spool that no tray of the chosen printer holds (#8683): a native
+    run's print choice after that printer's trays, as on Bambuddy's path (print-flow
+    spec §5). ``loaded`` is the tray of another registry printer that holds it, else
+    ``None`` (the shelf); ``storage_location`` is its place's name, for "Load S-n …"."""
+
+    spool: HeldSpool
+    storage_location: str | None = None
+    loaded: TrayPlace | None = None
+
+
+#: The most other spools a native plan carries (#8842, `inventory.read_sb_spools`): the
+#: plan's reads go to the print worker and into operation requests, so a large inventory
+#: must not grow them toward Temporal's payload limit. The spools the plan names are kept
+#: past it; the rest are the dialog's order (`trays.other_options`): those loaded in
+#: another printer first, then the most filament left.
+OTHER_SPOOLS_MAX = 100
+
+
+def other_spools(
+    rows: Sequence[FilamentInventorySpool],
+    printer_id: str,
+    *,
+    limit: int | None = None,
+    keep: Collection[int] = (),
+) -> list[OtherSpool]:
+    """The unarchived ``rows`` (`FilamentInventory.rows`) as :class:`OtherSpool`, for
+    registry printer ``printer_id``. The caller leaves out the spools its trays hold. A
+    row placed in this printer's tray, but not held there by the report read now, is
+    on the shelf: no tray of this printer feeds it. With ``limit``, at most that many,
+    in the dialog's order, and every spool whose SB number is in ``keep`` besides."""
+    others = [
+        OtherSpool(
+            spool=HeldSpool.of(row.spool),
+            storage_location=row.spool.names.location,
+            loaded=(
+                row.loaded
+                if row.loaded is not None and row.loaded.printer_id != printer_id
+                else None
+            ),
+        )
+        for row in rows
+        if row.spool.archived_at is None
+    ]
+    if limit is None or len(others) <= limit:
+        return others
+    ranked = sorted(
+        others, key=lambda other: (other.loaded is None, -(other.spool.grams_left or 0.0))
+    )
+    shown = {id(other) for other in ranked[:limit]}
+    return [other for other in others if id(other) in shown or other.spool.number in keep]
+
+
 class SbSpools(BaseModel):
     """What a native run's plan reads of ScadBuddy's own spools, read on the API and
     carried where no database is (#6262): the dialog's background slice runs on the print
     worker (`bambuddy/operations.py` `preview_run`), so its route reads these first and
     sends them in the operation's request, out of its key (``unkeyed``: the API's read,
-    not the client's request). ``trays`` are the trays that hold one; ``spool_presets``
-    the held spools' own, by SB number. It is a held view itself (:data:`HeldTrays`,
-    with no shelf: a plan's choices are the trays) and a `filament/presets.py`
-    `SpoolPresetSource`; a native plan has no Bambuddy client, so it names no Bambuddy
-    spool."""
+    not the client's request). ``trays`` are the trays that hold one; ``others`` the SB
+    spools no tray of this printer holds (#8683: the shelf and other printers' trays, a
+    print choice after the trays; at most `OTHER_SPOOLS_MAX` and the ones the plan names,
+    #8842); ``spool_presets`` the presets of both, by SB number.
+    It is a held view itself (:data:`HeldTrays`, with no shelf: the tray questions read
+    the dialog's own `TrayView`) and a `filament/presets.py` `SpoolPresetSource`; a
+    native plan has no Bambuddy client, so it names no Bambuddy spool."""
 
     trays: list[HeldTray] = Field(default_factory=list)
+    others: list[OtherSpool] = Field(default_factory=list)
     spool_presets: dict[int, list[EffectivePreset]] = Field(default_factory=dict)
 
     @property
@@ -1681,15 +1767,16 @@ class SbSpools(BaseModel):
         spool_presets: dict[int, list[EffectivePreset]],
         printer_model: str,
     ) -> SbSpools:
-        """``view``'s held trays, and only ``printer_model``'s preset rows: the plan reads
-        no other (`resolver.PRINTER_MODEL`), so other printers' rows never grow the
-        request."""
+        """``view``'s held trays and its ``others``, and only ``printer_model``'s preset
+        rows: the plan reads no other (`resolver.PRINTER_MODEL`), so other printers' rows
+        never grow the request."""
         return cls(
             trays=[
                 HeldTray(ams_id=tray.ams_id, tray_id=tray.tray_id, spool=HeldSpool.of(tray.spool))
                 for tray in view.trays
                 if tray.spool is not None
             ],
+            others=view.others,
             spool_presets={
                 number: [row for row in rows if row.printer_model == printer_model]
                 for number, rows in spool_presets.items()
@@ -1920,6 +2007,21 @@ class SpoolIds(_In):
     explicit list."""
 
     spool_ids: list[UUID] = Field(min_length=1, max_length=BULK_IDS_MAX)
+
+
+class SpoolsRestore(SpoolIds):
+    """A bulk restore (#7151). ``unplaced`` (#8707) is for a caller that moves the spools
+    at once, as a link to a tray does: each spool it restores leaves its old place first
+    (a ``moved`` event to no place), so a dry box another spool holds does not block it.
+    Its home (``home_location_id``) stays."""
+
+    unplaced: bool = Field(
+        default=False,
+        description=(
+            "The caller moves the spools at once (a link to a tray): each spool restored "
+            "leaves its old place, so a full dry box is no `box_full`. Its home stays."
+        ),
+    )
 
 
 class SpoolBulkUpdate(SpoolIds):

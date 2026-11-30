@@ -120,7 +120,12 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	pool := testdb.New(t)
+	return newHarnessOn(t, testdb.New(t))
+}
+
+// newHarnessOn is newHarness on pool's database.
+func newHarnessOn(t *testing.T, pool *pgxpool.Pool) *harness {
+	t.Helper()
 	s3 := &fakeS3{objects: map[string][]byte{}}
 	store := httptest.NewServer(s3)
 	t.Cleanup(store.Close)

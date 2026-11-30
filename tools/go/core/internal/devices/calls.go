@@ -172,10 +172,11 @@ func (s *Store) call(r *http.Request) (any, error) {
 	var (
 		owner, name string
 		caps        []string
-		seen        *time.Time
+		front       *time.Time
 	)
-	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, last_seen_at FROM devices
-		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &seen)
+	// A call goes to a phone whose app is in front (front_at), not one only listening behind.
+	err = s.Pool.QueryRow(ctx, `SELECT owner, name, capabilities, front_at FROM devices
+		WHERE id = $1::uuid AND revoked_at IS NULL`, id).Scan(&owner, &name, &caps, &front)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, notFound("device")
 	}
@@ -189,13 +190,15 @@ func (s *Store) call(r *http.Request) (any, error) {
 		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
 			"The device did not announce "+method+".", "method_not_announced")
 	}
-	if !s.online(seen) {
+	if !s.callable(front) {
 		return nil, offline()
 	}
 	now := s.now()
 	deadline := now.Add(time.Duration(timeout) * time.Second)
+	// The call goes to the device in one device.call_requested event: args that would take it
+	// past bus.PayloadMax are refused here, never dropped by Publish after a 202.
 	if !bus.Fits("device.call_requested", requested("00000000-0000-0000-0000-000000000000", id, method, args, deadline)...) {
-		return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, "The call's args are too large.", "args_too_large")
+		return nil, argsTooLarge()
 	}
 	approve := method == "nfc.write" && kind != "person"
 	if approve && s.Keys == nil {
@@ -314,7 +317,7 @@ func (s *Store) expire(ctx context.Context, call string) (bool, error) {
 		var approval *string
 		err := tx.QueryRow(ctx, `UPDATE device_calls c SET ended_at = $2, outcome = CASE
 				WHEN c.sent_at IS NULL THEN 'denied'
-				WHEN d.revoked_at IS NULL AND d.last_seen_at > $3 THEN 'timeout'
+				WHEN d.revoked_at IS NULL AND d.front_at > $3 THEN 'timeout'
 				ELSE 'offline' END
 			FROM devices d WHERE c.id = $1::uuid AND d.id = c.device_id AND c.outcome IS NULL AND c.deadline <= $2
 			RETURNING c.outcome, c.device_id::text, c.approval_id::text`, call, now, now.Add(-OnlineWindow)).
@@ -413,6 +416,69 @@ func (s *Store) getCall(r *http.Request) (any, error) {
 	return s.view(r.Context(), id)
 }
 
+// cancel ends an open call for its caller (#9097): outcome cancelled, its approval cancelled,
+// and device.call_failed on device:<id> and device:call:<id>, so the app closes its call screen.
+// Only the caller that made it may, as confirm checks it (a service names its person in
+// {on_behalf_of}); anyone else gets a 404. A call that has ended, or whose deadline has passed,
+// is not cancelled: the answer is its view, as getCall's, either way.
+func (s *Store) cancel(r *http.Request) (any, error) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	if !crud.IsUUID(id) {
+		return nil, notFound("call")
+	}
+	var b *crud.Body
+	if r.ContentLength != 0 {
+		var err error
+		if b, err = crud.ReadBody(r, "on_behalf_of"); err != nil {
+			return nil, err
+		}
+	}
+	kind, who, err := s.callerOf(r, b)
+	if err != nil {
+		return nil, err
+	}
+	if b != nil {
+		if err := b.Err(); err != nil {
+			return nil, err
+		}
+	}
+	now := s.now()
+	device := ""
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		c, err := s.loadCall(ctx, tx, id, " FOR UPDATE OF c")
+		if err != nil {
+			return err
+		}
+		if c.caller != who || c.CallerKind != kind {
+			return notFound("call")
+		}
+		// Past its deadline the call ends as expire says (view runs it), not cancelled.
+		if c.Outcome != nil || !now.Before(time.Time(c.Deadline)) {
+			return nil
+		}
+		if err := end(ctx, tx, id, "cancelled", map[string]any{"error": "cancelled"}, now); err != nil {
+			return err
+		}
+		if c.PendingActionID != nil {
+			// The call's approval can do nothing now: it leaves the pending actions, as at expire.
+			if _, err := tx.Exec(ctx, `UPDATE ai_approvals SET decision = 'cancelled', decided_at = $2
+				WHERE id = $1::uuid AND decision IS NULL`, *c.PendingActionID, now); err != nil {
+				return err
+			}
+		}
+		device = c.DeviceID
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if device != "" {
+		s.publishFailed(context.WithoutCancel(ctx), id, device, "cancelled", "the caller cancelled the call")
+	}
+	return s.view(ctx, id)
+}
+
 // viewer is who reads a call or a read, for visibleTo: a person (kind ""), or a delegate
 // service as its caller kind for the person it names in ?on_behalf_of=.
 func (s *Store) viewer(r *http.Request) (kind, who string, err error) {
@@ -454,8 +520,12 @@ func (s *Store) wait(ctx context.Context, id string) (any, error) {
 			if *v.Call.Outcome == "done" || *v.Call.Outcome == "error" {
 				return v, nil
 			}
+			detail := "The call ended at its deadline: " + *v.Call.Outcome + "."
+			if *v.Call.Outcome == "cancelled" {
+				detail = "The caller cancelled the call."
+			}
 			return nil, &httpx.Problem{Status: http.StatusGatewayTimeout,
-				Detail:     "The call ended at its deadline: " + *v.Call.Outcome + ".",
+				Detail:     detail,
 				Extensions: []httpx.Field{{Key: "reason", Value: *v.Call.Outcome}, {Key: "call_id", Value: id}}}
 		}
 		select {
@@ -536,8 +606,10 @@ func (s *Store) events(r *http.Request, d Device) (any, error) {
 		}
 		f = append(f, httpx.Field{Key: "topics", Value: []string{"device:" + d.ID, "device:call:" + id}},
 			httpx.Field{Key: "retention_seconds", Value: Retention})
+		// eventDataMax keeps every event under bus.PayloadMax (TestEventDataCapFitsTheEvent);
+		// this check stands behind it, so no event is dropped by Publish after a 204.
 		if !bus.Fits("device."+p.kind, f...) {
-			return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, "An event is too large.", "event_too_large")
+			return nil, httpx.WithReason(http.StatusUnprocessableEntity, "An event is too large.", "event_too_large")
 		}
 		fields = append(fields, f)
 	}
@@ -676,7 +748,7 @@ func (s *Store) confirm(r *http.Request) (any, error) {
 			return end(ctx, tx, id, "denied", map[string]any{"error": "approval_" + *decision}, now)
 		}
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM devices WHERE id = $1::uuid
-			AND revoked_at IS NULL AND last_seen_at > $2)`, c.DeviceID, now.Add(-OnlineWindow)).Scan(&online); err != nil {
+			AND revoked_at IS NULL AND front_at > $2)`, c.DeviceID, now.Add(-OnlineWindow)).Scan(&online); err != nil {
 			return err
 		}
 		if !online {
@@ -733,3 +805,50 @@ func (s *Store) sameInput(approved string, c *Call) bool {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// openMax bounds GET /api/v1/devices/calls/open. A call is open for at most MaxTimeout
+// seconds, so a device holds far fewer.
+const openMax = 100
+
+// Requested is one open call as GET /api/v1/devices/calls/open answers it: the fields of its
+// device.call_requested event.
+type Requested struct {
+	Call     string          `json:"call"`
+	Device   string          `json:"device"`
+	Method   string          `json:"method"`
+	Args     json.RawMessage `json:"args"`
+	Deadline crud.Time       `json:"deadline"`
+}
+
+// openCalls is the calling device's calls that were sent, have not ended and whose deadline
+// has not passed, the first sent first (#8263): a device whose socket was down catches up on
+// the device.call_requested events it missed. It only reads, so a device may ask again at any
+// time. It follows the call route's online rule (#8624): a call goes only to a device whose
+// app said it was in front in the last OnlineWindow (front_at), and that is not revoked. A
+// device behind (front_at null or older) gets an empty list, even though this request moves
+// its last_seen_at. The app reads the list again after its next foreground heartbeat.
+func (s *Store) openCalls(r *http.Request, d Device) (any, error) {
+	now := s.now()
+	rows, err := s.Pool.Query(r.Context(), `SELECT c.id::text, c.device_id::text, c.method, c.args, c.deadline
+		FROM device_calls c JOIN devices d ON d.id = c.device_id
+		WHERE c.device_id = $1::uuid AND c.sent_at IS NOT NULL AND c.outcome IS NULL AND c.deadline > $2
+			AND d.revoked_at IS NULL AND d.front_at > $3
+		ORDER BY c.sent_at, c.id LIMIT $4`, d.ID, now, now.Add(-OnlineWindow), openMax)
+	if err != nil {
+		return nil, err
+	}
+	out := []Requested{}
+	var (
+		q        Requested
+		deadline time.Time
+	)
+	_, err = pgx.ForEachRow(rows, []any{&q.Call, &q.Device, &q.Method, &q.Args, &deadline}, func() error {
+		q.Deadline, q.Args = crud.Time(deadline), slices.Clone(q.Args)
+		out = append(out, q)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"calls": out}, nil
+}

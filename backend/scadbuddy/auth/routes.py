@@ -62,6 +62,10 @@ Reason = Literal[
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 #: The class of core's routes for fleetd, the only ones a ``fleet`` token reaches (#8041).
 FLEET_ROTATOR_CLASS = "crud.fleet-rotator"
+#: The class of core's fleet read routes, the only ones a ``transcripts`` token reaches (#8612).
+TRANSCRIPTS_CLASS = "fleet.transcripts"
+#: The one class each scope that acts as no person reaches.
+_TOKEN_CLASS = {"fleet": FLEET_ROTATOR_CLASS, "transcripts": TRANSCRIPTS_CLASS}
 #: The header every cookie-authenticated request carries (§5.3 layer 3).
 REQUEST_HEADER = "x-scadbuddy-request"
 
@@ -295,9 +299,10 @@ def would_refuse(
     ``header_needed`` is false for a socket and for a scriptless GET."""
     if route_cls in ("public", "transfer", "exchange"):
         return None
-    # A fleet token (#8041, #8179) is fleetd's: core's rotator routes and nothing else.
+    # A fleet token (#8041, #8179) is fleetd's: core's rotator routes and nothing else. A
+    # transcripts token (#8612): core's fleet read routes and nothing else.
     if isinstance(caller, PersonalToken) and caller.scope not in PERSON_SCOPES:
-        return None if route_cls == FLEET_ROTATOR_CLASS else "out_of_scope"
+        return None if _TOKEN_CLASS.get(caller.scope) == route_cls else "out_of_scope"
     if route_cls.startswith("internal."):
         # A live service credential without the class is a 403, as on a CRUD route
         # (#5514): a 401 tells the client to exchange again, and it would loop.

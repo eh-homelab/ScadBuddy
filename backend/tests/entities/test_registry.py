@@ -34,7 +34,7 @@ def _customer(pool: PgPool) -> str:
 
 
 def _supplier(pool: PgPool) -> str:
-    return _insert(pool, "INSERT INTO filament_suppliers (name) VALUES ('S') RETURNING id")
+    return _insert(pool, "INSERT INTO suppliers (name) VALUES ('S') RETURNING id")
 
 
 def _entity_rows(pool: PgPool) -> int:
@@ -97,7 +97,7 @@ def test_orphans_lists_an_entity_whose_owner_row_is_gone(
         store.ensure(conn, kept)
         gone_id = store.ensure(conn, gone)
         assert store.orphans(conn, 10) == []
-        conn.execute("DELETE FROM filament_suppliers WHERE id = %s", (gone.ref,))
+        conn.execute("DELETE FROM suppliers WHERE id = %s", (gone.ref,))
         assert store.orphans(conn, 10) == [(gone_id, gone)]
         assert store.orphans(conn, 0) == []
 

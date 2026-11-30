@@ -28,6 +28,7 @@ with workflow.unsafe.imports_passed_through():
 
     from scadbuddy.flows.inputs import InputsError, filled, inputs_model
     from scadbuddy.tasks.models import (
+        BEFORE_ATTACH,
         BEFORE_WIDGETS,
         HUMAN_ANSWER_SCHEMA,
         TASK_TITLE_MAX,
@@ -92,6 +93,13 @@ HUMAN_PROMPT_PATCH = "flow-human-prompt-8062"
 #: checks its context's blocks (#8062). One id per call, as `HUMAN_PROMPT_PATCH`: a call
 #: from before replays with the rules it was checked by (`tasks/models.BEFORE_WIDGETS`).
 PROMPT_WIDGETS_PATCH = "flow-prompt-widgets-8062"
+#: `prompt()` takes a photo or file field's `attach_to` and `role` (#9003). One id per call,
+#: as `PROMPT_WIDGETS_PATCH`: a call from before replays with the rules it was checked by
+#: (`tasks/models.BEFORE_ATTACH`).
+PROMPT_ATTACH_PATCH = "flow-prompt-attach-9003"
+#: `agent()` refuses a `result_schema` that holds a pattern (#9049). One id per run: a run
+#: from before replays every call by the old rule.
+RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
 #: One try of a prompt's task write, past the CRUD client's own budget
 #: (`crud/client.UNAVAILABLE_BUDGET`). Tried again without limit: the task and the run
 #: must agree.
@@ -214,9 +222,12 @@ async def task_answer(  # type: ignore[empty-body]
     ...
 
 
-def _prompt_task(call_id: str, run_id: str, *, widgets: bool, **fields: Any) -> dict[str, Any]:
+def _prompt_task(
+    call_id: str, run_id: str, *, widgets: bool, attach: bool = True, **fields: Any
+) -> dict[str, Any]:
     """The prompt's task as the open activity takes it. ValueError names what is wrong.
-    Without ``widgets``, it checks by the rules from before #8062 (`PROMPT_WIDGETS_PATCH`).
+    Without ``widgets``, it checks by the rules from before #8062 (`PROMPT_WIDGETS_PATCH`);
+    without ``attach``, by those from before #9003 (`PROMPT_ATTACH_PATCH`).
 
     A refusal here schedules nothing, so a run replays only if its calls are refused and
     taken as they were. A change of what this takes needs a patch, in either direction: a
@@ -224,7 +235,9 @@ def _prompt_task(call_id: str, run_id: str, *, widgets: bool, **fields: Any) -> 
     try:
         task = TaskOpen.model_validate(
             {"id": call_id, "run_id": run_id, **fields},
-            context=UNCHECKED_DEFAULTS if widgets else BEFORE_WIDGETS,
+            context=(
+                BEFORE_WIDGETS if not widgets else UNCHECKED_DEFAULTS if attach else BEFORE_ATTACH
+            ),
         )
         dumped = task.model_dump(mode="json", by_alias=True)
         # The open activity and the route check it by the same rules. A call from before
@@ -285,10 +298,18 @@ async def prompt(
     code; `expects` `{"kinds": ["spool"], "codes": ["S-3"]}` limits it), `photo` or `file`
     (a string, an attachment's id), `entity` (a string, with `kind` of `library_file`,
     `location` or `spool`), `weight` (a number, in grams) and `confirm` (a boolean). A
-    `context` item with one key may be a block: `entity` (`"<kind>:<ref>"`), `text`,
-    `image` (`{entity, attachment_id}`), `table` (`{columns, rows}`), `checklist` (a list
-    of texts) or `expect` (`{weight_g, tolerance_g}`). A widget on a type it does not fit,
-    or a malformed block, raises ValueError."""
+    scan, entity or photo field sends the answer by itself after a read that matches, once
+    every required field is filled; `"x-sb-autosubmit": false` on the property waits for
+    Send (#8787). A `photo` or `file` field's upload is the task's attachment unless it has
+    `attach_to` (#9003): a fixed entity (`"spool:<id>"`), or `{"field": "<name>"}`, a scan
+    field (or an entity field of kind spool or location) of the same schema, whose code names
+    the entity. The upload then attaches to that entity, with the optional `role` (such as
+    `label`), and the field also offers the entity's photos to pick. The answer is still the
+    attachment's id; show it later with an `image` block of that entity. A `context` item
+    with one key may be a block: `entity` (`"<kind>:<ref>"`), `text`, `image`
+    (`{entity, attachment_id}`), `table` (`{columns, rows}`), `checklist` (a list of texts)
+    or `expect` (`{weight_g, tolerance_g}`). A widget on a type it does not fit, or a
+    malformed block, raises ValueError."""
     people_only = _people_only(people_only)
     timeout_s = _wait_s(timeout_s)
     owner: StepOwner = workflow.instance()
@@ -296,6 +317,7 @@ async def prompt(
     # Before the task is checked: a call refused by the rules of #8062 has the marker too,
     # so its replay is refused by the same rules. A call from before has none.
     widgets = workflow.patched(f"{PROMPT_WIDGETS_PATCH}:{call_id}")
+    attach = workflow.patched(f"{PROMPT_ATTACH_PATCH}:{call_id}")
     answer = await _task_wait(
         owner,
         call_id,
@@ -305,6 +327,7 @@ async def prompt(
         timeout_s,
         people_only,
         widgets=widgets,
+        attach=attach,
         context=[] if context is None else context,
         place=place,
         ui=ui,
@@ -327,6 +350,7 @@ async def _task_wait(
     people_only: bool,
     *,
     widgets: bool,
+    attach: bool = True,
     **fields: Any,
 ) -> dict[str, Any]:
     """Open the task `call_id` and wait for its answer, in the step `fn`. Returns the
@@ -337,6 +361,7 @@ async def _task_wait(
         call_id,
         owner.run_id,
         widgets=widgets,
+        attach=attach,
         title=title,
         schema=schema,
         expires_at=expires,
@@ -1557,7 +1582,69 @@ async def _wait_turn(fn: str, call_id: str, session_id: str, turn_id: str) -> st
     return str(answer["text"])
 
 
+#: Keywords that hold a pattern: jsonschema compiles and runs each with `re`, with no length
+#: rule and no deadline. No flow needs one in `result_schema`, so it is refused (#9049).
+_PATTERN_KEYWORDS = ("pattern", "patternProperties", "propertyNames")
+#: Keywords whose value maps names to schemas (or, for `dependentRequired` and
+#: `dependencies`, to lists of names): the names are not keywords. Data values
+#: (`const`, `enum`, `default`, `examples`) are walked too: a `$ref` can point into one, and
+#: jsonschema then reads it as a schema.
+_SCHEMA_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies", "dependentRequired"}
+)
+#: The only `$ref` a result_schema may use: the root, or one entry of `$defs` or
+#: `definitions`. A ref to any other place (a name map, a data value, another document) makes
+#: jsonschema read what it finds there as a schema, which the walk did not check as one. No
+#: `%`: `referencing` decodes it before it splits the pointer, so `%2F` would add a step.
+_LOCAL_REF = re.compile(r"#(/(\$defs|definitions)/[^/%]+)?")
+#: Keywords that resolve a reference at validation time, and cannot be bound to a local place.
+_DYNAMIC_REFS = ("$dynamicRef", "$recursiveRef")
+
+
+def _pattern_keyword(schema: Any) -> str | None:
+    """The first keyword in ``schema`` that holds a pattern, or that can make jsonschema read
+    an unchecked place as a schema; None when there is none. It walks with a stack, not with
+    recursion, so a deeply nested schema cannot reach the recursion limit."""
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        for key, value in node.items():
+            if key in _PATTERN_KEYWORDS:
+                return str(key)
+            if key == "format" and value == "regex":
+                return "format: regex"
+            if key in _DYNAMIC_REFS:
+                return str(key)
+            if key == "$ref" and not (isinstance(value, str) and _LOCAL_REF.fullmatch(value)):
+                return "a $ref other than #, #/$defs/<name> or #/definitions/<name>"
+            if key in _SCHEMA_MAPS and isinstance(value, dict):
+                stack.extend(value.values())
+            else:
+                stack.append(value)
+    return None
+
+
 def _check_schema(schema: dict[str, Any]) -> None:
+    # Behind a patch: a run from before replays its calls by the old rule.
+    if workflow.patched(RESULT_PATTERNS_PATCH):
+        # Before the metaschema check, whose `regex` format compiles each pattern with `re`.
+        if (keyword := _pattern_keyword(schema)) is not None:
+            raise ValueError(
+                f"result_schema cannot use {keyword}: a session's answer is never checked "
+                "against a pattern"
+            )
+        try:
+            jsonschema.validators.validator_for(schema).check_schema(schema)
+        except jsonschema.SchemaError as err:
+            raise ValueError(f"result_schema is not a JSON Schema: {err.message}") from None
+        except RecursionError:
+            raise ValueError("result_schema is nested too deeply") from None
+        return
     try:
         jsonschema.validators.validator_for(schema).check_schema(schema)
     except jsonschema.SchemaError as err:
@@ -1655,10 +1742,13 @@ async def _agent_session(
     """Start a durable agent session with `prompt`, as the person who started this run,
     and wait for its answer. `skills` names ScadBuddy skills for it to use (may be
     empty). With `result_schema` (a JSON Schema, or None) the answer is the JSON value
-    it answered with, checked against the schema; without, its text. `images` (this
-    run's, from `tool_result`) are sent with the prompt: the session sees them as images
-    its user sent, never as text. The session's own outward calls wait for approval in
-    its chat, unless the run's grant extends to its sessions and admits them. `grant`
+    it answered with, checked against the schema; without, its text. The schema cannot
+    use `pattern`, `patternProperties`, `propertyNames`, `format: regex`, `$dynamicRef`,
+    `$recursiveRef`, or a `$ref` other than `#`, `#/$defs/<name>` or `#/definitions/<name>`
+    (ValueError).
+    `images` (this run's, from `tool_result`) are sent with the prompt: the session sees
+    them as images its user sent, never as text. The session's own outward calls wait for
+    approval in its chat, unless the run's grant extends to its sessions and admits them. `grant`
     ({"rules": [...]}, the run grant's rule shape) narrows that for this session: a
     call must be admitted by both, so it can never widen it; None is the run grant as
     it is. `on_outside` ("escalate" or "deny") says what a call outside it does.

@@ -57,7 +57,6 @@ from scadbuddy.api.operations import (
     operation_answer,
     run_operation,
 )
-from scadbuddy.api.printing import asked_by_api
 from scadbuddy.api.runtime import apply_runtime
 from scadbuddy.bambuddy.print_source import printable
 from scadbuddy.core.problems import DATABASE_ERRORS, ApiError
@@ -92,8 +91,10 @@ from scadbuddy.orders.lifecycle import (
     NewModelItem,
     NewRequestItem,
     OrderEdit,
+    Ready,
     ShipmentEdit,
     ShipmentInput,
+    StockCall,
     check_submitted,
     stale_attempt,
 )
@@ -153,7 +154,7 @@ from scadbuddy.orders.quote import (
     subject_of,
 )
 from scadbuddy.orders.reference import ReferenceError, TemplateDeletedError, resolve_reference
-from scadbuddy.orders.rendering import JobReads, kit_count, kit_output_id, kit_output_ids
+from scadbuddy.orders.rendering import JobReads, kit_count, kit_output_ids, later_output_id
 from scadbuddy.orders.report import (
     DEFAULT_DAYS,
     ProfitReport,
@@ -595,9 +596,10 @@ def _kit_outputs(
     if item.reference is None or item.output_id is None:
         return [], 0
     first = item.output_id
+    key = item.reference.render_key
     try:
-        if outputs.existing([kit_output_id(first, 1)]):
-            kit = kit_output_ids(outputs, first)
+        if outputs.existing([later_output_id(key)(first, 1)]):
+            kit = kit_output_ids(outputs, first, key)
         else:
             kit = [first]
         return kit, kit_count(outputs, jobs, first, len(kit))
@@ -2712,7 +2714,11 @@ async def render_item(
     the operation's error. Refused before anything runs: 404 for an unknown order or
     item, 409 ``order_not_submitted`` (a storefront cart), ``item_library_file``,
     ``item_custom``, ``item_has_no_design``, ``order_not_open`` and ``item_not_open``,
-    as the slice quote refuses them."""
+    as the slice quote refuses them. #8481: an item to print (an accepted order, the item
+    `approved` or `failed` with an accepted quote) renders too, but not while the order is
+    on hold (``order_on_hold``, as its print); its accepted quote stays. An item with no
+    output whose storefront slice saved its render
+    (``storefront_output_id`` of its render key) takes that output, with no render."""
     check_path(order_id, item_id)
     result = await run_operation(
         ops,
@@ -2958,7 +2964,6 @@ async def print_item(
     item_id: str,
     body: ItemPrintRequest,
     response: Response,
-    http: Request,
     ops: OperationsDep,
     idempotency_key: IdempotencyKey = None,
 ) -> Fulfilment | JSONResponse:
@@ -3002,8 +3007,6 @@ async def print_item(
             "request_id": print_request_id(item_id, idempotency_key or ""),
             # Ruling 12: who it is for comes from the author header, never the body.
             "by": current_actor().model_dump(mode="json"),
-            # #5602: a caller other than the page is told of `path` in a refusal.
-            **({"api": True} if asked_by_api(http) else {}),
         },
         idempotency_key=idempotency_key,
     )
@@ -3022,7 +3025,6 @@ async def test_print_item(
     revision_id: str,
     body: ItemPrintRequest,
     response: Response,
-    http: Request,
     ops: OperationsDep,
     idempotency_key: IdempotencyKey = None,
 ) -> Fulfilment | JSONResponse:
@@ -3058,7 +3060,6 @@ async def test_print_item(
             "request": body.model_dump(mode="json", exclude_unset=True),
             "request_id": print_request_id(item_id, idempotency_key or ""),
             "by": current_actor().model_dump(mode="json"),
-            **({"api": True} if asked_by_api(http) else {}),
         },
         idempotency_key=idempotency_key,
     )
@@ -3329,8 +3330,16 @@ def _scoped(by: Actor, key: str | None) -> str | None:
     return None if key is None else f"{by.kind}:{by.principal or ''}:{key}"
 
 
-def _stock_answer[T](answer: T | WorkflowAccepted) -> T | JSONResponse:
-    """A stock change's answer, or 202 with its workflow while it still runs."""
+async def _stock_write[T](
+    orders: OrdersComponent, prepare: Callable[[], StockCall[T] | Ready[T]]
+) -> T | JSONResponse:
+    """A stock change (`Lifecycle.stock`): ``prepare`` runs in a worker thread, and the wait
+    for its workflow on the event loop (#8795). Its answer, or 202 with its workflow while
+    it still runs; its refusal as a problem."""
+    try:
+        answer = await orders.lifecycle.stock(prepare)
+    except LifecycleError as error:
+        raise refused(error) from None
     if isinstance(answer, WorkflowAccepted):
         return accepted_response(answer)
     return answer
@@ -3373,8 +3382,9 @@ async def accept_fulfilment(
     # The workflow's id is the item key (`Lifecycle._parts_key`), so the header changes
     # nothing here: the same accept sent again attaches to its run.
     del idempotency_key
-    return _stock_answer(
-        await _run(lambda: orders.lifecycle.accept_fulfilment(order_id, item_id, fulfilment_id, by))
+    return await _stock_write(
+        orders,
+        lambda: orders.lifecycle.accept_fulfilment_call(order_id, item_id, fulfilment_id, by),
     )
 
 
@@ -3412,12 +3422,11 @@ async def fulfil_items(
 ) -> list[Fulfilment] | JSONResponse:
     check_path(order_id)
     by = current_actor()
-    return _stock_answer(
-        await _run(
-            lambda: orders.lifecycle.fulfil_items(
-                order_id, body.items, by, request_key=_scoped(by, idempotency_key)
-            )
-        )
+    return await _stock_write(
+        orders,
+        lambda: orders.lifecycle.fulfil_items_call(
+            order_id, body.items, by, request_key=_scoped(by, idempotency_key)
+        ),
     )
 
 
@@ -3458,11 +3467,11 @@ async def unfulfil_item(
     # The workflow's id is the item key, as for an accept.
     del idempotency_key
 
-    def unfulfil() -> OrderItem | WorkflowAccepted:
+    def unfulfil() -> StockCall[OrderItem]:
         allowed = settings.snapshot().runtime.orders_allow_unfulfil
-        return orders.lifecycle.unfulfil_item(order_id, item_id, by, allowed=allowed)
+        return orders.lifecycle.unfulfil_item_call(order_id, item_id, by, allowed=allowed)
 
-    return _stock_answer(await _run(unfulfil))
+    return await _stock_write(orders, unfulfil)
 
 
 # -- shipments (§6.3) --------------------------------------------------------------------------

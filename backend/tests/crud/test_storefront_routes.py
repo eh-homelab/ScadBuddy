@@ -132,6 +132,8 @@ def test_a_storefront_route_needs_the_storefront_credential(
             "models",
             "variants",
             "file-prices",
+            "assets",
+            "pay-return",
         ]
     }
 
@@ -219,6 +221,8 @@ def test_the_edge_waits_for_every_area_it_calls() -> None:
         "models",
         "variants",
         "file-prices",
+        "assets",
+        "pay-return",
     } == EDGE_AREAS
     assert set(crud_areas.CRUD_AREAS["storefront"]) == EDGE_AREAS
 

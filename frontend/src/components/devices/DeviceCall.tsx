@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   callTopic,
+  cancelCall,
   DeviceOfflineError,
   ENDING_KINDS,
   getCall,
@@ -42,7 +43,9 @@ type Phase = { kind: 'starting' } | { kind: 'open'; callId: string; deadline?: s
  * the deadline every `LATE_POLL_MS` until core ends the call. A signal that comes while a read is
  * out reads once more after it, so the read that shows the end is never dropped. When the
  * call ends, `onEnd` gets the outcome and the result (its `read_id`). Mount it again, with a new
- * `key`, to call again.
+ * `key`, to call again. Unmounted while its call is open (its dialog closed, its page left, or
+ * a new `key` for the next call), it cancels the call (`POST /devices/calls/{id}/cancel`) and
+ * ignores the answer.
  */
 export function DeviceCall({
   deviceId,
@@ -73,12 +76,33 @@ export function DeviceCall({
     latestOnEnd.current?.(end)
   }, [])
 
+  // #9097: the open call, which an unmount cancels (best effort), so the phone does not wait
+  // for a page that left until the call's deadline.
+  const openId = useRef<string | null>(null)
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+      const id = openId.current
+      if (id && !ended.current) cancelCall(id).catch(() => {})
+    }
+  }, [])
+
   useEffect(() => {
     // Once per mount, StrictMode's second run included: a second run would start a second call.
     if (started.current) return
     started.current = true
     startCall(deviceId, method, args, timeoutS).then(
-      ({ call_id }) => setPhase((now) => (now.kind === 'starting' ? { kind: 'open', callId: call_id } : now)),
+      ({ call_id }) => {
+        if (gone.current) {
+          // Unmounted while the call started: no one follows it.
+          cancelCall(call_id).catch(() => {})
+          return
+        }
+        openId.current = call_id
+        setPhase((now) => (now.kind === 'starting' ? { kind: 'open', callId: call_id } : now))
+      },
       (error: unknown) => {
         ended.current = true
         const offline = error instanceof DeviceOfflineError

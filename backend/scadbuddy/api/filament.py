@@ -200,6 +200,7 @@ from scadbuddy.filament.spools import (
     SpoolInUseError,
     SpoolTrayPlaceError,
     SpoolTypelessError,
+    SpoolUnitLockedError,
     TagKeysClashError,
     TagUnnamedError,
 )
@@ -382,6 +383,10 @@ def _refused(exc: ValueError) -> ApiError:
         return ApiError(
             status.HTTP_409_CONFLICT, str(exc), code="box_full", occupant_id=str(exc.occupant)
         )
+    if isinstance(exc, SpoolUnitLockedError) or (
+        isinstance(exc, SpoolBulkRefusedError) and isinstance(exc.cause, SpoolUnitLockedError)
+    ):
+        return ApiError(status.HTTP_409_CONFLICT, str(exc), code="spool_unit_locked")
     if isinstance(exc, BoxHasManyError):
         return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="box_has_many")
     if isinstance(exc, homes.NotItsHomeError):
@@ -1234,6 +1239,7 @@ _SPOOL_REFUSED = (
     SpoolTypelessError,
     SpoolInUseError,
     SpoolBambuddyLinkedError,
+    SpoolUnitLockedError,
     TagUnnamedError,
     TagKeysClashError,
     TypeRowsDuplicateError,
@@ -1274,7 +1280,11 @@ def _no_spool(spool_id: UUID) -> ApiError:
         "dry box (#7167: `home_asked_at` set when a spool that went into its tray from a "
         "live dry box came out of it, no place since, and the home still a live dry box); "
         "answer one "
-        "with `POST /filament/spools/{id}/move` and `answers`. `false` keeps the others."
+        "with `POST /filament/spools/{id}/move` and `answers`. `false` keeps the others. "
+        "`awaited=true` keeps only the spools a native print run waits for (#8683: its "
+        "`force_colour_match` is on and no tray of its printer holds the spool yet, "
+        "`PrintRunResult.lan_awaiting_spools`); loading one into a tray of that printer "
+        "starts the run. `false` keeps the others."
     ),
 )
 async def list_spools(
@@ -1282,13 +1292,34 @@ async def list_spools(
     include_archived: bool = False,
     needs_type: bool | None = None,
     awaiting_home: bool | None = None,
+    awaited: bool | None = None,
 ) -> list[m.Spool]:
     return await asyncio.to_thread(
         filament.spools.list,
         include_archived=include_archived,
         needs_type=needs_type,
         awaiting_home=awaiting_home,
+        awaited=awaited,
     )
+
+
+@router.get(
+    "/awaited-trays",
+    response_model=list[m.AwaitedTray],
+    summary="List the tray colours print runs wait for",
+    description=(
+        "The tray colours a native print run waits for (#8841), the oldest wait first: its "
+        "`force_colour_match` is on, and the tray chosen for a slot no longer holds the "
+        "material and colour planned (`PrintRunResult.lan_awaiting_spools` entries with no "
+        "`sb_number`). Each names the run, its printer, the slot, the material and colour "
+        "(`label`), the nozzle side whose AMS must hold it (`side`) and `since`. Loading that "
+        "filament into a tray of the printer starts the run. A wait whose trays could not be "
+        "read (`unread`) is not listed. The SB spools a run waits for are "
+        "`GET /filament/spools?awaited=true`."
+    ),
+)
+async def list_awaited_trays(filament: FilamentDep) -> list[m.AwaitedTray]:
+    return await asyncio.to_thread(filament.spools.awaited_trays)
 
 
 @router.post(
@@ -1592,7 +1623,9 @@ async def get_spool(filament: FilamentDep, spool_id: UUID) -> m.SpoolDetail:
         "spool, 422 for a bad field, a patch that leaves neither `type_id` nor "
         "`material_id`, or an effective minimum temperature above its maximum. A restore "
         "(`archived: false`) of a spool whose place is a dry box that another spool holds "
-        "is a 409 with `code` `box_full` and `occupant_id`; nothing is written (#7167)."
+        "is a 409 with `code` `box_full` and `occupant_id`; nothing is written (#7167). "
+        "Clearing the type of a spool whose stock unit an invoice line bought, or that holds "
+        "stock moves besides its receive, is a 409 with `code` `spool_unit_locked`."
     ),
 )
 async def patch_spool(
@@ -1625,7 +1658,8 @@ async def patch_spool(
         "Bambuddy: its ledger and tag bindings go with it. 404 for no such spool, 409 when "
         "its ledger holds a print, Bambuddy links it, or the sync's create of it in "
         "Bambuddy is open (failed or unanswered ones included; the next pull would make "
-        "it again); archive it instead."
+        "it again); archive it instead. 409 with `code` `spool_unit_locked` when its stock "
+        "unit holds moves besides its receive."
     ),
 )
 async def delete_spool(filament: FilamentDep, spool_id: UUID) -> Response:
@@ -2116,7 +2150,8 @@ async def reset_consumed(
         "field, a patch that sets nothing "
         "or sets `archived` (use `bulk-archive` or `bulk-restore`), a row it names that "
         "does not exist, a spool left with neither type nor material, or an effective "
-        "minimum temperature above its maximum."
+        "minimum temperature above its maximum. A spool whose stock unit refuses a cleared "
+        "type is a 409 with `code` `spool_unit_locked`, naming its number."
     ),
 )
 async def bulk_update_spools(
@@ -2167,16 +2202,23 @@ async def bulk_archive_spools(
         extra="; no tag is bound back",
         refusal=(
             ", but a spool whose place is a dry box that another spool holds is a 409 with "
-            "`code` `box_full` and `occupant_id`, and then none is changed (#7167)."
+            "`code` `box_full` and `occupant_id`, and then none is changed (#7167). With "
+            "`unplaced` (a caller that moves the spools at once, such as a link to a tray), "
+            "each spool restored first leaves its old place (a `moved` event to no place), "
+            "so a full box refuses none; its home stays (#8707)."
         ),
     ),
 )
 async def bulk_restore_spools(
-    filament: FilamentDep, caller: CallerDep, body: m.SpoolIds
+    filament: FilamentDep, caller: CallerDep, body: m.SpoolsRestore
 ) -> m.SpoolsArchived:
     try:
         return await asyncio.to_thread(
-            filament.spools.bulk_archive, body.spool_ids, False, actor=actor(caller)
+            filament.spools.bulk_archive,
+            body.spool_ids,
+            False,
+            actor=actor(caller),
+            unplaced=body.unplaced,
         )
     except BoxFullError as exc:
         raise _refused(exc) from None
@@ -3134,7 +3176,9 @@ async def delete_label_sheet(filament: FilamentDep, sheet_id: UUID) -> Response:
         "`hex` (`#RRGGBB`), `brand`, `location` (its place), `temps` (nozzle, "
         "`190\N{EN DASH}230 °C`), `weight` (label weight, `1000 g`), `note` (its first "
         "line), `added` (the day it was made, UTC); `qr` adds the QR code "
-        "`scadbuddy:spool:<id>`, and without it the text takes the QR code's room. The "
+        "`<label address>/x/S-<n>` (#8648, as the browser's label sheet writes it), or "
+        "`scadbuddy:spool:<id>` with no label address and no https public URL or an address "
+        "over 84 bytes; without `qr` the text takes the QR code's room. The "
         "lines that do not fit the label's height are left off from the bottom; a chosen "
         "number always stays. The default is `number`, `material`, "
         "`colour`, `brand` and `qr`. A place label always prints its code and name with the "

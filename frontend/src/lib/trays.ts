@@ -72,3 +72,8 @@ export function linkOf(spool: SpoolOption): TraySpoolLink | null {
 export function linkKey(link: TraySpoolLink | null): string | null {
   return link ? `spool:${link.spool_id}` : null
 }
+
+/** The SB spool id inside a `linkKey`; the key's format stays in this file. */
+export function spoolIdOf(key: string): string {
+  return key.replace(/^spool:/, '')
+}

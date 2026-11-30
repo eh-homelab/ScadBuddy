@@ -41,6 +41,7 @@ export const PRINT_QUEUE: QueueItem[] = [
       archive_id: null,
       matched_by: 'queue_item',
       plate: 1,
+      sliced_library_file_id: null,
     },
     // #3742 — ScadBuddy's own picture of its job.
     picture: '/api/v1/outputs/luna-0002/thumbnail',
@@ -123,6 +124,7 @@ export const QUEUE_ITEM_ONLY: QueueItem[] = [
       archive_id: null,
       matched_by: 'queue_item',
       plate: 1,
+      sliced_library_file_id: null,
     },
     picture: `/api/v1/outputs/${outputs[0]!.id}/thumbnail`,
   },
@@ -144,6 +146,7 @@ export const QUEUE_ITEM_ONLY: QueueItem[] = [
       archive_id: 35,
       matched_by: 'queue_item',
       plate: 1,
+      sliced_library_file_id: null,
     },
     picture: '/api/v1/outputs/luna-0002/thumbnail',
   },

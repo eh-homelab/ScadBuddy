@@ -1949,6 +1949,11 @@ class ArchiveTooLargeError(ValueError):
     """An entry, or the whole 3MF, inflated past its cap."""
 
 
+class PaintCodeTooLongError(ValueError):
+    """A triangle's paint code is longer than the parse was allowed (:func:`parse_model`'s
+    ``max_code_digits``)."""
+
+
 class TooManyTrianglesError(ValueError):
     """A model file holds more triangles, or more vertices than they could name, than
     the parse was allowed (:func:`parse_model`'s ``max_triangles``); ``kind`` says
@@ -2038,8 +2043,14 @@ class _MeshTarget:
     vertex past them, every mesh counted together: what bounds the arrays' memory,
     whatever the entry's size."""
 
-    def __init__(self, max_triangles: int | None = None, max_vertices: int | None = None) -> None:
+    def __init__(
+        self,
+        max_triangles: int | None = None,
+        max_vertices: int | None = None,
+        max_code_digits: int = MAX_CODE_DIGITS,
+    ) -> None:
         self.builder = ET.TreeBuilder()
+        self._max_code_digits = max_code_digits
         self.meshes: dict[ET.Element, MeshArrays] = {}
         self._max_triangles = max_triangles
         self._max_vertices = max_vertices
@@ -2096,9 +2107,9 @@ class _MeshTarget:
             p1 = attrs.get("p1")
             self._p1.append(-1 if p1 is None else int(p1 or 0))
             code = attrs.get(PAINT_ATTRIBUTE)
-            if code and len(code) > MAX_CODE_DIGITS:
-                raise ValueError(
-                    f"a triangle's {PAINT_ATTRIBUTE} is longer than {MAX_CODE_DIGITS} digits"
+            if code and len(code) > self._max_code_digits:
+                raise PaintCodeTooLongError(
+                    f"a triangle's {PAINT_ATTRIBUTE} is longer than {self._max_code_digits} digits"
                 )
             if code and self._paint is None:
                 # The faces before the first painted one are unpainted.
@@ -2191,7 +2202,10 @@ def _numbers(window: bytes, text: tuple[bytes, ...], dtype: type) -> np.ndarray:
 
 
 def _written_mesh(
-    data: bytes | bytearray, max_triangles: int | None, max_vertices: int | None
+    data: bytes | bytearray,
+    max_triangles: int | None,
+    max_vertices: int | None,
+    max_code_digits: int = MAX_CODE_DIGITS,
 ) -> ParsedModel | None:
     """``data`` as :func:`parse_model` reads it, when it is an object file in
     :func:`object_model`'s shape: its ``<vertices>`` and ``<triangles>`` read straight
@@ -2203,8 +2217,8 @@ def _written_mesh(
     ``<triangles>``, each holding only tags written exactly as that writer writes them
     and the space between, no comment, CDATA, doctype or processing instruction past
     the declaration (where a block's tags could hide), and no more vertices or
-    triangles than allowed: :func:`parse_model` then parses it as it always has, and
-    raises whatever it raises."""
+    triangles, and no longer paint code, than allowed: :func:`parse_model` then parses it
+    as it always has, and raises whatever it raises."""
     if b"<!" in data or data.find(b"<?", 1) != -1:
         return None
     blocks = []
@@ -2253,6 +2267,8 @@ def _written_mesh(
         max_triangles is not None and len(triangles) > max_triangles
     ):
         return None
+    if any(len(code) > max_code_digits for code in codes):
+        return None
     target = _MeshTarget()
     parser = ET.XMLParser(target=target)
     for low, high in ((0, vertices_at), (vertices_end, triangles_at), (triangles_end, len(data))):
@@ -2289,13 +2305,15 @@ def parse_model(
     *,
     max_triangles: int | None = None,
     max_vertices: int | None = None,
+    max_code_digits: int = MAX_CODE_DIGITS,
 ) -> ParsedModel:
     """Model file ``name``, inflated in chunks and refused past ``cap`` (``None``: no
     cap), parsed as it inflates, its meshes read into arrays (`_MeshTarget`), refused
     past ``max_triangles`` or ``max_vertices`` (:class:`TooManyTrianglesError`) when
-    given. ``ET.ParseError`` when it is not XML, ``ValueError`` when a vertex or triangle
-    is not numbers."""
-    target = _MeshTarget(max_triangles, max_vertices)
+    given, and past a paint code longer than ``max_code_digits``
+    (:class:`PaintCodeTooLongError`). ``ET.ParseError`` when it is not XML, ``ValueError``
+    when a vertex or triangle is not numbers."""
+    target = _MeshTarget(max_triangles, max_vertices, max_code_digits)
     parser = ET.XMLParser(target=target)
 
     def feed(chunk: bytes | bytearray) -> None:
@@ -2322,7 +2340,7 @@ def parse_model(
                 feed(held)
                 held = None
     if held is not None:
-        written = _written_mesh(held, max_triangles, max_vertices)
+        written = _written_mesh(held, max_triangles, max_vertices, max_code_digits)
         if written is not None:
             return written
         for at in range(0, len(held), _CHUNK):

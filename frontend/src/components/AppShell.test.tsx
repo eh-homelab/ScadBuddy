@@ -2,8 +2,11 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes } from 'react-router'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { lazyRetry } from '../lib/lazyRetry'
+import { getToasts } from '../lib/toast'
 import { renderPage } from '../test/utils'
 import { http, HttpResponse } from 'msw'
+import type { AwaitedTray } from '../api/filament'
+import { setMockAwaitedSpools } from '../mocks/features/filament'
 import { clearFlowGrantRequests } from '../mocks/features/flows'
 import { setPendingApprovals } from '../mocks/features/pendingInput'
 import { server } from '../mocks/server'
@@ -85,7 +88,11 @@ describe('the shell’s page boundary retries a page chunk (#3241, #3754)', () =
       { route: '/prints' },
     )
     const main = screen.getByRole('main')
-    expect(await within(main).findByRole('alert')).toHaveTextContent('This page stopped working')
+    // #8684: a chunk that failed is a new version, not a crash: the page says so.
+    const alert = await within(main).findByRole('alert')
+    expect(alert).toHaveTextContent('ScadBuddy was updated while this page was open')
+    expect(alert).not.toHaveTextContent('stopped working')
+    expect(within(alert).getByRole('button', { name: 'Reload page' })).toBeInTheDocument()
     const nav = screen.getByRole('navigation', { name: 'Main' })
 
     await user.click(within(nav).getByRole('link', { name: 'Library' }))
@@ -111,6 +118,50 @@ describe('Needs you in the shell (#6399)', () => {
     )
     expect(await screen.findByRole('button', { name: 'Activity, 1 needs you' })).toBeInTheDocument()
     await waitFor(() => expect(document.title).toBe('(1) Models · ScadBuddy'))
+  })
+
+  // #8995 — the awaited spools and the tray waits are two sources, each known once its own read
+  // answered. While the spools read fails, a new tray wait is toasted. When the spools read
+  // answers at last, a spool that waited before the page loaded is not announced as new.
+  it('toasts a new tray wait while the spools read fails, and not a spool that waited already', async () => {
+    clearFlowGrantRequests()
+    setMockAwaitedSpools([7])
+    let spoolsAnswer = false
+    let trays: AwaitedTray[] = []
+    let trayReads = 0
+    server.use(
+      http.get('/api/v1/filament/spools', ({ request }) =>
+        new URL(request.url).searchParams.get('awaited') === 'true' && !spoolsAnswer
+          ? HttpResponse.json({ status: 500, title: 'Internal Server Error' }, { status: 500 })
+          : undefined,
+      ),
+      http.get('/api/v1/filament/awaited-trays', () => {
+        trayReads += 1
+        return HttpResponse.json(trays)
+      }),
+    )
+    renderPage(
+      <Routes>
+        <Route element={<AppShell embedded={false} tabLink={null} />}>
+          <Route path="*" element={<h1>Models</h1>} />
+        </Route>
+      </Routes>,
+    )
+    const details = () => getToasts().map((one) => one.detail)
+    const trayTitle = 'A print waits for PLA red in the left AMS of H2C'
+    const spoolTitle = 'A print waits for S-7 to be loaded'
+    // The first trays read answers no wait; the spools read fails.
+    await waitFor(() => expect(trayReads).toBeGreaterThan(0))
+    trays = [{ run_id: 'r1', printer_id: 'p1', printer_name: 'H2C', slot_id: 2, label: 'PLA red', side: 'L', since: new Date().toISOString() }]
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(details()).toContain(trayTitle))
+    await waitFor(() => expect(document.title).toBe('(1) Models · ScadBuddy'))
+    // The spools read answers: S-7 waited all along, so the bell lists it and no toast announces it.
+    spoolsAnswer = true
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(document.title).toBe('(2) Models · ScadBuddy'))
+    expect(details().filter((detail) => detail === trayTitle)).toHaveLength(1)
+    expect(details()).not.toContain(spoolTitle)
   })
 })
 

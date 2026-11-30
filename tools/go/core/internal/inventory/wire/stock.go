@@ -60,6 +60,9 @@ type ReceiveLot struct {
 	LocationID     *string    `json:"location_id,omitempty"`
 	Note           string     `json:"note,omitempty"`
 	ReceivedAt     *time.Time `json:"received_at,omitempty"`
+	// Line is the invoice line the lot is received on (origin invoice_line). Only Go sets
+	// it (an invoice confirm): no body decodes it.
+	Line *LineRef `json:"-"`
 }
 
 // ReceiveUnits is models.py ReceiveUnits.
@@ -69,6 +72,47 @@ type ReceiveUnits struct {
 	Serials    []string `json:"serials,omitempty"`
 	LocationID *string  `json:"location_id,omitempty"`
 	Name       string   `json:"name,omitempty"`
+	// Line is the invoice line the units are received on (origin invoice_line). Only Go
+	// sets it (an invoice confirm): no body decodes it.
+	Line *LineRef `json:"-"`
+}
+
+// LineRef is an invoice line and its invoice.
+type LineRef struct {
+	InvoiceID string
+	LineID    string
+}
+
+// SpoolRef is what a spool's ledger event names (filament_spool_events): the ref_kind and
+// ref_id of the write that booked it (both empty for none), and the actor text.
+type SpoolRef struct {
+	Kind  string
+	ID    string
+	Actor string
+}
+
+// ActorText is api/filament.py actor for an Actor object: the text a ledger event names
+// the actor by, its principal, else "anonymous".
+func ActorText(by json.RawMessage) string {
+	var a struct {
+		Principal *string `json:"principal"`
+	}
+	if json.Unmarshal(by, &a) == nil && a.Principal != nil && *a.Principal != "" {
+		return *a.Principal
+	}
+	return "anonymous"
+}
+
+// ReceiveTerm is models.py TermInput: one instance of a term service (a warranty, a
+// plan) that starts at starts_at, at cost_minor in the shop currency (unknown when
+// absent). Covers names what it covers, each `kind:ref` (`unit:<id>`, `item:<id>`).
+// InvoiceLineID is the invoice line that bought it; only a confirm sets it.
+type ReceiveTerm struct {
+	StartsAt      time.Time `json:"starts_at"`
+	CostMinor     *Decimal  `json:"cost_minor,omitempty"`
+	Covers        []string  `json:"covers,omitempty"`
+	Name          string    `json:"name,omitempty"`
+	InvoiceLineID *string   `json:"invoice_line_id,omitempty"`
 }
 
 // UseInput is models.py UseInput, plus the order and order item an order's take names.

@@ -6,7 +6,7 @@ import { resetMockState } from '../mocks/handlers'
 import { seedUnknownTray } from '../mocks/features/filament/unknownTrays'
 import { server } from '../mocks/server'
 import { needsYouItems, needsYouNotices, sourceOf } from './needsYou'
-import { codeFromScan, prefillNetWeight, unknownSpoolTitle, useTagMadeToasts, useUnknownSpools } from './unknownSpools'
+import { codeFromScan, prefillReading, unknownSpoolTitle, useTagMadeToasts, useUnknownSpools } from './unknownSpools'
 import { dismissToast, getToasts } from './toast'
 
 const tray = (): UnknownSpoolTray => ({
@@ -44,12 +44,13 @@ describe('unknown spools (#7143)', () => {
     ['', null],
   ])('codeFromScan(%j) is %j', (text, code) => expect(codeFromScan(text)).toBe(code))
 
-  it('prefills the net weight from the remain percent and the label weight', () => {
-    expect(prefillNetWeight(50, 1000)).toBe(500)
-    expect(prefillNetWeight(33, 1000)).toBe(330)
-    expect(prefillNetWeight(null, 1000)).toBeNull()
-    expect(prefillNetWeight(50, null)).toBeNull()
-    expect(prefillNetWeight(undefined, undefined)).toBeNull()
+  it('prefills the scale reading from the remain percent, the label weight and the empty weight', () => {
+    expect(prefillReading(50, 1000, 250)).toBe(750)
+    expect(prefillReading(33, 1000, 180)).toBe(510)
+    expect(prefillReading(null, 1000, 250)).toBeNull()
+    expect(prefillReading(50, null, 250)).toBeNull()
+    expect(prefillReading(50, 1000, null)).toBeNull()
+    expect(prefillReading(undefined, undefined, undefined)).toBeNull()
   })
 
   it('names the tray by its printer and slot', () => {

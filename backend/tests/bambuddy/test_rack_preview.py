@@ -245,7 +245,9 @@ async def test_the_native_check_passes_the_trays_sb_spools_to_the_preview(
     real_preview = print_run.rack_preview
 
     async def prepared(*_: object, **__: object) -> SimpleNamespace:
-        return SimpleNamespace(printer_status=status, printer_id=1, printer="p", warnings=[])
+        return SimpleNamespace(
+            printer_status=status, printer_id=1, printer="p", printer_name="p", warnings=[]
+        )
 
     async def preview(*args: Any, **kwargs: Any) -> Any:
         found = await real_preview(*args, **kwargs)
@@ -255,6 +257,10 @@ async def test_the_native_check_passes_the_trays_sb_spools_to_the_preview(
     class Trays:
         def trays(self, printer_id: UUID, seen: object) -> TrayView:
             return _held(7, "Glow")
+
+        def rows(self) -> list[object]:
+            # #8683: the SB spools no tray holds, offered after the trays; none here.
+            return []
 
     class Source:
         native = None

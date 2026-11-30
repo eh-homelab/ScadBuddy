@@ -30,11 +30,18 @@ import (
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/codes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
 )
+
+// Resolved is the thing a code names (codes.Resolved).
+type Resolved = codes.Resolved
+
+// Resolve is the thing text names, nil when it names none (codes.Resolve).
+var Resolve = codes.Resolve
 
 const (
 	// Area is the area's name in SCADBUDDY_CORE_AREAS.
@@ -142,11 +149,13 @@ type Scan struct {
 	DecodedAt crud.Time `json:"decoded_at"`
 }
 
-// Input is one scan to record: its source, who made it, and where.
+// Input is one scan to record: its source, who made it, and where. DeviceRead is the paired
+// device's photo read it came from (#8244), "" for a photo by key.
 type Input struct {
-	Source   string
-	Actor    *string
-	Location *Location
+	Source     string
+	Actor      *string
+	Location   *Location
+	DeviceRead string
 }
 
 func refused(status int, reason, detail string) error {
@@ -268,6 +277,20 @@ func (s *Scans) scan(ctx context.Context, key string, body []byte, in Input) (Sc
 	raw, _ := json.Marshal(nonNil(codes))
 	var id string
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if in.DeviceRead != "" {
+			// A share lock on the device read, as a tag read takes (#8251): the retention
+			// sweep's delete of its call waits for this transaction, so the scan's hold below
+			// is in place before the call's hold goes. A read the sweep took already is gone,
+			// and its photo can go in the blob store's next sweep: the scan is refused, as a
+			// read that is not there.
+			tag, err := tx.Exec(ctx, "SELECT 1 FROM device_reads WHERE id = $1::uuid FOR SHARE", in.DeviceRead)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return refused(http.StatusNotFound, "read_not_found", "That read is not there.")
+			}
+		}
 		var lat, lon, accuracy *float64
 		var located *time.Time
 		if in.Location != nil {
@@ -349,7 +372,7 @@ func scanRow(row pgx.Row) (Scan, []Code, error) {
 func (s *Scans) withResolved(ctx context.Context, sc Scan, codes []Code) (Scan, error) {
 	sc.Codes = make([]Found, 0, len(codes))
 	for _, c := range codes {
-		r, err := resolve(ctx, s.Pool, c.Text)
+		r, err := Resolve(ctx, s.Pool, c.Text)
 		if err != nil {
 			return Scan{}, err
 		}
@@ -482,6 +505,7 @@ func (s *Scans) codes(r *http.Request) (any, error) {
 			return nil, refused(http.StatusUnprocessableEntity, "read_not_a_photo", "this device read is a tag, not a photo")
 		}
 		key = read.BlobKey
+		in.DeviceRead = read.ID
 	}
 	return s.Decode(r.Context(), key, in)
 }

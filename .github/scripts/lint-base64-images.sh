@@ -38,6 +38,7 @@ backend/scadbuddy/api/crud_agent_keys.py	InputHashKey\(key=base64.b64encode	the 
 frontend/src/agent/tabId.ts	return btoa\(binary\)	the bridge tab id: random bytes as base64url, not an image
 backend/scadbuddy/activity/index.py	return base64.urlsafe_b64encode\(raw.encode\(\)\)	the activity list's opaque cursor (created_at|id), not an image
 backend/scadbuddy/orders/store.py	return base64.urlsafe_b64encode\(f"\{at.isoformat\(\)\}\|\{order_id\}".encode\(\)\)	the orders list's opaque cursor (created_at|id), not an image
+backend/scadbuddy/auth/device_assertion.py	encoded = base64.urlsafe_b64encode\(owner.encode	the device assertion's owner principal as base64url text (#8580), not an image
 backend/scadbuddy/slicing/transfer_token.py	return base64.urlsafe_b64encode\(data\)	the slicer's transfer token (method, key, expiry and its HMAC) as base64url, not an image
 backend/scadbuddy/library/fetch_grants.py	return base64.urlsafe_b64encode\(data\)	the one-off asset fetch grant (host, URL hash, expiry, nonce and its HMAC) as base64url, not an image
 backend/scadbuddy/storefront/visitors.py	return base64.urlsafe_b64encode\(digest\)	the storefront visitor cookie's id and its HMAC as base64url, not an image

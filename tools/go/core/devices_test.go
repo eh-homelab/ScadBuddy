@@ -13,7 +13,8 @@ func TestTheDevicesAreaIsServedWhenNamed(t *testing.T) {
 	a := newAPI(t, "devices")
 	made := a.do("POST", "/api/v1/devices/pairings", "", csrf)
 	expect(t, made.status, 200)
-	expect(t, a.do("GET", "/api/v1/devices", "", csrf).raw, `{"devices":[]}`)
+	// a's credential is the agent's: a delegate names the person it lists for.
+	expect(t, a.do("GET", "/api/v1/devices?on_behalf_of=user:i%23me", "", csrf).raw, `{"devices":[]}`)
 	expect(t, a.do("POST", "/api/v1/devices/heartbeat", "").status, 401)
 
 	off := newAPI(t, "")

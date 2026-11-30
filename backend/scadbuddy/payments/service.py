@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Annotated, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from scadbuddy.orders.lifecycle import ENDED, LifecycleError
+from scadbuddy.orders.lifecycle import CAPTURABLE, ENDED, LifecycleError
 from scadbuddy.orders.models import Actor, Money, Order, Payment
 from scadbuddy.orders.store import UNSET, Conn, UnsetType
 from scadbuddy.payments import store as payments
@@ -65,9 +66,23 @@ __all__ = [
     "ProviderNotFoundError",
     "ProviderStatus",
     "WebhookAnswer",
+    "WebhookCheck",
+    "WebhookReceipt",
 ]
 
 logger = logging.getLogger(__name__)
+
+#: #8676: how many times the storefront's return page asks the provider when it does not
+#: answer (the read of the approval, then its capture, each under its own idempotent key),
+#: and the first wait between two tries, doubled after each. The sweep tries once: its
+#: next pass is its retry.
+RETURN_TRIES = 3
+RETRY_WAIT_SECONDS = 0.5
+#: How long the return page waits for that work before it answers what ScadBuddy has; the
+#: work itself goes on.
+RETURN_BUDGET_SECONDS = 20.0
+#: Where a provider sends its webhooks: ``…/api/v1/payments/webhooks/<provider>``.
+WEBHOOK_PATH = "/api/v1/payments/webhooks/"
 
 #: The longest value a connect form field takes.
 MAX_FIELD_CHARS = 2000
@@ -168,6 +183,34 @@ class WebhookAnswer(BaseModel):
     outcome: EventOutcome
 
 
+class WebhookCheck(BaseModel):
+    """#8676: the webhook URL ScadBuddy expects a provider to send to, and the one the
+    provider holds for the connected account, so Settings can say when they differ."""
+
+    #: The storefront's origin (else the back office's) and `WEBHOOK_PATH`: the provider
+    #: must reach it from the internet, as Plaid's webhook must; none without either URL.
+    expected_url: str | None
+    #: What the provider holds for the stored webhook; None when it was not read.
+    registered_url: str | None
+    #: Whether the provider was asked and answered.
+    checked: bool
+    #: Both are known and equal; None when either is unknown.
+    matches: bool | None
+    #: Why the provider's URL could not be read, in the provider's own safe words.
+    error: str | None = None
+
+
+@dataclass
+class WebhookReceipt:
+    """What `Payments.handle_webhook` learned of a delivery, for its kept record (#8675):
+    whether the provider's signature check held (``valid``) or failed (``invalid``), and
+    the event id once the body was read. It stays ``unchecked`` when the check never ran
+    or its own call failed."""
+
+    signature: Literal["valid", "invalid", "unchecked"] = "unchecked"
+    event_id: str | None = None
+
+
 class Payments:
     def __init__(
         self,
@@ -176,8 +219,13 @@ class Payments:
         registry: Mapping[str, PaymentProvider],
         public_url: Callable[[], str | None],
         storefront_url: Callable[[], str | None] = lambda: None,
+        *,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._orders = orders
+        self._sleep = sleep
+        #: #8676: the returns still settling past their page's budget, kept until they end.
+        self._returns: set[asyncio.Future[None]] = set()
         self._credentials = credentials
         self._registry = registry
         self._public_url = public_url
@@ -500,6 +548,135 @@ class Payments:
             return False
         return await self._unsettled(provider, request)
 
+    async def read_approvals(self) -> int:
+        """#8676, the housekeeping sweep: read each open or failed request of a provider that
+        captures, once its backoff is over (`payments.approvals_due`), so an approval whose
+        webhook never arrived is still captured. An approval found is recorded and captured
+        as the webhook's would be (`_take_approval`). One request that raises does not stop
+        the batch. Returns how many approvals it found."""
+        readers = {pid: a for pid, a in self._registry.items() if hasattr(a, "read_approval")}
+
+        def due() -> list[PaymentRequestView]:
+            with self._orders.store.transaction() as conn:
+                return payments.approvals_due(conn, readers)
+
+        found = 0
+        for request in await asyncio.to_thread(due):
+            try:
+                if await self._take_approval(request, tries=1):
+                    found += 1
+            except Exception:
+                logger.exception("the approval of payment request %s was not read", request.id)
+        return found
+
+    async def settle_return(self, provider_ref: str) -> PaymentRequestView | None:
+        """#8676: the payer is back from the provider's page, which names its order
+        (PayPal's ``token``). The request that holds it, of a provider that captures, is
+        read at the provider at most once in `payments.APPROVAL_RETURN_COOLDOWN_SECONDS`:
+        an approval found is recorded and captured, and the capture read back, so the
+        page can say the money arrived. The approval's read and its capture are asked again
+        when the provider does not answer (`RETURN_TRIES`); the capture's read-back is asked
+        once; what is still not told is left to the webhook and the sweeps.
+        None when no request of a submitted storefront order holds the reference: any
+        other is never claimed and its provider never called. The answer is the request as
+        ScadBuddy now has it, never what the browser was told."""
+        capturing = [pid for pid, a in self._registry.items() if hasattr(a, "read_approval")]
+
+        def find() -> tuple[PaymentRequestView | None, bool]:
+            with self._orders.store.transaction() as conn:
+                # Only a submitted storefront order's request, checked before any claim or
+                # provider call: the page is the storefront's, and another order's
+                # payer comes back elsewhere.
+                found = payments.storefront_request_by_ref(conn, capturing, provider_ref)
+                if found is None:
+                    return None, False
+                return found, payments.claim_approval_read(conn, found.id)
+
+        found, claimed = await asyncio.to_thread(find)
+        if found is None:
+            return None
+        if claimed:
+            # The work goes on past the page's budget, so a slow provider never leaves a
+            # capture half made; the page then says it is being processed.
+            task = asyncio.ensure_future(self._settle_return(found))
+            self._returns.add(task)
+            task.add_done_callback(self._returns.discard)
+            try:
+                await asyncio.wait_for(asyncio.shield(task), RETURN_BUDGET_SECONDS)
+            except TimeoutError:
+                logger.info("the return to payment request %s goes on in the background", found.id)
+        return await asyncio.to_thread(self._request, found.id)
+
+    async def _settle_return(self, request: PaymentRequestView) -> None:
+        try:
+            await self._take_approval(request, tries=RETURN_TRIES)
+        except Exception:
+            logger.exception("the return to payment request %s was not settled", request.id)
+
+    async def _take_approval(self, request: PaymentRequestView, *, tries: int) -> bool:
+        """#8676: read the request's approval at its provider; one found is recorded as the
+        webhook records its event (`record_provider_event`, keyed by the approval, so a
+        second read is a replay and the webhook's own event, after it, is ``ignored``) and
+        captured (`_capture`, keyed by the approval at the provider). A request that is
+        then ``pending`` has its capture read back and recorded (`_capture_told`). Whether
+        an approval was found."""
+        assert request.provider is not None and request.provider_ref is not None
+        provider, ref = request.provider, request.provider_ref
+        adapter = cast(CapturingProvider, self._registry[provider])
+        _, credential = await asyncio.to_thread(self._connected, provider)
+        event: ProviderEvent | None = None
+        if request.status in CAPTURABLE:
+            event = await self._retrying(lambda: adapter.read_approval(credential, ref), tries)
+            if event is not None:
+                outcome = await asyncio.to_thread(
+                    self._orders.lifecycle.record_provider_event, provider, event
+                )
+                logger.info("payment request %s approval read: %s", request.id, outcome)
+                if outcome != "ignored":
+                    approved = event
+                    await self._retrying(
+                        lambda: self._capture(provider, adapter, credential, approved), tries
+                    )
+        await self._capture_told(adapter, provider, credential, request)
+        return event is not None
+
+    async def _capture_told(
+        self,
+        adapter: CapturingProvider,
+        provider: str,
+        credential: Credential,
+        request: PaymentRequestView,
+    ) -> None:
+        """A request ``pending`` on a capture: read what became of it and record a capture
+        made, as the sweep does (`_settle_capture`), closing the pages its payment marked.
+        A read that cannot tell is left to the sweep, uncounted."""
+        assert request.provider_ref is not None
+        now = await asyncio.to_thread(self._request, request.id)
+        if now.status != "pending":
+            return
+        read = await adapter.read_capture(credential, request.provider_ref)
+        if not isinstance(read, ProviderEvent):
+            return
+        before = await asyncio.to_thread(self._marked, request.order_id)
+        outcome = await asyncio.to_thread(
+            self._orders.lifecycle.record_provider_event, provider, read
+        )
+        logger.info("payment request %s capture read as %s: %s", request.id, read.kind, outcome)
+        after = await asyncio.to_thread(self._requests, request.order_id)
+        await self._close_pages(
+            r for r in after if r.close_pending_at is not None and r.id not in before
+        )
+
+    async def _retrying[T](self, call: Callable[[], Awaitable[T]], tries: int) -> T:
+        """``call`` again while the provider does not answer, up to ``tries`` times, each
+        wait twice the last. Only a call under an idempotent key is passed here."""
+        for attempt in range(tries - 1):
+            try:
+                return await call()
+            except ProviderUnavailableError:
+                await self._sleep(RETRY_WAIT_SECONDS * 2**attempt)
+        return await call()
+
     async def _pending_read(self, provider: str, request: PaymentRequestView) -> bool:
         """The capture is pending at the provider: read once a day, not counted; once
         ``capture_pending_at`` (the latest approval, or the backfill's run) is
@@ -572,6 +749,10 @@ class Payments:
 
     # -- webhooks ---------------------------------------------------------------------
 
+    def offers(self, provider: str) -> bool:
+        """Whether ``provider`` is one this build offers, connected or not."""
+        return provider in self._registry
+
     def _connected(self, provider: str) -> tuple[PaymentProvider, Credential]:
         adapter = self._registry.get(provider)
         if adapter is None:
@@ -588,6 +769,7 @@ class Payments:
         body: bytes,
         *,
         after: Callable[[Callable[[], Awaitable[object]]], None] | None = None,
+        receipt: WebhookReceipt | None = None,
     ) -> EventOutcome:
         """Check the signature, then record the event. ``BadSignatureError`` leaves
         before any event or money is written (only its category, below);
@@ -605,11 +787,14 @@ class Payments:
         (#5684). The success's start is the database's clock (``PaymentCredentials.now``),
         as the failure's stamp is. The pages the event's payment marked are closed by
         a job handed to ``after`` (the route runs it once the answer is sent, so a slow
-        provider never delays the reply), or awaited here when there is none.
+        provider never delays the reply), or awaited here when there is none. ``receipt``
+        is filled in as the delivery is read (#8675).
         """
         began = await asyncio.to_thread(self._credentials.now)
         try:
-            outcome, closes = await self._handle_webhook(provider, headers, body)
+            outcome, closes = await self._handle_webhook(
+                provider, headers, body, receipt or WebhookReceipt()
+            )
         except ProviderNotFoundError:
             raise
         except EventTooEarlyError as early:
@@ -635,10 +820,16 @@ class Payments:
             logger.exception("could not keep the webhook failure of %s (%s)", provider, error)
 
     async def _handle_webhook(
-        self, provider: str, headers: Mapping[str, str], body: bytes
+        self, provider: str, headers: Mapping[str, str], body: bytes, receipt: WebhookReceipt
     ) -> tuple[EventOutcome, list[PaymentRequestView]]:
         adapter, credential = await asyncio.to_thread(self._connected, provider)
-        event = await adapter.parse_webhook(credential, headers, body)
+        try:
+            event = await adapter.parse_webhook(credential, headers, body)
+        except BadSignatureError:
+            receipt.signature = "invalid"
+            raise
+        receipt.signature = "valid"
+        receipt.event_id = event.event_id
         await asyncio.to_thread(self._credentials.touch_webhook, provider)
         capture = getattr(adapter, "capture_request", None)
         if event.kind == "approved" and capture is None:
@@ -796,6 +987,39 @@ class Payments:
             self._credentials.set_default(provider)
         except ProviderNotConnectedError:
             raise ProviderNotFoundError(provider) from None
+
+    async def webhook_check(self, provider: str) -> WebhookCheck:
+        """#8676: the webhook URL ScadBuddy expects ``provider`` to send to, and, for a
+        provider that can tell it (PayPal), the URL it holds for the connected account's
+        webhook. ``ProviderNotFoundError`` for a provider not offered or not connected."""
+        adapter = self._registry.get(provider)
+        if adapter is None:
+            raise ProviderNotFoundError(provider)
+        public = self._storefront_url() or self._public_url()
+        expected = f"{public.rstrip('/')}{WEBHOOK_PATH}{provider}" if public else None
+        reader = getattr(adapter, "registered_webhook_url", None)
+        try:
+            _, credential = await asyncio.to_thread(self._connected, provider)
+            if reader is None:
+                return WebhookCheck(
+                    expected_url=expected, registered_url=None, checked=False, matches=None
+                )
+            registered = await reader(credential)
+        except (ProviderError, KekMissingError, CredentialUnreadableError) as failed:
+            # Each message names the provider or the provider's own safe text only.
+            return WebhookCheck(
+                expected_url=expected,
+                registered_url=None,
+                checked=False,
+                matches=None,
+                error=str(failed),
+            )
+        return WebhookCheck(
+            expected_url=expected,
+            registered_url=registered,
+            checked=True,
+            matches=None if expected is None or registered is None else expected == registered,
+        )
 
     def statuses(self) -> list[ProviderStatus]:
         """Every provider offered, then any connected one no longer offered (so the

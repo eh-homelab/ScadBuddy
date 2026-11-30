@@ -33,6 +33,7 @@ from scadbuddy.render.objects3mf import (
 )
 from scadbuddy.render.read_budget import ReadBudget
 from scadbuddy.render.split import ColourPart, painted_pieces
+from tests.test_paint import _full_tree
 
 CORE = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
 PROD = "http://schemas.microsoft.com/3dmanufacturing/production/2015/06"
@@ -287,6 +288,24 @@ def test_a_painted_object_is_one_part_carrying_its_painting() -> None:
     assert part.paint.codes == ("8",) * len(body.faces)
     assert part.paint.used() == ["#00FF00"]
     assert len(part.mesh.faces) == len(body.faces)
+
+
+def test_a_triangle_painted_past_4096_digits_reads_under_the_default_budget() -> None:
+    # #8984: a plate preview read a 6,280-digit code through these readers, and a cap
+    # of 4,096 refused it. The default `ReadBudget()` reads such a code.
+    code = _full_tree(6)
+    assert len(code) > 4096
+    body = _box(20, 10, 5)
+    payload = bambu_project(
+        items=[at(50, 50)],
+        parts={1: (body, "normal_part", 1)},
+        triangle_extra=f' paint_color="{code}"',
+    )
+    [obj] = read_objects(payload, budget=ReadBudget())
+    [part] = obj.parts
+    assert part.paint is not None
+    assert part.paint.codes == (code,) * len(body.faces)
+    assert part.paint.used() == ["#FF0000", "#00FF00"]
 
 
 def test_a_painted_part_keeps_its_faces_in_order_beside_plain_parts() -> None:
@@ -562,6 +581,19 @@ def test_painting_counts_against_a_budget_each_time_its_mesh_is_placed() -> None
     )
     with pytest.raises(UnreadableObjectsError, match="max_paint_digits read budget"):
         read_objects(twice, budget=budget)
+
+
+def test_a_paint_code_past_its_read_budget_is_refused_naming_it() -> None:
+    # "481" is a split triangle (tests/test_paint.py): three digits, read under a budget
+    # of three and refused under one of two, with the setting to raise named (#8984).
+    payload = bambu_project(
+        items=[at(0, 0)],
+        parts={1: (_box(20, 10, 5), "normal_part", 1)},
+        triangle_extra=' paint_color="481"',
+    )
+    assert read_objects(payload, budget=ReadBudget(max_paint_code_digits=3))
+    with pytest.raises(UnreadableObjectsError, match="max_paint_code_digits read budget"):
+        read_objects(payload, budget=ReadBudget(max_paint_code_digits=2))
 
 
 def test_a_painted_piece_loads_back_with_its_painting(tmp_path: Path) -> None:

@@ -14,7 +14,8 @@ The image is `ghcr.io/eh-homelab/scadbuddy-fleet`, published by
 The server exports traces, metrics and logs over OTLP/HTTP with the shared
 `tools/go/telemetry` (service name `scadbuddy-fleet`), set by the standard `OTEL_*`
 variables; with no endpoint every signal is off. Each request it serves is a SERVER span
-(not `/healthz`), each request to core (the store, the bus stream and the credential
+(not `/healthz`); a request to `/github/webhook` comes from outside, so its `traceparent`,
+`tracestate` and `baggage` are dropped first and its span starts a new trace. Each request to core (the store, the bus stream and the credential
 exchange) a CLIENT span whose traceparent core continues, and the Go runtime and process
 are measured. Its JSON log lines stay on stderr; with logs on, each also goes over OTLP
 without its path, error or credential fields. The `log` package's lines (net/http's) stay
@@ -97,6 +98,7 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   | Method | Route |
   |---|---|
   | `Sessions(ctx, limit)` | `GET /sessions?limit=` (`{"sessions", "more"}`; the most recently seen first, by the newest host; a `limit` of 0 sends none, core's 50; core gives at most 200) |
+  | `LiveSessions(ctx, limit)` | `GET /sessions?live=true&limit=` (as `Sessions`, with only the live hosts: `limit` counts the sessions with a live host, and the order and each `LastSeen` come from the live hosts, #8926) |
   | `Session(ctx, sessionID)` | `GET /sessions/{session_id}` (one `Session`, with all its hosts) |
 
   One session id can run on several machines at once. A `Session` is its id, handle,
@@ -105,11 +107,28 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   a SHA-256 of the machine's `/etc/machine-id` and the user, never the raw id), pid and
   `ProcStart`, paths, git facts, Claude Code facts, the last rate limit and its reset, and
   `PreviousSessionID` (the session of the same process on the same machine before a
-  `/clear`). A nil pointer is a fact the machine service did not send. `Credential` names the credential in use by its id, name, kind and
+  `/clear`). `Live` is false for a session whose process has ended (#8612); such a row can
+  have a nil pid, `ProcStart` and `Cwd`, and the session a nil `Handle`. A nil pointer is a fact the machine service did not send. `Credential` names the credential in use by its id, name, kind and
   last 4 characters, never its secret; it is nil when `CredentialID` is nil or names no
   credential that still exists. A 404 with reason `unknown-session` is
   `sbfleet.ErrUnknownSession`; other answers map as the `Store`'s do. It takes the same
   options as `NewStore`.
+
+  `ChatRegistry(r)` is `r` as a `fleetchat.Registry`, the view of `fleet_sessions` and
+  `GET /api/sessions`. It copies only the fields of `fleetchat.HostInfo`: not the account
+  uuid, `proc_start` or `previous_session_id`. It reads `LiveSessions`, so `limit` counts
+  the sessions with a live host. It leaves out each host that is not live, and a session
+  with no live host. Its `LastSeen` is the newest live host's. A credential id that names no credential
+  that still exists is a `CredentialInfo` with that id alone.
+
+  `Rotations(ctx, limit, after, machine)` reads core's `GET …/fleet/rotations` (area
+  `fleet-logins`, #8693): the rotations, the newest first, each with its machine (id and
+  hostname), config dir, the credentials it moved from and to (`Credential`, nil when gone),
+  reason, times and check (`sessions`, `verified_at`). A 404 `unknown-rotation` (an `after`
+  that names no rotation) is `fleetchat.ErrUnknownRotation`. `ChatRotations(r)` is `r` as a
+  `fleetchat.Rotations`, the view of `GET /api/rotations`: it copies only the fields of
+  `fleetchat.RotationInfo`, and a credential id that names no credential is a
+  `CredentialInfo` with that id alone.
 
 - `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential from the
   service-token exchange (root `README.md`, "The service-token exchange"). `Token`
@@ -153,7 +172,8 @@ secret come with #8011's rotation targets.
      repository. A token whose answer holds a permission that was not asked for (other
      than `metadata` at `read`, which GitHub can add), or the asked one at another level,
      is refused and not used; so is a repository target's token whose `repositories` is
-     not that one repository.
+     not that one repository, and an organisation target's token whose answer names any
+     repository.
   3. `GET …/actions/secrets/public-key`, a sealed box with that key
      (`golang.org/x/crypto/nacl/box` `SealAnonymous`), then
      `PUT …/actions/secrets/{name}` with `encrypted_value` and `key_id`, and for an
@@ -186,6 +206,7 @@ at `/github/webhook`. Pomerium sends the public
 | A signature that is not the HMAC-SHA256 of the raw body with the secret (compared in constant time, [GitHub's page](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries)) | 401; the body is not parsed |
 | `X-GitHub-Event` `installation` or `installation_repositories` | 204, after one log line and one count |
 | Any other event | 204; the body is not parsed |
+| No `X-GitHub-Event` | 204; the body is not parsed; one debug log line with the delivery id |
 | One of the two events with a body that is not JSON | 400 |
 
 The log line, "github app installation event", holds the event, the action, the delivery
@@ -199,13 +220,22 @@ organisation is #8011's work, with its targets table.
 ## Binary
 
 `main.go` serves `/mcp` (fleetchat's streamable HTTP handler, server name
-`scadbuddy-fleet`, its version from the build info or `dev`) and `GET /healthz`
+`scadbuddy-fleet`, its version from the build info or `dev`), `GET /api/sessions`
+(fleetchat's `NewSessionsHandler` over `sbfleet.ChatRegistry`: the session registry, with
+each credential's id, name, kind and last 4 characters, never a secret, a token or an email;
+#7991), `GET /api/rotations` (fleetchat's `NewRotationsHandler` over `sbfleet.ChatRotations`:
+the login rotations and their checks, with the same credential names; #8693) and `GET /healthz`
 (`ok`), and `/github/webhook` (`ghwebhook`) when a webhook secret file is set. On SIGTERM it takes no new request and lets the open ones finish for 5 s,
-then ends those still open (the MCP GET streams) and stops within 10 s. Apart from the
+then ends those still open (MCP `subscriptions/listen` streams) and stops within 10 s. Apart from the
 webhook's signature check, the server has no auth of its own. Anything on the LAN may call it, directly or through ScadBuddy's `/mcp`
 (the owner's decision of 2026-11-26): its NetworkPolicy admits ScadBuddy's pods and the LAN's Gateway. The
 internet reaches only `/github/webhook`, through the SSO host's one public Exact route
-(eh-homelab/clusters#4432).
+(eh-homelab/clusters#4432). `/api/sessions` and `/api/rotations` have `/mcp`'s auth, so they show only what is
+safe on the LAN. They take no body; `/api/sessions` takes no query parameter but `limit`, and
+`/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
+(`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
+login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
+is not built yet (#8693 part 2); a machine's own continue after a rotation is core's (#7990).
 
 | Flag | Environment | Default |
 |---|---|---|
@@ -217,7 +247,6 @@ internet reaches only `/github/webhook`, through the SSO host's one public Exact
 | `-max-text` | `FLEETCHAT_MAX_TEXT` | `16777216` (16 MiB) |
 | `-page-size` | `FLEETCHAT_PAGE_SIZE` | `50` |
 | `-max-page-size` | `FLEETCHAT_MAX_PAGE_SIZE` | `200` |
-| `-session-timeout` | `FLEETCHAT_SESSION_TIMEOUT` | `24h`: a Go duration; `0` never closes a session |
 | `-github-app-id` | `FLEETCHAT_GITHUB_APP_ID` | none: the App's id (5941183 for "ScadBuddy Fleet") |
 | `-github-installation-id` | `FLEETCHAT_GITHUB_INSTALLATION_ID` | none: the installation's id (186236249 on eh-homelab) |
 | `-github-app-key-file` | `FLEETCHAT_GITHUB_APP_KEY_FILE` | none: the App's private key (PEM). Unset, the secret writer is off |
@@ -233,12 +262,12 @@ renewed in the process (`NewExchange`); a fixed one lasts 15 minutes unless some
 rewrites the file. A flag wins over its variable, which wins over the default. A bad
 value, from either, stops the start. `--help` and `-version` need no core URL.
 
-`-session-timeout` closes an MCP session, with its inbox subscriptions, after that long
-without a request. Claude Code never sends `DELETE /mcp` when it exits (measured
-2026-11-25 with Claude Code 2.1.332: four `claude -p` runs through a logging proxy
-against a local stack sent none), so with `0` every run would leave its session
-and its subscription open for the life of the process. The MCP SDK counts only POSTs as activity, so a timeout also ends a
-session that only holds its GET stream open.
+`/mcp` is stateless (#8714; `tools/go/fleetchat/README.md`, "Service and server"): it
+keeps no MCP session, so any replica serves any request and nothing is lost when a pod
+goes. Claude Code never sends `DELETE /mcp` when it exits (measured 2026-11-25 with
+Claude Code 2.1.332: four `claude -p` runs through a logging proxy against a local stack
+sent none), which no longer leaves anything open. The `-session-timeout` setting went
+with the sessions; `FLEETCHAT_SESSION_TIMEOUT` is ignored if it is still set.
 
 Core caps a send's body at twice its own 16 MiB text limit plus 1 MiB, and refuses a
 longer text with a 422 that names the limit, so a `-max-text` above 16 MiB does not let
@@ -264,6 +293,7 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
 - A route on ScadBuddy's LAN-only hostname, `https://scadbuddy.internal.nullreference.io/fleet/mcp`
   rewritten to the server's `/mcp`, so anything on the LAN can call it (the owner's decision of 2026-11-26).
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
+  `/api/sessions` and `/api/rotations` have no route on that hostname yet (#8693).
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart
   from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core (and
   api.github.com once the secret writer is on). The SSO host's Pomerium proxy reaches it
@@ -272,8 +302,9 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
   `scadbuddy-fleet-github-webhook` as `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`, and, for the
   writer, the key from `scadbuddy-fleet-github-app` as `FLEETCHAT_GITHUB_APP_KEY_FILE`
   with its `app-id` and `installation-id` (#8014).
-- `FLEETCHAT_SESSION_TIMEOUT`: keep the 24 h default, or set a shorter one; never `0`
-  while Claude Code is a client.
+- Replicas: any number. The server keeps no MCP session (`/mcp` is stateless, #8714),
+  so the Service needs no `sessionAffinity` and the route no hash. Each replica holds
+  one change-stream connection to core and exchanges its own credential.
 
 ## Commands
 

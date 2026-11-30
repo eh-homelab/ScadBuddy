@@ -127,6 +127,52 @@ func TestAFailedStartBuildsANewWorker(t *testing.T) {
 	if first.starts.Load() != 1 {
 		t.Fatalf("the failed worker was started %d times", first.starts.Load())
 	}
+	if first.stopped.Load() != 1 {
+		t.Fatalf("the failed worker was stopped %d times, want 1", first.stopped.Load())
+	}
+}
+
+func TestAStopAfterTheDrainStillStopsAStartedWorker(t *testing.T) {
+	setWorkerRetry(t, time.Millisecond)
+	// The test swaps the process-wide default logger, as setWorkerRetry swaps workerRetry. That
+	// holds only while no test of this package calls t.Parallel (#8607).
+	logs := &logLines{}
+	before := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(before) })
+	slog.SetDefault(slog.New(logs))
+	w := &fakeWorker{ok: true}
+	// A name no other test uses, so a line of another test's late goroutine cannot answer the wait.
+	stop := startWorker(context.Background(), "drain-test", func(context.Context) error { return nil }, func() worker.Worker { return w })
+	// The worker logs that it polls once it has handed the worker on.
+	for deadline := time.Now().Add(5 * time.Second); !logs.has("the drain-test worker polls Temporal"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the worker was not handed on")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	drain, cancel := context.WithCancel(context.Background())
+	cancel()
+	stop(drain)
+	for deadline := time.Now().Add(5 * time.Second); w.stopped.Load() == 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("a worker that had started was not stopped")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestAWorkerThatStartsAfterCtxEndsIsStopped(t *testing.T) {
+	setWorkerRetry(t, time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &fakeWorker{ok: true}
+	stop := startWorker(ctx, "test", func(context.Context) error { return nil }, func() worker.Worker {
+		cancel()
+		return w
+	})
+	stop(context.Background())
+	if w.starts.Load() != 1 || w.stopped.Load() != 1 {
+		t.Fatalf("starts %d, stopped %d, want 1 and 1", w.starts.Load(), w.stopped.Load())
+	}
 }
 
 // slowWorker's Stop blocks until released, as the SDK's waits for running activities.
@@ -241,5 +287,117 @@ func TestTheWorkerRunsOnceTemporalComesUp(t *testing.T) {
 	}
 	if answer.Status != 201 {
 		t.Fatalf("%d %s", answer.Status, answer.Body)
+	}
+}
+
+func setRefreshRetry(t *testing.T, d time.Duration) *logLines {
+	t.Helper()
+	before := refreshRetry
+	refreshRetry = d
+	t.Cleanup(func() { refreshRetry = before })
+	// As TestAStopAfterTheDrainStillStopsAStartedWorker: no test of this package runs in
+	// parallel, so the test may swap the default logger.
+	logs := &logLines{}
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+	slog.SetDefault(slog.New(logs))
+	return logs
+}
+
+// A refresh that fails at start runs again, and the success is logged (#8743).
+func TestARefreshThatFailsRunsAgain(t *testing.T) {
+	logs := setRefreshRetry(t, time.Millisecond)
+	tries := 0
+	refreshKinds(context.Background(), func(context.Context) (int, error) {
+		tries++
+		if tries < 3 {
+			return 0, errors.New("deadlock detected")
+		}
+		return 2, nil
+	})
+	if tries != 3 {
+		t.Fatalf("tries %d, want 3", tries)
+	}
+	if !logs.has("refresh failed; it runs again") || !logs.has("the kinds' tracking and life_basis are refreshed") {
+		t.Fatalf("logs %v", logs.snapshot())
+	}
+}
+
+// A refresh that keeps failing stops after refreshTries and logs one error (#8743).
+func TestARefreshGivesUpAfterItsTries(t *testing.T) {
+	logs := setRefreshRetry(t, time.Millisecond)
+	tries := 0
+	refreshKinds(context.Background(), func(context.Context) (int, error) {
+		tries++
+		return 0, errors.New("unreachable")
+	})
+	if tries != refreshTries {
+		t.Fatalf("tries %d, want %d", tries, refreshTries)
+	}
+	if !logs.has("the kinds' tracking and life_basis were not refreshed") {
+		t.Fatalf("logs %v", logs.snapshot())
+	}
+}
+
+// When core stops during the refresh, refreshKinds stops at once and logs no failure (#8743).
+func TestARefreshCancelledByAStopLogsNothing(t *testing.T) {
+	logs := setRefreshRetry(t, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	tries := 0
+	refreshKinds(ctx, func(ctx context.Context) (int, error) {
+		tries++
+		cancel()
+		return 0, ctx.Err()
+	})
+	if tries != 1 {
+		t.Fatalf("tries %d, want 1", tries)
+	}
+	// Only the refresh's own lines count: another test's late goroutine can log here too.
+	if logs.has("tracking and life_basis") {
+		t.Fatalf("logs %v", logs.snapshot())
+	}
+}
+
+// A stop during the wait after a failed try ends refreshKinds at once: no second try, and
+// no failure logged (#8744).
+func TestARefreshStoppedDuringItsWaitLogsNoFailure(t *testing.T) {
+	logs := setRefreshRetry(t, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	tries := 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		refreshKinds(ctx, func(context.Context) (int, error) {
+			tries++
+			return 0, errors.New("deadlock detected")
+		})
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !logs.has("refresh failed; it runs again"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the first try did not fail")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("refreshKinds did not stop during its wait")
+	}
+	if tries != 1 || logs.has("were not refreshed") {
+		t.Fatalf("tries %d, logs %v", tries, logs.snapshot())
+	}
+}
+
+// A try that succeeds is logged even when ctx ended just after it (#8744).
+func TestARefreshThatCommittedIsLoggedAfterAStop(t *testing.T) {
+	logs := setRefreshRetry(t, time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
+	refreshKinds(ctx, func(context.Context) (int, error) {
+		cancel()
+		return 1, nil
+	})
+	if !logs.has("the kinds' tracking and life_basis are refreshed") {
+		t.Fatalf("logs %v", logs.snapshot())
 	}
 }

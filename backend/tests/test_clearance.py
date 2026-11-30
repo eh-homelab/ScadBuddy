@@ -478,6 +478,28 @@ def test_on_one_plate_the_object_decoded_first_keeps_its_painting(
     assert [obj.extruders for obj in by_plate[1]] == [frozenset({1, 2}), frozenset()]
 
 
+def test_a_paint_code_past_the_read_budget_is_not_checked() -> None:
+    """claude-review on #8985: the clearance read holds each triangle's paint code to
+    the budget's ``max_paint_code_digits``, as the objects read does."""
+    core = "http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+    root = (
+        f'<model xmlns="{core}" unit="millimeter"><resources>'
+        '<object id="1" type="model"><mesh><vertices>'
+        '<vertex x="0" y="0" z="0"/><vertex x="10" y="0" z="0"/><vertex x="0" y="10" z="5"/>'
+        "</vertices><triangles>"
+        '<triangle v1="0" v2="1" v3="2" paint_color="481"/>'
+        '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>'
+    )
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("3D/3dmodel.model", root)
+    payload = buffer.getvalue()
+
+    assert len(placed_objects(payload, 1, ReadBudget(max_paint_code_digits=3))) == 1
+    with pytest.raises(ValueError, match="read budget"):
+        placed_objects(payload, 1, ReadBudget(max_paint_code_digits=2))
+
+
 def test_a_painted_object_stating_no_extruder_prints_its_own_in_filament_1(
     tmp_path: Path,
 ) -> None:

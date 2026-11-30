@@ -1,0 +1,438 @@
+package activities
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math/big"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/flow"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+)
+
+// filament.receive (#9006, plan Task 7): units, then one spool per unit, in one
+// transaction; and the parity of its spool and event rows with Python's confirm.
+
+// within runs fn in a write transaction as the browser actor, and fails on a refusal.
+func within(f *fixture, fn func(ctx context.Context, tx pgx.Tx) error) {
+	f.t.Helper()
+	if err := store.Tx(context.Background(), f.pool, store.Actor(browser), func(tx pgx.Tx) error {
+		return fn(context.Background(), tx)
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// receiveOnLine receives count units of the filament item on the line, at the line's
+// allocated cost over count each, through the flow, as the confirm will.
+func receiveOnLine(f *fixture, ctx context.Context, tx pgx.Tx, itemID, invoiceID string, l map[string]any, count int) []wire.Unit {
+	f.t.Helper()
+	allocated, _ := new(big.Rat).SetString(str(l["allocated_cost"]))
+	minor := new(big.Rat).Quo(new(big.Rat).Mul(allocated, big.NewRat(100, 1)), big.NewRat(int64(l["quantity"].(float64)), 1))
+	cost := wire.Decimal(minor.FloatString(6))
+	out, err := flow.New(f.pool).Receive(ctx, tx, itemID, handlers.ReceiveIn{By: json.RawMessage(browser), Shop: "USD",
+		Units: &wire.ReceiveUnits{Count: count, CostMinor: &cost, Line: &wire.LineRef{InvoiceID: invoiceID, LineID: id(l)}}})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return out.Units
+}
+
+func TestASpoolLineMakesUnitsAndSpools(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	invoice := draft(f, invoiceBody(supplier(f, "Shop"), "subtotal", "40", "shipping", "0", "tax", "2.80", "total", "42.80",
+		"lines", []any{map[string]any{"description": "PLA white", "quantity": 2, "unit_price": "20", "item_id": typeID}}))
+	l := linesOf(invoice)[0]
+	var units []wire.Unit
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		units = receiveOnLine(f, ctx, tx, typeID, id(invoice), l, 2)
+		return nil
+	})
+	if len(units) != 2 {
+		t.Fatalf("%v", units)
+	}
+	rows, err := f.pool.Query(context.Background(), `SELECT s.unit_id::text, s.type_id::text, s.cost_per_kg::text, s.grams_left,
+		s.invoice_line_id::text, u.origin, u.invoice_line_id::text, e.kind, e.ref_kind, e.ref_id, e.actor
+		FROM filament_spools s JOIN stock_units u ON u.id = s.unit_id JOIN filament_spool_events e ON e.spool_id = s.id
+		ORDER BY s.number`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var unit, typ, cost, line, origin, unitLine, kind, refKind, refID, actor string
+		var grams float64
+		if err := rows.Scan(&unit, &typ, &cost, &grams, &line, &origin, &unitLine, &kind, &refKind, &refID, &actor); err != nil {
+			t.Fatal(err)
+		}
+		if unit != units[n].ID || typ != typeID || cost != "21.4000" || grams != 1000 || line != id(l) || origin != "invoice_line" ||
+			unitLine != id(l) || kind != "created" || refKind != "invoice_line" || refID != id(l) || actor != "invoice:"+id(invoice) {
+			t.Fatalf("spool %d: %s %s %s %v %s %s %s %s %s %s %s", n, unit, typ, cost, grams, line, origin, unitLine, kind,
+				refKind, refID, actor)
+		}
+		n++
+	}
+	if n != 2 {
+		t.Fatalf("%d spools", n)
+	}
+}
+
+// A person's units of a filament item, received by hand, get their spools too, named by
+// the person and costed by the unit.
+func TestFilamentUnitsReceivedByHandGetSpools(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 500)
+	got := f.call("inventory.ReceiveUnits", 201, p("item_id", typeID), map[string]any{"count": 1, "cost_minor": "1000"})
+	var cost, actor string
+	var refKind *string
+	if err := f.pool.QueryRow(context.Background(), `SELECT s.cost_per_kg::text, e.actor, e.ref_kind FROM filament_spools s
+		JOIN filament_spool_events e ON e.spool_id = s.id WHERE s.unit_id = $1::uuid`,
+		listOf(got, "units")[0]["id"]).Scan(&cost, &actor, &refKind); err != nil {
+		t.Fatal(err)
+	}
+	if cost != "20.0000" || actor != "p1" || refKind != nil {
+		t.Fatalf("%s %s %v", cost, actor, refKind)
+	}
+}
+
+// goldenRow is test_invoice_confirm.py _row: a row as to_jsonb writes it, without the ids,
+// numbers, times and K3 columns, and with each known id as its label.
+func goldenRow(row map[string]any, labels map[string]string) map[string]any {
+	blanked := map[string]bool{"id": true, "seq": true, "number": true, "created_at": true, "updated_at": true,
+		"unit_id": true, "item_id": true}
+	var label func(v any) any
+	label = func(v any) any {
+		switch v := v.(type) {
+		case map[string]any:
+			out := map[string]any{}
+			for k, x := range v {
+				out[k] = label(x)
+			}
+			return out
+		case []any:
+			out := []any{}
+			for _, x := range v {
+				out = append(out, label(x))
+			}
+			return out
+		case string:
+			if l, ok := labels[v]; ok {
+				return l
+			}
+		}
+		return v
+	}
+	out := map[string]any{}
+	for k, v := range row {
+		if blanked[k] {
+			continue
+		}
+		if (k == "at" || strings.HasSuffix(k, "_at")) && v != nil {
+			v = "<time>"
+		}
+		out[k] = label(v)
+	}
+	return out
+}
+
+func jsonRows(f *fixture, sql string, args ...any) []map[string]any {
+	f.t.Helper()
+	rows, err := f.pool.Query(context.Background(), sql, args...)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []map[string]any
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			f.t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			f.t.Fatal(err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+// TestTheGoSpoolMatchesThePythonSpool: the fixture of test_invoice_confirm.py
+// test_write_go_spool_golden (a line of a spool type that adopts an untyped spool and
+// receives two, and a line that proposes a new type), written through filament.receive,
+// AdoptSpool and CreateSpoolType, gives the spool, event, type and brand rows that Python's
+// confirm wrote (store/testdata/confirm_spools.json).
+func TestTheGoSpoolMatchesThePythonSpool(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	st := store.Stock{}
+	var material string
+	if err := f.pool.QueryRow(ctx, `SELECT id::text FROM filament_materials WHERE name = 'PLA'`).Scan(&material); err != nil {
+		t.Fatal(err)
+	}
+	var white string
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		white, err = st.CreateSpoolType(ctx, tx, json.RawMessage(`{"code": "PLA-WHT", "material_id": "`+material+
+			`", "rgba": "#FFFFFF", "label_weight_g": 1000}`), store.Actor(browser))
+		return err
+	})
+	var loose string
+	if err := f.pool.QueryRow(ctx, `WITH s AS (INSERT INTO filament_spools (material_id) VALUES ($1::uuid) RETURNING id)
+		INSERT INTO filament_spool_events (spool_id, kind, actor) SELECT id, 'created', 'ann' FROM s RETURNING spool_id::text`,
+		material).Scan(&loose); err != nil {
+		t.Fatal(err)
+	}
+	proposed := map[string]any{"code": "PLA-NEW", "material_name": "PLA", "brand_name": "Golden Brand", "rgba": "#112233FF",
+		"colour_name": "Navy", "label_weight_g": 750}
+	invoice := draft(f, invoiceBody(supplier(f, "Acme"), "subtotal", "40", "shipping", "0", "tax", "2.80", "total", "42.80",
+		"lines", []any{
+			map[string]any{"description": "PLA white", "quantity": 3, "unit_price": "10", "line_subtotal": "30",
+				"item_id": white, "adopt_ids": []string{loose}},
+			map[string]any{"description": "PLA navy", "quantity": 1, "unit_price": "10",
+				"proposed_item": map[string]any{"kind": "filament", "spool_type": proposed}},
+		}))
+	invoiceID, lines := id(invoice), linesOf(invoice)
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		first := lines[0]
+		allocated, _ := new(big.Rat).SetString(str(first["allocated_cost"]))
+		unitCost := new(big.Rat).Quo(allocated, big.NewRat(3, 1))
+		perKg := handlers.UnitCostPerKg(wire.Unit{CostMinor: new(big.Rat).Mul(unitCost, big.NewRat(100, 1)).FloatString(6)}, "USD", 1000)
+		ref := wire.SpoolRef{Kind: "invoice_line", ID: id(first), Actor: "invoice:" + invoiceID}
+		if err := st.AdoptSpool(ctx, tx, loose, id(first), white, *perKg, ref, store.Actor(browser)); err != nil {
+			return err
+		}
+		receiveOnLine(f, ctx, tx, white, invoiceID, first, 2)
+		body, _ := json.Marshal(proposed)
+		navy, err := st.CreateSpoolType(ctx, tx, body, store.Actor(browser))
+		if err != nil {
+			return err
+		}
+		receiveOnLine(f, ctx, tx, navy, invoiceID, lines[1], 1)
+		return nil
+	})
+
+	labels := map[string]string{"invoice:" + invoiceID: "invoice:<invoice>", invoiceID: "<invoice>"}
+	for _, l := range lines {
+		labels[id(l)] = "<line " + str(jsonText(l["position"])) + ">"
+	}
+	for _, c := range []struct{ table, kind, key string }{
+		{"filament_spool_types", "spool_type", "code"}, {"filament_materials", "material", "name"}, {"filament_brands", "brand", "name"},
+	} {
+		for _, r := range jsonRows(f, `SELECT jsonb_build_object('id', id::text, 'key', `+c.key+`) FROM `+c.table) {
+			labels[str(r["id"])] = "<" + c.kind + " " + str(r["key"]) + ">"
+		}
+	}
+	spools := jsonRows(f, `SELECT to_jsonb(s) FROM filament_spools s JOIN invoice_lines l ON l.id = s.invoice_line_id
+		WHERE l.invoice_id = $1::uuid ORDER BY s.number`, invoiceID)
+	var spoolIDs []string
+	for n, s := range spools {
+		labels[str(s["id"])] = "<spool " + str(jsonText(float64(n+1))) + ">"
+		spoolIDs = append(spoolIDs, str(s["id"]))
+	}
+	events := jsonRows(f, `SELECT to_jsonb(e) FROM filament_spool_events e JOIN filament_spools s ON s.id = e.spool_id
+		WHERE e.ref_kind = 'invoice_line' AND s.id = ANY($1::uuid[]) ORDER BY s.number, e.seq`, spoolIDs)
+	types := jsonRows(f, `SELECT to_jsonb(t) FROM filament_spool_types t WHERE code = 'PLA-NEW'`)
+	brands := jsonRows(f, `SELECT to_jsonb(b) FROM filament_brands b WHERE name = 'Golden Brand'`)
+	got := map[string]any{}
+	for name, rows := range map[string][]map[string]any{"spools": spools, "events": events, "spool_types": types, "brands": brands} {
+		out := []any{}
+		for _, r := range rows {
+			out = append(out, goldenRow(r, labels))
+		}
+		got[name] = out
+	}
+	raw, err := os.ReadFile(filepath.Join("..", "store", "testdata", "confirm_spools.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want map[string]any
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, _ := json.Marshal(got)
+	var gotBack map[string]any
+	_ = json.Unmarshal(gotJSON, &gotBack)
+	if !reflect.DeepEqual(gotBack, want) {
+		for _, name := range sortedNames(want) {
+			if !reflect.DeepEqual(gotBack[name], want[name]) {
+				g, _ := json.MarshalIndent(gotBack[name], "", " ")
+				w, _ := json.MarshalIndent(want[name], "", " ")
+				t.Errorf("%s:\ngot  %s\nwant %s", name, g, w)
+			}
+		}
+	}
+}
+
+// test_a_line_fills_a_costed_spool_and_replaces_its_cost: the `edited` event of a spool
+// whose own cost the line replaces names the person (#6700, R-6700-2); a spool of another
+// type, or on an invoice line, is refused.
+func TestAnAdoptedSpoolWithItsOwnCostNamesThePerson(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	invoice := draft(f, invoiceBody(supplier(f, "Shop"), "lines", []any{map[string]any{"description": "PLA", "quantity": 1,
+		"unit_price": "40", "item_id": typeID}}))
+	lineID := id(linesOf(invoice)[0])
+	own := unitSpool(f, typeID, "", false)
+	exec(f, `UPDATE filament_spools SET cost_per_kg = 30 WHERE id = $1::uuid`, own)
+	other := unitSpool(f, spoolType(f, "PLA-BLK", "Black", 1000), "", false)
+	linked := unitSpool(f, typeID, lineID, false)
+	ref := wire.SpoolRef{Kind: "invoice_line", ID: lineID, Actor: "invoice:" + id(invoice)}
+	st := store.Stock{}
+	within(f, func(ctx context.Context, tx pgx.Tx) error {
+		return st.AdoptSpool(ctx, tx, own, lineID, typeID, "21.4", ref, store.Actor(browser))
+	})
+	var actor, changes string
+	if err := f.pool.QueryRow(context.Background(), `SELECT actor, data->>'changes' FROM filament_spool_events
+		WHERE spool_id = $1::uuid AND kind = 'edited'`, own).Scan(&actor, &changes); err != nil {
+		t.Fatal(err)
+	}
+	if actor != "p1" || !strings.Contains(changes, `"cost_per_kg": ["30.0000", "21.4000"]`) || strings.Contains(changes, "type_id") {
+		t.Fatalf("%s %s", actor, changes)
+	}
+	for _, spool := range []string{other, linked, noID} {
+		err := store.Tx(context.Background(), f.pool, store.Actor(browser), func(tx pgx.Tx) error {
+			return st.AdoptSpool(context.Background(), tx, spool, lineID, typeID, "21.4", ref, store.Actor(browser))
+		})
+		var refused *store.Refused
+		if !errors.As(err, &refused) || refused.Code != "spool_refused" {
+			t.Fatalf("%s: %v", spool, err)
+		}
+	}
+}
+
+// A proposed spool type with a code a type has is refused; one with a
+// new brand makes the brand, and the type's item mirrors its rgba and diameter_mm.
+func TestAProposedSpoolTypeIsMadeWithItsItem(t *testing.T) {
+	f := newFixture(t)
+	st := store.Stock{}
+	create := func(body string) (string, error) {
+		var typeID string
+		err := store.Tx(context.Background(), f.pool, store.Actor(browser), func(tx pgx.Tx) error {
+			var err error
+			typeID, err = st.CreateSpoolType(context.Background(), tx, json.RawMessage(body), store.Actor(browser))
+			return err
+		})
+		return typeID, err
+	}
+	typeID, err := create(`{"code": " PLA-X ", "material_name": "PLA", "brand_name": "New Brand", "rgba": "00ff0080",
+		"colour_name": "Green", "label_weight_g": 1000}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := f.read("/items/"+typeID, 200)
+	var props string
+	if err := f.pool.QueryRow(context.Background(), `SELECT jsonb_object_agg(p.key, p.value)::text FROM entity_properties p
+		JOIN entities e ON e.id = p.entity_id WHERE e.kind = 'item' AND e.ref = $1`, typeID).Scan(&props); err != nil {
+		t.Fatal(err)
+	}
+	if item["name"] != "PLA-X Green" || item["manufacturer"] != "New Brand" || item["kind_id"] != "filament" ||
+		props != `{"rgba": "#00FF0080", "diameter_mm": 1.75}` || len(item["missing_properties"].([]any)) != 0 {
+		t.Fatalf("%v %s", item, props)
+	}
+	for _, body := range []string{
+		`{"code": "PLA-X", "material_name": "PLA", "rgba": "#00FF00", "label_weight_g": 1000}`,
+		`{"code": "PLA-Z", "rgba": "#00FF00", "label_weight_g": 1000}`,
+		`{"code": "PLA-Z", "material_name": "PLA", "rgba": "#00FF00", "label_weight_g": 1000, "nozzle_temp_min": 230,
+			"nozzle_temp_max": 200}`,
+	} {
+		_, err := create(body)
+		var refused *store.Refused
+		if !errors.As(err, &refused) || refused.Code != "spool_type_refused" {
+			t.Fatalf("%s: %v", body, err)
+		}
+	}
+}
+
+// types.py _link_price_book: a proposed type with a cost_per_kg finds the price book row
+// of its identity (material, subtype and brand names, #RRGGBB and alpha) and gives it the
+// type's cost, keeping its label; else it inserts one with the type's look. Either way
+// the type names the row in filament_id. A type with no cost writes no row.
+func TestAProposedTypeWithACostLinksThePriceBook(t *testing.T) {
+	f := newFixture(t)
+	st := store.Stock{}
+	ctx := context.Background()
+	create := func(body string) string {
+		var typeID string
+		within(f, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			typeID, err = st.CreateSpoolType(ctx, tx, json.RawMessage(body), store.Actor(browser))
+			return err
+		})
+		return typeID
+	}
+	book := func(typeID string) map[string]any {
+		rows := jsonRows(f, `SELECT to_jsonb(b) - 'created_at' - 'updated_at' || jsonb_build_object('type_cost',
+			t.cost_per_kg::text, 'touched', b.updated_at > b.created_at) FROM filament_spool_types t
+			JOIN filaments b ON b.id = t.filament_id WHERE t.id = $1::uuid`, typeID)
+		if len(rows) != 1 {
+			t.Fatalf("%s: %v", typeID, rows)
+		}
+		return rows[0]
+	}
+	var effect string
+	if err := f.pool.QueryRow(ctx, `SELECT id::text FROM filament_effects WHERE name = 'Silk'`).Scan(&effect); err != nil {
+		t.Fatal(err)
+	}
+	silk := create(`{"code": "PLA-SLK", "material_name": "PLA", "brand_name": "Shiny", "rgba": "#c0c0c0",
+		"colour_name": "Silver", "effect_id": "` + effect + `", "extra_colours": ["#111111", "#222222"],
+		"label_weight_g": 1000, "cost_per_kg": "19.5"}`)
+	got := book(silk)
+	want := map[string]any{"material": "PLA", "subtype": nil, "brand": "Shiny", "colour_name": "Silver", "colour": "#C0C0C0",
+		"cost_per_kg": 19.5, "density_g_cm3": nil, "density_profile": nil, "alpha": float64(255),
+		"extra_colours": []any{"#111111FF", "#222222FF"}, "effect": "silk", "colour_source": "manual", "spool_colour": nil,
+		"spool_ids": []any{}, "archived_at": nil, "type_cost": "19.5000", "touched": false}
+	delete(got, "id")
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got  %v\nwant %v", got, want)
+	}
+
+	exec(f, `INSERT INTO filaments (material, brand, colour_name, colour, cost_per_kg) VALUES ('pla', 'BOLD', 'Ink', '#000000', 30)`)
+	black := create(`{"code": "PLA-BLK", "material_name": "PLA", "brand_name": "Bold", "rgba": "#000000",
+		"colour_name": "Black", "label_weight_g": 1000, "cost_per_kg": "22.25"}`)
+	got = book(black)
+	if got["colour_name"] != "Ink" || got["material"] != "pla" || got["cost_per_kg"] != 22.25 || got["touched"] != true {
+		t.Fatalf("the row of the identity takes the cost and keeps its label: %v", got)
+	}
+	clear := create(`{"code": "PLA-CLR", "material_name": "PLA", "brand_name": "Bold", "rgba": "#00000080",
+		"label_weight_g": 1000, "cost_per_kg": "22.25"}`)
+	if got := book(clear); got["id"] == book(black)["id"] || got["alpha"] != float64(128) || got["colour_name"] != nil {
+		t.Fatalf("another alpha is another row: %v", got)
+	}
+	plain := create(`{"code": "PLA-PLN", "material_name": "PLA", "rgba": "#123456", "label_weight_g": 1000}`)
+	var linked *string
+	if err := f.pool.QueryRow(ctx, `SELECT filament_id FROM filament_spool_types WHERE id = $1::uuid`, plain).Scan(&linked); err != nil ||
+		linked != nil {
+		t.Fatalf("a type with no cost links no row: %v %v", linked, err)
+	}
+	var n int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM filaments`).Scan(&n); err != nil || n != 3 {
+		t.Fatalf("%d rows, %v", n, err)
+	}
+}
+
+func jsonText(v any) any {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func sortedNames(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}

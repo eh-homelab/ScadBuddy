@@ -188,7 +188,7 @@ The Presets view has three writes (plan R2, R7, R11, R12, P21 to P25):
   answers 200 and `{outcome, preset}`. `outcome` is `sent`, `failed`, `busy`, `in_sync` or
   `pending`.
 
-Go checks the body and then starts core's workflow `FilamentPresetWrite`. Its one step is a
+Go checks the body and then starts core's workflow `LibraryRun`. Its one step is a
 Python activity on the `library` queue (`filament_preset_copy`, `filament_preset_edit` or
 `filament_preset_mirror_again`, `backend/scadbuddy/filament/preset_writes.py`), which the API
 process serves, because only the API writes the rows. Go writes no row. After the commit, the
@@ -285,7 +285,32 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   again on the next report. The
   external holder never gets a row (D2). `remain_pct` is stored, but it is null in practice for
   an untagged tray (D3).
-- **A tray with an RFID key** gets a spool at once, with no question. Capture takes the spool type
+- **A loaded tray with no type** (#8661) is an unknown spool too. This is a spool that
+  nobody set a type for on the printer: the report has no `tray_type` (with or without an RFID key, see the next bullet), but the
+  presence bit (`tray_exist_bits`) says a spool is there and the state says it is loaded
+  (`bambuddy/trays.py` `untyped_trays`). Its row has the material `""` and the colour
+  of the tray. Only `tray_color` `00000000` is no colour; `000000` is black. It blocks a print as any row
+  does. The dialog shows "No material reported". The agent tool keeps `material` `""` and adds
+  `material_reported` `false`. A presence bit that says no spool still wins over a stale
+  `tray_type`. When someone sets the type on the printer later, the same row takes the material
+  and `seen_at` moves (D1). A spool that a resolve links to such a tray stays in it, because
+  capture reads the untyped tray as loaded. Its `tray_fingerprint` has no material (`|`). When
+  someone sets the type later, no fingerprint matches, so the spool placed there with a
+  no-material fingerprint holds it (`FilamentInventory.holder_by_link`, only for a tray with no
+  RFID key that now shows a material). Capture keeps that spool in the tray and stores the new fingerprint, so the owner
+  is not asked again. A report that shows the tray empty in between unloads the spool, so a
+  swap does not hide. These reads see the untyped tray
+  as capture does (`occupied_trays`, #8668): the shelf of the SB tray view, a spool's tray on
+  the spools page (`FilamentInventory.rows`), the tray reconcile and the manual link
+  (`PUT …/trays/{ams}/{tray}/spool`). So such a spool is not on the shelf and is not offered for
+  another tray. The print mapping still uses only trays with a type (`seen_trays`, `_filled`):
+  it needs a material. A spool made from a tray (`…/new-spool`) needs one too.
+- **A loaded tray with no type and an RFID key** (#8669) is a third-party chip, or a Bambu tag
+  whose type the printer has not read yet. A spool bound to the tag holds the tray. When no spool
+  holds it, the tray gets a row with its keys and the material `""`, never a spool with no
+  material. When a later report shows the type, capture makes the tag's spool as below and
+  deletes the row.
+- **A tray with an RFID key** and a type gets a spool at once, with no question. Capture takes the spool type
   that `match_tray` finds, or makes a spool with a material and a colour only. The `created` event
   has `data.by` `rfid_capture`. The list shows these spools for 24 hours as `made_from_tags`
   (D5), and the page shows one toast for each new one.
@@ -294,20 +319,37 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   clears a row. A busy lock leaves the tray to the next report.
 - **Routes** (Go, area `unknown-trays`, behind the person-auth gate of #8038):
   `GET /api/v1/filament/unknown-trays` lists the rows. Each row has the printer, the slot, the
-  place, the reported material and colour, `seen_at` and up to 10 ranked `candidates`. The rank
+  place, the reported material and colour, `seen_at` and up to 10 ranked `candidates`. Each
+  candidate has its `empty_weight_g`: the effective empty weight (the spool's insert's, else its
+  type's insert's), null when none is known (#8760). The rank
   key is: spools with no place first, then spools of the reported material, then the nearest
   colour (a spool with no colour last), then the spool number; archived spools are left out.
+  A tray that reports no material and no colour has no candidates (#8836), because nothing
+  ranks the spools.
   `POST …/{id}/dismiss` deletes a row (204, or 404 `tray_gone`). A dismiss is only for a slot
   that is no longer there: a spool that is still loaded comes back on the next report.
-- **Resolve** links a spool to the tray, books the typed net weight as a `weighed` reading and
-  deletes the row, in one transaction. It is a Temporal activity, `filament_resolve_unknown_tray`,
+  `POST …/{id}/resolve` takes `{spool_id or code, reading_g or net_weight_g, seen_at}` and answers
+  200 `{id, number, code, location_id}` (below).
+- **Resolve** links a spool to the tray, books its first weight as a `weighed` reading and
+  deletes the row, in one transaction. The weight is `reading_g` (#8760): the scale's reading of
+  the whole spool, as it goes into the AMS. Nobody weighs filament without its spool. The activity
+  takes the spool's effective empty weight off the reading, with the weighing's rules (#7682): a
+  spool with no empty weight known is 422 `no_empty_weight`, a reading under the empty weight is 422
+  `reading_below_empty`, nothing is written, and the event's `data` keeps the breakdown. A caller
+  can still send `net_weight_g`, the filament left, in place of `reading_g`. It is a Temporal activity, `filament_resolve_unknown_tray`,
   on the `library` queue (G5), so the Python write that links a spool stays the only one. Only a
-  spool with no reading, use or load yet takes the net weight as its label weight (D4). The lock
-  order stays in Python (G9). **The Go route that starts the activity is not built yet.** It waits
-  for a Temporal client in Go (`tools/go/core/internal/temporalx`). Until then, the dialog's and
-  the tool's resolve get a 404 and cannot resolve a tray. The existing link paths still clear the
-  row: the print dialog's tray question, the place page's "New spool from this tray" and the
-  agent's `link_tray_spool`.
+  spool with no reading, use or load yet takes the filament (the reading less the empty weight, or
+  `net_weight_g`) as its label weight (D4). The lock order stays in Python (G9). The Go route checks
+  the body first: exactly one of `spool_id` and `code`, exactly one of `reading_g` and
+  `net_weight_g`, above 0 and at most 100000, `seen_at` an RFC 3339 time with a zone, and no other
+  field, else 422 `invalid_input`. Then it starts the activity as a run of core's workflow
+  `LibraryRun` (#8489), one attempt with a 30 s timeout. A refusal keeps its code: 409
+  `tray_changed`, `spool_archived`, `no_ams_kind` and `tag_clash`, 404 `code_unknown` and
+  `spool_missing`, 422 `no_empty_weight` and `reading_below_empty`. An answer that does not come in time is 503 `resolve_pending`: the link can
+  still finish, so the dialog and the tool read the list again. Without
+  `SCADBUDDY_TEMPORAL_ADDRESS` on core, a resolve is 503 `writes_not_configured`, and the dialog
+  points to the slot's page. The other link paths also clear the row: the print dialog's tray
+  question, the place page's "New spool from this tray" and the agent's `link_tray_spool`.
 - **The block.** A print to a printer that has a row is refused with 422 `unknown_spool_loaded`.
   `prepare_run` and the print check do it (`PrintCheck.unknown_trays` names the trays), and so does
   `lan_print`. On Bambuddy's path, a tray that the inventory read gives an SB spool is not counted
@@ -318,6 +360,163 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
+- **The dialog's weight** (#8760) is "Weight on the scale (g)": the whole spool as it goes into
+  the AMS, sent as `reading_g` when an empty weight is known or could not be read. When the person picks a spool, an empty field takes the reading
+  that the AMS's remain percent means: that share of the label weight plus the spool's empty
+  weight. With no empty weight known it stays empty. A candidate's empty weight comes from the
+  list; a spool named in another way takes its effective insert's from the insert catalog. For a spool known to have no empty weight, the dialog offers "Link with … g of
+  filament" at once, turns "Link spool" off and sends no `reading_g`. It makes the same offer on 422 `no_empty_weight`
+  (a spool whose empty weight could not be read from the insert catalog). The choice sends the
+  number as `net_weight_g`, beside a link to the spool's page, where the person sets its insert.
+- **The dialog's picker** (#8699) is the spool picker of the home return and the swap,
+  `IdentifySpool`. The ranked candidates, if any, come first, under "Suggested". Below them, the person
+  can name the spool in each way that the other dialogs have (#8758):
+  - "Scan a label, barcode or tag" (`identify/SpoolScanWay.tsx`). As the Scan button of the task
+    fields does it (`ScanButton`, #8550), every reader that the device has listens at once, and
+    the newest read names the spool:
+    - The ScadBuddy app first (#8704, `identify/PhoneRow.tsx`). With a paired phone whose app is
+      in front, "Tap on my phone" calls `nfc.read` and "Scan on my phone" calls `code.scan`
+      through the devices API, as the Scan page's "Use my phone" does (`devices/phoneReads.ts`).
+      The tag read goes to `POST /filament/tags/reads` and takes the Web NFC tag's path; the code
+      scan goes to `POST /scan/codes` and takes the photo's path. A paired phone with its app not
+      in front gets a line that says to open the app. With no paired phone, "Pair a phone" shows
+      the pairing QR code. Where core does not serve the devices routes (404), none of this shows.
+    - A typed code or a label URL, the live camera where `BarcodeDetector` is (it opens at once,
+      not in a frame), and "Attach a photo" on every device, which the server reads. The camera
+      and the photo read a ScadBuddy QR label or the maker's barcode (EAN, UPC); a barcode that
+      names no spool becomes a "Pick by hand" search.
+    - Web NFC, where the browser has it. A tag that no spool holds can make a spool, and the
+      dialog links that new spool.
+  - Pick by hand: every spool. The search box finds a spool by its code, number, brand,
+    material, subtype, colour name, place and property values. The Material, Brand and Where
+    (in a tray, on a shelf, no place) filters narrow the list. Each row shows a 32 px swatch, the
+    code, the colour, the brand, material and subtype, the grams left of the label weight and the
+    place; in a list at least 32rem wide, the product, the grams and the place stand in columns.
+    Under the list, "Details of <code>" opens the picked spool's details with a large swatch: the
+    type, the place, the last use, the archive date and the note.
+
+  The layout grows with the screen. On a phone the picker is one column. From `lg` up, the
+  suggestions and the ways stand side by side, and the spools list grows with the window's
+  height. The dialog is full width on a phone, `max-w-xl` from `sm`, `max-w-4xl` from `lg` and
+  `max-w-6xl` from `xl`, and it shows the reported colour as a large swatch.
+
+  **Read the tag again** (#8758, `ReadTagAgain.tsx`). For a tray whose tag the AMS has not read
+  (the list's `tag_read` is false: no `tag_uid` and no `tray_uuid`, or a tag with no material
+  yet, #8818), the dialog offers the AMS slot
+  refresh that Settings, AMS slots sends (`POST /printers/{id}/trays/{ams}/{tray}/refresh`), with
+  its rules: only over ScadBuddy's LAN link and for a slot with an RFID reader, off while the
+  printer is out of touch, prints or the AMS is busy, and off while an extruder is loaded. It
+  asks first, as Settings does. The AMS then reads the tag. When it reads a Bambu tag, capture
+  names the spool on the next report, and the tray leaves the list.
+
+  A pick from "Suggested" and a spool from the other ways replace each other. A caller that can
+  restore a spool sets `allowArchived`: then "Pick by hand" offers "Show archived", and a code or
+  a tag can name an archived spool. The unknown dialog sets it, and so do the print dialog's
+  pickers where a restore makes the spool usable (see "The print dialog's spool pickers" below).
+  The dialog marks an archived spool and says that Link spool
+  restores it. Link spool then sends `POST /api/v1/filament/spools/bulk-restore` for that spool
+  first, because the resolve refuses an archived spool (409 `spool_archived`). If the restore
+  fails, the dialog shows the reason and does not resolve. The resolve always sends `spool_id`.
+  The restore and its error text are `frontend/src/lib/spoolRestore.ts` `restoreSpool`, which
+  the print dialog's pickers use too. A restore that a ScadBuddy tray link follows (this dialog,
+  and `TrayQuestion` on a native printer) sends `unplaced: true` (#8707): the spool leaves its old
+  place first (a `moved` event to no place), so a dry box that another spool holds now does not
+  refuse it with `box_full`. Its home stays. If `TrayQuestion`'s native link then fails and the
+  spool had a place, its text says that the spool has no place now. `TrayQuestion` on Bambuddy's
+  path records the tray in Bambuddy only, and the slot picker's "Restore and use" links no tray,
+  so both are a plain restore, back into the old place.
+
+### The print dialog's spool pickers (#8703)
+
+The print dialog (`PrintPicker.tsx`, which the slice and quote flows also use) names a spool in
+two places. Each keeps its own suggestions on top, as it draws them, and puts the shared picker
+(`IdentifySpool`) under them as "Find another spool". So a person can also tap a tag, read or
+type a label code, or pick by hand with search, filters and details.
+
+- **A slot's spool** (`FilamentPicker.tsx` `SlotFinder`). The tile grid, its filters and its
+  "Loaded in a printer" and "Enough for this print" toggles stay. "Find another spool" is under
+  an open slot. A slot takes only a spool that the plan can use: "Pick by hand" lists only the SB
+  spools of the slot's options (`narrow`), and a tag or a code that names another spool is
+  refused with the reason. A spool that the options hold is chosen for the slot at once.
+  - On a native run the options are the loaded trays. A spool in no tray of the printer is
+    refused, and no archived spool shows, because a restored spool is in no tray.
+  - On Bambuddy's path the options are every unarchived spool. An archived spool shows "Restore
+    and use": that restores it (`bulk-restore`), then the dialog reads its choices again and
+    carries the plan with that spool in the slot (the re-arrange's `CarryBox`), so the other
+    slots keep their picks. A spool newer than the options (one made from an unknown tag) is
+    read in the same way. A failed restore changes nothing and shows the reason.
+- **The spool in a tray with no record** (`print/TrayQuestion.tsx`). The candidates and the
+  yes or no question stay. "Find another spool" is under them; with no candidate, the picker
+  shows at once. It lists no spool that a tray holds now (a loaded row of the dialog's read, or
+  a link another question just made, `PrintPicker.tsx` `heldSpools`), and refuses one that a
+  tag or a code names. A spool it names replaces the candidate pick, and the button reads
+  "Link S-n". An archived spool is restored first; a link that fails after a restore says that
+  the spool is restored but not linked. A natively linked spool goes as `{spool_id: <id>}`, and
+  on Bambuddy's path as the spool's number.
+
+### The picker's styles and remembered choice (#8704)
+
+"Pick by hand" (`IdentifySpool.tsx` `HandWay`) draws its spools in one of three styles.
+
+- **List.** One row for each spool, with a radio button, or a checkbox in a tick list.
+- **Tiles.** A grid of swatch tiles (`identify/SpoolTiles.tsx`).
+- **Palette.** One short line for each spool under the search box, as the quick find draws its
+  rows (`identify/SpoolPalette.tsx`). The focus goes to the search box when the style opens.
+
+The style switch (`identify/StyleSwitch.tsx`) is a group of icon buttons at the end of the
+search row. A press on the chosen style keeps it. A style changes the look only: it names no
+spool. A tick list (`multiple`, as on an invoice line) offers List and Tiles only, because
+Palette is for a single pick. A caller's `pinned` suggestions keep their own look in every style.
+
+The picker remembers two things in the `spool_picker` settings row: the style, and the way in
+(`pick` or `scan`). `useSpoolPickerChoice` (`lib/spoolPickerChoice.ts`) reads the row once and
+shares it with every picker on the page. The choice follows the person to other screens and
+devices. A failed read leaves the picker on List and stores nothing until the page loads again. A failed write keeps the choice on this screen. Neither shows a message.
+
+- Each picker takes the remembered way once, when it opens or when the first read answers.
+  After that it follows only its own changes. A way change in one picker does not change
+  another picker.
+- A remembered scan way opens paused. No NFC scan and no camera start until the person presses
+  "Start scan" or the "Scan a label, barcode or tag" button. A
+  screen with several pickers does not listen in all of them.
+- The "Remember my picker choice" switch is on by default. When it is off, the row stores
+  `{style: "list", way: null, remember: false}`, and the picker stops writing. The style still
+  changes on this screen.
+- The switch is under the ways in, in the identify picker (`IdentifySpool`). A picker that shows
+  only the spool list (`HandWay` alone, as on the new-tag page and the Ledger) follows the
+  setting but has no switch. Settings, Remembered choices, forgets the row from any screen.
+
+Settings, Remembered choices, lists the row as "Spool picker" for "Every spool picker", with a
+value such as "Tiles, scan" or "Not remembered" (`pages/settings/RememberedChoicesPanel.tsx`).
+Its own forget and "Forget all" delete the row. The pickers open in this tab then go back to
+List, with no way, and do not write the old row back. With no row, the switch is on again.
+
+### The other spool choosers (#8756)
+
+Three more choosers use the shared "Pick by hand" list (`IdentifySpool.tsx` `HandWay`). Each
+keeps its own rules.
+
+- **Bind an unknown tag** (scan page, `scan/NewTag.tsx`). The ranked `TagCandidates` stay on
+  top with their reasons. "Pick by hand" is under "Bind to a spool" and replaces the old search
+  box. It has no scan or tag way, because the page itself reads the tag. A pick only selects the
+  spool (an arrow key picks too). The "Bind to S-n" button under the list posts `bind_spool_id`.
+  It is disabled while a bind runs. After a failed bind the alert names the spool, and the same
+  button tries again. The "This is spool #N" buttons on the ranked candidates stay as they are.
+- **An invoice line's "Fills existing spools"** (`purchasing/SpoolMatchPicker.tsx`). A dialog
+  holds "Pick by hand" in its tick mode (`multiple`): only the line's candidates show (`narrow`),
+  and at most the line's quantity can be ticked. A used-up spool shows under "Show archived" and
+  is never restored: it takes the line's cost and stays archived. Under the list, each ticked
+  spool says "S-n is used up. It takes the cost and stays archived." or "S-n: the line replaces
+  <cost>/kg." The chooser drops a ticked spool that
+  is no longer a candidate, and its button counts only candidates.
+- **The Ledger's spool filter** (`pages/filament/LedgerTab.tsx`). A Spool button opens "Pick by
+  hand" in a dialog, with "Show archived", because an archived spool has a ledger. A pick only
+  selects the spool. The "Show S-n's events" button puts `spool=<number>` in the URL and closes
+  the dialog. "Clear spool" removes it.
+
+`ScanField.tsx` (a task's spool field) already opens "Pick by hand" when a scan names no spool
+(#8787). The "From a spool" select in Settings, AMS slots is not changed here: the Printers page
+replaces that control (#8948).
 
 ### Weighing breakdown (#7682)
 
@@ -426,7 +625,8 @@ A dry box is a place of a dry-storage kind (`dry_storage` on the kind), with cap
 archived, and with no printer (#7167, `backend/scadbuddy/filament/dry_box.py` `BOX`). Capacity
 was only a number before; for a dry box it is now enforced. A box holds one spool. A move into
 a box that holds another spool is a 409 `box_full` naming it (`occupant_id`), and so are a
-bulk create and a bulk restore. A change that makes a place a box while it holds two spools or
+bulk create and a bulk restore (a bulk restore with `unplaced` takes the spool out of its old
+place instead, #8707). A change that makes a place a box while it holds two spools or
 more (its kind, its capacity or its kind's `dry_storage` flag) is a 422 `box_has_many`. A
 place of another kind, or with another capacity, keeps capacity as a number only. A box is a
 place, so its label is the place label, `L-<n>`; the row of every place on the Locations tab
@@ -508,7 +708,10 @@ a `url` record whose path ends `/x/<code>` (a printed label) or a `text` record 
 or `S-142`, or a `scadbuddy:spool:<id>` text (`next` `open_code`, with `resolved` in the
 `GET /codes/{code}` shape; `backend/scadbuddy/filament/tag_codes.py`); else it offers to bind
 the tag or make a spool from what the tag says (OpenSpool or OpenTag3D). A code that names no
-row is a new tag. An OpenSpool write holds the published keys of
+row is a new tag. For a Bambu MIFARE read that no spool holds, core also answers
+`candidates` (#8633): at most 10 unarchived spools the tag may belong to, ranked, each with its
+`reasons`. The "New tag" card lists them above "Create a spool", each with a "This is spool #N"
+button that binds the tag (`bind_spool_id`). An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,
@@ -523,12 +726,32 @@ the same tag as `7E7482BB00000100`, so ScadBuddy stores every 4-byte UID in the 
 2026-11-26), and a phone's scan of a Bambu spool opens it. A 4-byte tag that is not a Bambu
 tag (typed in, or another maker's) is stored and shown in that longer form too. The switch "Open what I scan at once" (remembered on the phone, localStorage
 `scadbuddy.scan.openAtOnce`) opens the thing's page on each such read, and the page then starts
-scanning by itself when it opens. "Write tag" on a spool backs the tag up first, writes the spool's
+scanning by itself when it opens. A read that names a spool or a place (a tag or a photo of a
+label) first asks `GET /tasks?code=<code>`. When an open task waits for that code, the page
+opens `/x/<code>`, which shows the task first; this does not need the switch (#8550,
+`frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
+acts as it did before.
+
+A new spool label's QR code holds the address of its code, `<label base>/x/S-<n>`, as a place
+label does, so a phone camera opens it (#8550, `labelSheet.ts` `spoolPayload`). The label base
+is the setting `filament_label_base_url`, else the https origin of `public_url`. With no label
+base, or when the settings cannot be read, the label keeps the old payload
+`scadbuddy:spool:<id>`, which holds no host. An address longer than 84 bytes also keeps the old
+payload. Every reader still takes the old payload: the scan page, the task screens, the swap
+wizard and the phone app. The address needs QR version 5 at level M (37 modules), so a module is
+0.535 mm in the 19.8 mm box, as on a place label; the old payload needs version 4 (0.6 mm). The
+labels file (`POST /filament/labels`, PDF and PNG) writes the same payload with the same label
+base and the same fallback (#8648, `labels.py` `spool_payload`).
+`test-fixtures/filament/spool-payload-vectors.json` holds the cases that both copies must pass. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
-the page can write back. An agent reads or writes a tag through an NFC job (`nfc_read`,
-`nfc_write`): the page shows the job and its records, and nothing runs until a person arms it
-and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
+the page can write back. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
+person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
+tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
+its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
+write there waits for a person's approval of core's pending action first, and the app backs the
+tag up and reads it back. With no such phone, the tool queues an NFC job: the page shows the job
+and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
 job is never cancelled or expired: it ends with the write's result (its read-back, or the
 page's error), or, when none comes within 10 minutes of the backup, `failed` with `result.code`
@@ -541,8 +764,10 @@ waits for either.
 phone page that moves spools by hand, one after the other (spec
 `docs/superpowers/specs/2026-11-27-swap-wizard-design.md`; plan
 `docs/superpowers/plans/2026-11-27-swap-wizard.md`). It asks two questions in turn: "Which
-spool?" and "Where does it go?". The person answers each one with a tag tap, a QR code (the
-camera, or a photo the server reads) or a pick by hand (`IdentifySpool`, `IdentifyPlace`).
+spool?" and "Where does it go?". The person answers each one with a scan or a pick by hand (`IdentifySpool`, `IdentifyPlace`):
+for the spool, the phone app, a typed code, the camera, an attached photo or a tag tap (see "The
+dialog's picker"); for the place, a tag tap, a QR code (the camera, or a photo the server reads)
+or a pick by hand.
 No step has a default answer. When both are named, "Move" sends one
 `POST /filament/spools/{id}/move`. A log under the steps lists each move of this visit.
 
@@ -579,9 +804,9 @@ No step has a default answer. When both are named, "Move" sends one
   saw. In the ScadBuddy app the read also carries the tag's blocks, so either side names it.
 - **The frame rule.** Web NFC and the camera run only on ScadBuddy's own origin, at the top
   level. Inside Bambuddy's frame the page offers "Open the swap page in its own tab"
-  (`openExternal`, a new tab) and keeps only the typed code, the photo and the pick by hand.
-  Without Web NFC (iOS, a desktop browser) it says "Tags need Chrome on Android or the
-  ScadBuddy app." and keeps the QR code and the pick by hand.
+  (`openExternal`, a new tab) and keeps only the typed code, the photo, the phone app and the
+  pick by hand. Without Web NFC (iOS, a desktop browser) it says "Tags need Chrome on Android or
+  the ScadBuddy app." and keeps the scan way (the phone app taps tags there) and the pick by hand.
 
 ### Properties (#7026)
 
@@ -648,6 +873,15 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   (`frontend/src/components/entities/KindKeysForm.tsx`, #7656); an item's are its item kind's,
   on `/inventory/kinds`. A list value has one field per item. A rename or an add onto a key the entity
   already has asks first, since it replaces that key's value.
+- Scan into a search box (#9030): the Filament tabs' search box, the quick find ("Find
+  filament", Ctrl+K) and the code box of `/x/<code>` each have the shared Scan button
+  (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). The
+  paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
+  reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
+  the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
+  and the quick find and the code box open it. A tag with no text record is looked up with
+  `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
+  the shared spool picker shows it).
 - Search: the Spools and Types tabs' search also matches property values, beside the hex
   match on a spool's tag UID and tray UUID (#7151)
   (`frontend/src/lib/filamentSearch.ts` `propertyTexts`, loaded by
@@ -677,7 +911,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   - `frontend/src/pages/filament/FilamentPage.tsx:45`, `SpoolPage.tsx:418`;
   - `frontend/src/components/filament/`;
   - Settings → Printing → Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
-  - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:361`);
+  - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
   - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);
@@ -795,7 +1029,9 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   and kinds with `?kinds=` (#7169). A saved spool type's page has a "Print label" link that opens
   it with that type chosen. The printer labels first make the place of each AMS unit,
   slot and external holder the printer's latest report lists; a printer with no such report is
-  named on the page. Spool labels keep `scadbuddy:spool:<id>`. A place links to its own page,
+  named on the page. A spool label from the browser's sheet or from the labels file
+  (`POST /filament/labels`, PDF or PNG) holds `<base>/x/S-<n>`, or `scadbuddy:spool:<id>` with no
+  label base or a longer address (#8550, #8648). A place links to its own page,
   `/filament/locations/<id>`. `POST /api/v1/filament/labels` also takes `type_ids`, `item_ids`
   and `kind_ids` (#7169), after the spools and places. A spool type's, an item's and a kind's
   label is the place label's shape: its code (`T-<n>`, `I-<n>`, `K-<n>`), its name and the QR
@@ -952,7 +1188,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   that report is not caught by ScadBuddy's guard (`backend/scadbuddy/printers/ams_slots.py`
   `guard`), whose refusals are its own 409 codes (`printer_busy`, `ams_busy`, `no_slot`,
   `printer_offline` and the rest above).
-- Unknown spools (#7143): the Go resolve route is not built yet (above). A print started in
+- Unknown spools (#7143): a print started in
   Bambuddy, or on the printer itself, is not blocked: only ScadBuddy's own prints check. A tray
   of the external holder (D2) gets no row, so it never blocks a print. A row whose unit the
   report no longer shows stays until that unit returns; deleting or merging the printer drops it.

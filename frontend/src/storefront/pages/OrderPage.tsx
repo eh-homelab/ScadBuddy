@@ -13,6 +13,7 @@ import {
   type CustomerPayment,
   type CustomerRevision,
   type OrderReader,
+  type PayReturn,
 } from '../api/client'
 import type { PreviewJob } from '../../components/Preview'
 
@@ -47,7 +48,10 @@ const NO_ACCOUNT_ORDER = 'We cannot open this order. Sign in to your account aga
 export function OrderPage() {
   const location = useLocation()
   const token = location.hash.replace(/^#/, '')
-  const orderId = new URLSearchParams(location.search).get('order') ?? ''
+  const search = new URLSearchParams(location.search)
+  const orderId = search.get('order') ?? ''
+  /** #8676: PayPal sends the payer back to `/o?token=<its order id>&PayerID=…`. */
+  const providerOrder = search.get('token') ?? ''
   const who = useMemo<OrderReader | null>(
     () => (token ? { token } : orderId ? { order_id: orderId } : null),
     [token, orderId],
@@ -102,6 +106,8 @@ export function OrderPage() {
       setBusy(false)
     }
   }
+
+  if (who === null && providerOrder) return <PaymentReturn providerOrder={providerOrder} />
 
   if (who === null) {
     return (
@@ -458,5 +464,93 @@ function Cancel({ busy, cancel }: { busy: boolean; cancel: (reason: string) => P
         </button>
       </div>
     </form>
+  )
+}
+
+/** What the return page says for each status of the request, as the shop answered it. */
+function returnText(read: PayReturn): { lead: string; hint: string | null; again: boolean } {
+  const amount = formatMoney(read.amount_minor, read.currency, read.minor_exponent)
+  switch (read.status) {
+    case 'paid':
+      return { lead: `Thank you. Your payment of ${amount} for order ${read.order_number} is received.`, hint: null, again: false }
+    case 'pending':
+      return {
+        lead: `Your payment of ${amount} for order ${read.order_number} is being processed.`,
+        hint: 'This usually takes a minute. The shop also mails you when it is received.',
+        again: true,
+      }
+    case 'open':
+    case 'failed':
+      return {
+        lead: `The shop has not received your payment of ${amount} for order ${read.order_number} yet.`,
+        hint: 'If you paid, check again in a minute.',
+        again: true,
+      }
+    default:
+      return { lead: `This payment request for order ${read.order_number} is closed.`, hint: null, again: false }
+  }
+}
+
+/**
+ * `/o?token=<provider order>` (#8676): the payer is back from PayPal. The shop reads the
+ * provider's order and captures an approval it holds, then answers the request's status:
+ * "received" comes only from that answer, never from the return itself (spec §7).
+ */
+function PaymentReturn({ providerOrder }: { providerOrder: string }) {
+  const [read, setRead] = useState<PayReturn | null>()
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const latest = useRef(0)
+
+  const check = useCallback(async () => {
+    const mine = ++latest.current
+    setBusy(true)
+    setError(null)
+    try {
+      const answer = await store.payReturn(providerOrder)
+      if (mine === latest.current) setRead(answer)
+    } catch (caught) {
+      if (mine !== latest.current) return
+      if (caught instanceof StoreError && caught.status === 404) setRead(null)
+      else setError(errorText(caught))
+    } finally {
+      if (mine === latest.current) setBusy(false)
+    }
+  }, [providerOrder])
+
+  useEffect(() => {
+    void check()
+  }, [check])
+
+  const text = read ? returnText(read) : null
+  return (
+    <section>
+      <h1 className="sf-h1">{read ? `Order ${read.order_number}` : 'Your payment'}</h1>
+      {error && (
+        <p className="sf-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="sf-panel">
+        {read === undefined && !error && <p className="sf-hint">Checking your payment…</p>}
+        {read === null && <p className="sf-lead">{NO_LINK}</p>}
+        {text && (
+          <p className="sf-lead" role="status">
+            {text.lead}
+          </p>
+        )}
+        {text?.hint && <p className="sf-hint">{text.hint}</p>}
+        {(text?.again || error) && (
+          <button type="button" className="sf-button" disabled={busy} onClick={() => void check()}>
+            Check again
+          </button>
+        )}
+        {read !== undefined && (
+          <p className="sf-hint">
+            Follow your order from the link in your mail, or see <Link to="/account">Your orders</Link>.
+          </p>
+        )}
+      </div>
+    </section>
   )
 }

@@ -153,3 +153,18 @@ class CapturingProvider(PaymentProvider, Protocol):
         ``failed`` one. Otherwise a `CaptureState`. Never raises for a failed call: one
         that cannot be told is ``unknown``."""
         ...
+
+    async def read_approval(
+        self, credential: Credential, provider_ref: str
+    ) -> ProviderEvent | None:
+        """#8676: the payer's approval of ``provider_ref`` when the provider holds one that
+        is not captured, as an ``approved`` event keyed by that approval, so a read made
+        again is a replay and a new approval after a decline is a new event. None when the
+        order is not approved, already captured, voided or unknown, or is not one
+        ScadBuddy made. ``ProviderUnavailableError`` when the provider did not answer."""
+        ...
+
+    async def registered_webhook_url(self, credential: Credential) -> str | None:
+        """#8676: the URL the provider sends this account's webhooks to, as the provider
+        holds it for the stored webhook. ``ProviderError`` when it cannot be read."""
+        ...

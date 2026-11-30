@@ -33,11 +33,13 @@ from scadbuddy.bambuddy.uploads import LibraryCopy, SlicedCopy
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
+from scadbuddy.library import output_operations
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.operations.blob_claims import UPLOAD_KEY_PREFIX, sweep_upload_blobs, upload_key
 from scadbuddy.operations.claims import ClaimStore
 from scadbuddy.operations.component import OPERATIONS
+from scadbuddy.print_library import filing
 from scadbuddy.print_library.component import PRINT_LIBRARY
 from scadbuddy.print_library.ids import is_native_id
 from scadbuddy.print_library.native import NativeLibrary
@@ -1589,6 +1591,36 @@ def test_generate_files_into_a_native_folder_with_no_bambuddy(
     assert row is not None and row.filed is False
     assert again.status_code == 200, again.text
     assert again.json() == {**body, "created": False}
+
+
+@pytest.mark.requires_git
+def test_a_native_filing_that_failed_after_its_upload_files_one_copy(
+    native_client: TestClient, widget: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8473: the attempt after one that put the copy in the folder and then failed (its
+    answer lost) finds that copy and uploads no second."""
+    folder = mkdir(native_client, "Gifts")["id"]
+    saved = _save(native_client, widget, "First").json()
+    put = filing.put_saved_in_folder
+    calls = 0
+
+    async def put_then_lost(*args: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        filed = await put(*args)
+        if calls == 1:
+            raise RuntimeError("the worker stopped after the upload")
+        return filed
+
+    monkeypatch.setattr(output_operations, "put_saved_in_folder", put_then_lost)
+    filed = _file_into(native_client, saved["id"], folder_id=folder)
+
+    assert filed.status_code == 200, filed.text
+    assert calls == 2
+    files = native_client.get("/api/v1/print/library", params={"folder_id": folder}).json()["files"]
+    assert [(f["id"], f["output_id"]) for f in files] == [
+        (filed.json()["library_file_id"], saved["id"])
+    ]
 
 
 @pytest.mark.requires_git

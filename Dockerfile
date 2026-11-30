@@ -505,7 +505,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 # own code keeps the recipe, so the cook layer comes from the cache and only the
 # workspace crates compile. A change to a Cargo.toml or Cargo.lock cooks again.
 # build-image.yml keeps these layers in a GHCR registry cache at mode=max.
-FROM rust:1.100.0-bookworm@sha256:ade39a710ef85f3506cffcfec3e8a24ba090badef1dff2fb798f71d878833fea AS slicer-chef
+FROM rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94 AS slicer-chef
 
 # hadolint ignore=DL3008
 RUN apt-get update \
@@ -1344,6 +1344,9 @@ COPY tools/go/core/internal/bus/testdata/history /app/tools/go/core/internal/bus
 COPY tools/go/core/internal/inventory/activities/testdata /app/tools/go/core/internal/inventory/activities/testdata
 COPY tools/go/core/internal/inventory/store/testdata /app/tools/go/core/internal/inventory/store/testdata
 COPY tools/go/core/internal/publish/testdata /app/tools/go/core/internal/publish/testdata
+# The invoice money cases Go checks itself against, which
+# tests/filament/test_invoice_money.py `test_write_go_cases` checks against Python (#9006).
+COPY tools/go/core/internal/inventory/money/testdata /app/tools/go/core/internal/inventory/money/testdata
 
 # The fakes the tests load from the repo layout (fake_lan.py's PRINTER_PY,
 # test_bambuddy_recorder.py's RECORDER_PY, test_e2e_seed_trays.py's seed.sh), beside

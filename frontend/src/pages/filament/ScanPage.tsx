@@ -15,8 +15,9 @@ import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraPro
 import { ScanCode } from '../../components/filament/scan/ScanCode'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
+import { waitedCode, waitingTaskPath } from '../../lib/waitingTask'
 import { takeMifare } from '../../lib/nativeMifare'
-import { chipFields, NfcSession, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
+import { chipFields, NfcSession, nfcRefusal, nfcSupport, type Reading, type TagInfo, type WireRecord } from '../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
@@ -63,12 +64,6 @@ function writeOpenAtOnce(on: boolean) {
   }
 }
 
-function scanRefusal(cause: unknown): string {
-  if (cause instanceof DOMException && cause.name === 'NotAllowedError') return "Allow NFC for this site in Chrome's settings, then tap Scan again."
-  if (cause instanceof DOMException && cause.name === 'NotSupportedError') return 'This phone has no NFC reader, or NFC is off. Turn NFC on in the phone’s settings, then tap Scan again.'
-  return `NFC could not start${cause instanceof Error && cause.message ? `: ${cause.message}` : ''}. Tap Scan again.`
-}
-
 /**
  * #7273 — the phone page (spec 2026-11-23-web-nfc-tags-design.md, screens 1 to 4). One Web NFC
  * scan runs from the first "Scan" until the page goes; each tap is posted to `POST /tags/reads`
@@ -83,7 +78,10 @@ export function ScanPage() {
   const [support] = useState(nfcSupport)
   // The scan toggle sits in the title row, which stays at the top, so it never covers the reads.
   const [toggleSlot, setToggleSlot] = useState<HTMLElement | null>(null)
+  // The shell's <main> clips overflow, so the page scrolls itself, as every page does; the sticky
+  // title row sticks to the top of this pane.
   return (
+    <div data-testid="scan-page" className="h-full overflow-y-auto">
     <div className="mx-auto flex min-h-full w-full max-w-md min-w-0 flex-col gap-5 px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-[13px]">
       {/* A child of the page column itself, so it stays at the top for the whole page. */}
       <div className="sticky top-0 z-10 -mx-4 -mb-4 flex min-h-11 items-center justify-between gap-3 bg-background/95 px-4 py-1.5 backdrop-blur supports-[backdrop-filter]:bg-background/80">
@@ -98,6 +96,7 @@ export function ScanPage() {
         <ScanCode />
         {support === 'ok' ? <Scanner toggleSlot={toggleSlot} /> : <Unsupported embedded={support === 'embedded'} />}
       </ScanCameraProvider>
+    </div>
     </div>
   )
 }
@@ -205,11 +204,16 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
           setError(null)
           // The read's number makes each announcement new: a live region says nothing when its text stays the same.
           setAnnouncement(`${announcementOf(reading.uid, result)} (read ${key})`)
+          // #8550: a task that waits for the spool or place comes first, at `/x/<code>`. Only the
+          // newest read navigates: an older read's check that answers late is dropped.
           const target = openAtOnceRef.current ? targetOf(result) : null
-          if (target) {
+          const code = result.spool ? `S-${result.spool.number}` : waitedCode(result.resolved)
+          void (code ? waitingTaskPath(code) : Promise.resolve(null)).then((task) => {
+            const to = task ?? target
+            if (!alive || navigated || !to || key !== nextKey.current) return
             navigated = true
-            void navigateRef.current(target)
-          }
+            void navigateRef.current(to)
+          })
         },
         (cause: unknown) => {
           if (alive) setError(`ScadBuddy could not look up the tag: ${cause instanceof ApiError ? cause.detail : 'try the tag again'}.`)
@@ -232,7 +236,7 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
     try {
       await session.start()
     } catch (cause) {
-      setError(scanRefusal(cause))
+      setError(nfcRefusal(cause))
     } finally {
       setStarting(false)
     }

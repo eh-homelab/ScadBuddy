@@ -56,9 +56,13 @@ fi
 [[ "$interval" =~ ^[1-9][0-9]*$ ]] || interval=30
 
 # Shows one wait reason (or none) on the queue, clearing the others, so a reason that
-# no longer applies does not stay next to the current one.
+# no longer applies does not stay next to the current one. A paused printer is `other`,
+# never `paused`: cupsd stops a queue when `paused` is added and starts it when it is
+# removed (scheduler/printers.c cupsdSetPrinterReasons,
+# https://github.com/OpenPrinting/cups/blob/2.4.x/scheduler/printers.c), so `paused`
+# would stop the queue on a printer pause and undo an admin's Pause Printer.
 reason() {
-  echo "STATE: -connecting-to-device,cover-open,media-empty,paused,media-needed" >&2
+  echo "STATE: -connecting-to-device,cover-open,media-empty,other,media-needed" >&2
   [ -n "${1:-}" ] && echo "STATE: +$1" >&2
   return 0
 }
@@ -101,7 +105,7 @@ ready() {
     return 1
   fi
   if [ "${f1[2]}" = 1 ]; then
-    reason paused
+    reason other
     echo "INFO: The printer is paused. Press Feed or Pause on it. Waiting." >&2
     return 1
   fi

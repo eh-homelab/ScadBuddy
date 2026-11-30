@@ -1,6 +1,7 @@
 package devices
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -396,6 +397,69 @@ func TestWriteTooLargeToApproveRefused(t *testing.T) {
 		`{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"`+text+`"}]}}`), 202)
 }
 
+// A call goes to its device in one device.call_requested event, which bus.Publish would drop
+// past bus.PayloadMax. So args that would not fit in it are refused with 422 before a call
+// is made, never accepted with a 202 the device then never hears.
+func TestCallArgsMustFitTheEvent(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	sock := h.pods[0].device(d)
+	write := func(text string) answer {
+		return h.do("POST", "/api/v1/devices/"+d.id+"/calls", me,
+			`{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"`+text+`"}]}}`)
+	}
+	for name, text := range map[string]string{
+		"args near the body's limit": strings.Repeat("x", 3900),
+		// The parsed form is what is sent. Go's encoding/json writes each '<' as a six-byte
+		// escape (a backslash, then u003c), so 700 bytes posted are 4200 sent.
+		"args that grow when parsed": strings.Repeat("<", 700),
+	} {
+		got := write(text)
+		expectStatus(t, got, 422)
+		if got.body["reason"] != "args_too_large" {
+			t.Errorf("%s: %s", name, got.raw)
+		}
+	}
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_requested'`), 0)
+	// The largest that fits reaches the device whole.
+	got := write(strings.Repeat("x", 3000))
+	expectStatus(t, got, 202)
+	sent := requestedOn(t, sock, got.body["call_id"].(string))["args"].(map[string]any)
+	expect(t, sent["records"].([]any)[0].(map[string]any)["text"], any(strings.Repeat("x", 3000)))
+}
+
+// A posted event's data is at most 1 KiB, which keeps the whole event under bus.PayloadMax:
+// the largest data a device may post is logged whole, never dropped by bus.Publish.
+func TestEventDataCapFitsTheEvent(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	call := h.start(me, d, `{"method":"nfc.read"}`)
+	data := func(n int) string {
+		// {"a":"…","b":"…"} with n bytes in all: two keys, and text that is not ASCII. "a"
+		// holds 100 U+2028 LINE SEPARATOR runes, 3 bytes each in UTF-8.
+		head := `{"a":"` + strings.Repeat(string(rune(0x2028)), 100) + `","b":"`
+		return head + strings.Repeat("y", n-len(head)-2) + `"}`
+	}
+	expect(t, len(data(eventDataMax)), eventDataMax)
+	expectStatus(t, h.post(d, call, "events", `{"events":[{"kind":"tag_found","data":`+data(eventDataMax+1)+`}]}`), 422)
+	expectStatus(t, h.post(d, call, "events", `{"events":[{"kind":"tag_found","data":`+data(eventDataMax)+`},
+		{"kind":"tag_progress","data":`+data(eventDataMax)+`}]}`), 204)
+	v := h.view(me, call)
+	expect(t, strings.Join(kinds(v), ","), "device.call_requested,device.tag_found,device.tag_progress")
+	var want map[string]any
+	if err := json.Unmarshal([]byte(data(eventDataMax)), &want); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range v.body["events"].([]any)[1:] {
+		got := e.(map[string]any)["data"].(map[string]any)
+		expect(t, got["a"], want["a"])
+		expect(t, got["b"], want["b"])
+	}
+}
+
 // An approval shows a URI's scheme and host in full, the host in punycode, and cuts only
 // the rest.
 func TestAnApprovalShowsTheHostInPunycode(t *testing.T) {
@@ -409,4 +473,161 @@ func TestAnApprovalShowsTheHostInPunycode(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, shown, `nfc.write on "Pixel": 1 record; 1. url "https://xn--bcher-kva.example:8443/`+strings.Repeat("p", 79)+`…"`)
+}
+
+// A call goes only to a phone in front: one only listening behind is 409 offline.
+func TestAPhoneBehindIsNotOnlineForCalls(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	h.clock.add(2 * time.Minute)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":false}`), 204)
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+	expectStatus(t, got, 409)
+	expect(t, got.body["error"], any("offline"))
+	if online, _ := h.store.Online(context.Background(), d.id); online {
+		t.Fatal("a phone behind is online for calls")
+	}
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	got = h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+	if got.status != 200 && got.status != 202 {
+		t.Fatalf("a call to a phone in front: %d %s", got.status, got.raw)
+	}
+}
+
+// #8772: the list's callable is the call route's verdict. A phone listening behind is online
+// but not callable, a phone in front is both, and a phone with no request in OnlineWindow is
+// neither. Each case calls the device and checks the 409 against callable.
+func TestTheListSaysWhetherACallGoesThrough(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	verdict := func(name string, online, callable bool) {
+		t.Helper()
+		row := h.do("GET", "/api/v1/devices", "", "").body["devices"].([]any)[0].(map[string]any)
+		expect(t, row["online"], any(online))
+		expect(t, row["callable"], any(callable))
+		got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", "", `{"method":"nfc.read"}`)
+		if refused := got.status == 409; refused == callable {
+			t.Fatalf("%s: callable %v, but the call answered %d %s", name, callable, got.status, got.raw)
+		}
+	}
+	h.clock.add(2 * time.Minute)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":false}`), 204)
+	verdict("socket up, app behind", true, false)
+	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, `{"foreground":true}`), 204)
+	verdict("app in front", true, true)
+	h.clock.add(2 * time.Minute)
+	verdict("no socket", false, false)
+}
+
+// Args under the table's 4 KiB whose device.call_requested event is over the bus's
+// PayloadMax are refused: bus.Publish would drop the event, and the call would be lost.
+func TestCallArgsTooLargeForTheBus(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	args := `{"records":[{"recordType":"text","text":"` + strings.Repeat("z", 3990) + `"}]}`
+	if len(args) >= argsMax {
+		t.Fatalf("the args are %d bytes, want under %d", len(args), argsMax)
+	}
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", me, `{"method":"nfc.write","args":`+args+`}`)
+	expectStatus(t, got, 422)
+	expect(t, got.body["reason"], any("args_too_large"))
+	expect(t, h.count(`SELECT count(*) FROM device_calls`), 0)
+	// The check comes before the publish: no event of the call was logged.
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_requested'`), 0)
+}
+
+// An event's data is at most eventDataMax bytes, so a posted event always fits the bus. A
+// request with one larger event logs none of its events.
+func TestEventDataTooLarge(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	call := h.start("", d, `{"method":"nfc.read"}`)
+	big := `{"uid":"` + strings.Repeat("A", eventDataMax) + `"}`
+	expectStatus(t, h.post(d, call, "events", `{"events":[{"kind":"tag_progress","data":{"read":1,"of":2}},
+		{"kind":"tag_found","data":`+big+`}]}`), 422)
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind LIKE 'device.%' AND kind <> 'device.call_requested'`), 0)
+}
+
+// The caller cancels its open call (#9097): the call ends cancelled, the device's topic gets
+// device.call_failed so the app closes its call screen, and a late result is refused. A second
+// cancel answers the ended call as it is.
+func TestCancelEndsTheCallForItsCaller(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	sock := h.pods[0].device(d)
+	call := h.start(me, d, `{"method":"nfc.read","timeout_s":60}`)
+	requestedOn(t, sock, call)
+	cancel := func(who string) answer { return h.do("POST", "/api/v1/devices/calls/"+call+"/cancel", who, "") }
+	// Another person, or the assistant, did not make the call: it is not there for them.
+	expectStatus(t, cancel(h.person("user:i#you")), 404)
+	expectStatus(t, cancel(h.assistant("user:i#me")), 404)
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE outcome IS NULL`), 1)
+
+	got := cancel(me)
+	expectStatus(t, got, 200)
+	expect(t, outcome(got), any("cancelled"))
+	f := sock.frame()
+	expect(t, f["kind"], any("device.call_failed"))
+	data := f["data"].(map[string]any)
+	expect(t, data["call"], any(call))
+	expect(t, data["outcome"], any("cancelled"))
+	expect(t, data["error"], any("the caller cancelled the call"))
+	expect(t, kinds(got)[len(kinds(got))-1], "device.call_failed")
+	expectStatus(t, h.post(d, call, "result", `{"outcome":"error"}`), 409)
+
+	again := cancel(me)
+	expectStatus(t, again, 200)
+	expect(t, outcome(again), any("cancelled"))
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_failed' AND payload ->> 'call' = $1`, call), 1)
+}
+
+// A call that ended before the cancel keeps its outcome; one past its deadline ends as the
+// deadline says, not cancelled.
+func TestCancelLeavesAnEndedCall(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	done := h.start("", d, `{"method":"nfc.read"}`)
+	expectStatus(t, h.post(d, done, "result", `{"outcome":"error"}`), 204)
+	got := h.do("POST", "/api/v1/devices/calls/"+done+"/cancel", "", "")
+	expectStatus(t, got, 200)
+	expect(t, outcome(got), any("error"))
+
+	late := h.start("", d, `{"method":"nfc.read","timeout_s":5}`)
+	h.clock.add(6 * time.Second)
+	got = h.do("POST", "/api/v1/devices/calls/"+late+"/cancel", "", "")
+	expectStatus(t, got, 200)
+	expect(t, outcome(got), any("timeout"))
+	expectStatus(t, h.do("POST", "/api/v1/devices/calls/00000000-0000-4000-8000-000000000000/cancel", "", ""), 404)
+}
+
+// An assistant cancels the nfc.write it made while the call waits for its approval: the
+// approval leaves the pending actions, and nothing is sent. A delegate service names the
+// person it made the call for, as in the confirm.
+func TestCancelTakesTheApprovalAway(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	bot := h.assistant("user:i#me")
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", bot,
+		`{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"PLA"}]}}`)
+	expectStatus(t, got, 202)
+	call := got.body["call_id"].(string)
+	// The person did not make it: the assistant did, for them.
+	expectStatus(t, h.do("POST", "/api/v1/devices/calls/"+call+"/cancel", me, ""), 404)
+	c := h.do("POST", "/api/v1/devices/calls/"+call+"/cancel", bot, "")
+	expectStatus(t, c, 200)
+	expect(t, outcome(c), any("cancelled"))
+	expect(t, h.count(`SELECT count(*) FROM ai_approvals WHERE decision = 'cancelled' AND decided_at IS NOT NULL`), 1)
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_requested' AND payload ->> 'call' = $1`, call), 0)
+
+	agent := h.service("agent", "api")
+	got = h.do("POST", "/api/v1/devices/"+d.id+"/calls", agent, `{"method":"nfc.read","on_behalf_of":"user:i#me"}`)
+	expectStatus(t, got, 202)
+	byAgent := got.body["call_id"].(string)
+	expectStatus(t, h.do("POST", "/api/v1/devices/calls/"+byAgent+"/cancel", agent, `{"on_behalf_of":"user:i#you"}`), 404)
+	c = h.do("POST", "/api/v1/devices/calls/"+byAgent+"/cancel", agent, `{"on_behalf_of":"user:i#me"}`)
+	expectStatus(t, c, 200)
+	expect(t, outcome(c), any("cancelled"))
 }

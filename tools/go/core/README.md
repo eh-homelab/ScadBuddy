@@ -15,10 +15,11 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
+| `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES` | `devices` | The task queue of core's devices worker, which runs the device calls' retention when the area `devices` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set ("Retention (#8251)") |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_LIBRARY` | `library` | Python's own variable (`core/settings.py` `temporal_task_queue_library`): the queue the preset writes' activities run on |
 | `SCADBUDDY_ORDERS_CURRENCY` | `USD` | The shop's currency when the setting `orders_currency` has no row (a lot's cost is in it) |
 
@@ -87,8 +88,9 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `audit` | `POST` `/audit/record`, `…/list`, `…/prune` |
 | `order-costs` | `POST /orders/{id}/assistant-cost`: the cost entry, its `order_events` row and, after the commit, `order.changed` and `order_item.changed`. It reads `pricing_usd_rate` and `orders_currency` from `settings`, else `SCADBUDDY_PRICING_USD_RATE` and `SCADBUDDY_ORDERS_CURRENCY` from core's own environment, else `1` and `USD`, so core needs the API's values of those two |
 | `unknown-trays:read` | `GET /api/v1/filament/unknown-trays` (public, caller `api`), and the print worker's `GET …/crud/print/filament/printers/{printer_id}/unknown-trays` (caller `print`) |
-| `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` (public). Go writes no spool here (#7143). The resolve route (`POST …/{id}/resolve`, which would start Python's activity `filament_resolve_unknown_tray` on queue `library`) is not built yet: it waits for `internal/temporalx`, so a resolve gets a 404 |
+| `unknown-trays` | those, and `POST /api/v1/filament/unknown-trays/{id}/dismiss` and `POST …/{id}/resolve` (public). Go writes no spool here (#7143): the resolve runs Python's activity `filament_resolve_unknown_tray` on queue `library` ("The unknown-tray resolve") |
 | `filament-presets` † | Public, class `api`: `GET /api/v1/filament/presets` (`?source=`, `?type_id=`), `GET …/presets/{preset_id}` and `GET …/presets/{preset_id}/diff` (`?from_version=`, `?to_version=`); the writes `POST …/presets/{preset_id}/copy`, `PATCH …/presets/{preset_id}` and `POST …/presets/{preset_id}/mirror`, each a Python activity on queue `library` ("The preset writes"). `POST …/presets/bambuddy-import` stays Python's. Go writes no preset row (#7204) |
+| `relay-lease` | Caller `camera-relay` (`callerPackages`): `POST /api/v1/internal/crud/camera-relay/lease` `{holder, address, action}` (`internal/camerarelay`, #8717): the camera relays' one lease, table `camera_relay_leases`, 20 s from the database's clock. `acquire` takes it when it is free, expired or the holder's (so it also renews); `release` deletes the holder's. The answer is `{held, holder, address, expires_at}`. Python has no handler for it |
 
 The `unknown-trays` public routes use `internal/auth` (see "Public routes"). Their CRUD route is caller `print`'s, so it has its own `case` in `newRouter` (areaPackages mounts on caller `agent`).
 
@@ -133,8 +135,8 @@ P22) run Python's activities `filament_preset_copy`, `filament_preset_edit` and
 `filament_preset_mirror_again` (`filament/preset_writes.py`) on the queue `library`, which the
 API process serves. Go writes no row.
 
-- Each write is one run of core's workflow `FilamentPresetWrite`
-  (`internal/filamentpresets/temporal.go`), on the queue
+- Each write is one run of core's workflow `LibraryRun` (`internal/libraryrun`, #8489; it was
+  `FilamentPresetWrite` until then), on the queue
   `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS`. Core's own worker runs it. Its one step is
   the activity, with one JSON object as its argument, and one attempt. The mirror bound is
   30 s for copy and edit and 60 s for a send again. The activity's start-to-close is that
@@ -171,10 +173,51 @@ API process serves. Go writes no row.
 - Without `SCADBUDDY_TEMPORAL_ADDRESS` core still starts with the area, the reads serve, no
   worker runs, and each write answers 503 `writes_not_configured`.
 - The `library` worker is versioned (deployment `scadbuddy-library`). Core's workflow is not,
-  so its activity task carries no version. We expect Temporal to give it to the queue's current
-  version: the API build that made itself current at its start
-  (`main._make_library_current`). This is not measured yet. The plan's B6 Step 4 checks it on
-  prod after the deploy, with one copy and one send again.
+  so its activity task carries no version. Temporal gives it to the queue's current version: the
+  API build that made itself current at its start (`main._make_library_current`). Measured on
+  prod on 2026-11-28 (#8428): one copy and one send again, with core and the API on build
+  `758cdcdbe`. The history's `ACTIVITY_TASK_STARTED` events name worker build id `758cdcdbe…`
+  for both activities (read through the Temporal UI's `/history` API).
+
+## The unknown-tray resolve
+
+`POST /api/v1/filament/unknown-trays/{id}/resolve` (#8489; plan
+`docs/superpowers/plans/2026-11-23-unknown-spool-flow.md` Task 3B, rulings G5, G6, U1 to U4)
+runs Python's activity `filament_resolve_unknown_tray` (`filament/unknown_resolve.py`) on the
+queue `library`. Go writes no spool: the activity links the spool, books its first weight and
+deletes the tray's row in one transaction.
+
+- It is one run of `LibraryRun` on core's own worker, as a preset write is. The activity's
+  start-to-close is 30 s, with one attempt. The route waits that plus 10 s, then answers 503
+  `resolve_pending`. A timeout of the activity, or a start that Temporal refuses, is
+  `resolve_pending` too.
+- Go checks the body before the start: `{spool_id?: uuid, code?: string, reading_g?: number,
+  net_weight_g?: number, seen_at: string}`. Exactly one of `spool_id` and `code`, exactly one of
+  `reading_g` (the scale's reading of the whole spool, #8760) and `net_weight_g` (the filament
+  left), above 0 and at most 100000, `seen_at` an RFC 3339 time with a zone, and no other field. Anything else is
+  422 `invalid_input`, and nothing starts. A path id that is no UUID is 409 `tray_changed`.
+  The activity gets `{tray_id, spool_id, code, net_weight_g, reading_g, seen_at, actor}` (the
+  weight not sent is null). It takes the spool's effective empty weight off `reading_g`; a spool
+  with none is 422 `no_empty_weight`, and a reading under it 422 `reading_below_empty`. `seen_at` as
+  sent and `actor` from the caller (as a preset write's).
+- The run's id is `unknown-tray-resolve-` and the SHA-256 of the actor, the tray id and that
+  input. `USE_EXISTING` and `ALLOW_DUPLICATE`, so two equal sends join one run, and another
+  body runs apart: the activity's `seen_at` check and the tray's lock then refuse the second
+  with `tray_changed`.
+- An activity failure's `type` is the problem's `code`: 409 `tray_changed`, `spool_archived`,
+  `no_ams_kind` and `tag_clash` (its detail is the activity's message); 404 `code_unknown` and
+  `spool_missing`; 422 `no_empty_weight` and `reading_below_empty`. Any other type is a 500
+  with no message.
+- Roll out the API before core, or with it. The API's `filament_resolve_unknown_tray` activity
+  takes `reading_g` since #8760. An older activity refuses core's body with `net_weight_g: null`
+  (a 500 with no message).
+- It answers 200 `{id, number, code, location_id}`, the spool the tray holds now (G6).
+- Without `SCADBUDDY_TEMPORAL_ADDRESS` the list and dismiss serve, and a resolve answers 503
+  `writes_not_configured`. Area `unknown-trays:read` does not serve the resolve.
+
+Core runs the one `LibraryRun` worker when `SCADBUDDY_TEMPORAL_ADDRESS` is set and
+`SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays`. Its queue is still
+`SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` (default `filament-presets`).
 
 Area `fleet` (`internal/fleet`) is caller `fleet`'s (scope `crud.fleet`), under
 `/api/v1/internal/crud/fleet`: `POST /agents/{session_id}/touch`, `GET /agents`, `PUT` and
@@ -189,7 +232,11 @@ the messages returned. A text over 16 MiB is a 422 whose detail names the limit 
 `text-too-long`). A cursor `PUT` only moves it back: a `seq` past the cursor is a 422
 (reason `seq-ahead`). A channel's name follows fleetchat's rule (#8149,
 `tools/go/fleetchat/README.md`), as does the `fleet_channels` CHECK; a join that would make a channel with a name valid
-only under the rule before it is a 422 (reason `legacy-channel-name`). Its `GET /changes` is
+only under the rule before it is a 422 (reason `legacy-channel-name`). A bad `{name}` is a 422
+whose message names the reference and DNS rules, word for word fleetchat's `ErrBadChannel`.
+The join checks an old-style name in its own transaction, so fleetchat's `Service.Join` lists
+no channels: sbfleet maps the 422 `legacy-channel-name` to `fleetchat.ErrBadChannel`. A `POST /messages` whose `agent` is all hex digits but no handle is a 422
+(the handle's check), not a 404. Its `GET /changes` is
 area `changes` (below).
 
 ## The event stream (#7768)
@@ -204,7 +251,7 @@ back after a drop, every subscriber gets a gap. Two areas read it; each is off u
 | Area | What |
 |---|---|
 | `changes` | `GET /api/v1/internal/crud/<caller>/changes` for the callers `agent`, `fleet`, `camera` and `camera-relay`, as `agent_changes/hub.py` serves them: the same frames (`change`, `ready`, `reconnected`, the keepalive every 15 s), the `Last-Event-ID` replay (at most 1000 events, else `resync`), the gap's replay, and the filters (`fleet.*` kinds only to `fleet`; `printer.changed` and `camera.reconnect` only to the camera callers; the other channels only to `agent`). At most 4 streams per credential and peer address (the TCP peer, never `X-Forwarded-For`, as uvicorn `--no-proxy-headers` gives it to Python) and 64 in all (429); `fleet` and the two camera callers have budgets of their own, 8 each |
-| `ws` | `WS /api/v1/ws`, the browser's realtime socket, as `api/realtime.py` serves it: the topic protocol (`subscribe`, `unsubscribe`, `check`; `subscribed` with `last`, `changed`, `event`, `resync`, `ping` every 25 s, `error`), the origin check, `SCADBUDDY_AUTH_MODE=enforce`'s refusal before the handshake, a revoked session's close (4401), and the socket cap. The handshake goes through `internal/auth`'s gate as an `api` route (the caller from a session cookie, an `sbpat_` access token or an `sbsvc_` credential), so `observe` counts a socket that `enforce` would refuse in the gate's `scadbuddy.auth.would_refuse`, as `auth/check.py` counts it |
+| `ws` | `WS /api/v1/ws`, the browser's realtime socket, as `api/realtime.py` serves it, and `WS /api/v1/devices/ws`, the same socket for a paired device's token only (see the devices area): the topic protocol (`subscribe`, `unsubscribe`, `check`; `subscribed` with `last`, `changed`, `event`, `resync`, `ping` every 25 s, `error`), the origin check, `SCADBUDDY_AUTH_MODE=enforce`'s refusal before the handshake, a revoked session's close (4401), and the socket cap. The person's path's handshake goes through `internal/auth`'s gate as an `api` route (the device path never does) (the caller from a session cookie, an `sbpat_` access token or an `sbsvc_` credential), so `observe` counts a socket that `enforce` would refuse in the gate's `scadbuddy.auth.would_refuse`, as `auth/check.py` counts it |
 
 `ws` reads `SCADBUDDY_PUBLIC_URL` (the setting `public_url`'s stored value comes first, read
 at each handshake), `SCADBUDDY_ALLOWED_ORIGINS` and `SCADBUDDY_REALTIME_SOCKETS` (default 256;
@@ -222,7 +269,9 @@ socket frame, the typed kinds' fields, and the topic rules. The backend's
 
 The same area serves the session registry (`internal/fleet/registry.go`, #7985). Caller
 `fleet` reads `GET /sessions` (`?limit=`, as the inbox: the most recently seen session
-first, by its newest host, and `more`) and `GET /sessions/{session_id}` (404 reason
+first, by its newest host, and `more`; with `?live=true`, only the live hosts, so `limit`
+counts the sessions with a live host and the order and `last_seen` come from those hosts,
+#8926) and `GET /sessions/{session_id}` (404 reason
 `unknown-session`). One session id can run on several machines at once, so each session is
 its `session_id`, `handle`, `last_seen` (the newest host's) and `hosts`, one per machine,
 the most recently seen first: each host with its machine and its credential's `id`,
@@ -246,23 +295,34 @@ gives a handler the verified service). The machine's `id` is the service's own h
 first `PUT /machines/{id}` records the caller's proof name in `fleet_machines.proof_name`. A
 `PUT /machines/{id}` of a row another proof registered is a 403 (reason
 `machine-of-another-proof`), and so is a session `PUT` whose machine is registered to
-another proof. So two machines of different proofs each hold a row of the same session id,
+another proof. This holds when the old proof is dead too (no file, no live credential):
+nothing links two proofs, so taking a dead proof's row would let any machine's proof take
+it. A machine provisioned again under a new proof name (#8003) needs an admin to delete its
+old `fleet_machines` row first, or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
 and neither changes the other's. A `fleet-rotator` credential with no machine writes
 nothing (403 `no-machine`). Core reads Python's `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172): a
 credential that names a machine passes only while `fleet-rotator.<machine>` is a regular file
-there (one stat per resolve, as `exchange.py` `BootstrapVerifier.has_machine`). When the file is
-gone, `internal/auth` refuses the credential and revokes its row at once. With the variable
-unset, core refuses every such credential, so the core container needs the API's bootstrap
-secret directory mounted and the variable set.
+there (one stat per resolve, `auth.Resolver.HasProof`). The file alone decides: Python's
+`exchange.py` `BootstrapVerifier.has_machine` and the auth sweep's `machines` read the same
+directory now, not what a replica read at start, so during a rollout an older replica never
+revokes a new machine's credentials (#8003). Only issuing a credential needs the secret's hash
+read at the API's start. When the file is gone, `internal/auth` refuses the credential and
+revokes its row at once. With the variable unset, core refuses every such credential, and says
+so once at start; so the core container needs the API's bootstrap secret directory mounted and
+the variable set.
 
 The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
-`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts as a virtual
-sender such as `rotator` or `github`: `crud.Router.AddForToken` mounts
+`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts its own text
+as a virtual sender such as `rotator` or `github`. Its one path to a `rotator` message is
+`POST /rotations/{id}/continue` (area `fleet-logins`, #7990): core's fixed text, only to its own
+rotation's sessions on that machine. `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
 with `auth.CallerOf`; `crud.ServiceOf` is nil then. One live token is one machine: the first
 `PUT /machines/{id}` records the token's id in `fleet_machines.token_id`, and while that token
-lives, every write to that machine from another token, or from a bootstrap proof, is 403
-`machine-of-another-proof`. Each row names exactly one owner, its `proof_name` or its
+lives, every write to that machine from another token of the same person is 403
+`machine-token-live`, and from another person's token (403 `machine-of-another-person`) or a
+bootstrap proof (403 `machine-of-another-proof`) likewise; a session `PUT` of a machine the
+caller does not own is 403 `machine-of-another-proof`. Each row names exactly one owner, its `proof_name` or its
 `token_id`. A row moves to a new owner only when its owner is dead, on a `PUT /machines/{id}`
 that locks the row (`FOR UPDATE`) while it decides: a token's machine moves to a new `fleet`
 token of the same person (`personal_access_tokens.principal`) once the old token is revoked or
@@ -279,17 +339,311 @@ token of that person then takes the machine over.
 A `read` or `write` token there is 403 `out_of_scope`. A `fleet` token is 403 `out_of_scope` on
 every other route, in every `SCADBUDDY_AUTH_MODE`: every other CRUD route, and every public route
 behind `internal/auth`'s gate (`auth.WouldRefuse`, `Gate.Wrap`), as Python's `auth/check.py`
-`auth_check` refuses it on every route Python serves (#8179). A `read` or `write` token on
+`auth_check` refuses it on every route Python serves (#8179). On a WebSocket handshake that
+refusal is a 403 with no body and no upgrade, what Starlette sends when Python closes the socket
+(1008) before it accepts it (`fleet_token_test.go`). A `read` or `write` token on
 another caller's CRUD route stays 401, as Python's guard answers it. The bootstrap proofs keep
 working until #8367 retires them for machines.
 
+Area `fleet-logins` † (`internal/secrets/fleet_logins.go`, #7984; spec
+`docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.2) is the
+login rotator's secret path. It needs the KEK, and the machine routes read area `fleet`'s
+`fleet_machines`, so name both. Caller `fleet-rotator` (and a `fleet` token, through
+`AddForToken`, as the registry `PUT`s) gets these routes under
+`/api/v1/internal/crud/fleet-rotator`. Each names a `machine_id` that the caller's token or proof
+must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
+machine leases, writes back, records and rotates only for its own machines:
+
+- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?}`: the login
+  a config dir uses. A lease is optional (owner, 2026-11-28: "login is shared across machines. we
+  try to lease, but we fall back to a working one. a lease should be optional"). A config dir
+  holds one lease or one shared use: asked again, the route answers it with the row's current
+  login, and reveals no other. A rotation names what it replaces (`replacing`: a lease with its
+  `lease_epoch`, a shared use with none; else 409 `lease-stale`); while that one is still held
+  (§6.6 step 5 releases it last) the dir holds its successor too, and asked again the route
+  answers that successor. Otherwise, among the `claude_login` rows whose scope is `fleet` or
+  `both` and that are usable (not disabled, not cooling down, of no account with a login cooling
+  down, sealed under the current KEK), by priority:
+  1. A free one (no live lease, and no live shared use) is leased to the dir (`FOR UPDATE SKIP
+     LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
+     and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
+     shared: null, recovers_at: null}`.
+  2. Else the dir shares a usable one, with no lease (`FOR SHARE`): one no machine leases first
+     (a shared use cannot write back to a leased row), then by priority, then the one fewest
+     other dirs hold. It may be one its own machine leases in another dir: a lease is optional,
+     so a machine with more config dirs than free logins still gets a login for each. That is a
+     `fleet_login_uses` row (machine, dir, credential, since, last_seen), and the answer `{mode:
+     "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null}`. `epoch` is the
+     row's, which events name.
+  3. Else `{mode: null, lease: null, shared: null, recovers_at}`, the soonest time one is usable
+     again (null when none recovers on its own).
+
+  So a machine may lease a row in one dir and share it in another (#8611). `POST /events`
+  names the dir to tell them apart.
+
+  `login` is the `claudeAiOauth` object, the only secret these routes answer. A row that does not
+  open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
+  a time. A machine fetches the stored login again by asking again with no `replacing`: fleetd
+  does that after an `authentication_failed`, since another machine's refresh may have rotated
+  the refresh token. A held row that is disabled or cooling down (itself or its account) is
+  answered with no login (`login: null`) and its `recovers_at` (null when disabled), as the pick
+  would reveal no such row: an adoption can take a cooling row, and asking again after it
+  reveals nothing until the row is usable (#8611).
+
+  With `holds_sha256` (an adoption: the dir already holds a login, which fleetd keeps), the
+  caller sends the SHA-256, in hex, of the refresh token the dir holds, never the token. Core
+  opens each fleet login that is not disabled and takes the one whose stored refresh token has
+  that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
+  login (`login: null`): an adoption never reveals. A hash no stored login has is 409
+  `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
+- `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
+  seals the login over the row (the AAD of every credential row). It never sets or changes the
+  row's account: a row with an `account_uuid` takes only a login that names the same one, and a
+  row with none keeps none (only a person's add sets it). The row's health and `epoch` stay.
+  - With `lease_epoch`: the machine holds the lease at that epoch, else 409 `lease-stale`. A
+    login of another account or none is 409 `another-account`. The lease's end moves to now + 24
+    hours. While another dir shares the row, the login must also be newer (below).
+  - With `config_dir` and `previous_sha256`: the dir has a live shared use of the row, else 409
+    `lease-stale`. No machine holds a live lease of the row, else 409 `leased-elsewhere`: then
+    only the lessee writes back. `previous_sha256` is the SHA-256 of the refresh token this login
+    replaced, and it must be the stored login's, else 409 `older-login`: so the caller held the
+    stored login. The stored and the new login must both name one account, else 422
+    `account-changed`. The new `expiresAt` must be later than the stored one (else 409
+    `older-login`: the machine then fetches the stored one with `POST /leases`) and at most 24
+    hours on (else 422 `expires-too-late`). No lease's end moves. Every shared write-back is
+    audited, each refusal too.
+  - A stored login that does not open or does not read fails closed: 409 `credential-sealed`. The 10 s timeout and what
+  fleetd does on a failure are the client's (§6.6 step 3).
+- `POST /leases/{credential}/renew` `{machine_id, lease_epoch}`: moves the lease's end to now +
+  24 hours (409 `lease-stale`). A lease no one renews or writes back for 24 hours ends, and its
+  write-back, renew and release are then 409 `lease-stale` too: any
+  machine may then lease the row, which moves `lease_epoch` on, so the old holder's epoch is
+  stale (migration `20261128T1530Z_credential_lease_dir_expiry.sql`).
+- `DELETE /leases/{credential}?machine_id=&lease_epoch=`: the release, at that epoch (409
+  `lease-stale`); `lease_epoch` moves on. `?machine_id=&config_dir=` ends the dir's shared use of
+  the row instead (409 `lease-stale` when it has none). A shared use also ends when its machine
+  has made no registry `PUT /machines/{id}` and no call on the use for 15 minutes (fleetd sends
+  that `PUT` every 5 minutes).
+- `POST /events` `{machine_id, entry_uuid, session_id?, credential_id, epoch, kind, reason?,
+  until?, reset_source?, holds_sha256?, config_dir?}`: `kind` is `rate_limit` (needs `until`), `permanent`, `transient`
+  (each needs a `reason`) or `recovery`, written as the agent's `cooling_down`, `disabled`,
+  `transient` and `used` health writes, keyed by the row's `epoch`. A rate limit's `until` is
+  from now to 7 days on, else 422: Claude's usage windows are five hours and a week
+  (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
+  login the machine leases (a lease that has not ended) or uses (a live shared use), else 409
+  `not-leased`. A machine may lease a row in one config dir and share it in another (#8611), so
+  the event names its dir. With `config_dir`, core decides by that dir: its live lease of the
+  row takes the lease rules, its live shared use the shared rules, and neither is 409
+  `not-leased`. Without it (an older fleetd), a machine with any live shared use of the row
+  takes the shared rules, even if it also leases the row in another dir: that fails closed.
+  Else the machine's lease takes the lease rules. A shared use's
+  `rate_limit` cools the account as a lessee's does: a usage limit
+  is the account's. A shared use's `permanent` disables the row only when `epoch` is the row's
+  current epoch and `holds_sha256` is the SHA-256 of the stored refresh token. Otherwise core
+  records the event and answers 409 `stale-copy`, so a stale copy disables nothing. `fleet_credential_events` keeps one row per
+  `entry_uuid`: a repeat answers `{duplicate: true}` and writes nothing. A rate limit also cools
+  every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
+  answers their ids as `cooled`.
+- `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
+  reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
+  verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
+  `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
+  `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
+  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
+  it is kept when the body leaves it out, so a continue never tells it again.
+- `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
+  The body takes no text and no session list. Core tells each session the rotation names
+  with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
+  core builds from the rotation's row ("The Claude login on <hostname> moved to <the
+  to-credential's fleet name, else "another login">. Continue the task you were doing."), and
+  sets its `at`. A session with no fleet agent (no live row, so no fleet chat) is set
+  `unreachable`, and so is one with no row on that machine: it is never told, and the
+  rotation's other sessions are told all the same. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
+  [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
+  not the caller's (403), the rotation is another machine's (403
+  `rotation-of-another-machine`), the rotation is over an hour old (409
+  `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
+  `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
+  rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
+  text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+  a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
+  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
+  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  capture. A machine's token may name any account, so captures are capped: at most
+  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
+  package, counting only bindings whose credential exists), so captures never fill the
+  credential cap every other credential shares; a capture that would make a row past either is
+  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
+  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
+  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
+  one per (machine, account). A second capture of the account on that machine seals its login
+  over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
+  24 hours on), answered `outcome: "updated"`; otherwise it changes nothing and is answered the
+  stored row, `outcome: "kept"`. A first capture is `outcome: "created"`, and so is one after a
+  person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
+  secret, and writes the audit `fleet.capture`, also when it keeps the row.
+
+A bound row is its machine's only. Every other machine's lease pick, shared pick, adoption and
+`recovers_at` skip it, and its write-back, renew, release and event on the row are 403
+`machine-bound`. A login a person adds (`POST /api/v1/fleet/logins`) is bound to no machine, so
+every machine may use it (owner, 2026-11-28: "login is shared across machines"). A person deletes
+a captured login in Settings as any fleet login.
+
+Each lease, reveal, write-back, release, rotation, check and capture writes an `ai_audit` row of
+kind `credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
+`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`, `fleet.capture`; a
+lease with no login is `refused`), naming the token's
+person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
+`wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
+publishes to the event log, so none takes the event-log lock.
+
+The area gives caller `fleet` one read, under `/api/v1/internal/crud/fleet` (#8693): `GET
+/rotations?limit=&after=&machine_id=`, what the fleet chat server's `GET /api/rotations` shows.
+It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each rotation's `id`,
+`machine_id`, `machine: {id, hostname}`, `config_dir`, `from_credential_id`, `to_credential_id`,
+`from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
+names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
+`created_at` and `updated_at`. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
+rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
+rotator's token and credentials too), and a person's `read` or `write` token 401
+`no_credential`.
+
+The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
+fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
+row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
+`claude_login` (scope `fleet`) or another kind whose scope is `fleet` or `both` (422 otherwise).
+It answers `{credential}`, never the secret, and writes an `ai_audit` row `fleet.add`. Only a
+person signed in themselves (a `login` or `break_glass` session cookie with `X-ScadBuddy-Request:
+1`) may call it, in every `SCADBUDDY_AUTH_MODE`, not only in `enforce`: a token, a service or no
+one is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
+the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
+opens no `claude_login` and no `fleet` row (`agentsOwn`).
+
+A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
+with `live: false` is a session whose process has ended, which fleetd found only by its
+transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps
+the value the session's last live row sent, so the facts of its last process stay. A live row
+is still written whole. An ended row leaves `last_seen` as it was. A row's `archived_at` is
+ScadBuddy's own archive mark; no session `PUT` writes it, and the registry reads answer `live`,
+`continued_in_session_id` and `archived_at`.
+
+A registry session is no fleet chat agent (migration `20261128T1745Z_fleet_session_owners`): it
+is a row of `fleet_session_owners`, which the first session `PUT` makes, and only a live row
+makes the session's `fleet_agents` row (its handle, as before, with 409 `handle-taken`). An ended
+row makes none, so it adds nothing to fleet chat's agents, their `last_seen` or the handle
+space, and never meets `handle-taken`; the registry reads answer its `handle` as null. A session
+is the person's whose machine wrote it first (`fleet_session_owners.principal`: the fleet
+token's person, or `bootstrap-proof` for every machine a bootstrap proof registered). A machine
+of another principal is refused that session, its rows and its files, 403
+`session-of-another-person`; a machine of the same principal writes it, since a session moves.
+The migration gave `machine:<id>` to a session whose machine's token row was gone. No person is
+known for such a session, so every caller is refused it, the token that registers machine `<id>`
+again too (#8755). A machine id is not a secret (the registry lists it), so a registration does
+not prove whose session it was. An admin gives such a session to its person by hand, with the
+API's role: `UPDATE fleet_session_owners SET principal = '<person>' WHERE session_id = '<id>'`.
+
+### A session's files (#8612)
+
+Area `fleet-files` † (`internal/fleet/files.go`) holds every Claude Code session's transcript and
+the files beside it, which fleetd uploads. **The bytes are stored in plain text** in the blob
+store's bucket, at readable keys, so a consumer reads the bucket as it is (for example DuckDB's
+`read_json_auto('s3://<bucket>/<prefix>/fleet/sessions/<session>/transcript/**/*.jsonl')` for one
+session, `…/fleet/sessions/*/transcript/**/*.jsonl` for all). Everything of one session is under one
+prefix, `fleet/sessions/<session>/`, so deleting or exporting a session is one prefix, and the
+whole feature is `fleet/sessions/`. Anyone who can
+read the bucket, or who holds a presigned URL of an object, reads them, and they may hold secrets
+from tool output: fleetd scrubs nothing. At-rest encryption is the bucket provider's.
+
+| Path in a session | Kind | Object key, under the store's prefix |
+|---|---|---|
+| `transcript.jsonl` | transcript | `fleet/sessions/<session>/transcript/<generation>/<offset, 20 digits>.jsonl` |
+| `subagents/agent-<id>.jsonl` | transcript | `fleet/sessions/<session>/subagents/agent-<id>/<generation>/<offset>.jsonl` |
+| `uploads/…`, `paste-cache/…`, `scratchpad/…`, `tasks/…` | file | `fleet/sessions/<session>/files/<path>` |
+
+A transcript is stored in chunks of at most 8 MiB, each ending on a line, so each object is JSONL
+of its own; a whole file is one object of at most 32 MiB (`blobstore.TranscriptChunkMax`,
+`FileMax`; a commit streams it through a spooled file, as area `blobs`' does), with its media type. The machine is not in the
+key, since a session moves: `fleet_session_files` keeps one row per session and path, with the
+machine that wrote it last, and `fleet_session_file_chunks` each chunk's offset, size and SHA-256
+(migration `20261128T1627Z_fleet_session_files`). The objects are `store_blobs` rows of kinds
+`fleet_transcript` and `fleet_file`, indexed under their readable key (`Blobs.CommitNamed`), which
+Python's unrecorded sweep never takes (it reads content keys only) and no sweep collects.
+
+Caller `fleet-rotator` (its `fleet` token, or a bootstrap proof) writes, under
+`/api/v1/internal/crud/fleet-rotator/machines/{machine_id}`, only for a session that machine has a
+row of (404 `unknown-session`), on a machine it owns (the registry's 403s):
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /files?after=&limit=` | | `{files: [{id, session_id, path, kind, generation, uploaded_bytes, file_sha256, last_chunk}], more}`: where each upload of the machine's sessions stands, never a byte or a URL. fleetd reads it at its start to resume |
+| `POST /sessions/{session_id}/files/uploads` | a transcript's `{path, generation, offset, size, sha256}`; a file's `{path, media_type, size, sha256}` | `{recorded: true, file}` when core holds those bytes there already, else `{recorded: false, upload}`: the blob store's presigned PUT (`Blobs.BeginUpload`, kinds `blobstore.FleetKinds`), named for this machine, session and path only |
+| `POST /sessions/{session_id}/files/commits` | `{path, generation, offset, upload_id}` | the file's state. The bytes are checked against the upload's size and SHA-256 and stored at the readable key. A transcript chunk is idempotent on (file, generation, offset): the same chunk again is the row as it is, other bytes there are 409 `chunk-differs`. A file's commit replaces its object and records its bytes and the upload's `media_type` in one transaction that holds the file's row, so two commits to one path end as one of them; core runs one file commit at a time per process. A commit takes the file's row without waiting, so it never holds its turn while it waits for a row: a commit whose row another commit holds is 409 `file-busy` at once, and one that waits past 5 s for its turn is 409 `file-busy` too. The same bytes begun again with another `media_type` take that type |
+
+Uploads are off by default. The setting `fleet_session_files_upload` (Settings → Administration,
+"Upload fleet session files"; a `settings` row the API writes) turns them on. Core reads the row on
+every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
+not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
+`session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
+caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
+and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
+`fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
+signed-in person gets 401 (no service credential). A 404 (area `fleet-files` not served) means
+both are off.
+
+A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
+next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
+starts that next generation; the old generation's objects stay. A file whose bytes changed
+replaces its object, and its generation counts the changes.
+
+The readers (class `fleet.transcripts`, `auth.TranscriptsClass`) read the files of a session that
+is theirs (`fleet_session_owners.principal`), whichever machine wrote a file last. A reader is the person,
+signed in themselves; an access token of theirs of scope `transcripts` (`auth.TranscriptsScope`,
+Settings → Access tokens), which reaches these routes and nothing else, in every mode; or a service
+credential whose caller the person granted. A grant is a row of `fleet_transcript_grants`; there is
+none by default. Everyone else is 403 `not_granted`: the agent and the fleet chat server unless
+granted, a `read` or `write` token, and anyone signed out. A `fleet` token is 403 `out_of_scope`
+here: it writes and never reads back. A session that is not the reader's person's is a 404
+(`unknown-file`) or missing from the list.
+
+| Route | Answer |
+|---|---|
+| `GET /api/v1/fleet/sessions?machine_id=&session_id=&updated_since=&after=&limit=` | `{sessions: [{session_id, files: [{path, kind, media_type, machine_id, generation, uploaded_bytes, file_sha256, updated_at}]}], more}`, by session id after `after` (a session id), at most `limit` (100, at most 500) |
+| `GET /api/v1/fleet/sessions/{session_id}/files/urls?path=` | `{session_id, file, objects: [{offset, size, sha256, key, url, expires_at}]}`: a presigned GET of each object of the file's current generation, good for 10 minutes. A URL is a bearer credential for its object |
+| `GET /api/v1/fleet/sessions/{session_id}/files/content?path=&offset=` | the bytes and `X-Fleet-Generation`; a transcript from `offset` (416 `offset-past-end` past what core holds), so a consumer follows it as it grows and sees the generation change when it starts over |
+
+Every file is served inert on the API's origin, since its bytes are other sessions' and tools'
+text (#8612's security review): `Content-Disposition: attachment`,
+`Content-Security-Policy: sandbox; default-src 'none'` and `X-Content-Type-Options: nosniff`. A
+transcript is `application/x-ndjson`; a file is its stored media type only when that is one of
+`image/png`, `image/jpeg`, `image/gif`, `image/webp`, `text/plain`, `application/json`,
+`application/x-ndjson` and `application/pdf` (`files.go` `inertTypes`), else
+`application/octet-stream`. The type fleetd gave is stored as given and never answered
+otherwise. A presigned GET carries the same type and `attachment` as S3's signed
+`response-content-type` and `response-content-disposition` overrides (`blobstore.Served`).
+
+A person, signed in themselves (class `person`; a token or a service is 403 `not_a_person`), also
+sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
+`{archived}` (on a machine of theirs, else 404 `unknown-session`), and manages the grants:
+`GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
+`fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
+The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
+
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
-hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`; no caller is granted that scope
-yet. Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
+hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
+scope (#8584, `auth/service_credentials.py` `SCOPES`): it stores its pieces and outputs here
+(`backend/scadbuddy/store/api_uploads.py`, `SCADBUDDY_RENDER_BLOB_UPLOADS`). Python has no such routes. `POST /uploads` with `{kind, size, sha256, media_type}` answers
 `{upload_id, url, headers, expires_at}`: the caller PUTs exactly the bytes to `url` with `headers`,
 then `POST /uploads/{upload_id}/commit` answers `{key, sha256, size}`, the blob indexed in
 `store_blobs` under its kind (again, the same answer). The kinds are an allowlist with a size each
-(`blobstore.UploadKinds`): only `tag_dump`, 64 KiB. Core's own `Put` also stores `scan_image`, 12 MiB
+(`blobstore.UploadKinds`): `tag_dump`, 64 KiB, and a render's `piece` and `output`, 256 MiB each
+(`uploadMax`: the commit spools a blob to a file under `/tmp`, at most `stageSlots` commits at once, inside
+core's 2 GiB `core-tmp`). Which of them a caller may begin is `blobstore.CallerUploadKinds`: the render
+worker `piece` and `output` only, any other caller `tag_dump` only; the rest are a 422 `kind_not_allowed`.
+Core's own `Put` also stores `scan_image`, 12 MiB
 (a code scan's photo, #8155: a 12 MP phone JPEG is 3 to 6 MiB and a phone's PNG screenshot under
 10 MiB, and `Put` holds the whole blob in memory), and a presigned upload refuses it
 (`kind_not_allowed`): `Put` reads a photo's type from its bytes, a presigned PUT reads none. Only `store_backend` `s3` takes uploads: core reads the store's settings as
@@ -301,12 +655,14 @@ goes to the upload's own staging object, `<prefix>/staging/<32 random hex>` (the
 staging form, `store/s3.py` `staging_key`), never to the content key. The commit holds the
 object's stage lock shared (`blob-object:s3:<sha256>`, a session lock on a connection of its own
 outside the pool, at most 3 at once, a slot waited for at most 10 s; 6 tries of 5 s, then 503
-`store_busy`, as `StageHold`). It reads the content object: one that is there is never written, as
+`store_busy`, as `StageHold`). Each of its reads streams and is hashed as it goes; none holds a blob
+in memory. It reads the content object: one that is there is never written, as
 `store/s3.py` `upload` does not, and one that is not the key's bytes is a 409
 `store_object_mismatch` (only a repair fixes it; Python's `_verified` answers 403 `ref_mismatch`), with nothing indexed (a row that named it stays as it was) and the staging
 object kept, so the commit goes through once the object is repaired. Otherwise it reads the staging
-object (at most the kind's limit), checks its size and SHA-256, and PUTs those verified bytes to the
-content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
+object into a temporary file (at most one byte past the upload's size; a file it cannot write, such as
+on a full `/tmp`, is 503 `store_busy`, the staging object kept), checks its size and SHA-256,
+and PUTs that file's verified bytes to the content key, so a later PUT to the staging key changes nothing indexed; a staging object gone (another
 commit of the upload took it) sends it back to the content object. Then it writes the row as
 Python's `BlobIndex.put` does, with `verified_at`, as `mark_verified_in` sets it (`backend/tests/fixtures/blob-upload-vectors.json`,
 which both sides' tests check), and deletes the staging object. One left behind (no commit, or a PUT
@@ -366,9 +722,19 @@ The worker asks Temporal's `CheckHealth` every 5 s until it answers, then builds
 starts it. The SDK keeps a worker's first `Start` result, so after a failed start the next try
 builds a new worker. At shutdown core stops the worker within the drain's 20 s. Each write of the inventory is one activity,
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
-`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`,
+`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
-`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
+`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
+the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
+restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,
+`…OfferUpdate` (with `archived`, an archive or a restore in the same write, R-K3-16), `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
+are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
+`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
+`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9) and `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+`/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -439,7 +805,7 @@ trailer, decodes the tag with `internal/bambutag`, stores the dump as a `tag_dum
 transaction finds or makes the tag by tray UUID and UID (`filament_tag_uids`), folds a UID-only
 tag of the same tray into it, and appends a `filament_tag_reads` row. Then it forwards a UID-only
 read to Python, which writes the last-seen, the bind and the answer, and adds `bambu`,
-`tag_read_id`, `dump_key` and, for a tag with no spool, `draft`. Any other body goes to Python
+`tag_read_id`, `dump_key` and, for a tag with no spool, `draft` and `candidates` (#8633). Any other body goes to Python
 unchanged (with `image` and `location` taken off), and an answered tag gets its history row after.
 A read of either kind writes no history row (nor, for MIFARE, a `raw_blob` or a hold) when the
 body says `tap: false` (a page's lookup of a tag it read before) or binds a spool
@@ -450,6 +816,22 @@ anything. A bound tag that gains a tray UUID (set on it, or by a fold) is queued
 A MIFARE read makes its tag `bambu_mifare` only when it decodes to a tray UUID or a filament type.
 A read's source is the caller's: an access token or a service credential is `agent`.
 `image` (a committed `scan_image` blob) and `location` are checked and stored on the row.
+`candidates` (`candidates.go`, #8633) are at most 10 unarchived spools, ranked by
+`internal/unknowntrays` `RankBy`, the unknown-trays rank with the tag's signals compared first:
+the spool was seen with the tag's tray UUID (a binding of a tag with that tray UUID, ended or
+not, which is where the Bambuddy pull's tags land too, or a printer's latest
+`printer_reports` row that shows the tray UUID in the AMS tray the spool is placed in; the
+ledger's `loaded` and `ams_reading` events carry no tray UUID), the spool holds no tag, and,
+for a spool of the tag's material, the draft's subtype and the tag's label weight. While a
+spool of the tag's material exists, the no-tag tier counts only for spools of that material;
+`no_tag` stays in the reasons of every untagged spool. The rank reads the draft's
+`subtype_id` and `label_weight_g` each on its own (a weight of `1000.0` is 1000 g), and a field
+of another shape is none, logged at debug level. Then come
+the rank's own tiers: unplaced, the same material, the nearest colour (CIEDE2000), the number.
+Each candidate is the unknown-trays candidate plus `reasons`, strongest first, from
+`tray_uuid_seen`, `no_tag`, `same_subtype`, `same_weight`, `unplaced`, `same_material` and
+`colour_close` (within `bambuddy/trays.py` `CLOSE_COLOUR`, 20). A failed read of them is
+logged, and the answer has no `candidates`.
 `Reads.RecordMifare(ctx, body, actor, source)` is the same write for a Go caller (#8157). With
 the area off, Python answers a MIFARE read 503 `mifare_needs_core`.
 A body with a `read_id` that is not null (#8244) names a paired device's read in place of `uid`, `tag_type`,
@@ -459,7 +841,8 @@ read (`devices.Store.OwnRead`: a read of a device the caller does not own is a 4
 UID, its tech as `tag_type` (cut to 32 bytes, on a whole character), and its blocks as `mifare_blocks`. A dump
 that is no MIFARE Classic 1K read (no block, a UID that is not 4 bytes, or blocks past 63) gives
 a UID-only read with the dump's records instead. Then it decodes the read as an inline one. The
-history row's source is `app`, and its `device_read_id` names the read. Only the history row is
+history row's source is `app`, and its `device_read_id` names the read. The history row holds the
+read's blob as (`tag_read`, its id), so the bytes outlive the call's retention (#8251). Only the history row is
 idempotent: a second post of the same read answers the first row's `tag_read_id` and writes no
 second row, but the rest runs again (Python's answer and last-seen mark, the tag's update), and
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
@@ -611,6 +994,7 @@ no such routes. The tables are `devices`, `device_pairings`, `device_tokens`, `d
 |---|---|---|
 | `SCADBUDDY_DEVICE_IDLE` | `1h` | How long a device token lives unused. Each device request moves its expiry to now + this |
 | `SCADBUDDY_DEVICE_HARD_CAP` | `720h` | How long a pairing lasts at most, from the claim. A bad value of either stops the start |
+| `SCADBUDDY_DEVICE_CALL_RETENTION` | `168h` | How long a call, its read and its uploads' holds stay after the call ended (#8251). 7 days, as a device event's `retention_seconds`. At least `1h`; a bad value stops the start |
 | `SCADBUDDY_DEVICE_DELEGATES` | `agent,projects` | The service callers that may call a device for a person they name in `on_behalf_of`. A credential whose scopes hold `devices.call` may too. Set but empty: no caller by its name. Any other service is a 403 `no_delegation` |
 
 Person routes are class `api` and follow `SCADBUDDY_AUTH_MODE`. With auth off, or a signed-out
@@ -622,17 +1006,31 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 |---|---|---|---|
 | `POST /api/v1/devices/pairings` | person | none | `{code_url, expires_at}`: `code_url` is `https://<request host>/api/v1/devices/pairings/<code>/claim` (`http` for a loopback host). The code is 16 random bytes, single-use, 10 minutes; only its SHA-256 is stored. The page shows `scadbuddy://pair?url=<code_url>` |
 | `POST /api/v1/devices/pairings/{code}/claim` | the app (the code is its credential) | `{name, model?, app_version?, capabilities}` | `{device_id, token, expires_at, hard_cap_at}`. An unknown code is 401, one spent or expired 410 `code_gone`, a capability not of the four 422; none makes a device. The token is `sbdev_` and 32 random bytes; only its SHA-256 is stored |
-| `GET /api/v1/devices` | person | | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, expires_at, hard_cap_at}]}`: the caller's own, not revoked, newest first. `online` is a request in the last 75 s |
+| `GET /api/v1/devices[?on_behalf_of=]` | person, assistant, flow | a delegate service names the person in `on_behalf_of` (422 without it) | `{devices: [{id, name, model, app_version, capabilities, created_at, last_seen_at, online, in_front, callable, expires_at, hard_cap_at, tasks_enabled, places}]}`: the caller's own (a delegate's: the named person's), not revoked, newest first. `online` is a request in the last 75 s (`last_seen_at`); `in_front` is a foreground heartbeat in the last 75 s (`front_at`), so a phone `online` but not `in_front` is listening behind and gets no call. `callable` is the call route's own rule (`Store.callable`): a call to a device whose `callable` is false is 409 `offline`, so a caller calls only a device whose `callable` is true (#8772). 403 `no_delegation` |
 | `DELETE /api/v1/devices/{id}` | person | | 204. The device and its tokens are revoked, its open calls end `offline` (their undecided approvals are `cancelled`, and an approved one not yet used is revoked), and `device.revoked` closes its socket on every pod |
-| `POST /api/v1/devices/heartbeat` | device | none | 204. The app sends it every 30 s while it is in front |
-| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`), 422 `method_not_announced`. `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
+| `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
+| `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
+| `POST /api/v1/devices/calls/{id}/cancel` | the caller that made it, as for the confirm | `{on_behalf_of}` for a service | 200 with the view (below). An open call ends `cancelled` (#9097): its approval, if any, is cancelled, and `device.call_failed` (`error` "the caller cancelled the call") goes on `device:<id>` and `device:call:<id>`, so the app closes its call screen. A call that has ended, or whose deadline has passed, keeps the outcome it has or the deadline gives it. 404 `call_not_found` for anyone else |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
-| `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed` |
-| `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id). Nothing releases the hold yet (#8251). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
+| `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
+| `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id) until the call's retention (below). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
+| `GET /api/v1/devices/calls/open` | the device | none | `{calls: [{call, device, method, args, deadline}]}`, the fields of `device.call_requested`: the calling device's calls that were sent, have not ended and whose deadline has not passed, the first sent first, at most 100 (#8263). It applies the call route's online rule (#8624): only a device not revoked whose `front_at` is under 75 s old gets its calls. A device behind (`front_at` null or older) gets an empty list, though the request itself moves its `last_seen_at`. It only reads. The app reads it after each `subscribed` for `device:<id>`, each `resync`, and each accepted foreground heartbeat after which core may have seen it behind before (no accepted foreground beat on that link, one behind, or the last accepted foreground beat a minute or more before), because the socket gives no replay |
 | `POST /api/v1/devices/calls/{id}/result` | the call's device, while the call is open | `{outcome: "error", error?}`, or `{outcome: "done", result: {read: {blob_key, uid?, tech?, complete?, missing_blocks?}}}` | 204 for an error. For done, `{read_id, uid?, complete?}`, a `device_reads` row. A blob this call's device did not upload, or of a kind not the method's, is 422 `foreign_blob`: no row, and the call ends `error` |
 | `GET /api/v1/devices/reads/{id}` | as the read's call: the device's owner, or the caller | a delegate service names the person in `?on_behalf_of=` | `{id, device_id, call_id, at, kind, uid, tech, blob_key, media_type, complete, missing_blocks}` |
 | `GET /api/v1/devices/reads/{id}/blob` | as the read above | `?on_behalf_of=` for a delegate | the bytes, with their media type and `nosniff` (scriptless) |
+| `PATCH /api/v1/devices/{id}` | person (the owner) | `{tasks_enabled?, places?}` (places: at most 20, each 1..100 chars, no control character) | the device as the list shows it. 404 for another person's device, 422 for a bad place |
+| `GET /api/v1/devices/tasks` | device | | `{tasks: [DeviceTask]}`: the open tasks the device follows (assignee none or its owner; place none or in its `places`, or any place when `places` is empty), oldest first, each `TaskQuestion` plus `native` and `fallback_url`. 403 `device_tasks_off` when `device_task_answers` or the device's `tasks_enabled` is off |
+| `GET /api/v1/devices/task?id=` | device | | one followed task, plus `context_view` (an entity card per `entity` block, else null). 404 `task_not_found` |
+| `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
+| `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
+| `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
+| `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits}`, `fits` against the field's `expects`. 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
+| `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
+
+A call goes only to a device whose last foreground heartbeat (`front_at`) is under 75 s
+(`OnlineWindow`) old: the call's 409 `offline`, `confirm`'s check before it sends an approved
+call, and the deadline's `timeout` or `offline` all read `front_at`, not `last_seen_at` (#8574).
 
 A call is `{id, device_id, method, args, caller_kind, outcome, created_at, deadline, sent_at,
 ended_at, pending_action_id}`. `caller_kind` is `person` (a session cookie, or no one with auth
@@ -642,8 +1040,9 @@ person in `on_behalf_of`) or `flow` (the projects worker's credential, likewise)
 that the person asked (the agent's CRUD calls carry no turn principal), so the grant is the
 check. By default only
 the device's owner, and the owner's assistant and flows, may call it. `outcome` is null while the
-call is open, then `done`, `error`, `offline` (the device had gone at the deadline), `timeout` (it
-was online at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
+call is open, then `done`, `error`, `offline` (the device had gone, or gone behind, at the deadline), `timeout` (it
+was in front at the deadline), `denied` (its approval never came, or was refused) or `cancelled` (its
+caller cancelled it). Core ends a call
 at its deadline: a timer on the pod that took it, and every read of the call. `events` are the
 call's `device.*` events from the event log, oldest first (`{id, kind, at, data}`), at most 1000.
 
@@ -664,6 +1063,58 @@ or the one before it) and refuses a mismatch (409 `approval_mismatch`, the call 
 then uses the approval once. A person's own call is
 sent at once: their click is the approval.
 
+### Retention (#8251)
+
+A call stays for `SCADBUDDY_DEVICE_CALL_RETENTION` after it ended. Then one transaction deletes
+the `device_calls` row, its `device_reads` row (`ON DELETE CASCADE`) and its uploads' holds
+(`device_call`, the call's id), and the blob sweep takes the bytes after its grace. A call that is
+still open with a deadline that far back (its pod's timer was lost) goes too. Revoking a device
+deletes none of its calls: the retention takes them in time. A read's id and `blob_key` that a
+caller kept (the assistant's device tools hand them on) go stale then: `GET
+/api/v1/devices/reads/{id}` answers 404, and the bytes stay only while a consumer's row holds
+them. The sweep deletes 500 calls per
+transaction, skips a call another transaction holds locked, and can run twice. A batch waits at
+most 20 s for a consumer's lock on a read (`lock_timeout`). A batch that times out, or loses a
+deadlock or a serialization race, is tried again, at most 3 tries in all, and the activity
+heartbeats before each try and every 15 s while it runs. In the same transaction, a batch writes
+the (`tag_read`, its id) hold of each tag read made from one of its reads that has none (one
+written before the migration's insert triggers, below), and fills such a row's empty
+`device_blob_key`, so no tag read loses its only hold or its name of the blob. A batch locks its reads first, in
+the order a consumer does (the read, then the rows it writes), so a consumer and the sweep
+cannot deadlock. Until the API has applied migration `20261128T2057Z_device_call_retention` (it
+is in `scadbuddy_migrations`), a sweep deletes nothing and logs that it waits, and a tag read
+writes no `device_blob_key`, so a core that starts before the API's migration still serves.
+
+A consumer of a read holds the bytes under its own row, so the read's bytes stay after the
+call goes: a tag read made from a device read holds the read's blob as (`tag_read`, its id), in
+the transaction that writes the row (a second post of the read adds no second hold; migration
+`20261128T2057Z_device_call_retention` gave the rows before it theirs), and a code scan holds its
+photo as (`code_scan`, its id). Each takes a share lock on the `device_reads` row before it
+writes that hold, in the same transaction, so a sweep that deletes the call waits until the hold
+is in place. A code scan whose read the sweep took first is a 404 `read_not_found` and writes no
+row. A tag read in that case writes its history row without a hold of the read's blob, because
+Python has already recorded the read. Neither has a foreign key to `device_reads`: a history row
+keeps its `device_read_id` as a plain record, and names the blob it holds in `device_blob_key`,
+so the held bytes can be found after the read row goes. The insert trigger below writes it with
+the row, and leaves it null when the sweep took the read first. A row without it gets it once: from the migration
+for the rows before it, from a second post of the same read, or from the sweep. The keep
+trigger `filament_tag_reads_keep` allows that one fill of an empty `device_blob_key`, as it
+allows a tag merge to move `tag_id`; it refuses any other change. The migration also adds two
+insert triggers, so every writer of a tag read from a device read, an older core during a deploy
+included, names and holds the blob in the insert itself: `filament_tag_reads_device_blob`
+(BEFORE) takes the same share lock on the read and fills `device_blob_key`, and
+`filament_tag_reads_hold_device_blob` (AFTER) writes the (`tag_read`, its id) hold. An insert
+whose read the sweep took first names and holds nothing.
+
+The sweep is one Temporal activity, `devices.sweep_retention`, in the workflow `DeviceRetention`,
+both on core's devices worker (queue `SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`). Core keeps the
+Temporal Schedule `scadbuddy-device-retention-<queue>`, one per queue name: every hour, overlap
+`SKIP`, made (and run once) at the first start with that queue name, a test's queue as well as
+prod's, brought to the build's spec and action at each start after that; an operator's pause
+stays. A try that fails is tried again 3 times, 10 s, 20 s and 40 s apart (the backoff is capped at 2 min); the next
+tick is the last retry. Both need the area `devices` and `SCADBUDDY_TEMPORAL_ADDRESS`; without
+the address core logs that the retention does not run.
+
 A call and its events go over the bus, as opaque events (Python has no model for them), each kept
 7 days (`retention_seconds`). Core publishes `device.call_requested` `{call, device, method, args,
 deadline}` on the topic `device:<device id>` and `device.revoked` `{device}` on the same topic;
@@ -672,9 +1123,21 @@ each event a device posts as `device.<kind>` `{call, device, …data}`, and the 
 device, outcome, error}`, on the topics `device:<device id>` and `device:call:<call id>`. Each pod's
 listener hears every event, so a call reaches the device's socket on whichever pod holds it.
 
-The realtime socket (area `ws`) takes a device token too, checked before the gate in every mode
-(401 with no body for a bad one, 403 when `devices` is not named). A device follows only
-`device:<its id>`; any other topic is an `unknown topics` error. Its socket closes with 4401 on
+A device holds the realtime socket (area `ws`) at a path of its own, `WS /api/v1/devices/ws`.
+The same server serves it, but only a live device token opens it, checked before the gate in
+every mode, `off` and `observe` too: no credential, a person's credential, or a bad, revoked or
+expired device token is 401 with no body (403 when `devices` is not named). So that path, and
+the other device-token paths, may be public away from home, while `/api/v1/ws` stays behind the
+SSO host's login; `/api/v1/ws` refuses a device token (401). A device follows
+`device:<its id>`, and `tasks` and `task:<id>` while the setting `device_task_answers` and its own
+`tasks_enabled` are on (#8574), `task:<id>` only for a task it may read (its owner's or nobody's, at
+one of its places), at most 8 distinct task topics in one subscribe frame; any other topic is an
+`unknown topics` error. Each `task.changed` frame is read again before it is sent: a device gets it
+only while both switches are on, and only for a task it may read, or one its socket already knows whose row is gone.
+The socket knows the open tasks its list read shows (read at the `tasks` subscribe and at each
+resync), the open tasks it got a frame for, and each `task:<id>` it follows (at a resync, only one the device
+may still read, read again). So a known task's last
+frame still reaches the device after its run was deleted and its row is gone. A failed read refuses a task frame, but a known task stays known. A socket knows at most `MaxKnownTasks` tasks, and logs a warning once when it is full. It warns again only after a resync or a `tasks` subscribe leaves it with room and it fills up again. Its socket closes with 4401 on
 `device.revoked` for it, and when its token is no longer live, read at each keepalive (25 s) and at
 each resync. The handshake moves the expiry, as every device request does; the keepalive and resync reads do not. A person's socket may follow
 `device:call:<id>` of a call whose device it owns, or that it made, at most 8 distinct call topics in one subscribe frame (a topic named more than once is read once). A device event's frame is
@@ -797,6 +1260,79 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   run. Where a list's string does not fit, the keyword is that string's keyword, as
   `best_match` names it, not `items`. A patch with more than one bad key names the first key
   in key order; Python names the first in the order sent.
+- Inventory purchasing (#9006, K3 layer 3): an item of the special type `filament_spool` is an
+  item like any other. Its special type's `requires_properties` (`rgba`, `diameter_mm`) are the
+  check, and `filament_item_refused` is gone from Go. An offer is for an item of any kind.
+- Inventory purchasing: an offer for an archived supplier, or the restore of its offer, is 409
+  `supplier_archived`; `inventory/offers.py` answered 404 `supplier_not_found`. A supplier's
+  `product_count` counts its unarchived offers of every item.
+- Inventory purchasing: a price is written plain (`"18"`), as `OfferPricePoint` writes it;
+  `purchasing_models.py` `PricePoint` wrote the column's four places (`"18.0000"`). A point
+  also has `offer_id`, `created_at`, `price_per_unit` and, for a filament offer, `price_per_kg`.
+  Points of one day and one write time are ordered by id, newest first.
+- Inventory purchasing: the price sheet has a row for each unarchived offer of every item,
+  ordered by the spool type's code, else the item's name. A row that is not filament has
+  `type_code` null, `type_label` the item's name, and its `change_pct` compares the prices
+  per unit.
+- Inventory purchasing: the stats also answer `received`, each kind's units (or the lots'
+  quantity) that the confirmed lines made. `spend` is `"0"` for a supplier with no line.
+- Inventory purchasing: a list is an object (`{suppliers}`, `{stats}`, `{offers}`, `{prices}`,
+  `{rows}`), and `archived=true` takes the archived rows too (Python's filament routes named it
+  `include_archived`). `PriceDelete` answers 200 with the point deleted; the public route
+  answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
+  `None`.
+- Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
+  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
+  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
+  `quantity`; the two are the same for a line of packs of 1 received as billed.
+- Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
+  `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
+  another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
+  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
+  `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
+- Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
+  the line's item when it names one; with no `item_id` the offer's item is the line's, and
+  with no `pack_size` the offer's pack. Python checked only that the product existed.
+- Inventory invoices: a `proposed_item` names its kind as `kind` (as the K3 migration wrote
+  the filament ones). A filament one carries its `spool_type` (Go checks only `code`, `rgba`,
+  `label_weight_g` and no `properties`; the confirm checks the rest), any other its `name` and
+  its kinds' required property keys. Its `offer` takes no supplier or item.
+- Inventory invoices: `InvoiceDelete` answers 200 with the draft as it was; the public route
+  answers 204. `InvoiceSetFile` takes the key the API stored; Go has no `file_key` read, and
+  a list is `{invoices}`.
+- Inventory invoice candidates: an answer is `{candidates: [{position, items, adopt}]}`, not
+  `uncosted` and `costed` spool lists. `items` are the items the line could be, by the
+  supplier's offer SKU, then the item's `mpn` property, then the item's name as whole words of
+  the description, then the line's `colour_code` against the item's `colour_code` property.
+  Bambu Studio's colour code table is a file in the API's image, not a table, so Go matches the
+  code itself and not its colour. `adopt` is one list, uncosted first, with `costed` on each
+  entry: every lot and unit of the line's item or a matched item that no invoice line
+  received, and what the matcher of the item's special type finds (`store/candidates.go`
+  `adoptMatchers`). For `filament_spool` that is Python's spool match: every spool, archived
+  ones too, whose effective material and RGBA are the line's spool type's or its proposed
+  type's, untyped spools and spools of other types included; a spool on an invoice line is
+  costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
+  only `spool_id`.
+- Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
+  proposed spool type whose names are too long for the price book (over 100 characters) is
+  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+  adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
+  the shopping list (`ledger.py` `_check_empty`, R-K3-7).
+- Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
+  409 `invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency` (with `currency`
+  and `shop`), `invoice_not_reconciled` (with `difference`) and `invoice_line_refused`. A
+  refusal of a line's step (a spool, a spool type, a receive) keeps its own code, and each
+  refusal of a line names its `position`. The answer is the invoice with `new_type_ids`; a
+  confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
+  that another item's offer has gets an offer of the line's item, where Python refused the
+  line. A SKU from a line's description has at most 100 characters (the offers' bound), not
+  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  that over its label kilograms. A line's price point is `line_total` over the units billed,
+  times the offer's pack size: the price of one pack. A line of units receives at most 100
+  units (the units' bound).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

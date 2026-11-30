@@ -36,7 +36,7 @@ from scadbuddy.filament.colour import canonical_colours, canonical_rgba
 Kind = Literal["spool", "supplier", "location", "insert_type", "filament"]
 
 #: How the pull found the SB row of a Bambuddy supplier or location (Task 9,
-#: `suppliers.SuppliersStore.link_bb_on`, `locations.LocationStore.link_bb_on`): linked
+#: Go's `inventory.SupplierLinkBambuddy`, `locations.LocationStore.link_bb_on`): linked
 #: already, linked now by its name, or made.
 BbLinked = Literal["found", "linked", "made"]
 

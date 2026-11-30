@@ -213,6 +213,8 @@ from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.download_cache import DOWNLOADS_DIRNAME
 from scadbuddy.store.factory import blob_spool, build_store
+from scadbuddy.store.frontend_assets import FRONTEND_CACHE_DIRNAME, SharedAssets
+from scadbuddy.store.frontend_assets import publish as publish_frontend_assets
 from scadbuddy.store.geometry import GeometryIndex
 from scadbuddy.store.index import STAGE_LOCK_SLOTS, BlobIndex, StageLocks
 from scadbuddy.store.local import LocalContentBackend
@@ -1382,6 +1384,19 @@ async def _sweep_activity_logged(state: AppState) -> None:
     else:
         if pruned:
             logger.info("pruned filament sync passes", extra={"count": pruned})
+    # #8675: the kept payment webhook deliveries past `payment_webhook_retention_days`,
+    # with their blob holds; the content sweep removes the blobs.
+    try:
+        pruned = await asyncio.to_thread(
+            state.components.get(PAYMENTS).deliveries.prune,
+            settings.payment_webhook_retention_days,
+        )
+    except Exception:
+        logger.exception("could not prune the payment webhook deliveries")
+        failed = True
+    else:
+        if pruned:
+            logger.info("pruned payment webhook deliveries", extra={"count": pruned})
     if failed:
         raise RuntimeError("the activity sweep failed")
 
@@ -1564,7 +1579,15 @@ def _rotate_service_credentials(state: AppState) -> None:
     minted = auth.credentials.rotate_due(kek)
     if minted:
         logger.info("issued service credentials", extra={"credentials": len(minted)})
-    auth.credentials.delete_expired()
+    try:
+        retention = state.settings_store.load().service_credential_retention_days
+    except Exception:
+        # The stored retention is unknown and may keep more than the default: delete none.
+        logger.warning(
+            "could not load the service credentials' retention; deleting none", exc_info=True
+        )
+        return
+    auth.credentials.delete_ended(retention)
 
 
 def _migrate_agent_at_start(state: AppState) -> None:
@@ -1698,15 +1721,27 @@ async def _retry_payment_closes_logged(state: AppState) -> None:
 
 
 async def _settle_payment_captures_logged(state: AppState) -> None:
-    """#4959: settle each pending capture whose outcome was never told."""
+    """#4959: settle each pending capture whose outcome was never told. Then (#8676) read
+    the open requests' approvals, so one whose webhook never arrived is still captured;
+    the approvals are read even when the captures' pass failed, which fails the sweep."""
     payments = state.components.get(PAYMENTS)
+    failed: BaseException | None = None
     try:
         settled = await payments.service.settle_captures()
-    except Exception:
+    except Exception as error:
         logger.exception("could not settle the pending payment captures")
-        raise
+        failed, settled = error, 0
     if settled:
         logger.info("settled pending payment captures", extra={"count": settled})
+    try:
+        approved = await payments.service.read_approvals()
+    except Exception:
+        logger.exception("could not read the open payment requests' approvals")
+        raise
+    if approved:
+        logger.info("found approvals of open payment requests", extra={"count": approved})
+    if failed is not None:
+        raise failed
 
 
 async def _sync_bank_deposits_logged(state: AppState) -> None:
@@ -2161,6 +2196,8 @@ async def _run_print_worker(state: AppState, stop: asyncio.Event) -> None:
         # A run queued on a busy printer says its place (#6871).
         runs=state.print_runs.store,
         unknown_trays=PoolUnknownTrays(state.settings_store.pool),
+        # A plan's SB spools mapped to the trays that hold them at the start (#8683).
+        sb_spools=deps.sb_spools,
     )
     auto_imports = state.components.get(AUTO_IMPORTS)
     activities: list[Callable[..., Any]] = [
@@ -2185,7 +2222,11 @@ async def _run_print_worker(state: AppState, stop: asyncio.Event) -> None:
         # The Bambuddy pull's reads (#6772) on this process's own stores, as the CRUD
         # routes apply them for the print worker.
         FilamentPullActivities(
-            LocalBbPull(state.components.get(FILAMENT), state.settings_store.load),
+            LocalBbPull(
+                state.components.get(FILAMENT),
+                state.settings_store.load,
+                inventory=state.components.get(INVENTORY).core,
+            ),
             settings_loader(state.settings_store.load),
         ).pull_read,
         # The sensors' alert notifications (#6646) on this process's own pool, as the
@@ -2441,12 +2482,12 @@ def _library_activities(
             LanCommands(lambda: client, settings.temporal_task_queue_bambuddy),
             lambda: state.components.get(SLICING).profiles,
         ),
-        # The activity that links an unknown AMS tray to a spool (#7143, G5). The Go route that
-        # starts it is not built yet.
+        # The activity that links an unknown AMS tray to a spool (#7143, G5). The Go route in
+        # tools/go/core/internal/unknowntrays starts it, through core's workflow LibraryRun.
         *_unknown_tray_activities(state),
         # Copy, edit and send again of ScadBuddy's own filament presets (#7204, N7). The Go
         # routes in tools/go/core/internal/filamentpresets start them, through core's
-        # workflow FilamentPresetWrite.
+        # workflow LibraryRun.
         *_preset_write_activities(state),
         *operation_activities(ops.store, state.settings_store, _kinds_on(ops, "library")),
         *trigger_activities,
@@ -2752,6 +2793,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     else:
         assert state.store.content is not None
         state.outputs.bytes = OutputBytes(state.store.content)
+    # #8684: before this pod serves a page, its build's chunks are in the blob store, where
+    # the other build's pods (API and storefront edge) find them during a rollout.
+    if state.frontend_assets is not None:
+        frontend_content = output_content or state.store.content
+        assert frontend_content is not None
+        await publish_frontend_assets(
+            state.frontend_assets.bundle,
+            frontend_content,
+            stage_dir=state.frontend_assets.cache_dir,
+        )
+        state.frontend_assets.attach(frontend_content)
+        await state.frontend_assets.prune_cache()
     # From the store's construction to the `try` below, whose `finally` owns shutdown:
     # a failure anywhere here (a refused OpenSCAD probe, a render service or bus that
     # will not start) releases what is open, the store and its pool included, rather
@@ -3096,7 +3149,10 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
     # Last, so every API route above wins the match; unknown paths fall back to index.html.
     frontend = app_settings.resolve_frontend_dir()
     if frontend is not None:
-        app.mount("/", SPAStaticFiles(frontend), name="frontend")
+        # #8684: the other deployed builds' chunks, from the blob store; the lifespan
+        # keeps this build's there before the pod serves (`store/frontend_assets.py`).
+        state.frontend_assets = SharedAssets(frontend, state.paths.cache / FRONTEND_CACHE_DIRNAME)
+        app.mount("/", SPAStaticFiles(frontend, shared=state.frontend_assets), name="frontend")
     else:
         logger.info("no frontend bundle found; serving the API only")
     # Outermost, so the server span covers every middleware, the body gate included.

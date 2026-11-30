@@ -545,6 +545,9 @@ func (h *harness) post(path, credential string, body any) (int, map[string]any) 
 
 const core = "core:crud.blobs"
 
+// render is the render worker's credential, which begins pieces and outputs only (#8584).
+const render = "render:crud.blobs"
+
 func ask(body []byte) map[string]any {
 	sum := sha256.Sum256(body)
 	return map[string]any{"kind": "tag_dump", "size": len(body), "sha256": hex.EncodeToString(sum[:]),
@@ -603,6 +606,94 @@ func TestAnUploadIsPutAndCommittedAsPythonIndexesIt(t *testing.T) {
 	r := row(t, h.pool, "tag_dump-"+sha)
 	if r["backend_id"] != "t/tag_dump/"+sha || r["backend"] != "s3" || r["kind"] != "tag_dump" || r["verified"] != true {
 		t.Fatal(r)
+	}
+}
+
+// #8584: a render's piece and output are upload kinds, larger than a read in memory should
+// hold. The commit spools the staging object to a temporary file, checked as it streams, and
+// removes the file after; the object and the row are what a small upload gets.
+func TestAPieceIsCommittedThroughASpooledFile(t *testing.T) {
+	spool := t.TempDir()
+	t.Setenv("TMPDIR", spool)
+	h := newHarness(t)
+	for _, kind := range []string{"piece", "output"} {
+		body := bytes.Repeat([]byte(kind+" bytes "), 300_000) // about 3 MiB
+		ticket := ask(body)
+		ticket["kind"] = kind
+		status, upload := h.post("/uploads", render, ticket)
+		if status != http.StatusOK {
+			t.Fatal(kind, status, upload)
+		}
+		if got := put(t, upload, body); got != http.StatusOK {
+			t.Fatal(kind, got)
+		}
+		sum := sha256.Sum256(body)
+		sha := hex.EncodeToString(sum[:])
+		status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil)
+		want := map[string]any{"key": kind + "-" + sha, "sha256": sha, "size": float64(len(body))}
+		if status != http.StatusOK || !reflect.DeepEqual(got, want) {
+			t.Fatal(kind, status, got)
+		}
+		if stored, ok := h.object("t/" + kind + "/" + sha); !ok || !bytes.Equal(stored, body) {
+			t.Fatalf("%s: the content object is %d bytes", kind, len(stored))
+		}
+		if r := row(t, h.pool, kind+"-"+sha); r["verified"] != true || r["kind"] != kind {
+			t.Fatal(kind, r)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(spool, "blob-commit-*")); len(left) != 0 {
+		t.Fatalf("the commit left its spool: %v", left)
+	}
+}
+
+// A commit that cannot spool (a full or missing /tmp) is a 503 store_busy the caller sends
+// again, never a bare 500, and it keeps the staging object for that commit.
+func TestACommitWithNoRoomToSpoolIsBusy(t *testing.T) {
+	h := newHarness(t)
+	body := []byte("the piece")
+	ticket := ask(body)
+	ticket["kind"] = "piece"
+	_, upload := h.post("/uploads", render, ticket)
+	if got := put(t, upload, body); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "gone"))
+	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil)
+	if status != http.StatusServiceUnavailable || got["reason"] != "store_busy" {
+		t.Fatal(status, got)
+	}
+	if len(h.stagingKeys()) != 1 {
+		t.Fatal("a commit that could not spool removed the staging object")
+	}
+	t.Setenv("TMPDIR", t.TempDir())
+	if status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil); status != http.StatusOK {
+		t.Fatal(status, got)
+	}
+}
+
+// A staging object of more bytes than the upload asked for is refused, and its spool is
+// removed; the staging object stays for the staging sweep.
+func TestALongerStagingObjectIsRefused(t *testing.T) {
+	spool := t.TempDir()
+	t.Setenv("TMPDIR", spool)
+	h := newHarness(t)
+	body := []byte("the piece asked for")
+	ticket := ask(body)
+	ticket["kind"] = "piece"
+	_, upload := h.post("/uploads", render, ticket)
+	h.s3.noChecksum = true
+	if got := put(t, upload, append(append([]byte{}, body...), " and more"...)); got != http.StatusOK {
+		t.Fatal(got)
+	}
+	status, got := h.post("/uploads/"+upload["upload_id"].(string)+"/commit", render, nil)
+	if status != http.StatusUnprocessableEntity || got["reason"] != "upload_mismatch" {
+		t.Fatal(status, got)
+	}
+	if len(h.stagingKeys()) != 1 {
+		t.Fatal("a refused commit removed the staging object")
+	}
+	if left, _ := filepath.Glob(filepath.Join(spool, "blob-commit-*")); len(left) != 0 {
+		t.Fatalf("the refused commit left its spool: %v", left)
 	}
 }
 
@@ -881,11 +972,14 @@ func TestARefusedUpload(t *testing.T) {
 		status     int
 		reason     string
 	}{
-		"no credential":                  {"", ask(body), 401, "no_credential"},
-		"another scope":                  {"fleet:crud.fleet", ask(body), 403, "out_of_scope"},
-		"a kind not listed":              {core, map[string]any{"kind": "piece", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
-		"a photo, which only Put stores": {core, map[string]any{"kind": "scan_image", "size": 4, "sha256": ask(body)["sha256"], "media_type": "image/jpeg"}, 422, "kind_not_allowed"},
-		"too large":                      {core, map[string]any{"kind": "tag_dump", "size": 64<<10 + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
+		"no credential":                   {"", ask(body), 401, "no_credential"},
+		"another scope":                   {"fleet:crud.fleet", ask(body), 403, "out_of_scope"},
+		"a kind not listed":               {core, map[string]any{"kind": "font", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a piece too large":               {render, map[string]any{"kind": "piece", "size": uploadMax + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
+		"a piece of another caller":       {core, map[string]any{"kind": "piece", "size": 4, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 422, "kind_not_allowed"},
+		"a tag dump of the render worker": {render, ask(body), 422, "kind_not_allowed"},
+		"a photo, which only Put stores":  {core, map[string]any{"kind": "scan_image", "size": 4, "sha256": ask(body)["sha256"], "media_type": "image/jpeg"}, 422, "kind_not_allowed"},
+		"too large":                       {core, map[string]any{"kind": "tag_dump", "size": 64<<10 + 1, "sha256": ask(body)["sha256"], "media_type": "a/b"}, 413, "upload_too_large"},
 	} {
 		status, got := h.post("/uploads", c.credential, c.body)
 		if status != c.status || got["reason"] != c.reason {

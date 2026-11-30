@@ -80,8 +80,10 @@ from scadbuddy.library.settings_store import (
     SettingsPatch,
     SettingsSnapshot,
     SettingsStore,
+    SpoolPickerChoice,
     StoredSettings,
     StoreNotReadyError,
+    WebhookReaders,
 )
 from scadbuddy.operations.component import OperationCommands, OperationsDep
 from scadbuddy.orders.message_models import MessagingBinding
@@ -212,6 +214,10 @@ class SettingsView(BaseModel):
     orders_deposit_policy: list[DepositRule] = Field(default_factory=list)
     storefront_shipping_options: list[ShippingOption] = Field(default_factory=list)
     storefront_payment_instructions: str | None = None
+    #: #8675: days a kept payment webhook delivery stays; ``None``: 30.
+    payment_webhook_retention_days: int | None = None
+    #: #8675: who may read a kept webhook delivery back.
+    payment_webhook_readers: WebhookReaders = "people"
     #: The messaging plugin tool bound to "customer messages" (#5660); null is none.
     orders_customer_messaging: MessagingBinding | None = None
     #: The shop slice profile (#6153, #6574): the printer and a filament type per
@@ -247,6 +253,12 @@ class SettingsView(BaseModel):
     activity_ttl_seconds: float | None = None
     #: How far back the activity sweep repairs, in seconds; ``None``: 1 day.
     activity_repair_window_seconds: float | None = None
+    #: #8539: days an ended service credential is kept; ``None``: the defaults, ``0``: all.
+    service_credential_retention_days: int | None = None
+    #: #8612: whether fleetd uploads session transcripts and files; off by default.
+    fleet_session_files_upload: bool = False
+    #: #9063: whether fleetd captures a machine's Claude login into the pool; off by default.
+    fleet_capture_logins: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -261,6 +273,8 @@ class SettingsView(BaseModel):
     print_auto_import_skip_printers: list[int] = Field(default_factory=list)
     #: #7471: who besides a person may answer a flow's question; empty is people only.
     flow_answerers: list[str] = Field(default_factory=list)
+    #: #8574: whether a paired phone may answer its owner's flow questions.
+    device_task_answers: bool = True
     #: The LAN-only printers it leaves alone, by registry id (#4699 phase 4).
     print_auto_import_skip_lan_printers: list[str] = Field(default_factory=list)
     #: #6868: whether an empty spool adds its type to the shopping list.
@@ -275,6 +289,8 @@ class SettingsView(BaseModel):
     filament_label_template: LabelTemplateChoice = Field(default_factory=LabelTemplateChoice)
     #: #7216: the format, PNG dpi and fields of `POST /filament/labels`.
     filament_label_output: LabelOutput = Field(default_factory=LabelOutput)
+    #: #8704: the spool picker's last style and way in; ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
     #: #7170: the CUPS server's URL, the queue the Labels page printed to last (``None``:
     #: none) and the job options (`filament/label_printing.py`).
     filament_label_server_url: str = DEFAULT_SERVER_URL
@@ -288,6 +304,7 @@ class SettingsView(BaseModel):
     read_max_visits: int
     read_max_triangles: int
     read_max_paint_digits: int
+    read_max_paint_code_digits: int
 
     render_timeout: float
     template_activity_max_timeout: float
@@ -462,6 +479,8 @@ class RememberedChoices(BaseModel):
     #: into (#1660). A preset's entry carries the preset's name now, so Settings needs
     #: no read per model; one for a preset its model no longer lists is not here.
     model_projects: dict[str, ModelProject] = Field(default_factory=dict)
+    #: #8704: the spool picker's last style and way in; ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
 
 
 class BambuddyStatus(BaseModel):
@@ -552,6 +571,9 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         print_run_retention_seconds=stored.print_run_retention_seconds,
         operation_retention_seconds=stored.operation_retention_seconds,
         activity_ttl_seconds=stored.activity_ttl_seconds,
+        service_credential_retention_days=stored.service_credential_retention_days,
+        fleet_session_files_upload=stored.fleet_session_files_upload,
+        fleet_capture_logins=stored.fleet_capture_logins,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
@@ -561,6 +583,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         print_auto_import_sources=list(stored.auto_import_sources()),
         print_auto_import_skip_printers=stored.print_auto_import_skip_printers or [],
         flow_answerers=stored.flow_answerers or [],
+        device_task_answers=stored.device_task_answers,
         print_auto_import_skip_lan_printers=stored.print_auto_import_skip_lan_printers or [],
         filament_shopping_auto_add_empty=stored.filament_shopping_auto_add_empty,
         filament_preset_mirror=stored.filament_preset_mirror,
@@ -568,12 +591,15 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         filament_sync_pass_ttl_days=stored.filament_sync_pass_ttl_days,
         filament_label_template=stored.filament_label_template or LabelTemplateChoice(),
         filament_label_output=stored.filament_label_output or LabelOutput(),
+        spool_picker=stored.spool_picker,
         filament_label_server_url=stored.filament_label_server_url or DEFAULT_SERVER_URL,
         filament_label_queue=stored.filament_label_queue,
         filament_label_job_options=stored.filament_label_job_options or LabelJobOptions(),
         orders_deposit_policy=stored.orders_deposit_policy or [],
         storefront_shipping_options=stored.storefront_shipping_options or [],
         storefront_payment_instructions=stored.storefront_payment_instructions,
+        payment_webhook_retention_days=stored.payment_webhook_retention_days,
+        payment_webhook_readers=stored.payment_webhook_readers or "people",
         orders_customer_messaging=stored.orders_customer_messaging,
         storefront_slice_profile=stored.storefront_slice_profile,
         has_google_fonts_api_key=bool(runtime.google_fonts_api_key),
@@ -808,7 +834,7 @@ def _print_watch_by_a_person(patch: SettingsPatch) -> None:
 
 #: Who may answer a flow's question (#7471). A person's to change, so that no agent widens
 #: its own access.
-FLOW_ACCESS = frozenset({"flow_answerers"})
+FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers"})
 
 
 def _flow_access_by_a_person(patch: SettingsPatch) -> None:
@@ -826,6 +852,9 @@ def _flow_access_by_a_person(patch: SettingsPatch) -> None:
 #: The label print server (#7170). A person's to change, so that no agent aims a
 #: print at another host.
 LABEL_PRINTER = frozenset({"filament_label_server_url"})
+#: Who may read a kept payment webhook delivery (#8675): a person's to change, so that no
+#: agent widens its own access to a payer's details.
+WEBHOOK_READERS = frozenset({"payment_webhook_readers"})
 
 
 def _label_printer_by_a_person(patch: SettingsPatch) -> None:
@@ -836,6 +865,13 @@ def _label_printer_by_a_person(patch: SettingsPatch) -> None:
         raise ApiError(
             status.HTTP_403_FORBIDDEN,
             "Only a person changes the label print server: " + ", ".join(sorted(touched)),
+            type_=PERSON_ONLY,
+        )
+    readers = (patch.model_fields_set | set(patch.reset)) & WEBHOOK_READERS
+    if readers and not by_a_person():
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person changes who may read payment webhook deliveries",
             type_=PERSON_ONLY,
         )
 
@@ -921,6 +957,7 @@ def _remembered(
         model_print_options=settings.model_print_options,
         printer_rack_algorithms=settings.printer_rack_algorithms,
         model_projects=settings.model_projects if model_projects is None else model_projects,
+        spool_picker=settings.spool_picker,
     )
 
 

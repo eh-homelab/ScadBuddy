@@ -123,7 +123,7 @@ describe('QueuedPanel · a LAN run of several plate copies', () => {
   it("offers the run's controls while its progress says prints are still to start", () => {
     const progress: PrintProgress = {
       ...lanProgress,
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: true, queued: false, queued_for_print: false, printer_idle: false, waiting_for_trays: false },
     }
     render(
       <QueuedPanel result={{ ...queuedResult, path: 'native', copies: 2, lan_waiting: [1] }} printerName="H2C" progress={progress} polling />,
@@ -196,7 +196,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { ...control, queued_for_print, printer_idle: false },
+      lan_run: { ...control, queued_for_print, printer_idle: false, waiting_for_trays: false },
     })
     const { rerender } = render(
       <MemoryRouter>
@@ -227,7 +227,7 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       copies_cancelled: 0,
       copies_in_progress: 0,
       bambuddy_url: '',
-      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: false, printer_idle: true },
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: false, printer_idle: true, waiting_for_trays: false },
     }
     render(
       <MemoryRouter>
@@ -238,6 +238,34 @@ describe('QueuedPanel · a run queued on a busy printer', () => {
       'Queued for H2C: it reads idle, but its plate may still hold the print before, so nothing was sent to it yet. Clear it if so.',
     )
     expect(screen.getByTestId('lan-run-controls')).toHaveTextContent('It reads idle')
+  })
+
+  // #8908 — the place the run stored can be stale: the progress counts it again at each read.
+  it('names the place the progress counted, not the one the run stored', () => {
+    const progress = (queuePlace: number | null): PrintProgress => ({
+      route: 'lan',
+      stage: 'queued',
+      settled: false,
+      copies: 1,
+      copies_completed: 0,
+      copies_failed: 0,
+      copies_cancelled: 0,
+      copies_in_progress: 0,
+      bambuddy_url: '',
+      lan_run: { run_id: 'r'.repeat(32), waiting: 1, awaiting_clear: false, queued: true, queued_for_print: true, printer_idle: false, waiting_for_trays: false, queue_place: queuePlace },
+    })
+    const { rerender } = render(
+      <MemoryRouter>
+        <QueuedPanel result={queued} printerName="H2C" progress={progress(1)} polling />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('lan-queued-place')).toHaveTextContent('No earlier ScadBuddy run waits for H2C.')
+    rerender(
+      <MemoryRouter>
+        <QueuedPanel result={queued} printerName="H2C" progress={progress(null)} polling />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByTestId('lan-queued-place')).toBeNull()
   })
 
   it('names no place when it could not be read', () => {

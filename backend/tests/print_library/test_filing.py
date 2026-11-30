@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,37 +53,65 @@ async def test_filing_twice_files_once(native: NativeLibrary, three_mf: Path) ->
 
 
 async def test_a_retried_filing_after_the_copy_was_trashed_files_none(
-    native: NativeLibrary, three_mf: Path
+    native: NativeLibrary, three_mf: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A trashed filed copy still counts as filed, so a retry after the user trashed it
     does not file it again; the trashed copy is the answer (#4120). So the caller gets
     back a row with ``deleted_at`` set, and that is intended, not a bug: the user threw
-    the copy away, and a retry must not put it back."""
+    the copy away, and a retry must not put it back. The retry uploads nothing (#8903)."""
     meta = _meta("f" * 32)
     first = await file_output(native, meta, three_mf, "Name Sign")
     assert [f.id for f in await native.trash([first.id])] == [first.id]
+    staged: list[str] = []
+    stage = native.stage
+
+    async def recorded(*args: Any, **kwargs: Any) -> NativeFile:
+        row = await stage(*args, **kwargs)
+        staged.append(row.blob_key)
+        return row
+
+    monkeypatch.setattr(native, "stage", recorded)
     again = await file_output(native, meta, three_mf, "Name Sign")  # the retry
+    assert staged == []
     assert again.id == first.id and again.deleted_at is not None
     assert native.rows.filed_for_output(meta.id) == []
     assert [f.id for f in native.rows.rows_for_output(meta.id)] == [first.id]
 
 
-async def test_a_retried_filing_after_the_copy_moved_files_a_second_copy(
+async def test_a_filing_after_the_copy_moved_files_none(
     native: NativeLibrary, three_mf: Path
 ) -> None:
-    """The trade-off #4507 made: a moved copy (`filed` cleared) cannot be told from one
-    put in a chosen folder, and only a filed copy counts, so an `output_create` retried
-    after the user moved its copy files a second one into the template folder."""
+    """#8896: filing makes at most one copy per output. A retry, or a re-save of the
+    output, after the user moved its copy out of the template folder finds that copy by
+    the output's id and files nothing. The answer is the moved row, and it stays where
+    the user put it."""
     meta = _meta("d" * 32)
     first = await file_output(native, meta, three_mf, "Name Sign")
     template_folder = first.folder_id
-    await native.update_file(first.id, folder_id=None, filed=False)
+    gifts = native.rows.create_folder("Gifts", None).id
+    await native.update_file(first.id, folder_id=gifts, filed=False)
     again = await file_output(native, meta, three_mf, "Name Sign")  # the retry
-    assert again.id != first.id and again.filed
-    assert again.folder_id == template_folder
-    assert [f.id for f in native.rows.files(template_folder)] == [again.id]
+    assert again.id == first.id and not again.filed and again.folder_id == gifts
+    assert native.rows.files(template_folder) == []
+    assert [f.id for f in native.rows.rows_for_output(meta.id)] == [first.id]
     moved = native.rows.file(first.id)
-    assert moved is not None and moved.folder_id is None and not moved.filed
+    assert moved is not None and moved.folder_id == gifts and not moved.filed
+
+
+async def test_a_filing_after_the_copy_was_purged_files_one(
+    native: NativeLibrary, three_mf: Path
+) -> None:
+    """#8896: with the output's copy deleted from the library (trashed, then purged), no
+    row names the output, so the next filing files one new copy in the template folder."""
+    meta = _meta("9" * 32)
+    first = await file_output(native, meta, three_mf, "Name Sign")
+    assert [f.id for f in await native.trash([first.id])] == [first.id]
+    assert await native.purge(first.id, datetime.now(UTC) + timedelta(seconds=1))
+    assert native.rows.rows_for_output(meta.id) == []
+    again = await file_output(native, meta, three_mf, "Name Sign")
+    assert again.id != first.id and again.filed and again.deleted_at is None
+    assert again.folder_id == first.folder_id
+    assert [f.id for f in native.rows.rows_for_output(meta.id)] == [again.id]
 
 
 async def test_filing_uploads_blob_bytes(
@@ -139,19 +167,19 @@ async def test_filing_again_reads_no_3mf(
         assert asked == []
 
 
-async def test_a_chosen_folder_copy_never_suppresses_the_filing(
+async def test_a_chosen_folder_copy_is_the_outputs_one_copy(
     native: NativeLibrary, three_mf: Path
 ) -> None:
-    """#4507: the save's filing failed, Generate put a copy in a chosen folder, and a
-    later filing still files into the template's folder."""
+    """#8896, which replaced #4507's rule: the save's filing failed and Generate put a
+    copy in a chosen folder. That copy names the output, so a later filing files none in
+    the template's folder and answers the chosen copy."""
     meta = _meta("e" * 32)
     gifts = native.rows.create_folder("Gifts", None).id
     chosen, created = await put_in_folder(native, meta, three_mf, gifts, "Sign")
     assert created and not chosen.filed and chosen.folder_id == gifts
     filed = await file_output(native, meta, three_mf, "Name Sign")
-    assert filed.id != chosen.id and filed.filed
-    folder = native.rows.folder(filed.folder_id or 0)
-    assert folder is not None and folder.name == "Name Sign"
+    assert filed.id == chosen.id
+    assert [f.id for f in native.rows.rows_for_output(meta.id)] == [chosen.id]
 
 
 async def test_overlapping_puts_in_one_folder_put_one_copy(

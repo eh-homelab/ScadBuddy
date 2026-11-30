@@ -1,45 +1,80 @@
-import { ListIcon, NfcIcon, QrCodeIcon } from 'lucide-react'
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronDownIcon, ListIcon, ScanQrCodeIcon } from 'lucide-react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiError } from '../../api/client'
-import { getSpool, listSpools, postTagRead, resolveCode, type NdefRecord, type Spool, type TagReadResult } from '../../api/filament'
+import { getSpool, listLocations, listSpools, resolveCode, type LocationNode, type Spool } from '../../api/filament'
 import { spoolCode } from '../../lib/homeReturns'
 import { codeFromScan } from '../../lib/unknownSpools'
 import { matchesSearch, parseSearch, spoolSearchDoc, type PropertyText } from '../../lib/filamentSearch'
 import { scanSearchQuery, searchesSpools } from '../../lib/scanSearch'
-import { takeMifare } from '../../lib/nativeMifare'
-import { nfcSupport, type Reading } from '../../lib/webNfc'
+import { useSpoolPickerChoice, type PickerWay } from '../../lib/spoolPickerChoice'
+import { nfcSupport } from '../../lib/webNfc'
 import { loadKindPropertyTexts } from '../entities/api'
-import { DefinedFields } from '../entities/DefinedFields'
-import { SPOOL_FORMATS } from './identify/camera'
-import { CodeWay, Said, type CodeCopy, type CodeSearch } from './identify/CodeWay'
+import type { CodeSearch } from './identify/CodeWay'
 import { reasonOf } from './identify/reason'
-import { useTagReads } from './identify/useTagReads'
-import { useSpoolFromTag } from './scan/useSpoolFromTag'
+import { NoColour } from './identify/NoColour'
+import { gramsOfLabel, productOf, spoolFacts } from './identify/spoolFacts'
+import { SpoolPalette } from './identify/SpoolPalette'
+import { SpoolScanWay } from './identify/SpoolScanWay'
+import { SpoolTiles } from './identify/SpoolTiles'
+import { StyleSwitch } from './identify/StyleSwitch'
+import { usable } from './identify/usable'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Switch } from '@/components/ui/switch'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { choicesOf, chosenOf } from '../../lib/filamentPickerFilters'
+import { FilterChips } from './FilterChips'
 import { RgbaSwatch } from './RgbaSwatch'
 
 /**
- * #7167 — the three ways a person names a spool: an RFID tag held to the phone (only where Web
- * NFC is there), a code from a ScadBuddy label (typed, or read by the camera), or a pick from the
- * list. No way and no spool is chosen at first: ScadBuddy never assumes which spool it is.
+ * #7167, #8758 — the two ways a person names a spool. "Scan a label, barcode or tag"
+ * (`SpoolScanWay`) listens on every reader at once: the ScadBuddy app on a paired phone (tap or
+ * scan), a typed code, the live camera, an attached photo, and Web NFC where the browser has it.
+ * "Pick by hand" lists the spools. No way and no spool is chosen at first: ScadBuddy never
+ * assumes which spool it is.
  * `onIdentified` gets each spool the person names, and null as soon as none is named any more
  * (the way changes, the code is edited, a lookup, a photo or a tag read names no spool), so the
- * caller never acts on a spool the person has since replaced. An archived spool is never named.
- * `nfc` is the page's `nfcSupport()`: in a frame (`embedded`) there is no tag way and no camera.
- * A code that names no thing (a maker's barcode) becomes a "Pick by hand" search (#8372).
+ * caller never acts on a spool the person has since replaced. An archived spool is named only
+ * with `allowArchived`. `nfc` is the page's `nfcSupport()`: in a frame (`embedded`) there is no
+ * Web NFC and no live camera; the phone and an attached photo still read there. A code that names no thing (a maker's barcode) becomes a "Pick by hand"
+ * search (#8372).
+ *
+ * #8699: `pinned` puts the caller's suggestions above the ways (a pick there goes to its `onPick`,
+ * and starts the ways afresh; a spool a way names clears that pick), and `narrow` limits the
+ * "Pick by hand" list to the spools it keeps. On a narrow screen the suggestions have no height
+ * cap of their own, so the dialog and the spools list are the only scroll areas.
+ *
+ * #8758 layout: one column on a phone. From `lg` up, the suggestions and the ways sit side by
+ * side, and the spools list grows with the window's height. A row shows its colour as a 32 px
+ * swatch, and in a wide list its product, grams and place in columns.
  */
 
-type Way = 'tag' | 'code' | 'hand'
+type Way = 'scan' | 'hand'
 type OnIdentified = (spool: Spool | null) => void
 
-/** The spool, or why it cannot be the one: an archived spool is in no box. */
-const usable = (spool: Spool): Spool | string => (spool.archived_at ? `${spoolCode(spool)} is archived.` : spool)
+/** A suggested spool as a caller has it (the unknown tray's ranked candidates), not a whole `Spool`. */
+export interface PinnedSpool {
+  id: string
+  code: string
+  rgba: string | null
+  colourName: string | null
+  material: string | null
+  gramsLeft: number | null
+  labelWeightG: number | null
+  placeName: string | null
+}
 
-/** A label's QR text: `scadbuddy:spool:<id>` (`labelPayload`). */
+export interface Pinned {
+  /** The heading over the suggestions, which also names their radio group. */
+  label: string
+  spools: readonly PinnedSpool[]
+  onPick: (spool: PinnedSpool) => void
+}
+
+/** An old spool label's QR text: `scadbuddy:spool:<id>` (`labelPayload`). */
 const SPOOL_TEXT = /^scadbuddy:spool:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
 /** The code a typed or scanned text names: `S-142` from `s142` or a label's URL; any other code (`L-4`) as written. */
@@ -53,13 +88,11 @@ function codeOf(text: string): string {
  * (#8372), a text that no code resolves and that is not a ScadBuddy code (a barcode) gives its
  * spool search instead.
  */
-function spoolFromText(text: string): Promise<Spool | string>
-function spoolFromText(text: string, search: true): Promise<Spool | string | CodeSearch>
-async function spoolFromText(text: string, search = false): Promise<Spool | string | CodeSearch> {
+async function spoolFromText(text: string, { search = false, allowArchived = false }: { search?: boolean; allowArchived?: boolean } = {}): Promise<Spool | string | CodeSearch> {
   const direct = SPOOL_TEXT.exec(text.trim())
   if (direct) {
     try {
-      return usable(await getSpool(direct[1]!.toLowerCase()))
+      return usable(await getSpool(direct[1]!.toLowerCase()), allowArchived)
     } catch (cause) {
       return cause instanceof ApiError && cause.status === 404 ? 'This label names a spool that is no longer here.' : reasonOf(cause, 'ScadBuddy could not look up the label. Try again.')
     }
@@ -69,8 +102,8 @@ async function spoolFromText(text: string, search = false): Promise<Spool | stri
   try {
     const resolved = await resolveCode(code)
     if (resolved.kind !== 'spool') return `${resolved.code} is a place, not a spool.`
-    if (resolved.archived) return `${resolved.code} is archived.`
-    return usable(await getSpool(resolved.id))
+    if (resolved.archived && !allowArchived) return `${resolved.code} is archived.`
+    return usable(await getSpool(resolved.id), allowArchived)
   } catch (cause) {
     const unknown = cause instanceof ApiError && cause.status === 404
     if (unknown && search && searchesSpools(text)) return { search: scanSearchQuery(text) }
@@ -78,61 +111,165 @@ async function spoolFromText(text: string, search = false): Promise<Spool | stri
   }
 }
 
-const spoolOrSearch = (text: string) => spoolFromText(text, true)
-
-const SPOOL_COPY: CodeCopy = { label: 'Spool code', placeholder: 'S-142', noLabel: 'No spool label was found in the photo. Take it again, or type the code.' }
-
-export function IdentifySpool({ onIdentified, nfc }: { onIdentified: OnIdentified; nfc?: ReturnType<typeof nfcSupport> }) {
+export function IdentifySpool({
+  onIdentified,
+  nfc,
+  allowArchived = false,
+  pinned,
+  narrow,
+}: {
+  onIdentified: OnIdentified
+  nfc?: ReturnType<typeof nfcSupport>
+  /**
+   * #8699: the caller can restore an archived spool, so each way names one too (`archived_at`
+   * set), and "Pick by hand" offers "Show archived". Off by default: a box takes no archived spool.
+   */
+  allowArchived?: boolean
+  /** #8699: suggestions shown first; none picked until a click. */
+  pinned?: Pinned
+  /**
+   * #8699: the spools "Pick by hand" may list; every spool when not given. No caller passes it
+   * yet: the first is #8703.
+   */
+  narrow?: (spool: Spool) => boolean
+}) {
   // Asked once for the component's life, not on each render (#7168 review 3).
   const [support] = useState(() => nfc ?? nfcSupport())
-  const [way, setWay] = useState<Way | ''>('')
+  const remembered = useSpoolPickerChoice()
+  const fromStore = (stored: PickerWay | null): Way | '' => (stored === 'scan' ? 'scan' : stored === 'pick' ? 'hand' : '')
+  /**
+   * #8704: this picker takes the remembered way once, when the read has answered (at mount when
+   * it has), and then follows only its own changes. Null: not taken yet.
+   */
+  const [way, setWay] = useState<Way | '' | null>(() => (remembered.loaded ? fromStore(remembered.way) : null))
+  /** A remembered scan way waits for "Start scan": no reader and no camera starts by itself. */
+  const [paused, setPaused] = useState(() => remembered.loaded && remembered.way === 'scan')
+  if (way === null && remembered.loaded) {
+    const taken = fromStore(remembered.way)
+    setWay(taken)
+    setPaused(taken === 'scan')
+  }
   /** #8372: the search a scanned code gave, which "Pick by hand" opens with. */
   const [scanned, setScanned] = useState<string | null>(null)
+  const [pinnedPick, setPinnedPick] = useState<string | null>(null)
+  const ids = useId()
+  const fromCode = useMemo(() => (text: string) => spoolFromText(text, { allowArchived }) as Promise<Spool | string>, [allowArchived])
+  const fromText = useMemo(() => (text: string) => spoolFromText(text, { search: true, allowArchived }), [allowArchived])
+  // A spool a way names replaces a pinned pick.
+  const named = useCallback(
+    (spool: Spool | null) => {
+      if (spool) setPinnedPick(null)
+      onIdentified(spool)
+    },
+    [onIdentified],
+  )
   const change = (next: Way | '') => {
     setWay(next)
+    setPaused(false)
+    // The private `hand` way is stored as `pick`. A way change never names a spool.
+    remembered.setWay(next === 'scan' ? 'scan' : next === 'hand' ? 'pick' : null)
     setScanned(null)
     // Another way: the spool named the old way is no longer the one.
     onIdentified(null)
   }
-  return (
+  const pickPinned = (spool: PinnedSpool) => {
+    setPinnedPick(spool.id)
+    // The ways start afresh; the caller's `onPick` replaces what they named.
+    setWay('')
+    setPaused(false)
+    setScanned(null)
+    pinned?.onPick(spool)
+  }
+  const ways = (
     <div className="flex flex-col gap-3">
       <ToggleGroup
         type="single"
         variant="outline"
         aria-label="How do you name the spool?"
-        value={way}
-        onValueChange={(next) => change(next as Way | '')}
+        value={way ?? ''}
+        onValueChange={(next) => {
+          // A press on the remembered scan way starts it.
+          if (next === '' && paused) setPaused(false)
+          else change(next as Way | '')
+        }}
         className="flex-wrap"
       >
-        {support === 'ok' && (
-          <ToggleGroupItem value="tag">
-            <NfcIcon /> Scan tag
-          </ToggleGroupItem>
-        )}
-        <ToggleGroupItem value="code">
-          <QrCodeIcon /> QR code
+        <ToggleGroupItem value="scan">
+          <ScanQrCodeIcon /> Scan a label, barcode or tag
         </ToggleGroupItem>
         <ToggleGroupItem value="hand">
           <ListIcon /> Pick by hand
         </ToggleGroupItem>
       </ToggleGroup>
-      {way === 'tag' && <TagWay onIdentified={onIdentified} onPickByHand={() => change('hand')} />}
-      {way === 'code' && (
-        <CodeWay
-          kind="spool"
-          copy={SPOOL_COPY}
-          fromText={spoolOrSearch}
-          fromCode={spoolFromText}
-          onIdentified={onIdentified}
+      <div className="flex items-center gap-2">
+        <Switch id={`${ids}-remember`} checked={remembered.remember} onCheckedChange={remembered.setRemember} />
+        <Label htmlFor={`${ids}-remember`} className="text-xs font-normal text-muted-foreground">
+          Remember my picker choice
+        </Label>
+      </div>
+      {way === 'scan' && paused && (
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={() => setPaused(false)}>
+          Start scan
+        </Button>
+      )}
+      {way === 'scan' && !paused && (
+        <SpoolScanWay
+          onIdentified={named}
+          onPickByHand={() => change('hand')}
           onSearch={(search) => {
             setWay('hand')
             setScanned(search)
           }}
-          camera={support !== 'embedded'}
-          formats={SPOOL_FORMATS}
+          allowArchived={allowArchived}
+          nfc={support}
+          fromText={fromText}
+          fromCode={fromCode}
         />
       )}
-      {way === 'hand' && <HandWay onIdentified={onIdentified} initialSearch={scanned ?? ''} fromScan={scanned !== null} />}
+      {way === 'hand' && <HandWay onIdentified={named} initialSearch={scanned ?? ''} fromScan={scanned !== null} allowArchived={allowArchived} narrow={narrow} />}
+    </div>
+  )
+  if (!pinned || pinned.spools.length === 0) return ways
+  return (
+    <div data-layout="two-column" className="flex flex-col gap-5 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start lg:gap-6">
+      <section aria-labelledby={`${ids}-pinned`} className="flex flex-col gap-1.5">
+        <h3 id={`${ids}-pinned`} className="text-sm font-medium">
+          {pinned.label}
+        </h3>
+        <RadioGroup
+          aria-labelledby={`${ids}-pinned`}
+          value={pinnedPick ?? ''}
+          onValueChange={(next) => {
+            const spool = pinned.spools.find((one) => one.id === next)
+            if (spool) pickPinned(spool)
+          }}
+          className="gap-0.5 sm:max-h-56 sm:overflow-y-auto lg:max-h-[min(60dvh,40rem)]"
+        >
+          {pinned.spools.map((one) => (
+            <div key={one.id} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 has-[[data-state=checked]]:bg-muted">
+              <RadioGroupItem value={one.id} id={`${ids}-${one.id}`} />
+              <Label htmlFor={`${ids}-${one.id}`} className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 font-normal">
+                {one.rgba ? <RgbaSwatch rgba={one.rgba} size="row" gramsLeft={one.gramsLeft} labelWeight={one.labelWeightG} /> : <NoColour />}
+                <span className="flex min-w-0 flex-col leading-tight">
+                  <span className="flex flex-wrap items-baseline gap-x-1.5">
+                    <span className="font-medium tabular-nums">{one.code}</span>{' '}
+                    {(one.colourName || one.material) && <span>{[one.colourName, one.material].filter(Boolean).join(' ')}</span>}
+                  </span>{' '}
+                  <span className="text-xs text-muted-foreground">
+                    {gramsOfLabel(one.gramsLeft, one.labelWeightG)}, {one.placeName ?? 'No place yet'}
+                  </span>
+                </span>
+              </Label>
+            </div>
+          ))}
+        </RadioGroup>
+      </section>
+      <section aria-labelledby={`${ids}-other`} className="flex flex-col gap-1.5">
+        <h3 id={`${ids}-other`} className="text-sm font-medium">
+          Another spool
+        </h3>
+        {ways}
+      </section>
     </div>
   )
 }
@@ -141,143 +278,24 @@ function Note({ children }: { children: ReactNode }) {
   return <p className="text-[13px] text-muted-foreground">{children}</p>
 }
 
-/** A 4-byte UID with no NDEF records, as a Bambu tag's side gives: a browser reads no more of it (Web NFC is NDEF only). */
-const bambuSide = (uid: string, records: NdefRecord[]) => records.length === 0 && uid.replace(/[^0-9a-f]/gi, '').length === 8
+/** Where a spool is, for the "Where" filter: in a printer's tray, on another place, or in no place. */
+type Where = 'tray' | 'shelf' | 'none'
+const WHERE_CHOICES: readonly (readonly [Where, string])[] = [
+  ['tray', 'In a tray'],
+  ['shelf', 'On a shelf'],
+  ['none', 'No place'],
+]
 
-/**
- * One tap's read. In the ScadBuddy app a Bambu tag's MIFARE blocks come with the tap, and core
- * finds the spool by its tray UUID, so either side names it (#8148). A server that does not
- * decode them (503 `mifare_needs_core`, 422 `mifare_unreadable` or `mifare_invalid`, refused
- * before anything is recorded) gets the plain read, as the scan page does it. `blocks` says
- * whether the answer came from the blocks.
- */
-async function postTap(uid: string, records: NdefRecord[]): Promise<{ result: TagReadResult; blocks: boolean }> {
-  const plain = { uid: uid || null, tag_type: null, records }
-  const mifare = takeMifare(uid)
-  if (!mifare) return { result: await postTagRead(plain), blocks: false }
-  try {
-    return { result: await postTagRead({ ...mifare, records: [] }), blocks: true }
-  } catch (cause) {
-    const undecoded = cause instanceof ApiError && ((cause.status === 422 && (cause.problem.code === 'mifare_unreadable' || cause.problem.code === 'mifare_invalid')) || (cause.status === 503 && cause.problem.code === 'mifare_needs_core'))
-    if (!undecoded) throw cause
-    return { result: await postTagRead(plain), blocks: false }
+/** Each place's id and whether it is a printer's tray, from the locations tree. */
+function trayPlaces(nodes: readonly LocationNode[], into = new Map<string, boolean>()): Map<string, boolean> {
+  for (const node of nodes) {
+    into.set(node.id, node.printer_id != null && node.tray_id != null)
+    trayPlaces(node.children ?? [], into)
   }
+  return into
 }
 
-/** One tap's answer: the spool or the sentence why none (`found`, null when the read names nothing), and the read. */
-interface TapAnswer {
-  reading: Reading
-  result: TagReadResult
-  blocks: boolean
-  found: Spool | string | null
-}
-
-async function readTap(reading: Reading): Promise<TapAnswer> {
-  const { result, blocks } = await postTap(reading.uid, reading.records)
-  const found =
-    result.next === 'open_spool' && result.spool
-      ? usable(result.spool)
-      : result.next === 'open_code' && result.resolved
-        ? await spoolFromText(result.resolved.code)
-        : null
-  return { reading, result, blocks, found }
-}
-
-/** Web NFC: each tap posts the read to `POST /filament/tags/reads`; the newest tap's answer names the spool. */
-function TagWay({ onIdentified, onPickByHand }: { onIdentified: OnIdentified; onPickByHand: () => void }) {
-  const [unknown, setUnknown] = useState<{ key: number; uid: string; records: NdefRecord[]; result: TagReadResult } | null>(null)
-  const [unseenSide, setUnseenSide] = useState(false)
-  const unknowns = useRef(0)
-  const { error, setError } = useTagReads({
-    read: readTap,
-    onTap: () => {
-      setUnknown(null)
-      setUnseenSide(false)
-      // A new read: until it names a spool, none is named.
-      onIdentified(null)
-    },
-    onAnswer: ({ reading, result, blocks, found }) => {
-      if (found !== null) return typeof found === 'string' ? setError(found) : onIdentified(found)
-      // A 4-byte UID with no records, read without the app: no spool holds it, and making one could duplicate a spool.
-      if (result.next === 'bind_or_create' && !blocks && bambuSide(reading.uid, reading.records)) return setUnseenSide(true)
-      if (result.next === 'bind_or_create') return setUnknown({ key: (unknowns.current += 1), uid: reading.uid, records: reading.records, result })
-      setError('This tag has no serial number. Pick the spool by hand.')
-    },
-  })
-
-  return (
-    <div className="flex flex-col gap-2 rounded-lg border border-dashed px-3 py-2.5">
-      <p className="flex items-center gap-2 text-[13px]">
-        <NfcIcon aria-hidden="true" className="size-4 text-primary motion-safe:animate-pulse" />
-        Hold the spool's tag to the phone.
-      </p>
-      {unseenSide && (
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <Said>This side of the Bambu tag is on no spool yet. Tap the other side, use the QR code, or pick the spool by hand.</Said>
-          <Button type="button" size="sm" variant="link" className="h-auto px-0" onClick={onPickByHand}>
-            Pick it by hand
-          </Button>
-        </div>
-      )}
-      {unknown && (
-        <UnknownTag
-          key={unknown.key}
-          uid={unknown.uid}
-          records={unknown.records}
-          result={unknown.result}
-          onMade={(spool) => {
-            setUnknown(null)
-            onIdentified(spool)
-          }}
-          onPickByHand={onPickByHand}
-        />
-      )}
-      {error && (
-        <p role="alert" className="text-[13px] text-warn">
-          {error}
-        </p>
-      )}
-    </div>
-  )
-}
-
-/**
- * A tag no spool holds: make a spool from its draft (with the spool's required properties) and
- * bind the tag, as the scan page does (`useSpoolFromTag`). A failed bind keeps the made spool,
- * and "Bind to spool #N" binds that one: a retry makes no second spool.
- */
-function UnknownTag({ uid, records, result, onMade, onPickByHand }: { uid: string; records: NdefRecord[]; result: TagReadResult; onMade: (spool: Spool) => void; onPickByHand: () => void }) {
-  const { schema, defined, setDefined, fieldErrors, made, busy, error, create } = useSpoolFromTag(uid, records, result.draft)
-
-  async function make() {
-    const bound = await create()
-    if (bound?.spool) onMade(bound.spool)
-  }
-
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-[13px] font-medium">This tag is not on a spool yet.</p>
-      {!made && result.draft && <DefinedFields schema={schema} values={defined} onChange={setDefined} errors={fieldErrors} />}
-      <div className="flex flex-wrap items-center gap-2">
-        {(made || result.draft) && (
-          <Button type="button" size="sm" disabled={busy} onClick={() => void make()}>
-            {made ? `Bind to spool #${made.number}` : 'Make a spool from this tag'}
-          </Button>
-        )}
-        <Button type="button" size="sm" variant="link" className="px-0" onClick={onPickByHand}>
-          Pick it by hand
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="text-[13px] text-warn">
-          {error}
-        </p>
-      )}
-    </div>
-  )
-}
-
-const gramsText = (grams: number | null | undefined) => (grams == null ? 'grams not known' : `${Number(grams.toFixed(1))} g left`)
+const whereIn = (spool: Spool, trays: ReadonlyMap<string, boolean> | null): Where => (!spool.location_id ? 'none' : trays?.get(spool.location_id) ? 'tray' : 'shelf')
 
 function searchText(spool: Spool): string {
   return [spoolCode(spool), `#${spool.number}`, spool.names?.material, spool.names?.subtype, spool.names?.brand, spool.effective?.colour_name ?? spool.colour_name, spool.names?.location]
@@ -287,32 +305,95 @@ function searchText(spool: Spool): string {
 }
 
 /**
- * Every unarchived spool. Each word of the box matches its code, colour, material, brand or place,
- * or the filament search over its and its type's property values (#8372); none picked until a click. `fromScan`
- * (a scanned code's search in `initialSearch`): once the spools and both property reads have
- * settled, one shown spool is named. That decision is made once, and never after an edit of the box.
+ * Every spool that `narrow` keeps (the archived ones too, with `allowArchived` and "Show archived" on). Each word of
+ * the box matches its code, colour, material, subtype, brand or place, or the filament search over
+ * its and its type's property values (#8372); the Material, Brand and Where filters narrow the list
+ * (#8699); none picked until a click. `fromScan` (a scanned code's search in `initialSearch`): once
+ * the spools and both property reads have settled, one shown spool is named. That decision is made
+ * once, and never after an edit of the box or a filter. A task's scan field opens it too, for a
+ * read with no match (#8787, `flows/widgets/ScanField.tsx`).
+ *
+ * With `multiple` (#8756) each row is a checkbox and `selected` holds the ticked ids. A row past
+ * `max` is off unless ticked. The list calls `multiple.onChange`, never `onIdentified`, and
+ * names no spool by itself after a scan. Then `onIdentified` is not needed.
+ *
+ * #8704: the switch in the header draws the same spools as a List, Tiles (`identify/SpoolTiles`)
+ * or a Palette (`identify/SpoolPalette`, which puts the focus in the search box). The style is the
+ * remembered `spool_picker` choice (`useSpoolPickerChoice`), shared by every picker on the page.
+ * A tick list offers List and Tiles, and shows a remembered Palette as the List.
  */
-function HandWay({ onIdentified, initialSearch = '', fromScan = false }: { onIdentified: OnIdentified; initialSearch?: string; fromScan?: boolean }) {
-  const [spools, setSpools] = useState<Spool[] | null>(null)
+export function HandWay({
+  onIdentified,
+  initialSearch = '',
+  fromScan = false,
+  allowArchived = false,
+  narrow,
+  multiple,
+}: {
+  initialSearch?: string
+  fromScan?: boolean
+  allowArchived?: boolean
+  narrow?: (spool: Spool) => boolean
+} & (
+  | { onIdentified: OnIdentified; multiple?: undefined }
+  | { onIdentified?: OnIdentified; multiple: { selected: readonly string[]; max: number; onChange: (next: string[]) => void } }
+)) {
+  const ticks = multiple !== undefined
+  const [showArchived, setShowArchived] = useState(false)
+  const [loaded, setSpools] = useState<Spool[] | null>(null)
+  /** The spools the list may show: the caller's `narrow` of what was read. */
+  const spools = useMemo(() => (loaded && narrow ? loaded.filter(narrow) : loaded), [loaded, narrow])
   const [error, setError] = useState<string | null>(null)
   const [search, setSearch] = useState(initialSearch)
+  const [material, setMaterial] = useState<string | null>(null)
+  const [brand, setBrand] = useState<string | null>(null)
+  const [where, setWhere] = useState<string | null>(null)
   const [picked, setPicked] = useState<string | null>(null)
+  /** Whether the picked spool's details show; it stays as set when another spool is picked. */
+  const [open, setOpen] = useState(false)
   const [properties, setProperties] = useState<ReadonlyMap<string, PropertyText[]> | null>(null)
   const [typeProperties, setTypeProperties] = useState<ReadonlyMap<string, PropertyText[]> | null>(null)
+  /** Each place id: true for a printer's tray. Null until read, or when the read failed (no Where filter then). */
+  const [trays, setTrays] = useState<ReadonlyMap<string, boolean> | null>(null)
   /** Whether the scan's one decision is made (or there is none to make). A ref, so StrictMode's second effect run does not make it again. */
   const decided = useRef(!fromScan)
   const ids = useId()
+  const { style, setStyle } = useSpoolPickerChoice()
+  const shown = ticks && style === 'palette' ? 'list' : style
+  const root = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLInputElement>(null)
+  /** What had the focus when the list opened: the "Pick by hand" button, or a dialog's trigger. */
+  const [focusAtOpen] = useState(() => document.activeElement)
+
+  // The Palette puts the focus in the search box when it opens, also when a late read gives a
+  // remembered Palette. It moves the focus only if the person has not moved it since the list
+  // opened: the focus is still where it was then, on the body, or in the list. So a late read
+  // never takes it from another field, or from where a dialog's own autofocus put it.
+  useEffect(() => {
+    if (shown !== 'palette') return
+    const now = document.activeElement
+    if (!now || now === document.body || now === focusAtOpen || root.current?.contains(now)) box.current?.focus()
+  }, [shown, focusAtOpen])
 
   useEffect(() => {
     let alive = true
-    listSpools().then(
+    listSpools({ includeArchived: showArchived }).then(
       (rows) => {
-        if (alive) setSpools(rows)
+        if (!alive) return
+        setError(null)
+        setSpools(rows)
       },
       (cause: unknown) => {
         if (alive) setError(`The spools could not be loaded: ${reasonOf(cause, 'try again')}.`)
       },
     )
+    return () => {
+      alive = false
+    }
+  }, [showArchived])
+
+  useEffect(() => {
+    let alive = true
     // A failed read gives an empty map, so it settles too.
     void loadKindPropertyTexts('spool').then((found) => {
       if (alive) setProperties(found)
@@ -320,6 +401,12 @@ function HandWay({ onIdentified, initialSearch = '', fromScan = false }: { onIde
     void loadKindPropertyTexts('spool_type').then((found) => {
       if (alive) setTypeProperties(found)
     })
+    listLocations().then(
+      (nodes) => {
+        if (alive) setTrays(trayPlaces(nodes))
+      },
+      () => {},
+    )
     return () => {
       alive = false
     }
@@ -336,6 +423,12 @@ function HandWay({ onIdentified, initialSearch = '', fromScan = false }: { onIde
     [spools, properties, typeProperties],
   )
 
+  const materials = choicesOf((spools ?? []).map((spool) => spool.names?.material))
+  const brands = choicesOf((spools ?? []).map((spool) => spool.names?.brand))
+  const materialNow = chosenOf(material, materials)
+  const brandNow = chosenOf(brand, brands)
+  const whereNow = trays === null ? null : where
+
   const found = useMemo(() => {
     const words = search
       .trim()
@@ -344,37 +437,93 @@ function HandWay({ onIdentified, initialSearch = '', fromScan = false }: { onIde
       .filter(Boolean)
       .map((word) => ({ word, tokens: parseSearch(word) }))
     return (spools ?? []).filter((spool) => {
+      if (materialNow !== null && spool.names?.material !== materialNow) return false
+      if (brandNow !== null && spool.names?.brand !== brandNow) return false
+      if (whereNow !== null && whereIn(spool, trays) !== whereNow) return false
       const text = searchText(spool)
       const doc = docs.get(spool.id)!
       // Each word matches by one rule or the other, so `S-2 gtin:…` finds S-2.
       return words.every(({ word, tokens }) => text.includes(word) || matchesSearch(doc, tokens))
     })
-  }, [spools, search, docs])
+  }, [spools, search, docs, materialNow, brandNow, whereNow, trays])
+
+  // A pick that the list read again does not hold (an archived spool, once "Show archived" is
+  // off) is cleared. A spool restored since then is in the new list, so its pick stays.
+  useEffect(() => {
+    if (ticks || picked === null || spools === null || spools.some((one) => one.id === picked)) return
+    setPicked(null)
+    onIdentified?.(null)
+  }, [spools, picked, onIdentified, ticks])
 
   const settled = (spools !== null || error !== null) && properties !== null && typeProperties !== null
   const looking = fromScan && !settled
   useEffect(() => {
     if (decided.current || !settled) return
     decided.current = true
+    if (ticks) return
     const only = found.length === 1 ? found[0]! : null
     if (!only) return
     setPicked(only.id)
-    onIdentified(only)
-  }, [settled, found, onIdentified])
+    onIdentified?.(only)
+  }, [settled, found, onIdentified, ticks])
+
+  /** After an edit of the box or a filter, the scan names no spool by itself. */
+  const edited = () => {
+    decided.current = true
+  }
+
+  const filtered = search.trim() !== '' || materialNow !== null || brandNow !== null || whereNow !== null
+  const pickedSpool = picked === null ? null : (spools?.find((one) => one.id === picked) ?? null)
+  /** A single pick, in every style: it selects the spool and names it. */
+  const pick = (next: string) => {
+    const spool = spools?.find((one) => one.id === next)
+    if (!spool) return
+    setPicked(spool.id)
+    onIdentified?.(spool)
+  }
 
   return (
-    <div className="flex flex-col gap-2">
-      <Input
-        type="search"
-        aria-label="Find a spool"
-        placeholder="Code, colour, material or place"
-        value={search}
-        onChange={(event) => {
-          // After an edit of the box, the scan names no spool by itself.
-          decided.current = true
-          setSearch(event.target.value)
-        }}
-      />
+    <div ref={root} className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <Label htmlFor={`${ids}-search`} className="sr-only">
+          Find a spool
+        </Label>
+        <Input
+          ref={box}
+          id={`${ids}-search`}
+          type="search"
+          placeholder="Code, colour, material, brand or place"
+          className="min-w-0 flex-1"
+          value={search}
+          onChange={(event) => {
+            edited()
+            setSearch(event.target.value)
+          }}
+        />
+        <StyleSwitch value={shown} onChange={setStyle} multiple={ticks} />
+      </div>
+      {(materials.length > 1 || brands.length > 1 || trays !== null || allowArchived) && (
+        <div className="flex flex-col gap-1.5 text-xs">
+          {materials.length > 1 && <FilterRow label="Material" choices={materials} value={materialNow} onChange={(next) => (edited(), setMaterial(next))} />}
+          {brands.length > 1 && <FilterRow label="Brand" choices={brands} value={brandNow} onChange={(next) => (edited(), setBrand(next))} />}
+          {trays !== null && <FilterRow label="Where" choices={WHERE_CHOICES} value={whereNow} onChange={(next) => (edited(), setWhere(next))} />}
+          {allowArchived && (
+            <div className="flex items-center gap-2">
+              <Switch
+                id={`${ids}-archived`}
+                checked={showArchived}
+                onCheckedChange={(next) => {
+                  edited()
+                  setShowArchived(next)
+                }}
+              />
+              <Label htmlFor={`${ids}-archived`} className="text-xs font-normal">
+                Show archived
+              </Label>
+            </div>
+          )}
+        </div>
+      )}
       {error && (
         <p role="alert" className="text-[13px] text-warn">
           {error}
@@ -383,33 +532,143 @@ function HandWay({ onIdentified, initialSearch = '', fromScan = false }: { onIde
       {looking && <Note>Looking for “{search}”…</Note>}
       {spools === null && !error && !looking && <Note>Loading the spools…</Note>}
       {spools !== null && !looking && found.length === 0 && <Note>No spool matches. Check the code on its label.</Note>}
-      <RadioGroup
-        aria-label="Spools"
-        value={picked ?? ''}
-        onValueChange={(next) => {
-          const spool = spools?.find((one) => one.id === next)
-          if (!spool) return
-          setPicked(spool.id)
-          onIdentified(spool)
-        }}
-        className="max-h-56 gap-0.5 overflow-y-auto rounded-lg border p-1"
-      >
-        {!looking && found.map((spool) => {
-          const rgba = spool.effective?.rgba ?? spool.rgba
-          return (
-            <div key={spool.id} className="flex items-center gap-2 rounded-md px-2 py-1 has-[[data-state=checked]]:bg-muted">
-              <RadioGroupItem value={spool.id} id={`${ids}-${spool.id}`} />
-              <Label htmlFor={`${ids}-${spool.id}`} className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0 font-normal">
-                <span className="font-medium tabular-nums">{spoolCode(spool)}</span>{' '}
-                {rgba && <RgbaSwatch rgba={rgba} size="sm" />}
-                <span>{spool.effective?.colour_name ?? spool.colour_name ?? spool.names?.material ?? 'No colour yet'}</span>{' '}
-                <span className="text-muted-foreground">{gramsText(spool.grams_left)},</span>{' '}
-                <span className="text-muted-foreground">{spool.names?.location ?? 'No place'}</span>
-              </Label>
-            </div>
-          )
-        })}
+      {/* Mounted always, so each new count is announced in place, not as a new region. */}
+      <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
+        {spools !== null && !looking && filtered && found.length > 0 ? `${found.length} of ${spools.length} spools match.` : ''}
+      </p>
+      {shown === 'tiles' ? (
+        <SpoolTiles spools={looking ? [] : found} ids={ids} picked={picked} onPick={pick} multiple={multiple} />
+      ) : shown === 'palette' ? (
+        <SpoolPalette spools={looking ? [] : found} ids={ids} picked={picked} onPick={pick} />
+      ) : multiple ? (
+        <div role="group" aria-label="Spools" data-style="list" className={`grid ${LIST_CLASS}`}>
+          {!looking &&
+            found.map((spool) => {
+              const on = multiple.selected.includes(spool.id)
+              const id = `${ids}-${spool.id}`
+              const next = on ? multiple.selected.filter((one) => one !== spool.id) : [...multiple.selected, spool.id]
+              return (
+                <SpoolRow
+                  key={spool.id}
+                  spool={spool}
+                  id={id}
+                  control={<Checkbox id={id} checked={on} disabled={!on && multiple.selected.length >= multiple.max} onCheckedChange={() => multiple.onChange(next)} />}
+                />
+              )
+            })}
+        </div>
+      ) : (
+      <RadioGroup aria-label="Spools" data-style="list" value={picked ?? ''} onValueChange={pick} className={LIST_CLASS}>
+        {!looking &&
+          found.map((spool) => {
+            const id = `${ids}-${spool.id}`
+            return <SpoolRow key={spool.id} spool={spool} id={id} control={<RadioGroupItem value={spool.id} id={id} />} />
+          })}
       </RadioGroup>
+      )}
+      {pickedSpool && <SpoolDetails spool={pickedSpool} id={`${ids}-details`} open={open} onToggle={() => setOpen(!open)} />}
+    </div>
+  )
+}
+
+function FilterRow<V extends string>({
+  label,
+  choices,
+  value,
+  onChange,
+}: {
+  label: string
+  choices: readonly (V | readonly [V, string])[]
+  value: string | null
+  onChange: (next: V | null) => void
+}) {
+  return (
+    <div className="flex items-baseline gap-2">
+      <span aria-hidden="true" className="w-16 shrink-0 text-muted-foreground">
+        {label}
+      </span>
+      <FilterChips label={label} choices={choices} value={value} onChange={(next) => onChange(next as V | null)} />
+    </div>
+  )
+}
+
+const LIST_CLASS = '@container max-h-72 gap-0.5 overflow-y-auto rounded-lg border p-1 sm:max-h-[min(55dvh,36rem)]'
+
+/**
+ * One spool of the list: its control (a radio, or a checkbox in a multi list), its colour and its label. A radio list is one tab stop.
+ * In a tick list, each box is its own tab stop. In a list at least 32rem wide (`@lg`) the product, the grams and the
+ * place stand in columns; in a narrower one they share a second line.
+ */
+function SpoolRow({ spool, id, control }: { spool: Spool; id: string; control: ReactNode }) {
+  const { code, rgba, label, name, shownProduct, place, grams } = spoolFacts(spool)
+  return (
+    <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 has-[[data-state=checked]]:bg-muted">
+      {control}
+      <Label
+        htmlFor={id}
+        data-row="spool"
+        className="grid min-w-0 flex-1 cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 font-normal @lg:grid-cols-[auto_minmax(0,1.3fr)_minmax(0,1.2fr)_minmax(0,0.9fr)_minmax(0,1fr)]"
+      >
+        {rgba ? <RgbaSwatch rgba={rgba} size="row" gramsLeft={spool.grams_left} labelWeight={label} /> : <NoColour />}
+        {/* One set of texts: `@lg:contents` lifts the second line's parts into the row's columns. */}
+        <span className="flex min-w-0 flex-col leading-tight @lg:contents">
+          <span className="flex flex-wrap items-baseline gap-x-1.5">
+            <span className="font-medium tabular-nums">{code}</span> <span>{name}</span>
+            {spool.archived_at && (
+              <>
+                {' '}
+                <span className="rounded-sm border px-1 text-[11px] text-muted-foreground">Archived</span>
+              </>
+            )}
+          </span>
+          <span className="text-xs text-muted-foreground @lg:contents">
+            <span className="@lg:truncate">{shownProduct}</span>
+            {shownProduct && <span className="@lg:hidden">, </span>}
+            <span className="tabular-nums @lg:text-foreground">{grams}</span>
+            <span className="@lg:hidden">, </span>
+            <span className="@lg:truncate">{place}</span>
+          </span>
+        </span>
+      </Label>
+    </div>
+  )
+}
+
+/** The picked spool's details, under the list: one disclosure, outside the radio group. */
+function SpoolDetails({ spool, id, open, onToggle }: { spool: Spool; id: string; open: boolean; onToggle: () => void }) {
+  const product = productOf(spool)
+  const rgba = spool.effective?.rgba ?? spool.rgba
+  return (
+    <div className="flex flex-col gap-1">
+      <Button type="button" variant="ghost" size="sm" className="self-start px-1.5" aria-expanded={open} aria-controls={id} onClick={onToggle}>
+        <ChevronDownIcon aria-hidden="true" className={open ? 'rotate-180 transition-transform' : 'transition-transform'} />
+        Details of {spoolCode(spool)}
+      </Button>
+      {open && (
+        <div className="flex items-start gap-3 px-2">
+          {rgba && <RgbaSwatch rgba={rgba} size="lg" gramsLeft={spool.grams_left} labelWeight={spool.effective?.label_weight_g ?? spool.label_weight_g} />}
+          <dl id={id} className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+            <dt className="text-muted-foreground">Type</dt>
+            <dd>{spool.type_id ? product || 'Linked, no name' : 'No type yet'}</dd>
+            <dt className="text-muted-foreground">Place</dt>
+            <dd>{spool.names?.location ?? 'No place yet'}</dd>
+            <dt className="text-muted-foreground">Last use</dt>
+            <dd>{spool.last_used_at ? new Date(spool.last_used_at).toLocaleDateString() : 'Not used yet'}</dd>
+            {spool.archived_at && (
+              <>
+                <dt className="text-muted-foreground">Archived</dt>
+                <dd>{new Date(spool.archived_at).toLocaleDateString()}</dd>
+              </>
+            )}
+            {spool.note && (
+              <>
+                <dt className="text-muted-foreground">Note</dt>
+                <dd className="whitespace-pre-line">{spool.note}</dd>
+              </>
+            )}
+          </dl>
+        </div>
+      )}
     </div>
   )
 }

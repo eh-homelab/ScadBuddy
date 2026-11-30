@@ -151,6 +151,13 @@ TOKENS: list[dict[str, Any]] = [
     },
     {"name": "expired", "number": 5, "scope": "write", "expires": -1, "last_used": None},
     {"name": "fleet", "number": 6, "scope": "fleet", "expires": 90 * DAY, "last_used": None},
+    {
+        "name": "transcripts",
+        "number": 7,
+        "scope": "transcripts",
+        "expires": 90 * DAY,
+        "last_used": None,
+    },
 ]
 #: The `service_credentials` rows; `suspended` callers are in `service_caller_suspensions`.
 CREDENTIALS: list[dict[str, Any]] = [
@@ -349,6 +356,7 @@ REFUSE_CALLERS = {
     "token-read": PersonalToken("0000000000000001", f"user:{ISSUER}#alice", "read"),
     "token-write": PersonalToken("0000000000000002", f"user:{ISSUER}#alice", "write"),
     "token-fleet": PersonalToken("0000000000000006", f"user:{ISSUER}#alice", "fleet"),
+    "token-transcripts": PersonalToken("0000000000000007", f"user:{ISSUER}#alice", "transcripts"),
     "service-agent-api": Service("agent", frozenset({"api", "crud.agent"})),
     "service-agent-crud": Service("agent", frozenset({"crud.agent"})),
     "service-render": Service("render", frozenset({"crud.render"})),
@@ -375,6 +383,7 @@ ALL_CLASSES = [
     "crud.camera-relay",
     "crud.fleet",
     "crud.fleet-rotator",
+    "fleet.transcripts",
     "flow.host",
 ]
 REASONS = [

@@ -20,6 +20,11 @@ public partial class MainPage : ContentPage
 	{
 		InitializeComponent();
 		Web.Navigating += OnNavigating;
+		Web.Navigated += (_, e) =>
+		{
+			loaded = e.Result == WebNavigationResult.Success;
+			if (loaded && waitingSpool is { } spool) OpenSpool(spool);
+		};
 		Web.HandlerChanged += (_, _) =>
 		{
 			if (Web.Handler is null) return;
@@ -39,14 +44,48 @@ public partial class MainPage : ContentPage
 			Web.Source = url;
 			if (DeepLink.Take() is { } first) Dispatcher.Dispatch(() => Pair(first));
 		};
+#if ANDROID
+		// The open flow questions (#8574): their count on the toolbar, and a notification's tap.
+		// Subscribed for the page's life: a tap while a task screen is in front still opens its task.
+		TaskInbox.Instance.Changed += () => Dispatcher.Dispatch(ShowCount);
+		DeepLink.TaskOpened += OpenTask;
+#endif
 		// A cold start's link was raised after the handler took it (MAUI builds the page inside
 		// base.OnCreate, before MainActivity raises it), so take it again once subscribed.
 		Loaded += (_, _) =>
 		{
 			DeepLink.Opened += Pair;
+			DeepLink.SpoolOpened += OpenSpool;
 			if (DeepLink.Take() is { } late) Pair(late);
+			if (DeepLink.TakeSpool() is { } spool) OpenSpool(spool);
+#if ANDROID
+			if (DeepLink.TakeTask() is { } task) OpenTask(task);
+			ShowCount();
+#endif
 		};
-		Unloaded += (_, _) => DeepLink.Opened -= Pair;
+		Unloaded += (_, _) =>
+		{
+			DeepLink.Opened -= Pair;
+			DeepLink.SpoolOpened -= OpenSpool;
+		};
+	}
+
+	bool loaded;
+	string? waitingSpool;
+
+	/// <summary>
+	/// A spool label (#8550): the signed-in page reads the spool and opens <c>/x/S-&lt;n&gt;</c>, so a
+	/// task that waits for the spool comes first. Before the first page has loaded, it waits for it.
+	/// </summary>
+	void OpenSpool(string spool)
+	{
+		if (!loaded)
+		{
+			waitingSpool = spool;
+			return;
+		}
+		waitingSpool = null;
+		_ = Web.EvaluateJavaScriptAsync(DeepLink.OpenSpoolScript(spool));
 	}
 
 	/// <summary>
@@ -73,12 +112,47 @@ public partial class MainPage : ContentPage
 
 	static string OriginOf(string address) => DeepLink.OriginOf(new Uri(address));
 
+#if ANDROID
+	void ShowCount()
+	{
+		var count = TaskInbox.Instance.Open.Count;
+		TasksItem.Text = count == 0 ? "Tasks" : $"Tasks ({count})";
+	}
+
+	async void OnTasksClicked(object? sender, EventArgs e)
+	{
+		if (Navigation.NavigationStack.LastOrDefault() is TaskListPage) return;
+		await Navigation.PushAsync(new TaskListPage(OpenWeb));
+	}
+
+	/// <summary>A notification's tap: the task's own screen, over whatever is in front.</summary>
+	async void OpenTask(string id)
+	{
+		// That task's screen is already in front (a second tap on its notification).
+		if (Navigation.NavigationStack.LastOrDefault() is TaskPage { TaskId: var shown } && shown == id) return;
+		var listed = TaskInbox.Instance.Open.FirstOrDefault(t => t.Id == id);
+		// A task not in the list yet (the list is read as the app opens): its id is enough to read it.
+		listed ??= new DeviceTask(id, "", "", [], [], null, null, "open", false, "/station", null);
+		await TaskPage.Open(Navigation, listed, OpenWeb, this);
+	}
+
+	/// <summary>A task the app cannot draw: the web task screen, in this page's web view, on its own origin.</summary>
+	async void OpenWeb(DeviceTask task)
+	{
+		await Navigation.PopToRootAsync();
+		Web.Source = TaskForm.FallbackOf(OriginOf(url), task.FallbackUrl);
+	}
+#else
+	void OnTasksClicked(object? sender, EventArgs e) { }
+#endif
+
 	void OnNavigating(object? sender, WebNavigatingEventArgs e)
 	{
 		if (!Uri.TryCreate(e.Url, UriKind.Absolute, out var target)) return;
 		if (target.Scheme == DeepLink.Scheme)
 		{
-			// A pairing link the page shows as a tap link: the app asks, as for one from the browser.
+			// A pairing link the page shows as a tap link: the app asks, as for one from the browser;
+			// a spool label's link opens the spool's code page.
 			e.Cancel = true;
 			DeepLink.Raise(target);
 			return;

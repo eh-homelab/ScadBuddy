@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
+import threading
+import time
+from collections.abc import Callable
 from typing import Annotated, Any, Final, Literal
 
 import psycopg
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Header, Path, Query, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -29,7 +33,14 @@ from scadbuddy.api.operations import (
     operation_answer,
     run_operation,
 )
-from scadbuddy.auth.component import CallerDep
+from scadbuddy.auth.component import AuthComponent, AuthDep, CallerDep
+from scadbuddy.auth.device_assertion import (
+    DEVICE_ASSERTION_HEADER,
+    ROUTE_ANSWER,
+    DeviceAnswerer,
+    check_device_assertion,
+)
+from scadbuddy.auth.models import Anonymous, Caller
 from scadbuddy.codes.parse import parse_code
 from scadbuddy.core.authorship import browser_principal
 from scadbuddy.core.events import TASK_PLACE_CHAR, TASK_PLACE_MAX
@@ -174,6 +185,103 @@ async def _view(tasks: TasksComponent, flows: Flows, task_id: str) -> TaskView:
     return view
 
 
+#: Core's assertion that a paired phone answers as its owner (#8574). Not a client's to
+#: send: only a process holding the KEK can make one.
+DeviceAssertion = Annotated[
+    str | None, Header(alias=DEVICE_ASSERTION_HEADER, include_in_schema=False)
+]
+
+
+def device_answerer(
+    auth: AuthComponent, caller: Caller, header: str | None, route: str, task_id: str
+) -> DeviceAnswerer | None:
+    """The paired device a request answers through: only for a request with no credential
+    of its own (core forwards none), and a valid assertion for this task and ``route`` (the
+    serving route's label, `auth/device_assertion.py`). Anything else answers as it would
+    without the header."""
+    if header is None:
+        return None
+    if not isinstance(caller, Anonymous):
+        _refused(route, "not_anonymous")
+        return None
+    key = auth.device_assertion_key()
+    if key is None:
+        _refused(route, "no_key")
+        return None
+    checked = check_device_assertion(key, header, route, task_id, time.time())
+    if isinstance(checked, str):
+        _refused(route, checked)
+        return None
+    return checked
+
+
+logger = logging.getLogger(__name__)
+
+#: One refusal line per route and reason this often (#8850): any caller can send the header.
+REFUSAL_LOG_INTERVAL: Final = 60.0
+
+
+class RefusalLog:
+    """The refusal lines, at most one per route and reason each `REFUSAL_LOG_INTERVAL`. A
+    line counts the refusals it held back. A key whose interval ended with refusals held back
+    and no refusal since is written at the next refusal of any key, so a burst followed by
+    quiet on that key still logs its count. The keys are route labels and fixed reasons, so
+    the map stays small."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._logged: dict[tuple[str, str], float] = {}
+        self._held: dict[tuple[str, str], int] = {}
+
+    def note(self, route: str, reason: str) -> None:
+        key = (route, reason)
+        now = self._clock()
+        with self._lock:
+            ended = [
+                (other, count)
+                for other, count in self._held.items()
+                if other != key and now - self._logged[other] >= REFUSAL_LOG_INTERVAL
+            ]
+            for other, _ in ended:
+                del self._held[other]
+                self._logged[other] = now
+            last = self._logged.get(key)
+            if last is not None and now - last < REFUSAL_LOG_INTERVAL:
+                self._held[key] = self._held.get(key, 0) + 1
+                held = None
+            else:
+                self._logged[key] = now
+                held = self._held.pop(key, 0)
+        for (other_route, other_reason), count in ended:
+            logger.warning(
+                "%d more device assertions were refused on %s: %s since the last line",
+                count,
+                other_route,
+                other_reason,
+            )
+        if held is None:
+            return
+        if held:
+            logger.warning(
+                "a device assertion was refused on %s: %s (%d more since the last line)",
+                route,
+                reason,
+                held,
+            )
+        else:
+            logger.warning("a device assertion was refused on %s: %s", route, reason)
+
+
+REFUSALS = RefusalLog()
+
+
+def _refused(route: str, reason: str) -> None:
+    """A device assertion that answers as no device (#8792): the route and why, never the
+    header, a task id or an owner."""
+    REFUSALS.note(route, reason)
+
+
 def _fits(answer: dict[str, Any]) -> bool:
     try:
         return json_fits(answer)
@@ -213,7 +321,9 @@ async def answer_task(
     tasks: TasksDep,
     settings: SettingsStoreDep,
     caller: CallerDep,
+    auth: AuthDep,
     idempotency_key: IdempotencyKey = None,
+    device_assertion: DeviceAssertion = None,
 ) -> TaskView | JSONResponse:
     """Check the answer against the task's schema and give it to the run. The same request
     again returns the task as it stands. A 202's operation says only that it was answered:
@@ -221,8 +331,11 @@ async def answer_task(
     ``not-open`` has the task's own ``state``, which is ``open`` for a moment when the run
     has another answer that is not marked yet. A person answers; an assistant session or
     MCP token only when the setting ``flow_answerers`` or the run's approved grant names it and the
-    question is not for people only (#7471). The task read says which (``admitted_by``)."""
+    question is not for people only (#7471). The task read says which (``admitted_by``). A
+    paired phone answers through core as its owner (#8574), recorded as ``<owner> via device
+    <id>``."""
     found = answerer(caller)
+    device = device_answerer(auth, caller, device_assertion, ROUTE_ANSWER, task_id)
     answer = body.answer
     # First: nothing below walks an answer that is too large.
     if not _fits(answer):
@@ -282,7 +395,7 @@ async def answer_task(
                     "run_id": task.run_id,
                     "task_id": task.id,
                     "answer_sealed": sealed,
-                    "by": browser_principal()[:MAX_BY_CHARS],
+                    "by": (browser_principal() if device is None else device.by)[:MAX_BY_CHARS],
                 }
                 if person
                 else {

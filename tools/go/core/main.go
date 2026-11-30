@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -40,6 +41,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobs"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/blobstore"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
@@ -55,7 +57,9 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/history"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/activities"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/labelprint"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/libraryrun"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/mcprelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/notify"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
@@ -146,6 +150,10 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err := devices.CheckEnv(lookupEnv); err != nil {
 		return err
 	}
+	retention, err := devices.RetentionFromEnv(lookupEnv)
+	if err != nil {
+		return err
+	}
 	trusted, err := front.ParseNetworks(env("SCADBUDDY_CORE_TRUSTED_PROXIES"))
 	if err != nil {
 		return fmt.Errorf("SCADBUDDY_CORE_TRUSTED_PROXIES: %w", err)
@@ -156,13 +164,18 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	// The inventory's writes are activities on Temporal (#6949 K1): the area inventory runs
 	// the worker, so it needs Temporal's address; inventory:read alone asks Temporal about a
-	// stale operation when the address is given. The filament presets' writes run on Temporal
-	// too (#7204), but the area does not need the address: without it the reads serve and
-	// each write answers 503 writes_not_configured (plan ruling P22).
+	// stale operation when the address is given. The filament presets' writes and an unknown
+	// tray's resolve run on Temporal too (#7204, #8489), but their areas do not need the
+	// address: without it the reads serve and each write answers 503 writes_not_configured
+	// (plan ruling P22).
 	areas := env("SCADBUDDY_CORE_AREAS")
+	libraryAreas := namesArea(areas, filamentpresets.Area) || namesArea(areas, unknowntrays.Area)
+	// The device calls' retention (#8251) is a Temporal activity: with the area devices and
+	// Temporal's address, core runs the devices worker and keeps its Schedule.
+	devicesArea := namesArea(areas, devices.Area)
 	var temporal *temporalx.Config
 	if namesArea(areas, "inventory") ||
-		(namesArea(areas, "inventory:read") || namesArea(areas, filamentpresets.Area)) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
+		(namesArea(areas, "inventory:read") || libraryAreas || devicesArea) && env("SCADBUDDY_TEMPORAL_ADDRESS") != "" {
 		c, err := temporalx.FromEnv(env)
 		if err != nil {
 			return err
@@ -205,12 +218,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return err
 		}
 		defer temporalClient.Close()
-		callers = map[string]areaRoutes{inventory.Caller: inventory.AreasWith(temporalx.Checker{Client: temporalClient})}
+		callers = maps.Clone(callerPackages)
+		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient})
 	}
-	presetWrites := namesArea(areas, filamentpresets.Area) && temporal != nil
+	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
-	if presetWrites {
-		options = append(options, withPresetWrites(filamentpresets.TemporalStarter{
+	if libraryRuns {
+		options = append(options, withLibraryRuns(libraryrun.TemporalStarter{
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
 		}))
 	}
@@ -223,6 +237,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		<-ctx.Done()
 		hub.Close()
 	}()
+	if env("SCADBUDDY_SERVICE_BOOTSTRAP_DIR") == "" {
+		// Said once at start (#8175): with no directory, no machine has its proof file.
+		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
+			"fleet-rotator credential that names a machine")
+	}
 	router, err := newRouter(pool, upstream, keys, areas, env("SCADBUDDY_AUTH_MODE"), callers, tel.Meter(), lookupEnv, tel, options...)
 	if err != nil {
 		return err
@@ -259,6 +278,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
 		record := activities.Record(pool, tel.Meter())
+		// The kinds' cached tracking and life_basis come from the code's catalog, which a
+		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
+		// logged, and core serves on.
+		go refreshKinds(ctx, func(ctx context.Context) (int, error) {
+			return store.RefreshDerived(ctx, pool, acts.Kinds.Cat)
+		})
 		stopWorkers = append(stopWorkers, startWorker(ctx, "inventory", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.InventoryQueue, worker.Options{
 				Interceptors: []interceptor.WorkerInterceptor{record},
@@ -267,14 +292,40 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 			return w
 		}))
 	}
-	if presetWrites {
-		// The workflow of each preset write (plan ruling P21). Its one activity runs on
-		// the Python library queue, which the API process serves.
-		stopWorkers = append(stopWorkers, startWorker(ctx, "filament-presets", health, func() worker.Worker {
+	if libraryRuns {
+		// The workflow of each preset write and each unknown tray's resolve (plan ruling P21,
+		// #8489 U2). Its one activity runs on the Python library queue, which the API process
+		// serves.
+		stopWorkers = append(stopWorkers, startWorker(ctx, "library-run", health, func() worker.Worker {
 			w := worker.New(temporalClient, temporal.FilamentPresetsQueue, worker.Options{})
-			w.RegisterWorkflowWithOptions(filamentpresets.WriteWorkflow, workflow.RegisterOptions{Name: filamentpresets.WorkflowName})
+			w.RegisterWorkflowWithOptions(libraryrun.Workflow, workflow.RegisterOptions{Name: libraryrun.WorkflowName})
 			return w
 		}))
+	}
+	if devicesArea && temporal != nil {
+		sweep := &devices.CallRetention{Pool: pool, Keep: retention}
+		slog.Info("the device calls' retention runs", "retention", retention.String(), "queue", temporal.DevicesQueue)
+		stopWorkers = append(stopWorkers, startWorker(ctx, "devices", health, func() worker.Worker {
+			w := worker.New(temporalClient, temporal.DevicesQueue, worker.Options{})
+			devices.RegisterRetention(w, sweep)
+			return w
+		}))
+		// The Schedule's keeper ends with ctx; the drain waits for it, so it never calls
+		// Temporal after the deferred temporalClient.Close.
+		scheduled := make(chan struct{})
+		go func() {
+			defer close(scheduled)
+			devices.KeepRetentionSchedule(ctx, temporalClient, temporal.DevicesQueue, 30*time.Second)
+		}()
+		stopWorkers = append(stopWorkers, func(drain context.Context) {
+			select {
+			case <-scheduled:
+			case <-drain.Done():
+			}
+		})
+	} else if devicesArea {
+		slog.Warn("SCADBUDDY_TEMPORAL_ADDRESS is unset: the device calls' retention does not run, " +
+			"so their uploads stay held")
 	}
 	return serve(ctx, servers, func(drain context.Context) {
 		for _, stop := range stopWorkers {
@@ -294,6 +345,50 @@ func namesArea(areas, area string) bool {
 	return false
 }
 
+// refreshTries is how many times refreshKinds runs the refresh before it gives up.
+const refreshTries = 5
+
+// refreshRetry is how long refreshKinds waits after the first failed try. Each next wait
+// is twice the one before.
+var refreshRetry = time.Second
+
+// refreshKinds runs refresh, the start-time refresh of the kinds' cached tracking and
+// life_basis (#8731), and tries again after a failure, at most refreshTries times (#8743).
+// A failure at start can be transient: a pool that is not ready yet, or a deadlock victim of
+// a concurrent write. Each line names the tries and the time since the first try, so a slow
+// or failed refresh shows in the log. A try that succeeds is logged even when ctx ended
+// just after it, since the refresh committed. When ctx ends (core stops) after a failed try
+// or during a wait, it stops and logs nothing: a cancelled try is no failure of the refresh.
+func refreshKinds(ctx context.Context, refresh func(context.Context) (int, error)) {
+	start := time.Now()
+	wait := refreshRetry
+	for try := 1; ; try++ {
+		changed, err := refresh(ctx)
+		elapsed := time.Since(start).String()
+		if err == nil {
+			slog.Info("the kinds' tracking and life_basis are refreshed",
+				"changed", changed, "tries", try, "elapsed", elapsed)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if try == refreshTries {
+			slog.Error("the kinds' tracking and life_basis were not refreshed",
+				"error", err.Error(), "tries", try, "elapsed", elapsed)
+			return
+		}
+		slog.Warn("the kinds' tracking and life_basis refresh failed; it runs again",
+			"error", err.Error(), "try", try, "wait", wait.String())
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait *= 2
+	}
+}
+
 // workerRetry is how long the worker waits before it asks Temporal again.
 var workerRetry = 5 * time.Second
 
@@ -301,8 +396,12 @@ var workerRetry = 5 * time.Second
 // does not stop core, which is the API pod's front. Until health (Temporal's CheckHealth)
 // answers, the worker waits workerRetry and asks again. Then it builds a worker and starts it.
 // The SDK keeps a worker's first Start result (sync.OnceValue), so a worker whose Start
-// failed is never started again: the next try builds a new one. The function it gives stops
-// the started worker, and waits for it at most until drain ends.
+// failed is never started again: it is stopped, so it lets go of what Start took, and the
+// next try builds a new one. That Stop sends the SDK's ShutdownWorker call, so each failed
+// try can add up to the client's RPC timeout and the SDK's warning that the call failed. A
+// worker that starts after ctx ends is stopped at once. The function it gives stops the
+// started worker, and waits for it at most until drain ends. A worker already handed on when
+// stop is called is always stopped, even when drain has already ended (#8256, #8571).
 func startWorker(ctx context.Context, name string, health func(context.Context) error, build func() worker.Worker) (stop func(drain context.Context)) {
 	started := make(chan worker.Worker, 1)
 	go func() {
@@ -313,10 +412,16 @@ func startWorker(ctx context.Context, name string, health func(context.Context) 
 			if err == nil {
 				w := build()
 				if err = w.Start(); err == nil {
-					slog.Info("the " + name + " worker polls Temporal")
+					if ctx.Err() != nil {
+						w.Stop()
+						started <- nil
+						return
+					}
 					started <- w
+					slog.Info("the " + name + " worker polls Temporal")
 					return
 				}
+				w.Stop()
 			}
 			if ctx.Err() == nil {
 				slog.Warn("the "+name+" worker could not start", "error", err.Error())
@@ -330,11 +435,17 @@ func startWorker(ctx context.Context, name string, health func(context.Context) 
 		}
 	}()
 	return func(drain context.Context) {
+		// A worker already started is taken first: with drain already ended, a select on both
+		// could pick drain and leave the worker running.
 		var w worker.Worker
 		select {
 		case w = <-started:
-		case <-drain.Done():
-			return
+		default:
+			select {
+			case w = <-started:
+			case <-drain.Done():
+				return
+			}
 		}
 		if w == nil {
 			return
@@ -419,7 +530,10 @@ var areaPackages = []areaRoutes{
 
 // callerPackages are the packages whose areas are mounted for a caller of their own (the
 // key), not for the agent.
-var callerPackages = map[string]areaRoutes{inventory.Caller: inventory.Areas}
+var callerPackages = map[string]areaRoutes{
+	inventory.Caller:   inventory.Areas,
+	camerarelay.Caller: camerarelay.Areas,
+}
 
 // publicAreas is a package's public routes by area name, over the pool, with the KEKs.
 // newRouter serves each behind the one person-auth gate (internal/auth); an area may have
@@ -427,7 +541,9 @@ var callerPackages = map[string]areaRoutes{inventory.Caller: inventory.Areas}
 type publicAreas func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]auth.Public
 
 // publicPackages are the packages with public areas.
-var publicPackages = []publicAreas{scan.PublicAreas, unknowntrays.Public, devices.Routes}
+// Area unknown-trays is not among them: its resolve needs the router's Temporal, so newRouter
+// adds its routes itself. Nor is area devices: its task answers go to Python (next).
+var publicPackages = []publicAreas{scan.PublicAreas}
 
 // mirrorBlobs is the blob store as area package-mirrors calls it (packages.Blobs): a
 // publish to a key that names a blob is packages.ErrStale.
@@ -493,18 +609,19 @@ type streams struct {
 }
 
 // routerOptions are newRouter's optional parts: the event stream's areas' hub, and the
-// Temporal that the filament presets' writes start on (none: they answer 503).
+// Temporal that the filament presets' writes and an unknown tray's resolve start on (none:
+// they answer 503).
 type routerOptions struct {
-	stream       *streams
-	presetWrites filamentpresets.Starter
+	stream      *streams
+	libraryRuns libraryrun.Starter
 }
 
 type routerOption func(*routerOptions)
 
 func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.stream = s } }
 
-func withPresetWrites(s filamentpresets.Starter) routerOption {
-	return func(o *routerOptions) { o.presetWrites = s }
+func withLibraryRuns(s libraryrun.Starter) routerOption {
+	return func(o *routerOptions) { o.libraryRuns = s }
 }
 
 // newRouter answers the named areas: <area> for all its routes here, <area>:read for its GETs.
@@ -558,6 +675,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			publics[name] = append(publics[name], routes...)
 		}
 	}
+	for name, routes := range unknowntrays.Public(pool, keys, opts.libraryRuns) {
+		publics[name] = append(publics[name], routes...)
+	}
 	// mountPublic serves a named area's public routes behind the gate.
 	mountPublic := func(name string) {
 		for _, p := range publics[name] {
@@ -594,6 +714,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 	// Naming label-printing twice mounts it once.
 	labelsMounted := false
 	devicesNamed := false
+	// Naming fleet-files twice mounts it once.
+	transcriptsMounted := false
 	for name := range strings.SplitSeq(areas, ",") {
 		switch name = strings.TrimSpace(name); name {
 		case "":
@@ -615,6 +737,39 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
+		case secrets.FleetLoginsArea:
+			// The rotator's leases reveal a sealed login, and a person's fleet login is sealed
+			// (#7984): the area needs the KEK. Its machine binding reads area fleet's tables.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, secrets.RotatorRoutes(pool, keys)...)
+			// A machine's continue after its rotation (#7990): core posts the fixed text as
+			// `rotator`, only to the rotation's own sessions on that machine.
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.ContinueRoutes(pool)...)
+			// The fleet chat server reads the rotations (#8693): no secret column, service only.
+			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
+			for _, p := range secrets.FleetLoginRoutes(pool, keys) {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
+		case fleet.FilesArea:
+			// fleetd's session files and their readers (#8612), over the blob store in
+			// process, whose S3 secret is sealed under the KEK. The writes take the machine's
+			// fleet token too, as the registry's do; the reads take a transcripts token.
+			if keys == nil {
+				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
+			}
+			if transcriptsMounted {
+				break
+			}
+			transcriptsMounted = true
+			tr := &fleet.Files{Pool: pool, Blobs: blobstore.New(pool, keys, lookupEnv, tel)}
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, tr.Writes()...)
+			for _, p := range tr.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case blobstore.Area:
 			// A shared area (#7958): any caller whose scopes hold crud.blobs.
 			if keys == nil {
@@ -644,7 +799,7 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			}
 			presetsMounted = true
 			store := filamentpresets.Store(blobstore.New(pool, keys, lookupEnv, tel))
-			for _, p := range filamentpresets.Public(pool, store, opts.presetWrites) {
+			for _, p := range filamentpresets.Public(pool, store, opts.libraryRuns) {
 				// no-store is set outside the gate, so its own 401 and 403 carry it too.
 				public.Handle(p.Pattern, noStore(gate.Wrap(p.Route, p.Handler)))
 				served = true
@@ -684,8 +839,22 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			streamOf()
 			socket = true
 		case devices.Area:
+			if devicesNamed {
+				break
+			}
 			devicesNamed = true
-			mountPublic(name)
+			// A device's task answer and photo go on to Python as its owner (#8574).
+			env := lookupEnv
+			if env == nil {
+				env = os.LookupEnv
+			}
+			store := devices.New(pool, keys, blobstore.New(pool, keys, env, tel), env)
+			store.Upstream = next
+			store.Decode = scanCodes
+			for _, p := range store.Public() {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case unknowntrays.Area, unknowntrays.Read:
 			// Its CRUD route is the print worker's, not the agent's (areaPackages mounts on
 			// the agent), so it has a case of its own.
@@ -697,7 +866,11 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				unknownTraysMounted = true
 				router.Add(unknowntrays.Caller, unknowntrays.BlockRoutes(pool)...)
 			}
-			mountPublic(name)
+			for _, p := range publics[name] {
+				// no-store is set outside the gate, so its own 401 and 403 carry it too.
+				public.Handle(p.Pattern, noStore(gate.Wrap(p.Route, p.Handler)))
+				served = true
+			}
 		default:
 			if keys == nil && sealed[strings.TrimSuffix(name, ":read")] {
 				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
@@ -728,6 +901,16 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 		return sock, nil
 	}
 	return handler, nil
+}
+
+// scanCodes is the code texts a photo holds, for a device's task scan (devices.Store.Decode).
+func scanCodes(ctx context.Context, body []byte) ([]string, string) {
+	found, failure := scan.Codes(ctx, body)
+	texts := make([]string, 0, len(found))
+	for _, c := range found {
+		texts = append(texts, c.Text)
+	}
+	return texts, failure
 }
 
 // publicFront serves a request from the public routes only where its path is canonical and

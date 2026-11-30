@@ -85,11 +85,11 @@ class Site(Protocol):
 
 
 class SiteHolder:
-    """One signed-in browser for the process's life (one export at a time, Decision 16).
+    """One signed-in browser for the process's life (one step at a time on it, Decision 16).
     `get` opens it and signs in when there is none; `drop` closes it, so the next `get`
     starts afresh (after a crash or a timeout, `activities.FRESH_BROWSER_KINDS`). The
     browser service holds one over `ThreeDfpSite`, and the worker one over
-    `remote.RemoteSite` (#6780)."""
+    `remote.RemoteSite` (#6780), where `drop` closes only the worker's own client (#8712)."""
 
     def __init__(self, open_site: Callable[[], Site]) -> None:
         self._open = open_site

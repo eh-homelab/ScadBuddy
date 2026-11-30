@@ -91,6 +91,7 @@ describe('inventory tools', () => {
       inventory_lot_update: ['write', ['PATCH /api/v1/inventory/lots/{lot_id}']],
       inventory_lot_recost: ['write', ['POST /api/v1/inventory/lots/{lot_id}/recost']],
       inventory_unit_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/units']],
+      inventory_term_receive: ['write', ['POST /api/v1/inventory/items/{item_id}/terms']],
       inventory_unit_update: ['write', ['PATCH /api/v1/inventory/units/{unit_id}']],
       inventory_unit_status: ['write', ['POST /api/v1/inventory/units/{unit_id}/status']],
       inventory_move_list: ['read', ['GET /api/v1/inventory/moves']],
@@ -576,6 +577,28 @@ describe('inventory tools', () => {
       'status {"status":"in_service","entity":"printer:7"}',
     ])
     await expect(tool('inventory_unit_update').execute({ unit_id: UNIT }, ctx())).rejects.toThrow('nothing to change')
+  })
+
+  it('inventory_term_receive sends a key', async () => {
+    const seen: string[] = []
+    server.use(
+      http.post(`${INV}/items/${ITEM}/terms`, async ({ request }) => {
+        seen.push(`${request.headers.get('Idempotency-Key')} ${JSON.stringify(await request.json())}`)
+        return HttpResponse.json({ units: [{ id: UNIT, item_id: ITEM }] }, { status: 201 })
+      }),
+    )
+    const call = { ...ctx(), callKey: 'session-1:term-1' }
+    const input = { item_id: ITEM, starts_at: '2026-11-25T00:00:00Z', cost_minor: '4900', covers: [`unit:${UNIT}`] }
+    const made = firstText(await runTool(tool('inventory_term_receive'), input, call))
+    await runTool(tool('inventory_term_receive'), input, call)
+
+    expect(made).toMatchObject({ units: [{ ui_path: `/inventory/units/${UNIT}` }] })
+    const body = `{"starts_at":"2026-11-25T00:00:00Z","cost_minor":"4900","covers":["unit:${UNIT}"]}`
+    expect(seen).toHaveLength(2)
+    expect(seen[0]).toMatch(/^\S+:receive_term /)
+    expect(seen[0]!.endsWith(body)).toBe(true)
+    expect(seen[1]).toBe(seen[0])
+    expect(tool('inventory_term_receive').description).toContain('`relation_target_refused`')
   })
 
   it('lists moves by the filters given', async () => {

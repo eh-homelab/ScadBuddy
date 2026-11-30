@@ -1,3 +1,5 @@
+import { SpanStatusCode, trace } from '@opentelemetry/api'
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installNdefStub, type NdefStub } from '../test/ndefStub'
 import {
@@ -231,6 +233,49 @@ describe('NfcSession', () => {
     expect(stub.writes).toHaveLength(1)
     expect(readOnly).not.toHaveBeenCalled()
     session.stop()
+  })
+})
+
+describe('NfcSession spans (#9097)', () => {
+  let stub: NdefStub
+  let exporter: InMemorySpanExporter
+  beforeEach(() => {
+    stub = installNdefStub()
+    exporter = new InMemorySpanExporter()
+    trace.setGlobalTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] }))
+  })
+  afterEach(() => {
+    stub.restore()
+    trace.disable()
+    delete window.ScadBuddyNfc
+  })
+
+  it('records each tap, each tag it could not read and a refused scan as nfc.read, never the serial or data', async () => {
+    stub.failScan(new DOMException('denied', 'NotAllowedError'))
+    const session = new NfcSession()
+    await expect(session.start()).rejects.toThrow()
+    await session.start()
+    stub.tap({ serialNumber: '04:a2:b3', records: [{ recordType: 'text', data: bytes('PLA') }, { recordType: 'url', data: bytes('https://x') }] })
+    stub.tapError()
+    session.stop()
+    const spans = exporter.getFinishedSpans()
+    expect(spans.map((span) => span.name)).toEqual(['nfc.read', 'nfc.read', 'nfc.read'])
+    expect(spans.map((span) => span.attributes)).toEqual([
+      { 'nfc.kind': 'ndef', 'nfc.outcome': 'error', 'nfc.error.kind': 'NotAllowedError' },
+      { 'nfc.kind': 'ndef', 'nfc.outcome': 'complete', 'nfc.ndef.records': 2 },
+      { 'nfc.kind': 'ndef', 'nfc.outcome': 'error', 'nfc.error.kind': 'reading_error' },
+    ])
+    expect(spans.map((span) => span.status.code)).toEqual([SpanStatusCode.ERROR, SpanStatusCode.UNSET, SpanStatusCode.ERROR])
+    expect(JSON.stringify(spans.map((span) => span.attributes))).not.toMatch(/04:a2|PLA|https/)
+  })
+
+  it('leaves a tap the app read as MIFARE Classic to takeMifare', async () => {
+    const session = new NfcSession()
+    await session.start()
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 1, dataHex: '00'.repeat(16) }] } }
+    stub.tap({ serialNumber: '9C:C6:9C:E3', records: [] })
+    session.stop()
+    expect(exporter.getFinishedSpans()).toHaveLength(0)
   })
 })
 

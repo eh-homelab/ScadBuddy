@@ -1,7 +1,7 @@
 """Go's recorded answers fit the public models (#6949 K1, R-K1-21): each file Go's
 `TestTheAnswersMatchTheirGoldenFiles` writes validates with its pydantic model, and the
 model writes it back unchanged. Go's `inventory_operation.changed` notice decodes as
-Python's event."""
+Python's event. Go's read of a failed operation fits Python's Operation."""
 
 from __future__ import annotations
 
@@ -18,20 +18,38 @@ from scadbuddy.core.events import InventoryOperationEvent, decode_event
 from scadbuddy.core.problems import ApiError
 from scadbuddy.entities.problems import bad_property_value, missing_required
 from scadbuddy.entities.properties import MissingRequiredProperties
+from scadbuddy.filament.purchasing_models import FileRef, Supplier
 from scadbuddy.inventory.models import (
     Item,
     ItemKind,
     KindInput,
     Lot,
     Moved,
+    Offer,
+    OfferPricePoint,
     RecostResult,
     Unit,
 )
 from scadbuddy.inventory.problems import PROBLEMS as INVENTORY_PROBLEMS
+from scadbuddy.inventory.purchasing_models import (
+    CandidateList,
+    InventoryInvoice,
+    InvoiceConfirmed,
+    InvoiceList,
+    ItemPriceList,
+    OfferList,
+    PriceList,
+    PriceSheet,
+    SupplierLinked,
+    SupplierList,
+    SupplierStatsList,
+)
+from scadbuddy.operations.store import Operation
 
 ROOT = Path(__file__).resolve().parents[3]
 ANSWERS = ROOT / "tools/go/core/internal/inventory/activities/testdata/answers"
 NOTICE = ROOT / "tools/go/core/internal/publish/testdata/inventory_operation_changed.json"
+OPERATION = ROOT / "tools/go/core/internal/inventory/store/testdata/operation_failed.json"
 
 #: Each recorded answer's public model: the activity's, or the read family's.
 MODELS: dict[str, type[BaseModel]] = {
@@ -57,6 +75,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "MoveList": MoveList,
     "ReceiveLot": Lot,
     "ReceiveUnits": UnitList,
+    "ReceiveTerm": UnitList,
     "Recost": RecostResult,
     "RecostResult": RecostResult,
     "Repoint": Moved,
@@ -66,6 +85,52 @@ MODELS: dict[str, type[BaseModel]] = {
     "UnitStatus": Unit,
     "UnitUpdate": Unit,
 }
+
+
+#: The purchasing answers of K3 (#9006), in their own folder: each one's public model.
+PURCHASING: dict[str, type[BaseModel]] = {
+    "Candidates": CandidateList,
+    "Invoice": InventoryInvoice,
+    "InvoiceConfirm": InvoiceConfirmed,
+    "InvoiceCreate": InventoryInvoice,
+    "InvoiceDelete": InventoryInvoice,
+    "InvoiceLinesReplace": InventoryInvoice,
+    "InvoiceList": InvoiceList,
+    "InvoiceMade": InventoryInvoice,
+    "InvoiceSetFile": FileRef,
+    "InvoiceUpdate": InventoryInvoice,
+    "ItemPriceList": ItemPriceList,
+    "Offer": Offer,
+    "OfferArchive": Offer,
+    "OfferCreate": Offer,
+    "OfferList": OfferList,
+    "OfferRestore": Offer,
+    "OfferUpdate": Offer,
+    "PriceAdd": OfferPricePoint,
+    "PriceDelete": OfferPricePoint,
+    "PriceList": PriceList,
+    "PriceSheet": PriceSheet,
+    "Supplier": Supplier,
+    "SupplierCreate": Supplier,
+    "SupplierLinkBambuddy": SupplierLinked,
+    "SupplierList": SupplierList,
+    "SupplierStatsList": SupplierStatsList,
+    "SupplierUpdate": Supplier,
+}
+
+
+def test_every_purchasing_answer_has_a_model() -> None:
+    assert {p.stem for p in (ANSWERS / "purchasing").glob("*.json")} == set(PURCHASING)
+
+
+@pytest.mark.parametrize("name", sorted(PURCHASING))
+def test_go_purchasing_answers_fit_the_public_models(name: str) -> None:
+    path = ANSWERS / "purchasing" / f"{name}.json"
+    recorded: Any = json.loads(path.read_text(encoding="utf-8"))
+
+    model = PURCHASING[name].model_validate(recorded)
+
+    assert model.model_dump(mode="json", by_alias=True) == recorded
 
 
 def _made_id_refusal() -> str:
@@ -120,3 +185,13 @@ def test_gos_notice_decodes_as_the_event() -> None:
 
     assert isinstance(event, InventoryOperationEvent)
     assert event.operation_id == "browser:op:k"
+
+
+def test_gos_failed_operation_fits_the_operation_model() -> None:
+    recorded: Any = json.loads(OPERATION.read_text(encoding="utf-8"))
+
+    operation = Operation.model_validate(recorded)
+
+    assert operation.status == "failed"
+    assert operation.error is not None
+    assert operation.model_dump(mode="json") == recorded

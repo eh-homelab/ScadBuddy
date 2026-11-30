@@ -1,14 +1,20 @@
 """The picture of each queued or working job on /prints (#3742): its row in the Prints
 list (#3745).
 
-A job ScadBuddy queued or started (``scadbuddy``, #3741) shows ScadBuddy's own picture:
-its output's thumbnail (the viewer's capture, or plate 1's cover for an arranged
-output), or its library file's. Any other job shows Bambuddy's thumbnail through
-ScadBuddy's farm proxy (`api/farm.py`): the queue item's library file's, else its
-archive's, and a printer's cover of the job it prints. The URLs are built from fields
-the polled read already has, so a poll asks Bambuddy nothing more. Each image is a
-request of its own, which the browser can cache. ``None`` is no picture: the page shows
-a placeholder.
+A job's picture is the file it prints, as the printer prints it (#8618). A queue item
+shows Bambuddy's thumbnail of its own library file, else of its archive, through
+ScadBuddy's farm proxy (`api/farm.py`), whoever queued it: an item ScadBuddy queued
+holds the sliced file, whose plate image is drawn in the spools the print chose (its
+per-print copy's covers are redrawn in them, `send._recoloured_covers`, #6170), where
+the output's thumbnail keeps the design's colours. A printer's job shows Bambuddy's
+cover of it. A job ScadBuddy queued or started (``scadbuddy``, #3741) shows ScadBuddy's
+own picture where Bambuddy has none to show: the sliced file a LAN start printed, from
+the library that serves (`api/library_print.py`), else (no slice recorded) its output's
+thumbnail (the viewer's capture, or plate 1's cover for an arranged output), or its
+library file's. The URLs are built from fields the polled read already has, so a poll
+asks Bambuddy nothing more. Each image is a request of its own, keyed by the file it
+shows, which the browser can cache. ``None`` is no picture: the page shows a
+placeholder.
 """
 
 from __future__ import annotations
@@ -20,12 +26,21 @@ from scadbuddy.bambuddy.print_links import ScadBuddyJob
 
 #: The farm's image proxy (`api/farm.py`).
 FARM = "/api/v1/farm"
+#: The library that serves (`api/library_print.py`).
+LIBRARY = "/api/v1/print/library"
 
 
 def scadbuddy_picture(job: ScadBuddyJob, plate: int | None = None) -> str | None:
-    """ScadBuddy's own picture of its job: the output's thumbnail, else the library
-    file's, from the library that serves (`api/library_print.py`). For plate 2 or later
-    it is that plate's image, and the thumbnail when the plate has none (#7939)."""
+    """ScadBuddy's own picture of its job. With the sliced file it prints (#8618), that
+    file's image of ``plate`` (plate 1 when none is recorded), and the file's thumbnail
+    when the plate has none. Without one, the output's thumbnail, else the library
+    file's; for plate 2 or later it is that plate's image, and the thumbnail when the
+    plate has none (#7939)."""
+    if job.sliced_library_file_id is not None:
+        return (
+            f"{LIBRARY}/{job.sliced_library_file_id}/plates/{plate or 1}/thumbnail"
+            "?cover_if_missing=true"
+        )
     picture = (
         "thumbnail"
         if plate is None or plate < 2
@@ -34,28 +49,31 @@ def scadbuddy_picture(job: ScadBuddyJob, plate: int | None = None) -> str | None
     if job.output_id is not None:
         return f"/api/v1/outputs/{quote(job.output_id, safe='')}/{picture}"
     if job.library_file_id is not None:
-        return f"/api/v1/print/library/{job.library_file_id}/{picture}"
+        return f"{LIBRARY}/{job.library_file_id}/{picture}"
     return None
 
 
-def queue_item_picture(item: QueueItem, job: ScadBuddyJob | None) -> str | None:
-    """A queued item's picture: ScadBuddy's for its own job, else Bambuddy's thumbnail
-    of the item's library file, else of its archive, where Bambuddy has one. An item for
-    plate 2 or later shows that plate's image, not the cover, which is plate 1's (#7458);
-    the farm serves the cover when Bambuddy has no image of the plate."""
-    ours = scadbuddy_picture(job, item.plate_id) if job is not None else None
-    if ours is not None:
-        return ours
-    picture = (
-        "thumbnail"
-        if item.plate_id is None or item.plate_id < 2
-        else f"plates/{item.plate_id}/thumbnail"
-    )
+def bambuddy_item_picture(item: QueueItem, plate: int | None) -> str | None:
+    """Bambuddy's thumbnail of the queue item's library file, else of its archive, where
+    Bambuddy has one. For plate 2 or later it is that plate's image, not the cover, which
+    is plate 1's (#7458); the farm serves the cover when Bambuddy has no image of the
+    plate."""
+    picture = "thumbnail" if plate is None or plate < 2 else f"plates/{plate}/thumbnail"
     if item.library_file_id is not None and item.library_file_thumbnail:
         return f"{FARM}/library/{item.library_file_id}/{picture}"
     if item.archive_id is not None and item.archive_thumbnail and not item.archive_deleted:
         return f"{FARM}/archives/{item.archive_id}/{picture}"
     return None
+
+
+def queue_item_picture(item: QueueItem, job: ScadBuddyJob | None) -> str | None:
+    """A queued item's picture, of the plate it prints: Bambuddy's of its own file
+    (`bambuddy_item_picture`) whoever queued it, since ScadBuddy's item holds the sliced
+    file (#8618); else, for ScadBuddy's own job, ScadBuddy's picture of it."""
+    picture = bambuddy_item_picture(item, item.plate_id)
+    if picture is None and job is not None:
+        picture = scadbuddy_picture(job, item.plate_id)
+    return picture
 
 
 def printer_cover(printer_id: int, archive_id: int | None, job_name: str | None) -> str:

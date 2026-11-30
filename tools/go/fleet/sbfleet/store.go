@@ -33,13 +33,14 @@ var ErrHandleTaken = errors.New("another session has this session's handle")
 // reasons map core's problem reasons to the errors fleetchat knows. Reason virtual-sender
 // is fleetchat.ErrVirtualSender too, as a VirtualSenderError with core's detail (problemOf).
 var reasons = map[string]error{
-	"unknown-agent":   fleetchat.ErrUnknownAgent,
-	"not-member":      fleetchat.ErrNotMember,
-	"unknown-channel": fleetchat.ErrUnknownChannel,
-	"handle-taken":    ErrHandleTaken,
-	"seq-ahead":       fleetchat.ErrBadSeq,
-	"text-too-long":   fleetchat.ErrTooLong,
-	"unknown-session": ErrUnknownSession,
+	"unknown-agent":    fleetchat.ErrUnknownAgent,
+	"not-member":       fleetchat.ErrNotMember,
+	"unknown-channel":  fleetchat.ErrUnknownChannel,
+	"handle-taken":     ErrHandleTaken,
+	"seq-ahead":        fleetchat.ErrBadSeq,
+	"text-too-long":    fleetchat.ErrTooLong,
+	"unknown-session":  ErrUnknownSession,
+	"unknown-rotation": fleetchat.ErrUnknownRotation,
 	// A join that would make a channel with a name valid only before #8149.
 	"legacy-channel-name": fleetchat.ErrBadChannel,
 }

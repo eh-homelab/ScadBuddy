@@ -350,7 +350,12 @@ async def test_a_failing_sweep_fails_its_activity(
                 # #4975: the expired signed-in sessions.
                 sessions=SimpleNamespace(delete_expired=_broken(OSError("the database is gone"))),
                 # #5700: the payment pages whose close failed.
-                service=SimpleNamespace(retry_closes=_broken_async, settle_captures=_broken_async),
+                # #8676: and the open requests' approvals, read after the captures.
+                service=SimpleNamespace(
+                    retry_closes=_broken_async,
+                    settle_captures=_broken_async,
+                    read_approvals=_broken_async,
+                ),
                 bank=None,  # #4961: the linked account, read by the stubbed sync
                 # #5283: the storefront mail left unsent.
                 mail=SimpleNamespace(send_queued=_broken(OSError("the database is gone"))),
@@ -570,6 +575,8 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
             sensors=SimpleNamespace(prune_notifications=lambda: time.sleep(0.1)),
             # #6905: the filament sync's old pass rows, one bounded delete.
             sync_passes=SimpleNamespace(prune=lambda ttl_days: time.sleep(0.1)),
+            # #8675: the kept payment webhook deliveries past their retention.
+            deliveries=SimpleNamespace(prune=lambda days: time.sleep(0.1)),
             # Phase 6: the spent delegation codes and long-dead access tokens.
             delete_spent_delegations=lambda: time.sleep(0.1),
             tokens=SimpleNamespace(delete_expired=lambda: time.sleep(0.1)),
@@ -578,7 +585,10 @@ async def test_the_prune_sweeps_heartbeat_while_they_run(
             verifiers={},
             # #5700: the payment pages whose close failed, a provider call per page.
             # #4959: the pending captures, a provider read or two per request.
-            service=SimpleNamespace(retry_closes=slow_closes, settle_captures=slow_closes),
+            # #8676: and the open requests' approvals, a provider read per approved one.
+            service=SimpleNamespace(
+                retry_closes=slow_closes, settle_captures=slow_closes, read_approvals=slow_closes
+            ),
             bank=None,  # #4961: the linked account, read by the stubbed sync
             mail=SimpleNamespace(send_queued=slow_mail),
             floor=slow_floor,

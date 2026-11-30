@@ -14,14 +14,10 @@ from scadbuddy.filament import ledger
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
 from scadbuddy.filament.models import LocationKind, Material, SpoolCreate, SpoolTypeCreate
-from scadbuddy.filament.purchasing_models import (
-    InvoiceLineIn,
-    PricePointCreate,
-    ProductCreate,
-)
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from tests.conftest import PgPool
+from tests.support.inventory_rows import insert_item
 from tests.support.purchasing import Shop
 
 pytestmark = pytest.mark.requires_postgres
@@ -319,17 +315,14 @@ def test_waste_by_printer(pg_pool: PgPool) -> None:
 def test_spend_keeps_each_currency(pg_pool: PgPool) -> None:
     shop = Shop(pg_pool)
     type_id = shop.type_id()
-    line = InvoiceLineIn(
-        description="A00", quantity=1, unit_price=Decimal(40), line_subtotal=Decimal(40),
-        type_id=type_id,
+    line = {"description": "A00", "quantity": 1, "unit_price": "40", "type_id": type_id}
+    shop.invoice([line], number="R-1", confirmed=True)
+    fifty = line | {"unit_price": "50"}
+    shop.invoice(
+        [fifty], number="R-2", currency="CAD", total="50.00", subtotal="50", tax="0",
+        confirmed=True,
     )  # fmt: skip
-    usd = shop.draft([line], number="R-1")
-    assert shop.invoices.confirm(usd.id, actor="ann") is not None
-    shop.currency = "CAD"
-    fifty = line.model_copy(update={"unit_price": Decimal(50), "line_subtotal": Decimal(50)})
-    cad = shop.draft([fifty], number="R-2", total="50.00", subtotal="50", tax="0")
-    assert shop.invoices.confirm(cad.id, actor="ann") is not None
-    shop.draft([line], number="R-3")
+    shop.invoice([line], number="R-3")
     found = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31))
     assert sorted((r.currency, r.total, r.invoices, r.month) for r in found.spend) == [
         ("CAD", Decimal("50.0000"), 1, date(2026, 11, 1)),
@@ -340,18 +333,12 @@ def test_spend_keeps_each_currency(pg_pool: PgPool) -> None:
 
 def _product(pool: PgPool, pack_size: int = 1) -> tuple[Shop, UUID]:
     shop = Shop(pool)
-    made = shop.suppliers.add_product(
-        shop.supplier_id, ProductCreate(type_id=shop.type_id(), sku="S1", pack_size=pack_size)
-    )
-    assert made is not None
-    return shop, made.id
+    return shop, shop.offer(shop.type_id(), "S1", pack_size=pack_size)
 
 
 def test_price_per_kg_series(pg_pool: PgPool) -> None:
     shop, product = _product(pg_pool, pack_size=2)
-    shop.suppliers.add_price(
-        product, PricePointCreate(price=Decimal("40.0000"), on_date=date(2026, 11, 2))
-    )
+    shop.price(product, "40.0000", on_date=date(2026, 11, 2))
     found = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31))
     [series] = found.prices
     assert series.type_label == "PLA-WHT"
@@ -367,13 +354,25 @@ def test_price_per_kg_series(pg_pool: PgPool) -> None:
 def test_price_series_split_by_currency(pg_pool: PgPool) -> None:
     shop, product = _product(pg_pool)
     for currency in ("USD", "CAD"):
-        shop.suppliers.add_price(
-            product,
-            PricePointCreate(price=Decimal(20), currency=currency, on_date=date(2026, 11, 2)),
-        )
+        shop.price(product, "20", currency=currency, on_date=date(2026, 11, 2))
     found = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31))
     assert sorted(s.currency for s in found.prices) == ["CAD", "USD"]
     assert all(len(s.points) == 1 for s in found.prices)
+
+
+def test_a_hardware_offers_prices_are_not_a_filament_series(pg_pool: PgPool) -> None:
+    """D16: the filament metrics read the offers of spool types only."""
+    shop = Shop(pg_pool)
+    bolt = insert_item(pg_pool, "hardware", name="M3 bolt")
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "INSERT INTO supplier_offers (supplier_id, item_id, sku) VALUES (%s, %s, 'M3')"
+            " RETURNING id",
+            (shop.supplier_id, bolt),
+        ).fetchone()
+    assert row is not None
+    shop.price(row["id"], "3")
+    assert _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31)).prices == []
 
 
 # -- the summary's consumed grams -------------------------------------------------------

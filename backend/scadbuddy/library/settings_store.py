@@ -128,6 +128,8 @@ DisplayUnit = Literal["mm", "in"]
 #: would: most recently touched first (printed or filed here, or written to in
 #: Bambuddy), most recently modified in Bambuddy first, or by name.
 DestinationSort = Literal["touched", "modified", "name"]
+#: #8675: who may read a kept payment webhook delivery back (`payment_webhook_readers`).
+WebhookReaders = Literal["people", "people_and_agents"]
 
 #: The longest retention (``print_run_retention_seconds``, ``operation_retention_seconds``,
 #: ``activity_ttl_seconds``): ten years. Each prune computes ``now() - retention`` in
@@ -189,6 +191,7 @@ REMEMBERED_ROWS = (
     "printer_rack_algorithms",
     "printer_rack_algorithm_versions",
     "model_projects",
+    "spool_picker",
 )
 
 
@@ -407,6 +410,19 @@ class ModelProject(BaseModel):
     preset_name: str | None = Field(default=None, max_length=200)
 
 
+class SpoolPickerChoice(BaseModel):
+    """How the spool picker last looked and how a spool last got into it (#8704).
+    ``way`` is ``None`` when none was used. No row means the default: remember is on
+    and nothing is stored yet, so the picker opens on the list, with no way.
+    ``remember`` false is the person's "Remember" switch turned off; it is stored as
+    ``{style: "list", way: None, remember: False}`` and ``style`` and ``way`` are
+    ignored then."""
+
+    style: Literal["list", "tiles", "palette"]
+    way: Literal["pick", "scan"] | None = None
+    remember: bool = True
+
+
 def model_project_scope(model_id: str, preset_id: str | None) -> str:
     """The ``model_projects`` key for a model and the preset in use (#1660). A model id
     and a preset id never hold a ``/``, so the two cannot run together."""
@@ -509,6 +525,21 @@ class StoredSettings(BambuddyIds):
     #: How far back the activity sweep looks for rows its sources wrote and it missed.
     #: ``None``: 1 day.
     activity_repair_window_seconds: float | None = None
+    #: #8539: how many days an expired or revoked service credential's row is kept.
+    #: ``None``: the defaults, a day for an exchanged one and 30 days for a sealed one
+    #: (`auth/service_credentials.py` `EXCHANGE_RETENTION`, `LIFETIME`); ``0`` keeps
+    #: every one. Stored only: the auth sweep reads it.
+    service_credential_retention_days: int | None = None
+    #: #8612: whether fleetd uploads each Claude Code session's transcripts and files to
+    #: the blob store. Off by default. Stored only: core reads the row on every upload and
+    #: commit (`tools/go/core/internal/fleet/files.go` `UploadSetting`, 409 `uploads-off`
+    #: while off), and fleetd reads it at start.
+    fleet_session_files_upload: bool = False
+    #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
+    #: bound to its machine. Off by default. Stored only: core reads the row on every capture
+    #: (`tools/go/core/internal/secrets/fleet_logins.go` `capture`, 409 `capture-off` while
+    #: off), and fleetd reads it at start.
+    fleet_capture_logins: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -526,6 +557,9 @@ class StoredSettings(BambuddyIds):
     print_auto_import_skip_printers: list[int] | None = None
     #: Who besides a person may answer a flow's question (#7471); ``None`` is nobody.
     flow_answerers: list[str] | None = None
+    #: #8574: whether a paired phone may read and answer the flow questions its owner may
+    #: answer. On by default. Stored only: core reads the row (`devices/tasks.go`).
+    device_task_answers: bool = True
     #: The LAN-only printers (registry ids, #4699 phase 4) whose prints the watcher leaves
     #: alone: a printer with no Bambuddy link has no Bambuddy id to name.
     print_auto_import_skip_lan_printers: list[str] | None = None
@@ -569,6 +603,14 @@ class StoredSettings(BambuddyIds):
     storefront_shipping_options: list[ShippingOption] | None = None
     #: How a customer pays by hand (shown as text, never HTML).
     storefront_payment_instructions: str | None = None
+    #: #8675: how many days a kept payment webhook delivery stays. ``None``: 30
+    #: (`payments/deliveries.py` `RETENTION_DAYS_DEFAULT`). Stored only: the
+    #: housekeeping's activity sweep reads it.
+    payment_webhook_retention_days: int | None = None
+    #: #8675: who may read a kept webhook delivery back, opened: ``people`` (a person's
+    #: own session only, the default) or ``people_and_agents`` (an agent's session too).
+    #: A service credential never may. Stored only; only a person changes it.
+    payment_webhook_readers: WebhookReaders | None = None
     #: The messaging plugin tool bound to "customer messages" (#5660); ``None`` is none,
     #: so `order_notify_customer` only composes. No secret: the plugin's stay in the agent.
     orders_customer_messaging: MessagingBinding | None = None
@@ -602,6 +644,8 @@ class StoredSettings(BambuddyIds):
     #: before filing it elsewhere. Set one key at a time
     #: (:meth:`SettingsStore.set_model_project`).
     model_projects: dict[str, ModelProject] = Field(default_factory=dict)
+    #: #8704: the spool picker's last style and way in. ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
 
     # #88 — remembered print options, least to most specific. All three start empty, so
     # a ScadBuddy that has never been told otherwise queues with Bambuddy's own
@@ -703,6 +747,19 @@ class StoredSettings(BambuddyIds):
             return MessagingBinding.model_validate(value)
         except ValidationError:
             logger.warning("unreadable messaging binding")
+            return None
+
+    @field_validator("spool_picker", mode="before")
+    @classmethod
+    def _readable_spool_picker(cls, value: Any) -> Any:
+        """A row this version cannot read (a newer one wrote it) is nothing remembered,
+        so it cannot stop the settings loading."""
+        if value is None:
+            return None
+        try:
+            return SpoolPickerChoice.model_validate(value)
+        except ValidationError:
+            logger.warning("unreadable spool picker choice")
             return None
 
     @field_validator("storefront_slice_profile", mode="before")
@@ -857,6 +914,13 @@ class SettingsPatch(BaseModel):
     )
     activity_ttl_seconds: float | None = Field(default=None, ge=86400, le=RETENTION_MAX_SECONDS)
     activity_repair_window_seconds: float | None = Field(default=None, ge=600, le=7 * 86400)
+    #: #8539: days an ended service credential's row is kept, 0 (every one) to ten years;
+    #: ``null`` puts back the defaults (a day exchanged, 30 days sealed).
+    service_credential_retention_days: int | None = Field(default=None, ge=0, le=3650)
+    #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
+    fleet_session_files_upload: bool | None = None
+    #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).
+    fleet_capture_logins: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -877,6 +941,9 @@ class SettingsPatch(BaseModel):
     #: #7471: who besides a person may answer a flow's question; ``null`` puts it back to
     #: people only. A person's to change (`api/settings.py`). A repeat is kept once.
     flow_answerers: list[AnswererRule] | None = Field(default=None, max_length=MAX_ANSWERERS)
+    #: #8574: whether a paired phone may answer its owner's flow questions; ``null`` puts
+    #: back the default (on). A person's to change (`api/settings.py`).
+    device_task_answers: bool | None = None
     print_auto_import_skip_lan_printers: (
         list[Annotated[str, StringConstraints(min_length=1, max_length=64)]] | None
     ) = Field(default=None, max_length=200)
@@ -901,6 +968,8 @@ class SettingsPatch(BaseModel):
     filament_label_server_url: str | None = None
     filament_label_queue: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,127}$")
     filament_label_job_options: LabelJobOptions | None = None
+    #: #8704: the spool picker's style and way in; ``null`` forgets them.
+    spool_picker: SpoolPickerChoice | None = None
 
     # -- the shop's money rules (#5281), stored only; only the user sets them ----------
     #: ``null`` asks no deposit.
@@ -908,6 +977,11 @@ class SettingsPatch(BaseModel):
     #: The ids are unique; ``null`` offers none.
     storefront_shipping_options: list[ShippingOption] | None = Field(default=None, max_length=20)
     storefront_payment_instructions: str | None = Field(default=None, max_length=2000)
+    #: #8675: days a kept payment webhook delivery stays, 1 to ten years; ``null`` puts
+    #: back the default, 30.
+    payment_webhook_retention_days: int | None = Field(default=None, ge=1, le=3650)
+    #: #8675: who may read a kept webhook delivery; ``null`` puts back ``people``.
+    payment_webhook_readers: WebhookReaders | None = None
     #: ``null`` unbinds the messaging plugin (#5660).
     orders_customer_messaging: MessagingBinding | None = None
     #: ``null`` removes the shop slice profile (#6153).
@@ -937,6 +1011,7 @@ class SettingsPatch(BaseModel):
     read_max_visits: int | None = None
     read_max_triangles: int | None = None
     read_max_paint_digits: int | None = None
+    read_max_paint_code_digits: int | None = None
     #: Write-only, like the Bambuddy key; ``""`` clears it.
     google_fonts_api_key: str | None = None
     fonts_catalogue_ttl: float | None = None

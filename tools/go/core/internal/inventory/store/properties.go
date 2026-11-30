@@ -129,6 +129,11 @@ func subschemas(props map[string]json.RawMessage) map[string]map[string]any {
 // schema defines whose value is not null and does not fit. A key that no schema defines
 // never makes an item incomplete. Both lists are sorted by key and never nil.
 func completeness(schema map[string]json.RawMessage, required []string, values map[string]any) (missing []string, invalid []Invalid) {
+	return completenessOf(subschemas(schema), required, values)
+}
+
+// completenessOf is completeness with the schema's subschemas already decoded (subschemas).
+func completenessOf(subs map[string]map[string]any, required []string, values map[string]any) (missing []string, invalid []Invalid) {
 	missing, invalid = []string{}, []Invalid{}
 	for _, key := range required {
 		if !hasValue(values[key]) && !slices.Contains(missing, key) {
@@ -136,7 +141,6 @@ func completeness(schema map[string]json.RawMessage, required []string, values m
 		}
 	}
 	sort.Strings(missing)
-	subs := subschemas(schema)
 	for _, key := range sortedKeys(values) {
 		sub, known := subs[key]
 		if !known || values[key] == nil {

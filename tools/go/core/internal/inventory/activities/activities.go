@@ -293,6 +293,26 @@ func (a *Activities) ReceiveUnits(ctx context.Context, in Input) (store.Answer, 
 	})
 }
 
+// ReceiveTerm is POST /inventory/items/{item_id}/terms (a term service's instance and what
+// it covers): 201 UnitList with one unit.
+func (a *Activities) ReceiveTerm(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.ReceiveTerm", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var term wire.ReceiveTerm
+		if err := decode(in.Body, &term); err != nil {
+			return 0, nil, err
+		}
+		shop, err := store.ShopCurrency(ctx, tx, a.Shop)
+		if err != nil {
+			return 0, nil, err
+		}
+		out, err := a.Flow.Receive(ctx, tx, in.Params["item_id"], handlers.ReceiveIn{Term: &term, By: by, Shop: shop})
+		if out.Units == nil {
+			out.Units = []wire.Unit{}
+		}
+		return answer(http.StatusCreated, unitList{out.Units}, err)
+	})
+}
+
 // LotUpdate is PATCH /inventory/lots/{lot_id} (cost, place, note): Lot.
 func (a *Activities) LotUpdate(ctx context.Context, in Input) (store.Answer, error) {
 	return a.write(ctx, "inventory.LotUpdate", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {

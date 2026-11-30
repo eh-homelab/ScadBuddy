@@ -60,10 +60,11 @@ class FarmQueueItem(QueueItem):
     #: reprint of an archive ScadBuddy linked too), or when ScadBuddy's records cannot be
     #: read. Never taken from Bambuddy's answer.
     scadbuddy: ScadBuddyJob | None = None
-    #: The item's picture (#3742), a URL on ScadBuddy's own origin: ScadBuddy's for its
-    #: own item (`scadbuddy`), else Bambuddy's thumbnail of the item's library file or
-    #: archive through this router (`bambuddy/pictures.py`), or for plate 2 or later
-    #: that plate's image (#7458). ``None`` when there is none.
+    #: The item's picture (#3742), a URL on ScadBuddy's own origin: Bambuddy's thumbnail
+    #: of the item's library file or archive through this router (`bambuddy/pictures.py`),
+    #: or for plate 2 or later that plate's image (#7458), whoever queued it: ScadBuddy's
+    #: item holds the sliced file, drawn in the spools it prints (#8618). ScadBuddy's own
+    #: picture only for its item Bambuddy has none of. ``None`` when there is none.
     picture: str | None = None
 
 

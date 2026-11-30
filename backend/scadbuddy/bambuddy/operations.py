@@ -403,7 +403,7 @@ def bambuddy_kinds_over(
             # Read as the run's plan reads them (`workflows/print_activities.py`), so a
             # run of these choices resolves the same presets and queues this slice.
             assert route is not None
-            sb = await read_sb_spools(sb_spools, route.row, route.status)
+            sb = await read_sb_spools(sb_spools, route.row, route.status, body.filament_plan)
         own = await library()
         # The native library a native run's copy goes into: the API's own
         # (`NativeLibrary`) or, on the print worker, its internal routes (`RemoteLibrary`).
@@ -475,7 +475,9 @@ def bambuddy_kinds_over(
 
     return [
         OperationKind("send", output_check, send_run, run_attempts=3),
-        OperationKind("project_file", project_file_check, project_file_run),
+        # #8473: `ensure_copy` finds the copy an earlier attempt uploaded, as for `send`,
+        # and a reused file with no edit link gets it (`file_into_project`).
+        OperationKind("project_file", project_file_check, project_file_run, run_attempts=3),
         OperationKind("create_project", no_check, create_project_run),
         OperationKind("attach_project", attach_check, attach_run),
         OperationKind("reprint", reprint_check, reprint_run),

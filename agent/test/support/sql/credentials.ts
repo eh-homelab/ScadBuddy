@@ -91,6 +91,16 @@ export const FLEET_ROW_MESSAGE =
   ' rename, reset, reorder or record an event on a claude_login or a credential whose' +
   ' scope is fleet'
 
+/**
+ * The API's refusal (backend `SHARED_ROW_MESSAGE`, #8587) when the agent's caller asks a scope
+ * other than `agent`, or saves over, deletes or disables a row whose scope is `both`: the fleet's
+ * login rotator reads that row too. A rename, reset, reorder or other event on it still passes.
+ */
+export const SHARED_ROW_MESSAGE =
+  'a credential whose scope is both is shared with the fleet: the assistant may use it, but' +
+  ' may not give a credential a scope other than agent, or save over, delete or disable a' +
+  ' credential whose scope is both'
+
 /** Whether a row is the fleet's: a `claude_login`, or scope `fleet`. */
 const fleets = (row: Pick<StoredCredential, 'kind' | 'scope'>): boolean => row.kind === 'claude_login' || row.scope === 'fleet'
 
@@ -130,7 +140,9 @@ function tryOpen(kek: Kek, row: Pick<Row, 'id' | 'kind' | 'base_url' | 'secret_s
  * `ai_credentials` over SQL on the test database, sealed under `kek` (the API's key): what the
  * API's `credentials` routes run (backend api/crud_agent_secrets.py), as the agent once ran them
  * itself. `kek` undefined is an API with no key. It refuses the agent's caller every change to a
- * fleet row, as the API does (#7983); `seedFleet` writes one as the fleet's own caller.
+ * fleet row, as the API does (#7983), and a scope other than `agent` and a save, delete or
+ * disable of a row whose scope is `both` (#8587); `seedFleet` writes such rows as the fleet's own
+ * caller.
  */
 export class SqlCredentials implements CredentialRepo {
   private readonly sql: Sql
@@ -170,10 +182,14 @@ export class SqlCredentials implements CredentialRepo {
     return (await this.rows(this.sql, id, true))[0]
   }
 
-  /** After a write that matched no row the agent uses: the API's 409 when the row is the fleet's. */
-  private async refuseIfFleets(db: Db, id: string): Promise<void> {
+  /**
+   * After a write that matched no row the agent uses: the API's 409 when the row is the fleet's.
+   * With `shared`, the write also left out a row whose scope is `both`, so that row is a 409 too.
+   */
+  private async refuseIfFleets(db: Db, id: string, shared = false): Promise<void> {
     const [row] = await this.rows(db, id)
     if (row && fleets(row)) throw new CredentialError(FLEET_ROW_MESSAGE, 409)
+    if (shared && row?.scope === 'both') throw new CredentialError(SHARED_ROW_MESSAGE, 409)
   }
 
   /**
@@ -232,6 +248,10 @@ export class SqlCredentials implements CredentialRepo {
       if (update.kind === 'claude_login' || update.scope === 'fleet' || fleets(current)) {
         throw new CredentialError(FLEET_ROW_MESSAGE, 409)
       }
+      // #8587: no scope but agent, and no save over a row the fleet reads too.
+      if ((update.scope !== undefined && update.scope !== 'agent') || current.scope === 'both') {
+        throw new CredentialError(SHARED_ROW_MESSAGE, 409)
+      }
       const plan = planPut(update, current, kek, current.id)
       const scope = scopeOf(update, current)
       if ('keep' in plan) {
@@ -264,12 +284,16 @@ export class SqlCredentials implements CredentialRepo {
     })
   }
 
-  /** `agent`: the agent's caller inserts, so a claude_login or a fleet row is refused (409). */
+  /**
+   * `agent`: the agent's caller inserts, so a claude_login or a fleet row is refused (409), and so
+   * is any scope but `agent` (#8587).
+   */
   private async insert(tx: TransactionSql, update: CredentialUpdate, kek: Kek | undefined, agent: boolean): Promise<StoredCredential> {
     // Under the table lock (lockForWrite), so racing creates cannot pass the cap together.
     const [count] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM ai_credentials`
     if ((count?.n ?? 0) >= MAX_CREDENTIALS) throw new CredentialError(TOO_MANY_MESSAGE, 409)
     if (agent && (update.kind === 'claude_login' || update.scope === 'fleet')) throw new CredentialError(FLEET_ROW_MESSAGE, 409)
+    if (agent && update.scope !== undefined && update.scope !== 'agent') throw new CredentialError(SHARED_ROW_MESSAGE, 409)
     const id = randomUUID()
     const name = normaliseCredentialName(update.name)
     const plan = planPut(update, undefined, kek, id)
@@ -297,12 +321,15 @@ export class SqlCredentials implements CredentialRepo {
   async delete(id?: string): Promise<boolean> {
     return await this.sql.begin(async (tx) => {
       await lockForWrite(tx)
-      // The agent's rows only; with no id, the first row the agent uses.
+      // The agent's rows only, never a row whose scope is both (#8587); with no id, the first
+      // row the agent uses.
       const target = id ?? (await this.rows(tx, undefined, true))[0]?.id
       if (target === undefined) return false
-      const deleted = await tx`DELETE FROM ai_credentials WHERE id = ${target} AND scope IN ('agent', 'both') AND kind <> 'claude_login'`
+      const deleted = await tx`
+        DELETE FROM ai_credentials
+        WHERE id = ${target} AND scope IN ('agent', 'both') AND kind <> 'claude_login' AND scope <> 'both'`
       if (deleted.count === 0) {
-        await this.refuseIfFleets(tx, target)
+        await this.refuseIfFleets(tx, target, true)
         return false
       }
       await tx`
@@ -363,11 +390,15 @@ export class SqlCredentials implements CredentialRepo {
   async record(id: string, epoch: number, event: CredentialEvent): Promise<CredentialTransition | undefined> {
     // `before` locks the row, so the CASEs below and the transition returned
     // see the same values even when several pods report at once.
+    // A disable never matches a row whose scope is both (#8587), and a cooldown of such a row
+    // ends within one hour (backend `SHARED_COOLDOWN_MAX`), as the API records them.
     const sql = this.sql
+    const shared = event.kind === 'disabled'
     const before = sql`
       SELECT id, status AS raw,
              CASE WHEN status = 'cooling_down' AND cooldown_until <= now() THEN 'active' ELSE status END AS status
-      FROM ai_credentials WHERE id = ${id} AND epoch = ${epoch} AND scope IN ('agent', 'both') AND kind <> 'claude_login' FOR UPDATE`
+      FROM ai_credentials WHERE id = ${id} AND epoch = ${epoch} AND scope IN ('agent', 'both') AND kind <> 'claude_login'
+      ${shared ? sql`AND scope <> 'both'` : sql``} FOR UPDATE`
     let rows: { before: CredentialStatus; raw: CredentialStatus; after: CredentialStatus }[]
     switch (event.kind) {
       case 'used':
@@ -388,19 +419,23 @@ export class SqlCredentials implements CredentialRepo {
           FROM b WHERE c.id = b.id
           RETURNING b.status AS before, b.raw AS raw, c.status AS after`
         break
-      case 'cooling_down':
+      case 'cooling_down': {
+        const until = sql`CASE WHEN c.scope = 'both'
+          THEN LEAST(${event.until}::timestamptz, now() + interval '1 hour')
+          ELSE ${event.until}::timestamptz END`
         rows = await sql`
           WITH b AS (${before})
           UPDATE ai_credentials c SET
             status = CASE WHEN c.status = 'disabled' THEN 'disabled' ELSE 'cooling_down' END,
             cooldown_until = CASE WHEN c.status = 'disabled' THEN NULL
               WHEN ${event.replacing ?? null}::timestamptz IS NOT NULL AND c.cooldown_until = ${event.replacing ?? null}::timestamptz
-                THEN ${event.until}::timestamptz
-              ELSE GREATEST(${event.until}::timestamptz, CASE WHEN b.status = 'cooling_down' THEN c.cooldown_until END) END,
+                THEN ${until}
+              ELSE GREATEST(${until}, CASE WHEN b.status = 'cooling_down' THEN c.cooldown_until END) END,
             last_error = ${event.reason}, last_error_at = now()
           FROM b WHERE c.id = b.id
           RETURNING b.status AS before, b.raw AS raw, c.status AS after`
         break
+      }
       case 'transient':
         rows = await sql`
           WITH b AS (${before})
@@ -411,7 +446,7 @@ export class SqlCredentials implements CredentialRepo {
     }
     const [row] = rows
     if (!row) {
-      await this.refuseIfFleets(sql, id)
+      await this.refuseIfFleets(sql, id, shared)
       return undefined
     }
     return { before: row.before, after: row.after, recovered: row.raw === 'cooling_down' && row.after === 'active' }

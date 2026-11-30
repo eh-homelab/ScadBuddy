@@ -7,9 +7,10 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
+import psycopg
 import pytest
 from psycopg import Connection
 from temporalio.service import RPCError, RPCStatusCode
@@ -24,13 +25,18 @@ from scadbuddy.bambuddy.runs import (
 )
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.events import Event, PrintRunEvent
-from scadbuddy.printers.lan_models import LanStopped
+from scadbuddy.filament.catalog import CatalogStore
+from scadbuddy.filament.models import Material, SpoolCreate
+from scadbuddy.filament.spools import FilamentSpoolStore
+from scadbuddy.printers.lan_models import AwaitedSpool, LanQueued, LanStarted, LanStopped
 from scadbuddy.printers.models import PrinterCreate
+from scadbuddy.printers.progress import live_place, with_live_place
 from scadbuddy.printers.store import PrinterStore
 from scadbuddy.render.pg_store import MIGRATIONS_DIR
 from scadbuddy.render.projection import JobProjection
 from scadbuddy.workflows import client as client_module
 from scadbuddy.workflows.client import reconcile_lost_runs
+from tests.conftest import PgPool
 from tests.printers.conftest import KEK
 from tests.support.temporal import DownClient, namespace_not_found_error, temporal_client
 
@@ -38,6 +44,7 @@ pytestmark = pytest.mark.requires_postgres
 
 OUTPUT = "a" * 32
 RESULT = PrintRunResult(library_file_id=1, copies=1, bambuddy_url="http://b/queue")
+_AT = datetime(2026, 11, 29, 9, tzinfo=UTC)
 REFUSED = PrintRunError(status=422, title="Unprocessable Content", detail="no spool")
 
 
@@ -175,6 +182,227 @@ async def test_lan_waiting_reads_each_printers_oldest_run_with_prints_to_start(
     assert await store.queue_place(one, "old") == 1
     assert await store.queue_place(one, "new") == 2
     assert await store.lan_waiting([]) == {}
+
+
+async def test_a_run_waiting_for_its_spools_never_hides_a_run_that_can_print(
+    store: PrintRunStore, jobs: JobProjection
+) -> None:
+    """#8683: the card shows a printer's oldest run that does not wait for a spool: a run
+    waiting for its spools blocks none behind it. A printer whose every waiting run waits
+    for spools shows the oldest of them. A run's place counts an older run that waits for
+    its spools (review of b51e915): once they are loaded it may go back to the busy queue
+    ahead of the newer run."""
+    printers = PrinterStore(jobs.pool, KEK)
+    one = printers.create(PrinterCreate(serial="01P00A000000001", name="One")).id
+    two = printers.create(PrinterCreate(serial="01P00A000000002", name="Two")).id
+    waiting = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+    spools = waiting.model_copy(
+        update={"lan_awaiting_spools": [AwaitedSpool(slot_id=1, sb_number=7, label="S-7")]}
+    )
+    for run_id, printer, result in [
+        ("spools", one, spools),
+        ("ready", one, waiting),
+        ("only-spools", two, spools),
+    ]:
+        await store.insert_accepted(
+            run_id,
+            subject=PrintSubject.output(OUTPUT),
+            key=run_id,
+            slug="demo",
+            workflow_id=f"print-{run_id}",
+            workflow_run_id="w",
+            retention=None,
+            printer=printer,
+        )
+        await store.succeed(run_id, "demo", result)
+    found = await store.lan_waiting([one, two])
+    assert {printer: run.id for printer, run in found.items()} == {
+        one: "ready",
+        two: "only-spools",
+    }
+    assert await store.queue_place(one, "ready") == 2
+    assert await store.queue_place(one, "spools") == 1
+
+
+async def test_the_spools_a_waiting_run_names_are_listed_as_awaited(
+    store: PrintRunStore, jobs: JobProjection, pg_pool: PgPool
+) -> None:
+    """#8683: ``GET /filament/spools?awaited=true``, a "Needs you" source: the spools a
+    succeeded native run still waits for; not once the run stopped or started them."""
+    material = next(
+        row.id
+        for row in CatalogStore(pg_pool).list("materials")
+        if isinstance(row, Material) and row.name == "PLA"
+    )
+    spools = FilamentSpoolStore(pg_pool)
+    numbers = [
+        spools.create(SpoolCreate(material_id=material), actor="ann").number for _ in range(3)
+    ]
+    waiting = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+
+    since = datetime(2026, 11, 28, 9, tzinfo=UTC)
+
+    def awaits(number: int, **extra: object) -> PrintRunResult:
+        spool = AwaitedSpool.model_validate(
+            {"slot_id": 1, "sb_number": number, "label": f"S-{number}", "since": since, **extra}
+        )
+        return waiting.model_copy(update={"lan_awaiting_spools": [spool]})
+
+    stopped = awaits(numbers[1]).model_copy(
+        update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
+    )
+    # A spool whose trays could not be read is not known to be missing: nobody is asked.
+    unread = awaits(numbers[2], unread=True)
+    for run_id, result in [
+        ("waits", awaits(numbers[0])),
+        ("stopped", stopped),
+        ("unread", unread),
+    ]:
+        await accept(store, run_id, run_id=run_id, wf_run=run_id)
+        await store.succeed(run_id, "demo", result)
+    [listed] = spools.list(awaited=True)
+    assert listed.number == numbers[0] and listed.awaited_since == since
+    others = spools.list(awaited=False)
+    assert [spool.number for spool in others] == numbers[1:]
+    assert all(spool.awaited_since is None for spool in others)
+
+
+async def test_the_tray_colours_a_waiting_run_names_are_listed_as_awaited_trays(
+    store: PrintRunStore, jobs: JobProjection, pg_pool: PgPool
+) -> None:
+    """#8841: ``GET /filament/awaited-trays``, a "Needs you" source: each slot a succeeded
+    native run waits for whose tray lost its planned colour (no SB number), with the
+    printer's name, the material and colour and the side, the oldest first. Not an SB
+    spool's slot (``?awaited=true`` lists that), an ``unread`` one, or a stopped run's."""
+    printer = (
+        PrinterStore(jobs.pool, KEK).create(PrinterCreate(serial="01P00A000000001", name="H2C")).id
+    )
+    waiting = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+    early = datetime(2026, 11, 28, 9, tzinfo=UTC)
+    late = early + timedelta(hours=1)
+
+    def awaits(*slots: dict[str, object]) -> PrintRunResult:
+        spools = [AwaitedSpool.model_validate(slot) for slot in slots]
+        return waiting.model_copy(update={"lan_awaiting_spools": spools})
+
+    red = {"slot_id": 2, "label": "PLA red", "side": "L", "since": late}
+    blue = {"slot_id": 1, "label": "PETG blue", "since": early}
+    sb = {"slot_id": 3, "sb_number": 7, "label": "S-7", "since": early}
+    unread = {"slot_id": 4, "label": "PLA green", "since": early, "unread": True}
+    stopped = awaits(blue).model_copy(
+        update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
+    )
+    for run_id, result in [
+        ("late", awaits(red, sb, unread)),
+        ("early", awaits(blue)),
+        ("stopped", stopped),
+        ("done", RESULT),
+    ]:
+        await store.insert_accepted(
+            run_id,
+            subject=PrintSubject.output(OUTPUT),
+            key=run_id,
+            slug="demo",
+            workflow_id=f"print-{run_id}",
+            workflow_run_id="w",
+            retention=None,
+            printer=printer,
+        )
+        await store.succeed(run_id, "demo", result)
+    listed = FilamentSpoolStore(pg_pool).awaited_trays()
+    assert [tray.model_dump() for tray in listed] == [
+        {
+            "run_id": "early",
+            "printer_id": printer,
+            "printer_name": "H2C",
+            "slot_id": 1,
+            "label": "PETG blue",
+            "side": None,
+            "since": early,
+        },
+        {
+            "run_id": "late",
+            "printer_id": printer,
+            "printer_name": "H2C",
+            "slot_id": 2,
+            "label": "PLA red",
+            "side": "L",
+            "since": late,
+        },
+    ]
+    # Loaded: the run names no slot, and nothing is listed for it.
+    await store.update_result("late", "demo", waiting)
+    assert [tray.run_id for tray in FilamentSpoolStore(pg_pool).awaited_trays()] == ["early"]
+
+
+async def test_a_newer_runs_shown_place_is_read_when_it_is_shown(
+    store: PrintRunStore, jobs: JobProjection
+) -> None:
+    """#8908: two runs queued on one busy printer. The older waits for its spool, then
+    its spool is loaded and it goes back into the busy queue: the newer run's shown place
+    (``GET /print/runs/{run_id}``'s and the progress's, `live_place`) stays 2. Once the
+    older run starts its print, the newer run's shown place is 1, though the place it
+    stored when it checked the printer is still 2."""
+    printer = (
+        PrinterStore(jobs.pool, KEK).create(PrinterCreate(serial="01P00A000000001", name="H2C")).id
+    )
+    busy = LanQueued(state="RUNNING", job=LanStarted(subtask_name="theirs", started_at=_AT))
+    queued = RESULT.model_copy(update={"path": "native", "lan_waiting": [1]})
+    for run_id, place in [("older", 1), ("newer", 2)]:
+        await store.insert_accepted(
+            run_id,
+            subject=PrintSubject.output(OUTPUT),
+            key=run_id,
+            slug="demo",
+            workflow_id=f"print-{run_id}",
+            workflow_run_id="w",
+            retention=None,
+            printer=printer,
+        )
+        stored = busy.model_copy(update={"place": place})
+        await store.succeed(run_id, "demo", queued.model_copy(update={"lan_queued": stored}))
+
+    async def shown() -> int | None:
+        run = await store.get("newer")
+        assert run is not None
+        live = await with_live_place(store.queue_place, run)
+        assert live.result is not None and live.result.lan_queued is not None
+        assert live.result.lan_queued.place == await live_place(store.queue_place, run)
+        return live.result.lan_queued.place
+
+    assert await shown() == 2
+    spool = AwaitedSpool(slot_id=1, sb_number=7, label="S-7", since=_AT)
+    waits = queued.model_copy(update={"lan_awaiting_spools": [spool]})
+    await store.update_result("older", "demo", waits)
+    assert await shown() == 2
+    back = queued.model_copy(update={"lan_queued": busy.model_copy(update={"place": 1})})
+    await store.update_result("older", "demo", back)
+    assert await shown() == 2
+    started = RESULT.model_copy(update={"path": "native", "lan_waiting": []})
+    await store.update_result("older", "demo", started)
+    assert await shown() == 1
+    newer = await store.get("newer")
+    assert newer is not None and newer.result is not None and newer.result.lan_queued is not None
+    assert newer.result.lan_queued.place == 2
+    # A place that cannot be read is not shown: never the stale stored one.
+
+    async def unreadable(printer: str, run_id: str) -> int:
+        raise psycopg.OperationalError("the database is gone")
+
+    gone = await with_live_place(unreadable, newer)
+    assert gone.result is not None and gone.result.lan_queued is not None
+    assert gone.result.lan_queued.place is None
+    # A stopped run is in no queue: it shows no place, whatever it stored, and none is read.
+    stopped = newer.model_copy(
+        update={
+            "result": newer.result.model_copy(
+                update={"lan_stopped": LanStopped(stage="cancelled", message="Stopped.")}
+            )
+        }
+    )
+    shown_stopped = await with_live_place(unreadable, stopped)
+    assert shown_stopped.result is not None and shown_stopped.result.lan_queued is not None
+    assert shown_stopped.result.lan_queued.place is None
 
 
 async def test_a_queued_runs_place_counts_the_printers_runs_waiting_before_it(

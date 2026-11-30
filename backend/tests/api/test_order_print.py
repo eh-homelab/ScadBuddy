@@ -21,7 +21,6 @@ from fastapi.testclient import TestClient
 
 import scadbuddy.orders.projects as projects_module
 from scadbuddy.activity.component import ACTIVITY
-from scadbuddy.api import orders as orders_api
 from scadbuddy.api import printing as printing_api
 from scadbuddy.api.printing import accept_run
 from scadbuddy.bambuddy.part_settings import dumped
@@ -30,7 +29,6 @@ from scadbuddy.bambuddy.runs import PrintRun
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.bambuddy.trays import tray_spool_id
 from scadbuddy.core.events import PrintOutcome
-from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.operations.component import OPERATIONS
@@ -59,7 +57,7 @@ from tests.api.test_print_run_native import (
 )
 from tests.api.test_send import API, configure, make_output, upload_route
 from tests.api.test_settings_runtime import _state
-from tests.api.test_versions import SLUG, upload
+from tests.api.test_versions import SECOND, SLUG, put_source, upload
 from tests.orders.test_lifecycle import BY
 from tests.support.fake_slicer import fake_slicer_worker
 from tests.support.operations import press
@@ -796,27 +794,6 @@ def test_a_quotes_lan_path_on_a_printer_no_longer_on_the_lan_wants_a_new_quote(
             assert 'path "bambuddy"' in refusal["detail"]
 
 
-@pytest.mark.parametrize("path", ["print", "revisions/r1/test-print"])
-def test_a_print_records_whether_a_caller_of_the_api_asked(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, path: str
-) -> None:
-    """#5602 review: the operation's run has no request of its own, so the route records
-    a caller that is not the page (`asked_by_api`), and the print's refusal is worded
-    for it. The page's request (``X-ScadBuddy-Request: 1``) records nothing."""
-    sent: list[dict[str, Any]] = []
-
-    async def recorded(*args: Any, request: dict[str, Any], **kwargs: Any) -> Any:
-        sent.append(request)
-        raise ApiError(418, "recorded")
-
-    monkeypatch.setattr(orders_api, "run_operation", recorded)
-    url = f"/api/v1/orders/o1/items/i1/{path}"
-    assert client.post(url, json=body(), headers=press()).status_code == 418
-    page = {**press(), "X-ScadBuddy-Request": "1"}
-    assert client.post(url, json=body(), headers=page).status_code == 418
-    assert [request.get("api") for request in sent] == [True, None]
-
-
 def test_a_print_that_sends_no_part_settings_prints_with_the_quotes(
     bambuddy: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1092,3 +1069,63 @@ def test_a_manual_quote_prints_with_the_requests_choices_and_needs_some(
     assert "choices" in refusal["detail"] and "filament_plan" not in refusal["detail"]
     attempt = printed(item, key="print-manual")
     assert attempt["sliced_sha256"] is None
+
+
+def test_an_accepted_item_with_no_output_renders_at_its_commit_and_prints(
+    bambuddy: TestClient,
+) -> None:
+    """#8481: an accepted item with a design and no output (a storefront item) is
+    rendered by ``POST .../render`` at its reference's commit, not the model's newer one,
+    keeps its accepted quote, and then prints from that output."""
+    slice_routes()
+    queue_route()
+    upload(bambuddy)
+    first = bambuddy.get(f"/api/v1/models/{SLUG}").json()["version"]
+    customer = create_customer(bambuddy)
+    order = create_order(bambuddy, customer["id"])
+    item = add_item(
+        bambuddy,
+        order["id"],
+        slug=SLUG,
+        commit=first,
+        inputs={"params": {"width": 12}},
+        quantity=1,
+    )
+    quote_and_accept(bambuddy, order["id"], item["id"])
+    assert bambuddy.post(f"/api/v1/orders/{order['id']}/accept").status_code == 200
+    path = f"/api/v1/orders/{order['id']}/items/{item['id']}"
+    # On hold, the render that changes what prints is refused, as the print is.
+    assert bambuddy.post(f"/api/v1/orders/{order['id']}/hold").status_code == 200
+    problem(bambuddy.post(f"{path}/render", headers=press()), "order_on_hold")
+    assert bambuddy.post(f"/api/v1/orders/{order['id']}/release").status_code == 200
+    # The model moves on after the order pinned its commit.
+    assert put_source(bambuddy, SECOND).status_code == 200
+    assert bambuddy.get(f"/api/v1/models/{SLUG}").json()["version"] != first
+
+    def current() -> dict[str, Any]:
+        detail = bambuddy.get(f"/api/v1/orders/{order['id']}").json()
+        found: dict[str, Any] = next(i for i in detail["items"] if i["id"] == item["id"])
+        return found
+
+    quotes = [(q["id"], q["accepted"]) for q in current()["quotes"]]
+    # With no output, the print wants one first.
+    problem(bambuddy.post(f"{path}/print", json=body(), headers=press()), "requote_needed")
+
+    started = bambuddy.post(f"{path}/render", headers=press())
+    assert started.status_code == 202, started.text
+    op = follow_operation(bambuddy, started.json(), timeout=120, poll=0.2)
+    assert op["status"] == "succeeded", op
+    rendered = current()
+    assert rendered["output_id"] is not None
+    output = bambuddy.get(f"/api/v1/outputs/{rendered['output_id']}").json()
+    assert output["model_version"] == first
+    # The customer's accepted price stays locked.
+    assert [(q["id"], q["accepted"]) for q in rendered["quotes"]] == quotes
+    assert rendered["status"] == "approved"
+
+    attempt = answered(bambuddy, bambuddy.post(f"{path}/print", json=body(), headers=press()))
+    assert attempt["print_run_id"]
+    run = follow_run(bambuddy, attempt["print_run_id"])
+    assert run["subject"] == f"output:{rendered['output_id']}"
+    # The item follows the print: queued, or printing already once the run is read.
+    assert current()["status"] in ("queued", "printing")

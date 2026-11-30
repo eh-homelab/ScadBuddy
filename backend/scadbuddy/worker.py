@@ -9,9 +9,11 @@ import contextlib
 import faulthandler
 import logging
 import os
+import re
 import signal
 import socket
 import time
+import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -129,6 +131,7 @@ from scadbuddy.render.runner import probe_openscad_version
 from scadbuddy.slicing.catalogue import slices_native, warm_catalogue
 from scadbuddy.slicing.profiles import Profiles
 from scadbuddy.slicing.start import native_slice_starter
+from scadbuddy.store.api_uploads import PROCESS_ID_MAX, ApiUploads
 from scadbuddy.store.bambuddy import StoreSettingsSource
 from scadbuddy.store.cache import CachedBlobStore
 from scadbuddy.store.factory import StoreBundle, build_store, store_health
@@ -245,13 +248,16 @@ def build_worker_deps(
     leases: RemoteCheckoutLeases,
     slots: RemoteInstallSlots,
     metrics: Metrics | None = None,
+    blob_uploads: ApiUploads | None = None,
 ) -> tuple[WorkerDeps, StoreBundle]:
     """``current`` is ``source``'s first read, which the store is built from: a remote
     one (`LocalStoreRefusedError`). ``jobs`` writes the job rows, ``refs`` the job's blob
     refs, ``geometry`` the piece geometry, ``index`` the blob index, ``assets`` the
     uploads' rows, ``leases`` the library leases and pin holds, ``slots`` the install
     slots, each through the API's CRUD routes
-    (#5298): the worker holds no database. Its caller closes their clients."""
+    (#5298): the worker holds no database. Its caller closes their clients. ``blob_uploads``
+    stores its pieces and outputs through core's area blobs (#8584, `render_uploads`);
+    the store closes it."""
     backend = current.store_backend
     if backend == "local":
         raise LocalStoreRefusedError(LOCAL_STORE_REFUSED)
@@ -292,6 +298,7 @@ def build_worker_deps(
         metrics=metrics,
         # #2788: none unless set, and never one the API reads (README).
         downloads_dir=config.download_cache_dir,
+        uploads=blob_uploads,
     )
     deps = WorkerDeps(
         config=config,
@@ -1073,6 +1080,37 @@ def render_crud(settings: Settings, metrics: Metrics | None = None) -> CrudClien
     return CrudClient(settings.api_internal_url, "render", credential, metrics=metrics)
 
 
+def render_uploads(settings: Settings, crud: CrudClient) -> ApiUploads | None:
+    """The render worker's uploads through core's area blobs, with ``crud``'s credential
+    (#8584), or None when `Settings.render_blob_uploads` is ``direct``: then every blob
+    goes up with the store's keys, as before."""
+    if settings.render_blob_uploads == "direct":
+        logger.info("SCADBUDDY_RENDER_BLOB_UPLOADS is direct: blobs go up with the store's keys")
+        return None
+    spool = (settings.spool_dir or DataPaths(root=settings.data_dir).cache) / "blob-uploads"
+    return ApiUploads(crud, spool)
+
+
+#: The length of the random part of `upload_process_id`.
+UPLOAD_RANDOM_LEN = 12
+#: The longest host part of `upload_process_id`: what `api_uploads.PROCESS_ID` takes, less
+#: the `-` and the random part.
+UPLOAD_HOST_MAX = PROCESS_ID_MAX - 1 - UPLOAD_RANDOM_LEN
+
+
+def upload_process_id() -> str:
+    """This process's id for its uploads (#8741): its own activity queue's suffix and its own
+    folder of the spool. Only this process holds the bytes it spooled, so no other worker
+    may run their activities, and the replicas may share the spool's root. The host part
+    keeps only what `api_uploads.PROCESS_ID` takes: other characters become `-`, it starts
+    with a letter or digit and it is cut to fit, and an empty one leaves the random part
+    alone."""
+    random = uuid.uuid4().hex[:UPLOAD_RANDOM_LEN]
+    host = re.sub(r"[^A-Za-z0-9.-]", "-", socket.gethostname())
+    host = re.sub(r"\.{2,}", ".", host).lstrip(".-")[:UPLOAD_HOST_MAX]
+    return f"{host}-{random}" if host else random
+
+
 async def run_worker(
     settings: Settings,
     *,
@@ -1118,22 +1156,32 @@ async def run_worker(
         remote = crud.blocking()
         jobs = RemoteJobProjection(remote)
         try:
-            # Off the loop, as the API's boot seeds its libraries: the seed copies trees.
-            deps, store = await asyncio.to_thread(
-                build_worker_deps,
-                settings,
-                source,
-                current,
-                jobs=jobs,
-                refs=RemoteBlobRefs(remote),
-                geometry=RemoteGeometryIndex(remote),
-                index=RemoteBlobIndex(remote),
-                assets=RemoteAssetRows(remote),
-                leases=RemoteCheckoutLeases(remote),
-                slots=RemoteInstallSlots(remote),
-                metrics=metrics,
+            blob_uploads = render_uploads(settings, crud)
+            try:
+                # Off the loop, as the API's boot seeds its libraries: the seed copies trees.
+                deps, store = await asyncio.to_thread(
+                    build_worker_deps,
+                    settings,
+                    source,
+                    current,
+                    jobs=jobs,
+                    refs=RemoteBlobRefs(remote),
+                    geometry=RemoteGeometryIndex(remote),
+                    index=RemoteBlobIndex(remote),
+                    assets=RemoteAssetRows(remote),
+                    leases=RemoteCheckoutLeases(remote),
+                    slots=RemoteInstallSlots(remote),
+                    metrics=metrics,
+                    blob_uploads=blob_uploads,
+                )
+            except BaseException:
+                # No store took the client, so none closes it (`ApiUploadS3Backend.aclose`).
+                if blob_uploads is not None:
+                    await blob_uploads.aclose()
+                raise
+            await _serve_render(
+                settings, deps, store, stop, stop_now, health_port, client, blob_uploads
             )
-            await _serve_render(settings, deps, store, stop, stop_now, health_port, client)
         finally:
             jobs.close()
     finally:
@@ -1148,35 +1196,26 @@ async def _serve_render(
     stop_now: asyncio.Event | None,
     health_port: HealthListen | None,
     client: Client | None,
+    uploads: ApiUploads | None = None,
 ) -> None:
     assert deps.metrics is not None and deps.thumbnail_executor is not None
     evicting = _start_housekeeping(deps, deps.config.asset_sweep_interval)
     try:
         client, sdk_port = await _own_client(settings, client)
-        routed = asyncio.Event()
-        server = (
-            _health_server(
-                settings,
-                deps.metrics,
-                store,
-                health_port,
-                settings.temporal_task_queue_render,
-                sdk_port,
-                routed,
-            )
-            if health_port is not None
-            else None
-        )
-        serving = asyncio.create_task(server.serve()) if server is not None else None
-        try:
-            async with LoopWatch(deps.metrics):
-                await _poll(
-                    settings, deps, client, stop, drain=True, stop_now=stop_now, routed=routed
+        async with contextlib.AsyncExitStack() as uploading:
+            if uploads is not None:
+                # Before the render worker polls and after it stops: its activities wait
+                # on these runs (#8741).
+                await uploading.enter_async_context(
+                    await uploads.bind(
+                        client,
+                        workflow_queue=settings.temporal_task_queue_render,
+                        process=upload_process_id(),
+                    )
                 )
-        finally:
-            if server is not None and serving is not None:
-                server.should_exit = True
-                await serving
+            await _serve_polling(
+                settings, deps, store, client, sdk_port, stop, stop_now, health_port
+            )
     finally:
         if evicting is not None:
             evicting.cancel()
@@ -1184,6 +1223,41 @@ async def _serve_render(
                 await evicting
         await store.aclose()
         deps.thumbnail_executor.shutdown(wait=False, cancel_futures=True)
+
+
+async def _serve_polling(
+    settings: Settings,
+    deps: WorkerDeps,
+    store: StoreBundle,
+    client: Client,
+    sdk_port: int | None,
+    stop: asyncio.Event,
+    stop_now: asyncio.Event | None,
+    health_port: HealthListen | None,
+) -> None:
+    assert deps.metrics is not None
+    routed = asyncio.Event()
+    server = (
+        _health_server(
+            settings,
+            deps.metrics,
+            store,
+            health_port,
+            settings.temporal_task_queue_render,
+            sdk_port,
+            routed,
+        )
+        if health_port is not None
+        else None
+    )
+    serving = asyncio.create_task(server.serve()) if server is not None else None
+    try:
+        async with LoopWatch(deps.metrics):
+            await _poll(settings, deps, client, stop, drain=True, stop_now=stop_now, routed=routed)
+    finally:
+        if server is not None and serving is not None:
+            server.should_exit = True
+            await serving
 
 
 async def run_inprocess_worker(
@@ -1321,8 +1395,10 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
     reports = RemoteReports(blocking)
     # A LAN print's progress is its printer's report (plan 2026-10-16 Task 9). The
     # worker hears no ``print.run`` (#5298), so it keeps no run (`RecentRuns`): each read
-    # asks the API for the subject's newest run.
-    lan = LanProgress(print_runs.latest_for_output, printers, reports)
+    # asks the API for the subject's newest run, and a queued run's place (#8908).
+    lan = LanProgress(
+        print_runs.latest_for_output, printers, reports, places=print_runs.queue_place
+    )
 
     async def read_progress(meta: OutputMeta) -> PrintProgress | None:
         # As the API's: the follow links archives too (#306), which the rack's settle
@@ -1424,6 +1500,8 @@ def build_print_deps(settings: Settings, crud: CrudClient | None = None) -> Prin
             # A run queued on a busy printer says its place (#6871).
             runs=print_runs,
             unknown_trays=unknown_trays,
+            # A plan's SB spools mapped to the trays that hold them at the start (#8683).
+            sb_spools=sb_spools,
         )
     )
     return PrintWorkerDeps(

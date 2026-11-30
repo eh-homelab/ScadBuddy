@@ -15,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/metric/noop"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/telemetry"
 )
 
 // Mode is SCADBUDDY_AUTH_MODE (core/settings.py auth_mode). Never Enforce on prod: the
@@ -81,8 +82,10 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	case class == "public" || class == "transfer" || class == "exchange":
 		return ""
 	case c.IsFleetToken():
-		// fleetd's token (#8041, #8179): core's rotator routes and nothing else.
-		if class == FleetRotatorClass {
+		// fleetd's token (#8041, #8179): core's rotator routes and nothing else. A
+		// transcripts token (#8612): core's fleet read routes and nothing else.
+		if c.TokenScope == FleetScope && class == FleetRotatorClass ||
+			c.TokenScope == TranscriptsScope && class == TranscriptsClass {
 			return ""
 		}
 		return OutOfScope
@@ -130,6 +133,10 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 // FleetRotatorClass is the class of core's routes for fleetd, the only ones a fleet token
 // reaches (auth/routes.py FLEET_ROTATOR_CLASS).
 const FleetRotatorClass = "crud.fleet-rotator"
+
+// TranscriptsClass is the class of core's fleet read routes (#8612): a person, a
+// `transcripts` token, or a service a person granted; the handler decides whose rows.
+const TranscriptsClass = "fleet.transcripts"
 
 func scoped(c Caller, class string) string {
 	if c.Service.Has(class) {
@@ -223,8 +230,15 @@ func HasScope(ctx context.Context, scope string) bool {
 // request's context (CallerOf). In Observe a request enforce would refuse is served,
 // counted and logged; in Enforce it is refused as Python refuses it: a problem, or a 403
 // with no body for a WebSocket handshake, which is closed before it is accepted.
+//
+// The request's server span is named by the route's template (#9077), as a CRUD route's is,
+// so a trace search tells one public route from another (a device's GET /api/v1/devices/tasks
+// from its GET /api/v1/devices/calls/open).
 func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if route.Template != "" {
+			telemetry.SetRoute(r.Context(), route.Template)
+		}
 		c := g.Resolver.Caller(r.Context(), r.Header)
 		r = r.WithContext(WithCaller(r.Context(), c))
 		if c.IsFleetToken() {

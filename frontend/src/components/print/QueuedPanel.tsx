@@ -36,6 +36,12 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
   const forPrint = progress?.lan_run ? progress.lan_run.queued_for_print : Boolean(queued?.job)
   /** The printer reads idle (a restart, say): the plate may still hold the print before. */
   const idle = progress?.lan_run?.printer_idle ?? false
+  /**
+   * #8908 — the run's place in the queue, counted when the progress was read: an older run that
+   * starts, stops or goes back into the queue moves it. Before the first progress read, the run's
+   * own answer, which `GET /print/runs/{id}` counts the same way.
+   */
+  const place = progress?.lan_run ? (progress.lan_run.queue_place ?? null) : (queued?.place ?? null)
   const printer = printerName ?? 'the printer you chose'
   return (
     <div className="space-y-2 text-[13px] text-foreground">
@@ -51,14 +57,14 @@ export function QueuedPanel({ result, printerName, progress, polling, plates = [
                 : 'its plate must be cleared first, so nothing was sent to it yet.'}{' '}
             ScadBuddy sends it once the printer has finished and someone says the plate is clear.
             <span className="mt-1 block text-[12px] text-muted-foreground">
-              {queued.place !== null && queued.place !== undefined && (
+              {place !== null && (
                 <span data-testid="lan-queued-place">
-                  {queued.place <= 1 ? (
+                  {place <= 1 ? (
                     <>No earlier ScadBuddy run waits for {printer}.</>
                   ) : (
                     <>
-                      <span className="sb-num">{queued.place - 1}</span> earlier{' '}
-                      {queued.place === 2 ? 'run waits' : 'runs wait'} for {printer}. The run whose plate is said
+                      <span className="sb-num">{place - 1}</span> earlier{' '}
+                      {place === 2 ? 'run waits' : 'runs wait'} for {printer}. The run whose plate is said
                       clear first starts first.
                     </>
                   )}{' '}

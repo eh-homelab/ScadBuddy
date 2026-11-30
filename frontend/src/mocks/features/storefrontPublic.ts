@@ -1,5 +1,5 @@
 import { http, HttpResponse } from 'msw'
-import type { CustomerOrder, Draft, Listing, ListingCard, ParamValue, StoreEstimate, StoreRender, StoreVariant } from '../../storefront/api/client'
+import type { CustomerOrder, Draft, Listing, ListingCard, ParamValue, PayReturn, StoreEstimate, StoreRender, StoreVariant } from '../../storefront/api/client'
 import type { StorefrontListing } from '../../api/types'
 import { closestColour } from '../../storefront/closestColour'
 import { colourPlan } from '../../storefront/colours'
@@ -486,6 +486,13 @@ function outside(body: Body, files = true): Response | Listing {
 export const ORDER_TOKEN = 'tok'
 /** The pay page's token (`/pay#pay`). */
 export const PAY_TOKEN = 'pay'
+/** #8676: the PayPal order id the mock's return page knows (`/o?token=MOCK-ORDER`). */
+export const PAY_RETURN_TOKEN = 'MOCK-ORDER'
+let payReturnStatus: PayReturn['status'] = 'paid'
+/** The status the mock's return answers next, for a test. */
+export function setMockPayReturn(status: PayReturn['status']): void {
+  payReturnStatus = status
+}
 /** The order a signed-in reader opens at `/o?order=<id>`. */
 export const ORDER_ID = 'order-1'
 
@@ -551,6 +558,18 @@ export const handlers = [
           paypal_order_id: 'MOCK-ORDER',
           minor_exponent: 2,
         })
+      : new HttpResponse(null, { status: 404 })
+  }),
+  http.post(`${base}/pay/return`, async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as { token?: unknown }
+    return body.token === PAY_RETURN_TOKEN
+      ? HttpResponse.json({
+          order_number: 'ORD-2026-7',
+          status: payReturnStatus,
+          amount_minor: 1250,
+          currency: 'USD',
+          minor_exponent: 2,
+        } satisfies PayReturn)
       : new HttpResponse(null, { status: 404 })
   }),
   http.get(`${base}/listings`, ({ request }) => HttpResponse.json(listingsPage(allListings(), new URL(request.url)))),
@@ -789,6 +808,7 @@ export const handlers = [
 
 export function reset(): void {
   draft = null
+  payReturnStatus = 'paid'
   order = freshOrder()
   orders = 0
   renders = new Map()

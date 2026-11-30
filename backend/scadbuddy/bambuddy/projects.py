@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Protocol
 
 import psycopg
@@ -129,20 +129,13 @@ class ProjectRequest(BaseModel):
 Touches = Mapping[tuple[DestinationKind, int], datetime]
 
 
-def _utc(moment: datetime | None) -> datetime | None:
-    """Bambuddy's timestamps are naive UTC; Postgres's are aware. One kind to compare."""
-    if moment is None or moment.tzinfo is not None:
-        return moment
-    return moment.replace(tzinfo=UTC)
-
-
 def _latest(*moments: datetime | None) -> datetime | None:
     known = [moment for moment in moments if moment is not None]
     return max(known) if known else None
 
 
 def _view(project: Project, folder: Folder | None, touched: datetime | None = None) -> ProjectView:
-    modified = _utc(folder.latest_activity_at if folder else None) or _utc(project.created_at)
+    modified = (folder.latest_activity_at if folder else None) or project.created_at
     return ProjectView(
         id=project.id,
         name=project.name,
@@ -176,7 +169,7 @@ def _destination_folders(
         if folder.archive_id is not None:
             return
         here = [*path, folder.name]
-        modified = _utc(folder.latest_activity_at)
+        modified = folder.latest_activity_at
         found.append(
             FolderView(
                 id=folder.id,

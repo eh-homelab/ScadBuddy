@@ -1,5 +1,6 @@
 // Package realtime is area ws: the browser's realtime socket WS /api/v1/ws, as
-// backend/scadbuddy/api/realtime.py serves it (#7768). The page follows topics and is told
+// backend/scadbuddy/api/realtime.py serves it (#7768), and the same socket for paired devices
+// at WS /api/v1/devices/ws (device.go). The page follows topics and is told
 // when something under one changed; frames carry kinds and ids, never content.
 //
 // Client to server: {"type": "subscribe" | "unsubscribe", "topics": [...]}, {"type": "check",
@@ -21,6 +22,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,7 +38,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/telemetry"
 )
 
-// Path is the socket's route.
+// Path is the socket's route for a person's page.
 const Path = "/api/v1/ws"
 
 const (
@@ -73,8 +75,8 @@ type Socket struct {
 	// setting's value when it has no row).
 	AllowedOrigins []string
 	PublicURL      string
-	// Devices is the devices area, nil when SCADBUDDY_CORE_AREAS does not name it: then a
-	// device token's handshake is refused (device.go).
+	// Devices is the devices area, nil when SCADBUDDY_CORE_AREAS does not name it: then every
+	// handshake on DevicePath is refused (device.go).
 	Devices DeviceTokens
 	// slots are the sockets that may be open at once (SCADBUDDY_REALTIME_SOCKETS).
 	slots chan struct{}
@@ -125,13 +127,20 @@ func setting(ctx context.Context, pool *pgxpool.Pool, name string) (json.RawMess
 }
 
 func (s *Socket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != Path || !isUpgrade(r) {
+	if (r.URL.Path != Path && r.URL.Path != DevicePath) || !isUpgrade(r) {
 		s.Next.ServeHTTP(w, r)
 		return
 	}
-	if deviceBearer(r) {
-		// A device's token is checked in every mode, never by the gate (device.go).
+	if r.URL.Path == DevicePath {
+		// Only a live device token opens this path, checked in every mode, never by the
+		// gate (device.go).
 		s.openDevice(w, r)
+		return
+	}
+	if deviceBearer(r) {
+		// A device token never opens a person's socket.
+		telemetry.SetRoute(r.Context(), Path)
+		unauthorized(w)
 		return
 	}
 	telemetry.SetRoute(r.Context(), Path)
@@ -276,7 +285,14 @@ type session struct {
 	sub    *bus.Sub
 	mu     sync.Mutex
 	topics map[string]bool
-	checks chan bus.Value
+	// knownTasks is the tasks a device socket knows (taskFrameAllowed), under mu: the open
+	// tasks of its list reads and of its frames, and each task:<id> it follows. A task can stay
+	// known after it closes: a task:<id> topic knows its task in any state, and a list read that
+	// ran before a task's closing frame can add it back.
+	knownTasks map[string]bool
+	// knownFull is set once knownTasks was full (knowTask), under mu. learnTasks clears it when the set has room after its list read.
+	knownFull bool
+	checks    chan bus.Value
 	// link is the socket's ended span; tracer starts the spans of its later work.
 	link   trace.Link
 	tracer trace.Tracer
@@ -294,7 +310,8 @@ func (s *Socket) serve(ctx context.Context, c *conn, who caller) {
 	defer sub.Close()
 	// The socket's span ended when it was accepted. What the socket does later is traced
 	// apart, linked to that span, never as its child.
-	x := &session{s: s, c: c, who: who, sub: sub, topics: map[string]bool{}, checks: make(chan bus.Value, CheckQueue),
+	x := &session{s: s, c: c, who: who, sub: sub, topics: map[string]bool{}, knownTasks: map[string]bool{},
+		checks: make(chan bus.Value, CheckQueue),
 		link:   trace.LinkFromContext(ctx),
 		tracer: trace.SpanFromContext(ctx).TracerProvider().Tracer("github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime")}
 	ctx = trace.ContextWithSpan(ctx, nil)
@@ -412,6 +429,11 @@ func (x *session) pump(ctx context.Context) string {
 		if resync && !x.deviceLive(ctx) {
 			return "signed out"
 		}
+		if resync {
+			// The device reads its list again: frames for tasks opened in the lost events
+			// were not seen.
+			x.learnTasks(ctx, true)
+		}
 		if d != dropped {
 			dropped = d
 			x.s.Hub.Resynced(via, "overflow")
@@ -434,7 +456,7 @@ func (x *session) pump(ctx context.Context) string {
 			}
 		}
 		x.mu.Unlock()
-		if len(matched) > 0 {
+		if len(matched) > 0 && x.taskFrameAllowed(ctx, e) {
 			if x.c.text(frameOf(e, matched)) != nil {
 				return ""
 			}
@@ -541,10 +563,11 @@ func (x *session) frame(ctx context.Context, m message) error {
 	// read once. MaxFrameChars bounds how many items a frame holds.
 	allowed := map[string]bool{}
 	for _, t := range requested.Items {
-		// A device follows its own topic only, and a person a device call's only when it
+		// A device follows its own topic and, while it may answer tasks, the task topics
+		// (device.go); a person a device call's only when it
 		// owns the device or made the call (device.go). Each call topic is one read of the
 		// database, so one frame may name at most MaxCallTopics distinct ones.
-		if kind == "subscribe" && t.Kind == 's' && callTopic.MatchString(t.Str) {
+		if kind == "subscribe" && t.Kind == 's' && (callTopic.MatchString(t.Str) || x.who.device != "" && taskTopic(t)) {
 			ok, seen := allowed[t.Str]
 			if !seen && len(allowed) < MaxCallTopics {
 				// Past the cap a topic is refused unread, and the map stays at the cap.
@@ -578,11 +601,21 @@ func (x *session) frame(ctx context.Context, m message) error {
 		if x.topics[t] || len(x.topics) < MaxTopics {
 			x.topics[t] = true
 			accepted = append(accepted, t)
+			// topicAllowed read that the device may read this task.
+			if id, ok := strings.CutPrefix(t, "task:"); ok && x.who.device != "" {
+				x.knowTask(ctx, id)
+			}
 		} else {
 			refused = append(refused, t)
 		}
 	}
 	x.mu.Unlock()
+	if slices.Contains(accepted, "tasks") {
+		// Read with the topic already followed and before the ack, so each task the device's
+		// list read shows is known, or its frame comes after (taskFrameAllowed). The ids are
+		// added: pump may have learned a task since the read.
+		x.learnTasks(ctx, false)
+	}
 	if len(accepted) > 0 {
 		ack := bus.Object("type", "subscribed", "topics", bus.Strings(accepted))
 		// Read with the topics already followed: any event after it is sent (#1039).

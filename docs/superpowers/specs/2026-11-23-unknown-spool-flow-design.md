@@ -118,6 +118,25 @@ In `reconcile`, for each loaded tray with no holder:
 - No RFID: upsert the row (refresh `seen_at` and the reported fields).
 For each tray with a holder, or not loaded: delete its row if one exists.
 
+As built (#8661): a loaded tray with no type counts. This is a tray with no `tray_type` and
+no RFID key whose presence bit says a spool is there and whose state is a loaded one
+(`bambuddy/trays.py` `untyped_trays`). Capture reads it as loaded, in `reconcile` and in
+`note_unknown`, so it gets a row with the material `""` and the tray's colour, and a spool linked to
+it stays in it. With no presence bit, such a tray does not count: the state alone does not
+tell an empty tray from a full one. `_filled`, which the print mapping and the SB tray
+resolution read, still needs a `tray_type`. The resolve places the spool with the
+fingerprint `|` (no material). When the owner sets the type later, the spool at that tray
+whose fingerprint has no material still holds the tray, and capture stores the new
+fingerprint. So the tray is not asked about again. A report that shows the tray empty in
+between unloads the spool first.
+
+As built (#8669): such a tray can also have an RFID key (a third-party chip, or a Bambu
+tag whose type the printer has not read yet). `untyped_trays` keeps its keys. A spool
+bound to the tag holds the tray. When no spool holds it, the tray gets a row with its keys
+and the material `""`, not a spool: a spool made from it would have no material. When a
+later report shows the type, capture makes the tag's spool as for any RFID tray and
+deletes the row.
+
 ### API
 
 - `GET /filament/unknown-trays`: the rows, each with the printer's name, the slot's
@@ -210,16 +229,17 @@ section and the text above differ, this section is what the code does.
   `data.by` `rfid_capture`). An untagged tray gets a row and its place. A busy tray lock leaves the
   tray to the next report (D11).
 - **Routes.** Go, area `unknown-trays` (`tools/go/core/internal/unknowntrays`): the list, with up to 10
-  ranked candidates and `made_from_tags` (D5, 24 hours), and dismiss. The rank key: spools with no
+  ranked candidates and `made_from_tags` (D5, 24 hours), dismiss and resolve. The rank key: spools with no
   place, then the reported material, then the nearest colour, then the number.
 - **Resolve.** The write is Python's Temporal activity `filament_resolve_unknown_tray`
   (`backend/scadbuddy/filament/unknown_resolve.py`) on the `library` queue, served by the API process
   (G5). It answers `{id, number, code, location_id}`, publishes no event (G8), and keeps the lock
   order in Python (G9). The label weight changes only for a first weight (D4). There is no Go spool
-  writer. **The Go resolve route is not built yet.** It waits for a Temporal client in Go
-  (`internal/temporalx`). Until then, the dialog's and the tool's resolve get a 404 and cannot resolve a
-  tray. The existing link paths still clear the row (`link_on`: the print dialog's tray question,
-  the place page's "New spool from this tray", the agent's `link_tray_spool`). The rest of the
+  writer. The Go resolve route (#8489) checks the body, then runs the activity as a run of core's
+  workflow `LibraryRun`: 30 s, one attempt. A refusal keeps its code. An answer that comes too late
+  is 503 `resolve_pending`. Without `SCADBUDDY_TEMPORAL_ADDRESS` on core, the route is 503
+  `writes_not_configured`. The existing link paths still clear the row (`link_on`: the print
+  dialog's tray question, the place page's "New spool from this tray", the agent's `link_tray_spool`). The rest of the
   flow works.
 - **Block.** `prepare_run` (and so the check, `PrintCheck.unknown_trays`) and `lan_print` refuse a
   run with 422 `unknown_spool_loaded`. The print worker reads a CRUD route of caller `print`

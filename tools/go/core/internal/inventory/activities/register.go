@@ -19,6 +19,7 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.ItemRestore":  a.ItemRestore,
 		"inventory.ReceiveLot":   a.ReceiveLot,
 		"inventory.ReceiveUnits": a.ReceiveUnits,
+		"inventory.ReceiveTerm":  a.ReceiveTerm,
 		"inventory.LotUpdate":    a.LotUpdate,
 		"inventory.LotAdjust":    a.LotAdjust,
 		"inventory.Take":         a.Take,
@@ -28,6 +29,23 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.GiveBack":     a.GiveBack,
 		"inventory.Recost":       a.Recost,
 		"inventory.Repoint":      a.Repoint,
+
+		"inventory.SupplierCreate":       a.SupplierCreate,
+		"inventory.SupplierUpdate":       a.SupplierUpdate,
+		"inventory.SupplierLinkBambuddy": a.SupplierLinkBambuddy,
+		"inventory.OfferCreate":          a.OfferCreate,
+		"inventory.OfferUpdate":          a.OfferUpdate,
+		"inventory.OfferArchive":         a.OfferArchive,
+		"inventory.OfferRestore":         a.OfferRestore,
+		"inventory.PriceAdd":             a.PriceAdd,
+		"inventory.PriceDelete":          a.PriceDelete,
+
+		"inventory.InvoiceCreate":       a.InvoiceCreate,
+		"inventory.InvoiceUpdate":       a.InvoiceUpdate,
+		"inventory.InvoiceLinesReplace": a.InvoiceLinesReplace,
+		"inventory.InvoiceDelete":       a.InvoiceDelete,
+		"inventory.InvoiceSetFile":      a.InvoiceSetFile,
+		"inventory.InvoiceConfirm":      a.InvoiceConfirm,
 	} {
 		w.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
 	}

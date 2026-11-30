@@ -56,6 +56,7 @@ from scadbuddy.spools.models import clean_tag_uid, clean_tray_uuid
 Conn = Connection[DictRow]
 Row = Mapping[str, Any]
 _Spools = list[m.Spool]
+_AwaitedTrays = list[m.AwaitedTray]
 _Events = list[m.SpoolEvent]
 _TagRows = list[m.TagRow]
 _Presets = list[m.EffectivePreset]
@@ -100,6 +101,7 @@ _SPOOL_FIELDS = tuple(
         "hours_outside_dry",
         "needs_drying",
         "drift_notice",
+        "awaited_since",
         *m.COMPLETENESS,
     }
 )
@@ -110,6 +112,41 @@ _AWAITING_HOME = (
     "(home_asked_at IS NOT NULL AND location_id IS NULL AND EXISTS (SELECT 1"
     " FROM filament_locations l JOIN filament_location_kinds k ON k.id = l.kind_id"
     f" WHERE l.id = filament_spools.home_location_id AND {BOX}))"
+)
+#: The spools a native print run waits for (#8683): a succeeded run with prints still to
+#: start, not stopped, whose result names the spool in ``lan_awaiting_spools`` (the
+#: plan's ``force_colour_match`` is on and no tray of its printer holds it yet). The run
+#: predicate is `bambuddy/runs.py` `_in_use`'s, so the read is ``print_runs_lan_waiting``'s.
+_AWAITED_SLOTS = (
+    "jsonb_array_elements(COALESCE(r.result->'lan_awaiting_spools', '[]'::jsonb)) awaited"
+)
+_AWAITING = (
+    " WHERE r.status = 'succeeded' AND r.result->'lan_waiting' <> '[]'::jsonb"
+    " AND r.result->>'lan_stopped' IS NULL"
+    # One whose trays could not be read is not known to be missing: nobody is asked.
+    " AND COALESCE(awaited->>'unread', 'false') <> 'true'"
+)
+_AWAITED_ROWS = (
+    f"FROM print_runs r, {_AWAITED_SLOTS}{_AWAITING} AND awaited->>'sb_number' IS NOT NULL"
+)
+#: The tray colours a native print run waits for (#8841): the waiting runs' slots with no
+#: SB number, whose chosen tray no longer holds the material and colour planned. Each is
+#: one "Needs you" entry, the oldest first.
+_AWAITED_TRAYS = (
+    "SELECT r.id AS run_id, r.printer::text AS printer_id, p.name AS printer_name,"
+    " (awaited->>'slot_id')::int AS slot_id, awaited->>'label' AS label,"
+    " awaited->>'side' AS side, (awaited->>'since')::timestamptz AS since"
+    " FROM print_runs r LEFT JOIN printers p ON p.id = r.printer"
+    f" CROSS JOIN LATERAL {_AWAITED_SLOTS}{_AWAITING}"
+    " AND awaited->>'sb_number' IS NULL"
+    " ORDER BY since NULLS LAST, r.id, slot_id"
+)
+_AWAITED = f"number IN (SELECT (awaited->>'sb_number')::int {_AWAITED_ROWS})"
+#: When a run first waited for each awaited spool (``since``), the earliest per number.
+_AWAITED_SINCE = (
+    "SELECT (awaited->>'sb_number')::int AS number,"
+    f" min((awaited->>'since')::timestamptz) AS since {_AWAITED_ROWS}"
+    " GROUP BY (awaited->>'sb_number')::int"
 )
 _TYPE_COLUMNS = ", ".join(f for f in m.SpoolType.model_fields if f not in m.COMPLETENESS)
 _TAG_COLUMNS = ", ".join(m.Tag.model_fields)
@@ -239,12 +276,35 @@ class ContinuedFromTakenError(ValueError):
         super().__init__("continued_from names a spool another spool already continues")
 
 
+#: The SQLSTATE the stock unit triggers raise when a spool's unit refuses a write
+#: (`migrations/20261129T2151Z_inventory_purchasing.sql` `filament_spool_unit_droppable`).
+_UNIT_LOCKED = "SB409"
+
+
+class SpoolUnitLockedError(ValueError):
+    """The spool's stock unit refuses the write (#9006, R-K3-3): its type is not cleared
+    while an invoice line bought the unit or the unit holds stock moves besides its
+    receive, and the spool is not deleted while the unit holds such moves."""
+
+
+@contextmanager
+def _unit_locked() -> Iterator[None]:
+    """Raise the trigger's ``SB409`` refusal as `SpoolUnitLockedError`."""
+    try:
+        yield
+    except errors.Error as exc:
+        if exc.sqlstate != _UNIT_LOCKED:
+            raise
+        raise SpoolUnitLockedError(exc.diag.message_primary or str(exc)) from None
+
+
 class SpoolBulkRefusedError(ValueError):
     """A bulk edit that one spool refuses (#7151, R-7151-1): the whole edit is refused,
-    naming that spool by its number."""
+    naming that spool by its number. ``cause`` is that spool's refusal."""
 
     def __init__(self, number: int, cause: ValueError) -> None:
         super().__init__(f"spool #{number}: {cause}")
+        self.cause = cause
 
 
 class SpoolTrayPlaceError(ValueError):
@@ -659,12 +719,23 @@ class FilamentSpoolStore:
         include_archived: bool = False,
         needs_type: bool | None = None,
         awaiting_home: bool | None = None,
+        awaited: bool | None = None,
     ) -> _Spools:
         """By number. ``needs_type`` keeps only the spools with no type (``True``) or only
         those with one (``False``). ``awaiting_home`` keeps only the spools asked which
         spool goes into their home box (#7167: ``home_asked_at`` set, no place, and a home
-        that is still a live dry box), or only the others (``False``)."""
-        return self._list(self._defaults(), include_archived, needs_type, awaiting_home)
+        that is still a live dry box), or only the others (``False``). ``awaited`` keeps
+        only the spools a native print run waits for (#8683, `_AWAITED`), or only the
+        others (``False``)."""
+        return self._list(self._defaults(), include_archived, needs_type, awaiting_home, awaited)
+
+    def awaited_trays(self) -> _AwaitedTrays:
+        """The tray colours native print runs wait for (#8841, `_AWAITED_TRAYS`): a slot
+        whose chosen tray no longer holds the material and colour planned, with no SB
+        spool to name. The oldest wait first."""
+        with self._pool.connection() as conn:
+            rows = conn.execute(_AWAITED_TRAYS).fetchall()
+        return [m.AwaitedTray.model_validate(row) for row in rows]
 
     def _list(
         self,
@@ -672,18 +743,28 @@ class FilamentSpoolStore:
         include_archived: bool = False,
         needs_type: bool | None = None,
         awaiting_home: bool | None = None,
+        awaited: bool | None = None,
     ) -> _Spools:
         where = [] if include_archived else ["archived_at IS NULL"]
         if needs_type is not None:
             where.append("type_id IS NULL" if needs_type else "type_id IS NOT NULL")
         if awaiting_home is not None:
             where.append(("" if awaiting_home else "NOT ") + _AWAITING_HOME)
+        if awaited is not None:
+            where.append(("" if awaited else "NOT ") + _AWAITED)
         clause = f" WHERE {' AND '.join(where)}" if where else ""
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT {_SPOOL_COLUMNS} FROM filament_spools{clause} ORDER BY number"
             ).fetchall()
-            return _hydrate(conn, rows, defaults, self._clock())
+            spools = _hydrate(conn, rows, defaults, self._clock())
+            if not awaited or not spools:
+                return spools
+            since = {row["number"]: row["since"] for row in conn.execute(_AWAITED_SINCE)}
+            return [
+                spool.model_copy(update={"awaited_since": since.get(spool.number)})
+                for spool in spools
+            ]
 
     def _clock(self) -> datetime | None:
         return None if self._now is None else self._now()
@@ -735,22 +816,24 @@ class FilamentSpoolStore:
             line = conn.execute(
                 "SELECT i.id AS invoice_id, i.number, i.invoice_date, i.supplier_id,"
                 " sup.name AS supplier_name, l.id AS line_id, l.position AS line_position,"
-                " l.allocated_cost, l.quantity"
-                " FROM filament_spools s JOIN filament_invoice_lines l ON l.id = s.invoice_line_id"
-                " JOIN filament_invoices i ON i.id = l.invoice_id"
-                " JOIN filament_suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
+                " l.allocated_cost,"
+                # K3 (ruling 4): the price paid is spread over every unit received.
+                " coalesce(l.received_units, l.quantity * l.pack_size) AS quantity"
+                " FROM filament_spools s JOIN invoice_lines l ON l.id = s.invoice_line_id"
+                " JOIN invoices i ON i.id = l.invoice_id"
+                " JOIN suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
                 (spool_id,),
             ).fetchone()
             products = conn.execute(
-                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.product_url,"
+                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.url AS product_url,"
                 " p.pack_size, t.label_weight_g, n.price AS newest_price"
-                " FROM filament_supplier_products p"
-                " JOIN filament_suppliers sup ON sup.id = p.supplier_id"
-                " JOIN filament_spool_types t ON t.id = p.type_id"
-                " LEFT JOIN LATERAL (SELECT pp.price FROM filament_price_points pp"
-                "  WHERE pp.product_id = p.id"
+                " FROM supplier_offers p"
+                " JOIN suppliers sup ON sup.id = p.supplier_id"
+                " JOIN filament_spool_types t ON t.item_id = p.item_id"
+                " LEFT JOIN LATERAL (SELECT pp.price FROM offer_price_points pp"
+                "  WHERE pp.offer_id = p.id"
                 "  ORDER BY pp.on_date DESC, pp.created_at DESC, pp.id LIMIT 1) n ON true"
-                " WHERE p.type_id = (SELECT type_id FROM filament_spools WHERE id = %s)"
+                " WHERE t.id = (SELECT type_id FROM filament_spools WHERE id = %s)"
                 " AND p.archived_at IS NULL AND sup.archived_at IS NULL"
                 " ORDER BY upper(sup.name), upper(p.sku), p.id",
                 (spool_id,),
@@ -1132,7 +1215,8 @@ class FilamentSpoolStore:
         a type nor a material is `SpoolTypelessError`, and the temperature ranges are
         checked on the effective values after it. A spool's first type drops its
         ``migrated`` presets (`presets.drop_migrated`), in the same event as
-        ``changes.presets``. Its ``properties`` are written with it, by ``by``; with
+        ``changes.presets``. A cleared type that the spool's stock unit refuses is
+        `SpoolUnitLockedError`. Its ``properties`` are written with it, by ``by``; with
         ``checked`` (the spool route, #7703 spec 6.3b) a save that leaves the spool
         incomplete is `MissingRequiredProperties`, unless it sends only ``archived``."""
         defaults = self._defaults()
@@ -1232,11 +1316,12 @@ class FilamentSpoolStore:
             changes["invoice_line_id"] = [current["invoice_line_id"], invoice_line_id]
         if changes:
             columns = list(changes)
-            conn.execute(
-                f"UPDATE filament_spools SET {', '.join(f'{c} = %s' for c in columns)},"
-                " updated_at = now() WHERE id = %s",
-                [*(after[c] for c in columns), spool_id],
-            )
+            with _unit_locked():
+                conn.execute(
+                    f"UPDATE filament_spools SET {', '.join(f'{c} = %s' for c in columns)},"
+                    " updated_at = now() WHERE id = %s",
+                    [*(after[c] for c in columns), spool_id],
+                )
             self._check(conn, spool_id)
             if current["type_id"] is None and merged["type_id"] is not None:
                 dropped = p.drop_migrated(conn, spool_id)
@@ -1511,7 +1596,8 @@ class FilamentSpoolStore:
         row such a create made would come back the same way. `SpoolInUseError`
         when its ledger holds an event of a kind in ``refusing`` (a ``print_started`` or
         ``print_ended`` one; the native
-        API's delete refuses ``print_ended`` only, `spools/native.py`)."""
+        API's delete refuses ``print_ended`` only, `spools/native.py`).
+        `SpoolUnitLockedError` when its stock unit holds moves besides its receive."""
         with self._pool.connection() as conn, conn.transaction():
             found = conn.execute(
                 "SELECT 1 FROM filament_spools WHERE id = %s FOR UPDATE", (spool_id,)
@@ -1546,7 +1632,8 @@ class FilamentSpoolStore:
             # Lock order: this spool's row (above), then its insert's row, as `accept_on`
             # locks them, so a delete and another spool's accept on the insert never deadlock.
             forget_spool_on(conn, spool_id)
-            conn.execute("DELETE FROM filament_spools WHERE id = %s", (spool_id,))
+            with _unit_locked():
+                conn.execute("DELETE FROM filament_spools WHERE id = %s", (spool_id,))
         return True
 
     def bind_tag(
@@ -2015,7 +2102,7 @@ class FilamentSpoolStore:
                 for row in rows:
                     try:
                         did = self._update_on(conn, row["id"], patch, actor=actor)
-                    except (SpoolTypelessError, TypeTempError) as exc:
+                    except (SpoolTypelessError, TypeTempError, SpoolUnitLockedError) as exc:
                         raise SpoolBulkRefusedError(row["number"], exc) from None
                     (changed if did else unchanged).append(row["id"])
         except errors.ForeignKeyViolation:
@@ -2028,13 +2115,20 @@ class FilamentSpoolStore:
         )
 
     def bulk_archive(
-        self, spool_ids: Sequence[UUID], archived: bool, *, actor: str
+        self,
+        spool_ids: Sequence[UUID],
+        archived: bool,
+        *,
+        actor: str,
+        unplaced: bool = False,
     ) -> m.SpoolsArchived:
         """Archive (``True``) or restore each spool named, in one transaction (#7151,
         R-7151-2): their open tags locked first, then the spools, each in id order, as
         every writer of bindings takes them. Each spool changed gets its own event and,
         archived, its binding closed, as `archive` does. A spool already so is
-        ``unchanged``; an id that names no spool is answered in ``not_found``."""
+        ``unchanged``; an id that names no spool is answered in ``not_found``. With
+        ``unplaced`` (a restore for a tray, #8707), each spool restored is first moved to
+        no place, so its old dry box cannot refuse it; its home stays."""
         wanted = sorted(set(spool_ids))
         changed: _Ids = []
         unchanged: _Ids = []
@@ -2055,6 +2149,8 @@ class FilamentSpoolStore:
                 if (row["archived_at"] is not None) == archived:
                     unchanged.append(row["id"])
                     continue
+                if unplaced and not archived:
+                    LocationStore.move_on(conn, row["id"], None, actor=actor)
                 self.update_on(conn, row["id"], m.SpoolPatch(archived=archived), actor=actor)
                 changed.append(row["id"])
         found = {row["id"] for row in rows}

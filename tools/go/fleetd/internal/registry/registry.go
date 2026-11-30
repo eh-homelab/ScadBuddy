@@ -28,6 +28,9 @@ const path = "/internal/crud/fleet-rotator"
 // requestTimeout bounds each request.
 const requestTimeout = 30 * time.Second
 
+// blobTimeout bounds a PUT of up to 32 MiB to the blob store.
+const blobTimeout = 5 * time.Minute
+
 var (
 	// ErrRouteMissing is a 404 with no problem reason: the route is not there, as an older
 	// core pod answers during a rollout (measured on prod, 2026-11-26). It is transient: try
@@ -38,10 +41,17 @@ var (
 )
 
 // ProblemError is an answer that is not 2xx, with its problem reason when it has one.
-// Detail is core's text: log it on stderr only.
+// Detail is core's text: log it on stderr only. Issues are a 422's fields (core's httpx.Invalid).
 type ProblemError struct {
 	Status         int
 	Reason, Detail string
+	Issues         []Issue
+}
+
+// Issue is one field a 422 names: its location (such as body, config_dir) and core's text.
+type Issue struct {
+	Loc []string `json:"loc"`
+	Msg string   `json:"msg"`
 }
 
 func (p *ProblemError) Error() string {
@@ -60,6 +70,8 @@ type Client struct {
 	base      string
 	tokenFile string
 	http      *http.Client
+	// blobs PUTs to the blob store's presigned URLs: no token, a longer timeout.
+	blobs *http.Client
 }
 
 type options struct {
@@ -130,6 +142,11 @@ func New(api, tokenFile string, opts ...Option) (*Client, error) {
 			// A redirect could take the token to another scheme or host: never follow one.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		blobs: &http.Client{
+			Timeout:       blobTimeout,
+			Transport:     rt,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}, nil
 }
 
@@ -188,16 +205,57 @@ func (c *Client) put(ctx context.Context, route string, body any) error {
 
 func problemOf(res *http.Response) error {
 	var p struct {
-		Detail string `json:"detail"`
-		Reason string `json:"reason"`
+		Detail string  `json:"detail"`
+		Reason string  `json:"reason"`
+		Errors []Issue `json:"errors"`
 	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&p)
 	if res.StatusCode == http.StatusNotFound && p.Reason == "" {
 		return ErrRouteMissing
 	}
-	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail}
+	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail, Issues: p.Errors}
 	if p.Reason == "unknown-machine" {
 		return fmt.Errorf("%w: %w", ErrUnknownMachine, pe)
 	}
 	return pe
+}
+
+// Call sends one request to route under the fleet-rotator routes, with body as JSON (none
+// when nil), and decodes a 2xx answer into out (when not nil). Its errors are those of the
+// registry PUTs: ErrRouteMissing, ErrUnknownMachine or a *ProblemError (#7988, #7989).
+func (c *Client) Call(ctx context.Context, method, route string, body, out any) error {
+	token, err := c.token()
+	if err != nil {
+		return err
+	}
+	var rd io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		rd = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+route, rd)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token)
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return problemOf(res)
+	}
+	if out == nil {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
+		return nil
+	}
+	return json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out)
 }

@@ -425,13 +425,15 @@ export function checkPlan(
     }
 
     const label = spoolLabel(spool)
+    // #8683 — a native run's spool by its SB number too, as the run's wait names it.
+    const away = fromTrays(options) && spool.sb_number != null ? `S-${spool.sb_number} ${label}` : label
     if (!spool.loaded) {
       found.push({
         kind: 'not-loaded',
         slot_id: slot.slot_id,
         message: spool.storage_location
-          ? `Load ${label} into the printer before this prints — it is stored in ${spool.storage_location}.`
-          : `Load ${label} into the printer before this prints.`,
+          ? `Load ${away} into the printer before this prints — it is stored in ${spool.storage_location}.`
+          : `Load ${away} into the printer before this prints.`,
       })
     } else if (
       printerId !== null &&
@@ -441,7 +443,7 @@ export function checkPlan(
       found.push({
         kind: 'not-loaded',
         slot_id: slot.slot_id,
-        message: `${label} is loaded in ${spool.loaded.printer_name ?? 'another printer'}, not in ${
+        message: `${away} is loaded in ${spool.loaded.printer_name ?? 'another printer'}, not in ${
           options.printer_name ?? 'the chosen printer'
         } — move it into an AMS slot there first.`,
       })

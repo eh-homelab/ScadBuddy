@@ -33,6 +33,15 @@ export interface InputField {
   kind?: string
   /** #8062 — a `scan` field's accepted code kinds and codes. */
   expects?: { kinds?: string[]; codes?: string[] }
+  /** #8787 — false when `x-sb-autosubmit` is false: a matching read waits for Send. */
+  autosubmit?: false
+  /**
+   * #9003 — a `photo` or `file` field's `attach_to`: the fixed entity (`spool:<id>`) its upload
+   * attaches to, or the scan or entity field whose code names it. Left out, the upload is the task's.
+   */
+  attachTo?: { entity: string } | { field: string }
+  /** #9003 — the attachment's role with `attach_to` (such as `label`). */
+  role?: string
 }
 
 /** What the form holds: text per input, a checkbox's boolean. */
@@ -62,6 +71,14 @@ function widgetOf(name: string, prop: Record<string, unknown>): InputWidget | un
 
 const strings = (value: unknown): string[] | undefined =>
   Array.isArray(value) && value.every((item) => typeof item === 'string') ? (value as string[]) : undefined
+
+/** #9003 — a photo or file field's `attach_to`, as the server took it. */
+function attachToOf(widget: InputWidget | undefined, value: unknown): InputField['attachTo'] {
+  if (widget !== 'photo' && widget !== 'file') return undefined
+  if (typeof value === 'string' && value.includes(':')) return { entity: value }
+  if (isObject(value) && typeof value['field'] === 'string') return { field: value['field'] }
+  return undefined
+}
 
 function expectsOf(value: unknown): InputField['expects'] {
   if (!isObject(value)) return undefined
@@ -100,6 +117,7 @@ export function inputFields(schema: unknown): InputField[] {
     const items = prop['items']
     const widget = widgetOf(name, prop)
     const expects = expectsOf(prop['expects'])
+    const attachTo = attachToOf(widget, prop['attach_to'])
     const itemType = isObject(items) && typeof items['type'] === 'string' ? (items['type'] as InputScalar) : undefined
     return [
       {
@@ -117,6 +135,9 @@ export function inputFields(schema: unknown): InputField[] {
         ...(widget ? { widget } : {}),
         ...(typeof prop['kind'] === 'string' ? { kind: prop['kind'] } : {}),
         ...(expects ? { expects } : {}),
+        ...(prop['x-sb-autosubmit'] === false ? { autosubmit: false as const } : {}),
+        ...(attachTo ? { attachTo } : {}),
+        ...(attachTo && typeof prop['role'] === 'string' ? { role: prop['role'] } : {}),
       },
     ]
   })

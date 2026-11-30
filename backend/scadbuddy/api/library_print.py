@@ -1478,7 +1478,6 @@ async def start_library_run(
     http: Request | None = None,
     native: LibraryReads | None = None,
     amend: Amend | None = None,
-    api: bool | None = None,
 ) -> PrintRun | JSONResponse:
     """A library file's run, as ``POST /print/library/{file_id}/run`` starts it: the route
     and a batch's Queue all both start one here, so neither depends on the other's
@@ -1487,8 +1486,7 @@ async def start_library_run(
     ``Prefer: respond-async`` can answer a 202 to follow (#2793); with none, as Queue all
     calls it, the answer is always the run. ``native`` is the native library that serves,
     if one does (#3827), and a file of the library that does not serve is its 404, before
-    anything is accepted. ``api`` is `accept_run`'s (#5602): a caller that is not the
-    page, when no ``http`` tells it."""
+    anything is accepted."""
     check_served(file_id, native)
 
     async def prepare(source: SourceSpec) -> SourceSpec:
@@ -1506,7 +1504,6 @@ async def start_library_run(
         activity=activity,
         prepare=prepare,
         amend=amend,
-        api=api,
     )
 
 
@@ -1565,9 +1562,9 @@ async def get_library_progress(
     if failed is not None:
         # Nothing was queued, so nothing of Bambuddy's is read (AC2).
         progress = from_failed_run(failed, bambuddy_url=queue_url(store.load()))
-    elif (progress := await lan_reads(registry, latest).read(key)) is None and (
-        sends := await links.last_run(subject)
-    ):
+    elif (
+        progress := await lan_reads(registry, latest, state.print_runs.store.queue_place).read(key)
+    ) is None and (sends := await links.last_run(subject)):
         # Only a print Bambuddy queued is read there; a LAN print's is its printer's
         # report, and a file never queued has none: neither builds a client (D3, AC2).
         async with client_for(store.load()) as client:

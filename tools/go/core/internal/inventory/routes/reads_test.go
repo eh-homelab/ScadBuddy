@@ -259,3 +259,34 @@ func TestPropertyCodesKeepTheEntitiesType(t *testing.T) {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+func TestAnInvoiceFileReadsItsKey(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	var id string
+	if err := pool.QueryRow(ctx, `WITH s AS (INSERT INTO suppliers (name) VALUES ('Shop') RETURNING id)
+		INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total)
+		SELECT id, '2026-11-01', 'USD', 1, 1 FROM s RETURNING id::text`).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := get(t, pool, "/invoices/"+id+"/file"); code != 404 || body["code"] != "invoice_file_not_found" {
+		t.Fatalf("no file: %d %v", code, body)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE invoices SET file_key = 'attachment-ab', file_name = 'a.pdf',
+		file_media_type = 'application/pdf', file_size = 7 WHERE id = $1::uuid`, id); err != nil {
+		t.Fatal(err)
+	}
+	code, body := get(t, pool, "/invoices/"+id+"/file")
+	want := map[string]any{"key": "attachment-ab", "name": "a.pdf", "media_type": "application/pdf", "size": float64(7)}
+	if code != 200 || len(body) != len(want) {
+		t.Fatalf("file: %d %v", code, body)
+	}
+	for k, v := range want {
+		if body[k] != v {
+			t.Fatalf("file %s: %v, want %v", k, body[k], v)
+		}
+	}
+	if code, body := get(t, pool, "/invoices/00000000-0000-4000-8000-000000000001/file"); code != 404 || body["code"] != "invoice_not_found" {
+		t.Fatalf("no invoice: %d %v", code, body)
+	}
+}

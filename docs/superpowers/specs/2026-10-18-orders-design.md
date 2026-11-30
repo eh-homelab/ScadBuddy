@@ -6,7 +6,7 @@ Status: accepted, merged in #4176 (2026-10-19). Epic #4248. Design only; no code
 amendment), the template-pipelines spec (`2026-09-27-template-pipelines-design.md`,
 template-owned UIs in §4) and the own-store spec
 (`2026-10-16-own-store-slicer-rust-workers-design.md`, epic #3818). Related epics:
-#3818 (Bambuddy out of the hot path), #2486 (flows people can see, steer and trust),
+#3818 (the hot path does not depend on Bambuddy), #2486 (flows people can see, steer and trust),
 #2182 (print as easily as a page).
 
 Every fact about the code below was read from the tree at `d4df45d` on 2026-10-18; file
@@ -771,9 +771,8 @@ sliced again and no sliced file is uploaded (measured with Bambuddy's slicer:
 `tests/api/test_order_print.py` `test_an_item_prints_through_bambuddys_queue_with_its_calibrations`
 queues library file 301, the quote's slice). The one upload is the unsliced copy, filed
 in the item's project folder (#79). That is the same path as a print of the output from
-the dialog. Over the LAN a calibration value the LAN start cannot honour is refused
-(422; `flow_cali` `"off"` and `"auto"` bed levelling and nozzle offset pass), and a `path`
-`native` the run cannot honour is refused. A slice quote takes `path` too
+the dialog. Over the LAN the start sends every calibration that `options` sets (#8725),
+and a `path` `native` the run cannot honour is refused. A slice quote takes `path` too
 (`SliceQuoteRequest.path`), so the quote slices on the route its print will take. A quote
 made without `path` on a printer the LAN reaches is sliced over the LAN; printing it with
 `path` `bambuddy` is not `requote_needed` (the quote's file and digest still stand, and

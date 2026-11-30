@@ -34,6 +34,7 @@ from scadbuddy.library.settings_store import (
     S3Settings,
     SettingsPatch,
     SettingsStore,
+    SpoolPickerChoice,
     StoredSettings,
     StoreNotReadyError,
     load_render_store_settings,
@@ -410,10 +411,13 @@ def test_forget_all_clears_the_remembered_choices_and_nothing_else(
     store.save_print_options("global", None, PrintOptions(timelapse=True))
     store.save_print_options("printer", "1", PrintOptions(vibration_cali=False))
     store.save_print_options("model", "gear", PrintOptions(use_ams=True))
+    store.save(SettingsPatch(spool_picker=SpoolPickerChoice(style="tiles", way="scan")))
+    assert store.load().spool_picker == SpoolPickerChoice(style="tiles", way="scan")
 
     store.forget_remembered()
 
     loaded = store.load()
+    assert loaded.spool_picker is None
     assert loaded.model_print_choices == {}
     assert loaded.printer_bed_types == {}
     assert loaded.print_options.is_empty()
@@ -1056,3 +1060,12 @@ def test_registry_printer_reads_an_inverse_built_once() -> None:
     assert moved.registry_printer(4) is None
     assert settings.registry_printer(3) == "a"
     assert "_linked_by" not in settings.model_dump()
+
+
+def test_a_null_spool_picker_patch_clears_the_row(store: SettingsStore) -> None:
+    store.save(SettingsPatch(spool_picker=SpoolPickerChoice(style="palette")))
+    assert store.load().spool_picker == SpoolPickerChoice(style="palette", way=None)
+
+    store.save(SettingsPatch.model_validate({"spool_picker": None}))
+
+    assert store.load().spool_picker is None

@@ -10,6 +10,7 @@ from uuid import UUID
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -309,16 +310,28 @@ def _plain(value: Decimal) -> str:
 
 class OfferPricePoint(BaseModel):
     id: UUID
+    offer_id: UUID
     #: The price of one pack, in `currency`.
     price: Decimal
     currency: str
     on_date: date
     source: Literal["invoice", "manual"]
     invoice_line_id: UUID | None
+    #: The invoice of `invoice_line_id`, for a link to its line.
+    invoice_id: UUID | None = None
+    created_at: datetime
+    #: The price of one `pack_uom`: `price / pack_size`.
+    price_per_unit: Decimal
+    #: For a filament offer only: `price / pack_size` per kg of the type's label weight.
+    price_per_kg: Decimal | None = None
 
-    @field_serializer("price")
+    @field_serializer("price", "price_per_unit")
     def _price(self, value: Decimal) -> str:
         return _plain(value)
+
+    @field_serializer("price_per_kg")
+    def _per_kg(self, value: Decimal | None) -> str | None:
+        return None if value is None else _plain(value)
 
 
 class Offer(BaseModel):
@@ -327,13 +340,17 @@ class Offer(BaseModel):
     supplier_name: str
     item_id: UUID
     item_name: str
+    #: The spool type of a filament item (its id is the item's), else null.
+    type_id: UUID | None = None
     sku: str
     url: str | None
     pack_size: Decimal
     pack_uom: str
     note: str | None
     archived_at: datetime | None
-    #: The newest price point by date.
+    created_at: datetime
+    updated_at: datetime
+    #: The newest price point by date, then by when it was written.
     latest_price: OfferPricePoint | None
 
     @field_serializer("pack_size")
@@ -573,6 +590,21 @@ class ReceiveUnits(BaseModel):
         if self.serials is not None and len(self.serials) != self.count:
             raise ValueError("serials has one entry per unit")
         return self
+
+
+class TermInput(BaseModel):
+    """One instance of a term service (a warranty, a plan): a unit from `starts_at` to
+    the item's `term_months` later, at `cost_minor` in the shop currency (unknown when
+    absent). `covers` names what it covers, each `unit:<id>` or `item:<id>` (#9006)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    starts_at: AwareDatetime
+    cost_minor: Decimal | None = Field(default=None, ge=0, max_digits=20, decimal_places=6)
+    covers: list[Annotated[Text, Field(max_length=MAX_ENTITY_REF)]] = Field(
+        default_factory=list, max_length=100
+    )
+    name: Text = Field(default="", max_length=200)
 
 
 class UseInput(BaseModel):

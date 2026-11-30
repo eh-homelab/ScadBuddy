@@ -20,15 +20,18 @@ next one by then, and each start still to come (`PrintRunResult.lan_waiting`) is
 ``queued``, as one waiting in Bambuddy's queue is, until the run stops (``lan_stopped``).
 While the run waits for a cleared plate (#4939, ``lan_awaiting_clear``) the next one says
 so (`AWAITING_CLEAR`). A run queued on a busy printer (#6871, ``lan_queued``) has
-started none, and says so (`QUEUED_BUSY`). The progress names the run's controls
-(`lan_control`, #4942): stop the rest, and say the plate is clear.
+started none, and says so (`QUEUED_BUSY`). A run that waits for its spools (#8683,
+``lan_awaiting_spools``) names each and where it is (`AWAITING_SPOOLS`). The progress
+names the run's controls (`lan_control`, #4942): stop the rest, and say the plate is
+clear. A queued run's place is read when the progress is read (#8908, `live_place`). The
+place in the result was read once, when the run checked the printer, and can be stale.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
@@ -37,11 +40,13 @@ from scadbuddy.bambuddy.progress import CopyProgress, LanRunControl, PrintProgre
 from scadbuddy.bambuddy.runs import LatestRun, PrintRun, read_latest
 from scadbuddy.bambuddy.stages import Stage
 from scadbuddy.bambuddy.subject import PrintSubject
+from scadbuddy.bambuddy.trays import side_word
 from scadbuddy.core.problems import DATABASE_ERRORS
 from scadbuddy.printers.lan_models import (
     BUSY_STATES,
     ENDED_STATES,
     IDLE_STATES,
+    AwaitedSpool,
     LanStarted,
     LanStopped,
 )
@@ -202,6 +207,13 @@ QUEUED_PLATE = (
     "Queued: {printer} holds a print that has ended. Nothing is sent to it until someone"
     " says its plate is clear."
 )
+#: The next print while the run waits for its spools (#8683, ``lan_awaiting_spools``):
+#: the plan's ``force_colour_match`` is on and no tray of the printer holds each. One
+#: `awaited_text` per spool follows it.
+AWAITING_SPOOLS = "Waiting for {spools} to be loaded into {printer}."
+#: The next print while the printer's trays could not be read (#8683, an awaited spool
+#: ``unread``): whether a tray holds the spool is not known, so no one is asked to load it.
+AWAITING_TRAY_READ = "Waiting to read {printer}'s trays: ScadBuddy reads them again shortly."
 #: A queued run's first print once its printer reads idle (#6871, a restart, say): the
 #: report no longer names the print before, but the plate may still hold it.
 QUEUED_IDLE = (
@@ -250,6 +262,69 @@ def idle_now(state: object) -> bool:
     return isinstance(state, str) and state in IDLE_STATES
 
 
+def awaited_text(spool: AwaitedSpool) -> str:
+    """How a reason names one spool a run waits for (#8683): "S-12 Bambu PLA Red (stored
+    in Shelf A)", "… (in X1C)" when another printer's tray holds it, and "… into the left
+    AMS" when only a tray on that side can feed it."""
+    text = spool.label
+    if spool.loaded_in:
+        text = f"{text} (in {spool.loaded_in})"
+    elif spool.storage_location:
+        text = f"{text} (stored in {spool.storage_location})"
+    if spool.side is not None:
+        text = f"{text} into the {side_word(spool.side)} AMS"
+    return text
+
+
+def known_awaited(spools: list[AwaitedSpool]) -> list[AwaitedSpool]:
+    """The awaited spools a person can load (#8683): not the ``unread`` ones, whose trays
+    could not be read."""
+    return [spool for spool in spools if not spool.unread]
+
+
+#: A run's place among ScadBuddy's runs queued on its printer (#6871):
+#: `PrintRunStore.queue_place`, or the CRUD client's copy of it.
+QueuePlace = Callable[[str, str], Awaitable[int]]
+
+
+async def live_place(places: QueuePlace | None, run: PrintRun) -> int | None:
+    """``run``'s place in its printer's queue now (#8908), while it is queued on a busy
+    printer (``lan_queued``) with prints still to start and not stopped. ``None`` for any
+    other run, or when the place cannot be read. The place in the result
+    (``lan_queued.place``) was read once, when the run checked the printer: an older run
+    that started, stopped or went back into the queue since then does not change it. The
+    place is only said, and never orders a start, so a failed read is logged, not raised."""
+    result = run.result
+    if (
+        places is None
+        or run.status != "succeeded"
+        or result is None
+        or result.lan_queued is None
+        or not result.lan_waiting
+        or result.lan_stopped is not None
+        or run.printer is None
+    ):
+        return None
+    try:
+        return await places(run.printer, run.id)
+    except Exception as error:
+        logger.warning(
+            "a queued run's place could not be read", extra={"error": type(error).__name__}
+        )
+        return None
+
+
+async def with_live_place(places: QueuePlace | None, run: PrintRun) -> PrintRun:
+    """``run`` with its result's ``lan_queued.place`` read now (`live_place`, #8908): what
+    ``GET /print/runs/{run_id}`` answers. A run that is not queued comes back as it is."""
+    result = run.result
+    if result is None or result.lan_queued is None:
+        return run
+    place = await live_place(places, run)
+    queued = result.lan_queued.model_copy(update={"place": place})
+    return run.model_copy(update={"result": result.model_copy(update={"lan_queued": queued})})
+
+
 def lan_control(
     run: PrintRun, printing: bool | None = None, idle: bool = False
 ) -> LanRunControl | None:
@@ -265,6 +340,7 @@ def lan_control(
         return None
     if not result.lan_waiting or result.lan_stopped is not None:
         return None
+    known = known_awaited(result.lan_awaiting_spools)
     return LanRunControl(
         run_id=run.id,
         waiting=len(result.lan_waiting),
@@ -273,6 +349,8 @@ def lan_control(
         queued_for_print=result.lan_queued is not None
         and (printing is True or (printing is None and result.lan_queued.job is not None)),
         printer_idle=result.lan_queued is not None and idle,
+        awaiting_spools=known,
+        waiting_for_trays=bool(result.lan_awaiting_spools) and not known,
     )
 
 
@@ -281,8 +359,9 @@ class LanProgress:
     the LAN; ``None`` otherwise, and the Bambuddy route is read as before. ``latest``
     reads the newest run: a route's, read once already (`runs.given_run`), or a follow's
     `runs.RecentRuns`, which its newest-failure read shares, so a progress read adds no
-    query of ``print_runs`` (#4540 review). A database that does not answer reads as no
-    LAN print."""
+    query of ``print_runs`` (#4540 review). The one exception is a queued run's place:
+    ``places`` (`live_place`, #8908) counts the runs ahead of it at each read. A database
+    that does not answer reads as no LAN print."""
 
     def __init__(
         self,
@@ -292,8 +371,10 @@ class LanProgress:
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         max_age: timedelta = MAX_AGE,
+        places: QueuePlace | None = None,
     ) -> None:
         self.latest = latest
+        self.places = places
         self.printers = printers
         self.reports = reports
         self.now = now
@@ -313,8 +394,11 @@ class LanProgress:
             return None
         started = run.result.lan
         printer = run.printer
-        # A run queued on a busy printer (#6871) has started nothing yet.
-        if not (started or run.result.lan_queued) or printer is None:
+        # A run queued on a busy printer (#6871), or for its spools (#8683), has started
+        # nothing yet.
+        if not (started or run.result.lan_queued or run.result.lan_awaiting_spools) or (
+            printer is None
+        ):
             return None
         try:
             report = await asyncio.to_thread(self.reports.get, printer)
@@ -330,6 +414,9 @@ class LanProgress:
         fresh = report is not None and now - report[1] <= self.max_age
         state = report[0].get("gcode_state") if fresh and report else None
         control = lan_control(run, printing_now(state), idle_now(state))
+        if control is not None and control.queued:
+            place = await live_place(self.places, run)
+            control = control.model_copy(update={"queue_place": place})
         plates = [
             ended_plate(plate, name)
             if plate.ended is not None
@@ -337,7 +424,15 @@ class LanProgress:
             for plate in started
         ]
         reasons = [WAITING] * len(result.lan_waiting)
-        if reasons and result.lan_awaiting_clear:
+        known = known_awaited(result.lan_awaiting_spools)
+        if reasons and known:
+            reasons[0] = AWAITING_SPOOLS.format(
+                spools=", ".join(awaited_text(spool) for spool in known),
+                printer=name or "the printer",
+            )
+        elif reasons and result.lan_awaiting_spools:
+            reasons[0] = AWAITING_TRAY_READ.format(printer=name or "the printer")
+        elif reasons and result.lan_awaiting_clear:
             reasons[0] = AWAITING_CLEAR.format(printer=name or "the printer")
         elif reasons and control is not None and control.queued_for_print:
             reasons[0] = QUEUED_BUSY.format(printer=name or "the printer")

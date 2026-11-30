@@ -23,14 +23,20 @@ seconds.
 ```
 url: ftp://<remote_name>, param: Metadata/plate_<n>.gcode, md5,
 subtask_name: scadbuddy-<run8>-p<n>, use_ams, ams_mapping: [flat],
-bed_type: "auto", flow_cali: false, timelapse: <input>, layer_inspect: true,
+bed_type: "auto", timelapse: <input>, layer_inspect: true,
+bed_leveling: <on>, auto_bed_leveling: <0|1|2>,
+flow_cali: <on>, extrude_cali_flag: <0|1|2>, extrude_cali_manual_mode: 0,
+nozzle_offset_cali: <0|1|2, 0 on one nozzle>, vibration_cali: <bool>,
 project_id/profile_id/task_id/subtask_id: "0", nozzle_mapping: [rack picks] (optional)
 ```
 
-So: no `bed_leveling`, `vibration_cali` or `nozzle_offset_cali` keys (the printer
-applies its defaults), `flow_cali` always false, and the `options` block of
-`print_output` is not consulted on this path. `ProjectFile` in `printers/lan_models.py`
-is where a fix would go.
+The four calibrations (#8725) come from `print_output`'s `options`, else the remembered
+choice, else Bambuddy's default: bed levelling, flow dynamics and nozzle offset `auto`,
+vibration on. Each int is off 0, on 1, auto 2; each bool is true only for `on`. The keys
+are the ones Bambuddy's `start_print` sends (`printers/lan.py` `calibration_fields` cites
+them). Measured on the H2C on 2026-11-29 (OTA 01.03.00.00): the default start and the
+all-`on` start were both taken, and each `stg` stage list queued nozzle offset (39), flow
+dynamics (8), bed levelling (1) and the vibration sweep (3) (`references/printer-signals.md`).
 
 ## Things the run record gets wrong
 
@@ -42,4 +48,5 @@ is where a fix would go.
 
 `_started` raises `<printer> refused the print: <reason>` from the `project_file` ack.
 `ERROR STATE` was the reason both when a job was running and when the printer sat in
-`FAILED` after a stop.
+`FAILED` after a stop. On OTA 01.03.00.00 (2026-11-29) the printer took a start from
+`FAILED` after a stop (`SKILL.md` section 4).

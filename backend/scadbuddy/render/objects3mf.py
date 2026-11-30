@@ -61,6 +61,7 @@ from scadbuddy.render.bambu3mf import (
     STL_COLOUR,
     ArchiveTooLargeError,
     MeshArrays,
+    PaintCodeTooLongError,
     PlateParts,
     TooManyTrianglesError,
     _read_capped,
@@ -226,9 +227,12 @@ class _Archive:
                     # Against the whole budget: a file may keep its vertices in one model
                     # and its triangles in another.
                     max_vertices=None if limit is None else 3 * limit - self.vertices,
+                    max_code_digits=self.budget.max_paint_code_digits,
                 )
             except ET.ParseError:
                 raise UnreadableObjectsError(f"{name} is not readable XML") from None
+            except PaintCodeTooLongError:
+                raise OverBudgetError(self.budget.refusal("max_paint_code_digits")) from None
             except TooManyTrianglesError as error:
                 # Said over the whole file, not the remainder this model was allowed.
                 past = (

@@ -603,6 +603,42 @@ class PayPalProvider:
             return other
         return ProviderEvent(event_id=event_id, kind="approved", provider_ref=order_id)
 
+    async def read_approval(
+        self, credential: Credential, provider_ref: str
+    ) -> ProviderEvent | None:
+        """#8676: read the order, for the storefront's return page and the sweep, when no
+        ``CHECKOUT.ORDER.APPROVED`` webhook came. An ``APPROVED`` order ScadBuddy made, not
+        marked cancelled and holding no capture, is ``approved``, keyed by the order and
+        its ``update_time`` (PayPal sets it again when the payer approves again after a
+        decline), so the same approval read twice is one event; anything else is None.
+        PayPal not answering is ``ProviderUnavailableError``."""
+        order_id = _path_id(provider_ref)
+        now = await self._read(credential, "GET", f"/v2/checkout/orders/{order_id}", gone=True)
+        if now is None:
+            return None
+        units = now.get("purchase_units")
+        if now.get("status") != "APPROVED" or not isinstance(units, list) or not units:
+            return None
+        if not all(isinstance(u, dict) and _ours(u) for u in units):
+            return None
+        if any((u.get("payments") or {}).get("captures") for u in units):
+            return None
+        stamp = now.get("update_time") or now.get("create_time") or ""
+        key = hashlib.sha256(f"{order_id}\0{stamp}".encode()).hexdigest()[:32]
+        return ProviderEvent(
+            event_id=f"approval:{order_id}:{key}", kind="approved", provider_ref=order_id
+        )
+
+    async def registered_webhook_url(self, credential: Credential) -> str | None:
+        """#8676: the ``url`` PayPal holds for the stored webhook id
+        (https://developer.paypal.com/docs/api/webhooks/v1/#webhooks_get)."""
+        webhook_id = credential.settings.get("webhook_id", "")
+        if not _WEBHOOK_ID.fullmatch(webhook_id):
+            raise ProviderError("a PayPal webhook id is letters and digits")
+        hook = await self._act(credential, "GET", f"/v1/notifications/webhooks/{webhook_id}")
+        url = hook.get("url")
+        return url if isinstance(url, str) and url else None
+
     async def capture_request(
         self, credential: Credential, provider_ref: str, event_id: str
     ) -> CaptureOutcome:

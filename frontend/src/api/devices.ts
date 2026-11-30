@@ -27,10 +27,31 @@ export interface Device {
   last_seen_at: string | null
   /** `last_seen_at` is under 75 s old and the device is not revoked. */
   online: boolean
+  /**
+   * #8574 — online, and its last foreground heartbeat is under 75 s old: a call goes only to a
+   * device in front. Online but not in front, the app listens behind and gets no call (409).
+   */
+  in_front: boolean
+  /**
+   * #8772 — whether a call would go through now: core's call route decides it by the same rule
+   * (`Store.callable`), so a call to a device whose `callable` is false is 409 `offline`. Call
+   * only a device whose `callable` is true; `online` alone says only that the socket is up.
+   */
+  callable: boolean
   /** The token's idle expiry: each device request moves it to now + 1 hour. */
   expires_at: string | null
   /** The pairing ends here, whatever its use. */
   hard_cap_at: string | null
+  /** #8574 — whether the phone may read and answer its owner's flow questions. */
+  tasks_enabled: boolean
+  /** #8574 — the task places it follows; empty is every place. */
+  places: string[]
+}
+
+/** #8574 — `PATCH /devices/{id}`: a field left out stays. */
+export interface DevicePatch {
+  tasks_enabled?: boolean
+  places?: string[]
 }
 
 export interface Pairing {
@@ -42,9 +63,9 @@ export interface Pairing {
 /**
  * How a call ended; `null` while it is open. A deadline ends it `timeout` (device online),
  * `offline` (device gone) or `denied` (never sent: its approval did not come); a revoke ends it
- * `offline`.
+ * `offline`; its caller's cancel (`cancelCall`) ends it `cancelled`.
  */
-export type CallOutcome = 'done' | 'error' | 'offline' | 'timeout' | 'denied'
+export type CallOutcome = 'done' | 'error' | 'offline' | 'timeout' | 'denied' | 'cancelled'
 
 export interface DeviceCallRow {
   id: string
@@ -117,6 +138,9 @@ export const createPairing = () => request<Pairing>('/devices/pairings', { metho
 
 export const revokeDevice = (id: string) => request<void>(`/devices/${seg(id)}`, { method: 'DELETE' })
 
+export const patchDevice = (id: string, patch: DevicePatch) =>
+  request<Device>(`/devices/${seg(id)}`, { method: 'PATCH', body: JSON.stringify(patch) })
+
 /** The device is not online: no pod holds its socket (409). */
 export class DeviceOfflineError extends Error {
   constructor() {
@@ -139,6 +163,12 @@ export async function startCall(deviceId: string, method: DeviceMethod, args: Re
 }
 
 export const getCall = (callId: string) => request<CallView>(`/devices/calls/${seg(callId)}`)
+
+/**
+ * #9097 — ends the caller's open call (`calls.go` `cancel`): the phone closes its call screen.
+ * A call that has ended answers as it is.
+ */
+export const cancelCall = (callId: string) => request<CallView>(`/devices/calls/${seg(callId)}/cancel`, { method: 'POST' })
 
 /** Task 6: the tag decoder takes a device read in place of inline records. */
 export const tagReadFromDevice = (readId: string) => postTagRead({ read_id: readId })

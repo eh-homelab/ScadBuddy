@@ -359,9 +359,9 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 
 	id := s.publish("model.updated", httpx.Field{Key: "slug", Value: "a"})
 	expect(t, sock.text(), `{"type":"event","id":"`+id+`","kind":"model.updated","topics":["models","model:a"],"data":{"slug":"a"}}`)
-	// Not followed: no frame. The next one shows nothing came between.
-	s.publish("font.installed", httpx.Field{Key: "family", Value: "x"})
-	followFonts(t, s, sock)
+	// Not followed when published: x may still reach the socket once, after fonts is followed (followFonts); no other frame comes between.
+	x := s.publish("font.installed", httpx.Field{Key: "family", Value: "x"})
+	followFonts(t, s, sock, x)
 
 	// A check: since the first event, which topics changed.
 	sock.send(1, `{"type":"check","id":7,"since":["`+id+`"],"topics":["models","model:a","orders"]}`)
@@ -382,6 +382,18 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 	sock.send(1, `{"type":"check","id":1.5,"since":["x"],"topics":[]}`)
 	expect(t, sock.text(), `{"type":"error","message":"a check needs an id, since and topics"}`)
 
+	// A topic the socket never follows sends no frame: the next frame is the followed event.
+	s.publish("plugin_packages.changed", httpx.Field{Key: "name", Value: "z"})
+	e := s.publish("model.updated", httpx.Field{Key: "slug", Value: "e"})
+	expect(t, sock.text(), `{"type":"event","id":"`+e+`","kind":"model.updated","topics":["models"],"data":{"slug":"e"}}`)
+
+	// The hub offers an event to its subscribers before it records it as Live, so the frame
+	// can reach the test first. Gap only once e is recorded, or Live is e again after it (#9125).
+	for deadline := time.Now().Add(5 * time.Second); s.hub.Live() != e; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hub's live id is %q, not %q", s.hub.Live(), e)
+		}
+	}
 	s.hub.Gap()
 	expect(t, sock.text(), `{"type":"resync"}`)
 	sock.send(1, `{"type":"subscribe","topics":["fonts"]}`)
@@ -393,25 +405,37 @@ func TestTheRealtimeSocketFollowsTopics(t *testing.T) {
 }
 
 // followFonts follows fonts, with the last event heard in its ack, and reads the font event
-// that comes after it: no frame came for a topic not followed.
-func followFonts(t *testing.T, s *streamAPI, sock *ws) {
+// that comes after it, past at most one frame for the earlier "x" event: no other frame came between.
+func followFonts(t *testing.T, s *streamAPI, sock *ws, xID string) {
 	t.Helper()
+	// The earlier "x" event may still be in the socket's pump when fonts is followed: the pump
+	// reads its subscription apart from the bus's last id, so it may send x once, ahead of the
+	// ack or ahead of the next event (#8889). Any other frame in between fails.
+	xFrame := `{"type":"event","id":"` + xID + `","kind":"font.installed","topics":["fonts"],"data":{"family":"x"}}`
+	skipX := func(got string) string {
+		if got == xFrame {
+			return sock.text()
+		}
+		return got
+	}
 	sock.send(1, `{"type":"subscribe","topics":["fonts"]}`)
 	before := lastID(t, s)
 	want := `{"type":"subscribed","topics":["fonts"],"last":"` + before + `"}`
-	late := false
-	if got := sock.text(); got != want {
-		// The listener may not have heard the last event yet; then last is the one before,
-		// and that event comes to the socket after its subscribe, ahead of the next one.
+	x := false
+	got := sock.text()
+	if next := skipX(got); next != got {
+		got, x = next, true
+	}
+	if got != want {
+		// The listener may not have heard the last event yet; then last is the one before.
 		var ack map[string]any
 		_ = json.Unmarshal([]byte(got), &ack)
 		expect(t, ack["type"], "subscribed")
-		late = true
 	}
 	id := s.publish("font.installed", httpx.Field{Key: "family", Value: "y"})
-	got := sock.text()
-	if late && got == `{"type":"event","id":"`+before+`","kind":"font.installed","topics":["fonts"],"data":{"family":"x"}}` {
-		got = sock.text()
+	got = sock.text()
+	if !x {
+		got = skipX(got)
 	}
 	expect(t, got, `{"type":"event","id":"`+id+`","kind":"font.installed","topics":["fonts"],"data":{"family":"y"}}`)
 }

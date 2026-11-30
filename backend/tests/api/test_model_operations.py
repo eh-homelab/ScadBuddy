@@ -28,6 +28,7 @@ from scadbuddy.library.presets import MAX_PRESETS
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.workflows.commands import start_command
 from tests.api.conftest import follow_operation
+from tests.api.test_send import make_output
 from tests.support.operations import accepted, press
 
 SOURCE = "cube(10);\n"
@@ -409,3 +410,31 @@ def test_a_duplicate_made_between_the_check_and_the_run_refuses_the_delete(
     assert again.status_code == 409 and again.json() == refused.json()
     assert len(_workflow_ids(app, "model_delete")) == 1
     assert client.get("/api/v1/models/base").status_code == 200
+
+
+def test_a_delete_that_failed_after_the_delete_answers_the_delete(
+    client: TestClient, app: FastAPI, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """#8473: the attempt after one that deleted the model and then failed (its answer
+    lost) finds the model gone, forgets what went with it again, over the outputs the
+    check read, and answers the delete, not a 404."""
+    output_id = make_output(client, model)
+    forget = models_api.forget_deleted_template
+    forgot: list[tuple[str, list[str]]] = []
+
+    async def forgot_then_lost(
+        slug: str, output_ids: Any, state: AppState, *, delete_inbox_copies: bool
+    ) -> None:
+        forgot.append((slug, list(output_ids)))
+        await forget(slug, output_ids, state, delete_inbox_copies=delete_inbox_copies)
+        if len(forgot) == 1:
+            raise RuntimeError("the worker stopped after the delete")
+
+    monkeypatch.setattr(models_api, "forget_deleted_template", forgot_then_lost)
+    deleted = client.delete(f"/api/v1/models/{model}", headers=press())
+
+    assert deleted.status_code == 204, deleted.text
+    assert forgot == [(model, [output_id]), (model, [output_id])]
+    assert client.get(f"/api/v1/models/{model}").status_code == 404
+    assert client.get(f"/api/v1/outputs/{output_id}").status_code == 404
+    assert len(_workflow_ids(app, "model_delete")) == 1

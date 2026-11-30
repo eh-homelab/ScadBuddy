@@ -141,6 +141,26 @@ def test_unit_writes_start_their_activities(client: TestClient, go: Go) -> None:
     ]
 
 
+def test_a_term_is_forwarded(client: TestClient, go: Go) -> None:
+    """#9006: a term service's instance is Go's `ReceiveTerm`, its answer Go's UnitList."""
+    go.temporal.answers.append(done(201, answer("ReceiveTerm")))
+    body = {"starts_at": "2026-11-25T00:00:00Z", "cost_minor": "4900", "covers": [f"unit:{UNIT}"]}
+
+    received = _post(client, f"/items/{ITEM}/terms", body)
+
+    assert received.status_code == 201
+    assert received.json() == answer("ReceiveTerm")
+    [start] = go.temporal.starts
+    assert (start.name, start.arg["params"]) == ("inventory.ReceiveTerm", {"item_id": ITEM})
+    assert start.arg["body"]["covers"] == [f"unit:{UNIT}"]
+    assert start.arg["body"]["cost_minor"] == "4900"
+    # A start with no time zone, or a field the route does not take, never reaches Go.
+    for bad in ({"starts_at": "2026-11-25T00:00:00"}, {**body, "invoice_line_id": UNIT}):
+        refused = client.post(f"{API}/items/{ITEM}/terms", json=bad, headers=press())
+        assert refused.status_code == 422
+    assert len(go.temporal.starts) == 1
+
+
 # -- moves -------------------------------------------------------------------------------
 
 

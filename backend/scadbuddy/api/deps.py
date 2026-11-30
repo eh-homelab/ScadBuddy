@@ -93,6 +93,7 @@ from scadbuddy.render.submit import RenderService
 from scadbuddy.store import BlobRefs, BlobStore
 from scadbuddy.store.download_cache import DownloadCache
 from scadbuddy.store.factory import StoreBundle
+from scadbuddy.store.frontend_assets import SharedAssets
 from scadbuddy.workflows.client import connect_lazily
 
 logger = logging.getLogger(__name__)
@@ -225,6 +226,9 @@ class AppState:
     #: Pins and renders share it; deleting a checkout takes it alone (#253). The
     #: in-process worker holds the same one.
     checkouts: CheckoutGate = field(default_factory=CheckoutGate)
+    #: #8684: every deployed build's frontend assets, for a chunk this pod's bundle
+    #: lacks (the SPA mount, and the storefront edge's CRUD route); None without a bundle.
+    frontend_assets: SharedAssets | None = None
     #: One permit per open editor's openscad-lsp process (``SCADBUDDY_LSP_SESSIONS``),
     #: held for as long as the editor stays open rather than for one piece of work —
     #: the third term in the pod's worst case above.
@@ -428,7 +432,12 @@ def _build_core(settings: Settings) -> AppState:
     recent_runs = RecentRuns(print_run_store)
     # A subject's ``print.run`` drops its kept run (#4541).
     events.add_listener(recent_runs.heard)
-    lan = LanProgress(recent_runs.latest, PrinterStore(pool, None), PrinterReportStore(pool))
+    lan = LanProgress(
+        recent_runs.latest,
+        PrinterStore(pool, None),
+        PrinterReportStore(pool),
+        places=print_run_store.queue_place,
+    )
 
     async def read_progress(meta: OutputMeta) -> PrintProgress | None:
         # The follow links archives too (#306), so a print nobody watches is found.
@@ -697,6 +706,9 @@ def get_read_budget(
     max_visits: Annotated[int | None, Query(gt=0, le=CEILINGS["max_visits"])] = None,
     max_triangles: Annotated[int | None, Query(ge=0)] = None,
     max_paint_digits: Annotated[int | None, Query(gt=0, le=CEILINGS["max_paint_digits"])] = None,
+    max_paint_code_digits: Annotated[
+        int | None, Query(gt=0, le=CEILINGS["max_paint_code_digits"])
+    ] = None,
 ) -> ReadBudget:
     """What a GET's read of a library 3MF may spend (#2087): the settings in effect, then
     any budget the query overrides, each at most its ceiling."""
@@ -705,6 +717,7 @@ def get_read_budget(
         max_visits=max_visits,
         max_triangles=max_triangles,
         max_paint_digits=max_paint_digits,
+        max_paint_code_digits=max_paint_code_digits,
     )
     return budget_of(state.settings, override)
 

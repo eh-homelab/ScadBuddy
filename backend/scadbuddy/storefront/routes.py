@@ -67,6 +67,7 @@ from scadbuddy.storefront.wire import (
     LISTINGS_QUERY_PATTERN,
     ORDER_VIEW_FIELDS,
     PAY_CHECKOUT_FIELDS,
+    PAY_RETURN_FIELDS,
     PREVIEW_HEADERS,
     QUOTE_ID,
     REVISION_ID,
@@ -268,10 +269,10 @@ async def listing_preview(
             404, "There is no such listing.", type_=f"{STOREFRONT_PROBLEMS}listing_not_found"
         )
     stream = await crud.listing_preview(listing_id, plate, visitor_id=visitor_id, client=client)
-    return _Relayed(stream, headers=_length(stream))
+    return Relayed(stream, headers=relayed_length(stream))
 
 
-def _length(stream: CrudStream) -> dict[str, str]:
+def relayed_length(stream: CrudStream) -> dict[str, str]:
     """The CRUD side's ``Content-Length``, when the body is sent as it was."""
     headers = stream.response.headers
     if "content-length" in headers and "content-encoding" not in headers:
@@ -312,8 +313,8 @@ async def variant_preview(
     if stream.response.status_code == 304:
         await stream.aclose()
         return Response(status_code=304, headers=headers)
-    headers.update(_length(stream))
-    return _Relayed(stream, headers=headers)
+    headers.update(relayed_length(stream))
+    return Relayed(stream, headers=headers)
 
 
 @visitor_router.get("/draft")
@@ -621,7 +622,7 @@ async def _read_spent(request: Request, allowance: UploadAllowance, key: str) ->
             allowance.spend(key)
 
 
-class _Relayed(StreamingResponse):
+class Relayed(StreamingResponse):
     """The CRUD side's stream, sent on as it comes, and closed when the send ends: done,
     failed or cancelled (a browser that went away), never left to the garbage
     collector."""
@@ -668,7 +669,7 @@ async def render_preview(
         "content-encoding" not in stream.response.headers
     ):
         headers["Content-Length"] = stream.response.headers["content-length"]
-    return _Relayed(stream, headers=headers)
+    return Relayed(stream, headers=headers)
 
 
 async def _relayed_preview(opening: Awaitable[CrudStream]) -> Response:
@@ -685,7 +686,7 @@ async def _relayed_preview(opening: Awaitable[CrudStream]) -> Response:
         "content-encoding" not in stream.response.headers
     ):
         headers["Content-Length"] = stream.response.headers["content-length"]
-    return _Relayed(stream, headers=headers, media_type=PREVIEW_HEADERS["Content-Type"])
+    return Relayed(stream, headers=headers, media_type=PREVIEW_HEADERS["Content-Type"])
 
 
 @visitor_router.get("/draft/sources/{source_id}/preview", response_class=Response)
@@ -753,6 +754,20 @@ async def pay_checkout(request: Request, crud: Crud) -> Any:
             return Response(status_code=status.HTTP_404_NOT_FOUND)
         raise
     return {k: v for k, v in answer.items() if k in PAY_CHECKOUT_FIELDS}
+
+
+@visitor_router.post("/pay/return")
+async def pay_return(request: Request, crud: Crud) -> Any:
+    """#8676: the payer is back from the provider's page (`/o?token=<provider order>`). The
+    shop reads the provider's order and captures an approval it holds, then answers the
+    request's status; a token no storefront request holds is a 404 with no body."""
+    try:
+        answer = await crud.pay_return(await _body(request, "pay_body_invalid"))
+    except CrudRefusedError as error:
+        if error.status == status.HTTP_404_NOT_FOUND and not error.problem:
+            return Response(status_code=status.HTTP_404_NOT_FOUND)
+        raise
+    return {k: v for k, v in answer.items() if k in PAY_RETURN_FIELDS}
 
 
 @visitor_router.post("/order/view")

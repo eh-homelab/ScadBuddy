@@ -364,12 +364,12 @@ class MetricsStore:
         prices were paid."""
         with self._pool.connection() as conn:
             prices = conn.execute(
-                "SELECT pp.price, pp.currency, pp.on_date, p.pack_size, p.type_id,"
+                "SELECT pp.price, pp.currency, pp.on_date, p.pack_size, t.id AS type_id,"
                 " t.code AS type_label, t.label_weight_g, p.supplier_id, s.name AS supplier_name"
-                " FROM filament_price_points pp"
-                " JOIN filament_supplier_products p ON p.id = pp.product_id"
-                " JOIN filament_spool_types t ON t.id = p.type_id"
-                " JOIN filament_suppliers s ON s.id = p.supplier_id"
+                " FROM offer_price_points pp"
+                " JOIN supplier_offers p ON p.id = pp.offer_id"
+                " JOIN filament_spool_types t ON t.item_id = p.item_id"
+                " JOIN suppliers s ON s.id = p.supplier_id"
                 " WHERE pp.on_date BETWEEN %s AND %s"
                 " ORDER BY pp.on_date, pp.created_at, pp.id",
                 (since, until),
@@ -378,7 +378,7 @@ class MetricsStore:
                 "SELECT i.supplier_id, s.name AS supplier_name,"
                 " date_trunc('month', i.invoice_date)::date AS month, i.currency,"
                 " sum(i.total) AS total, count(*)::int AS invoices"
-                " FROM filament_invoices i JOIN filament_suppliers s ON s.id = i.supplier_id"
+                " FROM invoices i JOIN suppliers s ON s.id = i.supplier_id"
                 " WHERE i.status = 'confirmed' AND i.invoice_date BETWEEN %s AND %s"
                 " GROUP BY i.supplier_id, s.name, month, i.currency"
                 " ORDER BY month, upper(s.name), i.supplier_id, i.currency",
@@ -491,9 +491,9 @@ class MetricsStore:
                 " FROM filament_spools s"
                 " LEFT JOIN filament_locations l ON l.id = s.location_id"
                 " LEFT JOIN filament_location_kinds k ON k.id = l.kind_id"
-                " LEFT JOIN filament_invoice_lines il ON il.id = s.invoice_line_id"
-                " LEFT JOIN filament_invoices i ON i.id = il.invoice_id AND i.status = 'confirmed'"
-                " LEFT JOIN filament_suppliers sup ON sup.id = i.supplier_id"
+                " LEFT JOIN invoice_lines il ON il.id = s.invoice_line_id"
+                " LEFT JOIN invoices i ON i.id = il.invoice_id AND i.status = 'confirmed'"
+                " LEFT JOIN suppliers sup ON sup.id = i.supplier_id"
             ).fetchall()
             events = ledger.plate_events(conn)
             wastes = ledger.waste_events(conn)

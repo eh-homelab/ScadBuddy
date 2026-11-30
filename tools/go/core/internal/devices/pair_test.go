@@ -71,7 +71,7 @@ func TestTokenIdleExpiry(t *testing.T) {
 	}
 	h.clock.add(61 * time.Minute)
 	if err := use(); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("after 61 m of no use: %v", err)
+		t.Fatalf("at 179 m, 61 m after the last use at 118 m: %v", err)
 	}
 	expectStatus(t, h.do("POST", "/api/v1/devices/heartbeat", d.token, ""), 401)
 }
@@ -104,7 +104,13 @@ func TestDeviceRoutesRefuseInObserve(t *testing.T) {
 	expectStatus(t, h.do("POST", "/api/v1/devices/calls/"+uuidZero+"/events", bad, `{"events":[]}`), 401)
 	expectStatus(t, h.do("POST", "/api/v1/devices/calls/"+uuidZero+"/result", bad, `{"outcome":"error"}`), 401)
 	expectStatus(t, h.do("POST", "/api/v1/devices/uploads?call="+uuidZero+"&kind=tag_dump", bad, `{}`), 401)
-	_, res := h.pods[0].dial(map[string]string{"Authorization": "Bearer " + bad})
+	_, res := h.pods[0].dialDevice(map[string]string{"Authorization": "Bearer " + bad})
+	expect(t, res.StatusCode, 401)
+	// The device socket takes nothing but a device token: no credential is no signed-out
+	// socket, and a person's session is no device.
+	_, res = h.pods[0].dialDevice(nil)
+	expect(t, res.StatusCode, 401)
+	_, res = h.pods[0].dialDevice(map[string]string{"Cookie": h.person("user:i#me")})
 	expect(t, res.StatusCode, 401)
 	// In enforce too: the app holds no person's login.
 	e := newHarness(t, auth.Enforce)
@@ -116,7 +122,50 @@ func TestDeviceRoutesRefuseInObserve(t *testing.T) {
 	expectStatus(t, e.do("POST", "/api/v1/devices/pairings", "", ""), 401)
 }
 
+// The device socket refuses a person's session, and no credential, in every mode: in off and
+// observe the person's path would serve both.
+func TestDeviceSocketRefusesAPersonInEveryMode(t *testing.T) {
+	for _, mode := range []auth.Mode{auth.Off, auth.Observe, auth.Enforce} {
+		h := newHarness(t, mode)
+		me := h.person("user:i#me")
+		if _, res := h.pods[0].dialDevice(map[string]string{"Cookie": me}); res.StatusCode != 401 {
+			t.Errorf("%s: a session cookie on the device path: %d", mode, res.StatusCode)
+		}
+		if _, res := h.pods[0].dialDevice(nil); res.StatusCode != 401 {
+			t.Errorf("%s: no credential on the device path: %d", mode, res.StatusCode)
+		}
+		// The same cookie still opens the person's path, so the 401 is the path's.
+		if _, res := h.pods[0].dial(map[string]string{"Cookie": me}); res.StatusCode != 101 {
+			t.Errorf("%s: a session cookie on the person's path: %d", mode, res.StatusCode)
+		}
+	}
+}
+
 const uuidZero = "00000000-0000-4000-8000-000000000000"
+
+// A delegate service lists the devices of the person it names; it must name one, and a
+// service with no delegation grant lists nothing.
+func TestDelegateListsThePersonsDevices(t *testing.T) {
+	h := newHarness(t, auth.Enforce)
+	me := h.person("user:i#me")
+	mine := h.pair(me)
+	agent := h.service("agent", "api")
+	got := h.do("GET", "/api/v1/devices?on_behalf_of=user:i%23me", agent, "")
+	expectStatus(t, got, 200)
+	l := got.body["devices"].([]any)
+	expect(t, len(l), 1)
+	expect(t, l[0].(map[string]any)["id"], any(mine.id))
+	got = h.do("GET", "/api/v1/devices?on_behalf_of=user:i%23you", agent, "")
+	expectStatus(t, got, 200)
+	expect(t, len(got.body["devices"].([]any)), 0)
+	expectStatus(t, h.do("GET", "/api/v1/devices", agent, ""), 422)
+	// A person's on_behalf_of names no one: they list their own devices only.
+	you := h.person("user:i#you")
+	got = h.do("GET", "/api/v1/devices?on_behalf_of=user:i%23me", you, "")
+	expectStatus(t, got, 200)
+	expect(t, len(got.body["devices"].([]any)), 0)
+	expectStatus(t, h.do("GET", "/api/v1/devices?on_behalf_of=user:i%23me", h.service("render", "api"), ""), 403)
+}
 
 func TestListOnlyOwn(t *testing.T) {
 	h := newHarness(t, auth.Observe)

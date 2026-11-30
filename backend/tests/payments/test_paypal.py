@@ -960,3 +960,70 @@ async def test_anything_else_reads_unknown(
     else:
         pp.routes["order"].respond(json=payload("api.order.approved.json") | {"status": answer})
     assert await paypal.read_capture(CRED, ORDER) == "unknown"
+
+
+# -- the return and the sweep's approval read (#8676) ---------------------------------------
+
+
+async def test_an_approved_order_reads_as_its_approval(paypal: PayPalProvider, pp: Any) -> None:
+    """With no webhook, the order read is the approval: keyed by the order and its time, so
+    the same approval read twice is one event and a new approval is another."""
+    first = await paypal.read_approval(CRED, ORDER)
+    again = await paypal.read_approval(CRED, ORDER)
+    assert first is not None and (first.kind, first.provider_ref) == ("approved", ORDER)
+    assert first.event_id.startswith(f"approval:{ORDER}:") and again == first
+    later = payload("api.order.approved.json") | {"update_time": "2026-11-08T10:00:00Z"}
+    pp.routes["order"].respond(json=later)
+    other = await paypal.read_approval(CRED, ORDER)
+    assert other is not None and other.event_id != first.event_id
+    # Short enough for PayPal's request id (`capture-<event id>`, 108 characters at most).
+    assert len(f"capture-{other.event_id}") <= 108
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        "api.order.payer_action_required.json",
+        "api.order.approved.cancelled.json",
+        "api.order.completed.json",
+        "api.order.captured.json",
+    ],
+)
+async def test_an_order_not_approved_or_already_captured_reads_none(
+    paypal: PayPalProvider, pp: Any, order: str
+) -> None:
+    pp.routes["order"].respond(json=payload(order))
+    assert await paypal.read_approval(CRED, ORDER) is None
+
+
+async def test_an_order_with_a_capture_is_never_an_approval(
+    paypal: PayPalProvider, pp: Any
+) -> None:
+    captured = payload("api.order.approved.json")
+    captured["purchase_units"][0]["payments"] = {"captures": [{"id": CAPTURE}]}
+    pp.routes["order"].respond(json=captured)
+    assert await paypal.read_approval(CRED, ORDER) is None
+
+
+async def test_an_unknown_order_reads_none_and_no_answer_is_unavailable(
+    paypal: PayPalProvider, pp: Any
+) -> None:
+    pp.routes["order"].respond(404, json=payload("api.error.order_not_found.json"))
+    assert await paypal.read_approval(CRED, ORDER) is None
+    pp.routes["order"].side_effect = httpx.ConnectTimeout("no answer")
+    with pytest.raises(ProviderUnavailableError):
+        await paypal.read_approval(CRED, ORDER)
+
+
+async def test_the_registered_webhook_url_is_paypal_s(paypal: PayPalProvider, pp: Any) -> None:
+    pp.get(f"/v1/notifications/webhooks/{WEBHOOK_ID}").respond(json=payload("api.webhook.json"))
+    found = await paypal.registered_webhook_url(CRED)
+    assert found == "https://shop.example/api/v1/payments/webhooks/paypal"
+
+
+async def test_an_unknown_webhook_is_a_provider_error(paypal: PayPalProvider, pp: Any) -> None:
+    pp.get(f"/v1/notifications/webhooks/{WEBHOOK_ID}").respond(
+        404, json=payload("api.error.webhook_not_found.json")
+    )
+    with pytest.raises(ProviderError):
+        await paypal.registered_webhook_url(CRED)

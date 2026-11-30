@@ -67,6 +67,20 @@ CAPTURE_GIVE_UP_ATTEMPTS = 9
 #: than twice that with weekends and holidays, so a capture that is only slow is not
 #: failed while its money may still arrive.
 CAPTURE_PENDING_GIVE_UP_DAYS = 30
+#: #8676: how long after a request opens the sweep first reads its approval at the provider
+#: (`approvals_due`): the payer is usually still on the provider's page, and the webhook
+#: usually settles it before. Each read doubles the wait, up to a day.
+APPROVAL_READ_FIRST_MINUTES = 5
+#: The most open requests one sweep reads; the housekeeping budget
+#: (`PAYMENT_CAPTURES_TIMEOUT`) counts the provider calls of this many.
+APPROVAL_READ_BATCH = 2
+#: A request open this many days is no longer read: by then the shop's own close or
+#: cancel has ended most, and the daily reads would go on for good.
+APPROVAL_READ_GIVE_UP_DAYS = 30
+#: The storefront's return page reads a request's approval at most once in this many
+#: seconds (`claim_approval_read`): a page loaded again, or a caller who knows the
+#: provider's order id, costs no more provider calls than that.
+APPROVAL_RETURN_COOLDOWN_SECONDS = 10
 
 
 def insert_request(
@@ -245,6 +259,89 @@ def captures_due(
     ).fetchall()
     found = [PaymentRequestView.model_validate(r) for r in rows]
     return sorted(found, key=lambda r: (r.created_at, r.id))
+
+
+def approvals_due(
+    conn: Conn, providers: Collection[str], limit: int = APPROVAL_READ_BATCH
+) -> list[PaymentRequestView]:
+    """#8676: claim the open or failed requests of ``providers`` (those that capture) whose
+    approval read is due: `APPROVAL_READ_FIRST_MINUTES` after the request opened or its
+    last read, doubled for each read, at most a day, for `APPROVAL_READ_GIVE_UP_DAYS`.
+    The requests never read go first, the oldest first, so a request that just opened (the
+    payer who just approved) never waits behind old requests that are on their daily read.
+    Then every other request goes by its due time, the earliest first. So a request read
+    once or more waits only behind the unread requests and the requests due before it, and
+    a stream of fresh requests cannot keep it from its read for good. As `captures_due`:
+    taken ``FOR UPDATE SKIP LOCKED`` with ``approval_tried_at`` stamped and the read
+    counted as it is taken, so two runs never read one request at once and a read that
+    dies still backs off."""
+    if not providers:
+        return []
+    rows = conn.execute(
+        "UPDATE payment_requests SET approval_tried_at = clock_timestamp(),"
+        " approval_reads = approval_reads + 1"
+        # `due_at` is the request's last read (or open) plus its backoff. The due check
+        # and the order both read it, so they cannot get out of step.
+        " WHERE id IN (SELECT p.id FROM payment_requests p"
+        "  CROSS JOIN LATERAL (SELECT COALESCE(p.approval_tried_at, p.created_at) + LEAST("
+        "   %(first_minutes)s * interval '1 minute' * power(2, LEAST(p.approval_reads, 16)),"
+        "   interval '1 day') AS due_at) d"
+        "  WHERE p.status IN ('open', 'failed')"
+        "  AND p.provider = ANY(%(providers)s) AND p.provider_ref IS NOT NULL"
+        "  AND p.created_at > clock_timestamp() - %(give_up_days)s * interval '1 day'"
+        "  AND d.due_at <= clock_timestamp()"
+        # The requests never read go first (false sorts before true), the oldest first.
+        # Then every other request goes by its due time, so the wait of a read request is
+        # bounded.
+        "  ORDER BY p.approval_reads > 0,"
+        "   CASE WHEN p.approval_reads = 0 THEN p.created_at ELSE d.due_at END,"
+        "   p.id"
+        "  LIMIT %(limit)s FOR UPDATE OF p SKIP LOCKED)"
+        f" RETURNING {_VIEW}",
+        {
+            "providers": list(providers),
+            "give_up_days": APPROVAL_READ_GIVE_UP_DAYS,
+            "first_minutes": APPROVAL_READ_FIRST_MINUTES,
+            "limit": limit,
+        },
+    ).fetchall()
+    found = [PaymentRequestView.model_validate(r) for r in rows]
+    return sorted(found, key=lambda r: (r.created_at, r.id))
+
+
+def storefront_request_by_ref(
+    conn: Conn, providers: Collection[str], provider_ref: str
+) -> PaymentRequestView | None:
+    """#8676, the storefront's return page: the request of one of ``providers`` that holds
+    ``provider_ref``, only when its order is a submitted storefront order with a number.
+    Any other request is None, so the page claims nothing and calls no provider for it."""
+    if not providers:
+        return None
+    row = conn.execute(
+        f"SELECT {', '.join(f'r.{c.strip()}' for c in _VIEW.split(','))}"
+        " FROM payment_requests r JOIN orders o ON o.id = r.order_id"
+        " WHERE r.provider = ANY(%s) AND r.provider_ref = %s AND o.source = 'storefront'"
+        " AND o.submitted_at IS NOT NULL AND o.number IS NOT NULL",
+        (list(providers), provider_ref),
+    ).fetchone()
+    return None if row is None else PaymentRequestView.model_validate(row)
+
+
+def claim_approval_read(conn: Conn, request_id: str) -> bool:
+    """#8676, the storefront's return page: whether it may read the request's approval at
+    the provider now, at most once in `APPROVAL_RETURN_COOLDOWN_SECONDS`. The claim
+    stamps ``approval_tried_at``, which the sweep's backoff also counts from; it adds no
+    read to ``approval_reads``. Only an open or failed request, or one ``pending`` on a
+    capture whose outcome the return page then reads, is claimed."""
+    row = conn.execute(
+        "UPDATE payment_requests SET approval_tried_at = clock_timestamp()"
+        " WHERE id = %s AND status IN ('open', 'failed', 'pending')"
+        " AND (approval_tried_at IS NULL"
+        "  OR approval_tried_at <= clock_timestamp() - %s * interval '1 second')"
+        " RETURNING id",
+        (request_id, APPROVAL_RETURN_COOLDOWN_SECONDS),
+    ).fetchone()
+    return row is not None
 
 
 def capture_unsettled(conn: Conn, request_id: str) -> int:

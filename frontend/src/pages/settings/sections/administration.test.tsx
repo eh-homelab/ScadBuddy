@@ -105,6 +105,73 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ activity_ttl_seconds: null })
   })
 
+  it('keeps ended service credentials as long as asked: 0 is every one, empty the default (#8539)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const days = screen.getByLabelText('Keep ended service credentials for (days)')
+    await user.click(screen.getByRole('button', { name: 'Advanced: service credential retention' }))
+    expect(days).toHaveAttribute('placeholder', 'Default')
+
+    await enter(user, days, '-1')
+    await user.click(save())
+    expect(await screen.findByText(/Enter 1 to 3650 days, 0 to keep every one/)).toBeInTheDocument()
+    expect(put).not.toHaveBeenCalled()
+
+    await user.clear(days)
+    await enter(user, days, '0')
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ service_credential_retention_days: 0 })
+    await waitFor(async () => expect((await api.getSettings()).service_credential_retention_days).toBe(0))
+    await landed(put, 0)
+
+    await user.clear(days)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ service_credential_retention_days: null })
+  })
+
+  it('turns fleetd\'s session-file uploads on and off; off by default (#8612)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const upload = within(region()).getByRole('switch', { name: /Upload/ })
+    expect(upload).not.toBeChecked()
+
+    await user.click(upload)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ fleet_session_files_upload: true })
+    await waitFor(async () => expect((await api.getSettings()).fleet_session_files_upload).toBe(true))
+    await landed(put, 0)
+
+    await user.click(within(region()).getByRole('switch', { name: /Upload/ }))
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_session_files_upload: false })
+  })
+
+  it('turns fleetd\'s login capture on and off; off by default (#9063)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const capture = within(region()).getByRole('switch', { name: /Capture/ })
+    expect(capture).not.toBeChecked()
+
+    await user.click(capture)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ fleet_capture_logins: true })
+    await waitFor(async () => expect((await api.getSettings()).fleet_capture_logins).toBe(true))
+    await landed(put, 0)
+
+    await user.click(within(region()).getByRole('switch', { name: /Capture/ }))
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(2))
+    expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_capture_logins: false })
+  })
+
   it('keeps the retention fields under Advanced', async () => {
     renderSettingsSection(<Administration />)
     await loaded()

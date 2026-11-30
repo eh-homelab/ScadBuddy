@@ -1,9 +1,11 @@
 """The camera recorder (printer camera recording, phase 1): ``python -m scadbuddy.camera.recorder``.
 
-Two recorder pods run, each beside its own MediaMTX. Each MediaMTX reads every recorded
-printer's stream from the relay over RTSP, with the relay read user, and cuts fMP4 segments
-to the local disk (`SEGMENTS`). MediaMTX calls the local hook server when a segment is
-complete (``runOnRecordSegmentComplete``), and `Recorder.on_segment` takes it.
+Several recorder pods run (three in prod: eh-homelab/clusters
+``applications/scadbuddy-camera/camera-recorder.yaml``), each beside its own MediaMTX.
+Each MediaMTX reads every recorded printer's stream from the relay over RTSP, with the relay
+read user, and cuts fMP4 segments to the local disk (`SEGMENTS`). MediaMTX calls the local
+hook server when a segment is complete (``runOnRecordSegmentComplete``), and
+`Recorder.on_segment` takes it.
 
 Per printer, the recorder that holds the CRUD-backed lease (`camera_leases`, 20 s) is the
 leader. A task of its own renews the lease every `TICK_SECONDS`, whatever the uploads do;
@@ -11,7 +13,7 @@ a recorder whose last renewal is a lease period old leads no more. The leader up
 segments oldest first (each put bounded by `PUT_TIMEOUT`), then indexes them (`POST
 …/segments`, at most `BATCH` per call, after at most `INDEX_EVERY` seconds of puts): an
 index call never names an object that is not in the bucket yet. A 409 ``not_leader`` means
-the lease is lost: the recorder stops uploading at once and acts as a standby. The standby
+the lease is lost: the recorder stops uploading at once and acts as a standby. A standby
 uploads nothing and deletes each local segment that ends before the index's end, which each
 lease call answers. So it holds what the leader has not indexed yet. When it takes the lease,
 it uploads from its segment that contains the index's end (spec D14), marked ``discontinuity``.
@@ -26,17 +28,17 @@ segments arrive, ``stalled`` after `STALL_SECONDS` with no new segment. A record
 leading drops the state it has not posted yet (`FeedSender.forget`), so it does not overwrite
 the new leader's report. A 404 on a lease call (the printer was deleted) ends the leadership
 at once. A leader that indexes no segment in `STALLED_LEAD_TICKS` renewals while its MediaMTX
-says the path is ready releases the lease and takes none for `START_HOLDOFF` seconds, so the
+says the path is ready releases the lease and takes none for `START_HOLDOFF` seconds, so a
 standby takes over (#7407). A printer that is no longer recorded is flushed (when this
 recorder leads it, for at most `STOP_FLUSH_SECONDS`, in a task of its own so other printers'
 changes go on), released, removed from MediaMTX and reported ``stopped``. On SIGTERM the led
 printers are flushed together and released, within `SHUTDOWN_SECONDS`.
 
 A container restart keeps the pod's name, and so the recorder's. At start the recorder
-releases every lease under its name and acquires none for `START_HOLDOFF` seconds, so the
+releases every lease under its name and acquires none for `START_HOLDOFF` seconds, so a
 standby takes over. It adopts the segment files the last run left (`Recorder.adopt`) and
 puts every path again, since it cannot see the credentials of a listed one; the open segment
-that costs is in the standby's buffer.
+that costs is in a standby's buffer.
 
 Only the recorder pods hold the bucket's camera keys (`uploads.Uploader`). The relay read
 password goes to MediaMTX through its control API only; a MediaMTX failure raises
@@ -105,7 +107,7 @@ INDEX_EVERY: Final = 8.0
 STOP_FLUSH_SECONDS: Final = 60.0
 SHUTDOWN_SECONDS: Final = 25.0
 RELEASE_SECONDS: Final = 5.0
-#: After a start, no acquire for two renewal periods: the standby takes the lease first.
+#: After a start, no acquire for two renewal periods: a standby takes the lease first.
 START_HOLDOFF: Final = 2 * TICK_SECONDS
 #: A file not written to for this long is complete: past twice the segment length and
 #: MediaMTX's default ``readTimeout`` (10 s), after which a stalled source's file is closed.
@@ -114,7 +116,7 @@ STALL_SECONDS: Final = 120.0
 #: A leader that renews this many times in a row with no segment indexed, while its
 #: MediaMTX says the path is ready, gives up the lease (#7407): 30 s, past `ADOPT_AGE`
 #: plus an upload pass and `INDEX_EVERY`, the longest a healthy leader goes without an
-#: index while video arrives, and past the 20 s lease the standby needs to take over.
+#: index while video arrives, and past the 20 s lease a standby needs to take over.
 STALLED_LEAD_TICKS: Final = 6
 GAP: Final = timedelta(seconds=1)
 #: The largest offset from the API's clock a recorder accepts (spec §6.9): segment times
@@ -395,9 +397,9 @@ class Recorder:
             ) from None
 
     async def release_all(self) -> None:
-        """At start: release every lease held under this recorder's name, so the standby,
+        """At start: release every lease held under this recorder's name, so a standby,
         which holds the buffer, takes over; and acquire none for `START_HOLDOFF` seconds,
-        so the standby gets the lease first. The name (the pod's) survives a container
+        so a standby gets the lease first. The name (the pod's) survives a container
         restart, and the API lets a holder take its own lease again."""
         self._not_before = self._clock() + START_HOLDOFF
         for printer_id in sorted(await self._sources()):
@@ -844,7 +846,7 @@ class Recorder:
     async def _check_stall(self, printer_id: str, feed: _Feed) -> None:
         """#7407: a leader that has indexed nothing for `STALLED_LEAD_TICKS` renewals while
         its MediaMTX says the path is ready (video comes in) gives up the lease, and takes
-        none for `START_HOLDOFF` seconds, so the standby takes over. A path that is not ready
+        none for `START_HOLDOFF` seconds, so a standby takes over. A path that is not ready
         (the printer is off) is no stall."""
         if feed.indexed_ok != feed.stall_mark:
             feed.stall_mark = feed.indexed_ok

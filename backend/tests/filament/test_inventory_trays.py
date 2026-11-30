@@ -25,6 +25,7 @@ from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.printers.reports import PrinterReportStore
 from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool
+from tests.filament.test_capture_unknown import _untyped_report
 from tests.support.pg_waits import wait_for_blocked
 
 pytestmark = pytest.mark.requires_postgres
@@ -305,12 +306,68 @@ def test_two_links_to_one_tray_serialise(pg_pool: PgPool) -> None:
     assert placed is not None and placed["n"] == 1
 
 
-def test_an_unfilled_tray_refuses_the_link(pg_pool: PgPool) -> None:
+def test_another_trays_reading_refuses_the_link(pg_pool: PgPool) -> None:
     a, printer = _spool(pg_pool), _printer(pg_pool)
     with pytest.raises(TrayNotFilledError):
         FilamentInventory(pg_pool).link(
-            printer, 0, 1, a, SeenTray(ams_id=0, tray_id=1, material=""), actor="ann"
+            printer, 0, 1, a, SeenTray(ams_id=0, tray_id=2, material="PLA"), actor="ann"
         )
+
+
+#: #8661's untyped tray (`_untyped_report`): AMS 2's second slot, no type, no colour.
+UNTYPED = SeenTray(ams_id=2, tray_id=1, material="")
+
+
+def test_an_untyped_tray_takes_a_link(pg_pool: PgPool) -> None:
+    """#8668: the caller says the tray is filled (`api/tray_spools.py` reads capture's
+    loaded set). The spool takes the no-material fingerprint, as the unknown-tray resolve
+    gives it."""
+    a, printer = _spool(pg_pool), _printer(pg_pool)
+    FilamentInventory(pg_pool).link(printer, 2, 1, a, UNTYPED, actor="ann")
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT s.tray_fingerprint, l.ams_id, l.tray_id FROM filament_spools s"
+            " JOIN filament_locations l ON l.id = s.location_id WHERE s.id = %s",
+            (a,),
+        ).fetchone()
+    assert row is not None and (row["ams_id"], row["tray_id"]) == (2, 1)
+    assert row["tray_fingerprint"] == "|"
+
+
+def test_a_spool_in_an_untyped_tray_is_not_on_the_shelf(pg_pool: PgPool) -> None:
+    """#8668: a spool linked to an untyped tray is in it, on the printer asked about and on
+    another printer. The print mapping's trays (`seen_trays`) leave the untyped tray out,
+    so the printer's own stored report says it is held."""
+    inventory = FilamentInventory(pg_pool)
+    own, other = _printer(pg_pool), _printer(pg_pool)
+    mine, theirs, free = _spool(pg_pool), _spool(pg_pool), _spool(pg_pool)
+    with pg_pool.connection() as conn:
+        # `PrinterReportStore.put` stores a report only for a LAN printer.
+        conn.execute(
+            "UPDATE printers SET lan_host = '10.0.0.9' WHERE id = ANY(%s)", ([own, other],)
+        )
+    for printer, spool in ((own, mine), (other, theirs)):
+        PrinterReportStore(pg_pool).put(str(printer), _untyped_report(), datetime.now(UTC))
+        inventory.link(printer, 2, 1, spool, UNTYPED, actor="ann")
+    view = inventory.trays(own, [])
+    assert view.trays == []
+    assert [spool.id for spool in view.shelf] == [free]
+
+
+def test_a_spool_whose_tag_an_untyped_tray_reports_is_not_on_the_shelf(pg_pool: PgPool) -> None:
+    """#8669: another printer's untyped tray reports the tag of a bound spool. The tag
+    holds the tray, so the spool is not on the shelf."""
+    inventory = FilamentInventory(pg_pool)
+    own, other = _printer(pg_pool), _printer(pg_pool)
+    bound, free = _spool(pg_pool), _spool(pg_pool)
+    FilamentSpoolStore(pg_pool).bind_tag(bound, tray_uuid=UUID_A, kind="bambu_mifare", actor="ann")
+    with pg_pool.connection() as conn:
+        # `PrinterReportStore.put` stores a report only for a LAN printer.
+        conn.execute("UPDATE printers SET lan_host = '10.0.0.9' WHERE id = %s", (other,))
+    report = _untyped_report(tray_uuid=UUID_A)
+    PrinterReportStore(pg_pool).put(str(other), report, datetime.now(UTC))
+    view = inventory.trays(own, [])
+    assert [spool.id for spool in view.shelf] == [free]
 
 
 def test_an_unknown_spool_or_printer_is_a_lookup_error(pg_pool: PgPool) -> None:

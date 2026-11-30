@@ -23,6 +23,15 @@ the visitor's page asks `GET /api/store/v1/renders/{job_id}/estimate`
 (`backend/scadbuddy/orders/estimate.py:69-71`). Checkout charges that cached price as a
 `storefront` quote.
 
+A PayPal payment does not depend on its webhook alone (#8676). When PayPal sends the payer
+back to `/o?token=<PayPal order>`, the page posts the token to `POST /api/store/v1/pay/return`.
+The API reads that order at PayPal, records and captures an approval, and reads the capture
+back. The page then says "received" only from that answer
+(`backend/scadbuddy/payments/service.py` `settle_return`). The pay page does the same after
+its PayPal buttons approve. The captures' housekeeping sweep also reads the open requests'
+approvals with a backoff (`read_approvals`). Settings → Payments shows the webhook address
+ScadBuddy expects. It warns when PayPal holds another one for the stored webhook id.
+
 ```mermaid
 sequenceDiagram
     participant V as Visitor browser
@@ -41,6 +50,8 @@ sequenceDiagram
     V->>E: POST /pay/checkout
     E->>API: open provider page
     P->>API: POST /api/v1/payments/webhooks/{provider} (signed)
+    V->>E: POST /pay/return (back from PayPal)
+    E->>API: read the PayPal order, capture an approval
 ```
 
 ## Code

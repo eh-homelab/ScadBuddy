@@ -14,11 +14,18 @@ v1.21.4 carries an HLS session in the query key ``session`` when the client send
 binds the session to the client's IP (`internal/servers/hls/server.go`
 `findNonCDNSession`), and each request of one browser can reach another API pod, so the
 proxy names the viewer in ``X-Forwarded-For``, which the edge believes from the pod network
-(`hlsTrustedProxies`)."""
+(`hlsTrustedProxies`).
+
+The edge runs several pods (#8713), and a WHEP or HLS session lives on one of them. So every
+request of one printer goes to one edge pod, which every API pod picks alike with no shared
+state (`edge_order`, rendezvous hashing); the next pod in the printer's order takes over only
+when that one does not accept the connection. A WHEP session's URL names its pod
+(`e<index>-<session>`), so its PATCH and DELETE reach that pod after a failover too."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import logging
 import re
@@ -119,6 +126,9 @@ LIVE_PREFIX = "/api/v1/camera/live"
 HLS_NAME = re.compile(r"[A-Za-z0-9_-]{1,128}\.(?:m3u8|mp4|m4s)")
 #: A WHEP session: MediaMTX names it by a uuid.
 WHEP_SESSION = re.compile(r"[A-Za-z0-9-]{1,64}")
+#: A WHEP session as the browser has it: its edge pod's index, then MediaMTX's id. A uuid
+#: never matches the prefix (its first `-` is its 9th character).
+EDGE_SESSION = re.compile(rf"e([0-9]{{1,3}})-({WHEP_SESSION.pattern})")
 #: The query keys an HLS request passes to the edge: LL-HLS's blocking reload and skip, and
 #: MediaMTX's session and cookie check. A value of another shape is dropped.
 HLS_QUERY = ("_HLS_msn", "_HLS_part", "_HLS_skip", "session", "cookieCheck")
@@ -131,9 +141,13 @@ SDP = "application/sdp"
 SDP_FRAG = "application/trickle-ice-sdpfrag"
 #: A blocking playlist reload waits for its part, so an HLS read waits up to 20 s
 #: (LL-HLS stalls below 15 s). A WHEP offer of an idle path waits for the edge's
-#: on-demand pull, which MediaMTX gives 10 s (`sourceOnDemandStartTimeout`).
-HLS_TIMEOUT = httpx.Timeout(5.0, read=20.0)
-WHEP_TIMEOUT = httpx.Timeout(5.0, read=15.0)
+#: on-demand pull, which MediaMTX gives 10 s (`sourceOnDemandStartTimeout`). A connect inside
+#: the cluster takes milliseconds, so 2 s without one moves the request to the printer's next
+#: edge well inside the player's 6 s WebRTC wait (`LivePlayer.tsx` `WEBRTC_WAIT_MS`).
+HLS_TIMEOUT = httpx.Timeout(5.0, connect=2.0, read=20.0)
+WHEP_TIMEOUT = httpx.Timeout(5.0, connect=2.0, read=15.0)
+#: The failures of a request that never reached an edge, so another edge may take it.
+NOT_CONNECTED = (httpx.ConnectError, httpx.ConnectTimeout)
 #: The edge's answer headers a WHEP answer passes on; nothing else of the edge's does.
 WHEP_HEADERS = ("content-type", "etag", "link", "accept-patch")
 NO_STORE = {
@@ -170,18 +184,37 @@ def _not_found(detail: str) -> ApiError:
     return ApiError(status.HTTP_404_NOT_FOUND, detail, type_=NOT_RECORDED)
 
 
-def _edge(state: StateDep, *, hls: bool) -> tuple[str, httpx.BasicAuth]:
-    """The edge's base URL for WHEP or HLS, and its read user; 503 when unset."""
+def _edge(state: StateDep, *, hls: bool) -> tuple[tuple[str, ...], httpx.BasicAuth]:
+    """The edge pods' base URLs for WHEP or HLS, and the read user; 503 when unset."""
     settings = state.settings
-    base = settings.camera_edge_hls_url if hls else settings.camera_edge_whep_url
+    bases = settings.camera_edges(hls=hls)
     user, password = settings.camera_edge_read_user, settings.camera_edge_read_pass
-    if base is None or user is None or password is None:
+    if not bases or user is None or password is None:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "No live camera edge is set up.",
             type_=EDGE_UNSET,
         )
-    return base.rstrip("/"), httpx.BasicAuth(user, password.get_secret_value())
+    return bases, httpx.BasicAuth(user, password.get_secret_value())
+
+
+def edge_order(printer: str, count: int) -> list[int]:
+    """The edge pods in the order they serve ``printer``: the first one serves it, the next
+    one when that one does not connect. Rendezvous hashing (highest ``sha256`` of the printer
+    and the index), so every API pod orders alike, and a pod added or lost moves only the
+    printers it serves first."""
+    return sorted(
+        range(count),
+        key=lambda index: hashlib.sha256(f"{printer}\n{index}".encode()).digest(),
+        reverse=True,
+    )
+
+
+def _moved_on(printer: str, index: int, error: BaseException) -> None:
+    logger.info(
+        "a live camera edge did not connect; trying the printer's next one",
+        extra={"printer_id": printer, "edge": index, "error": type(error).__name__},
+    )
 
 
 async def _recorded(state: StateDep, printer_id: str) -> str:
@@ -283,23 +316,42 @@ async def _whep(
     content: bytes | None = None,
     headers: dict[str, str] | None = None,
 ) -> Response:
-    if session is not None and not WHEP_SESSION.fullmatch(session):
-        raise _not_found(f"no WHEP session {session}")
-    base, auth = _edge(state, hls=False)
+    pinned: int | None = None
+    if session is not None:
+        if tagged := EDGE_SESSION.fullmatch(session):
+            pinned, session = int(tagged.group(1)), tagged.group(2)
+        elif not WHEP_SESSION.fullmatch(session):
+            raise _not_found(f"no WHEP session {session}")
+    bases, auth = _edge(state, hls=False)
     printer = await _recorded(state, printer_id)
+    if pinned is not None and pinned >= len(bases):
+        raise _not_found(f"no WHEP session {session}")
+    # A tagged session lives on its pod only; an untagged one (made before #8713) and an
+    # offer follow the printer's order.
+    order = [pinned] if pinned is not None else edge_order(printer, len(bases))
     path = f"/{printer}/whep" + ("" if session is None else f"/{session}")
-    try:
-        async with _client(base, auth, WHEP_TIMEOUT) as http:
-            response = await http.request(method, path, content=content, headers=headers)
-    except httpx.HTTPError as error:
-        raise _unreachable(printer, error) from None
+    response: httpx.Response | None = None
+    error: BaseException | None = None
+    for index in order:
+        try:
+            async with _client(bases[index], auth, WHEP_TIMEOUT) as http:
+                response = await http.request(method, path, content=content, headers=headers)
+        except NOT_CONNECTED as failed:
+            error = failed
+            _moved_on(printer, index, failed)
+            continue
+        except httpx.HTTPError as failed:
+            raise _unreachable(printer, failed) from None
+        break
+    if response is None:
+        raise _unreachable(printer, error or RuntimeError("no edge")) from None
     await _check_refused(printer, response)
     passed = {k: v for k, v in response.headers.items() if k.lower() in WHEP_HEADERS}
     location = response.headers.get("location")
     if location is not None and (
         found := re.fullmatch(rf"/{printer}/whep/({WHEP_SESSION.pattern})", location)
     ):
-        passed["Location"] = f"{LIVE_PREFIX}/{printer}/whep/{found.group(1)}"
+        passed["Location"] = f"{LIVE_PREFIX}/{printer}/whep/e{index}-{found.group(1)}"
     return Response(
         response.content, status_code=response.status_code, headers={**passed, **NO_STORE}
     )
@@ -367,6 +419,39 @@ def _hls_location(location: str, printer: str) -> str | None:
     return None
 
 
+async def _open_hls(
+    stack: AsyncExitStack,
+    bases: tuple[str, ...],
+    auth: httpx.BasicAuth,
+    printer: str,
+    path: str,
+    params: dict[str, str],
+    headers: dict[str, str],
+) -> httpx.Response:
+    """The edge's answer to an HLS read, open in ``stack``: from the printer's edge, else its
+    next one (`edge_order`). A session of another pod there answers
+    `camera-live-session-ended`, and the player starts again at ``index.m3u8``."""
+    error: BaseException = RuntimeError("no live camera edge")
+    for index in edge_order(printer, len(bases)):
+        attempt = AsyncExitStack()
+        try:
+            http = await attempt.enter_async_context(_client(bases[index], auth, HLS_TIMEOUT))
+            response = await attempt.enter_async_context(
+                http.stream("GET", path, params=params, headers=headers)
+            )
+        except NOT_CONNECTED as failed:
+            await attempt.aclose()
+            error = failed
+            _moved_on(printer, index, failed)
+            continue
+        except BaseException:
+            await attempt.aclose()
+            raise
+        await stack.enter_async_context(attempt)
+        return response
+    raise error
+
+
 @router.get(
     f"{LIVE}/hls/{{name}}",
     tags=["camera"],
@@ -390,7 +475,7 @@ async def live_camera_hls(
 ) -> Response:
     if not HLS_NAME.fullmatch(name):
         raise _not_found(f"no live file {name}")
-    base, auth = _edge(state, hls=True)
+    bases, auth = _edge(state, hls=True)
     printer = await _recorded(state, printer_id)
     params: dict[str, str] = {}
     for key, value in request.query_params.multi_items():
@@ -398,9 +483,8 @@ async def live_camera_hls(
             params[key] = value
     stack = AsyncExitStack()
     try:
-        http = await stack.enter_async_context(_client(base, auth, HLS_TIMEOUT))
-        response = await stack.enter_async_context(
-            http.stream("GET", f"/{printer}/{name}", params=params, headers=_viewer(state, request))
+        response = await _open_hls(
+            stack, bases, auth, printer, f"/{printer}/{name}", params, _viewer(state, request)
         )
         await _check_refused(printer, response)
     except httpx.HTTPError as error:

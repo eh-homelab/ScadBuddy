@@ -67,6 +67,7 @@ export const PRINTERS_NOW: PrinterNow[] = [
       archive_id: 37,
       matched_by: 'queue_item',
       plate: 1,
+      sliced_library_file_id: null,
     },
     // #3742 — ScadBuddy's own picture of its job.
     picture: '/api/v1/outputs/luna-0001/thumbnail',
