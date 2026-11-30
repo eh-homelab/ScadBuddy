@@ -264,6 +264,30 @@ async def test_a_schema_ref_that_cannot_be_resolved_is_a_script_error(
     assert [(s.fn, s.status) for s in run.steps] == [("agent", "failed")]
 
 
+async def test_a_result_schema_with_a_pattern_is_refused_before_the_session_starts(
+    outward: Outward, sessions: tuple[Sessions, str]
+) -> None:
+    """#9049: 4,000 nested groups took `re` to its recursion limit in the metaschema's
+    `regex` format, and a pattern ran on the answer with no deadline. Now the call is
+    refused before the metaschema check, and no session starts."""
+    served, queue = sessions
+    deep = "(" * 4000 + ")" * 4000
+    schema = {"type": "object", "properties": {"w": {"type": "string", "pattern": deep}}}
+    run_id = await outward.run(
+        script(
+            "try:",
+            f"    await agent('Size the door', [], {schema!r})",
+            "except Exception as e:",
+            "    return str(e)",
+        ),
+        tools_queue=queue,
+    )
+    run = await outward.finished(run_id)
+    assert "result_schema cannot use pattern" in (run.result or "")
+    assert run.steps == []
+    assert served.calls == []
+
+
 IMAGE = {"name": "b" * 64 + ".png", "mediaType": "image/png", "bytes": 68}
 
 
