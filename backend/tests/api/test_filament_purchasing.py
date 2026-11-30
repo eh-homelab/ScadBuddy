@@ -972,6 +972,7 @@ def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
         done(200, {"removed": 2}),
     ]
     type_id = added["type_id"]
+    go.reads["/shopping-list"] = (200, {"items": [added]})
 
     made = client.post(
         f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3}, headers=press()
@@ -1004,15 +1005,19 @@ def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
         "inventory.ShoppingRemove",
         {"shopping_id": added["id"]},
     )
-    assert clear.arg["body"] == {"purchased_only": True, "kind_id": "filament"}
+    assert clear.arg["body"] == {"purchased_only": True, "spool_types_only": True}
 
 
 def test_a_missing_shopping_row_or_type_passes_gos_code(client: TestClient, go: Go) -> None:
+    listed = answer("ShoppingAdd")
+    go.reads["/shopping-list"] = (200, {"items": [listed]})
     go.temporal.answers += [
         refusal(404, "shopping_item_not_found"),
         refusal(422, "bad_shopping_ref"),
     ]
-    missing = client.patch(f"{URL}/shopping-list/{MISSING}", json={"note": "x"}, headers=press())
+    missing = client.patch(
+        f"{URL}/shopping-list/{listed['id']}", json={"note": "x"}, headers=press()
+    )
     no_type = client.post(f"{URL}/shopping-list", json={"type_id": MISSING}, headers=press())
     assert (missing.status_code, missing.json()["code"]) == (404, "shopping_item_not_found")
     assert (no_type.status_code, no_type.json()["code"]) == (422, "bad_shopping_ref")
@@ -1034,10 +1039,27 @@ def test_the_inventory_list_is_every_items(client: TestClient, go: Go) -> None:
     assert clear.arg["body"] == {"purchased_only": False}
 
 
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_the_filament_list_changes_only_the_rows_it_shows(
+    client: TestClient, go: Go, method: str
+) -> None:
+    listed = answer("ShoppingList")
+    bolt = {**listed["items"][0], "id": str(uuid4()), "item_id": str(uuid4()), "type_id": None}
+    go.reads["/shopping-list"] = (200, {"items": [*listed["items"], bolt]})
+
+    for row_id in (bolt["id"], str(uuid4())):
+        refused = client.request(
+            method, f"{URL}/shopping-list/{row_id}", json={"note": "x"}, headers=press()
+        )
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["code"] == "shopping_item_not_found"
+    assert go.temporal.starts == []
+
+
 # -- purchasing metrics and the cost per kg (Go's, K3 layer 7) -----------------------------
 
 
-def _series(type_id: str | None, uom: str, *points: tuple[str, str | None]) -> dict[str, Any]:
+def _series(type_id: str | None, uom: str, *points: tuple[str, str, str | None]) -> dict[str, Any]:
     return {
         "item_id": type_id or str(uuid4()),
         "item_name": "PLA-WHT" if type_id else "M3 bolt",
@@ -1049,7 +1071,8 @@ def _series(type_id: str | None, uom: str, *points: tuple[str, str | None]) -> d
         "currency": "USD",
         "pack_uom": uom,
         "points": [
-            {"on_date": on, "price_per_unit": "1.0000", "price_per_kg": kg} for on, kg in points
+            {"on_date": on, "created_at": at, "price_per_unit": "1.0000", "price_per_kg": kg}
+            for on, at, kg in points
         ],
     }
 
@@ -1061,9 +1084,14 @@ def test_the_filament_metrics_keep_their_contract(client: TestClient, go: Go) ->
         200,
         {
             "prices": [
-                _series(None, "each", ("2026-11-01", None)),
-                _series(type_id, "each", ("2026-11-03", "21.0000")),
-                _series(type_id, "spool", ("2026-11-02", "20.0000")),
+                _series(None, "each", ("2026-11-01", "2026-11-01T09:00:00Z", None)),
+                _series(
+                    type_id,
+                    "each",
+                    ("2026-11-02", "2026-11-02T10:00:00Z", "22.0000"),
+                    ("2026-11-03", "2026-11-03T09:00:00Z", "21.0000"),
+                ),
+                _series(type_id, "spool", ("2026-11-02", "2026-11-02T09:00:00Z", "20.0000")),
             ],
             "spend": spend,
             "spend_by_kind": [],
@@ -1077,7 +1105,8 @@ def test_the_filament_metrics_keep_their_contract(client: TestClient, go: Go) ->
         "since": "2026-11-01",
         "until": datetime.now(UTC).date().isoformat(),
     }
-    # The hardware series is not a filament one; the type's two units are one series.
+    # The hardware series is not a filament one; the type's two units are one series, its
+    # points on one day in the order they were written.
     assert found.json() == {
         "prices": [
             {
@@ -1088,6 +1117,7 @@ def test_the_filament_metrics_keep_their_contract(client: TestClient, go: Go) ->
                 "currency": "USD",
                 "points": [
                     {"on_date": "2026-11-02", "price_per_kg": "20.0000"},
+                    {"on_date": "2026-11-02", "price_per_kg": "22.0000"},
                     {"on_date": "2026-11-03", "price_per_kg": "21.0000"},
                 ],
             }
@@ -1154,6 +1184,18 @@ def test_a_bad_cost_query_is_refused_before_go(
     found = client.get(f"{URL}/cost-per-kg", params=params)
     assert found.status_code == 422, found.text
     assert go.seen == []
+
+
+def test_a_cost_in_exponent_form_reaches_go_as_a_plain_decimal(client: TestClient, go: Go) -> None:
+    go.reads["/cost-per-unit"] = (200, answer("CostPerUnit"))
+    found = client.get(f"{URL}/cost-per-kg", params={"price": "1e2", "net_weight_g": 1000})
+    generic = client.get(
+        "/api/v1/inventory/cost-per-unit", params={"price": "1e2", "pack_size": "1e3"}
+    )
+    assert found.status_code == 200, found.text
+    assert generic.status_code == 200, generic.text
+    assert (go.seen[0].url.params["price"], go.seen[1].url.params["price"]) == ("100", "100")
+    assert go.seen[1].url.params["pack_size"] == "1000"
 
 
 def test_a_cost_too_high_is_gos_refusal(client: TestClient, go: Go) -> None:

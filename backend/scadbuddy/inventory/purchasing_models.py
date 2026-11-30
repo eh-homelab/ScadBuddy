@@ -457,6 +457,8 @@ class InventoryPricePoint(BaseModel):
     item (its spool type's label weight)."""
 
     on_date: date
+    #: When the point was written: the order of points on one day.
+    created_at: datetime
     price_per_unit: Decimal
     price_per_kg: Decimal | None
 

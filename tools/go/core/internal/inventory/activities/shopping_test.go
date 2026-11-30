@@ -198,6 +198,23 @@ func TestRemoveAndClear(t *testing.T) {
 	}
 }
 
+// spool_types_only clears what the filament list shows: free text and the rows of an item
+// with a spool type, not a filament item that has none.
+func TestASpoolTypeClearKeepsAFilamentItemWithNoType(t *testing.T) {
+	f := newFixture(t)
+	shopText(f, "A")
+	shop(f, map[string]any{"item_id": spoolType(f, "PLA-RED", "Red", 1000)})
+	looseItem := id(f.call("inventory.ItemCreate", 201, nil, map[string]any{"kind_id": "filament", "name": "Loose filament",
+		"properties": map[string]any{"rgba": "FF0000FF", "diameter_mm": 1.75}}))
+	loose := shop(f, map[string]any{"item_id": looseItem})
+	if got := f.call("inventory.ShoppingClear", 200, nil, map[string]any{"spool_types_only": true}); got["removed"] != float64(2) {
+		t.Fatalf("%v", got)
+	}
+	if got := shopping(f, ""); len(got) != 1 || id(got[0]) != id(loose) {
+		t.Fatalf("%v", got)
+	}
+}
+
 // lowBolt is a lot item with shopping_auto_add, low_stock 5, and 10 on hand.
 func lowBolt(f *fixture) string {
 	f.t.Helper()

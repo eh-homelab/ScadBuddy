@@ -41,6 +41,7 @@ from scadbuddy.api.filament_purchasing import (
 from scadbuddy.api.inventory import _UNAVAILABLE, IdempotencyKey, codes, forward, write_codes
 from scadbuddy.auth.component import CallerDep
 from scadbuddy.filament import purchasing_models as pm
+from scadbuddy.filament.purchasing_projection import plain
 from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.inventory.models import OfferPricePoint
 from scadbuddy.inventory.purchasing_models import (
@@ -767,6 +768,6 @@ async def get_inventory_cost_per_unit(
     store: SettingsStoreDep, inventory: InventoryDep, query: Annotated[CostPerUnitQuery, Query()]
 ) -> CostPerUnit:
     currency = await shop_currency(store)
-    sent = {k: str(v) for k, v in query.model_dump().items()}
+    sent = {k: plain(v) for k, v in query.model_dump().items()}
     found = await inventory.core.read("/cost-per-unit", params={**sent, "currency": currency})
     return CostPerUnit.model_validate(found)

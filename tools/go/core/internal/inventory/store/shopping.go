@@ -24,6 +24,9 @@ const (
 	shoppingNoteMax = 2000
 	shoppingQtyMax  = 1000
 	// shoppingLock is the prefix of the transaction lock that one item's auto-add holds.
+	// shoppingLock is the auto-add's lock of one item. Python's filament/shopping.py
+	// add_for_empty_on takes the same key (_ITEM_LOCK) for a spool type's item, so the two
+	// never add two rows for one item.
 	shoppingLock = "scadbuddy:inventory:shopping_auto:"
 )
 
@@ -292,9 +295,10 @@ func RemoveShopping(ctx context.Context, tx pgx.Tx, id string) (wire.ShoppingIte
 }
 
 // ClearShopping is ShoppingClear: every row, or the purchased ones only. With a kind, only
-// the free text rows and the rows of an item of that kind or a kind under it: the rows that
-// kind's own list shows (the /filament/shopping-list projection clears the filament ones).
-func ClearShopping(ctx context.Context, tx pgx.Tx, purchasedOnly bool, kind string) (wire.ShoppingCleared, error) {
+// the free text rows and the rows of an item of that kind or a kind under it. With
+// spoolTypesOnly, only the free text rows and the rows of an item with a spool type: the rows
+// the /filament/shopping-list projection shows (purchasing_projection.py is_filament_row).
+func ClearShopping(ctx context.Context, tx pgx.Tx, purchasedOnly bool, kind string, spoolTypesOnly bool) (wire.ShoppingCleared, error) {
 	where, args := []string{"true"}, []any{}
 	if purchasedOnly {
 		where = append(where, `status = 'purchased'`)
@@ -305,6 +309,9 @@ func ClearShopping(ctx context.Context, tx pgx.Tx, purchasedOnly bool, kind stri
 			WITH RECURSIVE down (id, depth) AS (SELECT id, 0 FROM item_kinds WHERE id = $1
 			UNION ALL SELECT k.id, down.depth + 1 FROM item_kinds k JOIN down ON k.parent_id = down.id WHERE down.depth < 100)
 			SELECT id FROM down)))`)
+	}
+	if spoolTypesOnly {
+		where = append(where, `(item_id IS NULL OR item_id IN (SELECT item_id FROM filament_spool_types))`)
 	}
 	tag, err := tx.Exec(ctx, `DELETE FROM shopping_items WHERE `+strings.Join(where, " AND "), args...)
 	return wire.ShoppingCleared{Removed: int(tag.RowsAffected())}, err
