@@ -548,3 +548,86 @@ func TestEventDataTooLarge(t *testing.T) {
 		{"kind":"tag_found","data":`+big+`}]}`), 422)
 	expect(t, h.count(`SELECT count(*) FROM events WHERE kind LIKE 'device.%' AND kind <> 'device.call_requested'`), 0)
 }
+
+// The caller cancels its open call (#9097): the call ends cancelled, the device's topic gets
+// device.call_failed so the app closes its call screen, and a late result is refused. A second
+// cancel answers the ended call as it is.
+func TestCancelEndsTheCallForItsCaller(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	sock := h.pods[0].device(d)
+	call := h.start(me, d, `{"method":"nfc.read","timeout_s":60}`)
+	requestedOn(t, sock, call)
+	cancel := func(who string) answer { return h.do("POST", "/api/v1/devices/calls/"+call+"/cancel", who, "") }
+	// Another person, or the assistant, did not make the call: it is not there for them.
+	expectStatus(t, cancel(h.person("user:i#you")), 404)
+	expectStatus(t, cancel(h.assistant("user:i#me")), 404)
+	expect(t, h.count(`SELECT count(*) FROM device_calls WHERE outcome IS NULL`), 1)
+
+	got := cancel(me)
+	expectStatus(t, got, 200)
+	expect(t, outcome(got), any("cancelled"))
+	f := sock.frame()
+	expect(t, f["kind"], any("device.call_failed"))
+	data := f["data"].(map[string]any)
+	expect(t, data["call"], any(call))
+	expect(t, data["outcome"], any("cancelled"))
+	expect(t, data["error"], any("the caller cancelled the call"))
+	expect(t, kinds(got)[len(kinds(got))-1], "device.call_failed")
+	expectStatus(t, h.post(d, call, "result", `{"outcome":"error"}`), 409)
+
+	again := cancel(me)
+	expectStatus(t, again, 200)
+	expect(t, outcome(again), any("cancelled"))
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_failed' AND payload ->> 'call' = $1`, call), 1)
+}
+
+// A call that ended before the cancel keeps its outcome; one past its deadline ends as the
+// deadline says, not cancelled.
+func TestCancelLeavesAnEndedCall(t *testing.T) {
+	h := newHarness(t, auth.Off)
+	d := h.pair("")
+	done := h.start("", d, `{"method":"nfc.read"}`)
+	expectStatus(t, h.post(d, done, "result", `{"outcome":"error"}`), 204)
+	got := h.do("POST", "/api/v1/devices/calls/"+done+"/cancel", "", "")
+	expectStatus(t, got, 200)
+	expect(t, outcome(got), any("error"))
+
+	late := h.start("", d, `{"method":"nfc.read","timeout_s":5}`)
+	h.clock.add(6 * time.Second)
+	got = h.do("POST", "/api/v1/devices/calls/"+late+"/cancel", "", "")
+	expectStatus(t, got, 200)
+	expect(t, outcome(got), any("timeout"))
+	expectStatus(t, h.do("POST", "/api/v1/devices/calls/00000000-0000-4000-8000-000000000000/cancel", "", ""), 404)
+}
+
+// An assistant cancels the nfc.write it made while the call waits for its approval: the
+// approval leaves the pending actions, and nothing is sent. A delegate service names the
+// person it made the call for, as in the confirm.
+func TestCancelTakesTheApprovalAway(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	me := h.person("user:i#me")
+	d := h.pair(me)
+	bot := h.assistant("user:i#me")
+	got := h.do("POST", "/api/v1/devices/"+d.id+"/calls", bot,
+		`{"method":"nfc.write","args":{"records":[{"recordType":"text","text":"PLA"}]}}`)
+	expectStatus(t, got, 202)
+	call := got.body["call_id"].(string)
+	// The person did not make it: the assistant did, for them.
+	expectStatus(t, h.do("POST", "/api/v1/devices/calls/"+call+"/cancel", me, ""), 404)
+	c := h.do("POST", "/api/v1/devices/calls/"+call+"/cancel", bot, "")
+	expectStatus(t, c, 200)
+	expect(t, outcome(c), any("cancelled"))
+	expect(t, h.count(`SELECT count(*) FROM ai_approvals WHERE decision = 'cancelled' AND decided_at IS NOT NULL`), 1)
+	expect(t, h.count(`SELECT count(*) FROM events WHERE kind = 'device.call_requested' AND payload ->> 'call' = $1`, call), 0)
+
+	agent := h.service("agent", "api")
+	got = h.do("POST", "/api/v1/devices/"+d.id+"/calls", agent, `{"method":"nfc.read","on_behalf_of":"user:i#me"}`)
+	expectStatus(t, got, 202)
+	byAgent := got.body["call_id"].(string)
+	expectStatus(t, h.do("POST", "/api/v1/devices/calls/"+byAgent+"/cancel", agent, `{"on_behalf_of":"user:i#you"}`), 404)
+	c = h.do("POST", "/api/v1/devices/calls/"+byAgent+"/cancel", agent, `{"on_behalf_of":"user:i#me"}`)
+	expectStatus(t, c, 200)
+	expect(t, outcome(c), any("cancelled"))
+}
