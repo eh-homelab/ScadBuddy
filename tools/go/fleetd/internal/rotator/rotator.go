@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
@@ -77,8 +78,9 @@ type Options struct {
 	// Events are still sent, and a lease an earlier run holds is still written back and
 	// renewed.
 	NoRotate bool
-	// CaptureLogins is core's setting fleet_capture_logins, read at start (#9063): a dir's login
-	// that is not in the pool is sent to core, bound to this machine, and then adopted.
+	// CaptureLogins is core's setting fleet_capture_logins (#9063): a dir's login that is not in
+	// the pool is sent to core, bound to this machine, and then adopted. SetCaptureLogins changes
+	// it while the rotator runs.
 	CaptureLogins bool
 	// Hostname names a captured login: "<display name or email> on <hostname>".
 	Hostname string
@@ -142,6 +144,14 @@ type Rotator struct {
 	// captureOff: core refused a capture (409 capture-off, or no such route); none is sent again
 	// this run.
 	captureOff bool
+	// captureOn is Options.CaptureLogins, then each SetCaptureLogins.
+	captureOn atomic.Bool
+}
+
+// SetCaptureLogins turns the login capture on or off. It is safe to call from any goroutine,
+// also while Run runs.
+func (r *Rotator) SetCaptureLogins(on bool) {
+	r.captureOn.Store(on)
 }
 
 // New loads each config dir's state.
@@ -153,6 +163,7 @@ func New(o Options) (*Rotator, error) {
 		return nil, err
 	}
 	r := &Rotator{o: o}
+	r.captureOn.Store(o.CaptureLogins)
 	for _, p := range o.ConfigDirs {
 		d := &dir{path: p, statePath: statePath(o.StateDir, p), pendingPath: pendingPath(o.StateDir, p),
 			homeJSON: filepath.Join(p, ".claude.json"), tails: map[string]*tailOf{}, logged: map[string]bool{},

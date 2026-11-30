@@ -11,6 +11,8 @@ import { HandWay } from '../IdentifySpool'
  * than `quantity` can be ticked. A spool with a cost says the line's cost replaces it (#6700).
  * A used-up (archived) spool is marked so (#6707): it takes the line's cost and stays archived.
  * #8756: the list is the shared "Pick by hand" list (`HandWay`) in a dialog, in its multi-select mode.
+ * When a ticked spool is used up, the list opens with "Show archived" on, so each tick that counts
+ * toward the quantity is visible.
  */
 export function SpoolMatchPicker({
   line,
@@ -35,6 +37,7 @@ export function SpoolMatchPicker({
   const narrow = useMemo(() => (spool: Spool) => ids.has(spool.id), [ids])
   // A ticked id that is no longer a candidate is dropped.
   const selected = useMemo(() => value.filter((id) => ids.has(id)), [value, ids])
+  const tickedArchived = candidates.some((spool) => selected.includes(spool.id) && spool.archived_at)
   const notes = candidates.filter((spool) => selected.includes(spool.id) && (spool.archived_at || spool.cost_per_kg !== null))
   return (
     <>
@@ -49,7 +52,7 @@ export function SpoolMatchPicker({
               Tick the spools this line fills in, up to {quantity}. Each takes the line&apos;s cost and type. A used-up spool takes the cost only and stays archived. The line makes the rest new.
             </DialogDescription>
           </DialogHeader>
-          <HandWay narrow={narrow} allowArchived multiple={{ selected, max: quantity, onChange: (next) => onChange(next.filter((id) => ids.has(id))) }} />
+          <HandWay narrow={narrow} allowArchived archivedAtStart={tickedArchived} multiple={{ selected, max: quantity, onChange: (next) => onChange(next.filter((id) => ids.has(id))) }} />
           {notes.length > 0 && (
             <ul className="flex flex-col gap-0.5 text-[12px] text-muted-foreground">
               {notes.map((spool) => (

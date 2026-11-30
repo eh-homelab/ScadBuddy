@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -138,6 +139,139 @@ func TestAKeptCaptureIsNotSentAgain(t *testing.T) {
 	}
 	if st := e.state0(); st.Lease != nil {
 		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// Core's final refusal of the dir's login (a 400 for an email it refuses) is sent once: the dir's
+// login is not sent again at the next due adoption.
+func TestARefusedCaptureIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{status: 400})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	for range 3 {
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if n := strings.Count(e.logs.String(), "core refuses the config dir's login"); n != 1 {
+		t.Fatalf("logged the refusal %d times:\n%s", n, e.logs.String())
+	}
+	if st := e.state0(); st.Lease != nil {
+		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// Core's 422 expires-too-late is logged as what it is, never as a newer login core holds, and
+// the dir's login is not sent again.
+func TestAnExpiresTooLateCaptureIsNamedAndNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{422, "expires-too-late"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if n := strings.Count(e.logs.String(), "422 expires-too-late"); n != 1 {
+		t.Fatalf("logged expires-too-late %d times:\n%s", n, e.logs.String())
+	}
+	if strings.Contains(e.logs.String(), "holds a newer login") {
+		t.Fatalf("logged expires-too-late as a newer login:\n%s", e.logs.String())
+	}
+}
+
+// A transient failure (a 503) is not a refusal: the dir's login is sent again at the next due
+// adoption.
+func TestATransientCaptureFailureIsSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{status: 503})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 2 {
+		t.Fatalf("%d captures, want 2", n)
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "captured" {
+		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// A 401 or 403 refuses fleetd's token, not the dir's login: the login is sent again at the next
+// due adoption, and the log names the token.
+func TestACaptureRefusedForTheTokenIsSentAgain(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			e := newEnv(t, false)
+			e.personDir("acct-z")
+			e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+			e.core.queue("POST /machines/"+machineID+"/logins", answer{status: status})
+			r := e.rotator()
+			r.Step(context.Background(), e.rows())
+			e.clock.add(NoRecoveryWait)
+			r.Step(context.Background(), e.rows())
+			if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 2 {
+				t.Fatalf("%d captures, want 2", n)
+			}
+			if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "captured" {
+				t.Fatalf("state %+v", st.Lease)
+			}
+			logs := e.logs.String()
+			if !strings.Contains(logs, "core refuses fleetd's token on the capture call") {
+				t.Fatalf("no log line names the token:\n%s", logs)
+			}
+			if strings.Contains(logs, "core refuses the config dir's login") {
+				t.Fatalf("logged the token's refusal as the login's:\n%s", logs)
+			}
+		})
+	}
+}
+
+// A 403 machine-bound is about the login, not fleetd's token: it is a final refusal and the
+// dir's login is not sent again.
+func TestAMachineBoundCaptureIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{403, "machine-bound"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	for range 3 {
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if strings.Contains(e.logs.String(), "core refuses fleetd's token") {
+		t.Fatalf("logged a login's refusal as the token's:\n%s", e.logs.String())
+	}
+}
+
+// Capture starts off when core's setting has not read yet: SetCaptureLogins turns it on while
+// the rotator runs, and the next due adoption captures.
+func TestSetCaptureLoginsTurnsCaptureOn(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.Hostname = "devbox"
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases"})
+	r.SetCaptureLogins(true)
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1: %v", n, e.core.keys())
 	}
 }
 

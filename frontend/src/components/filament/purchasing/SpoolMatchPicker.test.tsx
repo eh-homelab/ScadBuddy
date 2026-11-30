@@ -89,6 +89,21 @@ describe('the spools a line may fill (#6707)', () => {
     }
   })
 
+  it('shows a ticked used-up spool when the quantity is reached', async () => {
+    const { dialog, list } = await show({ candidates: [open, spent], quantity: 1, start: [spent.id], onChange: vi.fn() })
+    expect(within(dialog).getByRole('switch', { name: 'Show archived' })).toBeChecked()
+    expect(await within(list).findByRole('checkbox', { name: /S-19\b/ })).toBeChecked()
+    expect(within(list).getByRole('checkbox', { name: /S-1\b/ })).toBeDisabled()
+  })
+
+  it('keeps Show archived off when every ticked spool is open', async () => {
+    const { dialog, list } = await show({ candidates: [open, spent], quantity: 1, start: [open.id], onChange: vi.fn() })
+    expect(within(dialog).getByRole('switch', { name: 'Show archived' })).not.toBeChecked()
+    // The open spool's row is drawn first, so the used-up spool's absence is checked on a filled list.
+    expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeChecked()
+    expect(within(list).queryByRole('checkbox', { name: /S-19\b/ })).toBeNull()
+  })
+
   it('counts only the candidates in the trigger', () => {
     renderPage(<Held candidates={[open]} quantity={2} start={['gone', open.id]} onChange={vi.fn()} />)
     expect(screen.getByRole('button', { name: 'Fills existing spools, line 1' })).toHaveTextContent('Fills existing spools (1)')

@@ -321,25 +321,29 @@ function searchText(spool: Spool): string {
  * or a Palette (`identify/SpoolPalette`, which puts the focus in the search box). The style is the
  * remembered `spool_picker` choice (`useSpoolPickerChoice`), shared by every picker on the page.
  * A tick list offers List and Tiles, and shows a remembered Palette as the List.
+ *
+ * `archivedAtStart` turns "Show archived" on when the list opens (with `allowArchived`).
  */
 export function HandWay({
   onIdentified,
   initialSearch = '',
   fromScan = false,
   allowArchived = false,
+  archivedAtStart = false,
   narrow,
   multiple,
 }: {
   initialSearch?: string
   fromScan?: boolean
   allowArchived?: boolean
+  archivedAtStart?: boolean
   narrow?: (spool: Spool) => boolean
 } & (
   | { onIdentified: OnIdentified; multiple?: undefined }
   | { onIdentified?: OnIdentified; multiple: { selected: readonly string[]; max: number; onChange: (next: string[]) => void } }
 )) {
   const ticks = multiple !== undefined
-  const [showArchived, setShowArchived] = useState(false)
+  const [showArchived, setShowArchived] = useState(allowArchived && archivedAtStart)
   const [loaded, setSpools] = useState<Spool[] | null>(null)
   /** The spools the list may show: the caller's `narrow` of what was read. */
   const spools = useMemo(() => (loaded && narrow ? loaded.filter(narrow) : loaded), [loaded, narrow])

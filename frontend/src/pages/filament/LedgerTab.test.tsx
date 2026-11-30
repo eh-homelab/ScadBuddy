@@ -165,6 +165,13 @@ describe('the Ledger tab', () => {
     expect(screen.getByRole('button', { name: 'Spool: Any spool' })).toBeInTheDocument()
   })
 
+  it('Clear spool puts the focus on the Spool button', async () => {
+    const { user } = renderPage(page(), { route: '/filament/ledger?spool=4' })
+    await ledger()
+    await user.click(await screen.findByRole('button', { name: 'Clear spool' }))
+    expect(screen.getByRole('button', { name: 'Spool: Any spool' })).toHaveFocus()
+  })
+
   it('picks an archived spool with Show archived', async () => {
     const { user } = renderPage(page())
     await ledger()

@@ -498,8 +498,9 @@ machine leases, writes back, records and rotates only for its own machines:
   the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
   one per (machine, account). A second capture of the account on that machine seals its login
   over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
-  24 hours on), answered `outcome: "updated"`; otherwise it changes nothing and is answered the
-  stored row, `outcome: "kept"`. A first capture is `outcome: "created"`, and so is one after a
+  24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
+  the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A
+  row a person disabled takes no new login: 409 `login-disabled`. A first capture is `outcome: "created"`, and so is one after a
   person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
   secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
