@@ -2,7 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes, useLocation } from 'react-router'
 import { HttpResponse, http } from 'msw'
 import { useState } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { spoolId, T } from '../../mocks/features/filament/seed'
@@ -281,6 +281,54 @@ describe('the scan button on the search box (#9030)', () => {
     await waitFor(() => expect(nfc!.scanning).toBe(true))
     nfc.tap({ serialNumber: SPOOL_3_TAG, records: [] })
     await waitFor(() => expect(box()).toHaveValue('#3'))
+  })
+
+  describe("in the ScadBuddy app, a Bambu tag's MIFARE blocks", () => {
+    let bodies: Record<string, unknown>[]
+    const listen = async ({ request }: { request: Request }) => {
+      if (new URL(request.url).pathname === '/api/v1/filament/tags/reads') bodies.push((await request.clone().json()) as Record<string, unknown>)
+    }
+    const BLOCKS = { uid: '1A2B3C4D', blocks: [{ index: 1, dataHex: '4131372d503100004746413137000000' }] }
+    beforeEach(() => {
+      bodies = []
+      server.events.on('request:start', listen)
+    })
+    afterEach(() => {
+      server.events.removeListener('request:start', listen)
+      delete window.ScadBuddyNfc
+    })
+
+    it('go with the tap, and a tag the app read whole has no unseen side', async () => {
+      nfc = installNdefStub()
+      window.ScadBuddyNfc = { native: true, lastMifare: BLOCKS }
+      const { user } = show()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc!.scanning).toBe(true))
+      nfc.tap({ serialNumber: '1a:2b:3c:4d', records: [] })
+      expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+      expect(bodies).toEqual([{ uid: '1A2B3C4D', tag_type: 'mifare_classic', mifare_blocks: [{ index: 1, data_hex: '4131372d503100004746413137000000' }], records: [] }])
+      expect(screen.queryByText(/This side of the Bambu tag/)).toBeNull()
+    })
+
+    it('fall back to the plain read when the server cannot decode them', async () => {
+      server.use(
+        http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+          const body = (await request.clone().json()) as { mifare_blocks?: unknown }
+          if (body.mifare_blocks) return HttpResponse.json({ title: 'Unprocessable', status: 422, detail: 'unreadable', code: 'mifare_unreadable' }, { status: 422 })
+          return undefined
+        }),
+      )
+      nfc = installNdefStub()
+      window.ScadBuddyNfc = { native: true, lastMifare: BLOCKS }
+      const { user } = show()
+      await user.click(screen.getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc!.scanning).toBe(true))
+      nfc.tap({ serialNumber: '1a:2b:3c:4d', records: [] })
+      expect(await screen.findByText(/This side of the Bambu tag is on no spool yet/)).toBeInTheDocument()
+      expect(bodies).toHaveLength(2)
+      expect(bodies[1]).toEqual({ uid: '1a:2b:3c:4d', tag_type: null, records: [] })
+      expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
+    })
   })
 
   it('offers a new spool for an unknown tag, then searches for it', async () => {

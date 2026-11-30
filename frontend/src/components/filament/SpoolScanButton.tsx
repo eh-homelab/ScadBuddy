@@ -1,22 +1,22 @@
 import { XIcon } from 'lucide-react'
 import { useRef, useState, type ReactNode } from 'react'
-import { postTagRead, type NdefRecord, type Spool, type TagReadResult } from '../../api/filament'
+import type { NdefRecord, Spool, TagReadResult } from '../../api/filament'
 import type { Reading } from '../../lib/webNfc'
 import { ScanButton } from '../flows/widgets/ScanButton'
 import { reasonOf } from './identify/reason'
+import { bambuSide, postTap } from './identify/tapRead'
 import { UnknownTag } from './identify/UnknownTag'
 import { usable } from './identify/usable'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-/** A 4-byte UID with no NDEF records, as a Bambu tag's side gives: a browser reads no more of it. */
-const bambuSide = (uid: string, records: NdefRecord[]) => records.length === 0 && uid.replace(/[^0-9a-f]/gi, '').length === 8
-
 /**
  * #9030 — a search or code box (`children`) with the shared Scan button (`ScanButton`). A read
  * of a label, a barcode or a tag's code goes to `onRead` as its text. A tag that holds no code
- * is looked up (`POST /filament/tags/reads`): a tag on a spool goes to `onSpool`, and a tag no
- * spool holds offers a new spool (`UnknownTag`), as `IdentifySpool` does. The newest read wins.
+ * is looked up (`POST /filament/tags/reads`) through `postTap`: in the ScadBuddy app the tap's
+ * MIFARE blocks go first, and the plain read follows when the server cannot decode them. A tag
+ * on a spool goes to `onSpool`. A tag no spool holds offers a new spool (`UnknownTag`), as
+ * `IdentifySpool` does. The newest read wins.
  */
 export function SpoolScanButton({
   onRead,
@@ -46,8 +46,9 @@ export function SpoolScanButton({
   async function tagRead({ uid, records }: Reading) {
     const mine = newRead()
     let result: TagReadResult
+    let blocks: boolean
     try {
-      result = await postTagRead({ uid: uid || null, tag_type: null, records })
+      ;({ result, blocks } = await postTap(uid, records))
     } catch (cause) {
       if (mine === reads.current) setSaid(`ScadBuddy could not look up the tag: ${reasonOf(cause, 'try the tag again')}.`)
       return
@@ -58,8 +59,8 @@ export function SpoolScanButton({
       return typeof found === 'string' ? setSaid(found) : onSpool(found)
     }
     if (result.next === 'open_code' && result.resolved) return onRead(result.resolved.code)
-    // Without the app, one side of a Bambu tag is a bare UID: making a spool for it could duplicate one.
-    if (result.next === 'bind_or_create' && bambuSide(uid, records)) return setSaid('This side of the Bambu tag is on no spool yet. Tap the other side, or scan the label.')
+    // Without the app's blocks, one side of a Bambu tag is a bare UID: making a spool for it could duplicate one.
+    if (result.next === 'bind_or_create' && !blocks && bambuSide(uid, records)) return setSaid('This side of the Bambu tag is on no spool yet. Tap the other side, or scan the label.')
     if (result.next === 'bind_or_create') return setUnknown({ key: mine, uid, records, result })
     setSaid('This tag has no serial number. Scan the label, or type the code.')
   }
