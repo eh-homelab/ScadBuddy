@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { SpoolHistory } from '../../api/filament'
 import { when } from './formClasses'
-import { useMoney } from './purchasing/useMoney'
+import { useMoney } from '../inventory/purchasing/useMoney'
 
 const grams = (value: number) => `${Number(value.toFixed(1))} g`
 const metres = (value: number) => `${Number(value.toFixed(1))} m`

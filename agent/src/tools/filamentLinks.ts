@@ -7,6 +7,8 @@ import type { Tool } from './registry.js'
 // `test-fixtures/filament/ui-paths.json` holds the vectors both are tested against.
 
 const BASE = '/filament'
+/** #9006 K3: the purchasing pages are Inventory's, for every item (R-K3-6). */
+const PURCHASING = '/inventory'
 const at = (list: string, id: string) => `${list}/${encodeURIComponent(id)}`
 const query = (path: string, params: Record<string, string>) => `${path}?${new URLSearchParams(params).toString()}`
 const anchored = (path: string, anchor: string) => `${path}#${encodeURIComponent(anchor)}`
@@ -15,17 +17,17 @@ const anchored = (path: string, anchor: string) => `${path}#${encodeURIComponent
 export const filamentPaths = {
   spool: (id: string) => at(`${BASE}/spools`, id),
   type: (id: string) => at(`${BASE}/types`, id),
-  supplier: (id: string) => at(`${BASE}/suppliers`, id),
-  supplierProduct: (supplierId: string, productId: string) => anchored(at(`${BASE}/suppliers`, supplierId), `product-${productId}`),
-  invoice: (id: string) => at(`${BASE}/invoices`, id),
-  invoiceLine: (invoiceId: string, lineId: string) => anchored(at(`${BASE}/invoices`, invoiceId), `line-${lineId}`),
+  supplier: (id: string) => at(`${PURCHASING}/suppliers`, id),
+  supplierProduct: (supplierId: string, productId: string) => anchored(at(`${PURCHASING}/suppliers`, supplierId), `product-${productId}`),
+  invoice: (id: string) => at(`${PURCHASING}/invoices`, id),
+  invoiceLine: (invoiceId: string, lineId: string) => anchored(at(`${PURCHASING}/invoices`, invoiceId), `line-${lineId}`),
   /** #6955 — a place's own page (its path, children and spools), the target of `/x/L-<n>`. */
   location: (id: string) => at(`${BASE}/locations`, id),
   /** #7204 — a preset's page; its id is a number. */
   preset: (id: string | number) => at(`${BASE}/presets`, String(id)),
   /** A catalog row's catalog (the Catalog tab opens on materials). */
   catalog: (kind: string) => (kind === 'materials' ? `${BASE}/catalog` : query(`${BASE}/catalog`, { kind })),
-  shoppingList: `${BASE}/shopping-list`,
+  shoppingList: `${PURCHASING}/shopping-list`,
 }
 
 /**

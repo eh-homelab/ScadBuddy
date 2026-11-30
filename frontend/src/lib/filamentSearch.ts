@@ -1,5 +1,6 @@
 import type { FilamentInventoryView, Spool, SpoolType, TagRow } from '../api/filament'
-import { listProducts, listSuppliers } from '../api/filamentPurchasing'
+import { listSuppliers } from '../api/purchasing'
+import { inventoryApi } from '../pages/inventory/api'
 
 /**
  * #6894 — the filament text search: the Spools and Types tabs' `q=`, the quick find, and
@@ -179,15 +180,16 @@ export function addSku(into: Map<string, string[]>, typeId: string, sku: string)
 }
 
 /**
- * Each type's SKUs, from the products of every supplier not archived. A supplier whose
- * products cannot be read leaves its SKUs out: the search still runs on everything else.
+ * Each type's SKUs, from the live offers of every supplier not archived (a spool type's offer
+ * names its `type_id`). A supplier whose offers cannot be read leaves its SKUs out: the search
+ * still runs on everything else.
  */
 export async function loadTypeSkus(): Promise<Map<string, string[]>> {
   const skus = new Map<string, string[]>()
   const suppliers = (await listSuppliers()).filter((supplier) => !supplier.archived_at)
-  const lists = await Promise.allSettled(suppliers.map((supplier) => listProducts(supplier.id)))
+  const lists = await Promise.allSettled(suppliers.map((supplier) => inventoryApi.supplierOffers(supplier.id)))
   for (const list of lists) {
-    if (list.status === 'fulfilled') for (const product of list.value) addSku(skus, product.type_id, product.sku)
+    if (list.status === 'fulfilled') for (const offer of list.value) if (offer.type_id) addSku(skus, offer.type_id, offer.sku)
   }
   return skus
 }

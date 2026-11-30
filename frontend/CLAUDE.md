@@ -374,7 +374,8 @@ same way, `vite.config.ts`).
   `LanPrintsNote`).
 - `frontend/src/pages/filament/` and `components/filament/` — the Filament section (#6262, spec
   2026-11-14 §10). `/filament` opens Spools; the tabs are Spools, Types, Presets, Tags, Suppliers, Invoices, Locations,
-  Catalog, Metrics, Shopping list and Ledger (`pages/filament/tabs.ts`).
+  Catalog, Metrics, Shopping list and Ledger (`pages/filament/tabs.ts`). Suppliers, Invoices and Shopping list link
+  out to the purchasing pages under `/inventory` (`inFilament` is false for them).
   Presets (#7204, Go core's area `filament-presets`): the Presets tab
   (`pages/filament/PresetsTab.tsx`) lists each preset with its source, version and mirror
   state, and filters by source and by type. A preset's page `/filament/presets/:id`
@@ -399,7 +400,7 @@ same way, `vite.config.ts`).
   History and metrics (#6269, plan `docs/superpowers/plans/2026-11-18-filament-history-metrics.md`):
   the spool page's timeline (`SpoolTimeline`, `eventText.ts`), grams-left chart (`GramsChart` over
   `charts/LineChart`) and metrics panel (`SpoolMetricsPanel`); the Metrics tab (`pages/filament/MetricsTab.tsx`:
-  range, bucket and group in the address through `metricsQuery.ts`, behind "Remember my view"; its "By material number" table, `MaterialNumberTable`, #7152); the type page's cost calculator (`CostCalculator`, #7152: the sum is `GET /filament/cost-per-kg`'s, and "Use as default cost" only fills the cost field); the
+  range, bucket and group in the address through `metricsQuery.ts`, behind "Remember my view"; its "By material number" table, `MaterialNumberTable`, #7152; prices and spend are on the purchasing metrics page); the type page's cost calculator (`CostCalculator`, #7152: the sum is `GET /filament/cost-per-kg`'s, and "Use as default cost" only fills the cost field); the
   forecast view of the Spools tab (`SpoolForecast`, `TypeForecastTable`) and the "Consumed" tile. The
   charts are plain SVG in `components/filament/charts/` (`ColumnChart`, `LineChart`, `BarList`, `useWidth`).
   A value's colour follows the value, ranked over 365 days (`MetricsTab` `ranked`); until that request
@@ -407,23 +408,32 @@ same way, `vite.config.ts`).
   name by a container query (`@max-[44rem]`), exactly when the table scrolls sideways. The mocks are
   `mocks/features/filament/metrics.ts`; the burn depends on today, so tests and `e2e/filament-metrics.spec.ts`
   fix the clock at 2026-11-18T12:00Z.
-  Purchasing (#6266): `api/filamentPurchasing.ts`, the exact decimal strings of `lib/decimal.ts`
-  (money never goes through `Number`), and the mocks `src/mocks/features/filamentPurchasing.ts`.
-  `TypePage` shows a saved type's supplier prices (`components/filament/purchasing/PricePanel.tsx`);
-  "Use as default cost" only fills the cost field as an unsaved edit, and the Types tab's
-  "Newest price" column reads the suppliers' price sheets. The Invoices tab (`InvoicesTab`,
-  `components/filament/purchasing/invoicesQuery.ts`: status and supplier in the address, "Remember my
+  Purchasing (#6266, for every item since #9006 K3): `api/purchasing.ts`, the exact decimal strings of `lib/decimal.ts`
+  (money never goes through `Number`), and the mocks `src/mocks/features/purchasing.ts` (offers and prices
+  live in `mocks/features/inventory.ts`, which mirrors the spool types as filament items). The pages are
+  `pages/inventory/purchasing/` (`PurchasingPage`, with the tabs Invoices, Suppliers, Shopping list and
+  Metrics; `PurchasingMetrics` at `/inventory/metrics/purchasing`), the parts `components/inventory/purchasing/`,
+  and the paths `lib/inventoryLinks.ts` `inventoryPaths`. The old `/filament/{invoices,suppliers}[/:id]` and
+  `/filament/shopping-list` redirect and keep the id, query and hash (`moved.tsx`).
+  `TypePage` and the item page show an item's supplier prices (`PricePanel`, `itemId`);
+  "Use as default cost" shows only on `TypePage` and only fills the cost field as an unsaved edit, and the Types tab's
+  "Newest price" column reads the suppliers' price sheets. A lot or a unit an invoice line made shows
+  "Bought on" (`BoughtOn`). The Invoices tab (`InvoicesTab`,
+  `components/inventory/purchasing/invoicesQuery.ts`: status and supplier in the address, "Remember my
   view", the last supplier) starts a draft from a dropped, chosen or pasted file
-  (`InvoiceUpload`), and `/filament/invoices/:id` (`InvoicePage`) is the file beside the typed
+  (`InvoiceUpload`), and `/inventory/invoices/:id` (`InvoicePage`) is the file beside the typed
   receipt (`InvoiceFile`: a PDF in a same-origin `<iframe>`, never an `<object>`, which the page
   CSP's `object-src 'none'` blocks, and inside Bambuddy's sandboxed frame (`isEmbedded()`) a "Use Open
   or Download" line instead, since Chromium shows no PDF viewer there; a photo in `InvoicePhoto`, zoomed 1x to 8x by the wheel, the
   buttons, a double-click or a pinch, and panned by a drag, #6889): the header saves on blur, the lines through `putInvoiceLines` as they are left
-  (debounced, `invoiceLines.ts` checks them first), and Confirm waits for a type on every line, the
-  shop's currency and `reconciles`. A confirmed invoice keeps only its note and file. A unit test
+  (debounced, `invoiceLines.ts` checks them first). A line names an item of any kind (`ItemPicker`, or
+  "New item"), its offer, packs and pack size (billed units), and the units received, with the free or
+  short gap. Confirm waits for an item on every stock line, the shop's currency and `reconciles`.
+  A confirmed invoice keeps only its note, its file and each line's links; "Amend" (`AmendDialog`)
+  changes its amounts and adds lines. A unit test
   that uploads a file answers the `/file` part itself (jsdom's `FormData` does not reach msw;
-  `InvoiceUpload.test.tsx`). The Shopping list tab (`ShoppingListTab`) adds an item from a type or by
-  text, marks an item an empty spool added "Auto" with its note linked to that spool (#6868; the switch
+  `InvoiceUpload.test.tsx`). The Shopping list tab (`ShoppingListTab`) adds any item or a
+  typed text, in packs, marks an item an empty spool added "Auto" with its note linked to that spool (#6868; the switch
   is Settings → Filament's `filament_shopping_auto_add_empty`), marks it purchased (it sorts below the pending ones) or removes it, and confirms "Clear
   purchased" and "Clear all"; the last quantity is remembered (`QUANTITY_KEY`). The Types tab's row
   and `TypePage` add a type to it as one pending spool (one click at a time: the button is off
@@ -432,7 +442,7 @@ same way, `vite.config.ts`).
   flight (it waits and refetches after it), keys the server figures by line id, dims them while
   an edit is unsaved, holds Confirm while a header change is in flight, and on a phone folds the
   file viewer so the form leads. `AddProductSheet`, `message` and `today` are shared in
-  `components/filament/purchasing/` (`priceFormat.ts`).
+  `components/inventory/purchasing/` (`priceFormat.ts`).
   `/filament/spools/:id` (`SpoolPage`: sections, a "Go to section" select below
   1024 px, `OverrideField` with "Reset to type", `RgbaColourField` with Opaque, Translucent and
   Clear presets, `TagPanel` with "Tag is on spool #N — Move it here", which sends `override: false`, a "Read or write with a phone"
@@ -520,8 +530,8 @@ same way, `vite.config.ts`).
   scan}`. These routes are core's (Go), so `api/scan.ts` writes their shapes by hand; mocks
   `src/mocks/features/scan.ts` (`queueScanCodes`: the mock reads no image). e2e: `e2e/filament.spec.ts`, `e2e/filament-rfid.spec.ts`,
   `e2e/filament-sensors.spec.ts` (a place's sensor, its limit and history, #6268) and
-  `e2e/filament-purchasing.spec.ts` (a supplier, a price, an invoice confirmed into spools, and a
-  total that cannot be confirmed), plus `hot-path.spec.ts` (SB spool numbers in the trays, no Bambuddy
+  `e2e/purchasing.spec.ts` (a supplier, a price and an invoice confirmed into spools, and into a
+  hardware lot; the old invoice path's redirect; a total that cannot be confirmed), plus `hot-path.spec.ts` (SB spool numbers in the trays, no Bambuddy
   call), `settings.spec.ts` and `page-titles.spec.ts`. Sensors and weights (#6268):
   `LocationSensors` and `SensorChart` on the Locations tab (#6646: the "Notify me through Bambuddy" box in the add and edit forms, and the newest `last_notification` under the sensor: sent, waiting (within about a minute while a Bambuddy URL is set, else "once Bambuddy is connected in Settings"; no promise before settings load), or not sent ("may not have been sent" for `interrupted`) with `NOTIFY_FAILURE`'s reason for each `error` code; the seed's shelf sent one, the dry box's failed `scope`), `NeedsDrying` and `outsideDry.ts`,
   and the Spools tab button "Sync weights from AMS". Type proposals (#6701): `TypeProposals` ("Create types") shows on the Needs-type filter, over

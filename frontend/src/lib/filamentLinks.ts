@@ -10,6 +10,7 @@
  * (`agent/src/tools/filamentLinks.ts`) is tested against the same vectors.
  */
 import type { CatalogKind } from '../api/filament'
+import { inventoryAnchors, inventoryPaths } from './inventoryLinks'
 
 const BASE = '/filament'
 const at = (list: string, id: string | number) => `${list}/${encodeURIComponent(String(id))}`
@@ -17,19 +18,14 @@ const query = (path: string, params: Record<string, string>) => `${path}?${new U
 
 const spools = `${BASE}/spools`
 const types = `${BASE}/types`
-const suppliers = `${BASE}/suppliers`
-const invoices = `${BASE}/invoices`
 const presets = `${BASE}/presets`
-const shoppingList = `${BASE}/shopping-list`
 const catalog = `${BASE}/catalog`
 
-/** The anchor ids the pages give an invoice line and a supplier product. */
+/** The anchor ids the pages give an invoice line and a supplier product (`inventoryAnchors`). */
 export const anchors = {
-  invoiceLine: (lineId: string) => `line-${lineId}`,
-  supplierProduct: (productId: string) => `product-${productId}`,
+  invoiceLine: inventoryAnchors.invoiceLine,
+  supplierProduct: inventoryAnchors.supplierOffer,
 }
-
-const anchored = (path: string, anchor: string) => `${path}#${encodeURIComponent(anchor)}`
 
 export const filamentLinks = {
   spools,
@@ -49,15 +45,15 @@ export const filamentLinks = {
   /** #7204 — the Presets tab, and a preset's page (its id is a number). */
   presets,
   preset: (id: number | string) => at(presets, id),
-  suppliers,
-  supplier: (id: string) => at(suppliers, id),
-  /** A supplier's product or price sheet row: both live on the supplier's page. */
-  supplierProduct: (supplierId: string, productId: string) => anchored(at(suppliers, supplierId), anchors.supplierProduct(productId)),
-  invoices,
-  /** A supplier's invoices (the Invoices tab's `supplier` filter). */
-  supplierInvoices: (supplierId: string) => query(invoices, { supplier: supplierId }),
-  invoice: (id: string) => at(invoices, id),
-  invoiceLine: (invoiceId: string, lineId: string) => anchored(at(invoices, invoiceId), anchors.invoiceLine(lineId)),
+  /** #9006 K3 — the purchasing pages are Inventory's for every item (R-K3-6). */
+  suppliers: inventoryPaths.suppliers,
+  supplier: inventoryPaths.supplier,
+  /** A supplier's offer or price sheet row: both live on the supplier's page. */
+  supplierProduct: inventoryPaths.supplierOffer,
+  invoices: inventoryPaths.invoices,
+  supplierInvoices: inventoryPaths.supplierInvoices,
+  invoice: inventoryPaths.invoice,
+  invoiceLine: inventoryPaths.invoiceLine,
   locations: `${BASE}/locations`,
   /** #6955 — a place's own page, the target of `/x/L-<n>`. */
   location: (id: string) => at(`${BASE}/locations`, id),
@@ -75,7 +71,7 @@ export const filamentLinks = {
   kindLabel: (id: string) => `${BASE}/labels?kinds=${encodeURIComponent(id)}`,
   /** A catalog entry's list (the Catalog tab opens on materials). */
   catalog: (kind: CatalogKind) => (kind === 'materials' ? catalog : query(catalog, { kind })),
-  shoppingList,
+  shoppingList: inventoryPaths.shoppingList,
   labels: (ids: readonly string[]) => `${BASE}/labels?ids=${ids.map(encodeURIComponent).join(',')}`,
   /** The printers have no page of their own: Settings → Printing's list. */
   printers: '/settings/printing#printers',

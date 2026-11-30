@@ -6,6 +6,8 @@ import { INVENTORY, inventoryMock } from '../../mocks/features/inventory'
 import { L } from '../../mocks/features/filament/seed'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
+import { confirmInvoice, createInvoice } from '../../api/purchasing'
+import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { UnitPage } from './UnitPage'
 
 function render(id: string) {
@@ -26,6 +28,23 @@ describe('UnitPage (#7067)', () => {
     expect(screen.getByRole('link', { name: 'Hardened steel nozzle 0.4' })).toHaveAttribute('href', `/inventory/items/${INVENTORY.NOZZLE}`)
     expect(screen.getByText('$19.99')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Files, links and properties' })).toBeInTheDocument()
+  })
+
+  it('says the invoice line a unit was bought on, with its unit cost (#9006 K3)', async () => {
+    const made = await createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      number: 'NZ-1',
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '19.99',
+      total: '19.99',
+      lines: [{ description: 'Nozzle', quantity: 1, unit_price: '19.99', item_id: INVENTORY.NOZZLE }],
+    })
+    const line = (await confirmInvoice(made.id)).lines[0]!
+    render(line.made[0]!.id)
+    const bought = await screen.findByRole('link', { name: 'NZ-1, line 1' })
+    expect(bought).toHaveAttribute('href', `/inventory/invoices/${made.id}#line-${line.id}`)
+    expect(bought.closest('dd')).toHaveTextContent('on 2026-11-16, $19.99 each')
   })
 
   it('changes its status with a note', async () => {

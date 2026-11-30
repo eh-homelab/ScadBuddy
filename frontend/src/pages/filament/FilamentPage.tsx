@@ -4,12 +4,9 @@ import { cn } from '@/lib/utils'
 import { FilamentQuickFind } from '../../components/filament/FilamentQuickFind'
 import { CatalogTab } from './CatalogTab'
 import { LedgerTab } from './LedgerTab'
-import { InvoicesTab } from './InvoicesTab'
 import { LocationsTab } from './LocationsTab'
 import { MetricsTab } from './MetricsTab'
-import { ShoppingListTab } from './ShoppingListTab'
 import { SpoolsTab } from './SpoolsTab'
-import { SuppliersTab } from './SuppliersTab'
 import { TagsTab } from './TagsTab'
 import { PresetsTab } from './PresetsTab'
 import { TypesTab } from './TypesTab'
@@ -30,8 +27,8 @@ const INTRO: Record<TabId, string> = {
   types: 'The products your spools are: material, colour, weights, temperatures and price.',
   presets: 'The slicer presets that types and spools print with, and whether Bambuddy has each.',
   tags: 'The RFID tags read from spools, the spool each is on, and where each has been.',
-  suppliers: 'Where you buy filament.',
-  invoices: 'Invoices, and the spools each one added.',
+  suppliers: 'Where you buy filament and every other item.',
+  invoices: 'Invoices, and the stock each one added.',
   locations: 'The places spools are kept: rooms, shelves, dry boxes and AMS trays.',
   catalog: 'The lists a type or a spool picks from: materials, brands, colours and the rest.',
   metrics: 'What you print with, and how fast it goes.',
@@ -70,9 +67,6 @@ export function FilamentPage({ tab }: { tab: TabId }) {
         {tab === 'catalog' && <CatalogTab />}
         {tab === 'metrics' && <MetricsTab />}
         {tab === 'ledger' && <LedgerTab />}
-        {tab === 'suppliers' && <SuppliersTab />}
-        {tab === 'invoices' && <InvoicesTab />}
-        {tab === 'shopping-list' && <ShoppingListTab />}
       </div>
     </div>
   )
