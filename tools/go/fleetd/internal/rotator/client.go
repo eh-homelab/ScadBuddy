@@ -95,10 +95,33 @@ type Core interface {
 	Release(ctx context.Context, h Held) error
 	// Event: whether core already had the entry.
 	Event(ctx context.Context, e EventBody) (bool, error)
-	Rotation(ctx context.Context, r RotationBody) error
+	// Rotation records a rotation and answers its id.
+	Rotation(ctx context.Context, r RotationBody) (string, error)
+	// PutRotation writes the rotation's check whole (#7990): each told session's result, and
+	// verified_at once one passed.
+	PutRotation(ctx context.Context, id string, sessions []Told, verifiedAt *time.Time) error
+	// Continue asks core to tell the rotation's pending sessions to continue: core posts its
+	// fixed text from the virtual sender rotator, and marks a session with no fleet agent
+	// unreachable. It answers the rotation's sessions and the ones told.
+	Continue(ctx context.Context, id string) (ContinueAnswer, error)
 	// Capture stores a dir's login that is not in the pool, bound to this machine (#9063): the
 	// row's id and what core did. Core answers 409 capture-off while its setting is off.
 	Capture(ctx context.Context, b CaptureBody) (string, string, error)
+}
+
+// Told is one session of a rotation's check: its result (pending, passed, failed, no-answer
+// or unreachable) and when it was set (RFC 3339), as core keeps it.
+type Told struct {
+	SessionID string  `json:"session_id"`
+	Result    string  `json:"result"`
+	At        *string `json:"at"`
+}
+
+// ContinueAnswer is POST /rotations/{id}/continue's answer: the rotation's sessions after the
+// call, and the session ids that got the message.
+type ContinueAnswer struct {
+	Sessions []Told
+	Told     []string
 }
 
 // HTTPCore is Core over the registry client: the same token, base URL and transport.
@@ -271,10 +294,50 @@ func refusesField(err error, name string) bool {
 	return false
 }
 
-// Rotation records one rotation.
-func (c *HTTPCore) Rotation(ctx context.Context, r RotationBody) error {
+// Rotation records one rotation and answers its id.
+func (c *HTTPCore) Rotation(ctx context.Context, r RotationBody) (string, error) {
 	r.MachineID = c.MachineID
-	return c.Client.Call(ctx, http.MethodPost, "/rotations", r, nil)
+	var out struct {
+		ID string `json:"id"`
+	}
+	err := c.Client.Call(ctx, http.MethodPost, "/rotations", r, &out)
+	return out.ID, err
+}
+
+func rotationPath(id string) string { return "/rotations/" + url.PathEscape(id) }
+
+// PutRotation writes the rotation's check.
+func (c *HTTPCore) PutRotation(ctx context.Context, id string, sessions []Told, verifiedAt *time.Time) error {
+	body := struct {
+		Sessions   []Told  `json:"sessions"`
+		VerifiedAt *string `json:"verified_at"`
+	}{Sessions: sessions}
+	if verifiedAt != nil {
+		s := verifiedAt.UTC().Format(time.RFC3339Nano)
+		body.VerifiedAt = &s
+	}
+	return c.Client.Call(ctx, http.MethodPut, rotationPath(id), body, nil)
+}
+
+// Continue asks core to tell the rotation's pending sessions to continue.
+func (c *HTTPCore) Continue(ctx context.Context, id string) (ContinueAnswer, error) {
+	var out struct {
+		Rotation struct {
+			Sessions []Told `json:"sessions"`
+		} `json:"rotation"`
+		Told []struct {
+			SessionID string `json:"session_id"`
+		} `json:"told"`
+	}
+	body := struct {
+		MachineID string `json:"machine_id"`
+	}{c.MachineID}
+	err := c.Client.Call(ctx, http.MethodPost, rotationPath(id)+"/continue", body, &out)
+	ans := ContinueAnswer{Sessions: out.Rotation.Sessions}
+	for _, t := range out.Told {
+		ans.Told = append(ans.Told, t.SessionID)
+	}
+	return ans, err
 }
 
 // parseTime reads core's times: RFC 3339, or Python's isoformat with no zone, in UTC.

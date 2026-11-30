@@ -312,8 +312,10 @@ so once at start; so the core container needs the API's bootstrap secret directo
 the variable set.
 
 The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
-`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts as a virtual
-sender such as `rotator` or `github`: `crud.Router.AddForToken` mounts
+`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts its own text
+as a virtual sender such as `rotator` or `github`. Its one path to a `rotator` message is
+`POST /rotations/{id}/continue` (area `fleet-logins`, #7990): core's fixed text, only to its own
+rotation's sessions on that machine. `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
 with `auth.CallerOf`; `crud.ServiceOf` is nil then. One live token is one machine: the first
 `PUT /machines/{id}` records the token's id in `fleet_machines.token_id`, and while that token
@@ -444,9 +446,26 @@ machine leases, writes back, records and rotates only for its own machines:
   answers their ids as `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
   reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
-  verified_at?}`, the check written whole (`result` `pending`, `passed`, `failed`, `no-answer`
-  or `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
-  `unknown-rotation`).
+  verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
+  `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
+  `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
+  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
+  it is kept when the body leaves it out, so a continue never tells it again.
+- `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
+  The body takes no text and no session list. Core tells each session the rotation names
+  with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
+  core builds from the rotation's row ("The Claude login on <hostname> moved to <the
+  to-credential's fleet name, else "another login">. Continue the task you were doing."), and
+  sets its `at`. A session with no fleet agent (no live row, so no fleet chat) is set
+  `unreachable`, and so is one with no row on that machine: it is never told, and the
+  rotation's other sessions are told all the same. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
+  [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
+  not the caller's (403), the rotation is another machine's (403
+  `rotation-of-another-machine`), the rotation is over an hour old (409
+  `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
+  `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
+  rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
+  text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
 - `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
   a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
   adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must

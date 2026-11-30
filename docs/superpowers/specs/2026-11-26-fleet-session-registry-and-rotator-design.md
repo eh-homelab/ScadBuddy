@@ -492,6 +492,31 @@ to a working one. a lease should be optional"):
   `no-answer`. The rotation's `verified_at` is set when one session passes.
 - A session not in the fleet (no fleet chat) cannot be told. The registry marks it
   `unreachable`, and the UI lists it for a person.
+- As built (#7990; `tools/go/core/README.md` "Area `fleet-logins`", `tools/go/fleetd/README.md`
+  "Continue and the check"), the builder's calls:
+  - **Who sends (secure by default).** fleetd does not ask the fleet server: the fleet server's
+    routes are open to the LAN, and its caller `fleet` posts as no virtual sender. fleetd asks
+    core, with its own `fleet` token, at `POST …/fleet-rotator/rotations/{id}/continue
+    {machine_id}`. Core checks that the token owns the machine and the rotation is that
+    machine's, tells only the sessions that rotation names as `pending` and that have a row on
+    that machine (a named session with no row there is marked `unreachable` and never told,
+    and the others are told all the same), each once, within an
+    hour of the rotation, and writes the text itself from the rotation's row (the machine's
+    hostname and the to-credential's fleet name, else "another login"). The body takes no text
+    and no session list. `POST /virtual-messages`, which takes free text to any agent, stays
+    service-only. So a machine's token can never message another machine's session, a session
+    its rotation does not name, or anything but the fixed text, whose hostname is the one the machine itself reported (up to 253 printable characters).
+  - **Which sessions.** Those whose transcript had a rate limit of the dir's current login since
+    the last rotation. fleetd names them (`PUT /rotations/{id}`, `pending`) before the continue.
+  - **Unreachable** is a session with no fleet agent (no live registry row, so no fleet chat);
+    core marks it.
+  - **The check** reads answers (`claudecreds` `ParseAnswer`: an assistant entry with no API
+    error) only while a told session waits for one. A rate limit after the message fails it; its
+    event cools the login and asks for the next rotation, which tells the session again. The
+    check lives in fleetd's memory: a restart ends it, with the results core last stored.
+  - Only a dir fleetd rotated is told anything: a dir with no pool login, or `--no-rotate`, sends
+    no message and runs no check.
+  - The person's `POST /api/continue` on the fleet server (§6.8, #8693) is not built yet.
 
 ### 6.8 The fleet's API and tools
 
@@ -517,7 +542,7 @@ to a working one. a lease should be optional"):
   built (#8693): it reads core's caller-`fleet` route `GET …/crud/fleet/rotations?limit=&after=&machine_id=`
   (area `fleet-logins`), which answers each rotation's machine, config dir, from and to
   credential (id, name, kind, last 4), reason, times and check, newest first, and no secret
-  column (`tools/go/core/README.md`, "Area `fleet-logins`"). `POST /api/continue` waits on #7990.
+  column (`tools/go/core/README.md`, "Area `fleet-logins`"). `POST /api/continue` is not built yet (#8693 part 2); the machine's continue is built (§6.7, #7990).
 
 ## 7. Deploying
 

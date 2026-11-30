@@ -39,6 +39,10 @@ type Tail struct {
 	warned   bool
 	polled   bool
 
+	// Answers: Poll also returns each answer (KindAnswer, ParseAnswer), in file order with the
+	// events. It may be set or cleared between Polls.
+	Answers bool
+
 	// afterRead, if set, runs after each read of the open file (tests only).
 	afterRead func()
 }
@@ -223,6 +227,10 @@ func (t *Tail) read() ([]Event, error) {
 		}
 		if ev, ok := ParseEntry(data[:i]); ok {
 			events = append(events, ev)
+		} else if t.Answers {
+			if ev, ok := ParseAnswer(data[:i]); ok {
+				events = append(events, ev)
+			}
 		}
 		data = data[i+1:]
 	}
