@@ -350,6 +350,10 @@ same way, `vite.config.ts`).
   non-print waste (`closing.non_print_waste_g`). Mocks: `mocks/features/filament/index.ts`
   `seedHomeReturn` (S-11 out of the H2C's AMS-A slot 1, home `Dry box 2` holding S-7), or `"1"` under
   `sessionStorage` `HOME_RETURN_SEED_KEY` for the dev preview.
+- The spool picker's style and way (#8704): `lib/spoolPickerChoice.ts` `useSpoolPickerChoice` keeps them in
+  the `spool_picker` settings row (`remember` off stores list and no way); `identify/StyleSwitch.tsx`
+  switches the style, and `pages/settings/RememberedChoicesPanel.tsx` lists and forgets the row
+  (`forgetSpoolPickerChoice`). The feature page: `docs/features/spools-and-filament.md`.
 - The print watcher (#4699 phase 2): Settings → Printing's "Print watcher"
   (`pages/settings/sections/print-watcher.tsx`; the list fields' form values are
   comma-joined, `values.ts` `sourcesValue`, `printerIdsValue`, `registryIdsValue`), and the Prints page's

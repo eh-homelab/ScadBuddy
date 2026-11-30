@@ -80,6 +80,7 @@ from scadbuddy.library.settings_store import (
     SettingsPatch,
     SettingsSnapshot,
     SettingsStore,
+    SpoolPickerChoice,
     StoredSettings,
     StoreNotReadyError,
     WebhookReaders,
@@ -286,6 +287,8 @@ class SettingsView(BaseModel):
     filament_label_template: LabelTemplateChoice = Field(default_factory=LabelTemplateChoice)
     #: #7216: the format, PNG dpi and fields of `POST /filament/labels`.
     filament_label_output: LabelOutput = Field(default_factory=LabelOutput)
+    #: #8704: the spool picker's last style and way in; ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
     #: #7170: the CUPS server's URL, the queue the Labels page printed to last (``None``:
     #: none) and the job options (`filament/label_printing.py`).
     filament_label_server_url: str = DEFAULT_SERVER_URL
@@ -474,6 +477,8 @@ class RememberedChoices(BaseModel):
     #: into (#1660). A preset's entry carries the preset's name now, so Settings needs
     #: no read per model; one for a preset its model no longer lists is not here.
     model_projects: dict[str, ModelProject] = Field(default_factory=dict)
+    #: #8704: the spool picker's last style and way in; ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
 
 
 class BambuddyStatus(BaseModel):
@@ -583,6 +588,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         filament_sync_pass_ttl_days=stored.filament_sync_pass_ttl_days,
         filament_label_template=stored.filament_label_template or LabelTemplateChoice(),
         filament_label_output=stored.filament_label_output or LabelOutput(),
+        spool_picker=stored.spool_picker,
         filament_label_server_url=stored.filament_label_server_url or DEFAULT_SERVER_URL,
         filament_label_queue=stored.filament_label_queue,
         filament_label_job_options=stored.filament_label_job_options or LabelJobOptions(),
@@ -948,6 +954,7 @@ def _remembered(
         model_print_options=settings.model_print_options,
         printer_rack_algorithms=settings.printer_rack_algorithms,
         model_projects=settings.model_projects if model_projects is None else model_projects,
+        spool_picker=settings.spool_picker,
     )
 
 

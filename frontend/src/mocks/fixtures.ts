@@ -1249,6 +1249,9 @@ export const settings: Settings = {
   // #5167 — the default printer by registry id: the mocked registry's row for printer 1.
   default_printer: '00000000-0000-4000-8000-000000000001',
   default_plate: null,
+  // #8704 — the spool picker's remembered choice; none yet. The settings route keeps a
+  // saved one, and `resetMockState` puts this back.
+  spool_picker: null,
   display_unit: 'mm',
   print_run_retention_seconds: null,
   operation_retention_seconds: null,
