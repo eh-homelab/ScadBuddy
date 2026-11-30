@@ -1026,3 +1026,142 @@ def test_a_missing_table_is_503(
     refused = client.get(f"{URL}/bambu-colour-codes", params={"code": "10101"})
     assert refused.status_code == 503, refused.text
     assert "nowhere" in refused.text
+
+
+# -- the amend and the back-fill's review (#9006 K3, plan Task 10) ------------------------
+
+_AMEND = {"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12"}
+
+
+def _respread(made: dict[str, Any]) -> dict[str, Any]:
+    """Go's recorded amend, as a re-spread that changed one spool's cost."""
+    change = {
+        "kind": "spool",
+        "id": MISSING,
+        "line_id": made["lines"][0]["id"],
+        "old_unit_cost": "79.9600",
+        "new_unit_cost": "81.8730",
+    }
+    return made | {"changed": [change]}
+
+
+def test_an_amend_forwards_its_lines_and_keeps_the_filament_contract(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    type_id = _type(client)
+    made = _respread(answer("InvoiceAmend"))
+    go.temporal.answers.append(done(200, made))
+    line = {"description": "PLA black", "quantity": 1, "unit_price": "4000", "type_id": type_id}
+
+    amended = client.post(
+        f"{URL}/invoices/{made['id']}/amend",
+        json=_AMEND | {"lines": [line], "respread": True},
+        headers=press(),
+    )
+
+    assert amended.status_code == 200, amended.text
+    assert (go.start.name, go.start.arg["params"]) == (
+        "inventory.InvoiceAmend",
+        {"invoice_id": made["id"]},
+    )
+    sent = go.start.arg["body"]
+    assert (sent["respread"], sent["total"]) == (True, "4476.12")
+    assert sent["lines"] == [
+        {"description": "PLA black", "quantity": 1, "unit_price": "4000", "item_id": type_id}
+    ]
+    shown = amended.json()
+    assert shown["changed"] == made["changed"]
+    assert shown["allocations"] == made["allocations"]
+    assert shown["lines"][0]["spool_ids"] == [m["spool_id"] for m in made["lines"][0]["made"]]
+    assert "new_type_ids" not in shown
+    assert started == [[]]
+
+
+def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
+    made = answer("InvoiceAmend")
+    go.temporal.answers.append(done(200, made))
+    line = {"description": "Bambu H2C", "quantity": 1, "unit_price": "4000", "item_id": MISSING}
+
+    amended = client.post(
+        f"{INVENTORY}/invoices/{made['id']}/amend", json=_AMEND | {"lines": [line]}, headers=press()
+    )
+
+    assert amended.status_code == 200, amended.text
+    assert amended.json() == made
+    sent = go.start.arg["body"]
+    assert {key: sent[key] for key in _AMEND} == _AMEND
+    assert sent["respread"] is False
+    assert [{key: one[key] for key in line} for one in sent["lines"]] == [line]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_refusal_is_a_409_with_gos_code(client: TestClient, go: Go, prefix: str) -> None:
+    go.temporal.answers.append(refusal(409, "invoice_not_reconciled", difference="1.0000"))
+    refused = client.post(f"{prefix}/invoices/{MISSING}/amend", json=_AMEND, headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["difference"]) == (
+        "invoice_not_reconciled",
+        "1.0000",
+    )
+
+
+def test_the_review_is_gos_on_both_contracts(client: TestClient, go: Go) -> None:
+    listed = answer("InvoiceList")
+    go.reads["/invoices/review"] = (200, listed)
+
+    generic = client.get(f"{INVENTORY}/invoices/review")
+    filament = client.get(f"{URL}/invoices/review")
+
+    assert (generic.status_code, generic.json()) == (200, listed)
+    assert filament.status_code == 200, filament.text
+    assert [i["id"] for i in filament.json()] == [i["id"] for i in listed["invoices"]]
+    assert go.temporal.starts == []
+
+
+def test_a_line_links_put_forwards_its_links_and_answers_gos(client: TestClient, go: Go) -> None:
+    linked = answer("LineLinkSet")
+    go.temporal.answers.append(done(200, linked))
+    links = [{"entity": "printer:a", "share": "2"}, {"entity": "order:o1", "share": "1"}]
+
+    put = client.put(
+        f"{INVENTORY}/invoice-lines/{MISSING}/links", json={"links": links}, headers=press()
+    )
+
+    assert put.status_code == 200, put.text
+    assert put.json() == linked
+    assert go.start.arg["params"] == {"line_id": MISSING}
+    assert go.start.arg["body"] == {"links": links}
+
+
+def test_the_link_reads_are_gos(client: TestClient, go: Go) -> None:
+    linked = answer("LineLinkSet")
+    go.reads[f"/invoice-lines/{MISSING}/links"] = (200, linked)
+    # httpx gives the decoded path; Go reads the escaped one as one segment.
+    go.reads["/entities/printer:p/1/invoice-lines"] = (200, {"lines": []})
+
+    links = client.get(f"{INVENTORY}/invoice-lines/{MISSING}/links")
+    lines = client.get(f"{INVENTORY}/entities/printer:p%2F1/invoice-lines")
+
+    assert (links.status_code, links.json()) == (200, linked)
+    assert (lines.status_code, lines.json()) == (200, {"lines": []})
+    assert go.temporal.starts == []
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_without_tax_or_shipping_sends_their_defaults(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    made = answer("InvoiceAmend")
+    go.temporal.answers.append(done(200, made))
+
+    amended = client.post(
+        f"{prefix}/invoices/{made['id']}/amend",
+        json={"subtotal": "10", "lines": []},
+        headers=press(),
+    )
+
+    assert amended.status_code == 200, amended.text
+    sent = go.start.arg["body"]
+    assert (sent["tax"], sent["shipping"]) == ("0", "0")
+    assert "total" not in sent

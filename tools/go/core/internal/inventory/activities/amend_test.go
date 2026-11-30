@@ -1,0 +1,202 @@
+package activities
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+)
+
+// The amend of a confirmed invoice and the back-fill's review (#9006, plan Task 10;
+// spec §6.7 "Amending a confirmed invoice"): Review Focus 4, by name.
+
+func amend(f *fixture, invoiceID string, body map[string]any) map[string]any {
+	f.t.Helper()
+	return f.call("inventory.InvoiceAmend", 200, p("invoice_id", invoiceID), body)
+}
+
+// microCenter is the Micro Center case of §6.7, cut down: $171.12 of filament confirmed on
+// its own (two spools at 79.96, 11.20 tax), and the item of the H2C that the amend adds.
+func microCenter(f *fixture) (invoiceID, h2c string) {
+	f.t.Helper()
+	sid := supplier(f, "Micro Center")
+	white := spoolType(f, "PLA-WHT", "White", 1000)
+	h2c = item(f, "tool", "Bambu H2C")
+	invoice := draft(f, invoiceBody(sid, "subtotal", "159.92", "tax", "11.20", "shipping", "0", "total", "171.12",
+		"note", "Not filament: the H2C and its plan are in the receipt",
+		"lines", []any{map[string]any{"description": "PLA Basic white", "quantity": 2, "unit_price": "79.96", "item_id": white}}))
+	confirmInvoice(f, id(invoice))
+	return id(invoice), h2c
+}
+
+func h2cLine(h2c string) map[string]any {
+	return map[string]any{"description": "Bambu H2C", "quantity": 1, "unit_price": "4000", "item_id": h2c}
+}
+
+// costPerKgs is the cost per kg of each spool of the invoice, by number.
+func costPerKgs(f *fixture, invoiceID string) []any {
+	f.t.Helper()
+	out := []any{}
+	for _, s := range spoolRows(f, invoiceID) {
+		out = append(out, s["cost_per_kg"])
+	}
+	return out
+}
+
+// Adding a $4,000 H2C line with the full header does not move the filament line's
+// allocated cost or its spools' cost per kg: only the tax and shipping that no line holds
+// are spread, over the new line, and the new line receives its unit.
+func TestAnAmendLeavesConfirmedLinesAlone(t *testing.T) {
+	f := newFixture(t)
+	invoice, h2c := microCenter(f)
+	before := costPerKgs(f, invoice)
+	same(t, before, "85.5600", "85.5600")
+	got := amend(f, invoice, map[string]any{"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12",
+		"lines": []any{h2cLine(h2c)}})
+	lines := linesOf(got)
+	same(t, field(lines, "allocated_cost"), "171.1200", "4305.0000")
+	same(t, field(lines, "line_tax"), "11.2000", "280.0000")
+	if got["status"] != "confirmed" || got["total"] != "4476.1200" || got["reconciles"] != true {
+		t.Fatalf("%v", got)
+	}
+	if fmt.Sprint(got["changed"]) != "[]" {
+		t.Fatalf("changed %v", got["changed"])
+	}
+	allocations := listOf(got, "allocations")
+	if len(allocations) != 2 || allocations[0]["old"] != "171.1200" || allocations[0]["new"] != "171.1200" ||
+		allocations[1]["old"] != nil || allocations[1]["new"] != "4305.0000" {
+		t.Fatalf("%v", allocations)
+	}
+	same(t, costPerKgs(f, invoice), before...)
+	made := madeOf(lines[1])
+	if len(made) != 1 || unitOf(f, id(made[0]))["cost_minor"] != "430500" {
+		t.Fatalf("%v", made)
+	}
+	if lines[1]["offer_id"] == nil {
+		t.Fatalf("the new line has no offer: %v", lines[1])
+	}
+}
+
+// "Re-spread over all lines" re-allocates every line, gives each changed lot, unit and
+// spool its new cost, and lists them for "Re-cost past uses".
+func TestReSpreadReportsWhatChanged(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	white := spoolType(f, "PLA-WHT", "White", 1000)
+	ream := item(f, "general_consumable", "A4 ream")
+	h2c := item(f, "tool", "Bambu H2C")
+	invoice := untaxed(f, sid,
+		map[string]any{"description": "PLA white", "quantity": 2, "unit_price": "79.96", "item_id": white},
+		map[string]any{"description": "Copy paper", "quantity": 5, "unit_price": "4", "item_id": ream, "pack_size": "500"})
+	confirmInvoice(f, id(invoice))
+	key := newKey()
+	answer, err := f.tryKey("inventory.InvoiceAmend", key, p("invoice_id", id(invoice)), map[string]any{
+		"subtotal": "4179.92", "tax": "0", "shipping": "100", "total": "4279.92", "lines": []any{h2cLine(h2c)}, "respread": true})
+	if err != nil || answer.Status != 200 {
+		t.Fatalf("%v %d %s", err, answer.Status, answer.Body)
+	}
+	got := f.read("/invoices/"+id(invoice), 200)
+	same(t, field(linesOf(got), "allocated_cost"), "163.7459", "20.4785", "4095.6956")
+	same(t, costPerKgs(f, id(invoice)), "81.8730", "81.8730")
+	var body map[string]any
+	if err := json.Unmarshal(answer.Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]int{}
+	for _, c := range listOf(body, "changed") {
+		kinds[str(c["kind"])]++
+		switch c["kind"] {
+		case "lot":
+			if c["old_unit_cost"] != "0.8" || c["new_unit_cost"] != "0.81914" {
+				t.Fatalf("%v", c)
+			}
+		case "unit":
+			if c["old_unit_cost"] != "7996" || c["new_unit_cost"] != "8187.295" {
+				t.Fatalf("%v", c)
+			}
+		case "spool":
+			if c["old_unit_cost"] != "79.9600" || c["new_unit_cost"] != "81.8730" {
+				t.Fatalf("%v", c)
+			}
+		}
+	}
+	if fmt.Sprint(kinds) != "map[lot:1 spool:2 unit:2]" {
+		t.Fatalf("%v", body["changed"])
+	}
+	for _, s := range spoolRows(f, id(invoice)) {
+		edited := events(f, id(s), "edited")
+		if len(edited) != 1 || edited[0]["ref_kind"] != "invoice_amend" || edited[0]["ref_id"] != key {
+			t.Fatalf("%v", edited)
+		}
+	}
+	var points []string
+	for _, r := range jsonRows(f, `SELECT jsonb_build_object('price', price::text) FROM offer_price_points ORDER BY price`) {
+		points = append(points, str(r["price"]))
+	}
+	if !slices.Equal(points, []string{"4.0000", "79.9600", "4000.0000"}) {
+		t.Fatalf("a re-spread keeps the price points of the prices paid: %v", points)
+	}
+}
+
+// An amend whose header does not reconcile with the lines is refused, and nothing is
+// written; so is an amend of a draft.
+func TestAnAmendThatDoesNotReconcileIsRefused(t *testing.T) {
+	f := newFixture(t)
+	invoice, h2c := microCenter(f)
+	before := stockCounts(f)
+	got := f.refused("inventory.InvoiceAmend", 409, "invoice_not_reconciled", p("invoice_id", invoice), map[string]any{
+		"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4477.12", "lines": []any{h2cLine(h2c)}})
+	if got["difference"] != "1.0000" {
+		t.Fatalf("%v", got)
+	}
+	// Shipping that no new line can hold does not reconcile either.
+	f.refused("inventory.InvoiceAmend", 409, "invoice_not_reconciled", p("invoice_id", invoice), map[string]any{
+		"subtotal": "159.92", "tax": "11.20", "shipping": "5", "total": "176.12"})
+	if after := stockCounts(f); after != before {
+		t.Fatalf("%s\n%s", before, after)
+	}
+	read := f.read("/invoices/"+invoice, 200)
+	if read["total"] != "171.1200" || len(linesOf(read)) != 1 {
+		t.Fatalf("%v", read)
+	}
+	other := draft(f, invoiceBody(supplier(f, "Acme")))
+	f.refused("inventory.InvoiceAmend", 409, "invoice_not_confirmed", p("invoice_id", id(other)), map[string]any{
+		"subtotal": "100", "tax": "7", "shipping": "10", "total": "117"})
+	f.refused("inventory.InvoiceAmend", 404, "invoice_not_found", p("invoice_id", noID), map[string]any{
+		"subtotal": "1", "tax": "0", "shipping": "0", "total": "1"})
+}
+
+// The back-fill's review lists the confirmed invoices whose header subtotal or tax is off
+// the lines by more than the tolerance, or whose note starts "Not filament:". A draft and
+// a confirmed invoice that matches its lines are not listed; an amend takes one off.
+func TestTheReviewListsTheNotFilamentInvoices(t *testing.T) {
+	f := newFixture(t)
+	noted, h2c := microCenter(f)
+	sid := supplier(f, "Acme")
+	white := spoolType(f, "PLA-BLK", "Black", 1000)
+	fine := untaxed(f, sid, map[string]any{"description": "PLA", "quantity": 1, "unit_price": "20", "item_id": white})
+	confirmInvoice(f, id(fine))
+	off := untaxed(f, sid, map[string]any{"description": "PLA", "quantity": 1, "unit_price": "20", "item_id": white})
+	confirmInvoice(f, id(off))
+	exec(f, `UPDATE invoices SET subtotal = 520, total = 520, note = 'the rest is a laser' WHERE id = $1::uuid`, id(off))
+	draft(f, invoiceBody(sid, "note", "Not filament: still a draft"))
+	review := func() []string {
+		ids := []string{}
+		for _, i := range listOf(f.read("/invoices/review", 200), "invoices") {
+			ids = append(ids, id(i))
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	want := []string{noted, id(off)}
+	slices.Sort(want)
+	if got := review(); !slices.Equal(got, want) {
+		t.Fatalf("review %v, want %v", got, want)
+	}
+	amend(f, noted, map[string]any{"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12",
+		"lines": []any{h2cLine(h2c)}})
+	exec(f, `UPDATE invoices SET note = 'Amended with the H2C' WHERE id = $1::uuid`, noted)
+	if got := review(); !slices.Equal(got, []string{id(off)}) {
+		t.Fatalf("after the amend %v", got)
+	}
+}

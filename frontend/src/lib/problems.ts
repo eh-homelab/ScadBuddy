@@ -60,6 +60,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   offer_not_found: 'That offer is not there. It may have been deleted.',
   price_not_found: 'That price is not there. It may have been deleted.',
   invoice_not_found: 'That invoice is not there. It may have been deleted.',
+  invoice_line_not_found: 'That invoice line is not there. It may have been removed from its invoice.',
   invoice_file_not_found: 'That invoice has no file. Attach one first.',
   // 409
   kind_exists: 'An item kind already has that id. Choose another id.',
@@ -87,6 +88,10 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_currency: "The invoice is not in the shop's currency. Change the shop's currency or the invoice's currency.",
   invoice_not_reconciled: 'The total is not the lines plus shipping. Correct the amounts before you confirm.',
   invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
+  invoice_not_confirmed: 'Only a confirmed invoice can be amended. Confirm it first.',
+  link_currency: 'That order is in another currency than the invoice. Link the line to an order in the same currency.',
+  link_order_not_submitted: 'That order is a storefront cart that has not been submitted yet. Link the line to a submitted order.',
+  link_consumer_twice: 'Two links reach the same printer or order. Keep one link for each.',
   spool_refused: 'A spool on this invoice cannot be written. Check the spool and its type, then try again.',
   spool_type_refused: 'A new spool type on this invoice cannot be made. Check its code and names, then try again.',
   // 422

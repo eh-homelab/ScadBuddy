@@ -8,9 +8,11 @@ from __future__ import annotations
 
 from dataclasses import replace
 from decimal import Decimal
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
 from scadbuddy.core.events import OrderChanged
 from scadbuddy.orders.lifecycle import LifecycleError, OrderEdit
@@ -300,6 +302,87 @@ def test_a_purchase_cost_entry_is_not_removed_or_written_by_hand(shop: RulesShop
         )
     )
     assert written.slug == "purchase_cost_linked"
+
+
+def _line_entry(shop: RulesShop, order: Order, item: OrderItem, minor: int) -> tuple[str, str]:
+    """A confirmed invoice's expense line linked to ``item``, and the cost entry its link
+    wrote, as scadbuddy-core writes them (Python never writes the link, #9006 K3)."""
+    with shop.rows.transaction() as conn:
+        supplier = conn.execute(
+            "INSERT INTO suppliers (name) VALUES ('Parts') RETURNING id"
+        ).fetchone()
+        assert supplier is not None
+        invoice = conn.execute(
+            "INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total, status)"
+            " VALUES (%s, '2026-11-01', 'USD', 10, 10, 'confirmed') RETURNING id",
+            (supplier["id"],),
+        ).fetchone()
+        assert invoice is not None
+        line = conn.execute(
+            "INSERT INTO invoice_lines (invoice_id, position, description, quantity, unit_price,"
+            " line_subtotal, line_tax, line_total, allocated_cost, kind) VALUES (%s, 1,"
+            " 'Magnets', 1, 10, 10, 0, 10, 10, 'expense') RETURNING id::text",
+            (invoice["id"],),
+        ).fetchone()
+        assert line is not None
+        entry = conn.execute(
+            "INSERT INTO order_cost_entries (order_id, order_item_id, kind, amount_minor, note,"
+            " source, created_by) VALUES (%s, %s, 'material', %s, 'Magnets', %s, %s)"
+            " RETURNING id",
+            (order.id, item.id, minor, f"invoice_line:{line['id']}", Jsonb(BY.model_dump())),
+        ).fetchone()
+        assert entry is not None
+    return str(line["id"]), str(entry["id"])
+
+
+def test_a_purchase_with_a_line_writes_no_second_entry(shop: RulesShop) -> None:
+    order, item = quoted(shop)
+    source_id = purchase(shop, order, item)
+    line_id, entry_id = _line_entry(shop, order, item, 1000)
+    not_linked = refused(
+        lambda: shop.lifecycle.record_purchase(
+            order.id, source_id, PurchaseRecordInput(invoice_line_id=uuid4()), BY
+        )
+    )
+    assert not_linked.slug == "invoice_line_not_linked"
+
+    view, written = shop.lifecycle.record_purchase(
+        order.id, source_id, PurchaseRecordInput(invoice_line_id=UUID(line_id)), BY
+    )
+
+    assert written
+    assert [e.id for e in shop.rows.cost_entries(order.id)] == [entry_id]
+    assert (view.status, view.cost_entry_id, view.invoice_line_id) == (
+        "recorded",
+        entry_id,
+        line_id,
+    )
+    assert (view.amount_minor, view.cost_kind) == (1000, "material")
+    [charge] = [c for c in shop.rows.charges(order.id) if c.kind == "purchase"]
+    assert charge.amount_minor == 1000
+    assert shop.rows.events(order.id)[-1].detail["invoice_line_id"] == line_id
+    again, written = shop.lifecycle.record_purchase(
+        order.id, source_id, PurchaseRecordInput(invoice_line_id=UUID(line_id)), BY
+    )
+    assert not written and again == view
+    # The line's entry is the line's: a decline keeps it, a hand write or delete is refused.
+    removed = refused(lambda: shop.lifecycle.remove_cost_entry(order.id, entry_id, BY))
+    assert removed.slug == "invoice_line_cost_linked"
+    written_by_hand = refused(
+        lambda: shop.lifecycle.add_cost_entry(
+            order.id,
+            CostEntryInput(kind="other", amount_minor=5, source=f"invoice_line:{line_id}"),
+            BY,
+        )
+    )
+    assert written_by_hand.slug == "invoice_line_cost_linked"
+    shop.lifecycle.decline_purchase(order.id, source_id, "", BY)
+    assert [e.id for e in shop.rows.cost_entries(order.id)] == [entry_id]
+
+
+def test_an_amount_or_a_line_is_given() -> None:
+    with pytest.raises(ValueError, match="amount_minor"):
+        PurchaseRecordInput()
 
 
 def test_a_charges_replace_keeps_the_purchase_and_handling_rows(shop: RulesShop) -> None:

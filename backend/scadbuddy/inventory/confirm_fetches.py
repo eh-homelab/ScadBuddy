@@ -1,13 +1,13 @@
-"""The profile fetches of an invoice confirm that ended after its route answered 202 (#9006,
-plan Decision 12). The route starts them itself when Go answers within the wait
+"""The profile fetches of an invoice confirm or an amend that ended after its route answered
+202 (#9006, plan Decision 12). The route starts them itself when Go answers within the wait
 (`api/filament_purchasing.py` `confirm_with_go`, which skips the types `not_fetched_since`
-names, so a repeated confirm starts no second fetch). Otherwise the confirm's end is seen here:
+names, so a repeated confirm starts no second fetch). Otherwise the operation's end is seen here:
 scadbuddy-core sends ``inventory_operation.changed`` for the ended row, and
 `after_operation` reads the operation's answer and starts a fetch for each spool type in
 its ``new_type_ids``.
 
 Each API process hears the notice, and the route may have started the fetches already, so
-a type that has a fetch run started since the confirm began is skipped
+a type that has a fetch run started since the confirm or amend began is skipped
 (`ProfileFetches.started_since`). Two starts at once meet in `ProfileFetches.open`, under
 the type's row lock: the second joins the first's run. A fetch that cannot start is logged
 (`start_profile_fetches`); nothing here raises."""
@@ -31,8 +31,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: The operation kind of an invoice confirm: its activity's name.
-CONFIRM = "inventory.InvoiceConfirm"
+#: The operation kinds of an invoice confirm and an amend: their activities' names.
+CONFIRM_KINDS = ("inventory.InvoiceConfirm", "inventory.InvoiceAmend")
 
 
 class _Made(BaseModel):
@@ -42,12 +42,12 @@ class _Made(BaseModel):
 
 
 def _ended_confirm(inventory: InventoryComponent, operation_id: str) -> dict[str, Any] | None:
-    """The operation's row when it is a confirm that succeeded, else None."""
+    """The operation's row when it is a confirm or an amend that succeeded, else None."""
     with inventory.opened().connection() as conn:
         row: dict[str, Any] | None = conn.execute(
             "SELECT actor, created_at FROM inventory_operations"
-            " WHERE id = %s AND kind = %s AND status = 'succeeded'",
-            (operation_id, CONFIRM),
+            " WHERE id = %s AND kind = ANY(%s) AND status = 'succeeded'",
+            (operation_id, list(CONFIRM_KINDS)),
         ).fetchone()
     return row
 
@@ -79,8 +79,8 @@ async def _not_started(state: AppState, made: list[UUID], since: datetime) -> li
 async def after_operation(
     state: AppState, inventory: InventoryComponent, operation_id: str
 ) -> None:
-    """Start the fetches of the confirm ``operation_id`` when it succeeded; a no-op for
-    any other operation."""
+    """Start the fetches of a confirm or an amend ``operation_id`` when it succeeded; a
+    no-op for any other operation."""
     try:
         row = await asyncio.to_thread(_ended_confirm, inventory, operation_id)
         if row is None:

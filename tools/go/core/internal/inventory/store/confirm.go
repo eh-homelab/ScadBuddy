@@ -197,7 +197,7 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 		if l.Kind != "expense" {
 			return lineRefused(l.Position, "it names no item and proposes none")
 		}
-		return WriteConsumers(ctx, tx, l)
+		return WriteConsumers(ctx, tx, l, run.by)
 	}
 	var archived bool
 	err = tx.QueryRow(ctx, `SELECT archived_at IS NOT NULL FROM items WHERE id = $1::uuid FOR SHARE`, itemID).Scan(&archived)
@@ -223,7 +223,7 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(run.head.currency))), nil)
 	unitCost := six(new(big.Rat).Quo(new(big.Rat).Mul(numeric(l.AllocatedCost), new(big.Rat).SetInt(scale)), received))
 	if l.Kind == "expense" {
-		if err := WriteConsumers(ctx, tx, l); err != nil {
+		if err := WriteConsumers(ctx, tx, l, run.by); err != nil {
 			return err
 		}
 	} else {
@@ -534,11 +534,4 @@ func (c Confirmer) receive(ctx context.Context, tx pgx.Tx, run *confirmRun, l wi
 	}
 	_, err = c.Receive(ctx, tx, itemID, in)
 	return err
-}
-
-// WriteConsumers writes the consumer rows of an expense line's links (ruling 3): a
-// maintenance event or an order cost entry per link. Plan Task 11 writes them; until then
-// it writes none.
-func WriteConsumers(ctx context.Context, tx pgx.Tx, line wire.InvoiceLine) error {
-	return nil
 }
