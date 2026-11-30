@@ -237,6 +237,27 @@ func TestACaptureRefusedForTheTokenIsSentAgain(t *testing.T) {
 	}
 }
 
+// A 403 machine-bound is about the login, not fleetd's token: it is a final refusal and the
+// dir's login is not sent again.
+func TestAMachineBoundCaptureIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{403, "machine-bound"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	for range 3 {
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if strings.Contains(e.logs.String(), "core refuses fleetd's token") {
+		t.Fatalf("logged a login's refusal as the token's:\n%s", e.logs.String())
+	}
+}
+
 // Capture starts off when core's setting has not read yet: SetCaptureLogins turns it on while
 // the rotator runs, and the next due adoption captures.
 func TestSetCaptureLoginsTurnsCaptureOn(t *testing.T) {

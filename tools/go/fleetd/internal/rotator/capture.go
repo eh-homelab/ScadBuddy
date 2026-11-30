@@ -43,10 +43,15 @@ func (c *HTTPCore) Capture(ctx context.Context, b CaptureBody) (string, string, 
 	return out.Credential.ID, out.Outcome, err
 }
 
-// callerRefused tells whether core refused the caller's credential (401 or 403), not the body.
+// callerRefused tells whether core refused the caller's credential (401, or a 403 such as
+// out_of_scope or machine-token-live), not the login. A 403 machine-bound is about the login
+// (it is bound to another machine), so it is a final refusal, not the caller's.
 func callerRefused(err error) bool {
 	var pe *registry.ProblemError
-	return errors.As(err, &pe) && (pe.Status == http.StatusUnauthorized || pe.Status == http.StatusForbidden)
+	if !errors.As(err, &pe) {
+		return false
+	}
+	return pe.Status == http.StatusUnauthorized || (pe.Status == http.StatusForbidden && reasonOf(err) != "machine-bound")
 }
 
 // oauthAccount is the part of a .claude.json's oauthAccount a capture names the login by.
