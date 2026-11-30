@@ -125,7 +125,13 @@ export function SpoolScanButton({
   )
 
   return (
-    <div className={cn('flex flex-col gap-2', className)}>
+    <div
+      className={cn('flex flex-col gap-2', className)}
+      // Enter on a button clicks it: a quick find's list must not take that Enter as a pick.
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) event.stopPropagation()
+      }}
+    >
       <ScanButton
         large={large}
         small={small}
