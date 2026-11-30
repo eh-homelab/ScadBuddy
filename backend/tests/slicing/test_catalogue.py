@@ -113,6 +113,16 @@ def test_a_filament_row_carries_its_nozzle_range(profiles: Profiles) -> None:
     assert (row.nozzle_temp_min, row.nozzle_temp_max) == (190, 250)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(["190"], 190), (["190", "210"], 190), (None, None), ([], None), ("hot", None)],
+)
+def test_a_temperature_reads_the_first_integer(
+    value: str | list[str] | None, expected: int | None
+) -> None:
+    assert native._temp(value) == expected
+
+
 async def test_an_own_row_carries_its_nozzle_range(profiles: Profiles) -> None:
     doc = {
         **SILK,
