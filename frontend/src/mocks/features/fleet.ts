@@ -4,8 +4,8 @@ import type { FleetHost, FleetMachine, FleetRotation, FleetSession } from '../..
 /**
  * #7994 — the fleet server's `GET /api/sessions` and `GET /api/rotations`
  * (`tools/go/fleetchat` `registry.go`, `rotations.go`), as the LAN host serves them under
- * `/fleet/api/`. Two machines, four sessions (one on both machines, one stale) and three
- * rotations. `setFleetAbsent()` answers as a host that does not route the path (a plain
+ * `/fleet/api/`. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
+ * and rotations newest first. `setFleetAbsent()` answers as a host that does not route the path (a plain
  * 404), and `setRotationsAbsent()` as a fleet server that has no rotations route yet.
  */
 

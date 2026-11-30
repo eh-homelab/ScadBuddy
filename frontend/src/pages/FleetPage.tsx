@@ -471,7 +471,9 @@ function useFleet() {
 
   const moreSessions = useCallback(() => {
     setSessionsBusy(true)
-    void loadSessions(Math.min(limitRef.current + SESSIONS_PAGE, FLEET_MAX_PAGE)).finally(() => setSessionsBusy(false))
+    const want = Math.min(limitRef.current + SESSIONS_PAGE, FLEET_MAX_PAGE)
+    limitRef.current = want
+    void loadSessions(want).finally(() => setSessionsBusy(false))
   }, [loadSessions])
 
   const olderRotations = useCallback(() => {
