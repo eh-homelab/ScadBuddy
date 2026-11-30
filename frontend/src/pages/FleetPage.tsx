@@ -465,6 +465,8 @@ function useFleet() {
   const [sessionsBusy, setSessionsBusy] = useState(false)
   const [rotationsBusy, setRotationsBusy] = useState(false)
   const limitRef = useRef(SESSIONS_PAGE)
+  // The last limit a sessions read answered for: a failed read puts `limitRef` back to it.
+  const readLimitRef = useRef(SESSIONS_PAGE)
   const sessionsSeq = useRef(0)
   const rotationsSeq = useRef(0)
 
@@ -474,6 +476,7 @@ function useFleet() {
       const page = await readSessions(want)
       if (mine !== sessionsSeq.current) return 'superseded'
       limitRef.current = want
+      readLimitRef.current = want
       setLimit(want)
       setSessions(page)
       setSessionsError(undefined)
@@ -481,6 +484,8 @@ function useFleet() {
       return 'read'
     } catch (cause) {
       if (mine !== sessionsSeq.current) return 'superseded'
+      // A failed read puts the limit back, so the poll and the next click agree with `limit`.
+      limitRef.current = readLimitRef.current
       if (cause instanceof FleetAbsentError) setAbsent(true)
       else setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
       return 'failed'
@@ -530,13 +535,7 @@ function useFleet() {
     const before = limitRef.current
     const want = Math.min(before + SESSIONS_PAGE, FLEET_MAX_PAGE)
     limitRef.current = want
-    void loadSessions(want)
-      .then((outcome) => {
-        // A failed read puts the limit back, so the poll and the next click agree with `limit`.
-        // A newer request that changed the limit keeps its own.
-        if (outcome === 'failed' && limitRef.current === want) limitRef.current = before
-      })
-      .finally(() => setSessionsBusy(false))
+    void loadSessions(want).finally(() => setSessionsBusy(false))
   }, [loadSessions])
 
   const olderRotations = useCallback(() => {
