@@ -12,6 +12,9 @@ import { api } from '../api/client'
 export type PickerStyle = 'list' | 'tiles' | 'palette'
 export type PickerWay = 'pick' | 'scan'
 
+/** Each style's name, as the style switch and Settings show it. */
+export const PICKER_STYLE_LABELS: Record<PickerStyle, string> = { list: 'List', tiles: 'Tiles', palette: 'Palette' }
+
 type Choice = {
   style: PickerStyle
   way: PickerWay | null
@@ -26,7 +29,7 @@ let touched = new Set<keyof Choice>()
 let read: Promise<void> | undefined
 /** Whether the read has answered (or failed). A picker takes the remembered way once, then. */
 let loaded = false
-/** A failed read leaves the stored row unknown, so no save may overwrite it. */
+/** A failed read leaves the stored row unknown, so no save may overwrite it, until a read succeeds. */
 let readFailed = false
 let writes: Promise<void> = Promise.resolve()
 /** Counts forgets: a save queued before one is dropped when its turn comes. */
@@ -45,9 +48,13 @@ function publish(next: Choice): void {
 
 function startRead(): void {
   if (read) return
+  const started = generation
   read = api
     .getSettings()
     .then((settings) => {
+      readFailed = false
+      // A forget since the read began made the row it answers with stale.
+      if (started !== generation) return
       const stored = settings.spool_picker
       // No row: remember is on and nothing is stored yet.
       const fresh: Choice = stored
@@ -61,9 +68,11 @@ function startRead(): void {
         remember: touched.has('remember') ? choice.remember : fresh.remember,
       })
     })
-    // A failed read keeps what the picker shows, says nothing and blocks writes.
+    // A failed read keeps what the picker shows, says nothing and blocks writes. The next
+    // picker to mount reads again.
     .catch(() => {
       readFailed = true
+      read = undefined
     })
     .then(() => {
       loaded = true
@@ -73,6 +82,7 @@ function startRead(): void {
 
 /** Saves the value as it is when the turn comes: after the read, in the order made. */
 function save(): void {
+  if (readFailed) return
   const queued = generation
   writes = writes.then(async () => {
     await read
@@ -117,14 +127,23 @@ export function useSpoolPickerChoice() {
 }
 
 /**
- * A forget in Settings (#8704): the row is gone, so every picker on this page goes back to the
- * defaults, and none writes the old row back.
+ * A forget in Settings (#8704): runs `action`, which deletes the row, after every save already
+ * queued or in flight, and ahead of any save made after it. Saves queued before the forget are
+ * dropped, and a read that began before it publishes nothing. When the delete succeeds, every
+ * picker on this page goes back to the defaults.
  */
-export function forgetSpoolPickerChoice(): void {
+export function forgetSpoolPickerChoice(action: () => Promise<unknown>): Promise<void> {
   generation += 1
-  touched = new Set()
-  readFailed = false
-  publish(DEFAULT)
+  const done = writes.then(action)
+  writes = done.then(
+    () => undefined,
+    () => undefined,
+  )
+  return done.then(() => {
+    touched = new Set()
+    readFailed = false
+    publish(DEFAULT)
+  })
 }
 
 /** For tests only: forgets the shared value and the read, as a new page would. */

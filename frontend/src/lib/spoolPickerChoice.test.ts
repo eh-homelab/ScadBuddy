@@ -1,6 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { api } from '../api/client'
 import { server } from '../mocks/server'
 import { mockSettings } from '../mocks/handlers'
 import type { Settings } from '../api/types'
@@ -176,7 +177,7 @@ describe('forgetSpoolPickerChoice (#8704)', () => {
     const puts = serve({ style: 'tiles', way: 'scan', remember: true })
     const { result } = renderHook(() => useSpoolPickerChoice())
     await waitFor(() => expect(result.current.style).toBe('tiles'))
-    act(() => forgetSpoolPickerChoice())
+    await act(() => forgetSpoolPickerChoice(async () => undefined))
     expect(result.current).toMatchObject({ style: 'list', way: null, remember: true })
     expect(puts).toEqual([])
   })
@@ -186,11 +187,83 @@ describe('forgetSpoolPickerChoice (#8704)', () => {
     const puts = serve(null, read.opened)
     const { result } = renderHook(() => useSpoolPickerChoice())
     act(() => result.current.setStyle('tiles'))
-    act(() => forgetSpoolPickerChoice())
+    const forgot = forgetSpoolPickerChoice(async () => undefined)
     read.open()
+    await act(() => forgot)
     await waitFor(() => expect(result.current.loaded).toBe(true))
     // A later write is sent: the queue still works, and the dropped one is not in it.
     act(() => result.current.setStyle('palette'))
     await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'palette', way: null, remember: true } }]))
+  })
+
+  it('sends the delete after a PUT in flight, and no later PUT writes the row back', async () => {
+    const putStarted = gate()
+    const putSettle = gate()
+    const order: string[] = []
+    server.use(
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: null })),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as { spool_picker: unknown }
+        order.push(body.spool_picker === null ? 'delete' : 'put')
+        if (body.spool_picker !== null) {
+          putStarted.open()
+          await putSettle.opened
+        }
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    act(() => result.current.setStyle('tiles'))
+    await putStarted.opened
+    let forgot!: Promise<void>
+    act(() => {
+      forgot = forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null }))
+    })
+    // The PUT is held open, so the delete has not been sent.
+    expect(order).toEqual(['put'])
+    putSettle.open()
+    await act(() => forgot)
+    expect(order).toEqual(['put', 'delete'])
+    expect(result.current.style).toBe('list')
+  })
+
+  it('does not republish the row a read answers after a forget', async () => {
+    const read = gate()
+    serve({ style: 'tiles', way: 'scan', remember: true }, read.opened)
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await act(() => forgetSpoolPickerChoice(async () => undefined))
+    read.open()
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    expect(result.current).toMatchObject({ style: 'list', way: null, remember: true })
+  })
+})
+
+describe('a failed read (#9051)', () => {
+  it('is retried by the next picker to mount, and saving then resumes', async () => {
+    let reads = 0
+    const puts: unknown[] = []
+    server.use(
+      http.get(URL, () => {
+        reads += 1
+        if (reads === 1) return HttpResponse.json({ title: 'down' }, { status: 500 })
+        return HttpResponse.json({ ...mockSettings(), spool_picker: { style: 'tiles', way: null, remember: true } })
+      }),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as object
+        puts.push(body)
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    const first = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(first.result.current.loaded).toBe(true))
+    act(() => first.result.current.setStyle('palette'))
+    expect(puts).toEqual([])
+    first.unmount()
+    const second = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(reads).toBe(2))
+    await waitFor(() => expect(second.result.current.way).toBeNull())
+    act(() => second.result.current.setStyle('tiles'))
+    await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'tiles', way: null, remember: true } }]))
   })
 })

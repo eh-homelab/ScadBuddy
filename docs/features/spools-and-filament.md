@@ -471,7 +471,7 @@ Palette is for a single pick. A caller's `pinned` suggestions keep their own loo
 The picker remembers two things in the `spool_picker` settings row: the style, and the way in
 (`pick` or `scan`). `useSpoolPickerChoice` (`lib/spoolPickerChoice.ts`) reads the row once and
 shares it with every picker on the page. The choice follows the person to other screens and
-devices. A failed read leaves the picker on List and stores nothing until the page loads again. A failed write keeps the choice on this screen. Neither shows a message.
+devices. A failed read leaves the picker on List and stores nothing until a later read succeeds: the next picker to mount reads again. A forget in Settings runs its delete after every save already sent, and a read that began before it publishes nothing. A failed write keeps the choice on this screen. Neither shows a message.
 
 - Each picker takes the remembered way once, when it opens or when the first read answers.
   After that it follows only its own changes. A way change in one picker does not change
