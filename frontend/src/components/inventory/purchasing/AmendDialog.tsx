@@ -66,6 +66,8 @@ export function AmendDialog({
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<InvoiceAmended | null>(null)
   const [recost, setRecost] = useState<'idle' | 'running' | 'done' | string>('idle')
+  // The lots already re-costed: a retry after a failure goes on from the lot that failed.
+  const recosted = useRef(new Set<string>())
 
   async function submit() {
     const found = lineErrors(rows)
@@ -89,7 +91,10 @@ export function AmendDialog({
   async function recostPastUses(changes: CostChange[]) {
     setRecost('running')
     try {
-      for (const lot of changes.filter((change) => change.kind === 'lot')) await inventoryApi.recostLot(lot.id)
+      for (const lot of changes.filter((change) => change.kind === 'lot' && !recosted.current.has(change.id))) {
+        await inventoryApi.recostLot(lot.id)
+        recosted.current.add(lot.id)
+      }
       setRecost('done')
     } catch (cause) {
       setRecost(message(cause, 'The past uses were not re-costed. Try again.'))
