@@ -70,6 +70,7 @@ public sealed class TaskInbox
 		int? status = null;
 		string? error = null;
 		int? count = null;
+		int? dropped = null;
 		var read = false;
 		try
 		{
@@ -80,7 +81,7 @@ public sealed class TaskInbox
 				return false;
 			}
 			// Offline or too slow: the list stays as it was, and the next connect reads it again.
-			// The turn writes outcome, status, error, count and read only through Commit. After Run
+			// The turn writes outcome, status, error, count, dropped and read only through Commit. After Run
 			// answers, the turn has ended and Commit refuses each write, so a late write cannot
 			// change the values the finally block logs.
 			var ended = await reading.Run(async turn =>
@@ -129,7 +130,7 @@ public sealed class TaskInbox
 						turn.Commit(() => outcome = "status");
 						return;
 					}
-					if (TaskForm.ListOf(body) is not { } tasks)
+					if (TaskForm.ListOf(body, out var left) is not { } tasks)
 					{
 						var headers = answer.Content.Headers;
 						var shape = $"{TaskForm.ListShape(body)} type={headers.ContentType?.MediaType ?? "-"} encoding={string.Join('+', headers.ContentEncoding)} chars={body.Length}";
@@ -156,6 +157,7 @@ public sealed class TaskInbox
 						Replace(fresh);
 						outcome = "ok";
 						count = fresh.Count;
+						dropped = left;
 						read = true;
 					});
 				}
@@ -191,10 +193,11 @@ public sealed class TaskInbox
 			if (status is { } s) span?.SetTag("http.response.status_code", s);
 			if (error is not null) span?.SetTag("error.type", error);
 			if (count is { } c) span?.SetTag("tasks.open", c);
+			if (dropped is { } d) span?.SetTag("tasks.dropped", d);
 			if (waited is { } w) span?.SetTag("tasks.gate_wait_ms", w);
 			if (outcome is not ("ok" or "not_found" or "tasks_off")) span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, outcome);
 			Android.Util.Log.Info(LogTag,
-				$"reload trigger={why} outcome={outcome} status={status?.ToString() ?? "-"} open={count?.ToString() ?? "-"} error={error ?? "-"} gate_wait_ms={waited?.ToString() ?? "-"} ms={ms} trace={span?.TraceId.ToHexString() ?? "-"}");
+				$"reload trigger={why} outcome={outcome} status={status?.ToString() ?? "-"} open={count?.ToString() ?? "-"} dropped={dropped?.ToString() ?? "-"} error={error ?? "-"} gate_wait_ms={waited?.ToString() ?? "-"} ms={ms} trace={span?.TraceId.ToHexString() ?? "-"}");
 		}
 	}
 

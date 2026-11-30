@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -50,12 +51,18 @@ public static class TaskForm
 	static readonly JsonDocumentOptions ListOptions = new() { MaxDepth = ListDepth };
 
 	/// <summary>The tasks of <c>GET /devices/tasks</c>'s answer; a task of another shape is left out. Null when the text is no list.</summary>
-	public static List<DeviceTask>? ListOf(string text)
+	public static List<DeviceTask>? ListOf(string text) => ListOf(text, out _);
+
+	/// <summary>As <see cref="ListOf(string)"/>, and how many items it left out (0 when the text is no list).</summary>
+	public static List<DeviceTask>? ListOf(string text, out int dropped)
 	{
+		dropped = 0;
 		try
 		{
 			if (JsonNode.Parse(text, documentOptions: ListOptions) is not JsonObject o || o["tasks"] is not JsonArray tasks) return null;
-			return tasks.Select(ItemOf).OfType<DeviceTask>().ToList();
+			var list = tasks.Select(ItemOf).OfType<DeviceTask>().ToList();
+			dropped = tasks.Count - list.Count;
+			return list;
 		}
 		catch (JsonException) { return null; }
 	}
@@ -64,10 +71,12 @@ public static class TaskForm
 	static DeviceTask? ItemOf(JsonNode? item) => item is JsonObject o ? TaskOf(o) : null;
 
 	/// <summary>
-	/// Why <see cref="ListOf"/> took no list, for the reload's log (#9077): <c>empty</c>,
+	/// The shape of a list answer, for the reload's log (#9077): <c>empty</c>,
 	/// <c>not_json</c> (with the byte it stopped at), <c>too_deep</c>, <c>not_object</c>,
-	/// <c>no_tasks_array</c>, <c>items_invalid</c> (an item is one that <see cref="ListOf"/>
-	/// leaves out), or <c>ok</c>. It names no field and no value.
+	/// <c>no_tasks_array</c>, <c>items_invalid</c> (an item is one that <see cref="ListOf(string)"/>
+	/// leaves out), or <c>ok</c>. It names no field and no value. The reload reads it only when
+	/// <see cref="ListOf(string)"/> took no list; it logs the items left out of a list it took
+	/// as <c>dropped</c>.
 	/// </summary>
 	public static string ListShape(string text)
 	{
@@ -88,17 +97,27 @@ public static class TaskForm
 	/// </summary>
 	static bool TooDeep(string text)
 	{
-		// The reader's own limit is above ListDepth, so the count finds the deep level first.
-		var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = ListDepth * 2 });
+		// The bytes go in a pooled buffer, so a large answer does not allocate a copy.
+		var buffer = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
 		try
 		{
-			while (reader.Read())
+			var length = Encoding.UTF8.GetBytes(text.AsSpan(), buffer.AsSpan());
+			// The reader's own limit is above ListDepth, so the count finds the deep level first.
+			var reader = new Utf8JsonReader(buffer.AsSpan(0, length), new JsonReaderOptions { MaxDepth = ListDepth * 2 });
+			try
 			{
-				if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && reader.CurrentDepth >= ListDepth) return true;
+				while (reader.Read())
+				{
+					if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && reader.CurrentDepth >= ListDepth) return true;
+				}
 			}
+			catch (JsonException) { }
+			return false;
 		}
-		catch (JsonException) { }
-		return false;
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(buffer);
+		}
 	}
 
 	/// <summary>One task's answer (<c>GET /devices/task</c>), or null.</summary>
