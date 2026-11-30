@@ -11,7 +11,7 @@ namespace ScadBuddy;
 /// (tools/go/core/internal/devices, internal/realtime). It uses no MAUI or Android type, so
 /// ScadBuddy.Tests compiles this file on its own (net10.0).
 /// </summary>
-public static class DeviceProtocol
+public static partial class DeviceProtocol
 {
 	/// <summary>The four methods the app announces. ScadBuddy is not a device platform: there are no others.</summary>
 	public static readonly string[] Methods = ["camera.capture", "code.scan", "nfc.read", "nfc.write"];
@@ -210,6 +210,20 @@ public static class DeviceProtocol
 	/// first sent first (core's devices <c>openCalls</c>, #8263).
 	/// </summary>
 	public const string OpenCallsPath = "/api/v1/devices/calls/open";
+
+	/// <summary>
+	/// A device request's route template for its client span (#9077): the path without its query
+	/// (a task id), and a call's id as <c>{call}</c>, so a span names no id.
+	/// </summary>
+	public static string RouteOf(string path)
+	{
+		var at = path.IndexOf('?');
+		var route = at < 0 ? path : path[..at];
+		return CallSegment().Replace(route, "/calls/{call}");
+	}
+
+	[GeneratedRegex("/calls/(?!open(?:/|$))[^/]+")]
+	private static partial Regex CallSegment();
 
 	/// <summary>
 	/// The calls of an open-calls answer (<c>{"calls": [...]}</c>), in its order, or null when the

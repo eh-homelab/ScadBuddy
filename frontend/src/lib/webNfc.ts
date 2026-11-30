@@ -7,6 +7,8 @@
  */
 import type { components } from '../api/schema'
 import { isEmbedded } from './embed'
+import { mifareSpan } from './nativeMifare'
+import { recordNfcRead } from './nfcSpan'
 
 export interface NDEFRecord {
   recordType: string
@@ -427,6 +429,9 @@ export async function recordsSha256(records: readonly Partial<WireRecord>[]): Pr
 /**
  * One reader for the page's life: `start` scans once and the reader stays on until `stop`
  * (screen 1), so each tap reaches `onReading`'s listeners and any `nextReading` waiting.
+ * Each tap, each `readingerror` and a refused `scan()` is one `nfc.read` span (`nfcSpan.ts`),
+ * recorded here whether or not a consumer takes the tap. A tap the app read as MIFARE Classic
+ * gets the span that `mifareSpan` gives, and `takeMifare` records none.
  */
 export class NfcSession {
   private reader: NDEFReader | null = null
@@ -436,11 +441,13 @@ export class NfcSession {
   private readonly errorListeners = new Set<() => void>()
   private claimed = false
   private readonly onReadingErrorEvent = () => {
+    recordNfcRead({ kind: 'ndef', outcome: 'error', error: 'reading_error' })
     for (const listener of [...this.errorListeners]) listener()
   }
   private readonly onReadingEvent = (event: Event) => {
     const { serialNumber, message, scadbuddyTag } = event as NDEFReadingEvent
     const reading: Reading = { uid: serialNumber, records: message.records.map(toWire), ...(scadbuddyTag ? { tag: scadbuddyTag } : {}) }
+    recordNfcRead(mifareSpan(serialNumber) ?? { kind: 'ndef', outcome: 'complete', records: reading.records.length })
     for (const waiter of [...this.waiters]) waiter(reading)
     if (this.claimed) return
     for (const listener of [...this.listeners]) listener(reading)
@@ -486,6 +493,7 @@ export class NfcSession {
       await reader.scan({ signal: scan.signal })
     } catch (cause) {
       if (this.scan === scan) this.scan = null
+      recordNfcRead({ kind: 'ndef', outcome: 'error', error: cause instanceof DOMException ? cause.name : 'scan_failed' })
       throw cause
     }
     if (this.scan === scan) this.setScanning(true)

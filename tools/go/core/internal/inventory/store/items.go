@@ -25,13 +25,6 @@ import (
 // other writes (an archive, a restore, a stock step) are not checked, and a read marks
 // what an item lacks.
 
-// refusedSpecial is the special types whose items are refused until their phase builds
-// their handlers (phase 2 Ruling 9; filament items wait for K3).
-var refusedSpecial = map[string]*Refused{
-	"filament_spool": {Status: 409, Code: "filament_item_refused",
-		Detail: "filament items and their offers wait for the filament phase (#7068)"},
-}
-
 // editable is phase 2's _EDITABLE: the fields an import owns until a person changes them.
 var editable = []string{"name", "manufacturer", "compatible_with", "low_stock", "life_hours", "life_months", "saleable", "note"}
 
@@ -72,7 +65,7 @@ func itemExists(name string) error {
 const itemsBase = `
 SELECT i.id, i.number, i.kind_id, k.tracking, k.uom, i.name, i.manufacturer, i.low_stock, i.saleable,
     coalesce(i.saleable, k.saleable) AS effective_saleable, i.source, i.source_ref,
-    i.edited_fields, i.note, i.archived_at, i.steps,
+    i.edited_fields, i.note, i.archived_at, i.steps, i.shopping_auto_add,
     CASE k.tracking WHEN 'lot' THEN l.on_hand WHEN 'unit' THEN u.on_hand ELSE 0 END AS on_hand,
     CASE k.tracking WHEN 'lot' THEN l.value WHEN 'unit' THEN u.value ELSE 0 END AS stock_value_minor,
     CASE k.tracking WHEN 'lot' THEN l.unknown WHEN 'unit' THEN u.unknown ELSE false END AS cost_unknown,
@@ -106,7 +99,7 @@ const itemColumns = `s.id::text, s.number, s.kind_id, s.tracking, s.uom, s.name,
         THEN trim_scale((s.steps #>> '{life,params,hours}')::numeric)::text END,
     CASE WHEN jsonb_typeof(s.steps #> '{life,params,months}') = 'number'
         THEN (s.steps #>> '{life,params,months}')::numeric::bigint END,
-    ` + lowSQL
+    s.shopping_auto_add, ` + lowSQL
 
 // lowSQL is phase 2's _LOW: low_stock > 0 and on_hand <= low_stock, for a counted kind.
 const lowSQL = `(s.tracking IN ('lot', 'unit') AND s.low_stock > 0 AND s.on_hand <= s.low_stock)`
@@ -200,7 +193,7 @@ func (s *Items) read(ctx context.Context, q Querier, clause string, args ...any)
 		if err := rows.Scan(&it.ID, &it.Number, &it.KindID, &it.Tracking, &it.UOM, &it.Name, &it.Manufacturer, &it.LowStock,
 			&it.Saleable, &it.EffectiveSaleable, &it.Source, &it.SourceRef, &it.EditedFields, &it.Note,
 			&it.ArchivedAt, &steps, &it.OnHand, &it.StockValueMinor, &it.CostUnknown, &it.OfferCount,
-			&it.LifeHours, &it.LifeMonths, &it.Low); err != nil {
+			&it.LifeHours, &it.LifeMonths, &it.ShoppingAutoAdd, &it.Low); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -308,17 +301,11 @@ func (s *Items) Schema(ctx context.Context, q Querier, itemID string) (json.RawM
 }
 
 // resolve is an item save's resolution (Resolve: the class must be complete, C3), refused
-// as class_open, class_changed or class_invalid, as a refused special type's problem, or as
-// steps_invalid.
+// as class_open, class_changed or class_invalid, or as steps_invalid.
 func (s *Items) resolve(chain model.Chain, steps model.Steps) (handlers.Resolution, error) {
 	res, problems, err := s.Cat.Resolve(chain, steps, nil)
 	if err != nil {
 		return res, classRefusal(err)
-	}
-	if r, ok := refusedSpecial[res.Special]; ok {
-		refused := *r
-		refused.Detail += ": " + chain[len(chain)-1].ID
-		return res, &refused
 	}
 	return res, stepsRefusal(problems)
 }
@@ -422,7 +409,7 @@ func firstErr(errs ...error) error {
 }
 
 // Create makes an item: kind_not_found, kind_archived, class_open, steps_invalid,
-// filament_item_refused (Ruling 9), item_exists, bad_property_value or
+// item_exists, bad_property_value or
 // missing_required_properties (R-K1-33). A blank source_ref is stored as null. Each
 // compatible_with code becomes a relation to its model kind. It publishes one
 // handler_config.changed per step it resolves, and the property triggers one
@@ -487,8 +474,8 @@ func (s *Items) Create(ctx context.Context, tx pgx.Tx, in wire.ItemInput, by Act
 	}
 	var id string
 	err = tx.QueryRow(ctx, `INSERT INTO items (kind_id, name, manufacturer, low_stock, saleable, source,
-		source_ref, note, steps) VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9) RETURNING id::text`,
-		in.KindID, in.Name, in.Manufacturer, low, in.Saleable, source, ref, in.Note, stepsText).Scan(&id)
+		source_ref, note, steps, shopping_auto_add) VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
+		in.KindID, in.Name, in.Manufacturer, low, in.Saleable, source, ref, in.Note, stepsText, in.ShoppingAutoAdd).Scan(&id)
 	if isUnique(err) {
 		return wire.Item{}, itemExists(in.Name)
 	}
@@ -550,6 +537,14 @@ func (s *Items) Update(ctx context.Context, tx pgx.Tx, id string, p wire.Invento
 	}
 	if sendsNothing(p) {
 		return cur, nil
+	}
+	// The low_stock auto-add's toggle (plan Task 12) is no import-owned field: it never
+	// joins edited_fields.
+	if p.ShoppingAutoAdd != nil && *p.ShoppingAutoAdd != cur.ShoppingAutoAdd {
+		if _, err := tx.Exec(ctx, `UPDATE items SET shopping_auto_add = $2, updated_at = now() WHERE id = $1::uuid`,
+			id, *p.ShoppingAutoAdd); err != nil {
+			return wire.Item{}, err
+		}
 	}
 	norm := func(d wire.Decimal) (string, error) {
 		var out string
@@ -671,7 +666,7 @@ func (s *Items) Update(ctx context.Context, tx pgx.Tx, id string, p wire.Invento
 func sendsNothing(p wire.InventoryItemPatch) bool {
 	return p.Name == nil && p.Manufacturer == nil && p.CompatibleWith == nil && p.LowStock == nil &&
 		!p.LifeHours.Set && !p.LifeMonths.Set && !p.Saleable.Set && p.Note == nil && p.Steps == nil &&
-		p.Properties == nil
+		p.Properties == nil && p.ShoppingAutoAdd == nil
 }
 
 // Archive archives the item.

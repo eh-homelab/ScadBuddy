@@ -2759,7 +2759,8 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   containers of each. It never moves the relay. The relay's pin moves by hand, in a reviewed
   clusters PR, only when the relay's code or MediaMTX changes (spec §6.1): a restart of the
   relay that leads moves the lease (below), a short gap in every printer's recording (the
-  standby's next lease call, 2 s, plus the printer's RTSPS reconnect; not measured on prod).
+  standby's next lease call, within `backend/scadbuddy/camera/relay.py` `LEASE_TICK`, plus the
+  printer's RTSPS reconnect; not measured on prod).
 - **Two containers per pod.** Each pod runs its image twice: MediaMTX
   (`args: [mediamtx, /etc/mediamtx/mediamtx.yml]`) and the controller (the default command,
   `python -m scadbuddy.camera.relay`, `.recorder` or `.edge`). The controller

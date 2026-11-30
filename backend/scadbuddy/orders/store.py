@@ -257,7 +257,7 @@ LIFECYCLE_CHARGES: frozenset[str] = frozenset({"purchase", "handling"})
 HANDLING_LABEL = "Handling for bought items"
 _PURCHASE = (
     "s.id, s.order_id, s.item_id, s.url, s.note, s.status, s.cost_entry_id, s.charge_id,"
-    " s.shop_note, c.amount_minor, e.kind AS cost_kind"
+    " s.shop_note, c.amount_minor, e.kind AS cost_kind, s.invoice_line_id::text"
     " FROM order_item_sources s"
     " LEFT JOIN order_charges c ON c.id = s.charge_id"
     " LEFT JOIN order_cost_entries e ON e.id = s.cost_entry_id"
@@ -3378,14 +3378,23 @@ class OrderStore:
         cost_entry_id: str | None,
         charge_id: str | None,
         shop_note: str | None = None,
+        invoice_line_id: str | None = None,
     ) -> None:
-        """A purchase link's state and the ids of its cost entry and charge; ``shop_note``
-        replaces the shop's note when given."""
+        """A purchase link's state, the ids of its cost entry and charge, and the invoice
+        line it was bought on; ``shop_note`` replaces the shop's note when given."""
         conn.execute(
             "UPDATE order_item_sources SET status = %s, cost_entry_id = %s, charge_id = %s,"
-            " shop_note = coalesce(%s, shop_note), updated_at = now() WHERE id = %s",
-            (status, cost_entry_id, charge_id, shop_note, source_id),
+            " shop_note = coalesce(%s, shop_note), invoice_line_id = %s::uuid,"
+            " updated_at = now() WHERE id = %s",
+            (status, cost_entry_id, charge_id, shop_note, invoice_line_id, source_id),
         )
+
+    def purchase_of_entry(self, conn: Conn, entry_id: str) -> str | None:
+        """The purchase link that names the cost entry ``entry_id``, if one does."""
+        row = conn.execute(
+            "SELECT id FROM order_item_sources WHERE cost_entry_id = %s", (entry_id,)
+        ).fetchone()
+        return None if row is None else str(row["id"])
 
     def set_handling(self, conn: Conn, order_id: str, amount_minor: Money | None) -> None:
         """The order's one ``handling`` charge set to ``amount_minor``, or deleted with

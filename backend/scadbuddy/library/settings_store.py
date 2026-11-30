@@ -535,6 +535,11 @@ class StoredSettings(BambuddyIds):
     #: commit (`tools/go/core/internal/fleet/files.go` `UploadSetting`, 409 `uploads-off`
     #: while off), and fleetd reads it at start.
     fleet_session_files_upload: bool = False
+    #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
+    #: bound to its machine. Off by default. Stored only: core reads the row on every capture
+    #: (`tools/go/core/internal/secrets/fleet_logins.go` `capture`, 409 `capture-off` while
+    #: off), and fleetd reads it at start.
+    fleet_capture_logins: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -914,6 +919,8 @@ class SettingsPatch(BaseModel):
     service_credential_retention_days: int | None = Field(default=None, ge=0, le=3650)
     #: #8612: whether fleetd uploads session files; ``null`` puts back the default (off).
     fleet_session_files_upload: bool | None = None
+    #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).
+    fleet_capture_logins: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )

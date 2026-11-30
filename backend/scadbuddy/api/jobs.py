@@ -9,6 +9,7 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -30,13 +31,15 @@ from scadbuddy.api.deps import (
     FontsDep,
     HistoryDep,
     JobIdPath,
+    LibrariesDep,
     PathsDep,
     ReadBudgetDep,
     RenderDep,
     SlugPath,
     StateDep,
 )
-from scadbuddy.api.models import require_model, require_model_exists
+from scadbuddy.api.library_pins import pin_fixer, with_pin_fixes
+from scadbuddy.api.models import missing_of, require_model, require_model_exists
 from scadbuddy.api.operations import (
     RETRY_FOLLOWS,
     TEMPORAL_UNAVAILABLE_PROBLEM,
@@ -797,20 +800,31 @@ async def get_job_preview(
     ),
 )
 async def get_model_diagnostics(
-    slug: SlugPath, catalogue: CatalogueDep, render: RenderDep
+    slug: SlugPath,
+    catalogue: CatalogueDep,
+    render: RenderDep,
+    paths: PathsDep,
+    libraries: LibrariesDep,
 ) -> ModelDiagnostics:
     require_model_exists(catalogue, slug)
     # Reads every job file on the PVC; off the loop.
     job = await asyncio.to_thread(render.store.latest_finished, slug)
     if job is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no finished render of {slug!r} is on record")
+    # A missing library file says which library to pin, against the pins of now (#8638).
+    diagnostics = await asyncio.to_thread(
+        with_pin_fixes,
+        job.diagnostics,
+        missing_of,
+        partial(pin_fixer, slug, catalogue, paths, libraries),
+    )
     return ModelDiagnostics(
         job_id=job.id,
         status=job.state,
         model_version=job.model_version,
         finished_at=job.finished_at,
         error=job.error,
-        diagnostics=job.diagnostics,
+        diagnostics=diagnostics,
         diagnostics_dropped=job.diagnostics_dropped,
     )
 

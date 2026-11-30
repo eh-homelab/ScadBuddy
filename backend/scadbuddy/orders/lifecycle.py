@@ -44,6 +44,7 @@ from scadbuddy.inventory.core_client import unavailable
 from scadbuddy.inventory.models import RecostedItem, RecostResult
 from scadbuddy.inventory.stock import BadQuantity, estimate_unit_cost
 from scadbuddy.orders.models import (
+    INVOICE_LINE_SOURCE_PREFIX,
     OPEN_FOR_EDITS,
     PURCHASE_SOURCE_PREFIX,
     REVISION_ROLES,
@@ -2576,11 +2577,18 @@ class Lifecycle:
         """Money spent, and whether this call wrote it: a second write of one ``source``
         returns the first entry and writes nothing, not even an audit row.
         ``order_not_submitted`` on a cart. A ``purchase:`` source is a recorded
-        purchase's alone (`purchase_cost_linked`, #6133): use ``record_purchase``."""
+        purchase's alone (`purchase_cost_linked`, #6133): use ``record_purchase``. An
+        ``invoice_line:`` source is an invoice line link's alone (`invoice_line_cost_linked`,
+        #9006 K3): scadbuddy-core writes it."""
         if body.source is not None and body.source.startswith(PURCHASE_SOURCE_PREFIX):
             raise LifecycleError(
                 "purchase_cost_linked",
                 "a purchase: cost entry is written only by recording the purchase",
+            )
+        if body.source is not None and body.source.startswith(INVOICE_LINE_SOURCE_PREFIX):
+            raise LifecycleError(
+                "invoice_line_cost_linked",
+                "an invoice_line: cost entry is written only by linking the invoice line",
             )
         with self.store.transaction() as conn:
             order = self._lock(conn, order_id)
@@ -2664,7 +2672,8 @@ class Lifecycle:
     def remove_cost_entry(self, order_id: str, entry_id: str, by: Actor) -> None:
         """An entry removed. A recorded purchase's entry (``purchase:<source>``, #6133) is
         refused (`purchase_cost_linked`): its charge goes with it, through
-        ``decline_purchase``."""
+        ``decline_purchase``. An invoice line link's entry (``invoice_line:<line>``, #9006
+        K3) is refused (`invoice_line_cost_linked`): the line's links own it."""
         with self.store.transaction() as conn:
             order = self._lock(conn, order_id)
             entry = self.store.delete_cost_entry(conn, order.id, entry_id)
@@ -2680,6 +2689,11 @@ class Lifecycle:
                     "purchase_cost_linked",
                     f"cost entry {entry_id} is a recorded purchase's: change it or mark the"
                     " purchase not needed instead",
+                )
+            if entry.source is not None and entry.source.startswith(INVOICE_LINE_SOURCE_PREFIX):
+                raise LifecycleError(
+                    "invoice_line_cost_linked",
+                    f"cost entry {entry_id} is an invoice line's: change the line's links instead",
                 )
             self._event(
                 conn,
@@ -2753,16 +2767,28 @@ class Lifecycle:
         ``purchase.recorded``. Returns the link, and whether this call wrote it: a second
         record of a recorded link with the same amount and cost kind returns it as it is
         and writes nothing; one that differs is `purchase_recorded` (a change is
-        ``update_purchase``). Refusals: `source_not_found` (404), `order_not_submitted` on
-        a cart, `order_cancelled`/`order_closed`, `purchase_locked` past `quoted`,
-        `purchase_not_pending` for a link marked not needed."""
+        ``update_purchase``). With ``body.invoice_line_id`` (#9006 K3) no cost entry is
+        written: the link names the entry the line's link to the order wrote (source
+        ``invoice_line:<line id>``), and the charge is ``body.amount_minor`` or that entry's
+        amount; scadbuddy-core keeps the link's ``cost_entry_id`` when the line's links
+        change. Refusals: `source_not_found` (404), `order_not_submitted` on a cart,
+        `order_cancelled`/`order_closed`, `purchase_locked` past `quoted`,
+        `purchase_not_pending` for a link marked not needed, `invoice_line_not_linked` when
+        the line has no cost entry on the order, and `invoice_line_taken` when another
+        purchase names that entry."""
+        line_id = None if body.invoice_line_id is None else str(body.invoice_line_id)
         with self.store.transaction() as conn:
             order = self._lock(conn, order_id)
             check_submitted(order)
             self._not_ended(order)
             source = self._purchase_source(conn, order, source_id)
             if source.status == "recorded":
-                if (source.amount_minor, source.cost_kind) != (body.amount_minor, body.cost_kind):
+                asked = (
+                    body.amount_minor or source.amount_minor,
+                    source.cost_kind if line_id else body.cost_kind,
+                    line_id,
+                )
+                if (source.amount_minor, source.cost_kind, source.invoice_line_id) != asked:
                     raise LifecycleError(
                         "purchase_recorded",
                         f"purchase link {source.id} is already recorded at"
@@ -2776,27 +2802,37 @@ class Lifecycle:
                     "purchase_not_pending",
                     f"purchase link {source.id} is marked not needed; nothing is bought for it",
                 )
-            entry, _ = self.store.insert_cost_entry(
-                conn,
-                order.id,
-                CostEntryInput(
-                    order_item_id=source.item_id,
-                    kind=body.cost_kind,
-                    amount_minor=body.amount_minor,
-                    note=body.note,
-                    source=f"{PURCHASE_SOURCE_PREFIX}{source.id}",
-                ),
-                created_by=by,
-            )
+            if line_id is None:
+                assert body.amount_minor is not None  # PurchaseRecordInput's check
+                entry, _ = self.store.insert_cost_entry(
+                    conn,
+                    order.id,
+                    CostEntryInput(
+                        order_item_id=source.item_id,
+                        kind=body.cost_kind,
+                        amount_minor=body.amount_minor,
+                        note=body.note,
+                        source=f"{PURCHASE_SOURCE_PREFIX}{source.id}",
+                    ),
+                    created_by=by,
+                )
+            else:
+                entry = self._line_entry(conn, order, line_id)
+            amount = body.amount_minor or entry.amount_minor
             charge = self.store.insert_purchase_charge(
                 conn,
                 order.id,
                 source.id,
                 label=purchase_label(source),
-                amount_minor=body.amount_minor,
+                amount_minor=amount,
             )
             self.store.set_purchase(
-                conn, source.id, status="recorded", cost_entry_id=entry.id, charge_id=charge.id
+                conn,
+                source.id,
+                status="recorded",
+                cost_entry_id=entry.id,
+                charge_id=charge.id,
+                invoice_line_id=line_id,
             )
             order = self._repriced(conn, order, by)
             self._event(
@@ -2806,15 +2842,37 @@ class Lifecycle:
                 "purchase.recorded",
                 source_id=source.id,
                 item_id=source.item_id,
-                amount_minor=body.amount_minor,
-                cost_kind=body.cost_kind,
+                amount_minor=amount,
+                cost_kind=entry.kind,
                 entry_id=entry.id,
                 charge_id=charge.id,
+                **({} if line_id is None else {"invoice_line_id": line_id}),
             )
             recorded = self._purchase_source(conn, order, source.id)
             items = self._purchase_items(conn, source)
         self._told(_Change(order, items))
         return recorded, True
+
+    def _line_entry(self, conn: Conn, order: Order, line_id: str) -> CostEntry:
+        """The cost entry the invoice line's link wrote on the order, which no other
+        purchase names."""
+        entry = self.store.cost_entry_of_source(
+            conn, order.id, "material", f"{INVOICE_LINE_SOURCE_PREFIX}{line_id}"
+        )
+        if entry is None:
+            raise LifecycleError(
+                "invoice_line_not_linked",
+                f"invoice line {line_id} has no cost entry on order {order.label}: link the"
+                f" line to the order or its item first (PUT /inventory/invoice-lines/{line_id}"
+                "/links)",
+            )
+        taken = self.store.purchase_of_entry(conn, entry.id)
+        if taken is not None:
+            raise LifecycleError(
+                "invoice_line_taken",
+                f"purchase link {taken} already names invoice line {line_id}'s cost entry",
+            )
+        return entry
 
     def update_purchase(
         self, order_id: str, source_id: str, body: PurchaseUpdateInput, by: Actor
@@ -2835,19 +2893,24 @@ class Lifecycle:
                     "purchase_not_recorded",
                     f"purchase link {source.id} is {source.status}: record it first",
                 )
-            assert source.cost_entry_id is not None and source.charge_id is not None
-            assert source.amount_minor is not None and source.cost_kind is not None
-            entries = self.store.cost_entries(order.id, conn=conn)
-            [entry] = [e for e in entries if e.id == source.cost_entry_id]
+            assert source.charge_id is not None and source.amount_minor is not None
             amount = source.amount_minor if body.amount_minor is None else body.amount_minor
             kind = source.cost_kind if body.cost_kind is None else body.cost_kind
-            self.store.update_cost_entry(
-                conn,
-                entry.id,
-                amount_minor=amount,
-                kind=kind,
-                note=entry.note if body.note is None else body.note,
-            )
+            if source.invoice_line_id is None:
+                assert source.cost_entry_id is not None and kind is not None
+                entries = self.store.cost_entries(order.id, conn=conn)
+                [entry] = [e for e in entries if e.id == source.cost_entry_id]
+                self.store.update_cost_entry(
+                    conn,
+                    entry.id,
+                    amount_minor=amount,
+                    kind=kind,
+                    note=entry.note if body.note is None else body.note,
+                )
+            else:
+                # The entry is the invoice line link's (scadbuddy-core's), or gone with the
+                # link: the charge alone changes.
+                kind = source.cost_kind
             self.store.set_charge_amount(conn, source.charge_id, amount)
             order = self._repriced(conn, order, by)
             self._event(
@@ -2893,7 +2956,7 @@ class Lifecycle:
             )
             if source.charge_id is not None:
                 self.store.delete_charge(conn, source.charge_id)
-            if source.cost_entry_id is not None:
+            if source.cost_entry_id is not None and source.invoice_line_id is None:
                 self.store.delete_cost_entry(conn, order.id, source.cost_entry_id)
             order = self._repriced(conn, order, by)
             self._event(

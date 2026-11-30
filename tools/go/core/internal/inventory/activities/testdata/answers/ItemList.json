@@ -33,6 +33,7 @@
       "offer_count": 0,
       "on_hand": "0",
       "saleable": null,
+      "shopping_auto_add": false,
       "source": "manual",
       "source_ref": null,
       "special_type": null,

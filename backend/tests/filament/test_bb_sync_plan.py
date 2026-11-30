@@ -34,7 +34,6 @@ from scadbuddy.filament.bb_sync_plan import (
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.component import Filament
 from scadbuddy.filament.inventory import FilamentInventory
-from scadbuddy.filament.invoices import InvoiceStore
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
 from scadbuddy.filament.models import (
@@ -48,18 +47,15 @@ from scadbuddy.filament.models import (
     SpoolTypeCreate,
 )
 from scadbuddy.filament.presets import PoolSpoolPresets
-from scadbuddy.filament.purchasing_models import PricePointCreate, ProductCreate, SupplierCreate
 from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sensors import SensorStore
-from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.filament.types import SpoolTypeStore
-from scadbuddy.inventory.models import ItemInput, OfferInput
-from scadbuddy.inventory.offers import OfferStore
+from scadbuddy.inventory.models import ItemInput
 from scadbuddy.orders.models import Actor
 from tests.bambuddy.conftest import recording
 from tests.conftest import PgPool
+from tests.support import purchasing as seed
 from tests.support.inventory_rows import ItemRows
 
 pytestmark = pytest.mark.requires_postgres
@@ -84,9 +80,6 @@ def _filament(pool: PgPool) -> Filament:
         inventory=FilamentInventory(pool),
         presets=PoolSpoolPresets(pool),
         rfid=RfidModeStore(pool),
-        suppliers=SuppliersStore(pool, lambda: "USD"),
-        invoices=InvoiceStore(pool, lambda: "USD", spools, types),
-        shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, MetricsSettings),
     )
 
@@ -633,15 +626,14 @@ def test_supplier_links_carry_the_sku_and_the_price(pg_pool: PgPool) -> None:
     f = _filament(pg_pool)
     kind = _type(f)
     spool = _spool(f, kind)
-    shop = f.suppliers.create(SupplierCreate(name="Shop"))
-    product = f.suppliers.add_product(shop.id, ProductCreate(type_id=kind, sku="A-1"))
-    assert product is not None
-    f.suppliers.add_price(product.id, PricePointCreate(price=Decimal("20")))
+    shop = seed.supplier(pg_pool, "Shop")
+    product = seed.offer(pg_pool, shop, kind, "A-1")
+    seed.price(pg_pool, product, "20")
     sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
     _link(pg_pool, spool, 50)
     assert _plan(f, _snap([_row(50)]), sync).writes == []
     with pg_pool.connection() as conn:
-        conn.execute("UPDATE filament_suppliers SET bb_supplier_id = 7")
+        conn.execute("UPDATE suppliers SET bb_supplier_id = 7")
     (write,) = _plan(f, _snap([_row(50)]), sync).writes
     assert (write.op, write.key) == ("suppliers", f"spool:{spool}:suppliers")
     assert write.body == [
@@ -659,29 +651,56 @@ def test_a_supplier_with_only_item_offers_has_no_link(pg_pool: PgPool) -> None:
     `supplier_offers` row for a non-filament item is in no spool's supplier links."""
     f = _filament(pg_pool)
     spool = _spool(f, _type(f))
-    shop = f.suppliers.create(SupplierCreate(name="Bolt Depot"))
+    shop = seed.supplier(pg_pool, "Bolt Depot")
     with pg_pool.connection() as conn:
-        conn.execute("UPDATE filament_suppliers SET bb_supplier_id = 7")
+        conn.execute("UPDATE suppliers SET bb_supplier_id = 7")
     items = ItemRows(pg_pool)
     nut = items.create(ItemInput(kind_id="hardware", name="M3 nut"), Actor(kind="browser"))
-    OfferStore(pg_pool, lambda: "USD").create(
-        OfferInput(supplier_id=shop.id, item_id=nut.id, sku="NUT-3")
-    )
+    seed.item_offer(pg_pool, shop, nut.id, "NUT-3")
     sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
     _link(pg_pool, spool, 50)
     assert _plan(f, _snap([_row(50)]), sync).writes == []
+
+
+def test_a_hardware_offer_never_reaches_bambuddy(pg_pool: PgPool) -> None:
+    """D16 (#9006 K3): a supplier that sells a spool type and a hardware item sends the
+    spool's link with the filament offer's SKU and price only; the hardware offer, its
+    price and a cheaper SKU reach no write."""
+    f = _filament(pg_pool)
+    kind = _type(f)
+    spool = _spool(f, kind)
+    shop = seed.supplier(pg_pool, "Shop", bb_supplier_id=7)
+    filament = seed.offer(pg_pool, shop, kind, "PLA-1")
+    seed.price(pg_pool, filament, "20")
+    items = ItemRows(pg_pool)
+    nut = items.create(ItemInput(kind_id="hardware", name="M3 nut"), Actor(kind="browser"))
+    bolt = seed.item_offer(pg_pool, shop, nut.id, "NUT-3")
+    seed.price(pg_pool, bolt, "1")
+    sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
+    _link(pg_pool, spool, 50)
+
+    writes = _plan(f, _snap([_row(50)]), sync).writes
+
+    (write,) = writes
+    assert write.body == [
+        {
+            "supplier_id": 7,
+            "supplier_article_number": "PLA-1",
+            "quoted_price_per_kg": 20.0,
+            "is_purchase_source": False,
+        }
+    ]
+    assert "NUT-3" not in str([w.body for w in writes])
 
 
 def test_an_unlinked_supplier_with_only_item_offers_is_not_created(pg_pool: PgPool) -> None:
     """Spec 6.5, R-P2-8 (#7067): a supplier is sent only when it has a filament product or
     a Bambuddy id already. One with only an item offer gets no create and no intent."""
     f = _filament(pg_pool)
-    shop = f.suppliers.create(SupplierCreate(name="Bolt Depot"))
+    shop = seed.supplier(pg_pool, "Bolt Depot")
     items = ItemRows(pg_pool)
     nut = items.create(ItemInput(kind_id="hardware", name="M3 nut"), Actor(kind="browser"))
-    OfferStore(pg_pool, lambda: "USD").create(
-        OfferInput(supplier_id=shop.id, item_id=nut.id, sku="NUT-3")
-    )
+    seed.item_offer(pg_pool, shop, nut.id, "NUT-3")
     sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
     writes = _plan(f, _snap([], suppliers=[]), sync).writes
     assert [w for w in writes if w.kind == "supplier"] == []
@@ -691,12 +710,12 @@ def test_an_unlinked_supplier_with_only_item_offers_is_not_created(pg_pool: PgPo
 def test_an_unlinked_supplier_with_a_filament_product_is_created(pg_pool: PgPool) -> None:
     """R-P2-8: the rule leaves a filament supplier's create as it was."""
     f = _filament(pg_pool)
-    shop = f.suppliers.create(SupplierCreate(name="Shop"))
-    assert f.suppliers.add_product(shop.id, ProductCreate(type_id=_type(f), sku="A-1"))
+    shop = seed.supplier(pg_pool, "Shop")
+    assert seed.offer(pg_pool, shop, _type(f), "A-1")
     sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
     writes = _plan(f, _snap([], suppliers=[]), sync).writes
     (create,) = [w for w in writes if w.kind == "supplier"]
-    assert (create.op, create.sb_id) == ("create", shop.id)
+    assert (create.op, create.sb_id) == ("create", shop)
 
 
 def test_an_unlinked_invoice_supplier_is_created_for_its_spools_link(pg_pool: PgPool) -> None:
@@ -705,16 +724,16 @@ def test_an_unlinked_invoice_supplier_is_created_for_its_spools_link(pg_pool: Pg
     follows that create."""
     f = _filament(pg_pool)
     spool = _spool(f, _type(f))
-    shop = f.suppliers.create(SupplierCreate(name="Micro Center"))
+    shop = seed.supplier(pg_pool, "Micro Center")
     with pg_pool.connection() as conn:
         invoice = conn.execute(
-            "INSERT INTO filament_invoices (supplier_id, invoice_date, currency, subtotal, total)"
+            "INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total)"
             " VALUES (%s, '2026-11-20', 'USD', 20, 20) RETURNING id",
-            (shop.id,),
+            (shop,),
         ).fetchone()
         assert invoice is not None
         line = conn.execute(
-            "INSERT INTO filament_invoice_lines (invoice_id, position, description, quantity,"
+            "INSERT INTO invoice_lines (invoice_id, position, description, quantity,"
             " unit_price, line_subtotal, line_tax, line_total, allocated_cost)"
             " VALUES (%s, 1, 'PLA Red', 1, 20, 20, 0, 20, 20) RETURNING id",
             (invoice["id"],),
@@ -727,12 +746,12 @@ def test_an_unlinked_invoice_supplier_is_created_for_its_spools_link(pg_pool: Pg
     sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
     first = _plan(f, _snap([_row(50)], suppliers=[]), sync)
     create = _only([w for w in first.writes if w.kind == "supplier"], "create")
-    assert create.sb_id == shop.id
+    assert create.sb_id == shop
     # The spool's link waits for the create (`Pending`), then names the new row.
     assert [w for w in first.writes if w.op == "suppliers"] == []
     assert first.deferred == 1
     with pg_pool.connection() as conn:
-        conn.execute("UPDATE filament_suppliers SET bb_supplier_id = 7 WHERE id = %s", (shop.id,))
+        conn.execute("UPDATE suppliers SET bb_supplier_id = 7 WHERE id = %s", (shop,))
         conn.execute("DELETE FROM filament_bb_creates")
     listed = [BbSupplier(id=7, name="Micro Center")]
     (link,) = [
@@ -753,18 +772,18 @@ def test_a_supplier_with_an_open_create_intent_is_still_adopted(pg_pool: PgPool)
     create whose answer was lost) stays in the sync, so Bambuddy's row of its name is
     adopted as before."""
     f = _filament(pg_pool)
-    shop = f.suppliers.create(SupplierCreate(name="Bolt Depot"))
+    shop = seed.supplier(pg_pool, "Bolt Depot")
     read_at = datetime.now(UTC)
     with pg_pool.connection() as conn:
         conn.execute(
             "INSERT INTO filament_bb_creates (kind, sb_id, started_at) VALUES ('supplier', %s, %s)",
-            (shop.id, read_at - timedelta(hours=1)),
+            (shop, read_at - timedelta(hours=1)),
         )
     sync = SPOOLS.model_copy(update={"spools": "off", "suppliers": "sb_to_bb"})
     snap = _snap([], suppliers=[BbSupplier(id=9, name="Bolt Depot")], read_at=read_at)
     writes = _plan(f, snap, sync).writes
     assert [(w.op, w.sb_id, w.bb_id) for w in writes if w.kind == "supplier"] == [
-        ("update", shop.id, 9)
+        ("update", shop, 9)
     ]
 
 
@@ -775,7 +794,7 @@ def test_a_supplier_whose_link_a_404_dropped_is_not_made_again(pg_pool: PgPool) 
     sb_id = _linked(pg_pool, f, "supplier")
     with pg_pool.connection() as conn:  # what the 404 leaves (`test_a_row_probe_404_...`)
         conn.execute(
-            "UPDATE filament_suppliers SET bb_supplier_id = NULL, bb_seen = NULL,"
+            "UPDATE suppliers SET bb_supplier_id = NULL, bb_seen = NULL,"
             " bb_seen_at = NULL WHERE id = %s",
             (sb_id,),
         )
@@ -784,7 +803,7 @@ def test_a_supplier_whose_link_a_404_dropped_is_not_made_again(pg_pool: PgPool) 
     assert [w for w in writes if w.kind == "supplier"] == []
     assert _intents(pg_pool) == []
 
-    assert f.suppliers.add_product(sb_id, ProductCreate(type_id=_type(f), sku="A-1"))
+    assert seed.offer(pg_pool, sb_id, _type(f), "A-1")
     writes = _plan(f, _snap([], suppliers=[]), _ROWS_PUSH).writes
     assert [(w.op, w.sb_id) for w in writes if w.kind == "supplier"] == [("create", sb_id)]
 
@@ -1699,8 +1718,8 @@ _LISTING = {
 def _linked(pool: PgPool, f: Filament, kind: str, bb_id: int = 40) -> UUID:
     """An SB row of ``kind`` linked to Bambuddy's row ``bb_id``."""
     if kind == "supplier":
-        sb_id = f.suppliers.create(SupplierCreate(name="Shop")).id
-        sql = "UPDATE filament_suppliers SET bb_supplier_id = %s WHERE id = %s"
+        sb_id = seed.supplier(pool, "Shop")
+        sql = "UPDATE suppliers SET bb_supplier_id = %s WHERE id = %s"
     elif kind == "location":
         sb_id = f.locations.create(LocationCreate(name="Shelf A", kind_id=_kind(f, "Shelf"))).id
         sql = "UPDATE filament_locations SET bb_location_id = %s WHERE id = %s"

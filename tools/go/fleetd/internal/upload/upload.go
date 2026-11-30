@@ -145,17 +145,11 @@ var (
 // settingsAttempts is how many times Enabled asks core on a transient failure.
 const settingsAttempts = 5
 
-// Enabled says whether this run uploads, and logs once which and why. Uploads are off by
-// default: only core's setting true turns them on (GET …/fleet-rotator/settings, asked once,
-// at start, again on a transient failure). noUpload (--no-upload), a 404 (a core that does
-// not serve the setting), false, or a failure that lasts mean off. sleep is nil for a real
-// wait.
-func Enabled(ctx context.Context, read func(context.Context) (registry.Settings, error), noUpload bool,
-	sleep func(context.Context, time.Duration) error) bool {
-	if noUpload {
-		slog.Info("fleetd: uploads are off: --no-upload")
-		return false
-	}
+// ReadSettings reads core's fleet settings (GET …/fleet-rotator/settings), and again on a
+// transient failure, at most settingsAttempts times. fleetd reads them once, at start, for the
+// uploads and the rotator's login capture (#9063). sleep is nil for a real wait.
+func ReadSettings(ctx context.Context, read func(context.Context) (registry.Settings, error),
+	sleep func(context.Context, time.Duration) error) (registry.Settings, error) {
 	if sleep == nil {
 		sleep = sleepCtx
 	}
@@ -172,6 +166,21 @@ func Enabled(ctx context.Context, read func(context.Context) (registry.Settings,
 			}
 		}
 	}
+	return s, err
+}
+
+// Enabled says whether this run uploads, and logs once which and why. Uploads are off by
+// default: only core's setting true turns them on (GET …/fleet-rotator/settings, asked once,
+// at start, again on a transient failure). noUpload (--no-upload), a 404 (a core that does
+// not serve the setting), false, or a failure that lasts mean off. sleep is nil for a real
+// wait.
+func Enabled(ctx context.Context, read func(context.Context) (registry.Settings, error), noUpload bool,
+	sleep func(context.Context, time.Duration) error) bool {
+	if noUpload {
+		slog.Info("fleetd: uploads are off: --no-upload")
+		return false
+	}
+	s, err := ReadSettings(ctx, read, sleep)
 	switch {
 	case errors.Is(err, registry.ErrRouteMissing):
 		slog.Info("fleetd: uploads are off: core does not serve the setting (404)")

@@ -1,0 +1,181 @@
+package fleetchat
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"math"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// A person's continue (spec 2026-11-26-fleet-session-registry-and-rotator-design §6.8): every
+// live session, one machine's, or one session is told the fixed continue message from the
+// virtual sender `rotator`. The request names only the target: the host writes the text, so no
+// caller of the route can post text of its own.
+
+// continueBodyMax bounds a continue's body: a target is well under it.
+const continueBodyMax = 1 << 10
+
+var (
+	// ErrNoContinue says that the host gave the Service no Continuer.
+	ErrNoContinue = errors.New("this fleet cannot send continue messages")
+	// ErrUnknownTarget says that the target names no machine or session the host knows.
+	ErrUnknownTarget = errors.New("no machine or session has that id")
+	// ErrBadContinueTarget says that the host refused the target's shape.
+	ErrBadContinueTarget = errors.New("the target must be exactly one of all, machine_id or session_id")
+)
+
+// TooSoonError says that the target was continued too recently; RetryAt is when it may be
+// continued again.
+type TooSoonError struct{ RetryAt time.Time }
+
+func (e *TooSoonError) Error() string {
+	return "this target was continued less than a minute ago; try again at " + e.RetryAt.UTC().Format(time.RFC3339)
+}
+
+// Continuer sends the continue message.
+type Continuer interface {
+	// Continue tells the target's live sessions the continue message, and answers who was
+	// told: ErrUnknownTarget, ErrBadContinueTarget or a *TooSoonError when the host refuses.
+	Continue(ctx context.Context, t ContinueTarget) ([]Told, error)
+}
+
+// ContinueTarget is exactly one of All, MachineID or SessionID.
+type ContinueTarget struct {
+	All       bool
+	MachineID string
+	SessionID string
+}
+
+// Told is a session that was sent the message, and the message's seq.
+type Told struct {
+	SessionID string `json:"session_id"`
+	Seq       int64  `json:"seq"`
+}
+
+// WithContinue gives the Service the Continuer, and so NewContinueHandler's sends.
+func (s *Service) WithContinue(c Continuer) *Service {
+	s.continuer = c
+	return s
+}
+
+// ContinueSessions sends the continue message to t's live sessions.
+func (s *Service) ContinueSessions(ctx context.Context, t ContinueTarget) ([]Told, error) {
+	if s.continuer == nil {
+		return nil, ErrNoContinue
+	}
+	told, err := s.continuer.Continue(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	if told == nil {
+		told = []Told{}
+	}
+	return told, nil
+}
+
+// NewContinueHandler serves POST of ContinueSessions. The body is a JSON object with exactly
+// one of "all": true, "machine_id" (64 hex characters) or "session_id" (a UUID), and no other
+// field: anything else is a 422, a body that is not one JSON object a 400. It takes no query
+// (400), and any other method is a 405. The answer is {"told": [{session_id, seq}]}. An unknown
+// machine or session is a 404, a target continued less than a minute ago a 429 with
+// Retry-After and retry_at, and a source error a 502 that names no detail (it is logged).
+func NewContinueHandler(svc *Service) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", "POST")
+			problem(w, http.StatusMethodNotAllowed, "only POST sends the continue message")
+			return
+		}
+		if r.URL.RawQuery != "" {
+			problem(w, http.StatusBadRequest, "the continue takes no query parameters")
+			return
+		}
+		t, status, detail := readTarget(http.MaxBytesReader(w, r.Body, continueBodyMax))
+		if status != 0 {
+			problem(w, status, detail)
+			return
+		}
+		told, err := svc.ContinueSessions(r.Context(), t)
+		var soon *TooSoonError
+		switch {
+		case errors.Is(err, ErrNoContinue):
+			problem(w, http.StatusServiceUnavailable, err.Error())
+			return
+		case errors.Is(err, ErrUnknownTarget):
+			problem(w, http.StatusNotFound, ErrUnknownTarget.Error())
+			return
+		case errors.Is(err, ErrBadContinueTarget):
+			problem(w, http.StatusUnprocessableEntity, ErrBadContinueTarget.Error())
+			return
+		case errors.As(err, &soon):
+			wait := max(1, int(math.Ceil(time.Until(soon.RetryAt).Seconds())))
+			w.Header().Set("Retry-After", strconv.Itoa(wait))
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": http.StatusTooManyRequests,
+				"detail": "this target was continued less than a minute ago", "reason": "continue-too-soon",
+				"retry_at": soon.RetryAt.UTC().Format(time.RFC3339Nano)})
+			return
+		case err != nil:
+			slog.WarnContext(r.Context(), "fleetchat: the continue failed", "err", err)
+			problem(w, http.StatusBadGateway, "the continue could not be sent")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{"told": told})
+	})
+}
+
+// readTarget reads a continue's body: a status and detail when it is refused.
+func readTarget(body io.Reader) (ContinueTarget, int, string) {
+	raw, err := io.ReadAll(body)
+	if err != nil {
+		return ContinueTarget{}, http.StatusRequestEntityTooLarge, "the body is too large"
+	}
+	var in struct {
+		All       *bool   `json:"all"`
+		MachineID *string `json:"machine_id"`
+		SessionID *string `json:"session_id"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		var syntax *json.SyntaxError
+		var kind *json.UnmarshalTypeError
+		if errors.As(err, &syntax) || errors.As(err, &kind) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return ContinueTarget{}, http.StatusBadRequest, "the body must be one JSON object"
+		}
+		return ContinueTarget{}, http.StatusUnprocessableEntity, ErrBadContinueTarget.Error()
+	}
+	if dec.More() {
+		return ContinueTarget{}, http.StatusBadRequest, "the body must be one JSON object"
+	}
+	given := 0
+	var t ContinueTarget
+	if in.All != nil {
+		given++
+		t.All = *in.All
+	}
+	if in.MachineID != nil {
+		given++
+		t.MachineID = *in.MachineID
+	}
+	if in.SessionID != nil {
+		given++
+		t.SessionID = *in.SessionID
+	}
+	switch {
+	case given != 1, in.All != nil && !t.All,
+		in.MachineID != nil && !machineText.MatchString(t.MachineID),
+		in.SessionID != nil && !uuidText.MatchString(t.SessionID):
+		return ContinueTarget{}, http.StatusUnprocessableEntity, ErrBadContinueTarget.Error()
+	}
+	return t, 0, ""
+}

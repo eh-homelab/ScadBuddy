@@ -25,6 +25,7 @@ import json
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal, cast
 from uuid import UUID
 
@@ -51,12 +52,31 @@ from scadbuddy.filament.bb_sync_models import (
 )
 from scadbuddy.filament.colour import canonical_colours, canonical_rgba
 from scadbuddy.filament.component import Filament
+from scadbuddy.filament.invoice_money import price_per_kg
 from scadbuddy.filament.presets import effective_k_values_of, effective_presets_of
 from scadbuddy.filament.spools import FilamentSpoolStore
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.filament.types import OVERRIDABLE
 
 Conn = Connection[DictRow]
+
+
+def _newest_per_kg(conn: Conn, offer_ids: Sequence[UUID]) -> dict[UUID, Decimal]:
+    """Each filament offer's newest price point (by date, then by when it was written), per
+    kg of its spool type's label weight."""
+    if not offer_ids:
+        return {}
+    rows = conn.execute(
+        "SELECT DISTINCT ON (pp.offer_id) pp.offer_id, pp.price, o.pack_size, t.label_weight_g"
+        " FROM offer_price_points pp JOIN supplier_offers o ON o.id = pp.offer_id"
+        " JOIN filament_spool_types t ON t.item_id = o.item_id"
+        " WHERE pp.offer_id = ANY(%s)"
+        " ORDER BY pp.offer_id, pp.on_date DESC, pp.created_at DESC, pp.id",
+        (list(offer_ids),),
+    ).fetchall()
+    return {
+        r["offer_id"]: price_per_kg(r["price"], r["pack_size"], r["label_weight_g"]) for r in rows
+    }
+
 
 #: A spool field's data type (Decision 14), by Bambuddy's names; a field not listed is a
 #: ``spools`` field.
@@ -196,8 +216,7 @@ class BbRefs:
                 " WHERE bb_location_id IS NOT NULL"
             ),
             suppliers=ids(
-                "SELECT id, bb_supplier_id AS bb FROM filament_suppliers"
-                " WHERE bb_supplier_id IS NOT NULL"
+                "SELECT id, bb_supplier_id AS bb FROM suppliers WHERE bb_supplier_id IS NOT NULL"
             ),
             printers=ids(
                 "SELECT id, bambuddy_printer_id AS bb FROM printers"
@@ -283,8 +302,8 @@ class SpoolFacts:
     k_values: Mapping[UUID, list[m.EffectiveKValue]]
     #: Each type's unarchived products of unarchived suppliers, by ``upper(sku)``, id.
     products: Mapping[UUID, list[dict[str, Any]]]
-    #: Each product's newest price point.
-    prices: Mapping[UUID, Any]
+    #: Each product's newest price point, per kg.
+    prices: Mapping[UUID, Decimal]
     #: The unarchived supplier of each spool's invoice.
     bought: Mapping[UUID, UUID]
     #: The id of each linked spool's newest ``consumed_reset`` SB made (not the pull's,
@@ -347,22 +366,24 @@ class SpoolFacts:
         if pushes(sync.suppliers):
             if type_ids:
                 for row in conn.execute(
-                    "SELECT p.id, p.supplier_id, p.sku, p.type_id FROM filament_supplier_products p"
-                    " JOIN filament_suppliers s ON s.id = p.supplier_id"
-                    " WHERE p.type_id = ANY(%s) AND p.archived_at IS NULL"
+                    # Only filament reaches Bambuddy (D16): the offers of a spool type's item.
+                    "SELECT p.id, p.supplier_id, p.sku, t.id AS type_id FROM supplier_offers p"
+                    " JOIN filament_spool_types t ON t.item_id = p.item_id"
+                    " JOIN suppliers s ON s.id = p.supplier_id"
+                    " WHERE t.id = ANY(%s) AND p.archived_at IS NULL"
                     " AND s.archived_at IS NULL ORDER BY upper(p.sku), p.id",
                     (type_ids,),
                 ).fetchall():
                     products.setdefault(row["type_id"], []).append(row)
-            prices = SuppliersStore._newest(conn, [r["id"] for rs in products.values() for r in rs])
+            prices = _newest_per_kg(conn, [r["id"] for rs in products.values() for r in rs])
             if found:
                 bought = {
                     row["id"]: row["supplier_id"]
                     for row in conn.execute(
                         "SELECT sp.id, i.supplier_id FROM filament_spools sp"
-                        " JOIN filament_invoice_lines l ON l.id = sp.invoice_line_id"
-                        " JOIN filament_invoices i ON i.id = l.invoice_id"
-                        " JOIN filament_suppliers s ON s.id = i.supplier_id"
+                        " JOIN invoice_lines l ON l.id = sp.invoice_line_id"
+                        " JOIN invoices i ON i.id = l.invoice_id"
+                        " JOIN suppliers s ON s.id = i.supplier_id"
                         " WHERE sp.id = ANY(%s) AND s.archived_at IS NULL",
                         (found,),
                     ).fetchall()
@@ -538,7 +559,7 @@ def _supplier_links(spool: m.Spool, refs: BbRefs, facts: SpoolFacts) -> list[dic
         {
             "supplier_id": refs.suppliers.get(supplier) or Pending("supplier", supplier),
             "supplier_article_number": held["sku"],
-            "quoted_price_per_kg": None if held["price"] is None else held["price"].price_per_kg,
+            "quoted_price_per_kg": held["price"],
             "is_purchase_source": supplier == source,
         }
         for supplier, held in chosen.items()
@@ -723,9 +744,9 @@ def sb_changed_at(conn: Conn, spool_id: UUID, field: str) -> datetime:
             edited(("type_id",))
     if field == "suppliers" and row["type_id"] is not None:
         found = conn.execute(
-            "SELECT greatest(max(p.updated_at), max(pp.updated_at)) AS at"
-            " FROM filament_supplier_products p"
-            " LEFT JOIN filament_price_points pp ON pp.product_id = p.id WHERE p.type_id = %s",
+            "SELECT greatest(max(p.updated_at), max(pp.created_at)) AS at"
+            " FROM supplier_offers p JOIN filament_spool_types t ON t.item_id = p.item_id"
+            " LEFT JOIN offer_price_points pp ON pp.offer_id = p.id WHERE t.id = %s",
             (row["type_id"],),
         ).fetchone()
         times.append(None if found is None else found["at"])
@@ -1630,7 +1651,7 @@ def pendings(value: Any) -> Iterator[Pending]:
 #: The tables whose rows keep a seen copy (R-T4-22; filament catalog entries too,
 #: R-T4-25), and whose ``bb_pushed`` holds the marks (R-T4-27, R-T4-32).
 _SEEN_TABLES: dict[str, str] = {
-    "supplier": "filament_suppliers",
+    "supplier": "suppliers",
     "location": "filament_locations",
     "insert_type": "filament_insert_types",
     "filament": "filament_spool_types",
@@ -1664,7 +1685,8 @@ def _item(row: Mapping[str, Any], bb_column: str, name: str, desired: dict[str, 
 def _suppliers(conn: Conn) -> list[_Item]:
     """The suppliers Bambuddy may know: those it has an id for; those with a filament
     product, an archived one included (lenient on purpose: a supplier once sold filament);
-    those with a filament invoice, which a spool's purchase-source link names (Decision 14,
+    those with a filament invoice (a line of a spool type's item, one that proposes a
+    filament item, or one a spool names), which a spool's purchase-source link names (Decision 14,
     `_supplier_links`, R-P2-10); and those with an open create intent (a create whose
     answer may be lost, so its row is still adopted or its intent closed, R-P2-9). Only
     filament reaches Bambuddy, so a supplier whose offers are all for other items
@@ -1674,10 +1696,15 @@ def _suppliers(conn: Conn) -> list[_Item]:
     again; that is intended (D16)."""
     rows = conn.execute(
         "SELECT id, name, website, customer_number, note, archived_at,"
-        " bb_supplier_id, bb_pushed, bb_seen, bb_seen_at FROM filament_suppliers s"
+        " bb_supplier_id, bb_pushed, bb_seen, bb_seen_at FROM suppliers s"
         " WHERE bb_supplier_id IS NOT NULL"
-        " OR EXISTS (SELECT 1 FROM filament_supplier_products p WHERE p.supplier_id = s.id)"
-        " OR EXISTS (SELECT 1 FROM filament_invoices i WHERE i.supplier_id = s.id)"
+        " OR EXISTS (SELECT 1 FROM supplier_offers p"
+        "  JOIN filament_spool_types t ON t.item_id = p.item_id WHERE p.supplier_id = s.id)"
+        " OR EXISTS (SELECT 1 FROM invoices i JOIN invoice_lines l ON l.invoice_id = i.id"
+        "  LEFT JOIN filament_spool_types t ON t.item_id = l.item_id"
+        "  WHERE i.supplier_id = s.id"
+        "  AND (t.id IS NOT NULL OR l.proposed_item ->> 'kind' = 'filament'"
+        "  OR EXISTS (SELECT 1 FROM filament_spools sp WHERE sp.invoice_line_id = l.id)))"
         " OR EXISTS (SELECT 1 FROM filament_bb_creates c"
         " WHERE c.kind = 'supplier' AND c.sb_id = s.id)"
         " ORDER BY upper(name), id"
@@ -1778,7 +1805,7 @@ class RowKind:
 
 #: The kinds that are rows of their own, not spools.
 ROW_KINDS: dict[str, RowKind] = {
-    "supplier": RowKind("filament_suppliers", "bb_supplier_id", _SUPPLIER_FIELDS, _suppliers),
+    "supplier": RowKind("suppliers", "bb_supplier_id", _SUPPLIER_FIELDS, _suppliers),
     "location": RowKind("filament_locations", "bb_location_id", _LOCATION_FIELDS, _locations),
     "insert_type": RowKind(
         "filament_insert_types", "bb_catalog_id", _CATALOG_FIELDS, _insert_types

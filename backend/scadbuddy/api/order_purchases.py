@@ -76,7 +76,11 @@ async def list_purchases(order_id: str, orders: OrdersDep) -> list[PurchaseSourc
         "`PATCH …/purchases/{source_id}`). 409 `purchase_locked` once the order is past "
         "`quoted`, `purchase_not_pending` for a "
         "link marked not needed, `order_not_submitted` on a storefront cart; 404 "
-        "`source_not_found`."
+        "`source_not_found`. With `invoice_line_id` the link was bought on that invoice "
+        "line: the line's link to the order or its item wrote the cost entry (source "
+        "`invoice_line:<line id>`), the purchase names it and writes none, and the charge is "
+        "`amount_minor` or the entry's amount. 409 `invoice_line_not_linked` when the line "
+        "has no cost entry on the order, `invoice_line_taken` when another purchase names it."
     ),
     responses={status.HTTP_200_OK: {"model": PurchaseSource, "description": "Already recorded"}},
 )
@@ -107,7 +111,9 @@ async def record_purchase(
     description=(
         "The cost entry and the `purchase` charge change together: each field given "
         "replaces its value, and the amount is both. The handling fee and the auto tax are "
-        "recomputed. 409 `purchase_not_recorded` for a link not recorded, "
+        "recomputed. A purchase recorded from an invoice line has the line link's cost "
+        "entry: only its amount (the charge) changes, and `cost_kind` and `note` are ignored. "
+        "409 `purchase_not_recorded` for a link not recorded, "
         "`purchase_locked` once the order is past `quoted` (change what it charges with "
         "`PUT …/charges/after-acceptance`)."
     ),

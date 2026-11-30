@@ -21,8 +21,9 @@ from psycopg.types.json import Jsonb
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.filament.bb_sync_nudge import FilamentSyncNudger, instance_for
 from tests.api.test_filament import _location, _spool, _type
-from tests.api.test_filament_purchasing import _supplier
 from tests.api.test_send import API, BASE, configure
+from tests.api.test_settings_runtime import _state
+from tests.support import purchasing as seed
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -112,6 +113,11 @@ def test_status_lists_errors_and_directions(client: TestClient, pg_conninfo: str
         "locations": "off",
     }
     assert body["skipped"] is None
+
+
+def _supplier(client: TestClient, name: str) -> str:
+    """A supplier row, as Go's `inventory.SupplierCreate` leaves it (#9006)."""
+    return str(seed.supplier(_state(client).refs.pool, name))
 
 
 def test_status_labels_each_error_row(client: TestClient, pg_conninfo: str) -> None:
@@ -237,7 +243,7 @@ RESET = f"{SYNC}/reset-links"
 SB_ROWS = {
     "filament_spools": "id, number, note, archived_at, location_id, type_id",
     "filament_spool_types": "id, code, rgba, archived_at",
-    "filament_suppliers": "id, name, archived_at, updated_at",
+    "suppliers": "id, name, archived_at, updated_at",
     "filament_locations": "id, name, parent_id",
     "filament_insert_types": "id, name, empty_weight_g, archived_at, updated_at",
 }
@@ -304,7 +310,7 @@ def _linked(client: TestClient, pg_conninfo: str, instance: str = OLD) -> None:
             (spool["id"], Jsonb({"note": "abc"}), Jsonb({"note": "x"})),
         )
         for table, column, row_id in (
-            ("filament_suppliers", "bb_supplier_id", supplier),
+            ("suppliers", "bb_supplier_id", supplier),
             ("filament_locations", "bb_location_id", location["id"]),
             ("filament_spool_types", "bb_filament_id", kind["id"]),
             ("filament_insert_types", "bb_catalog_id", insert.json()["id"]),
@@ -349,7 +355,7 @@ def _left(conn: psycopg.Connection[Any]) -> dict[str, int]:
 
     return {
         "spools": count("SELECT count(*) FROM filament_bb_links"),
-        "suppliers": kept("filament_suppliers", "bb_supplier_id"),
+        "suppliers": kept("suppliers", "bb_supplier_id"),
         "locations": kept("filament_locations", "bb_location_id"),
         "insert_types": kept("filament_insert_types", "bb_catalog_id"),
         "filaments": kept("filament_spool_types", "bb_filament_id"),

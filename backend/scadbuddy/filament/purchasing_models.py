@@ -19,7 +19,16 @@ from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_
 
 from scadbuddy.core.problems import Problem
 from scadbuddy.filament.colour import Rgba
-from scadbuddy.filament.models import Name, Note, SpoolTypeCreate, Text, _In, _Patch, _Row
+from scadbuddy.filament.models import (
+    LabelWeight,
+    Name,
+    Note,
+    SpoolTypeCreate,
+    Text,
+    _In,
+    _Patch,
+    _Row,
+)
 
 
 def _http_url(value: str) -> str:
@@ -310,6 +319,48 @@ class InvoiceDetail(Invoice):
     lines: list[InvoiceLine] = Field(default_factory=list)
 
 
+class InvoiceAmend(_In):
+    """An amend of a confirmed invoice (#9006 K3, spec §6.7): the header's full subtotal,
+    tax and shipping, the ``total`` (their sum when absent), and the lines to add. Without
+    ``respread`` the confirmed lines keep their allocated cost; with it every line is
+    allocated again."""
+
+    subtotal: Money
+    tax: Money = Decimal(0)
+    shipping: Money = Decimal(0)
+    total: Money | None = None
+    lines: list[InvoiceLineIn] = Field(default_factory=list)
+    respread: bool = False
+
+
+class CostChange(BaseModel):
+    """A lot, a unit or a spool whose cost a re-spread changed, for "Re-cost past uses": a
+    lot's or a unit's cost in minor units, a spool's cost per kg."""
+
+    kind: Literal["lot", "unit", "spool"]
+    id: UUID
+    line_id: UUID
+    old_unit_cost: Decimal
+    new_unit_cost: Decimal
+
+
+class Allocation(BaseModel):
+    """One line's allocated cost before and after an amend; ``old`` is null for a line the
+    amend added."""
+
+    line_id: UUID
+    position: int
+    old: Decimal | None
+    new: Decimal
+
+
+class InvoiceAmended(InvoiceDetail):
+    """The amended invoice, what a re-spread changed, and each line's allocation."""
+
+    changed: list[CostChange] = Field(default_factory=list)
+    allocations: list[Allocation] = Field(default_factory=list)
+
+
 # -- the shopping list ------------------------------------------------------------------
 
 
@@ -349,3 +400,33 @@ class ShoppingItem(_Row):
     #: #6868: the spool whose move into empty added this item (its grams reached 0, or it
     #: was archived); ``None`` for an item a person added, or once that spool is deleted.
     empty_spool_id: UUID | None = None
+
+
+# -- the cost calculator (#7152; Go's `/cost-per-unit` with `uom=g` since K3 layer 7) -------
+
+
+class CostQuery(_In):
+    """What was paid for ``quantity`` spools of ``net_weight_g`` grams of filament each."""
+
+    price: Money
+    tax: Money = Decimal(0)
+    shipping: Money = Decimal(0)
+    quantity: Quantity = 1
+    net_weight_g: LabelWeight
+
+
+class CostCalculation(BaseModel):
+    """The sums, in ``currency`` (the shop's ``orders_currency``, R-7152-3)."""
+
+    currency: str
+    price: Decimal
+    tax: Decimal
+    shipping: Decimal
+    quantity: int
+    net_weight_g: int
+    #: Price, tax and shipping.
+    total: Decimal
+    #: ``total`` per kg of filament: what "Use as default cost" puts in a type's cost.
+    cost_per_kg: Decimal
+    #: Price and tax per kg, shipping out: a price point's basis.
+    price_per_kg: Decimal

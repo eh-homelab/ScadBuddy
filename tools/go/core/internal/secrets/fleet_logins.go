@@ -72,7 +72,31 @@ func RotatorRoutes(pool *pgxpool.Pool, keys *seal.Keys) []crud.Route {
 		{Method: "POST", Path: "/events", Handle: s.fleetEvent, MaxBody: rotatorBodyMax},
 		{Method: "POST", Path: "/rotations", Handle: s.createRotation, MaxBody: rotatorBodyMax, Status: 201},
 		{Method: "PUT", Path: "/rotations/{id}", Handle: s.putRotation, MaxBody: rotatorBodyMax},
+		{Method: "POST", Path: "/machines/{machine_id}/logins", Handle: s.capture, MaxBody: rotatorBodyMax},
 	}
+}
+
+// mineOnly is a fleet login (alias c) that no machine but the one the SQL parameter param names
+// is bound to (#9063): a login fleetd captured is bound to its machine (fleet_login_machines),
+// and a login a person adds is bound to none, so every machine may use it.
+func mineOnly(param string) string {
+	return `NOT EXISTS (SELECT 1 FROM fleet_login_machines b WHERE b.credential_id = c.id AND b.machine_id <> ` +
+		param + `)`
+}
+
+// refuseBound is 403 machine-bound when the login id is bound to a machine other than machine:
+// only its own machine leases, shares, writes back, renews, releases or records an event on it.
+func refuseBound(ctx context.Context, tx pgx.Tx, id, machine string) error {
+	var bound bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_login_machines
+		WHERE credential_id = $1 AND machine_id <> $2)`, id, machine).Scan(&bound); err != nil {
+		return err
+	}
+	if bound {
+		return httpx.WithReason(http.StatusForbidden,
+			"that login is bound to another machine: only that machine uses it", "machine-bound")
+	}
+	return nil
 }
 
 // FleetLoginRoutes is the person's route that adds a fleet login: POST /api/v1/fleet/logins.
@@ -298,7 +322,8 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		} else {
 			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 				WHERE `+usable+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
-				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1, skip); err != nil {
+				AND `+mineOnly("$4")+`
+				ORDER BY priority LIMIT 1 FOR UPDATE SKIP LOCKED`, kek.ID, seal.V1, skip, machine); err != nil {
 				return err
 			}
 			if got == nil {
@@ -308,9 +333,9 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				// being taken of it now, and keeps a free pick from leasing it.
 				mode = "shared"
 				if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
-					WHERE `+usable+` AND c.id <> ALL($3::text[])
+					WHERE `+usable+` AND c.id <> ALL($3::text[]) AND `+mineOnly("$4")+`
 					ORDER BY (CASE WHEN `+leaseFree+` THEN 0 ELSE 1 END), priority, `+holders+`, id
-					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip); err != nil {
+					LIMIT 1 FOR SHARE`, kek.ID, seal.V1, skip, machine); err != nil {
 					return err
 				}
 			}
@@ -318,7 +343,8 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				var at *time.Time
 				if err := tx.QueryRow(ctx, `SELECT min(`+recoversAt+`)
 					FROM ai_credentials c WHERE `+fleetLogin+` AND status <> 'disabled'
-					AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`, kek.ID, seal.V1).Scan(&at); err != nil {
+					AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2 AND `+mineOnly("$3"),
+					kek.ID, seal.V1, machine).Scan(&at); err != nil {
 					return err
 				}
 				out.RecoversAt = iso(at)
@@ -441,7 +467,8 @@ func adopt(ctx context.Context, tx pgx.Tx, r *http.Request, kek *seal.KEK, machi
 	}
 	found, err := tx.Query(ctx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 		WHERE `+fleetLogin+` AND status <> 'disabled' AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2
-		ORDER BY priority, id`, kek.ID, seal.V1)
+		AND `+mineOnly("$3")+`
+		ORDER BY priority, id`, kek.ID, seal.V1, machine)
 	if err != nil {
 		return "", nil, err
 	}
@@ -632,6 +659,9 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 	)
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		if err := refuseBound(ctx, tx, id, machine); err != nil {
 			return err
 		}
 		var current *row
@@ -865,6 +895,9 @@ func (s *Store) renew(r *http.Request, p crud.Params) (any, error) {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
 			return err
 		}
+		if err := refuseBound(ctx, tx, id, machine); err != nil {
+			return err
+		}
 		if _, err := held(ctx, tx, id, machine, epoch); err != nil {
 			return err
 		}
@@ -909,6 +942,9 @@ func (s *Store) release(r *http.Request, p crud.Params) (any, error) {
 	var out *row
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		if err := refuseBound(ctx, tx, id, machine); err != nil {
 			return err
 		}
 		if hasDir {
@@ -1017,6 +1053,9 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 	staleCopy := false
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		if err := refuseBound(ctx, tx, id, machine); err != nil {
 			return err
 		}
 		if kind == "rate_limit" {
@@ -1202,8 +1241,11 @@ func orNone(s *string) string {
 	return *s
 }
 
-// putRotation writes a rotation's check whole: each told session's result, and verified_at
-// (null clears it). Only the rotation's machine's owner writes it.
+// putRotation writes a rotation's check: each told session's result, and verified_at (null
+// clears it). Only the rotation's machine's owner writes it. A PUT never undoes a told session,
+// so continue tells each session once: a stored at is kept when the body sends none, a stored
+// result past pending is kept when the body sends pending, and a stored session with an at
+// that the body leaves out is kept.
 func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -1230,15 +1272,15 @@ func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(sessions)
-	if err != nil {
-		return nil, err
-	}
 	ctx := r.Context()
 	var out rotation
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		var machine string
-		err := tx.QueryRow(ctx, `SELECT machine_id FROM fleet_rotations WHERE id = $1 FOR UPDATE`, id).Scan(&machine)
+		var (
+			machine string
+			raw     []byte
+		)
+		err := tx.QueryRow(ctx, `SELECT machine_id, sessions FROM fleet_rotations WHERE id = $1 FOR UPDATE`,
+			id).Scan(&machine, &raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound, "no rotation has that id", "unknown-rotation")
 		}
@@ -1246,6 +1288,36 @@ func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		var stored []told
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				return err
+			}
+		}
+		named := map[string]bool{}
+		for i := range sessions {
+			named[sessions[i].SessionID] = true
+			for _, was := range stored {
+				if was.SessionID != sessions[i].SessionID || was.At == nil {
+					continue
+				}
+				if sessions[i].At == nil {
+					sessions[i].At = was.At
+				}
+				if sessions[i].Result == "pending" {
+					sessions[i].Result = was.Result
+				}
+			}
+		}
+		for _, was := range stored {
+			if was.At != nil && !named[was.SessionID] {
+				sessions = append(sessions, was)
+			}
+		}
+		encoded, err := json.Marshal(sessions)
+		if err != nil {
 			return err
 		}
 		out, err = scanRotation(tx.QueryRow(ctx, `UPDATE fleet_rotations SET sessions = $2::jsonb,
@@ -1440,4 +1512,164 @@ func (s *Store) addFleetLogin(r *http.Request) (any, error) {
 		return nil, err
 	}
 	return one(out), nil
+}
+
+// A machine's token may name any account_uuid, so captures are capped: per machine, and across
+// the pool, so captured rows never fill maxCredentials, which every other credential shares. A
+// binding whose credential is gone counts for neither.
+const (
+	CaptureMachineMax = 4
+	CapturePoolMax    = 20
+)
+
+// captured is a capture's answer: the stored row, never its secret, and what the capture did
+// (created, updated, or kept: the stored login is as new or newer).
+type captured struct {
+	Credential *stored `json:"credential"`
+	Outcome    string  `json:"outcome"`
+}
+
+// capture stores a config dir's Claude login that is not in the pool, bound to the machine
+// (#9063). fleetd sends it when an adoption answers not-held and core's setting
+// fleet_capture_logins is on (else 409 capture-off). The caller's token or proof must own the
+// machine. Only a claude_login of scope fleet is made, and the login's accountUuid must be
+// account_uuid (422 account-mismatch). One row per (machine, account): a later capture of the
+// account on the machine seals its login over the row only when it is newer (laterLogin, the
+// shared write-back's rule), and is otherwise answered the stored row (kept); a login that ends
+// more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
+// login-disabled). A row a person deleted
+// binds nothing, and the capture makes a new one, within CaptureMachineMax and CapturePoolMax
+// (else 409 capture-cap). It answers the row, never the secret, and
+// audits fleet.capture.
+func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
+	machine, err := p.Match("machine_id", fleet.MachinePattern)
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "config_dir", "login", "name", "email", "account_uuid")
+	if err != nil {
+		return nil, err
+	}
+	dir := b.Match("config_dir", 1, 4096, absolutePath)
+	raw := b.RawObject("login")
+	name := b.Text("name", 1, 1024)
+	email := b.OptText("email", 0, 1024, nil)
+	account := strings.ToLower(b.UUID("account_uuid"))
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	secret := pyStrip(string(raw))
+	acct, tail, err := loginAccount(secret)
+	if err != nil {
+		return nil, err
+	}
+	if acct.AccountUUID == nil || !strings.EqualFold(*acct.AccountUUID, account) {
+		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
+			"the login's accountUuid is not account_uuid", "account-mismatch")
+	}
+	ctx := r.Context()
+	var (
+		out     *row
+		outcome string
+	)
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		on, err := fleet.SettingOn(ctx, tx, fleet.CaptureSetting)
+		if err != nil {
+			return err
+		}
+		if !on {
+			return httpx.WithReason(http.StatusConflict,
+				"capturing logins is off: the setting fleet_capture_logins is not on", "capture-off")
+		}
+		// The table lock serialises captures (and the cap on rows), so two captures of one
+		// account on one machine make one row.
+		if err := lock(ctx, tx); err != nil {
+			return err
+		}
+		var (
+			id                string
+			present, disabled bool
+		)
+		err = tx.QueryRow(ctx, `SELECT b.credential_id, EXISTS (SELECT 1 FROM ai_credentials c
+				WHERE c.id = b.credential_id AND `+fleetLogin+`), EXISTS (SELECT 1 FROM ai_credentials c
+				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
+			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2 FOR UPDATE`,
+			machine, account).Scan(&id, &present, &disabled)
+		found := err == nil
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if found && present && disabled {
+			// A person disabled the row: it takes no new secret until a person enables it.
+			return httpx.WithReason(http.StatusConflict,
+				"the machine's captured login of that account is disabled: a person must enable it first",
+				"login-disabled")
+		}
+		if found && present {
+			was, err := s.storedLogin(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			if err := laterLogin(secret, was); reasonOf(err) == "older-login" {
+				outcome = "kept"
+			} else if err != nil {
+				// Such as 422 expires-too-late: the dir's login is not a real one to keep.
+				return err
+			} else {
+				outcome = "updated"
+				envelope := seal.SealSecret(s.Keys.Current, secret, credentialAAD(id, claudeLogin, nil))
+				if _, err := tx.Exec(ctx, `UPDATE ai_credentials SET secret_sealed = $2, dek_sealed = $3,
+					kek_id = $4, last4 = $5, organization_uuid = COALESCE($6, organization_uuid),
+					subscription_type = COALESCE($7, subscription_type),
+					rate_limit_tier = COALESCE($8, rate_limit_tier), updated_at = now() WHERE id = $1`,
+					id, envelope.SecretSealed, envelope.DEKSealed, envelope.KEKID, tail,
+					acct.OrganizationUUID, acct.SubscriptionType, acct.RateLimitTier); err != nil {
+					return err
+				}
+				if err := evict(ctx, tx); err != nil {
+					return err
+				}
+			}
+			if out, err = first(ctx, tx, &id); err != nil {
+				return err
+			}
+		} else {
+			var mine, all int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE b.machine_id = $1), count(*)
+				FROM fleet_login_machines b JOIN ai_credentials c ON c.id = b.credential_id`,
+				machine).Scan(&mine, &all); err != nil {
+				return err
+			}
+			if mine >= CaptureMachineMax || all >= CapturePoolMax {
+				return httpx.WithReason(http.StatusConflict, fmt.Sprintf(
+					"at most %d captured logins per machine and %d in the pool; delete one first",
+					CaptureMachineMax, CapturePoolMax), "capture-cap")
+			}
+			if found {
+				// Its credential is gone (a person deleted it): the binding goes with it.
+				if _, err := tx.Exec(ctx, `DELETE FROM fleet_login_machines WHERE credential_id = $1`, id); err != nil {
+					return err
+				}
+			}
+			scope := "fleet"
+			u := update{kind: claudeLogin, secret: &secret, name: &name, scope: &scope, email: email}
+			if out, err = s.insert(ctx, tx, u, false); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO fleet_login_machines (credential_id, machine_id, account_uuid)
+				VALUES ($1, $2, $3)`, out.ID, machine, account); err != nil {
+				return err
+			}
+			outcome = "created"
+		}
+		return fleetAudit(ctx, tx, r, "fleet.capture", "ok", fmt.Sprintf("%s captured from machine %s's %s (%s)",
+			out.label(), short(machine), dir, outcome))
+	})
+	if err != nil {
+		return nil, err
+	}
+	return captured{Credential: one(out).Credential, Outcome: outcome}, nil
 }

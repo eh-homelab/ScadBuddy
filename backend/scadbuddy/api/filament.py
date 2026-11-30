@@ -74,12 +74,14 @@ from scadbuddy.filament import (
     label_png,
     label_sheets,
     label_templates,
+    purchasing_projection,
     rfid_mode,
     tags,
     type_proposals,
 )
 from scadbuddy.filament import metrics_models as mm
 from scadbuddy.filament import models as m
+from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament.assignments_cache import AssignmentsCache
 from scadbuddy.filament.bambuddy_pull import (
     PullReport,
@@ -125,7 +127,6 @@ from scadbuddy.filament.catalog import (
 )
 from scadbuddy.filament.colour_catalog import ColourSync, ColourSyncRequest, ColourSyncs
 from scadbuddy.filament.component import Filament, FilamentDep
-from scadbuddy.filament.cost_calc import CostCalculation, CostQuery, CostTooHighError, calculate
 from scadbuddy.filament.csv_import import (
     ImportPreview,
     ImportRefusedError,
@@ -200,6 +201,7 @@ from scadbuddy.filament.spools import (
     SpoolInUseError,
     SpoolTrayPlaceError,
     SpoolTypelessError,
+    SpoolUnitLockedError,
     TagKeysClashError,
     TagUnnamedError,
 )
@@ -210,6 +212,7 @@ from scadbuddy.filament.types import (
     TypeTempError,
     names_preset,
 )
+from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.library.settings_store import SettingsStore, StoredSettings
 from scadbuddy.operations.component import OperationsDep
 from scadbuddy.operations.kinds import waiting_on_bambuddy
@@ -382,6 +385,10 @@ def _refused(exc: ValueError) -> ApiError:
         return ApiError(
             status.HTTP_409_CONFLICT, str(exc), code="box_full", occupant_id=str(exc.occupant)
         )
+    if isinstance(exc, SpoolUnitLockedError) or (
+        isinstance(exc, SpoolBulkRefusedError) and isinstance(exc.cause, SpoolUnitLockedError)
+    ):
+        return ApiError(status.HTTP_409_CONFLICT, str(exc), code="spool_unit_locked")
     if isinstance(exc, BoxHasManyError):
         return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="box_has_many")
     if isinstance(exc, homes.NotItsHomeError):
@@ -1234,6 +1241,7 @@ _SPOOL_REFUSED = (
     SpoolTypelessError,
     SpoolInUseError,
     SpoolBambuddyLinkedError,
+    SpoolUnitLockedError,
     TagUnnamedError,
     TagKeysClashError,
     TypeRowsDuplicateError,
@@ -1617,7 +1625,9 @@ async def get_spool(filament: FilamentDep, spool_id: UUID) -> m.SpoolDetail:
         "spool, 422 for a bad field, a patch that leaves neither `type_id` nor "
         "`material_id`, or an effective minimum temperature above its maximum. A restore "
         "(`archived: false`) of a spool whose place is a dry box that another spool holds "
-        "is a 409 with `code` `box_full` and `occupant_id`; nothing is written (#7167)."
+        "is a 409 with `code` `box_full` and `occupant_id`; nothing is written (#7167). "
+        "Clearing the type of a spool whose stock unit an invoice line bought, or that holds "
+        "stock moves besides its receive, is a 409 with `code` `spool_unit_locked`."
     ),
 )
 async def patch_spool(
@@ -1650,7 +1660,8 @@ async def patch_spool(
         "Bambuddy: its ledger and tag bindings go with it. 404 for no such spool, 409 when "
         "its ledger holds a print, Bambuddy links it, or the sync's create of it in "
         "Bambuddy is open (failed or unanswered ones included; the next pull would make "
-        "it again); archive it instead."
+        "it again); archive it instead. 409 with `code` `spool_unit_locked` when its stock "
+        "unit holds moves besides its receive."
     ),
 )
 async def delete_spool(filament: FilamentDep, spool_id: UUID) -> Response:
@@ -2141,7 +2152,8 @@ async def reset_consumed(
         "field, a patch that sets nothing "
         "or sets `archived` (use `bulk-archive` or `bulk-restore`), a row it names that "
         "does not exist, a spool left with neither type nor material, or an effective "
-        "minimum temperature above its maximum."
+        "minimum temperature above its maximum. A spool whose stock unit refuses a cleared "
+        "type is a 409 with `code` `spool_unit_locked`, naming its number."
     ),
 )
 async def bulk_update_spools(
@@ -2807,17 +2819,21 @@ async def get_metrics(
     summary="Price per kg and supplier spend",
     description=(
         "Each spool type's price per kg at each supplier over time, one series per "
-        "currency, from its price points; and the confirmed invoices' totals per "
+        "currency, from its price points (Go's `/inventory/metrics/purchasing`, filament "
+        "items only); and the confirmed invoices' totals per "
         "supplier, month and currency, never converted. From `since` to `until`, both "
         "included (default the 365 days before today). 422 when `since` is after "
         "`until` or the range is longer than three years."
     ),
 )
 async def get_purchasing_metrics(
-    filament: FilamentDep, since: date | None = None, until: date | None = None
+    inventory: InventoryDep, since: date | None = None, until: date | None = None
 ) -> mm.PurchasingMetrics:
     start, end = _range(since, until, 365)
-    return await asyncio.to_thread(filament.metrics.purchasing, start, end)
+    found = await inventory.core.read(
+        "/metrics/purchasing", params={"since": start.isoformat(), "until": end.isoformat()}
+    )
+    return purchasing_projection.purchasing_metrics(found)
 
 
 @router.get(
@@ -2846,7 +2862,7 @@ async def get_material_number_stats(
 
 @router.get(
     "/cost-per-kg",
-    response_model=CostCalculation,
+    response_model=pm.CostCalculation,
     summary="Work out a cost per kg",
     description=(
         "What `price` (paid for `quantity` spools, default 1), `tax` and `shipping` (default "
@@ -2855,22 +2871,29 @@ async def get_material_number_stats(
         "`price_per_kg` with shipping out (a price point's basis). Money is a decimal string "
         "of at most four places, the results rounded half up to four, in `currency`, the "
         "shop's (`orders_currency`). It writes nothing. 422 for an unknown parameter, an "
-        "amount out of bounds or a cost per kg of 10^8 or more."
+        "amount out of bounds or a cost per kg of 10^8 or more (`cost_too_high`). Go's "
+        "`/inventory/cost-per-unit` with `uom=g` works it out."
     ),
 )
 async def get_cost_per_kg(
-    store: SettingsStoreDep, query: Annotated[CostQuery, Query()]
-) -> CostCalculation:
+    store: SettingsStoreDep, inventory: InventoryDep, query: Annotated[pm.CostQuery, Query()]
+) -> pm.CostCalculation:
+    currency = await shop_currency(store)
+    found = await inventory.core.read(
+        "/cost-per-unit", params=purchasing_projection.cost_query(query, currency)
+    )
+    return purchasing_projection.cost_calculation(found)
+
+
+async def shop_currency(store: SettingsStore) -> str:
+    """The shop's ``orders_currency``: 503 when the settings cannot be read."""
     try:
         settings = await asyncio.to_thread(store.snapshot)
     except DATABASE_ERRORS as error:
         raise ApiError(
             status.HTTP_503_SERVICE_UNAVAILABLE, "the settings could not be read; try again"
         ) from error
-    try:
-        return calculate(query, settings.runtime.orders_currency)
-    except CostTooHighError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
+    return settings.runtime.orders_currency
 
 
 async def _assignments(store: SettingsStore, cache: AssignmentsCache) -> list[SpoolAssignment]:

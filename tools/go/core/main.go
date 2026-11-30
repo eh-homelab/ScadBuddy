@@ -737,6 +737,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
+			// A person's continue from the fleet chat server (#8693): a target only, never
+			// text; core writes the fixed text and allows each target once a minute.
+			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool)...)
 		case secrets.FleetLoginsArea:
 			// The rotator's leases reveal a sealed login, and a person's fleet login is sealed
 			// (#7984): the area needs the KEK. Its machine binding reads area fleet's tables.
@@ -744,6 +747,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
 			}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, secrets.RotatorRoutes(pool, keys)...)
+			// A machine's continue after its rotation (#7990): core posts the fixed text as
+			// `rotator`, only to the rotation's own sessions on that machine.
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.ContinueRoutes(pool)...)
 			// The fleet chat server reads the rotations (#8693): no secret column, service only.
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
 			for _, p := range secrets.FleetLoginRoutes(pool, keys) {

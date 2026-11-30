@@ -40,7 +40,8 @@ func checkReceiveLot(in wire.ReceiveLot) error {
 // ReceiveLot is phase 2 receive_in: a new lot (origin manual) and its receive move. A cost
 // in a currency other than the shop's opens it at 0 with its cost unknown, cost_currency
 // set and the cost given kept as foreign_unit_cost_minor (R-7067-11, D11, R-P2-11); a
-// receive with no cost opens at 0 with its cost unknown too.
+// receive with no cost opens at 0 with its cost unknown too. A lot received on an invoice
+// line (in.Line) has origin invoice_line and the line's id.
 func (Stock) ReceiveLot(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveLot, shop string, by json.RawMessage) (wire.Lot, error) {
 	// With no shop currency every named currency would count as foreign and the cost
 	// would be stored as unknown: the caller's fault, so a failure, not a refusal.
@@ -90,14 +91,18 @@ func (Stock) ReceiveLot(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.
 	if err := openLock(ctx, tx, item.ID); err != nil {
 		return wire.Lot{}, err
 	}
+	origin, line := "manual", (*string)(nil)
+	if in.Line != nil {
+		origin, line = "invoice_line", &in.Line.LineID
+	}
 	var id string
 	var at time.Time
 	err = tx.QueryRow(ctx, `INSERT INTO stock_lots (item_id, location_id, received_qty, on_hand, unit_cost_minor,
-		cost_unknown, cost_currency, foreign_unit_cost_minor, origin, note, received_at, created_by)
-		VALUES ($1::uuid, $2::uuid, $3::numeric, 0, $4::numeric, $5, $6, $7::numeric, 'manual', $8,
+		cost_unknown, cost_currency, foreign_unit_cost_minor, origin, invoice_line_id, note, received_at, created_by)
+		VALUES ($1::uuid, $2::uuid, $3::numeric, 0, $4::numeric, $5, $6, $7::numeric, $11, $12::uuid, $8,
 		coalesce($9::timestamptz, clock_timestamp()), $10::jsonb) RETURNING id::text, received_at`,
 		item.ID, in.LocationID, arg(qty), arg(unitCost), unknown, costCurrency, foreign, in.Note, in.ReceivedAt,
-		string(by)).Scan(&id, &at)
+		string(by), origin, line).Scan(&id, &at)
 	if isCode(err, "23503") {
 		return wire.Lot{}, locationNotFound(deref(in.LocationID))
 	}
@@ -133,7 +138,8 @@ func checkReceiveUnits(in wire.ReceiveUnits) error {
 }
 
 // ReceiveUnits is phase 2 receive_units: count units in_stock, each with a receive move.
-// With no cost_minor their cost is unknown. A blank serial is stored as null.
+// With no cost_minor their cost is unknown. A blank serial is stored as null. Units received
+// on an invoice line (in.Line) have origin invoice_line and the line's id.
 func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveUnits, by json.RawMessage) ([]wire.Unit, error) {
 	if err := checkReceiveUnits(in); err != nil {
 		return nil, err
@@ -150,6 +156,10 @@ func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wir
 	if len(serials) == 0 {
 		serials = make([]string, in.Count)
 	}
+	origin, line := "manual", (*string)(nil)
+	if in.Line != nil {
+		origin, line = "invoice_line", &in.Line.LineID
+	}
 	made := []string{}
 	for _, raw := range serials {
 		var serial *string
@@ -159,9 +169,9 @@ func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wir
 		var id string
 		var at time.Time
 		err := tx.QueryRow(ctx, `INSERT INTO stock_units (item_id, serial, name, location_id, cost_minor, cost_unknown,
-			origin, created_by) VALUES ($1::uuid, $2, $3, $4::uuid, $5::numeric, $6, 'manual', $7::jsonb)
+			origin, invoice_line_id, created_by) VALUES ($1::uuid, $2, $3, $4::uuid, $5::numeric, $6, $7, $8::uuid, $9::jsonb)
 			RETURNING id::text, received_at`,
-			item.ID, serial, in.Name, in.LocationID, arg(unitCost), unknown, string(by)).Scan(&id, &at)
+			item.ID, serial, in.Name, in.LocationID, arg(unitCost), unknown, origin, line, string(by)).Scan(&id, &at)
 		switch {
 		case isCode(err, "23505"):
 			return nil, serialExists(deref(serial))

@@ -27,8 +27,8 @@ Since K1, scadbuddy-core (Go) writes the kinds, items, lots, units and moves
 (`tools/go/core/internal/inventory`, area `inventory`). The Python API is a forwarder. It reads
 over core's CRUD routes (`SCADBUDDY_CORE_CRUD_URL`; unset, a read is 503
 `inventory_unavailable`) and writes by starting a Temporal standalone activity on the queue
-`inventory`. Python keeps the offers and price points (`OfferStore`, until K3) and the
-reads that job cost needs (`stock.py`). The routes are `backend/scadbuddy/api/inventory.py`
+`inventory`. Since K3 (#9006) Go also owns the suppliers, offers, price points and invoices;
+Python keeps the reads that job cost needs (`stock.py`). The routes are `backend/scadbuddy/api/inventory.py`
 and `inventory_stock.py`. The code is `backend/scadbuddy/inventory/`, registered as
 `InventoryComponent` (`backend/scadbuddy/inventory/component.py:26`).
 
@@ -45,14 +45,10 @@ frontend follows `GET /api/v1/inventory/operations/{id}` (R-K1-24; the agent too
 `inventory_operation_get`). A repeat with the same key is never an error. If Temporal
 cannot start the activity, the route answers 503 and nothing was written.
 
-An offer write is not an activity: Python's `OfferStore` writes it (#8437). An offer's add,
-edit, archive and price add take an `Idempotency-Key` too. The store keeps the reply in
-`crud_requests` under the caller `inventory`, in the write's own transaction, with a key
-that starts with `offer:` and names the sender (`inventory/offers.py` `offer_key`). A retry
-with the same key gets the first reply and writes nothing. The same key with another body,
-another offer or another route is a 422. A refused write keeps no reply. A write with no key is a write of its own. The
-agent's `inventory_offer_upsert` and `inventory_offer_price_add` send one key per write of a
-call, the same on each retry of that call.
+An offer write is an activity too (#9006 K3): `inventory.OfferCreate`, `OfferUpdate`,
+`OfferArchive`, `OfferRestore` and `PriceAdd`, keyed by the sender's `Idempotency-Key` as every
+inventory write is (#8437). The agent's `inventory_offer_upsert` and `inventory_offer_price_add`
+send one key per write of a call, the same on each retry of that call.
 
 Go writes one `inventory_operations` row for each activity in its own transaction. It then
 sends `inventory_operation.changed` on `scadbuddy_events`. This is a typed event kind with
@@ -100,7 +96,16 @@ terms call on another item, is 409 `wrong_counting`. The term's end and its noti
 
 The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
 `step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
-is `handler_not_built`. `unit_installed` and `filament_item_refused` stay.
+is `handler_not_built`. `unit_installed` stays. Since K3 (#9006) Go makes filament items and
+their offers, so it answers no `filament_item_refused`; Python answers it only from its stock
+reads (`inventory/stock.py` `_item`). A filament item's receive step is `filament.receive`
+(`handlers/filament_receive.go`): `receive.units`, then one spool per unit in the same
+transaction, of the item's spool type, at its label grams, with `cost_per_kg` the unit's cost
+over those grams (`store/spools.go` `CreateSpool`, a port of `filament/spools.py`
+`create_on` and its `created` event). `store/spools.go` `AdoptSpool` and
+`store/spool_types.go` `CreateSpoolType` are the other spool writes an invoice confirm
+makes; `TestTheGoSpoolMatchesThePythonSpool` holds them to the rows Python's confirm wrote
+(`store/testdata/confirm_spools.json`).
 
 The public contract only grew (R-K1-6). Kinds and items gain the class keys, `special_type`,
 `steps` and `incomplete_steps`. `tracking`, `life_basis`, `life_hours`, `life_months` and
@@ -131,7 +136,7 @@ cannot choose one (`KindInput`, 422; owner, 2026-11-27).
 |---|---|---|
 | `lot` | counted stock | lots and moves |
 | `unit` | one by one | units and moves |
-| `filament` | spools with a gram ledger | none yet; items and offers of this kind are refused until phase 3 (Ruling 9, `FilamentItemRefused`, `inventory/stock.py`) |
+| `filament` | spools with a gram ledger | units, each with its spool (`filament.receive`, #9006 K3); Python's stock reads refuse it (Ruling 9, `FilamentItemRefused`, `inventory/stock.py`) |
 | `none` | not counted | none; a receive or a count is 409 `step_not_applicable`, and a use is 409 `handler_not_built` (a service's consume step is `consume.service`, which K1 does not build; phase 2 answered `item_not_counted` to all three) (Ruling 1, spec §6.4) |
 
 The migration seeds the built-in kinds (`20261124T0323Z_inventory_core.sql:189`): filament,
@@ -165,17 +170,43 @@ unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).
 
 An offer (`supplier_offers`) is one item at one supplier, with a SKU, a link and a pack size.
 A SKU is unique per supplier and item, not per supplier, so one SKU may cover several items,
-such as a bundle (D13). The supplier is a `filament_suppliers` row until phase 3 renames it.
-Offers are for non-filament items only until phase 3 (D12, Ruling 9; `inventory/offers.py:1-5`).
+such as a bundle (D13). The supplier is a `suppliers` row.
+Since K3 (#9006) a spool type is an item, and its offers are the filament products of
+`/filament/suppliers/{id}/products`. Only filament offers reach Bambuddy (D16).
 
 A price point (`offer_price_points`) is a pack price in any ISO currency (R-7067-11, Ruling 11).
-It has a date and a source (`invoice` with its invoice line, or `manual`). Phase 2 writes
-`manual` points only. The newest by date is the offer's price. The table already has the
-final shape that the filament price points move into in phase 3 (Ruling 4).
+It has a date and a source (`invoice` with its invoice line, or `manual`). A manual point
+comes from `inventory.PriceAdd`; an invoice confirm writes an `invoice` point for each line
+with an offer (`tools/go/core/internal/inventory/store/confirm.go`). The newest by date, then
+by when it was written, is the offer's price.
 
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
 and `GET /inventory/suppliers/{id}/offers` (`api/inventory.py`).
+
+### The shopping list
+
+Since K3 (#9006, plan Task 12) there is one shopping list for every item
+(`/api/v1/inventory/shopping-list`; Go `store/shopping.go`, table `shopping_items`). A row names
+an item (and maybe one of its offers) or free text, a quantity in packs and a status
+(`pending` or `purchased`). A row keeps its text when its item is renamed or archived. An
+item's save sets `shopping_auto_add`. Then a use, a retire or a count that leaves the item at
+or under its `low_stock` adds one pending row in the same Go transaction, unless a pending
+row of the item is there. It orders nothing. A spool that runs out still adds its type's row
+in Python (`filament/shopping.py` `add_for_empty_on`, R-K3-7). `/api/v1/filament/shopping-list`
+keeps its contract and shows the free text rows and the rows of filament items only.
+
+### Purchasing metrics and the cost per unit
+
+Since K3 (#9006, plan Task 13) Go reads the purchasing metrics for every item
+(`/api/v1/inventory/metrics/purchasing`; Go `store/purchasing_metrics.go`): each item's price
+per unit at each supplier, one series per currency and pack unit (with the price per kg for a
+filament item), the confirmed invoices' totals per supplier, month and currency, and their
+lines' allocated cost per item kind. `/api/v1/inventory/cost-per-unit` works out what a price,
+tax and shipping come to per unit of a pack, in the shop's currency; with `uom` `g` it is per
+kg. A cost of 10^8 or more is 422 `cost_too_high`. `/api/v1/filament/metrics/purchasing` and
+`/api/v1/filament/cost-per-kg` keep their contract over these
+(`filament/purchasing_projection.py`).
 
 ### Lots, units and moves
 
@@ -365,7 +396,8 @@ The mock is `frontend/src/mocks/features/inventory.ts`.
 ## Code
 
 - Backend: `backend/scadbuddy/inventory/` (`models.py`, `core_client.py`, `activity.py`,
-  `kinds.py`, `offers.py`, `stock.py`, `problems.py`, `component.py`); routes `api/inventory.py`,
+  `kinds.py`, `purchasing_models.py`, `stock.py`, `problems.py`, `component.py`); routes
+  `api/inventory.py`, `api/inventory_purchasing.py`,
   `api/inventory_stock.py`, `api/inventory_operations.py`, `api/parts.py`. Order stock:
   `backend/scadbuddy/workflows/order_stock.py`.
 - Go: `tools/go/core/internal/inventory/` (`model`, `handlers`, `store`, `flow`, `activities`,
@@ -383,7 +415,7 @@ map `part_item_map` that the second migration adds. The full list, with the reti
 
 ## Tests
 
-- Backend: `backend/tests/inventory/` (`test_kinds.py`, `test_items.py`, `test_offers.py`,
+- Backend: `backend/tests/inventory/` (`test_kinds.py`, `test_items.py`,
   `test_stock.py`, `test_schema.py`) and the parts and job cost tests under
   `backend/tests/`.
 - Backend, order stock: `backend/tests/workflows/test_order_stock.py` (needs Temporal) replays
@@ -412,8 +444,7 @@ There is no outbox, no sweep and no manual retry.
 ## Limits and known issues
 
 - Spool parts (#7278) wait for phase 3 (#7068). `spool_part` stays seeded (Ruling 7).
-- Filament items, shopping lists, the `inventory_moves` view and spool cost in job cost
-  are phase 3 (#7068). Install and value over life are phase 4 (#7069). Production is
+- The `inventory_moves` view and spool cost in job cost are phase 3 (#7068). Install and value over life are phase 4 (#7069). Production is
   phase 5 (#7070). Selling from stock is phase 6 (#7071).
 - `model_part_rules` become model-owned recipes in phase 5 (#7070). Phase 2 repoints the
   rules in place.

@@ -1,0 +1,61 @@
+{
+  "items": [
+    {
+      "brand": "Bambu Lab",
+      "colour_name": "Misty Blue",
+      "created_at": "2026-11-26T12:00:00Z",
+      "empty_spool_id": null,
+      "id": "00000000-0000-4000-8000-000000000001",
+      "item_id": "00000000-0000-4000-8000-000000000002",
+      "item_name": "PLA-MB Misty Blue",
+      "kind_id": "filament",
+      "note": null,
+      "offer_id": null,
+      "purchased_at": null,
+      "quantity_packs": 1,
+      "status": "pending",
+      "subtype": "Basic",
+      "text": "PLA PLA-MB",
+      "type_id": "00000000-0000-4000-8000-000000000002",
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "brand": "Bambu Lab",
+      "colour_name": "Other",
+      "created_at": "2026-11-26T12:00:00Z",
+      "empty_spool_id": null,
+      "id": "00000000-0000-4000-8000-000000000003",
+      "item_id": "00000000-0000-4000-8000-000000000002",
+      "item_name": "PLA-MB Misty Blue",
+      "kind_id": "filament",
+      "note": null,
+      "offer_id": null,
+      "purchased_at": null,
+      "quantity_packs": 1,
+      "status": "pending",
+      "subtype": "Basic",
+      "text": "PLA PLA-MB",
+      "type_id": "00000000-0000-4000-8000-000000000002",
+      "updated_at": "2026-11-26T12:00:00Z"
+    },
+    {
+      "brand": "Bambu Lab",
+      "colour_name": "Misty Blue",
+      "created_at": "2026-11-26T12:00:00Z",
+      "empty_spool_id": null,
+      "id": "00000000-0000-4000-8000-000000000004",
+      "item_id": "00000000-0000-4000-8000-000000000002",
+      "item_name": "PLA-MB Misty Blue",
+      "kind_id": "filament",
+      "note": null,
+      "offer_id": null,
+      "purchased_at": null,
+      "quantity_packs": 1,
+      "status": "pending",
+      "subtype": "Basic",
+      "text": "PLA PLA-MB",
+      "type_id": "00000000-0000-4000-8000-000000000002",
+      "updated_at": "2026-11-26T12:00:00Z"
+    }
+  ]
+}

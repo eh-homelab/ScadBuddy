@@ -1,8 +1,8 @@
 """The refusals of the inventory routes (#7067): an RFC 9457 problem whose ``type`` ends in
 its ``code``. Since K1 (#6949) the kind, item and stock routes pass scadbuddy-core's
 problems through unchanged (`core_client.py`), with its codes (R-K1-23; the full list is
-Go's `routes/problems.go` `Codes`). `refused` maps the errors of the stores Python still
-runs (offers, and the stock reads Python keeps, `inventory/stock.py`) to the same codes; a
+Go's `routes/problems.go` `Codes`). `refused` maps the errors of the stock reads Python
+keeps (`inventory/stock.py`) to the same codes; a
 code shared with the entity routes (`bad_property_schema`, and the entity reference codes) keeps the
 entities' type, so one code has one type."""
 
@@ -20,7 +20,6 @@ from scadbuddy.entities.problems import problem as entity_problem
 from scadbuddy.entities.properties import BadPropertySchema
 from scadbuddy.entities.refs import BadEntityRef, EntityRef
 from scadbuddy.entities.registry import EntityNotFound, UnknownEntityKind
-from scadbuddy.inventory.offers import OfferExists, OfferNotFound, SupplierNotFound
 from scadbuddy.inventory.stock import (
     BadQuantity,
     FilamentItemRefused,
@@ -46,29 +45,13 @@ def problem(status_code: int, code: str, detail: str) -> ApiError:
     return ApiError(status_code, detail, type_=PROBLEMS + code, code=code)
 
 
-def offer_not_found(offer_id: object) -> ApiError:
-    return problem(_404, "offer_not_found", f"no offer {str(offer_id)!r}")
-
-
-def supplier_not_found(supplier_id: object) -> ApiError:
-    return problem(_404, "supplier_not_found", f"no supplier {str(supplier_id)!r}")
-
-
 #: Each store error and its problem: (status, code, what the detail says before the
 #: error's own text).
 _CODES: tuple[tuple[type[Exception], int, str, str], ...] = (
     (ItemNotFound, _404, "item_not_found", "no item"),
-    (OfferNotFound, _404, "offer_not_found", "no offer"),
     (LotNotFound, _404, "lot_not_found", "no lot"),
     (UnitNotFound, _404, "unit_not_found", "no unit"),
-    (SupplierNotFound, _404, "supplier_not_found", "no supplier, or it is archived"),
     (LocationNotFound, _404, "location_not_found", "no location"),
-    (
-        OfferExists,
-        _409,
-        "offer_exists",
-        "the item already has an unarchived offer with that SKU at the supplier",
-    ),
     # Go's codes (R-K1-23), for the stock reads Python keeps (`estimate_unit_cost`).
     (
         WrongTracking,

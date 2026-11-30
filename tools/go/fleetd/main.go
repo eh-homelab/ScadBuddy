@@ -372,37 +372,25 @@ func run(cfg config, stderr io.Writer) int {
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
 	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, Known: rep.Sent})
-	// The uploads run beside the scans, so a long backfill never holds the registry back;
-	// each pass takes the newest scan's files. They are off unless core's setting is on, read
-	// once at start (#8612); the scans and the registry rows run either way.
-	files := make(chan []discover.File, 1)
-	uploads := make(chan struct{})
-	go func() {
-		defer close(uploads)
-		if upload.Enabled(ctx, client.Settings, cfg.NoUpload, nil) {
-			up.Run(ctx, files)
-		}
-	}()
-	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
 	var rotating sync.WaitGroup
-	rot, err := rotator.New(rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
-		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate})
-	if err != nil {
-		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
-		rot = nil
-	} else {
-		if cfg.NoRotate {
-			slog.Info("fleetd: rotation is off (--no-rotate); credential events are still sent")
+	rot, settings := startRotator(ctx, rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
+		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate,
+		Hostname: m.Hostname}, client.Settings, rows, cfg.Interval, &rotating)
+	// The uploads wait for the settings read and run beside the scans, so a long backfill never
+	// holds the registry back; each pass takes the newest scan's files. They are off unless
+	// core's setting is on; the scans and the registry rows run either way.
+	files := make(chan []discover.File, 1)
+	uploads := make(chan struct{})
+	go func() {
+		defer close(uploads)
+		if upload.Enabled(ctx, settings.wait, cfg.NoUpload, nil) {
+			up.Run(ctx, files)
 		}
-		rotating.Add(1)
-		go func() {
-			defer rotating.Done()
-			rot.Run(ctx, rows, cfg.Interval)
-		}()
-	}
+	}()
+	slog.Info("fleetd: started", "config_dirs", len(cfg.ConfigDirs), "version", m.ServiceVersion)
 	scan := func() {
 		if w != nil {
 			w.Ensure()
@@ -436,6 +424,72 @@ func run(cfg config, stderr io.Writer) int {
 	<-uploads
 	slog.Info("fleetd: stopped")
 	return 0
+}
+
+// startRotator makes the rotator, starts the read of core's settings, and starts the rotator's
+// loop on rows, which ends with ctx. It does not wait for the read, so a core that does not
+// answer never holds up the rotator (#8612, #9063): its login capture stays off until the read
+// ends. rot is nil when the rotator's state does not read; the read starts either way.
+func startRotator(ctx context.Context, o rotator.Options, read func(context.Context) (registry.Settings, error),
+	rows <-chan []discover.Row, interval time.Duration, rotating *sync.WaitGroup) (*rotator.Rotator, *settingsRead) {
+	rot, err := rotator.New(o)
+	if err != nil {
+		slog.Error("fleetd: the rotator is off: reading its state failed", "err", err)
+		rot = nil
+	}
+	settings := readSettings(ctx, read, func(on bool) {
+		if rot != nil {
+			rot.SetCaptureLogins(on)
+		}
+	})
+	if rot != nil {
+		if o.NoRotate {
+			slog.Info("fleetd: rotation is off (--no-rotate); credential events are still sent")
+		}
+		rotating.Add(1)
+		go func() {
+			defer rotating.Done()
+			rot.Run(ctx, rows, interval)
+		}()
+	}
+	return rot, settings
+}
+
+// settingsRead is core's fleet settings, read once in the background.
+type settingsRead struct {
+	done chan struct{}
+	s    registry.Settings
+	err  error
+}
+
+// readSettings starts the read of core's fleet settings (upload.ReadSettings) and returns at
+// once. When the read ends, it logs whether login capture is on and calls capture with that.
+// Capture is on only when the read succeeds and core's setting fleet_capture_logins is on.
+func readSettings(ctx context.Context, read func(context.Context) (registry.Settings, error),
+	capture func(bool)) *settingsRead {
+	r := &settingsRead{done: make(chan struct{})}
+	go func() {
+		r.s, r.err = upload.ReadSettings(ctx, read, nil)
+		close(r.done)
+		on := r.err == nil && r.s.CaptureLogins
+		if on {
+			slog.Info("fleetd: login capture is on: core's setting fleet_capture_logins is on")
+		} else {
+			slog.Info("fleetd: login capture is off: core's setting fleet_capture_logins is off or did not read")
+		}
+		capture(on)
+	}()
+	return r
+}
+
+// wait answers the read's result when it ends, or ctx's error first.
+func (r *settingsRead) wait(ctx context.Context) (registry.Settings, error) {
+	select {
+	case <-r.done:
+		return r.s, r.err
+	case <-ctx.Done():
+		return registry.Settings{}, ctx.Err()
+	}
 }
 
 // latest puts v in ch, a channel of one, in place of a value not taken yet.

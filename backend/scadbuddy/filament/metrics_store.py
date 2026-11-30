@@ -1,6 +1,7 @@
 """The filament metrics read from the database (#6269, spec §5.7): a spool's history, the
-forecast, the inventory and purchasing metrics and the gauges' snapshot. The arithmetic
-is `filament/metrics.py`'s; this module reads the rows and groups them.
+forecast, the inventory metrics and the gauges' snapshot (Go reads the purchasing metrics,
+K3 layer 7). The arithmetic is `filament/metrics.py`'s; this module reads the rows and
+groups them.
 
 The spools come from `FilamentSpoolStore.list` with the archived ones (their effective
 values, catalog names and ``hours_outside_dry``; an archived spool's plates still count
@@ -27,7 +28,6 @@ from scadbuddy.core.settings import Settings
 from scadbuddy.filament import ledger, metrics
 from scadbuddy.filament import metrics_models as mm
 from scadbuddy.filament import models as m
-from scadbuddy.filament.invoice_money import price_per_kg
 from scadbuddy.filament.spools import FilamentSpoolStore
 
 Conn = Connection[DictRow]
@@ -357,62 +357,6 @@ class MetricsStore:
             rows=sorted(rows, key=lambda r: (r.key is None, -r.grams_left, r.label.upper())),
         )
 
-    def purchasing(self, since: date, until: date) -> mm.PurchasingMetrics:
-        """The price per kg of each type at each supplier, one series per currency, and
-        the confirmed invoices' totals per supplier, month and currency, from ``since`` to
-        ``until`` (both included). Archived suppliers and products are kept: their
-        prices were paid."""
-        with self._pool.connection() as conn:
-            prices = conn.execute(
-                "SELECT pp.price, pp.currency, pp.on_date, p.pack_size, p.type_id,"
-                " t.code AS type_label, t.label_weight_g, p.supplier_id, s.name AS supplier_name"
-                " FROM filament_price_points pp"
-                " JOIN filament_supplier_products p ON p.id = pp.product_id"
-                " JOIN filament_spool_types t ON t.id = p.type_id"
-                " JOIN filament_suppliers s ON s.id = p.supplier_id"
-                " WHERE pp.on_date BETWEEN %s AND %s"
-                " ORDER BY pp.on_date, pp.created_at, pp.id",
-                (since, until),
-            ).fetchall()
-            spend = conn.execute(
-                "SELECT i.supplier_id, s.name AS supplier_name,"
-                " date_trunc('month', i.invoice_date)::date AS month, i.currency,"
-                " sum(i.total) AS total, count(*)::int AS invoices"
-                " FROM filament_invoices i JOIN filament_suppliers s ON s.id = i.supplier_id"
-                " WHERE i.status = 'confirmed' AND i.invoice_date BETWEEN %s AND %s"
-                " GROUP BY i.supplier_id, s.name, month, i.currency"
-                " ORDER BY month, upper(s.name), i.supplier_id, i.currency",
-                (since, until),
-            ).fetchall()
-        series: dict[tuple[UUID, UUID, str], mm.PriceSeries] = {}
-        for row in prices:
-            found = series.setdefault(
-                (row["type_id"], row["supplier_id"], row["currency"]),
-                mm.PriceSeries(
-                    type_id=row["type_id"],
-                    type_label=row["type_label"],
-                    supplier_id=row["supplier_id"],
-                    supplier_name=row["supplier_name"],
-                    currency=row["currency"],
-                    points=[],
-                ),
-            )
-            found.points.append(
-                mm.PricePerKg(
-                    on_date=row["on_date"],
-                    price_per_kg=price_per_kg(
-                        row["price"], row["pack_size"], row["label_weight_g"]
-                    ),
-                )
-            )
-        return mm.PurchasingMetrics(
-            prices=sorted(
-                series.values(),
-                key=lambda s: (s.type_label.upper(), s.supplier_name.upper(), s.currency),
-            ),
-            spend=[mm.SpendRow.model_validate(row) for row in spend],
-        )
-
     def snapshot(self) -> mm.Snapshot:
         """What the gauges read now, by raw catalog name (`Snapshot`)."""
         settings = self._settings()
@@ -491,9 +435,9 @@ class MetricsStore:
                 " FROM filament_spools s"
                 " LEFT JOIN filament_locations l ON l.id = s.location_id"
                 " LEFT JOIN filament_location_kinds k ON k.id = l.kind_id"
-                " LEFT JOIN filament_invoice_lines il ON il.id = s.invoice_line_id"
-                " LEFT JOIN filament_invoices i ON i.id = il.invoice_id AND i.status = 'confirmed'"
-                " LEFT JOIN filament_suppliers sup ON sup.id = i.supplier_id"
+                " LEFT JOIN invoice_lines il ON il.id = s.invoice_line_id"
+                " LEFT JOIN invoices i ON i.id = il.invoice_id AND i.status = 'confirmed'"
+                " LEFT JOIN suppliers sup ON sup.id = i.supplier_id"
             ).fetchall()
             events = ledger.plate_events(conn)
             wastes = ledger.waste_events(conn)

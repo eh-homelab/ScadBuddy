@@ -147,9 +147,17 @@ def test_a_pattern_that_does_not_compile_is_refused_when_saved(
 
 @pytest.mark.parametrize("stored", [False, True])
 def test_the_metaschema_check_compiles_no_pattern(stored: bool) -> None:
+    """#9045: a short pattern that `re` parses but cannot compile passes the metaschema check,
+    which has no `regex` format. With one, its answer would be "not a JSON Schema"."""
+    assert schema_problems(_patterned("(?<=a+)b"), stored=stored) == [
+        "s: a pattern does not compile: look-behind requires fixed-width pattern"
+    ]
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_deeply_nested_pattern_is_refused_by_its_length(stored: bool) -> None:
     """#9045: `re` took 4,000 nested groups to its recursion limit inside the metaschema's
-    `regex` format, where any finalizer the GC ran failed. The length rule refuses it now,
-    so the metaschema check never gave its "not a JSON Schema" answer for it."""
+    `regex` format, where any finalizer the GC ran failed. The length rule refuses it first."""
     deep = "(" * 4000 + ")" * 4000
     assert schema_problems(_patterned(deep), stored=stored) == [
         f"s: a pattern is at most {MAX_PATTERN} characters"

@@ -74,6 +74,9 @@ type Commit struct {
 type Settings struct {
 	// SessionFilesUpload is core's setting fleet_session_files_upload: off by default.
 	SessionFilesUpload bool `json:"session_files_upload"`
+	// CaptureLogins is core's setting fleet_capture_logins: off by default (#9063). An older
+	// core leaves it out, which reads as off.
+	CaptureLogins bool `json:"capture_logins"`
 }
 
 // Settings reads core's fleet settings. A core that does not serve them answers

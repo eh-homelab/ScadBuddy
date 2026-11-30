@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from scadbuddy.api.filament import NOT_NUDGED, router
 from scadbuddy.api.printer_slots import router as printer_slots_router
 from tests.api.test_filament import SPOOLS, _spool
+from tests.api.test_filament_purchasing import answer as go_answer_of
 from tests.api.test_filament_tags import (
     _REC,
     JOBS,
@@ -24,6 +25,8 @@ from tests.api.test_filament_tags import (
 )
 from tests.api.test_send import API, configure
 from tests.api.test_tray_spools import _path, _sb_spool, lan_printer  # noqa: F401
+from tests.support.inventory_core import install_go
+from tests.support.operations import press
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -126,7 +129,11 @@ def test_a_tag_reading_that_binds_nudges(client: TestClient, filament_nudges: li
 
 
 def test_a_purchasing_write_nudges(client: TestClient, filament_nudges: list[bool]) -> None:
-    made = client.post("/api/v1/filament/suppliers", json={"name": "Bambu Lab"})
+    # The write is Go's (#9006 K3): the fake Go answers it.
+    install_go(client).temporal.answers.append(
+        {"status": 201, "body": go_answer_of("SupplierCreate")}
+    )
+    made = client.post("/api/v1/filament/suppliers", json={"name": "Bambu Lab"}, headers=press())
     assert made.status_code == 201, made.text
     assert filament_nudges == [False]
 

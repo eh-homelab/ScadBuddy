@@ -9,13 +9,32 @@ import (
 	"go.temporal.io/sdk/worker"
 )
 
-// names are the inventory activities (K1 plan Task 12, K3 plan Task 1), by name.
-var names = []string{
+// k1Names are the activities of K1 (plan Task 12) and receive.service_term's (K3 plan
+// Task 1), and purchasingNames K3's (#9006), by name.
+var k1Names = []string{
 	"inventory.KindCreate", "inventory.KindUpdate", "inventory.KindArchive", "inventory.KindRestore",
 	"inventory.ItemCreate", "inventory.ItemUpdate", "inventory.ItemArchive", "inventory.ItemRestore",
 	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.ReceiveTerm", "inventory.LotUpdate", "inventory.LotAdjust",
 	"inventory.Take", "inventory.Count", "inventory.UnitUpdate", "inventory.UnitStatus",
 	"inventory.GiveBack", "inventory.Recost", "inventory.Repoint",
+}
+
+var purchasingNames = []string{
+	"inventory.SupplierCreate", "inventory.SupplierUpdate", "inventory.SupplierLinkBambuddy",
+	"inventory.OfferCreate", "inventory.OfferUpdate", "inventory.OfferArchive", "inventory.OfferRestore",
+	"inventory.PriceAdd", "inventory.PriceDelete",
+}
+
+// invoiceNames are K3's invoice writes (#9006, plan Tasks 5 and 8).
+var invoiceNames = []string{
+	"inventory.InvoiceCreate", "inventory.InvoiceUpdate", "inventory.InvoiceLinesReplace", "inventory.InvoiceDelete",
+	"inventory.InvoiceSetFile", "inventory.InvoiceConfirm", "inventory.InvoiceAmend",
+	"inventory.LineLinkSet",
+}
+
+// shoppingNames are K3's shopping list writes (#9006, plan Task 12).
+var shoppingNames = []string{
+	"inventory.ShoppingAdd", "inventory.ShoppingUpdate", "inventory.ShoppingRemove", "inventory.ShoppingClear",
 }
 
 // registry records what Register registers.
@@ -40,7 +59,7 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	r := &registry{}
 	Register(r, &Activities{})
 	got := slices.Clone(r.names)
-	want := slices.Clone(names)
+	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

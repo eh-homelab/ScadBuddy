@@ -79,8 +79,9 @@ def spool_cost_per_kg(allocated_cost: Decimal, quantity: int, label_weight_g: in
     return _q(allocated_cost / quantity / (Decimal(label_weight_g) / 1000))
 
 
-def unit_cost(allocated_cost: Decimal, quantity: int) -> Decimal:
-    """What one spool of a line cost: its ``allocated_cost`` over ``quantity``."""
+def unit_cost(allocated_cost: Decimal, quantity: Decimal | int) -> Decimal:
+    """What one unit of a line cost: its ``allocated_cost`` over the ``quantity`` of units
+    received."""
     return _q(allocated_cost / quantity)
 
 
@@ -91,7 +92,7 @@ def price_per_pack(line_total: Decimal, quantity: int, pack_size: int) -> Decima
     return _q(line_total * pack_size / quantity)
 
 
-def price_per_kg(price: Decimal, pack_size: int, label_weight_g: int) -> Decimal:
+def price_per_kg(price: Decimal, pack_size: Decimal | int, label_weight_g: int) -> Decimal:
     return _q(price / pack_size / (Decimal(label_weight_g) / 1000))
 
 

@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -44,15 +46,78 @@ public static class TaskForm
 		}
 	}
 
+	/// <summary>The nesting <see cref="ListOf"/> parses. Deeper text is no list.</summary>
+	public const int ListDepth = 64;
+	static readonly JsonDocumentOptions ListOptions = new() { MaxDepth = ListDepth };
+
 	/// <summary>The tasks of <c>GET /devices/tasks</c>'s answer; a task of another shape is left out. Null when the text is no list.</summary>
-	public static List<DeviceTask>? ListOf(string text)
+	public static List<DeviceTask>? ListOf(string text) => ListOf(text, out _);
+
+	/// <summary>As <see cref="ListOf(string)"/>, and how many items it left out (0 when the text is no list).</summary>
+	public static List<DeviceTask>? ListOf(string text, out int dropped)
 	{
+		dropped = 0;
 		try
 		{
-			if (JsonNode.Parse(text) is not JsonObject o || o["tasks"] is not JsonArray tasks) return null;
-			return tasks.OfType<JsonObject>().Select(TaskOf).OfType<DeviceTask>().ToList();
+			if (JsonNode.Parse(text, documentOptions: ListOptions) is not JsonObject o || o["tasks"] is not JsonArray tasks) return null;
+			var list = tasks.Select(ItemOf).OfType<DeviceTask>().ToList();
+			dropped = tasks.Count - list.Count;
+			return list;
 		}
 		catch (JsonException) { return null; }
+	}
+
+	/// <summary>One item of the list as a task, or null when <see cref="ListOf"/> leaves it out.</summary>
+	static DeviceTask? ItemOf(JsonNode? item) => item is JsonObject o ? TaskOf(o) : null;
+
+	/// <summary>
+	/// The shape of a list answer, for the reload's log (#9077): <c>empty</c>,
+	/// <c>not_json</c> (with the byte it stopped at), <c>too_deep</c>, <c>not_object</c>,
+	/// <c>no_tasks_array</c>, <c>items_invalid</c> (an item is one that <see cref="ListOf(string)"/>
+	/// leaves out), or <c>ok</c>. It names no field and no value. The reload reads it only when
+	/// <see cref="ListOf(string)"/> took no list; it logs the items left out of a list it took
+	/// as <c>dropped</c>.
+	/// </summary>
+	public static string ListShape(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text)) return "empty";
+		if (TooDeep(text)) return "too_deep";
+		try
+		{
+			if (JsonNode.Parse(text, documentOptions: ListOptions) is not JsonObject o) return "not_object";
+			if (o["tasks"] is not JsonArray tasks) return "no_tasks_array";
+			return tasks.All(t => ItemOf(t) is not null) ? "ok" : "items_invalid";
+		}
+		catch (JsonException e) { return $"not_json@{e.LineNumber}:{e.BytePositionInLine}"; }
+	}
+
+	/// <summary>
+	/// Whether the text opens an object or an array deeper than <see cref="ListDepth"/> before it
+	/// stops being JSON. A reader counts the nesting; no exception text is read.
+	/// </summary>
+	static bool TooDeep(string text)
+	{
+		// The bytes go in a pooled buffer, so a large answer does not allocate a copy.
+		var buffer = ArrayPool<byte>.Shared.Rent(Encoding.UTF8.GetMaxByteCount(text.Length));
+		try
+		{
+			var length = Encoding.UTF8.GetBytes(text.AsSpan(), buffer.AsSpan());
+			// The reader's own limit is above ListDepth, so the count finds the deep level first.
+			var reader = new Utf8JsonReader(buffer.AsSpan(0, length), new JsonReaderOptions { MaxDepth = ListDepth * 2 });
+			try
+			{
+				while (reader.Read())
+				{
+					if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && reader.CurrentDepth >= ListDepth) return true;
+				}
+			}
+			catch (JsonException) { }
+			return false;
+		}
+		finally
+		{
+			ArrayPool<byte>.Shared.Return(buffer);
+		}
 	}
 
 	/// <summary>One task's answer (<c>GET /devices/task</c>), or null.</summary>
@@ -583,3 +648,75 @@ public sealed record TableBlock(string[] Columns, List<string[]> Rows) : Context
 public sealed record ChecklistBlock(string[] Items) : ContextBlock;
 public sealed record ExpectBlock(string Text) : ContextBlock;
 public sealed record PairsBlock(List<(string Name, string Value)> Pairs) : ContextBlock;
+
+/// <summary>
+/// #9077 — the one lock of the task list's reads and changes (<c>TaskInbox</c>): a reload, a
+/// <c>task.changed</c> and an answer's removal run one at a time, so a reload read before a
+/// change never undoes it. Each turn's work is bounded by <c>limit</c>, whether or not its
+/// requests honour their token: on Android a request parked in a Java read (a network lost
+/// mid-answer) can ignore cancellation, and with the lock held every later reload would wait
+/// behind it. A turn past its limit frees the lock, and its
+/// late result is dropped (<see cref="Turn.Commit"/>).
+/// </summary>
+public sealed class TaskReadGate(TimeSpan limit)
+{
+	readonly SemaphoreSlim gate = new(1, 1);
+
+	/// <summary>
+	/// Runs <paramref name="work"/> alone. It answers true when the work ended in time, false when
+	/// it threw or ran past the limit. The work changes the list only through <see cref="Turn.Commit"/>.
+	/// </summary>
+	public async Task<bool> Run(Func<Turn, Task> work)
+	{
+		await gate.WaitAsync();
+		var turn = new Turn(limit);
+		try
+		{
+			// WaitAsync, not only the token: a request that ignores its token still frees the lock.
+			await work(turn).WaitAsync(limit);
+			return true;
+		}
+		catch (Exception) { return false; }
+		finally
+		{
+			turn.End();
+			gate.Release();
+		}
+	}
+
+	/// <summary>One holder of the lock: its requests' token, and its changes while it still holds it.</summary>
+	public sealed class Turn
+	{
+		readonly CancellationTokenSource cancel;
+		readonly object sync = new();
+		bool ended;
+
+		internal Turn(TimeSpan limit) => cancel = new CancellationTokenSource(limit);
+
+		/// <summary>Cancelled when the turn runs past its limit: each request of the turn takes it.</summary>
+		public CancellationToken Token => cancel.Token;
+
+		/// <summary>
+		/// Whether <paramref name="e"/> is a cancel that came from this turn's limit. Then the turn
+		/// timed out: the request honoured <see cref="Token"/>, and the error is not its own.
+		/// </summary>
+		public bool TimedOut(Exception e) => e is OperationCanceledException && cancel.IsCancellationRequested;
+
+		/// <summary>Applies a change while the turn holds the lock. A turn past its limit changes nothing: it answers false.</summary>
+		public bool Commit(Action apply)
+		{
+			lock (sync)
+			{
+				if (ended) return false;
+				apply();
+				return true;
+			}
+		}
+
+		internal void End()
+		{
+			lock (sync) ended = true;
+			cancel.Cancel();
+		}
+	}
+}

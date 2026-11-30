@@ -29,6 +29,30 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.GiveBack":     a.GiveBack,
 		"inventory.Recost":       a.Recost,
 		"inventory.Repoint":      a.Repoint,
+
+		"inventory.SupplierCreate":       a.SupplierCreate,
+		"inventory.SupplierUpdate":       a.SupplierUpdate,
+		"inventory.SupplierLinkBambuddy": a.SupplierLinkBambuddy,
+		"inventory.OfferCreate":          a.OfferCreate,
+		"inventory.OfferUpdate":          a.OfferUpdate,
+		"inventory.OfferArchive":         a.OfferArchive,
+		"inventory.OfferRestore":         a.OfferRestore,
+		"inventory.PriceAdd":             a.PriceAdd,
+		"inventory.PriceDelete":          a.PriceDelete,
+
+		"inventory.InvoiceCreate":       a.InvoiceCreate,
+		"inventory.InvoiceUpdate":       a.InvoiceUpdate,
+		"inventory.InvoiceLinesReplace": a.InvoiceLinesReplace,
+		"inventory.InvoiceDelete":       a.InvoiceDelete,
+		"inventory.InvoiceSetFile":      a.InvoiceSetFile,
+		"inventory.InvoiceConfirm":      a.InvoiceConfirm,
+		"inventory.InvoiceAmend":        a.InvoiceAmend,
+		"inventory.LineLinkSet":         a.LineLinkSet,
+
+		"inventory.ShoppingAdd":    a.ShoppingAdd,
+		"inventory.ShoppingUpdate": a.ShoppingUpdate,
+		"inventory.ShoppingRemove": a.ShoppingRemove,
+		"inventory.ShoppingClear":  a.ShoppingClear,
 	} {
 		w.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
 	}

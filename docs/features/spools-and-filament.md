@@ -97,7 +97,7 @@ Tray changes and print ends are recorded when a printer report is written
 A type's cost per kg can be worked out on its page (#7152, plan
 [`2026-11-23-catalog-cost-stats.md`](../superpowers/plans/2026-11-23-catalog-cost-stats.md)).
 The cost calculator sends a purchase's price, tax, shipping, spool count and net weight to
-`GET /filament/cost-per-kg` (`backend/scadbuddy/filament/cost_calc.py`). The server does the
+`GET /filament/cost-per-kg`, which forwards to Go's `/inventory/cost-per-unit` with `uom=g` (`tools/go/core/internal/inventory/store/purchasing_metrics.go` `CostPerUnit`). The server does the
 sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
 the result in the type's cost field, and Save writes it. The Metrics tab's "By material
 number" section reads `GET /filament/metrics/material-numbers`
@@ -745,9 +745,13 @@ base and the same fallback (#8648, `labels.py` `spool_payload`).
 `test-fixtures/filament/spool-payload-vectors.json` holds the cases that both copies must pass. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
-the page can write back. An agent reads or writes a tag through an NFC job (`nfc_read`,
-`nfc_write`): the page shows the job and its records, and nothing runs until a person arms it
-and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
+the page can write back. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
+person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
+tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
+its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
+write there waits for a person's approval of core's pending action first, and the app backs the
+tag up and reads it back. With no such phone, the tool queues an NFC job: the page shows the job
+and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
 job is never cancelled or expired: it ends with the write's result (its read-back, or the
 page's error), or, when none comes within 10 minutes of the backup, `failed` with `result.code`

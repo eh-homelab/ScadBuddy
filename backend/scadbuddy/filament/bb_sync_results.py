@@ -593,7 +593,7 @@ def record_pass(store: Filament, result: SyncPassResult) -> None:
 #: any other row's name.
 _LABELS: dict[Kind, tuple[str, str]] = {
     "spool": ("filament_spools", "'#' || number"),
-    "supplier": ("filament_suppliers", "name"),
+    "supplier": ("suppliers", "name"),
     "location": ("filament_locations", "name"),
     "insert_type": ("filament_insert_types", "name"),
     "filament": ("filament_spool_types", "code"),
@@ -683,7 +683,7 @@ class ResetRefusedError(Exception):
 
 #: The rows a link of each kind is kept on, and its Bambuddy id column (#6773).
 _ROW_LINKS: tuple[tuple[str, str, str], ...] = (
-    ("suppliers", "filament_suppliers", "bb_supplier_id"),
+    ("suppliers", "suppliers", "bb_supplier_id"),
     ("locations", "filament_locations", "bb_location_id"),
     ("insert_types", "filament_insert_types", "bb_catalog_id"),
     ("filaments", "filament_spool_types", "bb_filament_id"),

@@ -280,6 +280,7 @@ from scadbuddy.filament.bb_sync_results import LocalFilamentSync
 from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.models import EffectivePreset, FilamentInventorySpool, TrayView
 from scadbuddy.filament.print_uses import SlotUse
+from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.library.output_prints import OutputPrintStore
 from scadbuddy.library.outputs import LanPlateSend, PlateSend
 from scadbuddy.library.settings_store import (
@@ -2059,8 +2060,10 @@ async def filament_sync_pass(body: SyncPassResult, sync: SyncDep) -> None:
     await sync.record_pass(body)
 
 
-def _pull(filament: FilamentDep, settings: SettingsStoreDep) -> LocalBbPull:
-    return LocalBbPull(filament, settings.load)
+def _pull(
+    filament: FilamentDep, settings: SettingsStoreDep, inventory: InventoryDep
+) -> LocalBbPull:
+    return LocalBbPull(filament, settings.load, inventory=inventory.core)
 
 
 PullDep = Annotated[LocalBbPull, Depends(_pull)]

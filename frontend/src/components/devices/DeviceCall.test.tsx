@@ -1,4 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { CallView } from '../../api/devices'
@@ -114,4 +115,81 @@ it('says the device is offline when the call is refused with 409', async () => {
   render(<DeviceCall deviceId={OLD_PHONE.id} method="code.scan" onEnd={onEnd} />)
   expect(await screen.findByRole('alert')).toHaveTextContent('The device is offline. Open the ScadBuddy app on it, then try again.')
   expect(onEnd).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'offline', result: null }))
+})
+
+it('cancels its open call when it unmounts, so the phone stops waiting (#9097)', async () => {
+  setStepMs(10_000)
+  const cancels: string[] = []
+  server.events.on('request:start', ({ request }) => {
+    if (request.method === 'POST' && request.url.endsWith('/cancel')) cancels.push(new URL(request.url).pathname)
+  })
+  onTestFinished(() => server.events.removeAllListeners())
+  const { unmount } = render(<DeviceCall deviceId={PHONE.id} method="nfc.read" />)
+  await screen.findByText('Hold the tag to the back of the phone.')
+  unmount()
+  await waitFor(() => expect(cancels).toHaveLength(1))
+  expect(cancels[0]).toMatch(/^\/api\/v1\/devices\/calls\/[0-9a-f-]+\/cancel$/)
+})
+
+it('under StrictMode, cancels nothing until the real unmount, then cancels its call once (#9109)', async () => {
+  setStepMs(10_000)
+  const starts: string[] = []
+  const cancels: string[] = []
+  server.events.on('request:start', ({ request }) => {
+    if (request.method !== 'POST') return
+    const path = new URL(request.url).pathname
+    if (path.endsWith('/cancel')) cancels.push(path)
+    else if (path.endsWith('/calls')) starts.push(path)
+  })
+  onTestFinished(() => server.events.removeAllListeners())
+  const { unmount } = render(
+    <StrictMode>
+      <DeviceCall deviceId={PHONE.id} method="nfc.read" />
+    </StrictMode>,
+  )
+  await screen.findByText('Hold the tag to the back of the phone.')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(starts).toHaveLength(1)
+  expect(cancels).toEqual([])
+  unmount()
+  await waitFor(() => expect(cancels).toHaveLength(1))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(cancels).toHaveLength(1)
+})
+
+it('cancels a call that starts after it unmounted, and ignores a failed cancel', async () => {
+  let answer: () => void = () => {}
+  const cancels: string[] = []
+  server.use(
+    http.post(
+      '*/api/v1/devices/:id/calls',
+      () => new Promise<Response>((resolve) => (answer = () => resolve(HttpResponse.json({ call_id: 'c9' }, { status: 202 })))),
+    ),
+    http.post('*/api/v1/devices/calls/:id/cancel', ({ params }) => {
+      cancels.push(String(params.id))
+      return HttpResponse.json({ detail: 'down' }, { status: 503 })
+    }),
+  )
+  const { unmount } = render(<DeviceCall deviceId={PHONE.id} method="nfc.read" />)
+  await screen.findByText('Asking the phone…')
+  unmount()
+  answer()
+  await waitFor(() => expect(cancels).toEqual(['c9']))
+})
+
+it('does not cancel a call that has ended', async () => {
+  setStepMs(5)
+  const cancels: string[] = []
+  server.use(
+    http.post('*/api/v1/devices/calls/:id/cancel', ({ params }) => {
+      cancels.push(String(params.id))
+      return HttpResponse.json({})
+    }),
+  )
+  const onEnd = vi.fn()
+  const { unmount } = render(<DeviceCall deviceId={PHONE.id} method="code.scan" onEnd={onEnd} />)
+  await waitFor(() => expect(onEnd).toHaveBeenCalled())
+  unmount()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(cancels).toEqual([])
 })

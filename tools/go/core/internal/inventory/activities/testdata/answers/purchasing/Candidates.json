@@ -1,0 +1,37 @@
+{
+  "candidates": [
+    {
+      "adopt": [
+        {
+          "archived": false,
+          "costed": false,
+          "invoice_line_id": null,
+          "item_id": "00000000-0000-4000-8000-000000000001",
+          "lot_id": null,
+          "spool_id": "00000000-0000-4000-8000-000000000002",
+          "unit_id": "00000000-0000-4000-8000-000000000003"
+        },
+        {
+          "archived": true,
+          "costed": false,
+          "invoice_line_id": null,
+          "item_id": "00000000-0000-4000-8000-000000000001",
+          "lot_id": null,
+          "spool_id": "00000000-0000-4000-8000-000000000004",
+          "unit_id": "00000000-0000-4000-8000-000000000005"
+        },
+        {
+          "archived": false,
+          "costed": true,
+          "invoice_line_id": null,
+          "item_id": "00000000-0000-4000-8000-000000000001",
+          "lot_id": null,
+          "spool_id": "00000000-0000-4000-8000-000000000006",
+          "unit_id": "00000000-0000-4000-8000-000000000007"
+        }
+      ],
+      "items": [],
+      "position": 1
+    }
+  ]
+}
