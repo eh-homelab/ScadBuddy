@@ -35,6 +35,7 @@ from scadbuddy.workflows.client import DEPLOYMENT_NAME, LIBRARY_DEPLOYMENT_NAME
 from scadbuddy.workflows.commands import COMMAND_ANSWER_DEADLINE
 from scadbuddy.workflows.housekeeping import prune_schedule_id_for, schedule_id_for
 from scadbuddy.workflows.previews import preview_schedule_id_for
+from scadbuddy.workflows.sensor_notify import sensor_notify_schedule_id_for
 from scadbuddy.workflows.spool_refresh import spool_schedule_id_for
 from tests.conftest import TEST_ANSWER_DEADLINE, write_openscad_3mf
 from tests.support.deployment import (
@@ -172,11 +173,15 @@ def settings(
         }
     )
     # Before the runs: a Schedule left behind would start more on a queue nobody serves.
+    # The sensor notifications' one too (#9023): it ticks every minute on the minute, so
+    # the ones every earlier app left behind all fired at once on the session's dev
+    # server, and the load stalled a test's app for more than a check's budget.
     workflow_reaper.delete_schedules(
         schedule_id_for(f"{queue}-library"),
         prune_schedule_id_for(f"{queue}-library"),
         preview_schedule_id_for(f"{queue}-library"),
         spool_schedule_id_for(f"{queue}-library"),
+        sensor_notify_schedule_id_for(f"{queue}-bambuddy"),
     )
     workflow_reaper.terminate(queue)
     workflow_reaper.terminate(f"{queue}-bambuddy")
