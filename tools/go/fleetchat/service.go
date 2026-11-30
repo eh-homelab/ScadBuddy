@@ -79,11 +79,12 @@ func Handle(sessionID string) (string, error) {
 // Service validates each call, records the caller as seen, and calls the
 // Store; after a send it publishes the recipients on the Bus.
 type Service struct {
-	store    Store
-	bus      Bus
-	cfg      Config
-	registry Registry
-	now      func() time.Time
+	store     Store
+	bus       Bus
+	cfg       Config
+	registry  Registry
+	rotations Rotations
+	now       func() time.Time
 }
 
 // NewService returns a Service. A zero field of c takes DefaultConfig's value.

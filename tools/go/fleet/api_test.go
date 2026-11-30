@@ -86,6 +86,72 @@ func TestSessionsRoute(t *testing.T) {
 	}
 }
 
+// leakyRotations answers the rotations read with secret-like fields beside the real ones.
+const leakyRotations = `{"rotations":[{"id":"7d1e0c2a-0000-4000-8000-000000000001","machine_id":"` + machineID + `",
+	"machine":{"id":"` + machineID + `","hostname":"devbox","token_id":"tok-1"},"config_dir":"/home/u/.claude",
+	"from_credential_id":"c1","to_credential_id":"c2",
+	"from_credential":{"id":"c1","name":"Main","kind":"claude_login","last4":"wxyz","secret":"sk-ant-oat01-leaked",
+		"refresh_token":"sk-ant-ort01-leaked","email":"someone@example.com"},
+	"to_credential":{"id":"c2","name":"Spare","kind":"claude_login","last4":"abcd","login":{"accessToken":"sk-ant-oat01-leaked"}},
+	"reason":"rate_limit","rotated_at":"2026-11-28T12:00:00Z","oauth_token":"eyJhbGciOiJIUzI1NiJ9.e30.sig",
+	"sessions":[{"session_id":"0a1b2c3d-0000-4000-8000-000000000001","result":"passed","at":"2026-11-28T12:00:30Z",
+		"access_token":"sk-ant-oat01-leaked"}],
+	"verified_at":"2026-11-28T12:01:00Z","created_at":"2026-11-28T12:00:00Z","updated_at":"2026-11-28T12:01:00Z"}],"more":false}`
+
+func TestRotationsRoute(t *testing.T) {
+	var asked []string
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, leakyRotations)
+	}))
+	defer core.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	token := func() (string, error) { return "tok", nil }
+	svc := fleetchat.NewService(nil, idleBus{}, fleetchat.DefaultConfig()).
+		WithRotations(sbfleet.ChatRotations(sbfleet.NewRegistry(core.URL, token)))
+	srv := httptest.NewServer(newMux(ctx, svc, nil))
+	defer srv.Close()
+
+	res, err := http.Get(srv.URL + "/api/rotations?limit=5&machine_id=" + machineID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("GET /api/rotations: %d %s", res.StatusCode, body)
+	}
+	if len(asked) != 1 || asked[0] != "GET /api/v1/internal/crud/fleet/rotations?limit=5&machine_id="+machineID {
+		t.Errorf("core saw %v", asked)
+	}
+	var page fleetchat.RotationsPage
+	if err := json.Unmarshal(body, &page); err != nil {
+		t.Fatal(err)
+	}
+	r := page.Rotations[0]
+	if r.Machine.Hostname != "devbox" || r.From.Last4 != "wxyz" || *r.To.Name != "Spare" || r.VerifiedAt == nil ||
+		len(r.Sessions) != 1 || r.Sessions[0].Result != "passed" {
+		t.Errorf("rotation %+v", r)
+	}
+	assertNoSecrets(t, body)
+	if strings.Contains(string(body), "leaked") || strings.Contains(string(body), "example.com") {
+		t.Errorf("a secret reached the response: %s", body)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/rotations", strings.NewReader(`{"token":"sk-ant-x"}`))
+	if res, err := http.DefaultClient.Do(req); err != nil || res.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /api/rotations: %v %v; want 405", res, err)
+	}
+	if res, err := http.Get(srv.URL + "/api/rotations?token=sk-ant-x"); err != nil || res.StatusCode != http.StatusBadRequest {
+		t.Errorf("GET with a token query: %v %v; want 400", res, err)
+	}
+	if len(asked) != 1 {
+		t.Errorf("a refused request reached core: %v", asked)
+	}
+}
+
 var (
 	secretKey   = regexp.MustCompile(`(?i)secret|token|login|refresh|password|email|oauth|bearer`)
 	tokenPrefix = regexp.MustCompile(`(?i)sk-ant-|ghp_|gho_|ghs_|ghu_|github_pat_|xox[abp]-|eyJ[A-Za-z0-9_-]{8,}\.`)
