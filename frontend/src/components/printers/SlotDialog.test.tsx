@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 import { setSpoolPresets, type PresetInput } from '../../api/filament'
 import type { AmsView } from '../../api/types'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { H2C, H2C_SPOOL_ID, setAmsBusy, setAmsPrinting, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
+import { H2C, H2C_SPOOL_ID, setAmsBusy, setAmsPrinting, setAmsUnconfirmed, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import { mockSettings } from '../../mocks/handlers'
@@ -302,7 +302,7 @@ it('asks before it unloads and sends once', async () => {
   await user.click(within(dialog).getByRole('button', { name: 'Unload' }))
   expect(within(dialog).getByText(`Unload AMS-A slot 1 on ${H2C_NAME}?`)).toBeInTheDocument()
   expect(bodies('POST', '/trays/0/0/unload')).toEqual([])
-  await user.click(within(dialog).getByRole('button', { name: 'Confirm' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm unload' }))
 
   expect(await within(dialog).findByText('Unload: sent to AMS-A slot 1.')).toBeInTheDocument()
   const unloads = sent.filter((one) => one.method === 'POST' && one.path.endsWith('/trays/0/0/unload'))
@@ -321,4 +321,110 @@ it('turns the writes off while the printer prints', async () => {
   const buttons = within(commands).getAllByRole('button')
   expect(buttons.map((button) => button.textContent)).toEqual(['Load', 'Read the tag again', 'Reset'])
   for (const button of buttons) expect(button).toBeDisabled()
+})
+
+it('names the spool preset by name when the listed choices hold it', async () => {
+  setMockPresetChoices([
+    {
+      choice: { slicer_filament: 'Spool PETG', name: 'Spool PETG @BBL H2C', source: 'system', preset_id: 'GFA00', material: 'PETG', nozzle_temp_min: 230, nozzle_temp_max: 260, suggested: false },
+    },
+  ])
+  const { dialog } = await open('AMS-A slot 2')
+  expect(await within(dialog).findByText('Spool PETG @BBL H2C')).toBeInTheDocument()
+  expect(within(dialog).queryByText('GFA00')).toBeNull()
+})
+
+it('keeps the spool and the preset ways on a mismatch slot', async () => {
+  const { dialog } = await open('AMS-A slot 2')
+  expect(within(dialog).getByRole('button', { name: 'Use the spool’s preset' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('radio', { name: 'Choose a spool' })).toBeInTheDocument()
+  expect(within(dialog).getByRole('radio', { name: 'Choose a preset' })).toBeInTheDocument()
+})
+
+it('closes only the question on Escape', async () => {
+  const { user, dialog } = await open('AMS-A slot 1')
+  await user.click(within(dialog).getByRole('button', { name: 'Unload' }))
+  expect(within(dialog).getByRole('button', { name: 'Confirm unload' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+
+  expect(within(dialog).queryByText(`Unload AMS-A slot 1 on ${H2C_NAME}?`)).toBeNull()
+  expect(screen.getByRole('dialog', { name: `AMS-A slot 1 on ${H2C_NAME}` })).toBeInTheDocument()
+  expect(within(dialog).getByRole('button', { name: 'Unload' })).toHaveFocus()
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+})
+
+it('gives the focus back to the action once its command answers', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  await user.click(within(dialog).getByRole('button', { name: 'Reset' }))
+  const confirm = within(dialog).getByRole('button', { name: 'Confirm reset' })
+  expect(confirm).toHaveAttribute('data-variant', 'destructive')
+  await user.click(confirm)
+
+  expect(await within(dialog).findByText('Reset: sent to AMS-A slot 3.')).toBeInTheDocument()
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Reset' })).toHaveFocus())
+})
+
+it('says a reset kept the saved preset, from a read after it', async () => {
+  setAmsUnconfirmed(true)
+  const { user, dialog } = await open('AMS-A slot 2')
+  await user.click(within(dialog).getByRole('button', { name: 'Reset' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm reset' }))
+
+  expect(
+    await within(dialog).findByText(
+      'Reset: sent to AMS-A slot 2; the printer did not confirm it. Read the AMS before you send it again. Its saved preset Bambu PETG Basic @BBL H2C was kept; use “Clear saved preset” to clear it.',
+    ),
+  ).toBeInTheDocument()
+  expect(bodies('POST', '/trays/0/1/reset')).toHaveLength(1)
+})
+
+it('clears the saved preset after one confirm', async () => {
+  const { user, dialog } = await open('AMS-A slot 2')
+  await user.click(within(dialog).getByRole('button', { name: 'Clear saved preset' }))
+  expect(bodies('DELETE', '/trays/0/1/preset')).toEqual([])
+  const confirm = within(dialog).getByRole('button', { name: 'Confirm clear' })
+  expect(confirm).toHaveAttribute('data-variant', 'destructive')
+  await user.click(confirm)
+
+  expect(await within(dialog).findByText('Cleared the saved preset of AMS-A slot 2.')).toBeInTheDocument()
+  expect(bodies('DELETE', '/trays/0/1/preset')).toHaveLength(1)
+  await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Clear saved preset' })).toBeNull())
+})
+
+it('turns the commands off while a configure runs', async () => {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.post('/api/v1/printers/:id/trays/:ams/:tray/configure', async () => {
+      await held
+    }),
+  )
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  const commands = within(dialog).getByRole('region', { name: 'Commands for AMS-A slot 3' })
+  await waitFor(() => expect(within(commands).getByRole('button', { name: 'Reset' })).toBeDisabled())
+  release()
+  await waitFor(() => expect(within(commands).getByRole('button', { name: 'Reset' })).toBeEnabled())
+})
+
+it('turns "Set slot" off while a command runs', async () => {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.post('/api/v1/printers/:id/trays/:ams/:tray/reset', async () => {
+      await held
+    }),
+  )
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeEnabled())
+  await user.click(within(dialog).getByRole('button', { name: 'Reset' }))
+  await user.click(within(dialog).getByRole('button', { name: 'Confirm reset' }))
+
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled())
+  release()
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeEnabled())
 })

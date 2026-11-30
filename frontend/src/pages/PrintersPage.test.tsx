@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { api } from '../api/client'
 import type { AmsUnitView } from '../api/types'
 import type { NowCard } from '../components/prints/nowCards'
@@ -237,4 +237,64 @@ it('renames an AMS unit on its card', async () => {
   expect(amsFor(H2C).units[0]!.label).toBe('Left AMS')
   expect(await within(h2c).findByRole('heading', { name: 'Left AMS (AMS-A)', level: 3 })).toBeInTheDocument()
   expect(within(h2c).getByRole('group', { name: 'Left AMS (AMS-A)' })).toBeInTheDocument()
+  expect(within(h2c).getByRole('button', { name: 'Rename AMS-A' })).toHaveFocus()
+})
+
+it('clears a unit label with an empty field', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  Object.assign(amsFor(H2C).units[0]!, { label: 'Left AMS', place_name: 'Left AMS' })
+  const cleared: string[] = []
+  const listen = ({ request }: { request: Request }) => {
+    if (request.method === 'DELETE' && request.url.endsWith('/ams/0/label')) cleared.push(request.url)
+  }
+  server.events.on('request:start', listen)
+  onTestFinished(() => void server.events.removeListener('request:start', listen))
+  const { user } = renderPage(<PrintersPage />)
+  const h2c = await card(H2C_NAME)
+  await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
+  await user.clear(within(h2c).getByRole('textbox', { name: 'Label for AMS-A' }))
+  await user.click(within(h2c).getByRole('button', { name: 'Save' }))
+
+  expect(await within(h2c).findByText('Cleared the label of AMS-A.')).toBeInTheDocument()
+  expect(cleared).toHaveLength(1)
+  expect(amsFor(H2C).units[0]!.label).toBeNull()
+  expect(await within(h2c).findByRole('heading', { name: 'AMS-A', level: 3 })).toBeInTheDocument()
+})
+
+it('sends nothing for an empty field on a unit with no label', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  const writes: string[] = []
+  const listen = ({ request }: { request: Request }) => {
+    if (request.url.includes('/ams/0/label')) writes.push(request.method)
+  }
+  server.events.on('request:start', listen)
+  onTestFinished(() => void server.events.removeListener('request:start', listen))
+  const { user } = renderPage(<PrintersPage />)
+  const h2c = await card(H2C_NAME)
+  await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
+  await user.click(within(h2c).getByRole('button', { name: 'Save' }))
+
+  expect(within(h2c).queryByRole('textbox', { name: 'Label for AMS-A' })).toBeNull()
+  expect(within(h2c).getByRole('button', { name: 'Rename AMS-A' })).toHaveFocus()
+  expect(writes).toEqual([])
+})
+
+it('says when a label names no place', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  server.use(
+    http.put('/api/v1/printers/:id/ams/:ams/label', () =>
+      HttpResponse.json({ ams_id: 0, label: 'Left AMS', place: null, place_problem: 'no_ams_kind' }),
+    ),
+  )
+  const { user } = renderPage(<PrintersPage />)
+  const h2c = await card(H2C_NAME)
+  await user.click(await within(h2c).findByRole('button', { name: 'Rename AMS-A' }))
+  await user.type(within(h2c).getByRole('textbox', { name: 'Label for AMS-A' }), 'Left AMS')
+  await user.click(within(h2c).getByRole('button', { name: 'Save' }))
+
+  const said = await within(h2c).findByText('Labelled AMS-A “Left AMS”. Its place was not named: no location kind is marked AMS.')
+  expect(said).toHaveClass('text-warn')
 })

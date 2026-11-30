@@ -199,18 +199,36 @@ function UnitHeading({
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<{ text: string; warn: boolean } | null>(null)
   const renamable = unit.ams_id !== 255
+  const renameButton = useRef<HTMLButtonElement | null>(null)
+  /** The field closed: the rename button takes the focus back once it is drawn again. */
+  const [refocus, setRefocus] = useState(false)
+  useEffect(() => {
+    if (!refocus) return
+    renameButton.current?.focus()
+    setRefocus(false)
+  }, [refocus])
+
+  function close() {
+    setRenaming(false)
+    setRefocus(true)
+  }
 
   async function save(event: FormEvent) {
     event.preventDefault()
     const next = label.trim()
     const clear = next === ''
+    // An empty field on a unit with no label changes nothing.
+    if (clear && !unit.label) {
+      close()
+      return
+    }
     setSaving(true)
     setMessage(null)
     try {
       const saved = clear ? await api.clearAmsLabel(printerId, unit.ams_id) : await api.setAmsLabel(printerId, unit.ams_id, next)
       const place = placeText(saved.place_problem)
       setMessage({ text: clear ? `Cleared the label of ${unit.unit}.${place}` : `Labelled ${unit.unit} “${next}”.${place}`, warn: place !== '' })
-      setRenaming(false)
+      close()
       onSaved()
     } catch (cause) {
       setMessage({ text: cause instanceof ApiError ? cause.detail : 'Could not save the label.', warn: true })
@@ -227,6 +245,7 @@ function UnitHeading({
         </h3>
         {renamable && !renaming && (
           <Button
+            ref={renameButton}
             type="button"
             size="icon-xs"
             variant="ghost"
@@ -255,13 +274,13 @@ function UnitHeading({
             maxLength={100}
             placeholder={unit.unit}
             onChange={(event) => setLabel(event.target.value)}
-            onKeyDown={(event) => event.key === 'Escape' && setRenaming(false)}
+            onKeyDown={(event) => event.key === 'Escape' && close()}
             className="h-7 w-48 text-xs"
           />
           <Button type="submit" size="xs" disabled={saving}>
             Save
           </Button>
-          <Button type="button" size="xs" variant="ghost" disabled={saving} onClick={() => setRenaming(false)}>
+          <Button type="button" size="xs" variant="ghost" disabled={saving} onClick={close}>
             Cancel
           </Button>
           <p className="basis-full text-[11.5px] text-muted-foreground">

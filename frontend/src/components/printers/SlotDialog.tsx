@@ -1,5 +1,5 @@
 import { ChevronRightIcon, LayersIcon, NfcIcon, SpoolIcon, TriangleAlertIcon } from 'lucide-react'
-import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { api, ApiError, mayHaveRun } from '../../api/client'
 import type { Spool } from '../../api/filament'
 import type {
@@ -124,8 +124,8 @@ function viewWith(view: AmsView, amsId: number, trayId: number, sent: SlotConfig
                     nozzle_temp_min: sent.nozzle_temp_min,
                     nozzle_temp_max: sent.nozzle_temp_max,
                     saved_preset: saved,
-                    // As the server: the linked spool's preset is set and is not the slot's.
-                    preset_mismatch: slot.spool_preset_id ? slot.spool_preset_id !== sent.preset_id : false,
+                    // As the server: the linked spool's preset is set and is not the slot's, and the slot has no tag.
+                    preset_mismatch: !slot.rfid && slot.spool_preset_id ? slot.spool_preset_id !== sent.preset_id : false,
                   },
             ),
           },
@@ -198,6 +198,11 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const [message, setMessage] = useState<Message | null>(null)
   /** A slot command of `SlotActions` runs: "Set slot" waits for it. */
   const [commanding, setCommanding] = useState(false)
+  /** Closes the open question of `SlotActions`; `null` when none is open. */
+  const cancelAsk = useRef<(() => void) | null>(null)
+  const asked = useCallback((cancel: (() => void) | null) => {
+    cancelAsk.current = cancel
+  }, [])
 
   // The card reads the slots again as the dialog opens.
   const { refresh } = target.ams
@@ -220,6 +225,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const spoolRows = forSpool.choices ? rowsOf(forSpool.choices) : []
   const chosenSpoolRow = spoolRows.find((row) => row.slicer_filament === spoolRow) ?? null
   const presetRows = listed.choices ? rowsOf(listed.choices).map((row) => ({ ...row, suggested: false })) : []
+  /** The spool's preset by name when the listed choices hold it, else by its id. */
+  const spoolPreset = (slot.spool_preset_id && presetRows.find((row) => row.preset_id === slot.spool_preset_id)?.name) || slot.spool_preset_id
   const chosenPresetRow = presetRows.find((row) => row.slicer_filament === presetRow) ?? null
   const rememberKey = keyOf(forSpool.choices)
   const offersRemember = way === 'spool' && spool !== null && chosenSpoolRow !== null && !chosenSpoolRow.suggested && rememberKey !== null
@@ -323,7 +330,16 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const band = slot.filled && slotColour ? slotColour.slice(0, 7) : null
 
   return (
-    <DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+    <DialogContent
+      showCloseButton={false}
+      // Escape closes an open question of the slot's commands first, not the dialog.
+      onEscapeKeyDown={(event) => {
+        if (!cancelAsk.current) return
+        event.preventDefault()
+        cancelAsk.current()
+      }}
+      className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl"
+    >
       {/* The slot's own colour, as on its swatch: the dialog reads as that slot. */}
       <div
         aria-hidden="true"
@@ -355,7 +371,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
               <TriangleAlertIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn" />
               <span>
                 The spool{slot.spool_number != null ? ` ${spoolCode({ number: slot.spool_number })}` : ''} has the preset{' '}
-                <span className="font-medium">{slot.spool_preset_id}</span>. The slot has{' '}
+                <span className="font-medium">{spoolPreset}</span>. The slot has{' '}
                 <span className="font-medium">{slot.preset_name ?? slot.preset_id ?? 'no preset'}</span>
                 {slot.preset_name && slot.preset_id ? ` (${slot.preset_id})` : ''}.
               </span>
@@ -493,7 +509,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           </Collapsible>
         )}
 
-        <SlotActions target={target} disabled={busy} onBusy={setCommanding} onDone={setMessage} />
+        <SlotActions target={target} disabled={busy} onBusy={setCommanding} onAsking={asked} onDone={setMessage} />
       </div>
 
       <DialogFooter className="m-0 shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t px-5 py-3">

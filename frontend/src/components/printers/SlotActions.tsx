@@ -1,22 +1,58 @@
-import { ArrowDownToLineIcon, ArrowUpFromLineIcon, EraserIcon, ScanLineIcon } from 'lucide-react'
+import { ArrowDownToLineIcon, ArrowUpFromLineIcon, BookmarkXIcon, EraserIcon, ScanLineIcon } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { api, ApiError } from '../../api/client'
-import type { AmsView, SlotCommandSent } from '../../api/types'
+import type { AmsView, SlotCommandSent, SlotView } from '../../api/types'
 import { stopped, usePrinterCommand } from '../settings/usePrinterCommand'
 import { Spinner } from '../ui/spinner'
 import type { SlotTarget } from './PrinterCard'
 import { lockReason } from './slotLock'
 import { Button } from '@/components/ui/button'
 
-type Action = Exclude<SlotCommandSent['action'], 'configure'>
+type Command = Exclude<SlotCommandSent['action'], 'configure'>
+/** A printer command, or `clear`: ScadBuddy forgets the slot's saved preset. */
+type Action = Command | 'clear'
 type Said = { text: string; warn: boolean }
 
-/** What each action is called, what it does on the printer, and the verb of its failure. */
-const ASKS: Record<Action, { title: string; does: string; verb: string }> = {
-  load: { title: 'Load', does: 'feeds this slot’s filament to the hotend', verb: 'Load' },
-  unload: { title: 'Unload', does: 'pulls the filament back out of the hotend', verb: 'Unload' },
-  refresh: { title: 'Read the tag again', does: 'makes the AMS read the spool’s RFID tag again', verb: 'Read the tag' },
-  reset: { title: 'Reset', does: 'clears the slot’s filament setting, and its saved preset once the printer confirms the reset', verb: 'Reset' },
+/**
+ * What each action is called, what its question says it does, the label of its Confirm, the
+ * verb of its failure, and whether it is one to think twice about.
+ */
+const ASKS: Record<Action, { title: string; does: string; confirm: string; verb: string; destructive: boolean }> = {
+  load: {
+    title: 'Load',
+    does: 'This feeds this slot’s filament to the hotend. ScadBuddy sends it to the printer now, and the printer may move.',
+    confirm: 'Confirm load',
+    verb: 'load',
+    destructive: false,
+  },
+  unload: {
+    title: 'Unload',
+    does: 'This pulls the filament back out of the hotend. ScadBuddy sends it to the printer now, and the printer may move.',
+    confirm: 'Confirm unload',
+    verb: 'unload',
+    destructive: false,
+  },
+  refresh: {
+    title: 'Read the tag again',
+    does: 'This makes the AMS read the spool’s RFID tag again. ScadBuddy sends it to the printer now, and the printer may move.',
+    confirm: 'Confirm tag read',
+    verb: 'read the tag of',
+    destructive: false,
+  },
+  reset: {
+    title: 'Reset',
+    does: 'This clears the slot’s filament setting, and its saved preset once the printer confirms the reset. ScadBuddy sends it to the printer now, and the printer may move.',
+    confirm: 'Confirm reset',
+    verb: 'reset',
+    destructive: true,
+  },
+  clear: {
+    title: 'Clear saved preset',
+    does: 'ScadBuddy forgets the preset it saved for this slot. The printer keeps its own setting.',
+    confirm: 'Confirm clear',
+    verb: 'clear the saved preset of',
+    destructive: true,
+  },
 }
 
 const ICONS: Record<Action, ReactNode> = {
@@ -24,6 +60,7 @@ const ICONS: Record<Action, ReactNode> = {
   unload: <ArrowUpFromLineIcon />,
   refresh: <ScanLineIcon />,
   reset: <EraserIcon />,
+  clear: <BookmarkXIcon />,
 }
 
 /** A write the printer has not answered yet (its route's 202): it was sent, and runs. */
@@ -37,24 +74,40 @@ function anyLoaded(view: AmsView): boolean {
   return (view.tray_now != null && view.tray_now !== 255) || view.units.some((unit) => unit.slots.some((slot) => slot.loaded))
 }
 
+/** The actions the slot shows, in order, and whether each takes a press now. */
+function actionsOf(slot: SlotView, view: AmsView, off: boolean): { action: Action; enabled: boolean }[] {
+  return [
+    ...(slot.loadable && slot.filled && !slot.loaded ? [{ action: 'load' as const, enabled: !off }] : []),
+    ...(slot.loaded ? [{ action: 'unload' as const, enabled: !off }] : []),
+    ...(slot.refreshable ? [{ action: 'refresh' as const, enabled: !off && !anyLoaded(view) }] : []),
+    { action: 'reset' as const, enabled: !off },
+    // The saved preset is ScadBuddy's own: clearing it needs no word from the printer.
+    ...(slot.saved_preset ? [{ action: 'clear' as const, enabled: !off }] : []),
+  ]
+}
+
 /**
- * #8948 — a slot's printer commands in its dialog: Load (a filled slot that can load and is not
- * loaded), Unload (a loaded slot), Read the tag again (a slot that can read a tag) and Reset.
- * Each asks once in place, then goes once under one key (`usePrinterCommand`). A press that
- * repeats a command that may have run sends its key again. `onDone` gets what to tell the person.
- * The card reads its slots again after each answer.
+ * #8948 — a slot's commands in its dialog: Load (a filled slot that can load and is not
+ * loaded), Unload (a loaded slot), Read the tag again (a slot that can read a tag), Reset, and
+ * Clear saved preset (a slot with a saved preset). Each asks once in place. A printer command
+ * then goes once under one key (`usePrinterCommand`); a press that repeats a command that may
+ * have run sends its key again. `onDone` gets what to tell the person, and the card reads its
+ * slots again after each answer. `onAsking` gets a function that closes the open question, or
+ * `null` when none is open, so the dialog's Escape closes the question first.
  */
 export function SlotActions({
   target,
   onDone,
   disabled = false,
   onBusy,
+  onAsking,
 }: {
   target: SlotTarget
   onDone: (said: Said) => void
   /** Another write of the dialog runs. */
   disabled?: boolean
   onBusy?: (busy: boolean) => void
+  onAsking?: (cancel: (() => void) | null) => void
 }) {
   const ids = useId()
   const { printerId, printerName, unit, slot, view, ams } = target
@@ -63,30 +116,46 @@ export function SlotActions({
   const [busy, setBusy] = useState(false)
   const opener = useRef<Partial<Record<Action, HTMLButtonElement | null>>>({})
   const confirm = useRef<HTMLButtonElement | null>(null)
-  /** The action whose button takes the focus back after its question closes. */
+  /** The action whose button takes the focus back once its question has closed and no command runs. */
   const [returnTo, setReturnTo] = useState<Action | null>(null)
+
+  const off = lockReason(view) !== null || busy || disabled
+  const shown = actionsOf(slot, view, off)
 
   useEffect(() => {
     if (asking) confirm.current?.focus()
   }, [asking])
   useEffect(() => {
-    if (returnTo === null) return
-    opener.current[returnTo]?.focus()
+    if (returnTo === null || busy) return
+    const own = opener.current[returnTo]
+    // The opener can be gone (the slot changed) or off: the first action that takes a press has it.
+    const next = own && !own.disabled ? own : Object.values(opener.current).find((button) => button && !button.disabled)
+    next?.focus()
     setReturnTo(null)
-  }, [returnTo])
+  }, [returnTo, busy])
+  useEffect(() => {
+    if (asking === null) {
+      onAsking?.(null)
+      return
+    }
+    onAsking?.(() => {
+      setReturnTo(asking)
+      setAsking(null)
+    })
+  }, [asking, onAsking])
+  useEffect(() => () => onAsking?.(null), [onAsking])
 
-  const off = lockReason(view) !== null || busy || disabled
-  const tagBlocked = anyLoaded(view)
-  const shown: { action: Action; enabled: boolean }[] = [
-    ...(slot.loadable && slot.filled && !slot.loaded ? [{ action: 'load' as const, enabled: !off }] : []),
-    ...(slot.loaded ? [{ action: 'unload' as const, enabled: !off }] : []),
-    ...(slot.refreshable ? [{ action: 'refresh' as const, enabled: !off && !tagBlocked }] : []),
-    { action: 'reset' as const, enabled: !off },
-  ]
+  async function clearSaved() {
+    try {
+      await api.clearSlotPreset(printerId, unit.ams_id, slot.tray_id)
+      onDone({ text: `Cleared the saved preset of ${slot.label}.`, warn: false })
+      ams.refresh()
+    } catch (cause) {
+      onDone({ text: cause instanceof ApiError ? cause.detail : 'Could not clear the saved preset.', warn: true })
+    }
+  }
 
-  async function send(action: Action) {
-    setBusy(true)
-    onBusy?.(true)
+  async function command(action: Command) {
     const where = `${unit.ams_id}/${slot.tray_id}`
     const { title, verb } = ASKS[action]
     try {
@@ -115,7 +184,15 @@ export function SlotActions({
     } catch (cause) {
       // The follow is over: nothing to tell the person.
       if (stopped(cause)) return
-      onDone({ text: cause instanceof ApiError ? cause.detail : `Could not ${verb.toLowerCase()} ${slot.label}.`, warn: true })
+      onDone({ text: cause instanceof ApiError ? cause.detail : `Could not ${verb} ${slot.label}.`, warn: true })
+    }
+  }
+
+  async function run(action: Action) {
+    setBusy(true)
+    onBusy?.(true)
+    try {
+      await (action === 'clear' ? clearSaved() : command(action))
     } finally {
       setBusy(false)
       onBusy?.(false)
@@ -123,7 +200,7 @@ export function SlotActions({
   }
 
   if (asking) {
-    const { title, does } = ASKS[asking]
+    const { title, does, confirm: confirmLabel, destructive } = ASKS[asking]
     const close = () => {
       setReturnTo(asking)
       setAsking(null)
@@ -138,21 +215,23 @@ export function SlotActions({
           {title} {slot.label} on {printerName}?
         </p>
         <p id={`${ids}-does`} className="text-xs text-muted-foreground">
-          This {does}. ScadBuddy sends it to the printer now, and the printer may move.
+          {does}
         </p>
         <div className="flex flex-wrap gap-2">
           <Button
             ref={confirm}
             type="button"
             size="sm"
+            variant={destructive ? 'destructive' : 'default'}
             disabled={off}
             onClick={() => {
               const action = asking
               close()
-              void send(action)
+              // The slot can change while the question is open: an action it no longer offers is not sent.
+              if (shown.some((one) => one.action === action && one.enabled)) void run(action)
             }}
           >
-            Confirm
+            {confirmLabel}
           </Button>
           <Button type="button" size="sm" variant="ghost" onClick={close}>
             Cancel
@@ -183,7 +262,7 @@ export function SlotActions({
         ))}
         {busy && <Spinner />}
       </div>
-      {slot.refreshable && tagBlocked && <p className="text-xs text-muted-foreground">Unload the hotend to read a tag again.</p>}
+      {slot.refreshable && anyLoaded(view) && <p className="text-xs text-muted-foreground">Unload the hotend to read a tag again.</p>}
     </section>
   )
 }
