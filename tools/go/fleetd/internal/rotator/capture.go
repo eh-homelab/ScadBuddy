@@ -121,7 +121,8 @@ func captureName(display, email, host string) string {
 // is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
 // refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
-// next due adoption.
+// next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
+// repeat, until core answers the dir's capture with anything else.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
 	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
@@ -145,6 +146,10 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		body.Name = captureName("", "", r.o.Hostname)
 	}
 	id, outcome, err := r.o.Core.Capture(ctx, body)
+	if !callerRefused(err) && (err == nil || !transient(err)) {
+		// Core answered the call with something other than a refusal of fleetd's token.
+		d.tokenRefused = false
+	}
 	switch {
 	case reasonOf(err) == "capture-off" || errors.Is(err, registry.ErrRouteMissing):
 		r.captureOff = true
@@ -160,8 +165,13 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		r.failed(d, "capturing the config dir's login", err)
 		return false
 	case callerRefused(err):
-		// The 401 or 403 is about fleetd's token, not the dir's login: send it again later.
-		slog.Warn("fleetd: core refuses fleetd's token on the capture call (401 or 403); fleetd sends the config dir's login again at the next due adoption",
+		// The 401 or 403 is about fleetd's token, not the dir's login: send it again later. The
+		// first refusal is a warning. The next ones are debug lines until core answers otherwise.
+		level := slog.LevelDebug
+		if !d.tokenRefused {
+			d.tokenRefused, level = true, slog.LevelWarn
+		}
+		slog.Log(ctx, level, "fleetd:core refuses fleetd's token on the capture call (401 or 403); fleetd sends the config dir's login again at the next due adoption",
 			"config_dir", d.path, "err", err)
 		return false
 	case reasonOf(err) == "expires-too-late":
