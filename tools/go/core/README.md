@@ -1332,6 +1332,10 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
   `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
   `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
+  A line that adopts more stock rows than it received breaks the CHECK
+  `invoice_lines_adopt_ids`, so every update of it is refused: 409
+  `invoice_line_over_adopted`, with `line_id` when the write can name the line (#9175). The
+  migration `20261130T2258Z_invoice_lines_adopt_names.sql` logs a warning for each such line.
 - Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
   the line's item when it names one; with no `item_id` the offer's item is the line's, and
   with no `pack_size` the offer's pack. Python checked only that the product existed.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -164,6 +165,20 @@ func TestAnAmendThatDoesNotReconcileIsRefused(t *testing.T) {
 		"subtotal": "100", "tax": "7", "shipping": "10", "total": "117"})
 	f.refused("inventory.InvoiceAmend", 404, "invoice_not_found", p("invoice_id", noID), map[string]any{
 		"subtotal": "1", "tax": "0", "shipping": "0", "total": "1"})
+}
+
+// #9175: a respread updates every line. A confirmed line that adopts more than it received
+// refuses that update, and the answer names the line, not invoice_out_of_range.
+func TestARespreadNamesALineThatAdoptsMoreThanItReceived(t *testing.T) {
+	f := newFixture(t)
+	invoice, _ := microCenter(f)
+	line := id(linesOf(f.read("/invoices/"+invoice, 200))[0])
+	overAdopt(f, line)
+	got := f.refused("inventory.InvoiceAmend", 409, "invoice_line_over_adopted", p("invoice_id", invoice), map[string]any{
+		"subtotal": "159.92", "tax": "11.20", "shipping": "0", "total": "171.12", "respread": true})
+	if got["line_id"] != line || !strings.Contains(str(got["detail"]), line) {
+		t.Fatalf("%v", got)
+	}
 }
 
 // The back-fill's review lists the confirmed invoices whose header subtotal or tax is off

@@ -364,7 +364,8 @@ func insertLines(ctx context.Context, tx pgx.Tx, invoiceID string, first int, li
 
 // recompute is invoices.py _recompute: the tax, line total and allocated cost of every
 // line, from the header and the lines' subtotals. mixed_line_tax, invoice_math, or
-// invoice_out_of_range when a total passes the money columns.
+// invoice_out_of_range when a total passes the money columns, invoice_line_over_adopted
+// for a line that adopts more stock rows than it received.
 func recompute(ctx context.Context, tx pgx.Tx, invoiceID string) error {
 	var shipping, tax string
 	if err := tx.QueryRow(ctx, `SELECT shipping::text, tax::text FROM invoices WHERE id = $1::uuid`, invoiceID).
@@ -411,7 +412,7 @@ func recompute(ctx context.Context, tx pgx.Tx, invoiceID string) error {
 		if _, err := tx.Exec(ctx, `UPDATE invoice_lines SET line_tax = $1::numeric, line_total = $2::numeric,
 			allocated_cost = $3::numeric, tax_basis = $4, updated_at = now() WHERE id = $5::uuid`,
 			money.String(taxes[i]), money.String(totals[i]), money.String(costs[i]), basis, r.id); err != nil {
-			return rangeErr(err)
+			return lineRangeErr(err, r.id)
 		}
 	}
 	return nil

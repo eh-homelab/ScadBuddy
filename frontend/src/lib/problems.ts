@@ -89,6 +89,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_currency: "The invoice is not in the shop's currency. Change the shop's currency or the invoice's currency.",
   invoice_not_reconciled: 'The total is not the lines plus shipping. Correct the amounts before you confirm.',
   invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
+  invoice_line_over_adopted: 'A line takes in more stock than it received, so it cannot change until that line is corrected.',
   invoice_not_confirmed: 'Only a confirmed invoice can be amended. Confirm it first.',
   link_currency: 'That order is in another currency than the invoice. Link the line to an order in the same currency.',
   link_order_not_submitted: 'That order is a storefront cart that has not been submitted yet. Link the line to a submitted order.',
@@ -119,7 +120,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
 }
 
 /** The codes whose detail names the field or the reason, added to the message. */
-const WITH_DETAIL = new Set(['bad_quantity', 'bad_property_schema', 'bad_input', 'class_invalid', 'bad_property_value'])
+const WITH_DETAIL = new Set(['bad_quantity', 'bad_property_schema', 'bad_input', 'class_invalid', 'bad_property_value', 'invoice_line_over_adopted'])
 
 const name = (ref: unknown) => String(ref).replace(/^item_kind:/, '')
 const value = (v: unknown) => (v == null ? 'not set' : String(v))
