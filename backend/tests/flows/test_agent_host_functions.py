@@ -243,13 +243,14 @@ async def test_a_reset_preview_counts_a_turn_that_made_an_outward_call(
     assert [(c.fn, c.call_id) for c in preview.calls] == expected
 
 
-@pytest.mark.parametrize("ref", ["#/$defs/missing", "https://example.invalid/door.json"])
 async def test_a_schema_ref_that_cannot_be_resolved_is_a_script_error(
-    outward: Outward, sessions: tuple[Sessions, str], ref: str
+    outward: Outward, sessions: tuple[Sessions, str]
 ) -> None:
+    """A remote `$ref` is refused before the session starts (#9049); a local one to a
+    missing entry passes `check_schema` and fails only when the answer is checked."""
     served, queue = sessions
     served.answer = '{"width": 40}'
-    schema = {"$ref": ref}
+    schema = {"$ref": "#/$defs/missing"}
     run_id = await outward.run(
         script(
             "try:",
@@ -262,6 +263,28 @@ async def test_a_schema_ref_that_cannot_be_resolved_is_a_script_error(
     run = await outward.finished(run_id)
     assert "result_schema has a $ref that cannot be resolved" in (run.result or "")
     assert [(s.fn, s.status) for s in run.steps] == [("agent", "failed")]
+
+
+async def test_a_result_schema_with_a_pattern_is_refused_before_the_session_starts(
+    outward: Outward, sessions: tuple[Sessions, str]
+) -> None:
+    """#9049: a pattern ran on the answer with no deadline. The call is refused for the
+    keyword, whatever the pattern, before the metaschema check, and no session starts."""
+    served, queue = sessions
+    schema = {"type": "object", "properties": {"w": {"type": "string", "pattern": "(a+)+$"}}}
+    run_id = await outward.run(
+        script(
+            "try:",
+            f"    await agent('Size the door', [], {schema!r})",
+            "except Exception as e:",
+            "    return str(e)",
+        ),
+        tools_queue=queue,
+    )
+    run = await outward.finished(run_id)
+    assert "result_schema cannot use pattern" in (run.result or "")
+    assert run.steps == []
+    assert served.calls == []
 
 
 IMAGE = {"name": "b" * 64 + ".png", "mediaType": "image/png", "bytes": 68}
