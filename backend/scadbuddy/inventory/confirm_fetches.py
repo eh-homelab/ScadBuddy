@@ -1,6 +1,7 @@
 """The profile fetches of an invoice confirm or an amend that ended after its route answered
 202 (#9006, plan Decision 12). The route starts them itself when Go answers within the wait
-(`api/filament_purchasing.py` `confirm_with_go`). Otherwise the operation's end is seen here:
+(`api/filament_purchasing.py` `confirm_with_go`, which skips the types `not_fetched_since`
+names, so a repeated confirm starts no second fetch). Otherwise the operation's end is seen here:
 scadbuddy-core sends ``inventory_operation.changed`` for the ended row, and
 `after_operation` reads the operation's answer and starts a fetch for each spool type in
 its ``new_type_ids``.
@@ -59,6 +60,22 @@ def _actor(actor: dict[str, Any] | None) -> str:
     return str(actor.get("principal") or actor.get("kind") or "anonymous")
 
 
+async def not_fetched_since(
+    state: AppState, inventory: InventoryComponent, operation_id: str, made: list[UUID]
+) -> list[UUID]:
+    """The types in ``made`` with no fetch run started since the confirm ``operation_id``
+    began; all of them when it has no succeeded row."""
+    row = await asyncio.to_thread(_ended_confirm, inventory, operation_id)
+    if row is None:
+        return list(made)
+    return await _not_started(state, made, row["created_at"])
+
+
+async def _not_started(state: AppState, made: list[UUID], since: datetime) -> list[UUID]:
+    begun = await asyncio.to_thread(fetches(state).started_since, made, since)
+    return [t for t in made if t not in begun]
+
+
 async def after_operation(
     state: AppState, inventory: InventoryComponent, operation_id: str
 ) -> None:
@@ -74,9 +91,7 @@ async def after_operation(
         if found.status != "succeeded" or found.result is None:
             return
         made = _Made.model_validate(found.result).new_type_ids
-        since: datetime = row["created_at"]
-        begun = await asyncio.to_thread(fetches(state).started_since, made, since)
-        fresh = [t for t in made if t not in begun]
+        fresh = await _not_started(state, made, row["created_at"])
     except Exception:
         logger.warning(
             "could not read the spool types of invoice confirm %s", operation_id, exc_info=True

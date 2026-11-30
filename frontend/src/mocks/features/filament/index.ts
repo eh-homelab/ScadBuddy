@@ -1821,7 +1821,7 @@ export function checkTypeProposal(raw: unknown): Response | null {
 
 /**
  * Why a spool cannot be filled in by an invoice line of `typeId` (`null` for a type the
- * line has yet to make), or `null` when it can: `filament/invoices.py` `_claimed`.
+ * line has yet to make), or `null` when it can: Go's `tools/go/core/internal/inventory/store/confirm.go` `Confirmer.adoptSpool`.
  */
 export function spoolClaimRefusal(id: string, typeId: string | null): string | null {
   const row = state.spools.find((one) => one.id === id)
@@ -1853,11 +1853,11 @@ export function adoptableSpools(typeId: string): { id: string; costed: boolean; 
   return [...rows.filter((row) => !row.costed), ...rows.filter((row) => row.costed)]
 }
 
-/** The spool's own label weight in grams, if it has one (`_claimed`: the cost uses it before the type's). */
+/** The spool's own label weight in grams, if it has one (Go's `store/confirm.go` `Confirmer.adoptSpool`: the cost uses it before the type's). */
 export const spoolLabelWeight = (id: string) => state.spools.find((one) => one.id === id)?.label_weight_g ?? null
 
 /**
- * Fills an existing spool in from an invoice line: its type and cost, and the line it was bought on (`_confirm_line`).
+ * Fills an existing spool in from an invoice line: its type and cost, and the line it was bought on (Go's `store/confirm.go` `Confirmer.adoptSpool`).
  * The line's cost replaces a spool's own (#6700); that `edited` event is the caller's. An archived spool takes its
  * cost and line only: it keeps its type, or none, and stays archived (#6707).
  */
@@ -1877,7 +1877,7 @@ export function updateInvoicedSpool(id: string, typeId: string, costPerKg: strin
 /**
  * #6266 — what an invoice's confirm makes: `count` new spools of the type at `costPerKg`
  * (a decimal string), full to the type's label weight, each bought on invoice line
- * `lineId` (`filament/invoices.py` `_confirm_line`). Answers their ids.
+ * `lineId` (Go's `tools/go/core/internal/inventory/store/confirm.go` `Confirmer.receive`). Answers their ids.
  */
 export function addInvoicedSpools(typeId: string, count: number, costPerKg: string, lineId: string): string[] {
   const type = state.types.find((one) => one.id === typeId)
