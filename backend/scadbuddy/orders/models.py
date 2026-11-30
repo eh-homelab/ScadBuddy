@@ -14,6 +14,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 from pydantic import (
     AfterValidator,
@@ -24,6 +25,7 @@ from pydantic import (
     ValidationInfo,
     computed_field,
     field_validator,
+    model_validator,
 )
 
 from scadbuddy.core.settings import decimal_string
@@ -884,18 +886,31 @@ PurchaseStatus = Literal["pending", "recorded", "not_needed"]
 MAX_SHOP_NOTE = 500
 #: A cost entry's ``source`` that a recorded purchase wrote: ``purchase:<source id>``.
 PURCHASE_SOURCE_PREFIX = "purchase:"
+#: A cost entry's ``source`` that an invoice line's link wrote (#9006 K3, scadbuddy-core):
+#: ``invoice_line:<line id>``.
+INVOICE_LINE_SOURCE_PREFIX = "invoice_line:"
 
 
 class PurchaseRecordInput(BaseModel):
     """What the shop paid for one purchase link, in the order's currency. The same amount
     becomes the customer's ``purchase`` charge. ``note`` is the cost entry's (the shop's
-    own); the customer never reads it."""
+    own); the customer never reads it. With ``invoice_line_id`` the purchase was bought on
+    that invoice line (#9006 K3): the line's link to the order (or its item) wrote the cost
+    entry, the purchase names that entry and writes none, and ``amount_minor`` is the
+    entry's when absent; ``cost_kind`` and ``note`` are the entry's."""
 
     model_config = ConfigDict(extra="forbid")
 
-    amount_minor: Money = Field(ge=1, le=MAX_ENTRY_MINOR)
+    amount_minor: Money | None = Field(default=None, ge=1, le=MAX_ENTRY_MINOR)
     cost_kind: PurchaseCostKind = "material"
     note: str = Field(default="", max_length=1000)
+    invoice_line_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _amount_or_line(self) -> PurchaseRecordInput:
+        if self.amount_minor is None and self.invoice_line_id is None:
+            raise ValueError("give amount_minor, or invoice_line_id to take the line's cost")
+        return self
 
 
 class PurchaseUpdateInput(BaseModel):
@@ -932,6 +947,8 @@ class PurchaseSource(BaseModel):
     cost_entry_id: str | None = None
     charge_id: str | None = None
     shop_note: str = ""
+    #: The invoice line the purchase was bought on, whose link wrote its cost entry.
+    invoice_line_id: str | None = None
 
 
 #: A file's check by the intake worker (spec 2026-11-13 §7).

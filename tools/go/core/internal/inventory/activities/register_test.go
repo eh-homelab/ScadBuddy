@@ -29,6 +29,7 @@ var purchasingNames = []string{
 var invoiceNames = []string{
 	"inventory.InvoiceCreate", "inventory.InvoiceUpdate", "inventory.InvoiceLinesReplace", "inventory.InvoiceDelete",
 	"inventory.InvoiceSetFile", "inventory.InvoiceConfirm", "inventory.InvoiceAmend",
+	"inventory.LineLinkSet",
 }
 
 // registry records what Register registers.

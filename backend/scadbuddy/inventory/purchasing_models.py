@@ -271,6 +271,56 @@ class InvoiceLines(BaseModel):
     lines: list[InvoiceLineInput]
 
 
+#: An entity as `kind:ref` (`printer:<id>`, `order:<id>`, `unit:<id>`).
+EntityRefText = Annotated[
+    str, StringConstraints(min_length=3, max_length=300, pattern=r"^[a-z_]{1,40}:.+$")
+]
+
+
+class LineLinkInput(BaseModel):
+    """One link of a line: the entity and its share of the line's cost, a weight. Every
+    link gives a share, or none does and the cost is shared equally."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entity: EntityRefText
+    share: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+
+
+class LineLinksInput(BaseModel):
+    """Every link of a line: they replace its links."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    links: Annotated[list[LineLinkInput], Field(max_length=100)]
+
+
+class LineLinkList(BaseModel):
+    links: list[LineLink]
+
+
+class EntityLine(BaseModel):
+    """An invoice line an entity is linked to: the link, the line and its invoice."""
+
+    link_id: UUID
+    line_id: UUID
+    invoice_id: UUID
+    invoice_number: str | None
+    invoice_date: date
+    invoice_status: pm.InvoiceStatus
+    supplier_id: UUID
+    currency: str
+    position: int
+    description: str
+    kind: LineKind
+    allocated_cost: Decimal
+    share: Decimal | None
+
+
+class EntityLineList(BaseModel):
+    lines: list[EntityLine]
+
+
 class InvoiceAmend(BaseModel):
     """An amend of a confirmed invoice (spec §6.7): the header's full subtotal, tax and
     shipping, the ``total`` (their sum when absent), and the lines to add. Without

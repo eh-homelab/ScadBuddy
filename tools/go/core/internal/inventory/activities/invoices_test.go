@@ -695,6 +695,7 @@ func TestTheInvoiceAnswersMatchTheirGoldenFiles(t *testing.T) {
 		TestADraftAllocatesShippingAndReceiptTax, TestTheListIsNewestFirstAndFilters, TestADraftDeletesAndAConfirmedOneDoesNot,
 		TestTheFileIsNullUntilAFileIsSet, TestALineOfAnyKindIsStored, TestHeaderEditsAreRecorded, TestTheListCountsEachInvoicesSpools,
 		TestCandidatesSplitUncostedAndCosted, TestConfirmMakesSpoolsWithCostAndLink, TestAnAmendLeavesConfirmedLinesAlone,
+		TestALinkMoveReplacesTheConsumerRow,
 	} {
 		for k, v := range golden(t, test).answers {
 			if _, ok := all[k]; !ok {

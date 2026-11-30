@@ -961,3 +961,32 @@ def test_the_review_is_gos_on_both_contracts(client: TestClient, go: Go) -> None
     assert filament.status_code == 200, filament.text
     assert [i["id"] for i in filament.json()] == [i["id"] for i in listed["invoices"]]
     assert go.temporal.starts == []
+
+
+def test_a_line_links_put_forwards_its_links_and_answers_gos(client: TestClient, go: Go) -> None:
+    linked = answer("LineLinkSet")
+    go.temporal.answers.append(done(200, linked))
+    links = [{"entity": "printer:a", "share": "2"}, {"entity": "order:o1", "share": "1"}]
+
+    put = client.put(
+        f"{INVENTORY}/invoice-lines/{MISSING}/links", json={"links": links}, headers=press()
+    )
+
+    assert put.status_code == 200, put.text
+    assert put.json() == linked
+    assert go.start.arg["params"] == {"line_id": MISSING}
+    assert go.start.arg["body"] == {"links": links}
+
+
+def test_the_link_reads_are_gos(client: TestClient, go: Go) -> None:
+    linked = answer("LineLinkSet")
+    go.reads[f"/invoice-lines/{MISSING}/links"] = (200, linked)
+    # httpx gives the decoded path; Go reads the escaped one as one segment.
+    go.reads["/entities/printer:p/1/invoice-lines"] = (200, {"lines": []})
+
+    links = client.get(f"{INVENTORY}/invoice-lines/{MISSING}/links")
+    lines = client.get(f"{INVENTORY}/entities/printer:p%2F1/invoice-lines")
+
+    assert (links.status_code, links.json()) == (200, linked)
+    assert (lines.status_code, lines.json()) == (200, {"lines": []})
+    assert go.temporal.starts == []

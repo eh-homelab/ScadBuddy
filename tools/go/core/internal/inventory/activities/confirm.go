@@ -25,6 +25,20 @@ func (a *Activities) InvoiceConfirm(ctx context.Context, in Input) (store.Answer
 	})
 }
 
+// LineLinkSet is PUT /inventory/invoice-lines/{line_id}/links (#9006, plan Task 11; body
+// wire.LineLinks): the line's links are these, and a confirmed expense line's consumer rows
+// are written again. wire.LineLinkList.
+func (a *Activities) LineLinkSet(ctx context.Context, in Input) (store.Answer, error) {
+	return a.write(ctx, "inventory.LineLinkSet", in, func(tx pgx.Tx, by store.Actor) (int, any, error) {
+		var body wire.LineLinks
+		if err := decode(in.Body, &body); err != nil {
+			return 0, nil, err
+		}
+		links, err := store.SetLineLinks(ctx, tx, in.Params["line_id"], body.Links, by)
+		return answer(http.StatusOK, links, err)
+	})
+}
+
 // InvoiceAmend is POST /inventory/invoices/{invoice_id}/amend (#9006, plan Task 10; body
 // wire.InvoiceAmend): wire.InvoiceAmended. Its answer, which the operation's record keeps,
 // holds every line's allocation before and after.

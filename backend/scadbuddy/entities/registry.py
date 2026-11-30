@@ -194,10 +194,10 @@ class EntityStore:
     def orphans(
         self, conn: Conn, limit: int, *, guarded: Collection[str] = ()
     ) -> list[tuple[UUID, EntityRef]]:
-        """Up to `limit` entities whose owner's row is gone and that no stock move or
-        relationship names (a move keeps its entity, R-P2-4, #7067; so does a relationship,
-        inventory K1). One of a kind in `guarded` is taken only once no
-        `entity_attachments` row names it."""
+        """Up to `limit` entities whose owner's row is gone and that no stock move,
+        relationship or invoice line link names (a move keeps its entity, R-P2-4, #7067; so
+        does a relationship, inventory K1, and an invoice line's link, #9006 K3). One of a
+        kind in `guarded` is taken only once no `entity_attachments` row names it."""
         found: list[tuple[UUID, EntityRef]] = []
         for kind in KINDS.values():
             if len(found) >= limit:
@@ -214,6 +214,7 @@ class EntityStore:
                 " AND NOT EXISTS (SELECT 1 FROM stock_moves m WHERE m.entity_id = e.id)"
                 " AND NOT EXISTS (SELECT 1 FROM relations r"
                 "  WHERE r.from_entity = e.id OR r.to_entity = e.id)"
+                " AND NOT EXISTS (SELECT 1 FROM invoice_line_links k WHERE k.entity_id = e.id)"
                 " ORDER BY e.created_at, e.id LIMIT %s".encode(),
                 (kind.name, limit - len(found)),
             ).fetchall()

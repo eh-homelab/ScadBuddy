@@ -24,7 +24,8 @@ import (
 // (409); the confirm's invoice_no_lines, invoice_supplier_archived, invoice_currency,
 // invoice_not_reconciled (with difference) and invoice_line_refused (409; a refusal of a
 // line's step keeps its own code, and each names the line's position); the amend's
-// invoice_not_confirmed (409, plan Task 10);
+// invoice_not_confirmed (409, plan Task 10); the links' invoice_line_not_found (404),
+// link_currency (409) and link_consumer_twice (422, plan Task 11);
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
 // invoice_out_of_range (422). K3's spool codes: spool_refused and spool_type_refused (409).
 var Codes = map[string]int{
@@ -32,7 +33,7 @@ var Codes = map[string]int{
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
 	"location_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
 	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
-	"invoice_not_found": 404, "invoice_file_not_found": 404,
+	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
 	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409,
@@ -41,7 +42,7 @@ var Codes = map[string]int{
 	"supplier_exists": 409, "supplier_archived": 409, "offer_exists": 409, "price_from_invoice": 409,
 	"invoice_exists": 409, "invoice_confirmed": 409, "import_run_changed": 409,
 	"invoice_no_lines": 409, "invoice_supplier_archived": 409, "invoice_currency": 409, "invoice_not_reconciled": 409,
-	"invoice_line_refused": 409, "invoice_not_confirmed": 409,
+	"invoice_line_refused": 409, "invoice_not_confirmed": 409, "link_currency": 409,
 	"spool_refused": 409, "spool_type_refused": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
@@ -49,7 +50,7 @@ var Codes = map[string]int{
 	"class_invalid": 422, "bad_input": 422, "bad_limit": 422,
 	"missing_required_properties": 422, "bad_property_value": 422, "relation_target_refused": 422,
 	"bad_invoice_ref": 422, "bad_proposed_item": 422, "mixed_line_tax": 422, "invoice_math": 422,
-	"invoice_out_of_range": 422,
+	"invoice_out_of_range": 422, "link_consumer_twice": 422,
 	// 500: an activity that Temporal closed without an answer (an operation's error only).
 	"inventory_activity_failed": 500,
 }

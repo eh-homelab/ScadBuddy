@@ -208,6 +208,17 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     reason:
       "The amend of a confirmed invoice and the back-fill's review (#9006, K3 plan Task 10, spec §6.7): the back-fill is a flow (#8774) that proposes each amend to a person, and the generic invoice_* tools of K3 layer 9 bring the assistant's tool.",
   })),
+  ...(
+    [
+      'PUT /api/v1/inventory/invoice-lines/{line_id}/links',
+      'GET /api/v1/inventory/invoice-lines/{line_id}/links',
+      'GET /api/v1/inventory/entities/{ref}/invoice-lines',
+    ] as const
+  ).map((operation) => ({
+    operation,
+    reason:
+      "An invoice line's links to any entity and an entity's \"bought on\" list (#9006, K3 plan Task 11, spec §6.7): the generic invoice_* tools of K3 layer 9 bring the assistant's tool.",
+  })),
   {
     operation: 'GET /api/v1/inventory/invoices/{invoice_id}/file',
     reason: "An invoice's file is a PDF or photo for people, uploaded and viewed on the invoice's page (#9006, K3); the assistant's invoice tools read the invoice without its bytes.",

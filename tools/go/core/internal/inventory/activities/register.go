@@ -47,6 +47,7 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.InvoiceSetFile":      a.InvoiceSetFile,
 		"inventory.InvoiceConfirm":      a.InvoiceConfirm,
 		"inventory.InvoiceAmend":        a.InvoiceAmend,
+		"inventory.LineLinkSet":         a.LineLinkSet,
 	} {
 		w.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
 	}

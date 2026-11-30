@@ -21,7 +21,35 @@ func invoiceRoutes(r *reads) []crud.Route {
 		{Method: "GET", Path: "/invoices/{invoice_id}", Handle: wrap(r.invoice)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.candidates)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/file", Handle: wrap(r.invoiceFile)},
+		{Method: "GET", Path: "/invoice-lines/{line_id}/links", Handle: wrap(r.lineLinks)},
+		{Method: "GET", Path: "/entities/{ref}/invoice-lines", Handle: wrap(r.entityLines)},
 	}
+}
+
+// lineLinks is a line's links (plan Task 11).
+func (s *reads) lineLinks(r *http.Request, p crud.Params) (any, error) {
+	id, err := pathUUID(p, "line_id")
+	if err != nil {
+		return nil, err
+	}
+	var out wire.LineLinkList
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.LineLinks(r.Context(), tx, id)
+		return err
+	})
+	return out, err
+}
+
+// entityLines is the lines an entity kind:ref is linked to, its "bought on" list (plan Task
+// 11).
+func (s *reads) entityLines(r *http.Request, p crud.Params) (any, error) {
+	var out wire.EntityLines
+	err := s.within(r, func(tx pgx.Tx) error {
+		var err error
+		out, err = store.EntityInvoiceLines(r.Context(), tx, p["ref"])
+		return err
+	})
+	return out, err
 }
 
 // invoiceFile is the invoice's file with its blob key ({key, name, media_type, size}), for

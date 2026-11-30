@@ -149,7 +149,7 @@ func (c Confirmer) Amend(ctx context.Context, tx pgx.Tx, invoiceID, shop, key st
 		}
 		out.Changed = append(out.Changed, changed...)
 		if l.Kind == "expense" {
-			if err := WriteConsumers(ctx, tx, l); err != nil {
+			if err := WriteConsumers(ctx, tx, l, by); err != nil {
 				return wire.InvoiceAmended{}, atLine(l.Position, err)
 			}
 		}

@@ -692,7 +692,13 @@ R-K3-9), `…InvoiceConfirm` (every line's stock, offer and price point in one t
 answer lists each line's allocation before and after, and with `respread` each lot, unit and
 spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&status=`),
 `/invoices/review` (the confirmed invoices that miss lines, spec §6.7), `/invoices/{id}` and
-`/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
+`/invoices/{id}/candidates`. `…LineLinkSet` replaces an invoice line's links to any entities
+(`store/line_links.go`); a confirmed expense line's links write their consumer rows in the
+same transaction (a printer's maintenance event, an order's material cost entry with source
+`invoice_line:<line id>`, logged on a closed order), and the confirm and the amend write them
+again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links` and
+`/entities/{kind:ref}/invoice-lines`. Their recorded answers are in
+`activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.

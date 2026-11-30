@@ -1,6 +1,7 @@
 """`/api/v1/inventory` purchasing for every item (#9006, K3 layer 5, design §6.1): the
 suppliers and their stats and price sheets, an item's price history, a price point's
-delete, and invoices in the one line model, with their candidates, confirm and file. The offers are
+delete, invoices in the one line model, with their candidates, confirm, amend and file, and
+invoice line links to any entity. The offers are
 in `api/inventory.py`.
 
 scadbuddy-core owns the tables: each route parses its request, then reads Go's CRUD route
@@ -15,6 +16,7 @@ No ``from __future__ import annotations``: FastAPI reads the dependency annotati
 runtime (``api/components.py``).
 """
 
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -38,6 +40,7 @@ from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.inventory.models import OfferPricePoint
 from scadbuddy.inventory.purchasing_models import (
     CandidateList,
+    EntityLineList,
     InventoryInvoice,
     InvoiceAmend,
     InvoiceAmended,
@@ -46,6 +49,8 @@ from scadbuddy.inventory.purchasing_models import (
     InvoiceLines,
     InvoiceList,
     ItemPriceList,
+    LineLinkList,
+    LineLinksInput,
     PriceSheet,
     SupplierList,
     SupplierStatsList,
@@ -276,6 +281,73 @@ async def create_inventory_invoice(
         key=idempotency_key,
         subject=f"supplier:{body.supplier_id}",
         body=body,
+    )
+
+
+# -- invoice line links (#9006, plan Task 11) ---------------------------------------------
+
+_LINK_REFUSALS = (
+    (404, "`invoice_line_not_found` or `entity_not_found`"),
+    (409, "`link_currency`"),
+    (422, "`bad_input`, `bad_entity_ref`, `unknown_entity_kind` or `link_consumer_twice`"),
+)
+
+
+@router.put(
+    "/invoice-lines/{line_id}/links",
+    response_model=LineLinkList,
+    summary="Link an invoice line",
+    description=(
+        "The line's links are these, in order: any entity, as `kind:ref`. Every link gives "
+        "a `share` (a weight of the line's cost), or none does and the cost is shared "
+        "equally. A confirmed `expense` line's links write consumer rows again in the same "
+        "write: a maintenance event for a printer or a unit that is a printer, a material "
+        "cost entry for an order or an order item, none for any other entity. A closed "
+        "order's entry is replaced too, and its activity log records the change."
+    ),
+    responses=write_codes(*_LINK_REFUSALS),
+)
+async def put_invoice_line_links(
+    line_id: UUID,
+    body: LineLinksInput,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "LineLinkSet",
+        LineLinkList,
+        key=idempotency_key,
+        subject=f"invoice_line:{line_id}",
+        params={"line_id": str(line_id)},
+        body=body,
+    )
+
+
+@router.get(
+    "/invoice-lines/{line_id}/links",
+    response_model=LineLinkList,
+    summary="An invoice line's links",
+    description="The entities the line is linked to, with each one's share and consumer row.",
+    responses=codes((404, "`invoice_line_not_found`"), _UNAVAILABLE),
+)
+async def get_invoice_line_links(line_id: UUID, inventory: InventoryDep) -> LineLinkList:
+    return LineLinkList.model_validate(await inventory.core.read(f"/invoice-lines/{line_id}/links"))
+
+
+@router.get(
+    "/entities/{ref:path}/invoice-lines",
+    response_model=EntityLineList,
+    summary="The invoice lines an entity is linked to",
+    description=(
+        'The invoice lines linked to the entity `kind:ref` (its "bought on" list), newest '
+        "invoice first; none for an entity no line names."
+    ),
+    responses=codes((422, "`bad_entity_ref`"), _UNAVAILABLE),
+)
+async def entity_invoice_lines(ref: str, inventory: InventoryDep) -> EntityLineList:
+    return EntityLineList.model_validate(
+        await inventory.core.read(f"/entities/{quote(ref, safe=':')}/invoice-lines")
     )
 
 

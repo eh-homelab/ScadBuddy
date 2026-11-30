@@ -247,6 +247,48 @@ type LineCandidates struct {
 	Adopt    []Adoptable `json:"adopt"`
 }
 
+// LineLinkInput is one link of LineLinkSet: the entity, as `kind:ref` (`printer:<id>`,
+// `order:<id>`), and its share of the line's cost, a weight. Every link gives a share, or
+// none does and the cost is shared equally.
+type LineLinkInput struct {
+	Entity string   `json:"entity"`
+	Share  *Decimal `json:"share"`
+}
+
+// LineLinks is the body of LineLinkSet: every link of the line, which replaces its links.
+type LineLinks struct {
+	Links []LineLinkInput `json:"links"`
+}
+
+// LineLinkList is a line's links, as LineLinkSet and GET /invoice-lines/{id}/links answer
+// them.
+type LineLinkList struct {
+	Links []LineLink `json:"links"`
+}
+
+// EntityLine is an invoice line an entity is linked to (its "bought on" list): the link,
+// the line and its invoice.
+type EntityLine struct {
+	LinkID        string  `json:"link_id"`
+	LineID        string  `json:"line_id"`
+	InvoiceID     string  `json:"invoice_id"`
+	InvoiceNumber *string `json:"invoice_number"`
+	InvoiceDate   string  `json:"invoice_date"`
+	InvoiceStatus string  `json:"invoice_status"`
+	SupplierID    string  `json:"supplier_id"`
+	Currency      string  `json:"currency"`
+	Position      int     `json:"position"`
+	Description   string  `json:"description"`
+	Kind          string  `json:"kind"`
+	AllocatedCost string  `json:"allocated_cost"`
+	Share         *string `json:"share"`
+}
+
+// EntityLines is GET /entities/{ref}/invoice-lines.
+type EntityLines struct {
+	Lines []EntityLine `json:"lines"`
+}
+
 // InvoiceAmend is the body of InvoiceAmend (spec §6.7 "Amending a confirmed invoice"): the
 // header's full subtotal, tax and shipping, the total (subtotal + tax + shipping when
 // absent), the lines to add, and Respread, which re-allocates every line instead of only
