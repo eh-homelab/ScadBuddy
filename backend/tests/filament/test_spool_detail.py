@@ -3,7 +3,7 @@ basis, the ledger page, the tags and the summary."""
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
@@ -20,14 +20,6 @@ from scadbuddy.filament.models import (
     SpoolPatch,
     SpoolTypeCreate,
     SpoolTypePatch,
-)
-from scadbuddy.filament.purchasing_models import (
-    InvoiceLineIn,
-    PricePointCreate,
-    ProductCreate,
-    ProductPatch,
-    SupplierCreate,
-    SupplierPatch,
 )
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
@@ -334,30 +326,29 @@ def test_a_types_label_weight_edit_moves_its_spools_stored_grams(pg_pool: PgPool
     assert after.grams_left == 1000
 
 
-def _line(type_id: UUID) -> InvoiceLineIn:
-    return InvoiceLineIn(
-        description="A00-B01",
-        quantity=2,
-        unit_price=Decimal(20),
-        line_subtotal=Decimal(40),
-        type_id=type_id,
-    )
-
-
 def test_a_spool_detail_names_its_invoice(pg_pool: PgPool) -> None:
     shop = Shop(pg_pool)
-    invoice = shop.draft([_line(shop.type_id())], number="R-1001")
-    done = shop.invoices.confirm(invoice.id, actor="ann")
-    assert done is not None
-    detail = shop.spools.detail(done[0].lines[0].spool_ids[0])
+    type_id = shop.type_id()
+    line = {"description": "A00-B01", "quantity": 2, "unit_price": "20", "line_tax": "2.80"}
+    invoice, [line_id] = shop.invoice(
+        [line | {"type_id": type_id}], number="R-1001", confirmed=True
+    )
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT id FROM filament_spools WHERE invoice_line_id = %s ORDER BY number LIMIT 1",
+            (line_id,),
+        ).fetchone()
+    assert row is not None
+    spool = row["id"]
+    detail = shop.spools.detail(spool)
     assert detail is not None
     assert detail.invoice is not None
     assert detail.invoice.number == "R-1001"
     assert detail.invoice.supplier_name == "Acme"
     assert detail.invoice.supplier_id == shop.supplier_id
-    assert detail.invoice.invoice_id == invoice.id
-    assert detail.invoice.line_id == done[0].lines[0].id
-    assert detail.invoice.line_position == done[0].lines[0].position
+    assert detail.invoice.invoice_id == invoice
+    assert detail.invoice.line_id == line_id
+    assert detail.invoice.line_position == 1
     assert detail.invoice.unit_cost == Decimal("21.4000")
 
 
@@ -370,24 +361,19 @@ def test_a_spool_with_no_invoice_has_none(pg_pool: PgPool) -> None:
 
 
 def test_the_detail_lists_the_types_suppliers(pg_pool: PgPool) -> None:
+    """Each unarchived offer of the type's item from an unarchived supplier, with its
+    newest price and the price per kg (a 1 kg spool)."""
     shop = Shop(pg_pool)
     type_id = shop.type_id()
-    other = shop.suppliers.create(SupplierCreate(name="Beta")).id
-    first = shop.suppliers.add_product(
-        shop.supplier_id, ProductCreate(type_id=type_id, sku="A-1", pack_size=2)
-    )
-    second = shop.suppliers.add_product(other, ProductCreate(type_id=type_id, sku="B-1"))
-    assert first is not None
-    assert second is not None
-    old = shop.suppliers.add_product(other, ProductCreate(type_id=type_id, sku="B-OLD"))
-    assert old is not None
-    shop.suppliers.update_product(old.id, ProductPatch(archived=True))
-    hidden = shop.suppliers.create(SupplierCreate(name="Gamma")).id
-    shop.suppliers.add_product(hidden, ProductCreate(type_id=type_id, sku="G-1"))
-    shop.suppliers.update(hidden, SupplierPatch(archived=True))
-    shop.suppliers.add_price(first.id, PricePointCreate(price=Decimal("40")))
-    shop.suppliers.add_price(second.id, PricePointCreate(price=Decimal("25")))
-    shop.suppliers.add_price(second.id, PricePointCreate(price=Decimal("22.5")))
+    other = shop.supplier("Beta")
+    first = shop.offer(type_id, "A-1", pack_size=2)
+    second = shop.offer(type_id, "B-1", supplier_id=other)
+    shop.offer(type_id, "B-OLD", supplier_id=other, archived=True)
+    hidden = shop.supplier("Gamma", archived=True)
+    shop.offer(type_id, "G-1", supplier_id=hidden)
+    shop.price(first, "40")
+    shop.price(second, "25", on_date=date(2026, 11, 1))
+    shop.price(second, "22.5")
     spool = shop.spools.create(
         SpoolCreate(material_id=shop.material(), type_id=type_id), actor="ann"
     )
@@ -398,23 +384,3 @@ def test_the_detail_lists_the_types_suppliers(pg_pool: PgPool) -> None:
         ("Acme", "A-1", Decimal("40.0000"), Decimal("20.0000")),
         ("Beta", "B-1", Decimal("22.5000"), Decimal("22.5000")),
     ]
-
-
-def test_a_tie_unit_cost_agrees_on_the_spool_and_the_invoice_line(pg_pool: PgPool) -> None:
-    shop = Shop(pg_pool)
-    line = InvoiceLineIn(
-        description="T",
-        quantity=2,
-        unit_price=Decimal("0.5001"),
-        line_subtotal=Decimal("1.0001"),
-        line_tax=Decimal(0),
-        type_id=shop.type_id(),
-    )
-    draft = shop.draft([line], total="1.0001", subtotal="1.0001", tax="0")
-    done = shop.invoices.confirm(draft.id, actor="ann")
-    assert done is not None
-    detail = shop.spools.detail(done[0].lines[0].spool_ids[0])
-    assert detail is not None
-    assert detail.invoice is not None
-    assert done[0].lines[0].unit_cost == Decimal("0.5001")
-    assert detail.invoice.unit_cost == done[0].lines[0].unit_cost

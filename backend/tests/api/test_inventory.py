@@ -51,7 +51,7 @@ def _item(client: TestClient, kind_id: str = "hardware", **columns: Any) -> dict
 def _supplier(client: TestClient) -> str:
     with _state(client).refs.pool.connection() as conn:
         row = conn.execute(
-            "INSERT INTO filament_suppliers (name) VALUES (%s) RETURNING id",
+            "INSERT INTO suppliers (name) VALUES (%s) RETURNING id",
             (f"Bolt Depot {uuid.uuid4()}",),
         ).fetchone()
     assert row is not None
@@ -518,98 +518,119 @@ def test_bodies_pydantic_refuses_never_start(client: TestClient, go: Go) -> None
 # -- offers ------------------------------------------------------------------------------
 
 
-def test_an_offer_round_trips_with_its_prices(client: TestClient, go: Go) -> None:
-    item = _item(client)
-    go.reads[f"/items/{item['id']}"] = (200, {**answer("Item"), "id": item["id"]})
-    supplier = _supplier(client)
-    made = client.post(
-        f"{API}/offers",
-        json={"supplier_id": supplier, "item_id": item["id"], "sku": "M3-100", "pack_size": "100"},
-        headers=press(),
-    )
-    assert made.status_code == 201, made.text
-    offer = made.json()
-    assert offer["latest_price"] is None
-    # R-P2-40: decimals are normalized, as an item's are.
-    assert offer["pack_size"] == "100"
+def _purchasing(name: str) -> Any:
+    """Go's recorded purchasing answer `name` (`activities/testdata/answers/purchasing`)."""
+    return answer(f"purchasing/{name}")
 
-    assert [o["id"] for o in client.get(f"{API}/items/{item['id']}/offers").json()["offers"]] == [
-        offer["id"]
+
+def _done(status: int, body: Any) -> dict[str, Any]:
+    return {"status": status, "body": body}
+
+
+def test_offers_are_read_through_go(client: TestClient, go: Go) -> None:
+    offer = _purchasing("Offer")
+    go.reads[f"/items/{offer['item_id']}/offers"] = (200, _purchasing("OfferList"))
+    go.reads[f"/suppliers/{offer['supplier_id']}/offers"] = (200, _purchasing("OfferList"))
+    go.reads[f"/offers/{offer['id']}"] = (200, offer)
+    go.reads[f"/offers/{offer['id']}/prices"] = (200, _purchasing("PriceList"))
+
+    by_item = client.get(f"{API}/items/{offer['item_id']}/offers")
+    by_supplier = client.get(f"{API}/suppliers/{offer['supplier_id']}/offers")
+    one = client.get(f"{API}/offers/{offer['id']}")
+    prices = client.get(f"{API}/offers/{offer['id']}/prices")
+
+    assert by_item.json() == _purchasing("OfferList")
+    assert by_supplier.json() == _purchasing("OfferList")
+    assert one.json() == offer
+    assert prices.json() == _purchasing("PriceList")
+    # R-P2-40: decimals stay as Go wrote them, normalized.
+    assert one.json()["pack_size"] == "2"
+    assert go.temporal.starts == []
+
+
+def test_offer_writes_start_gos_activities(client: TestClient, go: Go) -> None:
+    offer = _purchasing("Offer")
+    go.temporal.answers += [
+        _done(201, offer),
+        _done(200, offer),
+        _done(200, _purchasing("OfferArchive")),
+        _done(200, _purchasing("OfferRestore")),
+        _done(201, _purchasing("PriceAdd")),
     ]
-    by_supplier = client.get(f"{API}/suppliers/{supplier}/offers").json()["offers"]
-    assert [o["id"] for o in by_supplier] == [offer["id"]]
+    body = {"supplier_id": offer["supplier_id"], "item_id": offer["item_id"], "sku": "M3-100"}
 
+    made = client.post(f"{API}/offers", json={**body, "pack_size": "100"}, headers=press())
     patched = client.patch(
         f"{API}/offers/{offer['id']}", json={"url": "https://example.com/m3"}, headers=press()
     )
-    assert patched.status_code == 200, patched.text
-    assert patched.json()["url"] == "https://example.com/m3"
-
+    archived = client.post(f"{API}/offers/{offer['id']}/archive", headers=press())
+    restored = client.post(f"{API}/offers/{offer['id']}/restore", headers=press())
     price = client.post(
         f"{API}/offers/{offer['id']}/prices",
         json={"price": "4.99", "currency": "EUR", "on_date": "2026-11-20"},
         headers=press(),
     )
-    assert price.status_code == 201, price.text
-    assert (price.json()["currency"], price.json()["source"]) == ("EUR", "manual")
-    assert price.json()["price"] == "4.99"
-    listed = client.get(f"{API}/items/{item['id']}/offers").json()["offers"][0]
-    assert (listed["pack_size"], listed["latest_price"]["price"]) == ("100", "4.99")
-    prices = client.get(f"{API}/offers/{offer['id']}/prices").json()["prices"]
-    assert [p["id"] for p in prices] == [price.json()["id"]]
 
-    archived = client.post(f"{API}/offers/{offer['id']}/archive", headers=press())
-    assert archived.status_code == 200, archived.text
-    assert client.get(f"{API}/items/{item['id']}/offers").json()["offers"] == []
+    assert [r.status_code for r in (made, patched, archived, restored, price)] == [
+        201,
+        200,
+        200,
+        200,
+        201,
+    ]
+    names = [s.name for s in go.temporal.starts]
+    assert names == [
+        "inventory.OfferCreate",
+        "inventory.OfferUpdate",
+        "inventory.OfferArchive",
+        "inventory.OfferRestore",
+        "inventory.PriceAdd",
+    ]
+    create, update, _, _, add = go.temporal.starts
+    assert create.arg["body"] == {**body, "pack_size": "100"}
+    assert (update.arg["params"], update.arg["body"]) == (
+        {"offer_id": offer["id"]},
+        {"url": "https://example.com/m3"},
+    )
+    assert add.arg["body"] == {"price": "4.99", "currency": "EUR", "on_date": "2026-11-20"}
 
 
 def test_offer_refusals(client: TestClient, go: Go) -> None:
-    item = _item(client)
-    supplier = _supplier(client)
-    body = {"supplier_id": supplier, "item_id": item["id"], "sku": "NUT-3"}
-    assert client.post(f"{API}/offers", json=body, headers=press()).status_code == 201
-    _code(
-        client.post(f"{API}/offers", json={**body, "sku": "nut-3"}, headers=press()),
-        409,
-        "offer_exists",
-    )
-    nowhere = {**body, "supplier_id": str(uuid.uuid4())}
-    _code(client.post(f"{API}/offers", json=nowhere, headers=press()), 404, "supplier_not_found")
-    unknown = uuid.uuid4()
-    listed = client.get(f"{API}/suppliers/{unknown}/offers")
-    _code(listed, 404, "supplier_not_found")
-    assert listed.json()["detail"] == f"no supplier {str(unknown)!r}"
-    no_item = {**body, "item_id": str(uuid.uuid4())}
-    _code(client.post(f"{API}/offers", json=no_item, headers=press()), 404, "item_not_found")
-    missing_item = uuid.uuid4()
-    go.reads[f"/items/{missing_item}"] = (
+    body = {"supplier_id": str(uuid.uuid4()), "item_id": str(uuid.uuid4()), "sku": "NUT-3"}
+    for code, status in (
+        ("offer_exists", 409),
+        ("supplier_not_found", 404),
+        ("item_not_found", 404),
+        ("filament_item_refused", 409),
+    ):
+        go.temporal.answers.append(
+            _done(
+                status,
+                {
+                    "type": PROBLEMS + code,
+                    "title": "x",
+                    "status": status,
+                    "detail": code,
+                    "code": code,
+                },
+            )
+        )
+        _code(client.post(f"{API}/offers", json=body, headers=press()), status, code)
+    missing = uuid.uuid4()
+    go.reads[f"/suppliers/{missing}/offers"] = (
         404,
         {
-            "type": PROBLEMS + "item_not_found",
+            "type": PROBLEMS + "supplier_not_found",
             "title": "Not Found",
             "status": 404,
-            "detail": f"no item {str(missing_item)!r}",
-            "code": "item_not_found",
+            "detail": f"no supplier {str(missing)!r}",
+            "code": "supplier_not_found",
         },
     )
-    _code(client.get(f"{API}/items/{missing_item}/offers"), 404, "item_not_found")
-    missing = uuid.uuid4()
-    _code(client.patch(f"{API}/offers/{missing}", json={}, headers=press()), 404, "offer_not_found")
-    _code(client.get(f"{API}/offers/{missing}/prices"), 404, "offer_not_found")
-    price = client.post(f"{API}/offers/{missing}/prices", json={"price": "1"}, headers=press())
-    _code(price, 404, "offer_not_found")
-
-    other = client.post(f"{API}/offers", json={**body, "sku": "NUT-4"}, headers=press())
-    clash = client.patch(
-        f"{API}/offers/{other.json()['id']}", json={"sku": "nut-3"}, headers=press()
-    )
-    _code(clash, 409, "offer_exists")
-
-    filament_item = _item(client, "filament", name=f"PLA {uuid.uuid4().hex[:6]}")
-    filament = client.post(
-        f"{API}/offers", json={**body, "item_id": filament_item["id"]}, headers=press()
-    )
-    _code(filament, 409, "filament_item_refused")
+    listed = client.get(f"{API}/suppliers/{missing}/offers")
+    _code(listed, 404, "supplier_not_found")
+    assert listed.json()["detail"] == f"no supplier {str(missing)!r}"
+    sent = len(go.temporal.starts)
     for field, value in (
         ("sku", "S\x00"),
         ("pack_uom", "box\x00"),
@@ -619,43 +640,30 @@ def test_offer_refusals(client: TestClient, go: Go) -> None:
     ):
         offer = client.post(f"{API}/offers", json={**body, field: value}, headers=press())
         assert offer.status_code == 422, (field, offer.text)
+    assert len(go.temporal.starts) == sent
 
 
-def test_an_offer_write_sent_again_with_its_key_writes_once(client: TestClient, go: Go) -> None:
-    """#8437: an offer write's retry with the same `Idempotency-Key` answers the first
-    result and writes nothing; the key with another body is a 422."""
-    item = _item(client)
-    go.reads[f"/items/{item['id']}"] = (200, {**answer("Item"), "id": item["id"]})
-    body = {"supplier_id": _supplier(client), "item_id": item["id"], "sku": "NUT-3"}
+def test_an_offer_write_sent_again_with_its_key_scopes_it_to_its_sender(
+    client: TestClient, go: Go
+) -> None:
+    """#8437: a retry with the same `Idempotency-Key` names the same Go key, so Go's
+    ledger answers the first result; the same key from another sender is a key of its own."""
+    offer = _purchasing("Offer")
+    go.temporal.answers += [_done(201, _purchasing("PriceAdd"))] * 3
     key = press()
-
-    made = client.post(f"{API}/offers", json=body, headers=key)
-    again = client.post(f"{API}/offers", json=body, headers=key)
-    assert (made.status_code, again.status_code) == (201, 201), again.text
-    assert again.json() == made.json()
-    offers = client.get(f"{API}/items/{item['id']}/offers").json()["offers"]
-    assert [o["id"] for o in offers] == [made.json()["id"]]
-    reused = client.post(f"{API}/offers", json={**body, "sku": "NUT-4"}, headers=key)
-    assert reused.status_code == 422, reused.text
-
-    offer = made.json()["id"]
-    price_key = press()
     sent = {"price": "4.99", "on_date": "2026-11-20"}
-    first = client.post(f"{API}/offers/{offer}/prices", json=sent, headers=price_key)
-    retry = client.post(f"{API}/offers/{offer}/prices", json=sent, headers=price_key)
-    assert (first.status_code, retry.status_code) == (201, 201), retry.text
-    assert retry.json() == first.json()
-    prices = client.get(f"{API}/offers/{offer}/prices").json()["prices"]
-    assert [p["id"] for p in prices] == [first.json()["id"]]
 
-    # The same key from another sender is a write of its own.
-    agent = client.post(
-        f"{API}/offers/{offer}/prices",
+    client.post(f"{API}/offers/{offer['id']}/prices", json=sent, headers=key)
+    client.post(f"{API}/offers/{offer['id']}/prices", json=sent, headers=key)
+    client.post(
+        f"{API}/offers/{offer['id']}/prices",
         json=sent,
-        headers={**price_key, AUTHOR_HEADER: "token:abc123"},
+        headers={**key, AUTHOR_HEADER: "token:abc123"},
     )
-    assert agent.status_code == 201, agent.text
-    assert agent.json()["id"] != first.json()["id"]
+
+    first, again, other = (s.arg["key"] for s in go.temporal.starts)
+    assert first == again
+    assert other != first
 
 
 # -- an item's properties ----------------------------------------------------------------

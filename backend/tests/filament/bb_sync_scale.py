@@ -36,9 +36,9 @@ from scadbuddy.filament.bb_sync_plan import (
 )
 from scadbuddy.filament.component import Filament
 from scadbuddy.filament.models import LocationKind, Material, SpoolCreate, SpoolTypeCreate
-from scadbuddy.filament.purchasing_models import PricePointCreate, ProductCreate, SupplierCreate
 from tests.conftest import PgPool
 from tests.filament.test_bb_sync_plan import INSTANCE, _row
+from tests.support import purchasing as seed
 
 #: Every data type ``two_way``: the setting prod had when the passes timed out.
 TWO_WAY = FilamentSync(
@@ -114,15 +114,12 @@ def build(
             )
         )
         types.append(made.id)
-    suppliers = [f.suppliers.create(SupplierCreate(name=f"Shop {n}")).id for n in range(4)]
+    suppliers = [seed.supplier(pool, f"Shop {n}") for n in range(4)]
     for n, type_id in enumerate(types):
         for k, supplier in enumerate(suppliers[: 1 + n % 3]):
-            product = f.suppliers.add_product(
-                supplier, ProductCreate(type_id=type_id, sku=f"SKU-{n}-{k}")
-            )
-            assert product is not None
+            product = seed.offer(pool, supplier, type_id, f"SKU-{n}-{k}")
             for price in ("21.99", "19.49"):
-                f.suppliers.add_price(product.id, PricePointCreate(price=Decimal(price)))
+                seed.price(pool, product, price)
     with pool.connection() as conn:
         for n, type_id in enumerate(types):
             for model in ("H2C", "P1S"):
@@ -161,7 +158,7 @@ def build(
             trays.append(tray)
         for n, supplier in enumerate(suppliers):
             conn.execute(
-                "UPDATE filament_suppliers SET bb_supplier_id = %s WHERE id = %s",
+                "UPDATE suppliers SET bb_supplier_id = %s WHERE id = %s",
                 (400 + n, supplier),
             )
         for n, type_id in enumerate(types):

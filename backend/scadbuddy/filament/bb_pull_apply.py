@@ -15,18 +15,22 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
 
 from temporalio.client import Client
 
 from scadbuddy.bambuddy.models import Archive, SpoolUsage
 from scadbuddy.core import settings as core_settings
 from scadbuddy.core.cancel import CancelToken, check, watched
+from scadbuddy.core.problems import ApiError
 from scadbuddy.core.settings import FilamentSync
 from scadbuddy.filament import bambuddy_usage, sensors
 from scadbuddy.filament.bambuddy_pull import (
     ACTOR,
+    SupplierLinker,
     links_elsewhere,
     parse_rows,
     pull,
@@ -47,10 +51,13 @@ from scadbuddy.filament.bb_pull_models import (
     UsageBody,
     UsageBooked,
 )
+from scadbuddy.filament.bb_sync_models import BbLinked
 from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.colour_catalog import bambuddy_rows, upsert_colours
 from scadbuddy.filament.component import Filament
+from scadbuddy.inventory.core_client import Done, InventoryCore
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.orders.models import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +68,48 @@ ARCHIVE_LEAD = timedelta(days=1)
 #: A ``FilamentBbPull`` run's bound: under the spool refresh's activity
 #: (`workflows/spool_refresh.py` ``FILAMENT_PULL_TIMEOUT``, 5 min), which waits for it.
 PULL_RUN_TIMEOUT = timedelta(minutes=4, seconds=30)
+
+
+#: Who Go's supplier links name (K3, #9006).
+PULL_ACTOR = Actor(kind="provider", principal="bambuddy_pull")
+
+
+async def link_supplier(
+    inventory: InventoryCore, pull_id: str, bb_id: int, name: str, values: Mapping[str, Any]
+) -> tuple[UUID, BbLinked] | None:
+    """Go's `inventory.SupplierLinkBambuddy` for one of BB's suppliers in the pull
+    ``pull_id``: its key is the pull's and the BB id, so a pull sent again links once. 409
+    ``supplier_exists`` (another unarchived supplier holds the name) is ``None``. A write
+    still running after the client's wait raises `TimeoutError`, and the pull's suppliers
+    fail alone."""
+    try:
+        answer = await inventory.write(
+            "SupplierLinkBambuddy",
+            key=f"bb-pull:{pull_id}:supplier:{bb_id}",
+            by=PULL_ACTOR,
+            subject=f"supplier:bb:{bb_id}",
+            body={"bb_id": bb_id, "name": name, "values": dict(values)},
+        )
+    except ApiError as refused:
+        if refused.status == 409:
+            return None
+        raise
+    if not isinstance(answer, Done):
+        raise TimeoutError(f"the link of Bambuddy supplier {bb_id} is still running")
+    return UUID(answer.body["supplier_id"]), answer.body["how"]
+
+
+def go_supplier_linker(
+    inventory: InventoryCore, pull_id: str, loop: asyncio.AbstractEventLoop
+) -> SupplierLinker:
+    """`link_supplier` for the pull's thread: each call runs on ``loop`` and waits."""
+
+    def link(bb_id: int, name: str, values: Mapping[str, Any]) -> tuple[UUID, BbLinked] | None:
+        return asyncio.run_coroutine_threadsafe(
+            link_supplier(inventory, pull_id, bb_id, name, values), loop
+        ).result()
+
+    return link
 
 
 def _failed(message: str, error: Exception) -> None:
@@ -78,10 +127,14 @@ class LocalBbPull:
         filament: Filament,
         load: Callable[[], StoredSettings],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        inventory: InventoryCore | None = None,
     ) -> None:
         self.filament = filament
         self.load = load
         self.clock = clock
+        #: Go's inventory, which links BB's suppliers (K3, #9006); without it the pull
+        #: takes no supplier.
+        self.inventory = inventory
 
     def _actor(self, pull_id: str) -> str:
         """Who the run's events name: the person whose import started it, as the API kept
@@ -104,9 +157,19 @@ class LocalBbPull:
 
     async def apply(self, body: PullBody, cancel: CancelToken | None = None) -> PullApplied:
         """``cancel``: the CRUD route's (`api/disconnect.py`), which stops the pull (`pull`)."""
-        return await asyncio.to_thread(self._apply, body, cancel)
+        link = (
+            None
+            if self.inventory is None
+            else go_supplier_linker(self.inventory, body.pull_id, asyncio.get_running_loop())
+        )
+        return await asyncio.to_thread(self._apply, body, cancel, link)
 
-    def _apply(self, body: PullBody, cancel: CancelToken | None = None) -> PullApplied:
+    def _apply(
+        self,
+        body: PullBody,
+        cancel: CancelToken | None = None,
+        link: SupplierLinker | None = None,
+    ) -> PullApplied:
         """The pull as `read_and_pull` ran it before #6772, from the worker's read: the
         rows parsed, `pull`, then which usage rows would book and are not booked yet, for
         the archives the worker reads next. That check fails alone, logged."""
@@ -125,6 +188,7 @@ class LocalBbPull:
             locations=body.locations,
             instance=body.instance,
             cancel=cancel,
+            link_supplier=link,
         )
         report.catalog_failed = report.catalog_failed or body.catalog is None
         report.invalid = len(bad)

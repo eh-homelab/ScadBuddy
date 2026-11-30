@@ -18,16 +18,31 @@ from scadbuddy.core.events import InventoryOperationEvent, decode_event
 from scadbuddy.core.problems import ApiError
 from scadbuddy.entities.problems import bad_property_value, missing_required
 from scadbuddy.entities.properties import MissingRequiredProperties
+from scadbuddy.filament.purchasing_models import FileRef, Supplier
 from scadbuddy.inventory.models import (
     Item,
     ItemKind,
     KindInput,
     Lot,
     Moved,
+    Offer,
+    OfferPricePoint,
     RecostResult,
     Unit,
 )
 from scadbuddy.inventory.problems import PROBLEMS as INVENTORY_PROBLEMS
+from scadbuddy.inventory.purchasing_models import (
+    CandidateList,
+    InventoryInvoice,
+    InvoiceList,
+    ItemPriceList,
+    OfferList,
+    PriceList,
+    PriceSheet,
+    SupplierLinked,
+    SupplierList,
+    SupplierStatsList,
+)
 from scadbuddy.operations.store import Operation
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -68,6 +83,51 @@ MODELS: dict[str, type[BaseModel]] = {
     "UnitStatus": Unit,
     "UnitUpdate": Unit,
 }
+
+
+#: The purchasing answers of K3 (#9006), in their own folder: each one's public model.
+PURCHASING: dict[str, type[BaseModel]] = {
+    "Candidates": CandidateList,
+    "Invoice": InventoryInvoice,
+    "InvoiceCreate": InventoryInvoice,
+    "InvoiceDelete": InventoryInvoice,
+    "InvoiceLinesReplace": InventoryInvoice,
+    "InvoiceList": InvoiceList,
+    "InvoiceMade": InventoryInvoice,
+    "InvoiceSetFile": FileRef,
+    "InvoiceUpdate": InventoryInvoice,
+    "ItemPriceList": ItemPriceList,
+    "Offer": Offer,
+    "OfferArchive": Offer,
+    "OfferCreate": Offer,
+    "OfferList": OfferList,
+    "OfferRestore": Offer,
+    "OfferUpdate": Offer,
+    "PriceAdd": OfferPricePoint,
+    "PriceDelete": OfferPricePoint,
+    "PriceList": PriceList,
+    "PriceSheet": PriceSheet,
+    "Supplier": Supplier,
+    "SupplierCreate": Supplier,
+    "SupplierLinkBambuddy": SupplierLinked,
+    "SupplierList": SupplierList,
+    "SupplierStatsList": SupplierStatsList,
+    "SupplierUpdate": Supplier,
+}
+
+
+def test_every_purchasing_answer_has_a_model() -> None:
+    assert {p.stem for p in (ANSWERS / "purchasing").glob("*.json")} == set(PURCHASING)
+
+
+@pytest.mark.parametrize("name", sorted(PURCHASING))
+def test_go_purchasing_answers_fit_the_public_models(name: str) -> None:
+    path = ANSWERS / "purchasing" / f"{name}.json"
+    recorded: Any = json.loads(path.read_text(encoding="utf-8"))
+
+    model = PURCHASING[name].model_validate(recorded)
+
+    assert model.model_dump(mode="json", by_alias=True) == recorded
 
 
 def _made_id_refusal() -> str:

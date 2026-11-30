@@ -90,7 +90,6 @@ from scadbuddy.crud.wire import PREFIX
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.component import FILAMENT, Filament
 from scadbuddy.filament.inventory import FilamentInventory
-from scadbuddy.filament.invoices import InvoiceStore
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
 from scadbuddy.filament.presets import PoolSpoolPresets
@@ -98,7 +97,6 @@ from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.store import FlowStore
@@ -658,8 +656,6 @@ def filament_on(pool: Pool) -> Filament:
         inventory=FilamentInventory(pool),
         presets=PoolSpoolPresets(pool),
         rfid=RfidModeStore(pool),
-        suppliers=SuppliersStore(pool, lambda: "USD"),
-        invoices=InvoiceStore(pool, lambda: "USD", spools, types),
         shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, MetricsSettings),
     )

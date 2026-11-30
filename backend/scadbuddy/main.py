@@ -2222,7 +2222,11 @@ async def _run_print_worker(state: AppState, stop: asyncio.Event) -> None:
         # The Bambuddy pull's reads (#6772) on this process's own stores, as the CRUD
         # routes apply them for the print worker.
         FilamentPullActivities(
-            LocalBbPull(state.components.get(FILAMENT), state.settings_store.load),
+            LocalBbPull(
+                state.components.get(FILAMENT),
+                state.settings_store.load,
+                inventory=state.components.get(INVENTORY).core,
+            ),
             settings_loader(state.settings_store.load),
         ).pull_read,
         # The sensors' alert notifications (#6646) on this process's own pool, as the

@@ -1,0 +1,297 @@
+"""The public models of purchasing for every item (#9006, K3 layer 5): suppliers, their
+offers' price points and price sheets, invoices in the one line model, and line
+candidates. scadbuddy-core owns the tables; these are its answers' shapes
+(`tools/go/core/internal/inventory/wire/purchasing.go` and `invoices.go`), so a route
+validates Go's JSON with them and writes it back unchanged
+(`tests/inventory/test_go_answers.py`). A model whose shape is the filament one is that
+model (`filament/purchasing_models.py`: `Supplier`, `SupplierCreate`, `SupplierPatch`,
+`FileRef`, `Invoice`, `InvoicePatch`, `InvoiceConflict`). The offers are
+`inventory/models.py` `Offer` and `OfferPricePoint`.
+
+Money is a `Decimal` written as Go wrote it: an invoice's in four places (`"46.8000"`), a
+price plain (`"18"`)."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from scadbuddy.filament import purchasing_models as pm
+from scadbuddy.filament.models import Name, Note, Text
+from scadbuddy.inventory.models import Offer, OfferPricePoint
+
+LineKind = Literal["stock", "expense", "asset"]
+
+# -- suppliers ----------------------------------------------------------------------------
+
+
+class SupplierList(BaseModel):
+    suppliers: list[pm.Supplier]
+
+
+class KindReceived(BaseModel):
+    """What a supplier's confirmed lines received of one kind: units, or the lots' sum."""
+
+    kind_id: str
+    qty: Decimal
+
+
+class InventorySupplierStats(BaseModel):
+    """A supplier with a confirmed invoice. The grams are its filament spools': every
+    spool its invoices made, the grams left of the unarchived ones and the grams their
+    plates used. ``spend`` is the sum of the confirmed lines' ``allocated_cost``."""
+
+    supplier_id: UUID
+    supplier_name: str
+    spool_count: int
+    remaining_g: float
+    consumed_g: float
+    spend: Decimal
+    archived: bool = False
+    received: list[KindReceived] = Field(default_factory=list)
+
+
+class SupplierStatsList(BaseModel):
+    stats: list[InventorySupplierStats]
+
+
+class SupplierLinked(BaseModel):
+    """The Bambuddy pull's supplier link (`inventory.SupplierLinkBambuddy`)."""
+
+    supplier_id: UUID
+    how: Literal["found", "linked", "made"]
+
+
+# -- offers and prices --------------------------------------------------------------------
+
+
+class OfferList(BaseModel):
+    offers: list[Offer]
+
+
+class PriceList(BaseModel):
+    prices: list[OfferPricePoint]
+
+
+class ItemPricePoint(OfferPricePoint):
+    """A price point of one of an item's offers, with its supplier and SKU. Points of
+    archived offers and suppliers stay, marked."""
+
+    supplier_id: UUID
+    supplier_name: str
+    sku: str
+    supplier_archived: bool = False
+    offer_archived: bool = False
+
+
+class ItemPriceList(BaseModel):
+    prices: list[ItemPricePoint]
+
+
+class InventoryPriceSheetRow(BaseModel):
+    """One unarchived offer with its newest and previous price points. ``type_code`` is
+    the spool type's code of a filament offer, else null. ``change_pct`` is the change from
+    previous to newest in percent, to one place: of the price per kg for a filament offer,
+    else of the price per unit; null without two points."""
+
+    offer: Offer
+    item_name: str
+    type_code: str | None
+    type_label: str
+    newest: OfferPricePoint | None
+    previous: OfferPricePoint | None
+    change_pct: Decimal | None
+
+
+class PriceSheet(BaseModel):
+    rows: list[InventoryPriceSheetRow]
+
+
+# -- invoices -----------------------------------------------------------------------------
+
+
+class Made(BaseModel):
+    """A lot or a unit a line received, with a unit's spool."""
+
+    kind: Literal["lot", "unit"]
+    id: UUID
+    spool_id: UUID | None
+
+
+class LineLink(BaseModel):
+    """An entity a line is linked to (``entity`` is its ``kind:ref``), its share of the
+    line's cost, and the consumer row it wrote."""
+
+    id: UUID
+    entity_id: UUID
+    entity: str
+    share: Decimal | None
+    maintenance_event_id: UUID | None
+    cost_entry_id: str | None
+    created_at: datetime
+
+
+class InventoryInvoiceLine(BaseModel):
+    """A line of the one line model. ``quantity`` counts the packs billed;
+    ``billed_units`` is ``quantity * pack_size``; ``received_units`` is what came, null
+    for as billed. ``free_units`` and ``short_units`` are what came above or below the
+    billed units. ``unit_cost`` is ``allocated_cost`` over the units received."""
+
+    id: UUID
+    created_at: datetime
+    updated_at: datetime
+    invoice_id: UUID
+    position: int
+    description: str
+    sku: str | None
+    quantity: int
+    unit_price: Decimal
+    line_subtotal: Decimal
+    line_tax: Decimal
+    line_total: Decimal
+    allocated_cost: Decimal
+    tax_basis: str
+    colour_code: str | None
+    kind: LineKind
+    item_id: UUID | None
+    offer_id: UUID | None
+    pack_size: Decimal
+    received_units: Decimal | None
+    #: The item the line proposes, made only at confirm: its ``kind``, and a filament
+    #: one's ``spool_type`` or another's ``name``. As the line stored it.
+    proposed_item: dict[str, Any] | None
+    adopt_ids: list[UUID]
+    received_at: date | None
+    billed_units: Decimal
+    free_units: Decimal
+    short_units: Decimal
+    unit_cost: Decimal | None
+    made: list[Made]
+    links: list[LineLink]
+
+
+class InventoryInvoice(pm.Invoice):
+    lines: list[InventoryInvoiceLine] = Field(default_factory=list)
+
+
+class InvoiceList(BaseModel):
+    invoices: list[pm.Invoice]
+
+
+class ProposedOffer(BaseModel):
+    """The offer a confirm makes for a proposed item at the invoice's supplier."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sku: pm.Sku
+    url: pm.Url | None = None
+    pack_size: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    pack_uom: Annotated[str, StringConstraints(min_length=1, max_length=100)] | None = None
+    note: Note | None = None
+
+
+class ProposedItem(BaseModel):
+    """An item a line proposes, made only when a person confirms the invoice (ruling 9).
+    An item of a kind whose special type is `filament_spool` takes ``spool_type`` (the
+    spool type form); any other takes ``name``. scadbuddy-core checks the kind's fields
+    (422 `bad_proposed_item`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+    name: Name | None = None
+    manufacturer: Text | None = None
+    properties: dict[str, Any] | None = None
+    spool_type: dict[str, Any] | None = None
+    offer: ProposedOffer | None = None
+
+
+class InvoiceLineInput(BaseModel):
+    """A line as a person or the import sends it. ``kind`` is `stock` when absent. A line
+    names an ``item_id`` or proposes one, not both. ``pack_size`` is the offer's when
+    absent, else 1; ``received_units`` is ``quantity * pack_size`` when absent. Each
+    ``adopt_ids`` entry is a lot, a unit or a spool (a candidate's) that no invoice line
+    has: the stock the line takes instead of new stock."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
+    sku: pm.Sku | None = None
+    quantity: pm.Quantity
+    unit_price: pm.Money
+    line_subtotal: pm.Money | None = None
+    line_tax: pm.Money | None = None
+    colour_code: Text | None = None
+    kind: LineKind | None = None
+    item_id: UUID | None = None
+    offer_id: UUID | None = None
+    pack_size: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    received_units: Decimal | None = Field(default=None, gt=0, max_digits=20, decimal_places=6)
+    proposed_item: ProposedItem | None = None
+    adopt_ids: Annotated[list[UUID], Field(max_length=1_000)] = Field(default_factory=list)
+    received_at: date | None = None
+
+
+class InvoiceInput(BaseModel):
+    """A draft: the header and optionally its lines."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    supplier_id: UUID
+    number: pm.Sku | None = None
+    invoice_date: date
+    currency: pm.Currency
+    subtotal: pm.Money
+    shipping: pm.Money = Decimal(0)
+    tax: pm.Money = Decimal(0)
+    total: pm.Money
+    note: Note | None = None
+    import_run_id: Text | None = None
+    lines: list[InvoiceLineInput] = Field(default_factory=list)
+
+
+class InvoiceLines(BaseModel):
+    """Every line of a draft, in order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lines: list[InvoiceLineInput]
+
+
+class ItemMatch(BaseModel):
+    """An item a line could be. ``by`` says how it matched; ``offer_id`` is the
+    invoice's supplier's offer of it, when it has one."""
+
+    item_id: UUID
+    offer_id: UUID | None
+    by: Literal["sku", "mpn", "name", "colour"]
+
+
+class Adoptable(BaseModel):
+    """A lot, a unit or a spool a line could take instead of new stock. ``costed``: its
+    cost is known. ``invoice_line_id``: the line a spool was costed by, which the confirm
+    refuses."""
+
+    unit_id: UUID | None
+    lot_id: UUID | None
+    item_id: UUID | None
+    spool_id: UUID | None
+    costed: bool
+    archived: bool
+    invoice_line_id: UUID | None
+
+
+class InventoryLineCandidates(BaseModel):
+    position: int
+    items: list[ItemMatch]
+    adopt: list[Adoptable]
+
+
+class CandidateList(BaseModel):
+    candidates: list[InventoryLineCandidates]

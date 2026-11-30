@@ -1,61 +1,51 @@
 """`/api/v1/filament` purchasing (#6266, epic #6260): suppliers, their products, price
-points, the price sheet and a type's price history, over `filament/suppliers.py`, and
-invoice drafts, over `filament/invoices.py`, and the shopping list, over
-`filament/shopping.py`. Money is a `Decimal` and goes over the wire as a string."""
+points, the price sheet, a type's price history, invoice drafts and their confirm, and the
+shopping list.
 
-from __future__ import annotations
+Since K3 (#9006, layer 5) scadbuddy-core owns the suppliers, offers, price points and
+invoices for every item (`api/inventory_purchasing.py` is the generic contract). These
+routes keep the filament contract (`filament/purchasing_models.py`) for one release: each
+parses its request, reads Go's CRUD route or starts Go's activity on the queue `inventory`
+(`inventory/core_client.py`), and answers Go's JSON mapped to the filament models
+(`filament/purchasing_projection.py`), or 202 `OperationAccepted` when a write takes longer
+than 15 s. Go's problems pass through with their codes. A write takes an `Idempotency-Key`:
+the same key again answers the first write. The file upload stays here (the blob API,
+R-K3-9) and Go records its key. The shopping list is still this process's
+(`filament/shopping.py`) until K3 layer 7. Money is a `Decimal` and goes over the wire as a
+string.
+
+No ``from __future__ import annotations``: FastAPI reads the dependency annotations at
+runtime (``api/components.py``).
+"""
 
 import asyncio
+from collections.abc import Callable, Mapping
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
 from scadbuddy.api import media as media_api
 from scadbuddy.api.attachment_serving import INERT, NOSNIFF
 from scadbuddy.api.deps import PathsDep, StateDep
-from scadbuddy.api.filament import actor, nudge_after_write
-from scadbuddy.auth.component import CallerDep
+from scadbuddy.api.filament import nudge_after_write
+from scadbuddy.api.inventory import IdempotencyKey, write_codes
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import purchasing_models as pm
+from scadbuddy.filament import purchasing_projection as proj
 from scadbuddy.filament.colour_codes import ColourCode, ColourTableMissingError, colour_codes
 from scadbuddy.filament.component import FilamentDep
-from scadbuddy.filament.invoice_money import InvoiceMathError, MixedLineTaxError
-from scadbuddy.filament.invoices import (
-    DuplicateInvoiceError,
-    ImportRunChangedError,
-    InvoiceConfirmedError,
-    InvoiceCurrencyError,
-    InvoiceLineError,
-    InvoiceNoLinesError,
-    InvoiceNotReconciledError,
-    InvoiceRefError,
-    InvoiceSupplierArchivedError,
-)
-from scadbuddy.filament.profile_fetch import start_profile_fetches
 from scadbuddy.filament.shopping import ShoppingRefError
-from scadbuddy.filament.suppliers import (
-    PriceFromInvoiceError,
-    ProductExistsError,
-    ProductRefError,
-    SupplierExistsError,
-)
+from scadbuddy.inventory.component import InventoryComponent, InventoryDep
+from scadbuddy.inventory.core_client import Done, operation_key
+from scadbuddy.inventory.problems import problem
+from scadbuddy.operations.store import OperationAccepted
 from scadbuddy.orders import attachments
+from scadbuddy.orders.actor import current_actor
 
 router = APIRouter(prefix="/filament", tags=["filament"], dependencies=[Depends(nudge_after_write)])
-
-
-def _no_supplier(supplier_id: UUID) -> ApiError:
-    return ApiError(status.HTTP_404_NOT_FOUND, f"no supplier {supplier_id}")
-
-
-def _no_product(product_id: UUID) -> ApiError:
-    return ApiError(status.HTTP_404_NOT_FOUND, f"no supplier product {product_id}")
-
-
-def _no_invoice(invoice_id: UUID) -> ApiError:
-    return ApiError(status.HTTP_404_NOT_FOUND, f"no invoice {invoice_id}")
 
 
 def _no_item(item_id: UUID) -> ApiError:
@@ -66,8 +56,44 @@ def _unprocessable(exc: ValueError) -> ApiError:
     return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
 
 
-def _conflict(exc: ValueError) -> ApiError:
-    return ApiError(status.HTTP_409_CONFLICT, str(exc))
+def _scoped(key: str | None, step: str) -> str | None:
+    """The key of a second write one request makes: its own, so Go's ledger keeps both."""
+    return None if key is None else f"{key}:{step}"
+
+
+async def _go(
+    inventory: InventoryComponent,
+    name: str,
+    *,
+    key: str | None,
+    subject: str,
+    params: Mapping[str, str] | None = None,
+    body: Mapping[str, Any] | None = None,
+) -> Done | JSONResponse:
+    """Go's `inventory.{name}`: its answer, or the 202 to answer as it is."""
+    by = current_actor()
+    answer = await inventory.core.write(
+        name, key=operation_key(by, key), by=by, subject=subject, params=params, body=body
+    )
+    if isinstance(answer, OperationAccepted):
+        return JSONResponse(answer.model_dump(mode="json"), status_code=status.HTTP_202_ACCEPTED)
+    return answer
+
+
+def _shown(done: Done | JSONResponse, project: Callable[[Any], BaseModel]) -> Response:
+    if isinstance(done, JSONResponse):
+        return done
+    return JSONResponse(project(done.body).model_dump(mode="json"), status_code=done.status)
+
+
+def _none(done: Done | JSONResponse) -> Response:
+    """A delete's answer: 204, or the 202."""
+    if isinstance(done, JSONResponse):
+        return done
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# -- suppliers ----------------------------------------------------------------------------
 
 
 @router.get(
@@ -75,14 +101,15 @@ def _conflict(exc: ValueError) -> ApiError:
     response_model=list[pm.Supplier],
     summary="List suppliers",
     description=(
-        "The suppliers by name, each with its `product_count` (unarchived products). "
-        "Archived suppliers only with `include_archived`."
+        "The suppliers by name, each with its `product_count` (unarchived offers of every "
+        "item). Archived suppliers only with `include_archived`."
     ),
 )
 async def list_suppliers(
-    filament: FilamentDep, include_archived: bool = False
+    inventory: InventoryDep, include_archived: bool = False
 ) -> list[pm.Supplier]:
-    return await asyncio.to_thread(filament.suppliers.list, include_archived=include_archived)
+    found = await inventory.core.read("/suppliers", params={"archived": include_archived})
+    return [pm.Supplier.model_validate(s) for s in found["suppliers"]]
 
 
 @router.post(
@@ -91,16 +118,24 @@ async def list_suppliers(
     status_code=status.HTTP_201_CREATED,
     summary="Add a supplier",
     description=(
-        "A shop a person buys filament from: a `name`, and optionally a `website` (`http` or "
-        "`https` only), a `customer_number` and a `note`. 409 when an unarchived supplier "
-        "has the name, 422 for a bad field or a website that is not an http(s) URL."
+        "A shop a person buys from: a `name`, and optionally a `website` (`http` or "
+        "`https` only), a `customer_number` and a `note`. 409 `supplier_exists` when an "
+        "unarchived supplier has the name, 422 for a bad field or a website that is not an "
+        "http(s) URL."
     ),
+    responses=write_codes((409, "`supplier_exists`")),
 )
-async def create_supplier(filament: FilamentDep, body: pm.SupplierCreate) -> pm.Supplier:
-    try:
-        return await asyncio.to_thread(filament.suppliers.create, body)
-    except SupplierExistsError as exc:
-        raise _conflict(exc) from None
+async def create_supplier(
+    inventory: InventoryDep, body: pm.SupplierCreate, idempotency_key: IdempotencyKey = None
+) -> Response:
+    done = await _go(
+        inventory,
+        "SupplierCreate",
+        key=idempotency_key,
+        subject="supplier",
+        body=body.model_dump(mode="json", exclude_unset=True),
+    )
+    return _shown(done, pm.Supplier.model_validate)
 
 
 @router.get(
@@ -116,21 +151,19 @@ async def create_supplier(filament: FilamentDep, body: pm.SupplierCreate) -> pm.
         "`allocated_cost`, a decimal string). Most consumed first, then by name."
     ),
 )
-async def supplier_stats(filament: FilamentDep) -> list[pm.SupplierStats]:
-    return await asyncio.to_thread(filament.suppliers.stats)
+async def supplier_stats(inventory: InventoryDep) -> list[pm.SupplierStats]:
+    found = await inventory.core.read("/suppliers/stats")
+    return [proj.stats(row) for row in found["stats"]]
 
 
 @router.get(
     "/suppliers/{supplier_id}",
     response_model=pm.Supplier,
     summary="Read a supplier",
-    description="One supplier (archived too). 404 for none.",
+    description="One supplier (archived too). 404 `supplier_not_found` for none.",
 )
-async def get_supplier(filament: FilamentDep, supplier_id: UUID) -> pm.Supplier:
-    found = await asyncio.to_thread(filament.suppliers.get, supplier_id)
-    if found is None:
-        raise _no_supplier(supplier_id)
-    return found
+async def get_supplier(inventory: InventoryDep, supplier_id: UUID) -> pm.Supplier:
+    return pm.Supplier.model_validate(await inventory.core.read(f"/suppliers/{supplier_id}"))
 
 
 @router.patch(
@@ -139,20 +172,30 @@ async def get_supplier(filament: FilamentDep, supplier_id: UUID) -> pm.Supplier:
     summary="Change a supplier",
     description=(
         "Only the fields sent change; `null` clears a nullable one. `archived: true` takes "
-        "the supplier off the lists and frees its name, `false` puts it back. 404 for no "
-        "such supplier, 409 when another unarchived supplier has the name, 422 for a bad field."
+        "the supplier off the lists and frees its name, `false` puts it back. 404 "
+        "`supplier_not_found`, 409 `supplier_exists` when another unarchived supplier has "
+        "the name, 422 for a bad field."
     ),
+    responses=write_codes((404, "`supplier_not_found`"), (409, "`supplier_exists`")),
 )
 async def patch_supplier(
-    filament: FilamentDep, supplier_id: UUID, body: pm.SupplierPatch
-) -> pm.Supplier:
-    try:
-        changed = await asyncio.to_thread(filament.suppliers.update, supplier_id, body)
-    except SupplierExistsError as exc:
-        raise _conflict(exc) from None
-    if changed is None:
-        raise _no_supplier(supplier_id)
-    return changed
+    inventory: InventoryDep,
+    supplier_id: UUID,
+    body: pm.SupplierPatch,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await _go(
+        inventory,
+        "SupplierUpdate",
+        key=idempotency_key,
+        subject=f"supplier:{supplier_id}",
+        params={"supplier_id": str(supplier_id)},
+        body=body.model_dump(mode="json", exclude_unset=True),
+    )
+    return _shown(done, pm.Supplier.model_validate)
+
+
+# -- products and price points ------------------------------------------------------------
 
 
 @router.get(
@@ -160,19 +203,17 @@ async def patch_supplier(
     response_model=list[pm.SupplierProduct],
     summary="List a supplier's products",
     description=(
-        "The supplier's products by SKU, each with its `newest_price`. Archived products "
-        "only with `include_archived`. 404 for no such supplier."
+        "The supplier's offers of filament items, by SKU, each with its `newest_price`. "
+        "Archived products only with `include_archived`. 404 `supplier_not_found`."
     ),
 )
 async def list_products(
-    filament: FilamentDep, supplier_id: UUID, include_archived: bool = False
+    inventory: InventoryDep, supplier_id: UUID, include_archived: bool = False
 ) -> list[pm.SupplierProduct]:
-    found = await asyncio.to_thread(
-        filament.suppliers.products, supplier_id, include_archived=include_archived
+    found = await inventory.core.read(
+        f"/suppliers/{supplier_id}/offers", params={"archived": include_archived}
     )
-    if found is None:
-        raise _no_supplier(supplier_id)
-    return found
+    return [proj.product(o) for o in found["offers"] if proj.is_product(o)]
 
 
 @router.post(
@@ -182,23 +223,30 @@ async def list_products(
     summary="Add a supplier product",
     description=(
         "One SKU of the supplier for one spool type (`type_id`); `pack_size` is how many "
-        "spools one SKU holds. 404 for no such supplier, 409 when the supplier has an "
-        "unarchived product with the SKU, 422 for a bad field, a type that does not exist "
-        "or a product URL that is not an http(s) URL."
+        "spools one SKU holds. 404 `supplier_not_found` or `item_not_found` (the type), "
+        "409 `offer_exists` when the supplier has an unarchived product of the type with "
+        "the SKU, or `supplier_archived`, 422 for a bad field or a product URL that is not "
+        "an http(s) URL."
+    ),
+    responses=write_codes(
+        (404, "`supplier_not_found` or `item_not_found`"),
+        (409, "`offer_exists` or `supplier_archived`"),
     ),
 )
 async def create_product(
-    filament: FilamentDep, supplier_id: UUID, body: pm.ProductCreate
-) -> pm.SupplierProduct:
-    try:
-        made = await asyncio.to_thread(filament.suppliers.add_product, supplier_id, body)
-    except ProductExistsError as exc:
-        raise _conflict(exc) from None
-    except ProductRefError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
-    if made is None:
-        raise _no_supplier(supplier_id)
-    return made
+    inventory: InventoryDep,
+    supplier_id: UUID,
+    body: pm.ProductCreate,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await _go(
+        inventory,
+        "OfferCreate",
+        key=idempotency_key,
+        subject=f"supplier:{supplier_id}",
+        body=proj.offer_input(supplier_id, body),
+    )
+    return _shown(done, proj.product)
 
 
 @router.get(
@@ -206,17 +254,23 @@ async def create_product(
     response_model=list[pm.PriceSheetRow],
     summary="Read a supplier's price sheet",
     description=(
-        "One row per unarchived product, by type code: the product, its type, its newest "
-        "and previous price points, and `change_pct`, the change of the price per kg from "
-        "the previous point to the newest, in percent to one decimal (`null` without two points). "
-        "404 for no such supplier."
+        "One row per unarchived filament product, by type code: the product, its type, its "
+        "newest and previous price points, and `change_pct`, the change of the price per kg "
+        "from the previous point to the newest, in percent to one decimal (`null` without "
+        "two points). 404 `supplier_not_found`."
     ),
 )
-async def price_sheet(filament: FilamentDep, supplier_id: UUID) -> list[pm.PriceSheetRow]:
-    sheet = await asyncio.to_thread(filament.suppliers.price_sheet, supplier_id)
-    if sheet is None:
-        raise _no_supplier(supplier_id)
-    return sheet
+async def price_sheet(inventory: InventoryDep, supplier_id: UUID) -> list[pm.PriceSheetRow]:
+    found = await inventory.core.read(f"/suppliers/{supplier_id}/price-sheet")
+    return [proj.sheet_row(row) for row in found["rows"] if row["type_code"] is not None]
+
+
+def _offer_item_fixed(product_id: UUID) -> ApiError:
+    return problem(
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "offer_item_fixed",
+        f"supplier product {product_id} keeps its type: archive it and add another",
+    )
 
 
 @router.patch(
@@ -225,23 +279,55 @@ async def price_sheet(filament: FilamentDep, supplier_id: UUID) -> list[pm.Price
     summary="Change a supplier product",
     description=(
         "Only the fields sent change; `null` clears a nullable one. `archived: true` takes "
-        "the product off the lists and frees its SKU, `false` puts it back. 404 for no such "
-        "product, 409 when the supplier has another unarchived product with the SKU, 422 "
-        "for a bad field or a type that does not exist."
+        "the product off the lists and frees its SKU, `false` puts it back. A product keeps "
+        "its type: another `type_id` is 422 `offer_item_fixed`. 404 `offer_not_found`, 409 "
+        "`offer_exists` when the supplier has another unarchived product of the type with "
+        "the SKU, 422 for a bad field."
+    ),
+    responses=write_codes(
+        (404, "`offer_not_found`"),
+        (409, "`offer_exists` or `supplier_archived`"),
+        (422, "`offer_item_fixed`"),
     ),
 )
 async def patch_product(
-    filament: FilamentDep, product_id: UUID, body: pm.ProductPatch
-) -> pm.SupplierProduct:
-    try:
-        changed = await asyncio.to_thread(filament.suppliers.update_product, product_id, body)
-    except ProductExistsError as exc:
-        raise _conflict(exc) from None
-    except ProductRefError as exc:
-        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from None
-    if changed is None:
-        raise _no_product(product_id)
-    return changed
+    inventory: InventoryDep,
+    product_id: UUID,
+    body: pm.ProductPatch,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    params = {"offer_id": str(product_id)}
+    subject = f"offer:{product_id}"
+    if "type_id" in body.model_fields_set:
+        offer = await inventory.core.read(f"/offers/{product_id}")
+        if offer.get("type_id") != str(body.type_id):
+            raise _offer_item_fixed(product_id)
+    done: Done | JSONResponse | None = None
+    patch = proj.offer_patch(body)
+    if patch:
+        done = await _go(
+            inventory,
+            "OfferUpdate",
+            key=idempotency_key,
+            subject=subject,
+            params=params,
+            body=patch,
+        )
+        if isinstance(done, JSONResponse):
+            return done
+    if body.archived is not None:
+        done = await _go(
+            inventory,
+            "OfferArchive" if body.archived else "OfferRestore",
+            key=_scoped(idempotency_key, "archive") if patch else idempotency_key,
+            subject=subject,
+            params=params,
+        )
+    if done is None:
+        return JSONResponse(
+            proj.product(await inventory.core.read(f"/offers/{product_id}")).model_dump(mode="json")
+        )
+    return _shown(done, proj.product)
 
 
 @router.get(
@@ -250,13 +336,12 @@ async def patch_product(
     summary="List a product's price points",
     description=(
         "Newest `on_date` first. `price` is per pack with tax; `price_per_kg` is derived "
-        "from the pack size and the type's label weight. 404 for no such product."
+        "from the pack size and the type's label weight. 404 `offer_not_found`."
     ),
 )
-async def list_prices(filament: FilamentDep, product_id: UUID) -> list[pm.PricePoint]:
-    if await asyncio.to_thread(filament.suppliers.product, product_id) is None:
-        raise _no_product(product_id)
-    return await asyncio.to_thread(filament.suppliers.prices, product_id)
+async def list_prices(inventory: InventoryDep, product_id: UUID) -> list[pm.PricePoint]:
+    found = await inventory.core.read(f"/offers/{product_id}/prices")
+    return [proj.price(p) for p in found["prices"]]
 
 
 @router.post(
@@ -268,16 +353,25 @@ async def list_prices(filament: FilamentDep, product_id: UUID) -> list[pm.PriceP
         "A price per pack, with tax, as a decimal string. `currency` defaults to the shop's "
         "(`orders_currency`) and `on_date` to today (UTC). The point's source is `manual`. "
         "An archived product still takes a price, and a currency other than the shop's is "
-        "kept as sent (Decision 6). 404 for no such product, 422 for a bad field."
+        "kept as sent (Decision 6). 404 `offer_not_found`, 422 for a bad field."
     ),
+    responses=write_codes((404, "`offer_not_found`")),
 )
 async def add_price(
-    filament: FilamentDep, product_id: UUID, body: pm.PricePointCreate
-) -> pm.PricePoint:
-    made = await asyncio.to_thread(filament.suppliers.add_price, product_id, body)
-    if made is None:
-        raise _no_product(product_id)
-    return made
+    inventory: InventoryDep,
+    product_id: UUID,
+    body: pm.PricePointCreate,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await _go(
+        inventory,
+        "PriceAdd",
+        key=idempotency_key,
+        subject=f"offer:{product_id}",
+        params={"offer_id": str(product_id)},
+        body=body.model_dump(mode="json", exclude_unset=True),
+    )
+    return _shown(done, proj.price)
 
 
 @router.delete(
@@ -285,18 +379,22 @@ async def add_price(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete a manual price point",
     description=(
-        "Only a point of source `manual`. 404 for no such point, 409 for one an invoice made "
-        "(it goes with its invoice)."
+        "Only a point of source `manual`. 404 `price_not_found`, 409 `price_from_invoice` "
+        "for one an invoice made (it goes with its invoice)."
     ),
+    responses=write_codes((404, "`price_not_found`"), (409, "`price_from_invoice`")),
 )
-async def delete_price(filament: FilamentDep, price_id: UUID) -> Response:
-    try:
-        gone = await asyncio.to_thread(filament.suppliers.delete_price, price_id)
-    except PriceFromInvoiceError as exc:
-        raise _conflict(exc) from None
-    if not gone:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"no price point {price_id}")
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+async def delete_price(
+    inventory: InventoryDep, price_id: UUID, idempotency_key: IdempotencyKey = None
+) -> Response:
+    done = await _go(
+        inventory,
+        "PriceDelete",
+        key=idempotency_key,
+        subject=f"price:{price_id}",
+        params={"price_id": str(price_id)},
+    )
+    return _none(done)
 
 
 @router.get(
@@ -309,27 +407,38 @@ async def delete_price(filament: FilamentDep, price_id: UUID) -> Response:
         "`product_archived` and `supplier_archived` mark them. 404 for no such type."
     ),
 )
-async def type_prices(filament: FilamentDep, type_id: UUID) -> list[pm.TypePricePoint]:
+async def type_prices(
+    filament: FilamentDep, inventory: InventoryDep, type_id: UUID
+) -> list[pm.TypePricePoint]:
     if await asyncio.to_thread(filament.types.get, type_id) is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no spool type {type_id}")
-    return await asyncio.to_thread(filament.suppliers.type_prices, type_id)
+    # A spool type's item has the type's id (the K3 migration's step 2).
+    found = await inventory.core.read(f"/items/{type_id}/prices")
+    return [proj.type_price(p) for p in found["prices"]]
 
 
 # -- invoices ---------------------------------------------------------------------------
 
-_INVOICE_ERRORS = (InvoiceRefError, MixedLineTaxError, InvoiceMathError)
+_INVOICE_REFUSALS = (
+    422,
+    "`bad_invoice_ref` (a missing or archived supplier, a missing type or product), "
+    "`invoice_out_of_range`, `mixed_line_tax`, `invoice_math` or `bad_proposed_item`",
+)
 
 
-def _invoice_error(exc: ValueError) -> ApiError:
-    """The problem for what an invoice write refuses: a duplicate number carries the first
-    invoice's id as `existing_invoice_id`; a confirmed one is 409; the rest 422."""
-    if isinstance(exc, DuplicateInvoiceError):
-        return ApiError(
-            status.HTTP_409_CONFLICT, str(exc), existing_invoice_id=str(exc.existing_id)
-        )
-    if isinstance(exc, InvoiceConfirmedError | ImportRunChangedError):
-        return _conflict(exc)
-    return _unprocessable(exc)
+def _spools(filament: FilamentDep) -> proj.Spools:
+    return proj.Spools(filament.spools.pool)
+
+
+async def _detail(filament: FilamentDep, body: Any) -> pm.InvoiceDetail:
+    return await asyncio.to_thread(_spools(filament).detail, body)
+
+
+async def _shown_detail(filament: FilamentDep, done: Done | JSONResponse) -> Response:
+    if isinstance(done, JSONResponse):
+        return done
+    shown = await _detail(filament, done.body)
+    return JSONResponse(shown.model_dump(mode="json"), status_code=done.status)
 
 
 @router.get(
@@ -344,37 +453,50 @@ def _invoice_error(exc: ValueError) -> ApiError:
     ),
 )
 async def list_invoices(
-    filament: FilamentDep, supplier_id: UUID | None = None, status: pm.InvoiceStatus | None = None
+    inventory: InventoryDep,
+    supplier_id: UUID | None = None,
+    status: pm.InvoiceStatus | None = None,
 ) -> list[pm.Invoice]:
-    return await asyncio.to_thread(filament.invoices.list, supplier_id=supplier_id, status=status)
+    found = await inventory.core.read(
+        "/invoices", params={"supplier_id": supplier_id, "status": status}
+    )
+    return [pm.Invoice.model_validate(i) for i in found["invoices"]]
 
 
 @router.post(
     "/invoices",
     response_model=pm.InvoiceDetail,
     status_code=status.HTTP_201_CREATED,
-    responses={409: {"model": pm.InvoiceConflict}},
+    responses={
+        409: {"model": pm.InvoiceConflict},
+        **write_codes((409, "`invoice_exists`, with `existing_invoice_id`"), _INVOICE_REFUSALS),
+    },
     summary="Add an invoice draft",
     description=(
         "A draft from the header and optionally its `lines`. Tax and shipping are spread over "
         "the lines on every write: all lines give a `line_tax`, or none does and the invoice "
         "`tax` is spread by subtotal. A repeated `import_run_id` answers 200 with the first "
-        "invoice and applies nothing. 409 when the supplier has an invoice with the number "
-        "(the body's `existing_invoice_id` is that invoice), 422 for a missing or archived "
-        "supplier, a missing type or product, a mixed line tax, a line whose spool list is "
-        "longer than its quantity or whose total is out of range, or a bad field."
+        "invoice and applies nothing. 409 `invoice_exists` when the supplier has an invoice "
+        "with the number (the body's `existing_invoice_id` is that invoice), 422 for a "
+        "missing or archived supplier, a missing type or product, a mixed line tax, a line "
+        "whose spool list is longer than its quantity or whose total is out of range, or a "
+        "bad field."
     ),
 )
 async def create_invoice(
-    filament: FilamentDep, caller: CallerDep, body: pm.InvoiceCreate, response: Response
-) -> pm.InvoiceDetail:
-    try:
-        made, new = await asyncio.to_thread(filament.invoices.create, body, actor=actor(caller))
-    except (DuplicateInvoiceError, *_INVOICE_ERRORS) as exc:
-        raise _invoice_error(exc) from None
-    if not new:
-        response.status_code = status.HTTP_200_OK
-    return made
+    filament: FilamentDep,
+    inventory: InventoryDep,
+    body: pm.InvoiceCreate,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await _go(
+        inventory,
+        "InvoiceCreate",
+        key=idempotency_key,
+        subject=f"supplier:{body.supplier_id}",
+        body=proj.invoice_input(body),
+    )
+    return await _shown_detail(filament, done)
 
 
 @router.get(
@@ -382,14 +504,14 @@ async def create_invoice(
     response_model=pm.InvoiceDetail,
     summary="Read an invoice",
     description=(
-        "The invoice with its lines, their costs and the spools made from them. 404 for none."
+        "The invoice with its lines, their costs and the spools made from them. 404 "
+        "`invoice_not_found`."
     ),
 )
-async def get_invoice(filament: FilamentDep, invoice_id: UUID) -> pm.InvoiceDetail:
-    found = await asyncio.to_thread(filament.invoices.get, invoice_id)
-    if found is None:
-        raise _no_invoice(invoice_id)
-    return found
+async def get_invoice(
+    filament: FilamentDep, inventory: InventoryDep, invoice_id: UUID
+) -> pm.InvoiceDetail:
+    return await _detail(filament, await inventory.core.read(f"/invoices/{invoice_id}"))
 
 
 @router.get(
@@ -404,14 +526,15 @@ async def get_invoice(filament: FilamentDep, invoice_id: UUID) -> pm.InvoiceDeta
         "`invoice_line_id` may be filled, and the line's cost replaces its own; one with an "
         "`invoice_line_id` is refused at confirm. Archived (used-up) spools are listed too, "
         "with `archived` true: a spent spool was still bought. A line with neither type has "
-        "none. 404 for no such invoice."
+        "none. 404 `invoice_not_found`."
     ),
 )
-async def invoice_candidates(filament: FilamentDep, invoice_id: UUID) -> list[pm.LineCandidates]:
-    found = await asyncio.to_thread(filament.invoices.candidates, invoice_id)
-    if found is None:
-        raise _no_invoice(invoice_id)
-    return found
+async def invoice_candidates(
+    filament: FilamentDep, inventory: InventoryDep, invoice_id: UUID
+) -> list[pm.LineCandidates]:
+    found = await inventory.core.read(f"/invoices/{invoice_id}/candidates")
+    spools = await asyncio.to_thread(filament.spools.list, include_archived=True)
+    return proj.candidates(found, {s.id: s for s in spools})
 
 
 @router.get(
@@ -439,34 +562,43 @@ async def bambu_colour_code(state: StateDep, code: str) -> ColourCode:
 @router.patch(
     "/invoices/{invoice_id}",
     response_model=pm.InvoiceDetail,
-    responses={409: {"model": pm.InvoiceConflict}},
+    responses={
+        409: {"model": pm.InvoiceConflict},
+        **write_codes(
+            (404, "`invoice_not_found`"),
+            (409, "`invoice_exists`, `invoice_confirmed` or `import_run_changed`"),
+            _INVOICE_REFUSALS,
+        ),
+    },
     summary="Change an invoice",
     description=(
         "Only the fields sent change; the lines' tax and cost are worked out again. A "
-        "confirmed invoice accepts only `note` (409 otherwise). `import_run_id` is the "
-        "assistant session that imports the invoice; `if_import_run_id` makes the write "
-        "apply only while the invoice's `import_run_id` is that value (`null` for none), "
-        "else 409. A draft's `supplier_id` moves "
-        "it to another unarchived supplier (its lines drop their supplier product). 404 for "
-        "no such invoice, 409 for a number the supplier has (with `existing_invoice_id`), 422 "
-        "for a bad field, a missing or archived supplier or a tax that cannot be spread."
+        "confirmed invoice accepts only `note` (409 `invoice_confirmed` otherwise). "
+        "`import_run_id` is the assistant session that imports the invoice; "
+        "`if_import_run_id` makes the write apply only while the invoice's `import_run_id` "
+        "is that value (`null` for none), else 409 `import_run_changed`. A draft's "
+        "`supplier_id` moves it to another unarchived supplier (its lines drop their "
+        "supplier product). 404 `invoice_not_found`, 409 `invoice_exists` for a number the "
+        "supplier has (with `existing_invoice_id`), 422 for a bad field, a missing or "
+        "archived supplier or a tax that cannot be spread."
     ),
 )
 async def patch_invoice(
-    filament: FilamentDep, invoice_id: UUID, body: pm.InvoicePatch
-) -> pm.InvoiceDetail:
-    try:
-        changed = await asyncio.to_thread(filament.invoices.update, invoice_id, body)
-    except (
-        DuplicateInvoiceError,
-        InvoiceConfirmedError,
-        ImportRunChangedError,
-        *_INVOICE_ERRORS,
-    ) as exc:
-        raise _invoice_error(exc) from None
-    if changed is None:
-        raise _no_invoice(invoice_id)
-    return changed
+    filament: FilamentDep,
+    inventory: InventoryDep,
+    invoice_id: UUID,
+    body: pm.InvoicePatch,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await _go(
+        inventory,
+        "InvoiceUpdate",
+        key=idempotency_key,
+        subject=f"invoice:{invoice_id}",
+        params={"invoice_id": str(invoice_id)},
+        body=body.model_dump(mode="json", exclude_unset=True),
+    )
+    return await _shown_detail(filament, done)
 
 
 @router.put(
@@ -474,21 +606,30 @@ async def patch_invoice(
     response_model=pm.InvoiceDetail,
     summary="Replace a draft's lines",
     description=(
-        "The whole list of lines, in order. Tax and shipping are worked out again. 404 for no "
-        "such invoice, 409 for a confirmed one, 422 for a mixed line tax, a missing type or "
-        "product, or a bad field."
+        "The whole list of lines, in order. Tax and shipping are worked out again. 404 "
+        "`invoice_not_found`, 409 `invoice_confirmed`, 422 for a mixed line tax, a missing "
+        "type or product, or a bad field."
+    ),
+    responses=write_codes(
+        (404, "`invoice_not_found`"), (409, "`invoice_confirmed`"), _INVOICE_REFUSALS
     ),
 )
 async def put_invoice_lines(
-    filament: FilamentDep, invoice_id: UUID, body: list[pm.InvoiceLineIn]
-) -> pm.InvoiceDetail:
-    try:
-        changed = await asyncio.to_thread(filament.invoices.replace_lines, invoice_id, body)
-    except (InvoiceConfirmedError, *_INVOICE_ERRORS) as exc:
-        raise _invoice_error(exc) from None
-    if changed is None:
-        raise _no_invoice(invoice_id)
-    return changed
+    filament: FilamentDep,
+    inventory: InventoryDep,
+    invoice_id: UUID,
+    body: list[pm.InvoiceLineIn],
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await _go(
+        inventory,
+        "InvoiceLinesReplace",
+        key=idempotency_key,
+        subject=f"invoice:{invoice_id}",
+        params={"invoice_id": str(invoice_id)},
+        body={"lines": [proj.line_input(line) for line in body]},
+    )
+    return await _shown_detail(filament, done)
 
 
 @router.delete(
@@ -496,62 +637,22 @@ async def put_invoice_lines(
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Delete an invoice draft",
     description=(
-        "A draft only; its file's hold is released. 404 for no such invoice, 409 for a "
-        "confirmed one (archive its spools instead)."
+        "A draft only; its file's hold is released. 404 `invoice_not_found`, 409 "
+        "`invoice_confirmed` (archive its spools instead)."
     ),
+    responses=write_codes((404, "`invoice_not_found`"), (409, "`invoice_confirmed`")),
 )
-async def delete_invoice(filament: FilamentDep, invoice_id: UUID) -> Response:
-    try:
-        gone = await asyncio.to_thread(filament.invoices.delete, invoice_id)
-    except InvoiceConfirmedError as exc:
-        raise _conflict(exc) from None
-    if not gone:
-        raise _no_invoice(invoice_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-@router.post(
-    "/invoices/{invoice_id}/confirm",
-    response_model=pm.InvoiceDetail,
-    summary="Confirm an invoice",
-    description=(
-        "Turns a draft into spools in one transaction: new spool types for lines that propose "
-        "one, supplier products by SKU, each line's `quantity` spools (or fewer new ones when "
-        "the line fills the spools in `update_spool_ids`) with a `cost_per_kg` from the line's "
-        "allocated cost, and one price point per line. A filled spool that has its own cost and "
-        "no invoice line takes the line's cost instead, with one `edited` event by the caller "
-        "that records the old and new `cost_per_kg`. An archived spool takes its cost and "
-        "invoice line only, and stays archived. A spool on another invoice line or of another "
-        "type is refused. Confirming a confirmed invoice answers "
-        "200 with it and makes nothing more. 404 for no such invoice. 409, with nothing "
-        "written, for an invoice with no lines, one of an archived supplier, one not in the "
-        "shop's currency, one whose total is more than 0.05 from its lines plus shipping, or a "
-        "line that cannot be confirmed (the message names the line). After the commit it "
-        "starts a 3DFP preset fetch for each new type that has a `tdfp_id` (`POST "
-        "/filament/types/{type_id}/profile-fetch`); a fetch that cannot start never "
-        "fails the confirm."
-    ),
-)
-async def confirm_invoice(
-    state: StateDep, filament: FilamentDep, caller: CallerDep, invoice_id: UUID
-) -> pm.InvoiceDetail:
-    who = actor(caller)
-    try:
-        done = await asyncio.to_thread(filament.invoices.confirm, invoice_id, actor=who)
-    except (
-        InvoiceNoLinesError,
-        InvoiceCurrencyError,
-        InvoiceSupplierArchivedError,
-        InvoiceNotReconciledError,
-        InvoiceLineError,
-    ) as exc:
-        raise _conflict(exc) from None
-    if done is None:
-        raise _no_invoice(invoice_id)
-    invoice, _, made = done
-    # After the commit; a failure to start is logged, never the confirm's (Decision 12).
-    await start_profile_fetches(state, made, actor=who)
-    return invoice
+async def delete_invoice(
+    inventory: InventoryDep, invoice_id: UUID, idempotency_key: IdempotencyKey = None
+) -> Response:
+    done = await _go(
+        inventory,
+        "InvoiceDelete",
+        key=idempotency_key,
+        subject=f"invoice:{invoice_id}",
+        params={"invoice_id": str(invoice_id)},
+    )
+    return _none(done)
 
 
 # -- an invoice's file ------------------------------------------------------------------
@@ -559,42 +660,33 @@ async def confirm_invoice(
 #: A second upload replaces the file at the same URL, so it is never `immutable` (ruling F2).
 FILE_CACHE = "private, no-cache"
 
-
-@router.post(
-    "/invoices/{invoice_id}/file",
-    response_model=pm.FileRef,
-    summary="Attach a file to an invoice",
-    description=(
-        "A PDF or a photo, as one multipart `file` part up to `media_upload_max_bytes` "
-        "(`GET /settings`). A second upload replaces the first. A confirmed invoice accepts "
-        "a file. 404 for no such invoice (before a byte is read), 422 for no file, an empty "
-        "one, or one that is not a PDF or a photo (judged by its bytes, never its name)."
-    ),
-    responses={413: {"description": "Larger than the upload limit in Settings"}},
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {
-                "multipart/form-data": {
-                    "schema": {
-                        "type": "object",
-                        "required": ["file"],
-                        "properties": {"file": {"type": "string", "format": "binary"}},
-                    }
+_FILE_UPLOAD = {
+    "requestBody": {
+        "required": True,
+        "content": {
+            "multipart/form-data": {
+                "schema": {
+                    "type": "object",
+                    "required": ["file"],
+                    "properties": {"file": {"type": "string", "format": "binary"}},
                 }
-            },
-        }
-    },
-)
-async def put_invoice_file(
+            }
+        },
+    }
+}
+
+
+async def keep_invoice_file(
     invoice_id: UUID,
     request: Request,
-    filament: FilamentDep,
-    state: StateDep,
-    paths: PathsDep,
-) -> pm.FileRef:
-    if await asyncio.to_thread(filament.invoices.get, invoice_id) is None:
-        raise _no_invoice(invoice_id)
+    inventory: InventoryComponent,
+    state: Any,
+    paths: Any,
+    idempotency_key: str | None,
+) -> Done | JSONResponse:
+    """The upload (R-K3-9): the invoice read first (404 before a byte is read), the bytes
+    checked and kept as a blob here, then Go's `inventory.InvoiceSetFile` with the key."""
+    await inventory.core.read(f"/invoices/{invoice_id}")
     received = await media_api.receive_upload(request, paths.cache)
     try:
         path = received.files.get("file")
@@ -618,12 +710,62 @@ async def put_invoice_file(
         size = received.sizes["file"]
     finally:
         received.discard()
-    made = await asyncio.to_thread(
-        filament.invoices.set_file, invoice_id, key=key, name=name, media_type=media_type, size=size
+    return await _go(
+        inventory,
+        "InvoiceSetFile",
+        key=idempotency_key,
+        subject=f"invoice:{invoice_id}",
+        params={"invoice_id": str(invoice_id)},
+        body={"key": key, "name": name, "media_type": media_type, "size": size},
     )
-    if made is None:
-        raise _no_invoice(invoice_id)
-    return made
+
+
+async def serve_invoice_file(
+    invoice_id: UUID, inventory: InventoryComponent, state: Any
+) -> FileResponse:
+    """The file Go names (`GET …/invoices/{id}/file`), from the blob store, inline."""
+    ref = await inventory.core.read(f"/invoices/{invoice_id}/file")
+    path = await attachments.blob_path(state.store.blobs, ref["key"])
+    if path is None:
+        raise ApiError(status.HTTP_404_NOT_FOUND, f"the file of invoice {invoice_id} is gone")
+    headers = {"Cache-Control": FILE_CACHE, **NOSNIFF}
+    if ref["media_type"] != "application/pdf":
+        headers |= INERT
+    return FileResponse(
+        path,
+        media_type=ref["media_type"],
+        filename=ref["name"],
+        content_disposition_type="inline",
+        headers=headers,
+    )
+
+
+@router.post(
+    "/invoices/{invoice_id}/file",
+    response_model=pm.FileRef,
+    summary="Attach a file to an invoice",
+    description=(
+        "A PDF or a photo, as one multipart `file` part up to `media_upload_max_bytes` "
+        "(`GET /settings`). A second upload replaces the first. A confirmed invoice accepts "
+        "a file. 404 `invoice_not_found` (before a byte is read), 422 for no file, an empty "
+        "one, or one that is not a PDF or a photo (judged by its bytes, never its name)."
+    ),
+    responses={
+        413: {"description": "Larger than the upload limit in Settings"},
+        **write_codes((404, "`invoice_not_found`")),
+    },
+    openapi_extra=_FILE_UPLOAD,
+)
+async def put_invoice_file(
+    invoice_id: UUID,
+    request: Request,
+    inventory: InventoryDep,
+    state: StateDep,
+    paths: PathsDep,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await keep_invoice_file(invoice_id, request, inventory, state, paths, idempotency_key)
+    return _shown(done, pm.FileRef.model_validate)
 
 
 @router.get(
@@ -633,29 +775,14 @@ async def put_invoice_file(
     summary="An invoice's file",
     description=(
         "The PDF or photo, inline, under its name. Not cached: a new upload replaces it at "
-        "this URL. 404 for no such invoice, no file, or a file the store has lost."
+        "this URL. 404 `invoice_not_found`, `invoice_file_not_found` (no file), or a file "
+        "the store has lost."
     ),
 )
 async def get_invoice_file(
-    invoice_id: UUID, filament: FilamentDep, state: StateDep
+    invoice_id: UUID, inventory: InventoryDep, state: StateDep
 ) -> FileResponse:
-    found = await asyncio.to_thread(filament.invoices.file_key, invoice_id)
-    if found is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"invoice {invoice_id} has no file")
-    key, ref = found
-    path = await attachments.blob_path(state.store.blobs, key)
-    if path is None:
-        raise ApiError(status.HTTP_404_NOT_FOUND, f"the file of invoice {invoice_id} is gone")
-    headers = {"Cache-Control": FILE_CACHE, **NOSNIFF}
-    if ref.media_type != "application/pdf":
-        headers |= INERT
-    return FileResponse(
-        path,
-        media_type=ref.media_type,
-        filename=ref.name,
-        content_disposition_type="inline",
-        headers=headers,
-    )
+    return await serve_invoice_file(invoice_id, inventory, state)
 
 
 # -- the shopping list ------------------------------------------------------------------

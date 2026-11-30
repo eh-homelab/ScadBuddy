@@ -793,22 +793,24 @@ class FilamentSpoolStore:
             line = conn.execute(
                 "SELECT i.id AS invoice_id, i.number, i.invoice_date, i.supplier_id,"
                 " sup.name AS supplier_name, l.id AS line_id, l.position AS line_position,"
-                " l.allocated_cost, l.quantity"
-                " FROM filament_spools s JOIN filament_invoice_lines l ON l.id = s.invoice_line_id"
-                " JOIN filament_invoices i ON i.id = l.invoice_id"
-                " JOIN filament_suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
+                " l.allocated_cost,"
+                # K3 (ruling 4): the price paid is spread over every unit received.
+                " coalesce(l.received_units, l.quantity * l.pack_size) AS quantity"
+                " FROM filament_spools s JOIN invoice_lines l ON l.id = s.invoice_line_id"
+                " JOIN invoices i ON i.id = l.invoice_id"
+                " JOIN suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
                 (spool_id,),
             ).fetchone()
             products = conn.execute(
-                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.product_url,"
+                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.url AS product_url,"
                 " p.pack_size, t.label_weight_g, n.price AS newest_price"
-                " FROM filament_supplier_products p"
-                " JOIN filament_suppliers sup ON sup.id = p.supplier_id"
-                " JOIN filament_spool_types t ON t.id = p.type_id"
-                " LEFT JOIN LATERAL (SELECT pp.price FROM filament_price_points pp"
-                "  WHERE pp.product_id = p.id"
+                " FROM supplier_offers p"
+                " JOIN suppliers sup ON sup.id = p.supplier_id"
+                " JOIN filament_spool_types t ON t.item_id = p.item_id"
+                " LEFT JOIN LATERAL (SELECT pp.price FROM offer_price_points pp"
+                "  WHERE pp.offer_id = p.id"
                 "  ORDER BY pp.on_date DESC, pp.created_at DESC, pp.id LIMIT 1) n ON true"
-                " WHERE p.type_id = (SELECT type_id FROM filament_spools WHERE id = %s)"
+                " WHERE t.id = (SELECT type_id FROM filament_spools WHERE id = %s)"
                 " AND p.archived_at IS NULL AND sup.archived_at IS NULL"
                 " ORDER BY upper(sup.name), upper(p.sku), p.id",
                 (spool_id,),
