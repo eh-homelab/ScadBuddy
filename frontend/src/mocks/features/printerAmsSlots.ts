@@ -148,6 +148,8 @@ export interface MockChoice {
   choice: SlotPresetChoice
   /** The models the preset names (`fits_printer`); none names none, so it fits any printer. */
   models?: string[]
+  /** The nozzle diameters the preset names; none names none, so it fits any nozzle. */
+  nozzles?: string[]
 }
 
 function choice(slicer_filament: string, name: string, preset_id: string, material: string, source: 'scadbuddy' | 'system', temps = [190, 230]): SlotPresetChoice {
@@ -169,6 +171,7 @@ const CHOICES: MockChoice[] = [
   { choice: choice('Bambu PLA Basic @BBL H2C', 'Bambu PLA Basic @BBL H2C', 'GFA00', 'PLA', 'system'), models: ['H2C'] },
   { choice: choice('Bambu PLA Matte @BBL H2C', 'Bambu PLA Matte @BBL H2C', 'GFA01', 'PLA', 'system', [190, 230]), models: ['H2C'] },
   { choice: choice('Bambu PETG Basic @BBL H2C', 'Bambu PETG Basic @BBL H2C', 'GFG00', 'PETG', 'system', [230, 260]), models: ['H2C'] },
+  { choice: choice('Bambu PLA Basic 0.2 @BBL H2C', 'Bambu PLA Basic 0.2 @BBL H2C', 'GFA00', 'PLA', 'system'), models: ['H2C'], nozzles: ['0.2'] },
   { choice: choice('Bambu PLA Basic @BBL A1', 'Bambu PLA Basic @BBL A1', 'GFA00', 'PLA', 'system'), models: ['A1'] },
 ]
 
@@ -276,6 +279,7 @@ function choicesFor(id: string, slot: SlotView, material: string | null, withSpo
   const rest = state.choices
     .filter((row) => row !== pick)
     .filter((row) => !row.models || row.models.includes(model))
+    .filter((row) => !row.nozzles || row.nozzles.includes(nozzle))
     .filter((row) => material === null || (row.choice.material ?? '').toUpperCase() === material.toUpperCase())
     .map((row) => row.choice)
   return { ...head, available: true, suggested, choices: suggested ? [suggested, ...rest] : rest }
@@ -341,7 +345,7 @@ export const handlers = [
   http.get('/api/v1/printers/:id/ams', ({ params }) => lanRefusal(String(params.id), FEATURE) ?? HttpResponse.json(view(String(params.id)))),
   http.get('/api/v1/printers/:id/trays/:ams/:tray/preset-choices', ({ params, request }) => {
     const id = String(params.id)
-    const refused = lanRefusal(id, 'AMS')
+    const refused = lanRefusal(id, FEATURE)
     if (refused) return refused
     const slot = find(id, Number(params.ams), Number(params.tray))
     if (!slot) return problem(422, `no slot ${params.ams}/${params.tray}`)

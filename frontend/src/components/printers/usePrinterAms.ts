@@ -8,7 +8,8 @@ export type AmsRead =
   | { state: 'loading' }
   | { state: 'ready'; view: AmsView }
   | { state: 'no-lan'; detail: string }
-  | { state: 'failed'; detail: string }
+  /** `view` is the last good read, if any: a card keeps its swatches beside the alert. */
+  | { state: 'failed'; detail: string; view?: AmsView }
 
 export interface PrinterAms {
   read: AmsRead
@@ -22,23 +23,29 @@ export interface PrinterAms {
  * #8948 — one printer's AMS, from its stored LAN report (`GET /printers/{id}/ams`). It reads on
  * mount, on a `printer.report` or `printer.changed` of this printer (no sooner than
  * `NOW_SIGNAL_MS` after the last read, as `usePrintersNow` does), on a `resync`, when the tab
- * shows again, and every `NOW_POLL_MS` while shown. Each read carries a generation: only the
- * newest read lands, and `wrote` raises it, so an older answer never replaces a write's view.
+ * shows again, and every `NOW_POLL_MS` while shown. Reads are numbered. An answer is dropped when
+ * its read is older than the last write or older than the last read that landed, so an older
+ * answer never replaces a write's view, and a slow read still lands when no newer one has.
+ * It answers `loading` while its state belongs to another printer.
  */
 export function usePrinterAms(printerId: string): PrinterAms {
-  const [read, setRead] = useState<AmsRead>({ state: 'loading' })
-  const generation = useRef(0)
+  const [held, setHeld] = useState<{ id: string; read: AmsRead }>({ id: printerId, read: { state: 'loading' } })
+  /** The number of the newest read started. */
+  const issued = useRef(0)
+  /** Reads numbered up to this started before the last write. */
+  const written = useRef(0)
+  /** The number of the newest read that landed. */
+  const landed = useRef(0)
+  const lastView = useRef<AmsView | undefined>(undefined)
   const readNow = useRef<() => void>(() => undefined)
   const signalled = useRef<() => void>(() => undefined)
 
-  // A `resync` follows a dropped socket: read at once. Another kind, or another printer's
-  // event, is no news here.
+  // A `resync` (the subscription confirmed, or the socket back) counts as news, and waits out
+  // the throttle like a report. Another kind, or another printer's event, is no news here.
   useSubscription('printers', (signal) => {
-    if (signal === 'resync') {
-      readNow.current()
-    } else if (
-      (signal.kind === 'printer.report' || signal.kind === 'printer.changed') &&
-      signal.data.printer_id === printerId
+    if (
+      signal === 'resync' ||
+      ((signal.kind === 'printer.report' || signal.kind === 'printer.changed') && signal.data.printer_id === printerId)
     ) {
       signalled.current()
     }
@@ -46,28 +53,32 @@ export function usePrinterAms(printerId: string): PrinterAms {
 
   useEffect(() => {
     let live = true
+    lastView.current = undefined
     /** When the last read started, whatever started it: a signal waits `NOW_SIGNAL_MS` from it. */
     let lastRead = -Infinity
     const readOnce = () => {
       if (document.hidden) return
       lastRead = Date.now()
-      const mine = ++generation.current
-      const current = () => live && mine === generation.current
+      const mine = ++issued.current
+      /** Lands the answer unless an older read than a write, or than a read that landed. */
+      const land = (next: AmsRead) => {
+        if (!live || mine <= written.current || mine < landed.current) return
+        landed.current = mine
+        if (next.state === 'ready') lastView.current = next.view
+        setHeld({ id: printerId, read: next })
+      }
       api
         .printerAms(printerId)
-        .then((view) => {
-          if (current()) setRead({ state: 'ready', view })
-        })
+        .then((view) => land({ state: 'ready', view }))
         .catch((cause: unknown) => {
-          if (!current()) return
           if (cause instanceof ApiError) {
-            setRead(
+            land(
               cause.status === 409 && cause.problem.code === 'not_lan_linked'
                 ? { state: 'no-lan', detail: cause.detail }
-                : { state: 'failed', detail: cause.detail },
+                : { state: 'failed', detail: cause.detail, view: lastView.current },
             )
           } else {
-            setRead({ state: 'failed', detail: "The printer's AMS could not be read." })
+            land({ state: 'failed', detail: "The printer's AMS could not be read.", view: lastView.current })
           }
         })
     }
@@ -88,7 +99,6 @@ export function usePrinterAms(printerId: string): PrinterAms {
     document.addEventListener('visibilitychange', readOnce)
     return () => {
       live = false
-      generation.current += 1
       clearInterval(timer)
       clearTimeout(pending)
       readNow.current = () => undefined
@@ -99,10 +109,12 @@ export function usePrinterAms(printerId: string): PrinterAms {
 
   const refresh = useCallback(() => readNow.current(), [])
   const wrote = useCallback((view: AmsView) => {
-    generation.current += 1
-    setRead({ state: 'ready', view })
+    written.current = issued.current
+    lastView.current = view
+    setHeld({ id: printerId, read: { state: 'ready', view } })
     readNow.current()
-  }, [])
+  }, [printerId])
 
+  const read: AmsRead = held.id === printerId ? held.read : { state: 'loading' }
   return { read, refresh, wrote }
 }
