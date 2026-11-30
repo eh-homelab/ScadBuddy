@@ -130,6 +130,9 @@ type dir struct {
 	// captured: the dir's login was sent to core's capture route this run; it is never sent
 	// again (#9063).
 	captured bool
+	// tokenRefused: core refused fleetd's token on the dir's last answered capture call, and
+	// that refusal was logged as a warning.
+	tokenRefused bool
 
 	tails  map[string]*tailOf
 	logged map[string]bool
