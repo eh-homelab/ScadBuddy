@@ -531,6 +531,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	static void Reconnect(MifareClassic classic)
 	{
 		try { classic.Close(); } catch (Java.IO.IOException) { }
+		classic.Timeout = 1000;
 		classic.Connect();
 	}
 
