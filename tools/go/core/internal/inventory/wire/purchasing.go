@@ -154,13 +154,15 @@ type OfferInput struct {
 }
 
 // OfferPatch is inventory/models.py OfferPatch: an absent field keeps its value; url or
-// note null or blank clears it; another null keeps the value.
+// note null or blank clears it; another null keeps the value. Archived true archives the
+// offer and false restores it, in the same write as the fields (R-K3-16).
 type OfferPatch struct {
 	SKU      *string     `json:"sku,omitempty"`
 	URL      Opt[string] `json:"url,omitzero"`
 	PackSize *Decimal    `json:"pack_size,omitempty"`
 	PackUOM  *string     `json:"pack_uom,omitempty"`
 	Note     Opt[string] `json:"note,omitzero"`
+	Archived *bool       `json:"archived,omitempty"`
 }
 
 // PriceSheetRow is one unarchived offer of a supplier with its newest and previous price

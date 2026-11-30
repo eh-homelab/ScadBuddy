@@ -64,7 +64,8 @@ func (a *Activities) OfferCreate(ctx context.Context, in Input) (store.Answer, e
 	})
 }
 
-// OfferUpdate is PATCH /inventory/offers/{offer_id}: Offer.
+// OfferUpdate is PATCH /inventory/offers/{offer_id}, with an archive or a restore in the
+// same write when the body names archived: Offer.
 func (a *Activities) OfferUpdate(ctx context.Context, in Input) (store.Answer, error) {
 	return a.write(ctx, "inventory.OfferUpdate", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
 		var patch wire.OfferPatch

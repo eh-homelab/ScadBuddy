@@ -189,6 +189,42 @@ func TestAnArchivedSupplierRefusesAnOffer(t *testing.T) {
 	f.refused("inventory.OfferCreate", 404, "item_not_found", nil, map[string]any{"supplier_id": sid, "item_id": bolt, "sku": "B-4"})
 }
 
+// An edit that names archived archives or restores in the same write as its fields, with
+// OfferArchive's and OfferRestore's rules (R-K3-16).
+func TestAnOfferUpdateArchivesInTheSameWrite(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Shop")
+	bolt := item(f, "hardware", "M3 bolt")
+	made := offer(f, sid, bolt, "B-1")
+	archived := f.call("inventory.OfferUpdate", 200, p("offer_id", id(made)), map[string]any{"note": "gone", "archived": true})
+	if archived["archived_at"] == nil || archived["note"] != "gone" {
+		t.Fatalf("%v", archived)
+	}
+	// Its SKU is free again, so a restore that keeps it is refused and changes nothing.
+	offer(f, sid, bolt, "B-1")
+	f.refused("inventory.OfferUpdate", 409, "offer_exists", p("offer_id", id(made)), map[string]any{"note": "back", "archived": false})
+	if got := f.read("/offers/"+id(made), 200); got["archived_at"] == nil || got["note"] != "gone" {
+		t.Fatalf("%v", got)
+	}
+}
+
+func TestAnOfferUpdateRestoresInTheSameWrite(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Shop")
+	bolt := item(f, "hardware", "M3 bolt")
+	made := offer(f, sid, bolt, "B-1")
+	f.call("inventory.OfferArchive", 200, p("offer_id", id(made)), nil)
+	offer(f, sid, bolt, "B-1")
+	// A new SKU and the restore together: the restore meets no clash.
+	restored := f.call("inventory.OfferUpdate", 200, p("offer_id", id(made)), map[string]any{"sku": "B-2", "archived": false})
+	if restored["archived_at"] != nil || restored["sku"] != "B-2" {
+		t.Fatalf("%v", restored)
+	}
+	f.call("inventory.OfferUpdate", 200, p("offer_id", id(made)), map[string]any{"archived": true})
+	f.call("inventory.SupplierUpdate", 200, p("supplier_id", sid), map[string]any{"archived": true})
+	f.refused("inventory.OfferUpdate", 409, "supplier_archived", p("offer_id", id(made)), map[string]any{"note": "n", "archived": false})
+}
+
 func TestThePriceSheetComparesNewestWithPrevious(t *testing.T) {
 	f := newFixture(t)
 	sid := supplier(f, "Bambu Lab")

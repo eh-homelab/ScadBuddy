@@ -1,7 +1,7 @@
 """Inventory kinds, items and offers over HTTP (#7067, spec 6.4 and 6.5; #6949 K1). Kinds
 and items are Go's since K1 (R-K1-4, R-K1-24): a read goes to Go's CRUD route and a write
 starts its activity on the queue `inventory`. Go and Temporal are fakes here (R-K1-21);
-the Go tests hold the kinds' and items' own rules. Offers stay Python's until K3."""
+the Go tests hold the kinds' and items' own rules. Since K3 (#9006) the offers are Go's too."""
 
 from __future__ import annotations
 
