@@ -567,13 +567,21 @@ async def post_lsp_diagnostics(body: LspDiagnosticsRequest, state: StateDep) -> 
             raise ApiError(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from None
     if body.slug is not None and any(d.message == FILE_NOT_FOUND for d in found):
         # `file not found!` names no file: the statement on its line does (#8638).
-        fixer = pin_fixer(body.slug, state.catalogue, state.paths, state.libraries)
+        slug = body.slug
         lines = body.source.splitlines()
 
-        def fixed(d: LspDiagnostic) -> LspDiagnostic:
-            if d.message != FILE_NOT_FOUND or d.line > len(lines):
-                return d
-            return d.model_copy(update={"fix": fixer.fix(statement_target(lines[d.line - 1]))})
+        def fixed_all(items: list[LspDiagnostic]) -> list[LspDiagnostic]:
+            # pin_fixer reads model.json files: built here, off the loop.
+            fixer = pin_fixer(slug, state.catalogue, state.paths, state.libraries)
 
-        found = await asyncio.to_thread(lambda: [fixed(d) for d in found])
+            def fixed(d: LspDiagnostic) -> LspDiagnostic:
+                if d.message != FILE_NOT_FOUND or d.line > len(lines):
+                    return d
+                return d.model_copy(
+                    update={"fix": fixer.fix(statement_target(lines[d.line - 1]))}
+                )
+
+            return [fixed(d) for d in items]
+
+        found = await asyncio.to_thread(fixed_all, found)
     return LspDiagnostics(available=True, diagnostics=found)
