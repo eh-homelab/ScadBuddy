@@ -53,7 +53,7 @@ from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.content_models import BlobScope
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
-from scadbuddy.workflows.slicing_models import SliceWorkflowInput
+from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
 from tests.api.test_send import API, configure
 from tests.slicing.conftest import PROFILES
 from tests.support.fake_slicer import INTERNAL, SLICED, FakeSlicer, fake_slicer_worker
@@ -883,7 +883,7 @@ def test_a_cancel_from_the_worker_alone_is_a_failure(
         async for event in handle.fetch_history_events():
             if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
                 attributes = event.activity_task_scheduled_event_attributes
-                if attributes.activity_type.name == "slice_plate":
+                if attributes.activity_type.name == SLICE_PLATE:
                     scheduled.add(event.event_id)
             elif event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED:
                 started = event.activity_task_started_event_attributes
