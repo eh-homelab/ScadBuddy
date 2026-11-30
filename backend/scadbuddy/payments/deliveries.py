@@ -190,7 +190,8 @@ class KeptAnswer(BaseModel):
     answered_at: datetime
     #: The provider's HTTP status; None when it never answered.
     answer_status: int | None
-    #: What ScadBuddy made of it: ``captured``, ``declined``, ``refused``, ``unavailable``, ``no_answer``.
+    #: What ScadBuddy made of it: ``captured``, ``declined``, ``refused``, ``unavailable``,
+    #: ``no_answer``.
     answer: str
     body_bytes: int | None
     payload_kept: bool
@@ -241,9 +242,12 @@ class WebhookDeliveries:
         answer: DeliveryAnswer,
         *,
         body_bytes: int | None = None,
+        received_at: datetime | None = None,
     ) -> str | None:
         """Keep one delivery; its id, or None when even the row failed (logged). ``body``
-        None is a body refused before it was read whole (413). The row is written first
+        None is a body refused before it was read whole (413). ``received_at`` is when the
+        delivery arrived (the row's write time when None): the row is written once it is
+        answered, after any capture its handling made. The row is written first
         (`_reserve`), then the payload is stored and the row settled (`_settle`)."""
         delivery_id = str(uuid.uuid4())
         try:
@@ -260,6 +264,7 @@ class WebhookDeliveries:
                 len(body) if body is not None else body_bytes,
                 answer,
                 missing,
+                received_at,
             )
             if not stored or body is None:
                 return delivery_id
@@ -312,6 +317,7 @@ class WebhookDeliveries:
         body_bytes: int | None,
         answer: DeliveryAnswer,
         missing: PayloadMissing | None,
+        received_at: datetime | None = None,
     ) -> bool:
         """Write the row; whether its payload is to be stored. A delivery whose signature
         did not hold is counted and written under the provider's transaction lock, so
@@ -334,9 +340,10 @@ class WebhookDeliveries:
                     missing = "limited"
             conn.execute(
                 "INSERT INTO payment_webhook_deliveries (id, provider, body_bytes, signature,"
-                " answer_status, answer, event_id, payment_event_id, payload_missing)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s,"
-                " (SELECT id FROM payment_events WHERE provider = %s AND event_id = %s), %s)",
+                " answer_status, answer, event_id, payment_event_id, payload_missing,"
+                " received_at) VALUES (%s, %s, %s, %s, %s, %s, %s,"
+                " (SELECT id FROM payment_events WHERE provider = %s AND event_id = %s), %s,"
+                " coalesce(%s::timestamptz, clock_timestamp()))",
                 (
                     delivery_id,
                     provider,
@@ -348,6 +355,7 @@ class WebhookDeliveries:
                     provider,
                     answer.event_id,
                     missing or "pending",
+                    received_at,
                 ),
             )
         return missing is None

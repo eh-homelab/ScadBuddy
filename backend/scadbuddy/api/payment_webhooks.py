@@ -22,7 +22,7 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
@@ -95,6 +95,7 @@ async def read_body(request: Request) -> bytes:
 async def receive_webhook(
     provider: str, request: Request, payments: PaymentsDep, later: BackgroundTasks
 ) -> WebhookAnswer:
+    arrived = datetime.now(UTC)
     raw = [(name.decode("latin-1"), value.decode("latin-1")) for name, value in request.headers.raw]
     receipt = WebhookReceipt()
     body: bytes | None = None
@@ -113,6 +114,7 @@ async def receive_webhook(
                 signature=receipt.signature,
                 event_id=receipt.event_id,
             ),
+            received_at=arrived,
         )
 
     try:
