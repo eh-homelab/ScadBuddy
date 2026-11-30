@@ -79,7 +79,8 @@ describe('usePrinterAms (#8948)', () => {
     await advance(NOW_SIGNAL_MS)
     expect(reads()).toBe(1)
 
-    // The first read started NOW_SIGNAL_MS ago: wait the throttle out from a fresh read.
+    // The first read started at least NOW_SIGNAL_MS ago, so the throttle has no known start.
+    // A fresh read starts it at the faked clock's time.
     act(() => result.current.refresh())
     await settle()
     expect(reads()).toBe(2)

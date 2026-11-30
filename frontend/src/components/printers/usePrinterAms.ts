@@ -22,9 +22,10 @@ export interface PrinterAms {
 /**
  * #8948 — one printer's AMS, from its stored LAN report (`GET /printers/{id}/ams`). It reads on
  * mount, on a `printer.report` or `printer.changed` of this printer (no sooner than
- * `NOW_SIGNAL_MS` after the last read, as `usePrintersNow` does), when the tab shows again, and every `NOW_POLL_MS` while shown. Reads are numbered. An answer is dropped when
- * its read is older than the last write or older than the last read that landed, so an older
- * answer never replaces a write's view, and a slow read still lands when no newer one has.
+ * `NOW_SIGNAL_MS` after the last read, as `usePrintersNow` does), when the tab shows again,
+ * and every `NOW_POLL_MS` while shown. Reads are numbered. An answer is dropped when its read
+ * is older than the last write or older than the last read that landed, so an older answer
+ * never replaces a write's view, and a slow read still lands when no newer one has.
  * It answers `loading` while its state belongs to another printer.
  */
 export function usePrinterAms(printerId: string): PrinterAms {
