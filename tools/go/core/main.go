@@ -744,6 +744,8 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 				return nil, fmt.Errorf("SCADBUDDY_CORE_AREAS names %q, which needs %s", name, seal.Variable)
 			}
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, secrets.RotatorRoutes(pool, keys)...)
+			// The fleet chat server reads the rotations (#8693): no secret column, service only.
+			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
 			for _, p := range secrets.FleetLoginRoutes(pool, keys) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
