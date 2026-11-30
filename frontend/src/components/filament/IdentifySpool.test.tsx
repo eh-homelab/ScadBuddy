@@ -8,8 +8,9 @@ import { spoolId, T } from '../../mocks/features/filament/seed'
 import { queueScanCodes } from '../../mocks/features/scan'
 import { PHONE, setDevices, setStepMs } from '../../mocks/features/devices'
 import { resetRealtime } from '../../lib/realtime'
-import { resetMockState } from '../../mocks/handlers'
+import { mockSettings, resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
+import type { Settings } from '../../api/types'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { HandWay, IdentifySpool } from './IdentifySpool'
@@ -1071,6 +1072,35 @@ describe('HandWay with several spools (#8756)', () => {
     expect(other).toBeEnabled()
   })
 
+  it('offers List and Tiles only, and shows the List for a remembered Palette (#8704)', async () => {
+    serveSettings({ style: 'palette', way: null, remember: true })
+    renderPage(<Several max={2} onChange={vi.fn()} />)
+    const styles = screen.getByRole('radiogroup', { name: 'Picker style' })
+    expect(within(styles).getAllByRole('radio').map((one) => one.getAttribute('aria-label'))).toEqual(['List', 'Tiles'])
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeInTheDocument()
+    expect(within(styles).getByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('ticks tiles up to max, as the List does, and never calls onIdentified (#8704)', async () => {
+    const onChange = vi.fn()
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<Several max={1} start={[spoolId(1)]} onChange={onChange} onIdentified={onIdentified} />)
+    await user.click(screen.getByRole('radio', { name: 'Tiles' }))
+    const grid = await screen.findByRole('group', { name: 'Spools' })
+    expect(grid).toHaveAttribute('data-style', 'tiles')
+    const other = await within(grid).findByRole('checkbox', { name: /^S-2\b/ })
+    expect(other).toBeDisabled()
+    const ticked = within(grid).getByRole('checkbox', { name: /^S-1\b/ })
+    expect(ticked).toBeChecked()
+    await user.click(ticked)
+    expect(onChange).toHaveBeenLastCalledWith([])
+    expect(other).toBeEnabled()
+    await user.click(other)
+    expect(onChange).toHaveBeenLastCalledWith([spoolId(2)])
+    expect(onIdentified).not.toHaveBeenCalled()
+  })
+
   it('shows an archived row only with Show archived on', async () => {
     const { user } = renderPage(<Several max={3} onChange={vi.fn()} allowArchived />)
     const list = await screen.findByRole('group', { name: 'Spools' })
@@ -1078,5 +1108,113 @@ describe('HandWay with several spools (#8756)', () => {
     expect(within(list).queryByRole('checkbox', { name: /S-19\b/ })).toBeNull()
     await user.click(screen.getByRole('switch', { name: 'Show archived' }))
     expect(await within(list).findByRole('checkbox', { name: /S-19\b/ })).toBeInTheDocument()
+  })
+})
+
+/** Answers `GET /settings` with `spool_picker`; records every PUT body. */
+function serveSettings(spoolPicker: Settings['spool_picker']) {
+  const puts: Record<string, unknown>[] = []
+  server.use(
+    http.get('/api/v1/settings', () => HttpResponse.json({ ...mockSettings(), spool_picker: spoolPicker })),
+    http.put('/api/v1/settings', async ({ request }) => {
+      const body = (await request.json()) as Record<string, unknown>
+      puts.push(body)
+      return HttpResponse.json({ ...mockSettings(), ...body })
+    }),
+  )
+  return puts
+}
+
+describe('HandWay styles (#8704)', () => {
+  beforeEach(() => resetMockState())
+
+  /** The codes S-1 to S-30 that the list shows, in no order. */
+  const codesIn = (list: HTMLElement) =>
+    Array.from({ length: 30 }, (_, i) => `S-${i + 1}`).filter((code) => within(list).queryByRole('radio', { name: new RegExp(`^${code}\\b`) }))
+
+  function hand() {
+    const onIdentified = vi.fn()
+    const view = renderPage(<HandWay onIdentified={onIdentified} />)
+    return { ...view, onIdentified }
+  }
+
+  it('offers List, Tiles and Palette, List first', () => {
+    serveSettings(null)
+    hand()
+    const styles = screen.getByRole('radiogroup', { name: 'Picker style' })
+    expect(within(styles).getAllByRole('radio').map((one) => one.getAttribute('aria-label'))).toEqual(['List', 'Tiles', 'Palette'])
+    expect(within(styles).getByRole('radio', { name: 'List' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('lists the same spools in each style for the same search', async () => {
+    serveSettings(null)
+    const { user } = hand()
+    await user.type(screen.getByRole('searchbox', { name: 'Find a spool' }), 'pla')
+    const list = await screen.findByRole('radiogroup', { name: 'Spools' })
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/spools match/))
+    const shown = codesIn(list)
+    expect(shown.length).toBeGreaterThan(1)
+    for (const style of ['Tiles', 'Palette', 'List']) {
+      await user.click(screen.getByRole('radio', { name: style }))
+      const now = screen.getByRole('radiogroup', { name: 'Spools' })
+      expect(now).toHaveAttribute('data-style', style.toLowerCase())
+      expect(codesIn(now)).toEqual(shown)
+    }
+  })
+
+  it('names the spool a tile picks', async () => {
+    serveSettings(null)
+    const { user, onIdentified } = hand()
+    await user.click(screen.getByRole('radio', { name: 'Tiles' }))
+    await user.type(screen.getByRole('searchbox', { name: 'Find a spool' }), 'teal')
+    const grid = screen.getByRole('radiogroup', { name: 'Spools' })
+    await waitFor(() => expect(within(grid).getAllByRole('radio')).toHaveLength(1))
+    await user.click(within(grid).getByRole('radio', { name: /^S-6\b/ }))
+    expect(identified(onIdentified)).toEqual([expect.objectContaining({ id: spoolId(6) })])
+    expect(within(grid).getByRole('radio', { name: /^S-6\b/ })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('focuses the search in Palette, and names the spool a row picks', async () => {
+    serveSettings(null)
+    const { user, onIdentified } = hand()
+    await user.click(screen.getByRole('radio', { name: 'Palette' }))
+    const box = screen.getByRole('searchbox', { name: 'Find a spool' })
+    expect(box).toHaveFocus()
+    await user.type(box, 'teal')
+    const rows = screen.getByRole('radiogroup', { name: 'Spools' })
+    await waitFor(() => expect(within(rows).getAllByRole('radio')).toHaveLength(1))
+    await user.click(within(rows).getByRole('radio', { name: /^S-6\b/ }))
+    expect(identified(onIdentified)).toEqual([expect.objectContaining({ id: spoolId(6) })])
+  })
+
+  it('never calls onIdentified from the switch, and keeps the pick in each style', async () => {
+    serveSettings(null)
+    const { user, onIdentified } = hand()
+    const list = screen.getByRole('radiogroup', { name: 'Spools' })
+    await user.click(await within(list).findByRole('radio', { name: /^S-6\b/ }))
+    const calls = onIdentified.mock.calls.length
+    for (const style of ['Tiles', 'Palette', 'List', 'Tiles']) {
+      await user.click(screen.getByRole('radio', { name: style }))
+      expect(screen.getByRole('radio', { name: /^S-6\b/ })).toHaveAttribute('aria-checked', 'true')
+    }
+    // A press on the chosen style again keeps it.
+    await user.click(screen.getByRole('radio', { name: 'Tiles' }))
+    expect(screen.getByRole('radio', { name: 'Tiles' })).toHaveAttribute('aria-checked', 'true')
+    expect(onIdentified.mock.calls.length).toBe(calls)
+    expect(screen.getByRole('button', { name: 'Details of S-6' })).toBeInTheDocument()
+  })
+
+  it('saves the chosen style through the remembered choice', async () => {
+    const puts = serveSettings(null)
+    const { user } = hand()
+    await user.click(screen.getByRole('radio', { name: 'Tiles' }))
+    await waitFor(() => expect(puts).toContainEqual({ spool_picker: { style: 'tiles', way: null, remember: true } }))
+  })
+
+  it('opens on the remembered style', async () => {
+    serveSettings({ style: 'tiles', way: null, remember: true })
+    hand()
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Tiles' })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('radiogroup', { name: 'Spools' })).toHaveAttribute('data-style', 'tiles')
   })
 })

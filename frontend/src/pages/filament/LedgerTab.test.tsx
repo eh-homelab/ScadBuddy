@@ -135,7 +135,8 @@ describe('the Ledger tab', () => {
     await ledger()
     await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
     const dialog = await screen.findByRole('dialog')
-    const first = (await within(dialog).findAllByRole('radio'))[0]!
+    // The spools' list, not the picker's style switch (#8704) above it.
+    const first = (await within(within(dialog).getByRole('radiogroup', { name: 'Spools' })).findAllByRole('radio'))[0]!
     first.focus()
     // Radix checks the row that took focus only while the arrow key is held.
     await user.keyboard('{ArrowDown>}')
