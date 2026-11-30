@@ -1490,12 +1490,12 @@ func TestRepointOnlyMovesTheNamedRows(t *testing.T) {
 	eq(t, printerOf(t, pool, u0), b)
 }
 
-// TestEveryK1DefaultIsRegistered: the handlers K1 builds have implementations; the rest
-// are ErrNotBuilt (R-K1-7).
-func TestEveryK1DefaultIsRegistered(t *testing.T) {
+// TestEveryBuiltHandlerIsRegistered: the handlers K1 builds, and receive.service_term
+// (K3), have implementations; the rest are ErrNotBuilt (R-K1-7).
+func TestEveryBuiltHandlerIsRegistered(t *testing.T) {
 	reg := New(nil).Reg
-	built := []string{"refuse", "receive.lot", "receive.units", "consume.lot_fifo", "count.lot", "move.place",
-		"retire.default", "cost.lot_fifo", "cost.unit"}
+	built := []string{"refuse", "receive.lot", "receive.units", "receive.service_term", "consume.lot_fifo",
+		"count.lot", "move.place", "retire.default", "cost.lot_fifo", "cost.unit"}
 	for id, sp := range reg.Catalog.Specs {
 		_, err := reg.For(sp.Steps[0], id)
 		var notBuilt handlers.ErrNotBuilt

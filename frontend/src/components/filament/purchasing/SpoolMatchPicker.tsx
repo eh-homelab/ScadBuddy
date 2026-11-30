@@ -1,14 +1,16 @@
+import { useMemo, useState } from 'react'
 import type { Spool } from '../../../api/filament'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { RgbaSwatch } from '../RgbaSwatch'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { spoolCode } from '../../../lib/homeReturns'
+import { HandWay } from '../IdentifySpool'
 
 /**
  * #6266 — "Fills existing spools": a line may fill spools already on the shelf (on no
  * invoice) instead of making new ones. `candidates` are the spools it may fill; no more
  * than `quantity` can be ticked. A spool with a cost says the line's cost replaces it (#6700).
  * A used-up (archived) spool is marked so (#6707): it takes the line's cost and stays archived.
+ * #8756: the list is the shared "Pick by hand" list (`HandWay`) in a dialog, in its multi-select mode.
  */
 export function SpoolMatchPicker({
   line,
@@ -27,34 +29,44 @@ export function SpoolMatchPicker({
   money: (amount: string) => string
   onChange: (next: string[]) => void
 }) {
-  const full = value.length >= quantity
+  const [open, setOpen] = useState(false)
+  const none = candidates.length === 0 && value.length === 0
+  const ids = useMemo(() => new Set(candidates.map((one) => one.id)), [candidates])
+  const narrow = useMemo(() => (spool: Spool) => ids.has(spool.id), [ids])
+  // A ticked id that is no longer a candidate is dropped.
+  const selected = useMemo(() => value.filter((id) => ids.has(id)), [value, ids])
+  const notes = candidates.filter((spool) => selected.includes(spool.id) && (spool.archived_at || spool.cost_per_kg !== null))
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm" disabled={candidates.length === 0 && value.length === 0} aria-label={`Fills existing spools, line ${line}`}>
-          {candidates.length === 0 && value.length === 0 ? 'No spool to fill' : `Fills existing spools${value.length ? ` (${value.length})` : ''}`}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-72">
-        <p className="mb-2 text-[12px] text-muted-foreground">Tick the spools this line fills in, up to {quantity}. Each takes the line&apos;s cost and type (a used-up spool takes the cost only and stays archived); the rest are made new.</p>
-        <ul className="flex max-h-56 flex-col gap-1 overflow-y-auto">
-          {candidates.map((spool) => {
-            const on = value.includes(spool.id)
-            return (
-              <li key={spool.id}>
-                <label className="flex items-center gap-2 text-[13px]">
-                  <Checkbox checked={on} disabled={!on && full} onCheckedChange={(next) => onChange(next === true ? [...value, spool.id] : value.filter((id) => id !== spool.id))} />
-                  <RgbaSwatch rgba={spool.rgba ?? '#FFFFFFFF'} size="sm" />
-                  <span>Spool #{spool.number}</span>
-                  {spool.colour_name && <span className="text-muted-foreground">{spool.colour_name}</span>}
-                  {spool.archived_at && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-foreground">used up</span>}
-                  {spool.cost_per_kg !== null && <span className="ml-auto text-[12px] text-muted-foreground">replaces {money(spool.cost_per_kg)}/kg</span>}
-                </label>
-              </li>
-            )
-          })}
-        </ul>
-      </PopoverContent>
-    </Popover>
+    <>
+      <Button type="button" variant="outline" size="sm" disabled={none} aria-label={`Fills existing spools, line ${line}`} onClick={() => setOpen(true)}>
+        {none ? 'No spool to fill' : `Fills existing spools${selected.length ? ` (${selected.length})` : ''}`}
+      </Button>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Fills existing spools, line {line}</DialogTitle>
+            <DialogDescription>
+              Tick the spools this line fills in, up to {quantity}. Each takes the line&apos;s cost and type. A used-up spool takes the cost only and stays archived. The line makes the rest new.
+            </DialogDescription>
+          </DialogHeader>
+          <HandWay narrow={narrow} allowArchived multiple={{ selected, max: quantity, onChange: (next) => onChange(next.filter((id) => ids.has(id))) }} />
+          {notes.length > 0 && (
+            <ul className="flex flex-col gap-0.5 text-[12px] text-muted-foreground">
+              {notes.map((spool) => (
+                <li key={spool.id}>
+                  {spool.archived_at ? `${spoolCode(spool)} is used up. It takes the cost and stays archived.` : `${spoolCode(spool)}:`}
+                  {spool.cost_per_kg !== null ? `${spool.archived_at ? ' The' : ' the'} line replaces ${money(spool.cost_per_kg)}/kg.` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+          <DialogFooter>
+            <Button type="button" onClick={() => setOpen(false)}>
+              Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }

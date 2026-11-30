@@ -121,6 +121,15 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   with no live host. Its `LastSeen` is the newest live host's. A credential id that names no credential
   that still exists is a `CredentialInfo` with that id alone.
 
+  `Rotations(ctx, limit, after, machine)` reads core's `GET …/fleet/rotations` (area
+  `fleet-logins`, #8693): the rotations, the newest first, each with its machine (id and
+  hostname), config dir, the credentials it moved from and to (`Credential`, nil when gone),
+  reason, times and check (`sessions`, `verified_at`). A 404 `unknown-rotation` (an `after`
+  that names no rotation) is `fleetchat.ErrUnknownRotation`. `ChatRotations(r)` is `r` as a
+  `fleetchat.Rotations`, the view of `GET /api/rotations`: it copies only the fields of
+  `fleetchat.RotationInfo`, and a credential id that names no credential is a
+  `CredentialInfo` with that id alone.
+
 - `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential from the
   service-token exchange (root `README.md`, "The service-token exchange"). `Token`
   reads the proof file again and posts it to `POST /api/v1/auth/service-token`
@@ -214,16 +223,19 @@ organisation is #8011's work, with its targets table.
 `scadbuddy-fleet`, its version from the build info or `dev`), `GET /api/sessions`
 (fleetchat's `NewSessionsHandler` over `sbfleet.ChatRegistry`: the session registry, with
 each credential's id, name, kind and last 4 characters, never a secret, a token or an email;
-#7991) and `GET /healthz` (`ok`), and `/github/webhook` (`ghwebhook`) when a webhook secret file is set. On SIGTERM it takes no new request and lets the open ones finish for 5 s,
+#7991), `GET /api/rotations` (fleetchat's `NewRotationsHandler` over `sbfleet.ChatRotations`:
+the login rotations and their checks, with the same credential names; #8693) and `GET /healthz`
+(`ok`), and `/github/webhook` (`ghwebhook`) when a webhook secret file is set. On SIGTERM it takes no new request and lets the open ones finish for 5 s,
 then ends those still open (MCP `subscriptions/listen` streams) and stops within 10 s. Apart from the
 webhook's signature check, the server has no auth of its own. Anything on the LAN may call it, directly or through ScadBuddy's `/mcp`
 (the owner's decision of 2026-11-26): its NetworkPolicy admits ScadBuddy's pods and the LAN's Gateway. The
 internet reaches only `/github/webhook`, through the SSO host's one public Exact route
-(eh-homelab/clusters#4432). `/api/sessions` has `/mcp`'s auth, so it shows only what is
-safe on the LAN. It takes no body, and no query parameter but `limit`
+(eh-homelab/clusters#4432). `/api/sessions` and `/api/rotations` have `/mcp`'s auth, so they show only what is
+safe on the LAN. They take no body; `/api/sessions` takes no query parameter but `limit`, and
+`/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
-login, refresh token or email, or a token-shaped value). `GET /api/rotations` and
-`POST /api/continue` (spec §6.8) wait on #8611 and #7990 (#8693).
+login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
+waits on #7990 (#8693).
 
 | Flag | Environment | Default |
 |---|---|---|
@@ -281,7 +293,7 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
 - A route on ScadBuddy's LAN-only hostname, `https://scadbuddy.internal.nullreference.io/fleet/mcp`
   rewritten to the server's `/mcp`, so anything on the LAN can call it (the owner's decision of 2026-11-26).
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
-  `/api/sessions` has no route on that hostname yet (#8693).
+  `/api/sessions` and `/api/rotations` have no route on that hostname yet (#8693).
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart
   from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core (and
   api.github.com once the secret writer is on). The SSO host's Pomerium proxy reaches it

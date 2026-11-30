@@ -2,7 +2,10 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -90,6 +93,61 @@ func setCompatible(ctx context.Context, tx pgx.Tx, cat Catalog, itemID string, c
 			VALUES ('compatible_with', $1, $2, $3)
 			ON CONFLICT (type_id, from_entity, to_entity) WHERE ended_at IS NULL DO NOTHING`,
 			from, to, string(actor)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ruleTargets maps a relation rule's target names to the entity kinds they name.
+var ruleTargets = map[string]string{"kind": "item_kind", "item": "item", "unit": "unit"}
+
+// Cover gives the unit one open covers relation to each entity of to, each `kind:ref`
+// (design §5, relations.yaml covers). A target whose kind relation_types.to_rule of covers
+// does not name is 422 relation_target_refused; a bad or missing one is the entities'
+// problem (bad_entity_ref, unknown_entity_kind, entity_not_found). A target named twice,
+// or already covered, gets one relation.
+func (Stock) Cover(ctx context.Context, tx pgx.Tx, unitID string, to []string, by json.RawMessage) error {
+	if len(to) == 0 {
+		return nil
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT to_rule FROM relation_types WHERE id = 'covers'`).Scan(&raw); err != nil {
+		return err
+	}
+	var rule struct {
+		Target []string `json:"target"`
+	}
+	if err := json.Unmarshal(raw, &rule); err != nil {
+		return err
+	}
+	allowed := []string{}
+	for _, t := range rule.Target {
+		allowed = append(allowed, ruleTargets[t])
+	}
+	actor, err := ReadActor(by)
+	if err != nil {
+		return err
+	}
+	from, err := EnsureEntity(ctx, tx, "unit", unitID)
+	if err != nil {
+		return err
+	}
+	for _, ref := range to {
+		if found := entityRefText.FindStringSubmatch(ref); found != nil && !slices.Contains(allowed, found[1]) {
+			return &Refused{Status: 422, Code: "relation_target_refused",
+				Detail: fmt.Sprintf("a covers relation goes to a %s, not a %s: %s",
+					strings.Join(rule.Target, " or "), found[1], ref),
+				Fields: map[string]any{"relation": "covers", "target": ref}}
+		}
+		target, err := entity(ctx, tx, &ref)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO relations (type_id, from_entity, to_entity, created_by)
+			VALUES ('covers', $1, $2, $3)
+			ON CONFLICT (type_id, from_entity, to_entity) WHERE ended_at IS NULL DO NOTHING`,
+			from, *target, string(actor)); err != nil {
 			return err
 		}
 	}

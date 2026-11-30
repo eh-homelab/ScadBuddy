@@ -625,7 +625,7 @@ opens every one and seals it again byte for byte).
     `manual` preset can be updated. A 404 with no `code` means core does not serve the area yet. `presetOk` then
     throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
     and the wire fixture `test-fixtures/filament/preset-wire.json`.
-  - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, 19 `inventory_*` tools
+  - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools
     (kinds, items, offers and price points, lots, units, moves, and `inventory_operation_get`, which reads a write that answered 202), `read` for the lists and gets and
     `write` for the rest, `inventory_lot_recost` included (Ruling 8); each answer but that one's carries `ui_path`
     from `tools/inventoryLinks.ts`, whose vectors `test-fixtures/inventory/ui-paths.json` the frontend's

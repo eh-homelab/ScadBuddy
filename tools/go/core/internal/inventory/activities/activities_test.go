@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/sdk/temporal"
@@ -489,6 +490,36 @@ func TestUnitsRoundTripThroughAStatus(t *testing.T) {
 	}
 }
 
+// A term service's instance (receive.service_term, #9006): a unit with its dates and its
+// covers relation, answered as a UnitList.
+func TestATermIsReceivedAsAUnit(t *testing.T) {
+	f := newFixture(t)
+	plan := id(f.call("inventory.ItemCreate", 201, nil, map[string]any{"kind_id": "service_plan", "name": "Care plan",
+		"steps": map[string]any{"receive": map[string]any{"params": map[string]any{"term_months": 12}}}}))
+	nozzle := item(f, "nozzle", "0.4")
+	covered := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+
+	made := f.call("inventory.ReceiveTerm", 201, p("item_id", plan), map[string]any{"starts_at": "2026-11-25T00:00:00Z",
+		"cost_minor": "4900", "covers": []string{"unit:" + covered}})
+
+	units := made["units"].([]any)
+	u := units[0].(map[string]any)
+	at := func(v any, want string) bool {
+		got, err := time.Parse(time.RFC3339Nano, str(v))
+		w, _ := time.Parse(time.RFC3339, want)
+		return err == nil && got.Equal(w)
+	}
+	if len(units) != 1 || !at(u["starts_at"], "2026-11-25T00:00:00Z") || !at(u["ends_at"], "2027-11-25T00:00:00Z") || u["cost_minor"] != "4900" {
+		t.Fatalf("%v", made)
+	}
+	if n := countRows(t, f, `SELECT count(*) FROM relations WHERE type_id = 'covers'`); n != 1 {
+		t.Fatalf("%d covers relations", n)
+	}
+	f.refused("inventory.ReceiveTerm", 422, "relation_target_refused", p("item_id", plan),
+		map[string]any{"starts_at": "2026-11-25T00:00:00Z", "covers": []string{"location:" + covered}})
+	f.refused("inventory.ReceiveTerm", 409, "wrong_counting", p("item_id", nozzle), map[string]any{"starts_at": "2026-11-25T00:00:00Z"})
+}
+
 func TestStockRefusals(t *testing.T) {
 	f := newFixture(t)
 	service := item(f, "flat_service", "Laser cutting")
@@ -749,6 +780,7 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		func(t *testing.T) *fixture { return golden(t, TestAMissingPropertyIsAnAnswerNotAFailure) },
 		func(t *testing.T) *fixture { return golden(t, TestABadPropertyValueIsAnAnswer) },
 		func(t *testing.T) *fixture { return golden(t, TestAKindWithNoIDIsNumbered) },
+		func(t *testing.T) *fixture { return golden(t, TestATermIsReceivedAsAUnit) },
 	} {
 		for k, v := range run(t).answers {
 			if _, ok := all[k]; !ok {

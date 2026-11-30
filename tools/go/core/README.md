@@ -456,6 +456,18 @@ person or the proof's machine, never a secret. The fleet chat server's caller `f
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
 
+The area gives caller `fleet` one read, under `/api/v1/internal/crud/fleet` (#8693): `GET
+/rotations?limit=&after=&machine_id=`, what the fleet chat server's `GET /api/rotations` shows.
+It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each rotation's `id`,
+`machine_id`, `machine: {id, hostname}`, `config_dir`, `from_credential_id`, `to_credential_id`,
+`from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
+names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
+`created_at` and `updated_at`. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
+rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
+rotator's token and credentials too), and a person's `read` or `write` token 401
+`no_credential`.
+
 The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
 fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
 row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
@@ -664,7 +676,7 @@ The worker asks Temporal's `CheckHealth` every 5 s until it answers, then builds
 starts it. The SDK keeps a worker's first `Start` result, so after a failed start the next try
 builds a new worker. At shutdown core stops the worker within the drain's 20 s. Each write of the inventory is one activity,
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
-`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`,
+`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
 `…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
 

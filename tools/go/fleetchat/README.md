@@ -108,6 +108,25 @@ the tool `fleet_sessions` and the reads of `NewSessionsHandler` (spec
   other parameter is 400). It reads no body. A registry error is a 502 with no detail;
   the error is logged.
 
+## Rotations
+
+`Rotations` is optional too: `svc.WithRotations(r)` adds the reads of
+`NewRotationsHandler` (spec §6.7, §6.8, #8693). Without one, the handler answers 503. No
+MCP tool reads it.
+
+- `Rotations.Rotations(ctx, RotationsQuery{Limit, After, MachineID})` gives `RotationInfo`s,
+  the newest first: the rotation's id, its machine (`RotationMachine`: id, hostname), config
+  dir, the credentials it moved from and to (`CredentialInfo`, nil when the rotation names
+  none), reason, `rotated_at`, `verified_at` and `sessions` (`RotationCheck`: session id,
+  result, at). An `After` that names no rotation is `ErrUnknownRotation`. As the registry's
+  types, these hold no field for a secret, token or email.
+- `ListRotations(ctx, q)` takes a `Limit` of 0 or less as the page size, capped at the
+  largest page and at `MaxRotationsPage` (200).
+- `NewRotationsHandler(svc)` serves it as JSON (`{"rotations", "more"}`) for `GET` and `HEAD`
+  only (405 otherwise), with the query parameters `limit` (1 to 200), `after` (a rotation id)
+  and `machine_id` (a machine id), each at most once; any other is 400. It reads no body. An
+  unknown `after` is 404; a source error is a 502 with no detail, and the error is logged.
+
 ## Tools
 
 Every tool has a required `session_id`. Validation errors are tool errors

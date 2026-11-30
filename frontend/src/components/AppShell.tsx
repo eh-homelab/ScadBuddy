@@ -228,7 +228,8 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useTagMadeToasts(unknown?.made_from_tags ?? null)
   // #7167 — the spools whose home dry box waits to be told which spool goes in.
   const { spools: homes, refresh: refreshHomes } = useHomeReturns()
-  // #8683 — the spools a native print run waits for, to be loaded.
+  // #8683 — the spools a native print run waits for, to be loaded, and (#8841) the tray colours
+  // one waits for: two sources, each known once its own read answered (#8995).
   const { spools: awaited, trays: awaitedTrays, refresh: refreshAwaited } = useAwaitedSpools()
   const waitingEntries = attention.counts?.waiting ?? NO_WAITING
   // Built from whichever reads have answered, so a failing one hides none of the others; null
@@ -239,6 +240,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   const filamentKnown = unknown !== null
   const homesKnown = homes !== null
   const awaitedKnown = awaited !== null
+  const awaitedTraysKnown = awaitedTrays !== null
   const needsSources = useMemo(
     () =>
       new Set<NeedsYouSource>([
@@ -248,15 +250,30 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
         ...(filamentKnown ? (['filament'] as const) : []),
         ...(homesKnown ? (['homes'] as const) : []),
         ...(awaitedKnown ? (['awaited'] as const) : []),
+        ...(awaitedTraysKnown ? (['awaited-trays'] as const) : []),
       ]),
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown],
+    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, awaitedTraysKnown],
   )
   const needsItems = useMemo(
     () =>
-      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown
-        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays)
+      agentKnown || grantsKnown || filamentKnown || homesKnown || awaitedKnown || awaitedTraysKnown
+        ? needsYouItems(waitingEntries, grants, pairings, unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [])
         : null,
-    [agentKnown, grantsKnown, filamentKnown, homesKnown, awaitedKnown, waitingEntries, grants, pairings, unknown, homes, awaited, awaitedTrays],
+    [
+      agentKnown,
+      grantsKnown,
+      filamentKnown,
+      homesKnown,
+      awaitedKnown,
+      awaitedTraysKnown,
+      waitingEntries,
+      grants,
+      pairings,
+      unknown,
+      homes,
+      awaited,
+      awaitedTrays,
+    ],
   )
   const refreshNeeds = useCallback(() => {
     refreshAttention()
@@ -316,8 +333,12 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   )
   const homeNotices = useMemo(() => (homes !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], homes)) : null), [homes])
   const awaitedNotices = useMemo(
-    () => (awaited !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], awaited, awaitedTrays)) : null),
-    [awaited, awaitedTrays],
+    () => (awaited !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], awaited)) : null),
+    [awaited],
+  )
+  const awaitedTrayNotices = useMemo(
+    () => (awaitedTrays !== null ? needsYouNotices(needsYouItems(NO_WAITING, null, NO_PAIRINGS, [], [], [], awaitedTrays)) : null),
+    [awaitedTrays],
   )
   const pairingNotices = useMemo(() => needsYouNotices(needsYouItems(NO_WAITING, null, pairings)), [pairings])
   const navigate = useNavigate()
@@ -336,6 +357,7 @@ export function AppShell({ embedded = isEmbedded(), assistantTransport, tabLink 
   useAttentionNotifications(filamentNotices, !embedded, openNotice)
   useAttentionNotifications(homeNotices, !embedded, openNotice)
   useAttentionNotifications(awaitedNotices, !embedded, openNotice)
+  useAttentionNotifications(awaitedTrayNotices, !embedded, openNotice)
   // #815 — and with every tab closed, through Web Push; its click opens the session here.
   useWebPush(shown && !embedded, openNotice)
   const opener = useMemo<AssistantOpener | null>(
