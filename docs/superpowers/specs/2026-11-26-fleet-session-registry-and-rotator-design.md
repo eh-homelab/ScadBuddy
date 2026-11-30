@@ -169,6 +169,21 @@ Where the accounts live:
   2026-11-26: this machine and spark-c9d9 have the same account uuid hash). A cooldown of a
   `claude_login` row therefore cools every row with the same `account_uuid` **(call)**. The
   lease is per row (one token family), not per account.
+- A machine's captured login (#9063; owner, 2026-11-29: "we should make it so fleetd can
+  'capture it' and keep the cred specific to that machine. name it with the user's name in
+  claude or something or email"). A person on the LAN host has no ScadBuddy session there, so
+  `POST /api/v1/fleet/logins` refuses them. Instead, while the setting `fleet_capture_logins`
+  is on (Settings → Administration, off by default, read by fleetd at start and by core on every
+  capture), a config dir whose login is not in the pool (409 `not-held`) sends its
+  `claudeAiOauth` to `POST …/fleet-rotator/machines/{machine_id}/logins`. Core stores a
+  `claude_login` of scope `fleet`, sealed as every row, named from the dir's `oauthAccount`
+  (the display name, else the email, then " on <hostname>"), and binds it to the machine
+  (`fleet_login_machines`, one row per machine and account). fleetd then adopts it by hash, and
+  writes no file. A later capture of the account on that machine replaces the stored login only
+  when it is newer (the shared write-back's rule). A bound row is its machine's only: every
+  other machine's pick and adoption skip it, and its direct calls on it are 403
+  `machine-bound`. A login a person adds is bound to none and stays shared across machines.
+  The route and its rules are in `tools/go/core/README.md`, "Area `fleet-logins`".
 
 ### 6.2 The `fleet-rotator` caller
 
@@ -198,7 +213,10 @@ Where the accounts live:
     its presigned uploads, and read back where each upload stands, never a byte (§6.4, #8612;
     `tools/go/core/README.md` "A session's files"). Both writes are 409 `uploads-off` while
     the setting `fleet_session_files_upload` is off (§6.4).
-  - `GET /settings`: `{session_files_upload: bool}` and nothing else, read only (§6.4).
+  - `GET /settings`: `{session_files_upload: bool, capture_logins: bool}` and nothing else,
+    read only (§6.4, §6.1).
+  - `POST /machines/{machine_id}/logins`: capture a config dir's login into the pool, bound to
+    this machine, while `fleet_capture_logins` is on (§6.1, #9063).
   - `POST /leases`: lease the best usable `claude_login` row with scope `fleet` for this machine
     (priority order, no cooldown, not disabled, not leased elsewhere), and reveal it. With none
     free, share the best usable one with no lease (below). Only

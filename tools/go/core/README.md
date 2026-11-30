@@ -447,11 +447,36 @@ machine leases, writes back, records and rotates only for its own machines:
   verified_at?}`, the check written whole (`result` `pending`, `passed`, `failed`, `no-answer`
   or `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
   `unknown-rotation`).
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+  a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
+  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
+  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  capture. A machine's token may name any account, so captures are capped: at most
+  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
+  package, counting only bindings whose credential exists), so captures never fill the
+  credential cap every other credential shares; a capture that would make a row past either is
+  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
+  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
+  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
+  one per (machine, account). A second capture of the account on that machine seals its login
+  over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
+  24 hours on), answered `outcome: "updated"`; otherwise it changes nothing and is answered the
+  stored row, `outcome: "kept"`. A first capture is `outcome: "created"`, and so is one after a
+  person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
+  secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
-Each lease, reveal, write-back, release, rotation and check writes an `ai_audit` row of kind
-`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
-`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`; a lease with no
-login is `refused`), naming the token's
+A bound row is its machine's only. Every other machine's lease pick, shared pick, adoption and
+`recovers_at` skip it, and its write-back, renew, release and event on the row are 403
+`machine-bound`. A login a person adds (`POST /api/v1/fleet/logins`) is bound to no machine, so
+every machine may use it (owner, 2026-11-28: "login is shared across machines"). A person deletes
+a captured login in Settings as any fleet login.
+
+Each lease, reveal, write-back, release, rotation, check and capture writes an `ai_audit` row of
+kind `credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
+`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`, `fleet.capture`; a
+lease with no login is `refused`), naming the token's
 person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
@@ -544,9 +569,11 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
 `session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
-caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
-`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
-credential). A 404 (area `fleet-files` not served) means off.
+caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
+and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
+`fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
+signed-in person gets 401 (no service credential). A 404 (area `fleet-files` not served) means
+both are off.
 
 A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
 next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten

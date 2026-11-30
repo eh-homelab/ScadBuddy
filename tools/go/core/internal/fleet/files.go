@@ -116,13 +116,24 @@ type Files struct {
 // true, is off.
 const UploadSetting = "fleet_session_files_upload"
 
+// CaptureSetting is the setting that lets fleetd capture a config dir's Claude login into the
+// pool, bound to its machine (#9063). No row, or any value but true, is off.
+const CaptureSetting = "fleet_capture_logins"
+
 // uploadsOn reads UploadSetting now, never from a cache.
 func uploadsOn(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }) (bool, error) {
+	return SettingOn(ctx, q, UploadSetting)
+}
+
+// SettingOn reads a stored switch now, never from a cache: on only when its row is JSON true.
+func SettingOn(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, name string) (bool, error) {
 	var on bool
 	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE name = $1 AND value = 'true'::jsonb)`,
-		UploadSetting).Scan(&on)
+		name).Scan(&on)
 	return on, err
 }
 
@@ -139,7 +150,8 @@ func (f *Files) refuseWhileOff(ctx context.Context) error {
 	return nil
 }
 
-// settings answers fleetd what it reads at start: {session_files_upload}, and nothing else.
+// settings answers fleetd what it reads at start: {session_files_upload, capture_logins}, and
+// nothing else.
 func (f *Files) settings(r *http.Request, _ crud.Params) (any, error) {
 	if _, err := ownerOf(r); err != nil {
 		return nil, err
@@ -148,7 +160,11 @@ func (f *Files) settings(r *http.Request, _ crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"session_files_upload": on}, nil
+	capture, err := SettingOn(r.Context(), f.Pool, CaptureSetting)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"session_files_upload": on, "capture_logins": capture}, nil
 }
 
 // Writes are caller fleet-rotator's routes, under /api/v1/internal/crud/fleet-rotator. They

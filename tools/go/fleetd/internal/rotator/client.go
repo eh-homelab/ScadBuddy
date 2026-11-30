@@ -96,6 +96,9 @@ type Core interface {
 	// Event: whether core already had the entry.
 	Event(ctx context.Context, e EventBody) (bool, error)
 	Rotation(ctx context.Context, r RotationBody) error
+	// Capture stores a dir's login that is not in the pool, bound to this machine (#9063): the
+	// row's id and what core did. Core answers 409 capture-off while its setting is off.
+	Capture(ctx context.Context, b CaptureBody) (string, string, error)
 }
 
 // HTTPCore is Core over the registry client: the same token, base URL and transport.

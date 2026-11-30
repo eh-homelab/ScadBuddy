@@ -115,6 +115,19 @@ export function Component() {
           onCheckedChange={(checked) => setField('fleet_session_files_upload', checked ? 'true' : 'false')}
         />
       </FieldRow>
+      <FieldRow
+        id="setting-fleet_capture_logins"
+        {...docOf(form.settings, 'fleet_capture_logins')}
+        error={errors.fleet_capture_logins}
+      >
+        <SwitchField
+          id="setting-fleet_capture_logins"
+          label="Capture each machine's Claude login"
+          userOnly={false}
+          checked={value('fleet_capture_logins') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_capture_logins', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.
