@@ -147,6 +147,8 @@ public class DeviceProtocolTests
 	[Fact]
 	public void ATagsDataBlocksLeaveOutItsTrailers()
 	{
+		// A Mini (20 blocks), a 1K (64) and a 4K (256): the totals the read's toast shows (#9139).
+		Assert.Equal(15, DeviceProtocol.DataBlocks(20));
 		Assert.Equal(48, DeviceProtocol.DataBlocks(64));
 		Assert.Equal(216, DeviceProtocol.DataBlocks(256));
 		Assert.Equal([2, 4, 5, 6, 8], DeviceProtocol.MissingBlocks(12, [0, 1, 9, 10]));
