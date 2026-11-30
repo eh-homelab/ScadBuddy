@@ -77,6 +77,6 @@ export const filamentLinks = {
   catalog: (kind: CatalogKind) => (kind === 'materials' ? catalog : query(catalog, { kind })),
   shoppingList,
   labels: (ids: readonly string[]) => `${BASE}/labels?ids=${ids.map(encodeURIComponent).join(',')}`,
-  /** The printers have no page of their own: Settings → Printing's list. */
+  /** Settings → Printing's list of printers, where a printer is added and linked. */
   printers: '/settings/printing#printers',
 } as const
