@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -44,32 +45,60 @@ public static class TaskForm
 		}
 	}
 
+	/// <summary>The nesting <see cref="ListOf"/> parses. Deeper text is no list.</summary>
+	public const int ListDepth = 64;
+	static readonly JsonDocumentOptions ListOptions = new() { MaxDepth = ListDepth };
+
 	/// <summary>The tasks of <c>GET /devices/tasks</c>'s answer; a task of another shape is left out. Null when the text is no list.</summary>
 	public static List<DeviceTask>? ListOf(string text)
 	{
 		try
 		{
-			if (JsonNode.Parse(text) is not JsonObject o || o["tasks"] is not JsonArray tasks) return null;
-			return tasks.OfType<JsonObject>().Select(TaskOf).OfType<DeviceTask>().ToList();
+			if (JsonNode.Parse(text, documentOptions: ListOptions) is not JsonObject o || o["tasks"] is not JsonArray tasks) return null;
+			return tasks.Select(ItemOf).OfType<DeviceTask>().ToList();
 		}
 		catch (JsonException) { return null; }
 	}
 
+	/// <summary>One item of the list as a task, or null when <see cref="ListOf"/> leaves it out.</summary>
+	static DeviceTask? ItemOf(JsonNode? item) => item is JsonObject o ? TaskOf(o) : null;
+
 	/// <summary>
 	/// Why <see cref="ListOf"/> took no list, for the reload's log (#9077): <c>empty</c>,
 	/// <c>not_json</c> (with the byte it stopped at), <c>too_deep</c>, <c>not_object</c>,
-	/// <c>no_tasks_array</c>, or <c>ok</c>. It names no field and no value.
+	/// <c>no_tasks_array</c>, <c>items_invalid</c> (an item is one that <see cref="ListOf"/>
+	/// leaves out), or <c>ok</c>. It names no field and no value.
 	/// </summary>
 	public static string ListShape(string text)
 	{
 		if (string.IsNullOrWhiteSpace(text)) return "empty";
+		if (TooDeep(text)) return "too_deep";
 		try
 		{
-			if (JsonNode.Parse(text) is not JsonObject o) return "not_object";
-			return o["tasks"] is JsonArray ? "ok" : "no_tasks_array";
+			if (JsonNode.Parse(text, documentOptions: ListOptions) is not JsonObject o) return "not_object";
+			if (o["tasks"] is not JsonArray tasks) return "no_tasks_array";
+			return tasks.All(t => ItemOf(t) is not null) ? "ok" : "items_invalid";
 		}
-		catch (JsonException e) when (e.Message.Contains("depth", StringComparison.OrdinalIgnoreCase)) { return "too_deep"; }
 		catch (JsonException e) { return $"not_json@{e.LineNumber}:{e.BytePositionInLine}"; }
+	}
+
+	/// <summary>
+	/// Whether the text opens an object or an array deeper than <see cref="ListDepth"/> before it
+	/// stops being JSON. A reader counts the nesting; no exception text is read.
+	/// </summary>
+	static bool TooDeep(string text)
+	{
+		// The reader's own limit is above ListDepth, so the count finds the deep level first.
+		var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(text), new JsonReaderOptions { MaxDepth = ListDepth * 2 });
+		try
+		{
+			while (reader.Read())
+			{
+				if (reader.TokenType is JsonTokenType.StartObject or JsonTokenType.StartArray && reader.CurrentDepth >= ListDepth) return true;
+			}
+		}
+		catch (JsonException) { }
+		return false;
 	}
 
 	/// <summary>One task's answer (<c>GET /devices/task</c>), or null.</summary>
@@ -647,6 +676,12 @@ public sealed class TaskReadGate(TimeSpan limit)
 
 		/// <summary>Cancelled when the turn runs past its limit: each request of the turn takes it.</summary>
 		public CancellationToken Token => cancel.Token;
+
+		/// <summary>
+		/// Whether <paramref name="e"/> is a cancel that came from this turn's limit. Then the turn
+		/// timed out: the request honoured <see cref="Token"/>, and the error is not its own.
+		/// </summary>
+		public bool TimedOut(Exception e) => e is OperationCanceledException && cancel.IsCancellationRequested;
 
 		/// <summary>Applies a change while the turn holds the lock. A turn past its limit changes nothing: it answers false.</summary>
 		public bool Commit(Action apply)

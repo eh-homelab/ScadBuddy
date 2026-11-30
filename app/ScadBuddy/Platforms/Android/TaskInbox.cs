@@ -80,6 +80,9 @@ public sealed class TaskInbox
 				return false;
 			}
 			// Offline or too slow: the list stays as it was, and the next connect reads it again.
+			// The turn writes outcome, status, error, count and read only through Commit. After Run
+			// answers, the turn has ended and Commit refuses each write, so a late write cannot
+			// change the values the finally block logs.
 			var ended = await reading.Run(async turn =>
 			{
 				turnAt = Environment.TickCount64;
@@ -87,47 +90,54 @@ public sealed class TaskInbox
 				{
 					using var request = DeviceLink.Request(p, HttpMethod.Get, Tasks);
 					using var answer = await DeviceLink.Client.SendAsync(request, turn.Token);
-					status = (int)answer.StatusCode;
+					var code = (int)answer.StatusCode;
+					turn.Commit(() => status = code);
 					var body = await answer.Content.ReadAsStringAsync(turn.Token);
 					if (answer.StatusCode == HttpStatusCode.Unauthorized)
 					{
-						outcome = "unauthorized";
+						turn.Commit(() => outcome = "unauthorized");
 						DeviceLink.Instance.Ended(p, null);
 						return;
 					}
 					if (answer.StatusCode == HttpStatusCode.Forbidden && TaskForm.TasksOff(body))
 					{
-						outcome = "tasks_off";
-						count = 0;
-						read = turn.Commit(() =>
+						turn.Commit(() =>
 						{
 							Off = true;
 							Replace([]);
+							outcome = "tasks_off";
+							count = 0;
+							read = true;
 						});
 						return;
 					}
 					// A ScadBuddy without the task routes yet: no tasks, nothing to notify.
 					if (answer.StatusCode == HttpStatusCode.NotFound)
 					{
-						outcome = "not_found";
-						count = 0;
-						read = turn.Commit(() =>
+						turn.Commit(() =>
 						{
 							Off = false;
 							Replace([]);
+							outcome = "not_found";
+							count = 0;
+							read = true;
 						});
 						return;
 					}
 					if (!answer.IsSuccessStatusCode)
 					{
-						outcome = "status";
+						turn.Commit(() => outcome = "status");
 						return;
 					}
 					if (TaskForm.ListOf(body) is not { } tasks)
 					{
-						outcome = "parse_failed";
 						var headers = answer.Content.Headers;
-						error = $"{TaskForm.ListShape(body)} type={headers.ContentType?.MediaType ?? "-"} encoding={string.Join('+', headers.ContentEncoding)} chars={body.Length}";
+						var shape = $"{TaskForm.ListShape(body)} type={headers.ContentType?.MediaType ?? "-"} encoding={string.Join('+', headers.ContentEncoding)} chars={body.Length}";
+						turn.Commit(() =>
+						{
+							outcome = "parse_failed";
+							error = shape;
+						});
 						return;
 					}
 					// The list has no context cards: a new task is read whole for its notification.
@@ -140,22 +150,29 @@ public sealed class TaskInbox
 						if (existing is not null) fresh.Add(task with { ContextView = existing.ContextView });
 						else fresh.Add(await ReadOrNull(p, task.Id, turn.Token) ?? task);
 					}
-					count = fresh.Count;
-					read = turn.Commit(() =>
+					turn.Commit(() =>
 					{
 						Off = false;
 						Replace(fresh);
+						outcome = "ok";
+						count = fresh.Count;
+						read = true;
 					});
-					outcome = read ? "ok" : "late";
 				}
 				catch (Exception e)
 				{
-					outcome ??= "error";
-					error = e.GetType().Name;
+					// A request that honours the turn's token throws a cancel at the limit: that is the gate's timeout, not an error.
+					var kind = turn.TimedOut(e) ? "gate_timeout" : "error";
+					var type = e.GetType().Name;
+					turn.Commit(() =>
+					{
+						outcome ??= kind;
+						error = type;
+					});
 					throw;
 				}
 			});
-			// The turn ran past its bound without throwing first: WaitAsync let go of it.
+			// The turn ran past its limit, and Commit refused its writes: WaitAsync let go of it.
 			if (!ended && outcome is null) outcome = "gate_timeout";
 			return read;
 		}

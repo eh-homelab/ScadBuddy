@@ -491,6 +491,23 @@ public class TaskFormTests
 	[InlineData("[]", "not_object")]
 	[InlineData("""{"tasks":null}""", "no_tasks_array")]
 	[InlineData("""{"tasks":[]}""", "ok")]
+	[InlineData("""{"tasks":[{"id":"broken"}]}""", "items_invalid")]
+	[InlineData("""{"tasks":[1]}""", "items_invalid")]
 	public void TheListsShapeSaysWhyNoListWasTaken(string body, string shape) =>
 		Assert.Equal(shape, TaskForm.ListShape(body));
+
+	[Fact]
+	public void AListNestedPastTheDepthLimitIsTooDeep()
+	{
+		static string Nested(int levels) =>
+			"""{"tasks":""" + new string('[', levels) + new string(']', levels) + "}";
+		// The object and the tasks array are two levels; the inner arrays fill the rest.
+		var deep = Nested(TaskForm.ListDepth * 2);
+		Assert.Equal("too_deep", TaskForm.ListShape(deep));
+		Assert.Null(TaskForm.ListOf(deep));
+		// Deep, and not closed: the nesting is found before the end of the text.
+		Assert.Equal("too_deep", TaskForm.ListShape(deep[..^10]));
+		// Within the limit, the same shape is a list whose items are not tasks.
+		Assert.Equal("items_invalid", TaskForm.ListShape(Nested(TaskForm.ListDepth - 2)));
+	}
 }
