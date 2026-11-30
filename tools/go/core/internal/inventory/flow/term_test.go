@@ -67,6 +67,8 @@ func TestATermCoversWhatItNames(t *testing.T) {
 	nozzle := newItem(t, pool, "nozzle", "0.4 hardened")
 	printer := out(receiveUnits(f, t, nozzle, wire.ReceiveUnits{Count: 1})).ok(t)[0]
 
+	// The printer twice: its second relation meets the open first one, and the insert's
+	// ON CONFLICT ... DO NOTHING keeps one.
 	units := out(receiveTerm(f, t, plan, wire.ReceiveTerm{StartsAt: *day(25),
 		Covers: []string{"unit:" + printer.ID, "item:" + nozzle, "unit:" + printer.ID}})).ok(t)
 
