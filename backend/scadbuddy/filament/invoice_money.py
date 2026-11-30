@@ -85,8 +85,10 @@ def unit_cost(allocated_cost: Decimal, quantity: int) -> Decimal:
 
 
 def price_per_pack(line_total: Decimal, quantity: int, pack_size: int) -> Decimal:
-    """The price of one pack: the line total over ``quantity`` units, times ``pack_size``."""
-    return _q(line_total / quantity * pack_size)
+    """The price of one pack: the line total over ``quantity`` units, times ``pack_size``.
+    It multiplies before it divides, so the one division is the only rounding, as Go's
+    exact `money.PricePerPack` (#9012)."""
+    return _q(line_total * pack_size / quantity)
 
 
 def price_per_kg(price: Decimal, pack_size: int, label_weight_g: int) -> Decimal:
