@@ -130,6 +130,9 @@ export function AmendDialog({
                     )}
                   </div>
                 )}
+                {result.changed.some((change) => change.kind !== 'lot') && (
+                  <p className="text-muted-foreground">Re-cost past uses works on lots only. A unit or a spool keeps its new cost, and its past uses are not re-costed.</p>
+                )}
               </>
             ) : (
               <p className="text-muted-foreground">No stock changed its cost.</p>

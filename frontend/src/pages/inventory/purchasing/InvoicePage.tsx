@@ -149,7 +149,7 @@ export function InvoicePage() {
   useEffect(() => {
     if (!supplierId) return
     let live = true
-    inventoryApi.supplierOffers(supplierId).then(
+    inventoryApi.supplierOffers(supplierId, true).then(
       (rows) => live && setOffers(rows),
       () => undefined,
     )

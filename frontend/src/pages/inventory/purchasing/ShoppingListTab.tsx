@@ -73,12 +73,19 @@ export function ShoppingListTab() {
   const load = useCallback(async () => {
     const mine = ++latest.current
     try {
-      const [rows, all, every, kindRows] = await Promise.all([listShopping(), listTypes({ includeArchived: true }), inventoryApi.items({ archived: true, limit: 5000 }), inventoryApi.kinds(true)])
+      // The list loads on its own: a failed read of the types, items or kinds only leaves
+      // their names out.
+      const [rows, all, every, kindRows] = await Promise.all([
+        listShopping(),
+        listTypes({ includeArchived: true }).catch(() => null),
+        inventoryApi.items({ archived: true, limit: 5000 }).catch(() => null),
+        inventoryApi.kinds(true).catch(() => null),
+      ])
       if (mine !== latest.current) return
       setItems(rows)
-      setTypes(all)
-      setCatalog(every)
-      setKinds(kindRows)
+      if (all) setTypes(all)
+      if (every) setCatalog(every)
+      if (kindRows) setKinds(kindRows)
       setError(null)
     } catch (cause) {
       if (mine === latest.current) setError(message(cause, 'The shopping list could not be loaded. Try again.'))
