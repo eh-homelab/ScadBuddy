@@ -454,6 +454,40 @@ type a label code, or pick by hand with search, filters and details.
   the spool is restored but not linked. A natively linked spool goes as `{spool_id: <id>}`, and
   on Bambuddy's path as the spool's number.
 
+### The picker's styles and remembered choice (#8704)
+
+"Pick by hand" (`IdentifySpool.tsx` `HandWay`) draws its spools in one of three styles.
+
+- **List.** The rows the picker always had.
+- **Tiles.** A grid of swatch tiles (`identify/SpoolTiles.tsx`).
+- **Palette.** One short line for each spool under the search box, as the quick find draws its
+  rows (`identify/SpoolPalette.tsx`). The focus goes to the search box when the style opens.
+
+The style switch (`identify/StyleSwitch.tsx`) is a group of icon buttons at the end of the
+search row. A press on the chosen style keeps it. A style changes the look only: it names no
+spool. A tick list (`multiple`, as on an invoice line) offers List and Tiles only, because
+Palette is for a single pick. A caller's `pinned` suggestions keep their own look in every style.
+
+The picker remembers two things in the `spool_picker` settings row: the style, and the way in
+(`pick` or `scan`). `useSpoolPickerChoice` (`lib/spoolPickerChoice.ts`) reads the row once and
+shares it with every picker on the page. The choice follows the person to other screens and
+devices. A failed read or write leaves the picker on List and says nothing.
+
+- Each picker takes the remembered way once, when it opens or when the first read answers.
+  After that it follows only its own changes. A way change in one picker does not change
+  another picker.
+- A remembered scan way opens paused. No NFC scan and no camera start until the person presses
+  "Start scan". A click on the "Scan a label, barcode or tag" button starts them at once. A
+  screen with several pickers does not listen in all of them.
+- The "Remember my picker choice" switch is on by default. When it is off, the row stores
+  `{style: "list", way: null, remember: false}`, and the picker stops writing. The style still
+  changes on this screen.
+
+Settings, Remembered choices, lists the row as "Spool picker" for "Every spool picker", with a
+value such as "Tiles, scan" or "Not remembered" (`pages/settings/RememberedChoicesPanel.tsx`).
+Its own forget and "Forget all" delete the row. The pickers open in this tab then go back to
+List, with no way, and do not write the old row back. With no row, the switch is on again.
+
 ### The other spool choosers (#8756)
 
 Three more choosers use the shared "Pick by hand" list (`IdentifySpool.tsx` `HandWay`). Each
