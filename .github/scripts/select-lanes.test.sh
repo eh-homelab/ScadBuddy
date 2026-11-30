@@ -50,6 +50,9 @@ expect "false false false true false false false false" tools/go/core/internal/i
 expect "true false false true false false false false" tools/go/core/internal/inventory/activities/testdata/answers/Item.json
 expect "true false false true false false false false" tools/go/core/internal/inventory/activities/testdata/python_input.json
 expect "true false false true false false false false" tools/go/core/internal/publish/testdata/inventory_operation_changed.json
+# The backend checks Go's money cases against invoice_money.py (#9006).
+expect "true false false true false false false false" tools/go/core/internal/inventory/money/testdata/cases.json
+expect "false false false true false false false false" tools/go/core/internal/inventory/money/money.go
 expect "false false false true false false false false" tools/go/core/internal/inventory/activities/activities.go
 expect "false false false true false false false false" tools/go/core/internal/bus/in.go
 expect "false false false true false false false false" go.work

@@ -1344,6 +1344,9 @@ COPY tools/go/core/internal/bus/testdata/history /app/tools/go/core/internal/bus
 COPY tools/go/core/internal/inventory/activities/testdata /app/tools/go/core/internal/inventory/activities/testdata
 COPY tools/go/core/internal/inventory/store/testdata /app/tools/go/core/internal/inventory/store/testdata
 COPY tools/go/core/internal/publish/testdata /app/tools/go/core/internal/publish/testdata
+# The invoice money cases Go checks itself against, which
+# tests/filament/test_invoice_money.py `test_write_go_cases` checks against Python (#9006).
+COPY tools/go/core/internal/inventory/money/testdata /app/tools/go/core/internal/inventory/money/testdata
 
 # The fakes the tests load from the repo layout (fake_lan.py's PRINTER_PY,
 # test_bambuddy_recorder.py's RECORDER_PY, test_e2e_seed_trays.py's seed.sh), beside
