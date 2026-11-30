@@ -16,9 +16,9 @@
 -- does a rename of its brand. A writer that sets `item_id` or `unit_id` itself (Go's
 -- `filament.receive`) gets no second item or unit. A spool gets its unit when it is made
 -- with a type or first gets one; a type change moves the unit and its moves to the new
--- item; an archive retires the unit and a restore puts it back in stock; a cost, label
--- weight or type change re-costs a unit that no invoice line bought; a spool whose type is
--- cleared, or that is deleted, loses its unit. A spool type's `item_id` is never null, and
+-- item; an archive retires the unit and a restore puts a retired unit back in stock; a
+-- cost, label weight or type change re-costs a unit that no invoice line bought; a spool
+-- whose type is cleared, or that is deleted, loses its unit. A spool type's `item_id` is never null, and
 -- a spool has a `unit_id` exactly when it has a type. K4 moves the spool writers to Go and
 -- drops these triggers.
 
@@ -258,7 +258,9 @@ FROM filament_spools WHERE type_id IS NULL;
 -- item. A URL that is not http(s) is never served as a link (R-K3-10): it goes to the
 -- note, and `product_urls_to_note` names it. An offer's SKU has 1 to 100 characters: a
 -- longer SKU is cut, an empty one gets `PRODUCT-` and the start of the id, and
--- `skus_changed` names each.
+-- `skus_changed` names each. Unarchived offers of one supplier and item whose SKUs are then
+-- the same (`supplier_offers_sku`) keep the first one, an unchanged SKU first and then by id;
+-- each other one gets ` (P-` and the start of its id `)`, with its SKU cut to fit 100.
 CREATE TEMP TABLE inventory_k3_products ON COMMIT DROP AS
 SELECT p.id, p.supplier_id, t.item_id, p.sku, p.pack_size, p.note, p.archived_at,
     p.created_at, p.updated_at, nullif(btrim(p.product_url), '') AS url,
@@ -266,6 +268,16 @@ SELECT p.id, p.supplier_id, t.item_id, p.sku, p.pack_size, p.note, p.archived_at
         ELSE left(p.sku, 100) END AS new_sku
 FROM filament_supplier_products p
 JOIN filament_spool_types t ON t.id = p.type_id;
+
+UPDATE inventory_k3_products p
+SET new_sku = left(p.new_sku, 87) || ' (P-' || left(p.id::text, 8) || ')'
+FROM (
+    SELECT id, row_number() OVER (
+            PARTITION BY supplier_id, item_id, upper(new_sku)
+            ORDER BY new_sku <> sku, id) AS n
+    FROM inventory_k3_products WHERE archived_at IS NULL
+) r
+WHERE r.id = p.id AND r.n > 1;
 
 INSERT INTO supplier_offers (id, supplier_id, item_id, sku, url, pack_size, note,
     archived_at, created_at, updated_at)
@@ -596,15 +608,18 @@ BEFORE UPDATE OF type_id ON filament_spools
 FOR EACH ROW WHEN (OLD.type_id IS DISTINCT FROM NEW.type_id)
 EXECUTE FUNCTION filament_spools_unit();
 
--- A spool's archive retires its unit at the archive's time, and a restore puts it back in
--- stock: the back-fill's rule.
+-- A spool's archive retires its unit at the archive's time, and a restore puts a `retired`
+-- unit back in stock: the back-fill's rule. A restore keeps any other status.
 CREATE FUNCTION filament_spools_unit_archive() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    UPDATE stock_units
-    SET status = CASE WHEN NEW.archived_at IS NULL THEN 'in_stock' ELSE 'retired' END,
-        retired_at = NEW.archived_at
-    WHERE id = NEW.unit_id;
+    IF NEW.archived_at IS NULL THEN
+        UPDATE stock_units SET status = 'in_stock', retired_at = NULL
+        WHERE id = NEW.unit_id AND status = 'retired';
+    ELSE
+        UPDATE stock_units SET status = 'retired', retired_at = NEW.archived_at
+        WHERE id = NEW.unit_id;
+    END IF;
     RETURN NEW;
 END
 $$;

@@ -7,9 +7,11 @@ moves are Go's activities in `workflows/order_stock.py`. Only the API process bu
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -19,16 +21,28 @@ from scadbuddy.api.components import component_dep
 from scadbuddy.auth.component import AUTH
 from scadbuddy.auth.service_credentials import InProcessProvider, ServiceAuth
 from scadbuddy.core.components import Component, Components, Core, Key
+from scadbuddy.core.events import Event, InventoryOperationEvent
 from scadbuddy.inventory.core_client import InventoryCore
 from scadbuddy.rows.component import ROWS
 
+if TYPE_CHECKING:
+    from scadbuddy.api.deps import AppState
+
 
 class InventoryComponent:
-    def __init__(self, pool: ConnectionPool[Connection[DictRow]], core: InventoryCore) -> None:
+    def __init__(
+        self,
+        pool: ConnectionPool[Connection[DictRow]],
+        core: InventoryCore,
+        app: Core | None = None,
+    ) -> None:
         self.pool = pool
         #: Go's inventory and purchasing: reads over its CRUD routes, writes as its
         #: activities (`core_client.py`).
         self.core = core
+        #: The app it was built for: `_run` hears its bus and starts a confirm's profile
+        #: fetches on it (`confirm_fetches.py`).
+        self.app = app
 
     def opened(self) -> ConnectionPool[Connection[DictRow]]:
         """The shared pool, opened on first use (an open pool ignores it)."""
@@ -50,14 +64,40 @@ def _build(core: Core, components: Components) -> InventoryComponent:
         # R-K1-3: minted in this process, with `proof = inprocess`.
         auth=ServiceAuth(InProcessProvider("inventory", lambda: auth.credentials)),
     )
-    return InventoryComponent(components.get(ROWS).pool, inventory)
+    return InventoryComponent(components.get(ROWS).pool, inventory, core)
 
 
 @asynccontextmanager
 async def _run(component: InventoryComponent) -> AsyncIterator[None]:
+    """Hear each ``inventory_operation.changed`` while the app runs, for the profile fetches
+    of a confirm that ended after its route answered 202 (`confirm_fetches.py`). The bus
+    calls listeners on its own thread, so hop onto the loop, as `activity/component.py`
+    does."""
+    from scadbuddy.inventory.confirm_fetches import after_operation
+
+    loop = asyncio.get_running_loop()
+    pending: set[asyncio.Task[None]] = set()
+    app = component.app
+
+    def follow(operation_id: str) -> None:
+        state = cast("AppState", app)
+        task = loop.create_task(after_operation(state, component, operation_id))
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+
+    def on_event(event: Event) -> None:
+        if isinstance(event, InventoryOperationEvent):
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(follow, event.operation_id)
+
+    remove = app.events.add_listener(on_event) if app is not None else None
     try:
         yield
     finally:
+        if remove is not None:
+            remove()
+        for task in pending:
+            task.cancel()
         await component.core.aclose()
 
 

@@ -48,7 +48,8 @@ type MockItem = {
   archived_at: string | null
 }
 type MockOffer = Omit<S['Offer'], 'supplier_name' | 'item_name' | 'latest_price'>
-type MockPrice = S['OfferPricePoint'] & { offer_id: string; written: number }
+/** `price_per_unit` is worked out from the offer's pack when answered. */
+type MockPrice = Omit<S['OfferPricePoint'], 'price_per_unit'> & { written: number }
 type MockLot = {
   id: string
   item_id: string
@@ -223,7 +224,8 @@ export function seedLot(itemId: string, qty: number | string, unitCostMinor: num
 
 export function seedOffer(fields: Partial<MockOffer> & { item_id: string; supplier_id: string; sku: string }, price?: { price: string; currency?: string; on_date?: string }): S['Offer'] {
   ready()
-  const offer: MockOffer = { id: id(), url: null, pack_size: '1', pack_uom: 'each', note: null, archived_at: null, ...fields }
+  const at = now()
+  const offer: MockOffer = { id: id(), type_id: null, url: null, pack_size: '1', pack_uom: 'each', note: null, archived_at: null, created_at: at, updated_at: at, ...fields }
   offer.pack_size = dec(offer.pack_size)
   inventoryMock.offers.push(offer)
   if (price) addPrice(offer.id, price.price, price.currency ?? shop(), price.on_date ?? SEEDED_AT.slice(0, 10))
@@ -428,9 +430,12 @@ function answerKind(k: MockKind): S['ItemKind'] {
 
 function latestPrice(offerId: string): S['OfferPricePoint'] | null {
   const newest = inventoryMock.prices.filter((p) => p.offer_id === offerId).sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)[0]
-  if (!newest) return null
-  const { offer_id: _offer, written: _written, ...point } = newest
-  return point
+  return newest ? answerPrice(newest) : null
+}
+
+function answerPrice({ written: _written, ...point }: MockPrice): S['OfferPricePoint'] {
+  const pack = inventoryMock.offers.find((o) => o.id === point.offer_id)?.pack_size ?? '1'
+  return { ...point, price_per_unit: dec(divDecimal(point.price, pack, 6)) }
 }
 
 function answerOffer(offer: MockOffer): S['Offer'] {
@@ -443,9 +448,9 @@ function answerOffer(offer: MockOffer): S['Offer'] {
 }
 
 function addPrice(offerId: string, price: string, currency: string, onDate: string): S['OfferPricePoint'] {
-  const point: MockPrice = { id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'manual', invoice_line_id: null, written: inventoryMock.prices.length }
+  const point: MockPrice = { id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'manual', invoice_line_id: null, created_at: now(), written: inventoryMock.prices.length }
   inventoryMock.prices.push(point)
-  return latestPrice(offerId)!.id === point.id ? latestPrice(offerId)! : { ...point }
+  return answerPrice(point)
 }
 
 function answerLot(lot: MockLot): S['Lot'] {
@@ -1071,6 +1076,7 @@ export const handlers = [
       const offer = inventoryMock.offers.find((o) => o.id === p.id)
       if (!offer) throw new Refused(404, 'offer_not_found', `no offer '${String(p.id)}'`)
       offer.archived_at = now()
+      offer.updated_at = offer.archived_at
       return answerOffer(offer)
     }),
   ),
@@ -1081,7 +1087,7 @@ export const handlers = [
         prices: inventoryMock.prices
           .filter((x) => x.offer_id === p.id)
           .sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)
-          .map(({ offer_id: _o, written: _w, ...point }) => point),
+          .map(answerPrice),
       }
     }),
   ),
