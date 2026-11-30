@@ -28,6 +28,9 @@ Each is also on eh-homelab/ScadBuddy#8704.
 - A caller's `pinned` suggestions keep their own look in every style.
 - The remembered way is `pick` or `scan`: a tag tap goes through the scan way, so `tap` could never be stored (Task 2 review, 2026-11-29). Task 4 maps the picker's `hand` way to `pick`.
 - A failed settings read or write never blocks a pick: the picker falls back to List and says nothing.
+- Each picker takes the remembered way once, when it opens or when the first read answers; after that it follows only its own changes, so a way change in one picker never changes another picker's way or its named spool (Task 4 review, 2026-11-29).
+- A remembered scan way opens paused: no NFC scan and no camera until the person presses "Start scan". A click on the Scan radio starts them at once. So a screen with several pickers never listens in all of them, and no permission prompt comes without a gesture (Task 4 review, 2026-11-29).
+- A forget in Settings (the row's forget or "Forget all") resets the shared picker choice in that tab, so a loaded picker does not write the old row back (Task 4 review, 2026-11-29).
 - Settings must show the choice: `RememberedChoices` (`GET`/`DELETE /settings/remembered`) carries `spool_picker`, and the Remembered choices panel lists it (kind "Spool picker", subject "Every spool picker", value like "Tiles, scan") with its own forget (`PUT /settings {spool_picker: null}`). The backend field is in Task 1; the panel row is in Task 4 (Task 1 review, 2026-11-29).
 
 ## Global Constraints
