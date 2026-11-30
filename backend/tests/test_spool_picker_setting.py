@@ -53,3 +53,15 @@ def test_a_row_this_version_cannot_read_is_nothing_remembered(value: object) -> 
 def test_a_stored_row_is_read_back() -> None:
     loaded = StoredSettings.model_validate({"spool_picker": {"style": "list", "way": "tap"}})
     assert loaded.spool_picker == SpoolPickerChoice(style="list", way="tap")
+
+
+def test_remember_is_on_unless_the_row_says_off() -> None:
+    assert SpoolPickerChoice(style="tiles").remember is True
+
+
+def test_remember_off_is_stored_and_read_back() -> None:
+    row = {"style": "list", "way": None, "remember": False}
+    patch = SettingsPatch.model_validate({"spool_picker": row})
+    assert patch.model_dump(mode="json", exclude_unset=True) == {"spool_picker": row}
+    loaded = StoredSettings.model_validate({"spool_picker": row})
+    assert loaded.spool_picker == SpoolPickerChoice(style="list", way=None, remember=False)

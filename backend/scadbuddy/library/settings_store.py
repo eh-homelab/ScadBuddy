@@ -412,11 +412,15 @@ class ModelProject(BaseModel):
 
 class SpoolPickerChoice(BaseModel):
     """How the spool picker last looked and how a spool last got into it (#8704).
-    ``way`` is ``None`` when none was used. No row means nothing is remembered: the
-    picker opens on the list, with no way."""
+    ``way`` is ``None`` when none was used. No row means the default: remember is on
+    and nothing is stored yet, so the picker opens on the list, with no way.
+    ``remember`` false is the person's "Remember" switch turned off; it is stored as
+    ``{style: "list", way: None, remember: False}`` and ``style`` and ``way`` are
+    ignored then."""
 
     style: Literal["list", "tiles", "palette"]
     way: Literal["pick", "scan", "tap"] | None = None
+    remember: bool = True
 
 
 def model_project_scope(model_id: str, preset_id: str | None) -> str:
