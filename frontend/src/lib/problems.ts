@@ -60,6 +60,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   offer_not_found: 'That offer is not there. It may have been deleted.',
   price_not_found: 'That price is not there. It may have been deleted.',
   invoice_not_found: 'That invoice is not there. It may have been deleted.',
+  invoice_file_not_found: 'That invoice has no file. Attach one first.',
   // 409
   kind_exists: 'An item kind already has that id. Choose another id.',
   kind_in_use: 'The kind has items or live child kinds, or it is built in, so it cannot change like that.',

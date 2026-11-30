@@ -1152,7 +1152,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   write keys itself apart (`_scoped`). The invoice file stays this process's blob
   (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
-  API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`), and every
+  API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
+  that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
   refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
   largest-remainder at four places) is read by the spool page and the metrics, and
   `shopping.py` (`ShoppingStore`, the table `shopping_items`, Python's still; an item names its

@@ -25,6 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from scadbuddy.api.deps import PathsDep, StateDep
 from scadbuddy.api.filament import nudge_after_write
 from scadbuddy.api.filament_purchasing import (
+    _FILE_UPLOAD,
     AMEND_DESCRIPTION,
     AMEND_REFUSALS,
     CONFIRM_REFUSALS,
@@ -549,20 +550,7 @@ async def amend_inventory_invoice(
         413: {"description": "Larger than the upload limit in Settings"},
         **write_codes((404, "`invoice_not_found`")),
     },
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {
-                "multipart/form-data": {
-                    "schema": {
-                        "type": "object",
-                        "required": ["file"],
-                        "properties": {"file": {"type": "string", "format": "binary"}},
-                    }
-                }
-            },
-        }
-    },
+    openapi_extra=_FILE_UPLOAD,
 )
 async def put_inventory_invoice_file(
     invoice_id: UUID,

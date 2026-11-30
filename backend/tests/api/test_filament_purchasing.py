@@ -7,6 +7,7 @@ tables are Python's, so the spools and types here are real rows."""
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -535,6 +536,95 @@ def test_a_repeat_confirm_starts_no_fetch(
     again = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
     assert again.status_code == 200, again.text
     assert started == [[]]
+
+
+def _fetches_from_operations(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> list[list[UUID]]:
+    """The fetches `confirm_fetches.after_operation` starts. Each start opens a run row,
+    as `start_fetch` does, so a later notice finds it."""
+    started: list[list[UUID]] = []
+    pool = _state(client).refs.pool
+
+    async def start(state: Any, type_ids: Any, *, actor: str) -> None:
+        started.append(list(type_ids))
+        with pool.connection() as conn:
+            for type_id in type_ids:
+                conn.execute(
+                    "INSERT INTO filament_profile_fetches (type_id, tdfp_id, started_by)"
+                    " VALUES (%s, 1, %s)",
+                    (type_id, actor),
+                )
+
+    monkeypatch.setattr("scadbuddy.inventory.confirm_fetches.start_profile_fetches", start)
+    return started
+
+
+def _confirm_ended(client: TestClient, go: Go, operation_id: str, new_type: str) -> None:
+    """Go ended the confirm `operation_id`: its row, its answer, and the notice."""
+    from scadbuddy.core.events import InventoryOperationEvent
+
+    with _state(client).refs.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO inventory_operations (id, kind, subject, status, actor, finished_at)"
+            " VALUES (%s, 'inventory.InvoiceConfirm', 'invoice:x', 'succeeded',"
+            ' \'{"kind": "browser", "principal": "p1"}\', now())'
+            " ON CONFLICT (id) DO NOTHING",
+            (operation_id,),
+        )
+    go.reads["/operations/one"] = (
+        200,
+        {
+            "id": operation_id,
+            "kind": "inventory.InvoiceConfirm",
+            "subject": "invoice:x",
+            "status": "succeeded",
+            "result": answer("InvoiceConfirm") | {"new_type_ids": [new_type]},
+            "created_at": "2026-11-29T00:00:00Z",
+        },
+    )
+    _state(client).events.publish(InventoryOperationEvent(operation_id=operation_id))
+
+
+def _until(check: Any) -> None:
+    for _ in range(200):
+        if check():
+            return
+        time.sleep(0.02)
+    raise AssertionError("never happened")
+
+
+def test_a_confirm_that_answers_202_starts_its_fetches_when_it_ends(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_answer = _fetches(monkeypatch)
+    started = _fetches_from_operations(client, monkeypatch)
+    new_type = _type(client)
+    go.temporal.answers.append(HANG)
+
+    accepted = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+
+    assert accepted.status_code == 202, accepted.text
+    assert on_answer == []
+    _confirm_ended(client, go, accepted.json()["id"], new_type)
+    _until(lambda: started)
+    assert started == [[UUID(new_type)]]
+
+
+def test_a_repeated_notice_of_a_confirm_starts_no_second_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches_from_operations(client, monkeypatch)
+    new_type = _type(client)
+
+    _confirm_ended(client, go, "browser:p1:confirm-again", new_type)
+    _until(lambda: started)
+    reads = len(go.seen)
+    _confirm_ended(client, go, "browser:p1:confirm-again", new_type)
+    _until(lambda: len(go.seen) > reads)
+    time.sleep(0.2)
+
+    assert started == [[UUID(new_type)]]
 
 
 @pytest.mark.parametrize(

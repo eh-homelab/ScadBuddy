@@ -34,6 +34,7 @@ from scadbuddy.api.filament import actor, nudge_after_write
 from scadbuddy.api.inventory import IdempotencyKey, write_codes
 from scadbuddy.auth.component import CallerDep
 from scadbuddy.auth.models import Caller
+from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament import purchasing_projection as proj
@@ -302,6 +303,7 @@ async def patch_product(
 ) -> Response:
     params = {"offer_id": str(product_id)}
     subject = f"offer:{product_id}"
+    offer: Any = None
     if "type_id" in body.model_fields_set:
         offer = await inventory.core.read(f"/offers/{product_id}")
         if offer.get("type_id") != str(body.type_id):
@@ -328,9 +330,9 @@ async def patch_product(
             params=params,
         )
     if done is None:
-        return JSONResponse(
-            proj.product(await inventory.core.read(f"/offers/{product_id}")).model_dump(mode="json")
-        )
+        if offer is None:
+            offer = await inventory.core.read(f"/offers/{product_id}")
+        return JSONResponse(proj.product(offer).model_dump(mode="json"))
     return _shown(done, proj.product)
 
 
@@ -472,8 +474,11 @@ async def list_invoices(
     response_model=pm.InvoiceDetail,
     status_code=status.HTTP_201_CREATED,
     responses={
-        409: {"model": pm.InvoiceConflict},
-        **write_codes((409, "`invoice_exists`, with `existing_invoice_id`"), _INVOICE_REFUSALS),
+        **write_codes(_INVOICE_REFUSALS),
+        409: {
+            "model": pm.InvoiceConflict,
+            "description": "`invoice_exists`, with `existing_invoice_id`",
+        },
     },
     summary="Add an invoice draft",
     description=(
@@ -587,12 +592,12 @@ async def bambu_colour_code(state: StateDep, code: str) -> ColourCode:
     "/invoices/{invoice_id}",
     response_model=pm.InvoiceDetail,
     responses={
-        409: {"model": pm.InvoiceConflict},
-        **write_codes(
-            (404, "`invoice_not_found`"),
-            (409, "`invoice_exists`, `invoice_confirmed` or `import_run_changed`"),
-            _INVOICE_REFUSALS,
-        ),
+        **write_codes((404, "`invoice_not_found`"), _INVOICE_REFUSALS),
+        409: {
+            "model": pm.InvoiceConflict,
+            "description": "`invoice_exists` (with `existing_invoice_id`), `invoice_confirmed` "
+            "or `import_run_changed`",
+        },
     },
     summary="Change an invoice",
     description=(
@@ -838,8 +843,8 @@ async def keep_invoice_file(
     invoice_id: UUID,
     request: Request,
     inventory: InventoryComponent,
-    state: Any,
-    paths: Any,
+    state: AppState,
+    paths: DataPaths,
     idempotency_key: str | None,
 ) -> Done | JSONResponse:
     """The upload (R-K3-9): the invoice read first (404 before a byte is read), the bytes
@@ -879,7 +884,7 @@ async def keep_invoice_file(
 
 
 async def serve_invoice_file(
-    invoice_id: UUID, inventory: InventoryComponent, state: Any
+    invoice_id: UUID, inventory: InventoryComponent, state: AppState
 ) -> FileResponse:
     """The file Go names (`GET …/invoices/{id}/file`), from the blob store, inline."""
     ref = await inventory.core.read(f"/invoices/{invoice_id}/file")
