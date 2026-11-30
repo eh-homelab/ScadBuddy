@@ -107,9 +107,11 @@ func captureName(display, email, host string) string {
 // now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
 // off for the run. A dir's login is sent at most once a run: an answer "kept" means the row of
 // the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
-// is left as it is.
+// is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
+// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
+// transient failure is sent again at the next due adoption.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
-	if !r.o.CaptureLogins || r.captureOff || d.captured {
+	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
 	}
 	var own loginAccount
@@ -142,8 +144,23 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none this run",
 			"config_dir", d.path)
 		return false
-	case err != nil:
+	case err != nil && transient(err):
 		r.failed(d, "capturing the config dir's login", err)
+		return false
+	case reasonOf(err) == "expires-too-late":
+		d.captured = true
+		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more this run",
+			"config_dir", d.path)
+		return false
+	case reasonOf(err) == "login-disabled":
+		d.captured = true
+		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more this run",
+			"config_dir", d.path)
+		return false
+	case err != nil:
+		d.captured = true
+		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more this run",
+			"config_dir", d.path, "err", err)
 		return false
 	}
 	d.captured = true

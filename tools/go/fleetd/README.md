@@ -170,8 +170,9 @@ Administration, "Upload fleet session files") is on. It reads the setting once, 
 `GET /api/v1/internal/crud/fleet-rotator/settings`, which answers
 `{"session_files_upload": bool, "capture_logins": bool}` (core's README, "A session's files").
 A transient failure (no answer, a 5xx, a 429) is tried again, up to 5 times, from 1 s to 8 s
-apart. fleetd reads it before it starts the uploads and the rotator, and logs one line that says
-which:
+apart. fleetd reads it in the background, beside the registry and the rotator, so a core that
+does not answer never holds them up. The uploads start when the read ends, and fleetd logs one
+line that says which:
 
 - `true`: uploads are on for this run.
 - `false`, a 404 (a core that does not serve the setting), a refusal, or a failure that lasts:
@@ -339,7 +340,7 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   An adopted lease's login is written back at the next step. A shared use's is written back
   after the next refresh.
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
-  `fleet_capture_logins` was on at start (below). Otherwise, or when the capture fails, it is
+  `fleet_capture_logins` read on at start (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
   pool later is adopted.
 
@@ -347,9 +348,14 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
 `not-held` sends that login to `POST …/machines/{machine_id}/logins {config_dir, login, name,
 email, account_uuid}` and then adopts it by its hash as above. Core stores it as a fleet login
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
-`fleet-logins`"). A dir's login is sent at most once a run. When core answers `outcome: "kept"`
+`fleet-logins`"). Capture is off until the settings read ends, so the rotator never waits for
+it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
+Once core answers, the dir's login is not sent again this run. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
-adopts nothing and leaves the dir as it is until it restarts. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
+adopts nothing and leaves the dir as it is until it restarts. Core's final refusal of the login
+does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
+24 hours on), 409 `login-disabled` (a person disabled this machine's row of the account), or
+another 4xx, such as a 400 for an `email` core refuses. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
 as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid` (a
 login with none is not captured). The name is the dir's `.claude.json` `oauthAccount`
 `displayName`, else its `emailAddress`, else "Claude login", then " on <hostname>", at most 60

@@ -1535,7 +1535,9 @@ type captured struct {
 // machine. Only a claude_login of scope fleet is made, and the login's accountUuid must be
 // account_uuid (422 account-mismatch). One row per (machine, account): a later capture of the
 // account on the machine seals its login over the row only when it is newer (laterLogin, the
-// shared write-back's rule), and is otherwise answered the stored row. A row a person deleted
+// shared write-back's rule), and is otherwise answered the stored row (kept); a login that ends
+// more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
+// login-disabled). A row a person deleted
 // binds nothing, and the capture makes a new one, within CaptureMachineMax and CapturePoolMax
 // (else 409 capture-cap). It answers the row, never the secret, and
 // audits fleet.capture.
@@ -1588,24 +1590,34 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		var (
-			id      string
-			present bool
+			id                string
+			present, disabled bool
 		)
 		err = tx.QueryRow(ctx, `SELECT b.credential_id, EXISTS (SELECT 1 FROM ai_credentials c
-				WHERE c.id = b.credential_id AND `+fleetLogin+`)
+				WHERE c.id = b.credential_id AND `+fleetLogin+`), EXISTS (SELECT 1 FROM ai_credentials c
+				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
 			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2 FOR UPDATE`,
-			machine, account).Scan(&id, &present)
+			machine, account).Scan(&id, &present, &disabled)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if found && present && disabled {
+			// A person disabled the row: it takes no new secret until a person enables it.
+			return httpx.WithReason(http.StatusConflict,
+				"the machine's captured login of that account is disabled: a person must enable it first",
+				"login-disabled")
 		}
 		if found && present {
 			was, err := s.storedLogin(ctx, tx, id)
 			if err != nil {
 				return err
 			}
-			if laterLogin(secret, was) != nil {
+			if err := laterLogin(secret, was); reasonOf(err) == "older-login" {
 				outcome = "kept"
+			} else if err != nil {
+				// Such as 422 expires-too-late: the dir's login is not a real one to keep.
+				return err
 			} else {
 				outcome = "updated"
 				envelope := seal.SealSecret(s.Keys.Current, secret, credentialAAD(id, claudeLogin, nil))
