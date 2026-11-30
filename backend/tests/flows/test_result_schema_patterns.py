@@ -27,6 +27,25 @@ from scadbuddy.workflows.flow_tools import _pattern_keyword
             "pattern",
         ),
         ({"enum": [{"format": "regex"}]}, "format: regex"),
+        # A `$ref` to a name map makes jsonschema read its names as keywords.
+        (
+            {
+                "type": "object",
+                "properties": {"patternProperties": {"(a+)+$": {}}},
+                "$ref": "#/properties",
+            },
+            "a $ref other than # or #/$defs/<name>",
+        ),
+        (
+            {
+                "$ref": "#/$defs/x/const/properties",
+                "$defs": {"x": {"const": {"properties": {"pattern": "(a+)+$"}}}},
+            },
+            "a $ref other than # or #/$defs/<name>",
+        ),
+        ({"$ref": "https://example.invalid/door.json"}, "a $ref other than # or #/$defs/<name>"),
+        ({"$dynamicRef": "#meta"}, "$dynamicRef"),
+        ({"$recursiveRef": "#"}, "$recursiveRef"),
     ],
 )
 def test_a_pattern_anywhere_is_found(schema: dict[str, Any], keyword: str) -> None:
@@ -41,6 +60,9 @@ def test_a_pattern_anywhere_is_found(schema: dict[str, Any], keyword: str) -> No
         {"type": "object", "properties": {"pattern": {"type": "string"}, "format": {}}},
         {"const": "a+", "enum": ["pattern", {"w": 1}], "default": {"format": "date"}},
         {"type": "string", "format": "date"},
+        {"$ref": "#/$defs/w", "$defs": {"w": {"type": "number"}}},
+        {"$ref": "#/definitions/w", "definitions": {"w": {"type": "number"}}},
+        {"type": "object", "properties": {"next": {"$ref": "#"}}},
         True,
     ],
 )

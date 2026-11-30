@@ -243,13 +243,14 @@ async def test_a_reset_preview_counts_a_turn_that_made_an_outward_call(
     assert [(c.fn, c.call_id) for c in preview.calls] == expected
 
 
-@pytest.mark.parametrize("ref", ["#/$defs/missing", "https://example.invalid/door.json"])
 async def test_a_schema_ref_that_cannot_be_resolved_is_a_script_error(
-    outward: Outward, sessions: tuple[Sessions, str], ref: str
+    outward: Outward, sessions: tuple[Sessions, str]
 ) -> None:
+    """A remote `$ref` is refused before the session starts (#9049); a local one to a
+    missing entry passes `check_schema` and fails only when the answer is checked."""
     served, queue = sessions
     served.answer = '{"width": 40}'
-    schema = {"$ref": ref}
+    schema = {"$ref": "#/$defs/missing"}
     run_id = await outward.run(
         script(
             "try:",

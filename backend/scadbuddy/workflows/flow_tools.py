@@ -1589,11 +1589,18 @@ _PATTERN_KEYWORDS = ("pattern", "patternProperties", "propertyNames")
 #: (`const`, `enum`, `default`, `examples`) are walked too: a `$ref` can point into one, and
 #: jsonschema then reads it as a schema.
 _SCHEMA_MAPS = frozenset({"properties", "$defs", "definitions", "dependentSchemas", "dependencies"})
+#: The only `$ref` a result_schema may use: the root, or one entry of `$defs` or
+#: `definitions`. A ref to any other place (a name map, a data value, another document) makes
+#: jsonschema read what it finds there as a schema, which the walk did not check as one.
+_LOCAL_REF = re.compile(r"#(/(\$defs|definitions)/[^/]+)?")
+#: Keywords that resolve a reference at validation time, and cannot be bound to a local place.
+_DYNAMIC_REFS = ("$dynamicRef", "$recursiveRef")
 
 
 def _pattern_keyword(schema: Any) -> str | None:
-    """The first keyword in ``schema`` that holds a pattern, or None. It walks with a stack,
-    not with recursion, so a deeply nested schema cannot reach the recursion limit."""
+    """The first keyword in ``schema`` that holds a pattern, or that can make jsonschema read
+    an unchecked place as a schema; None when there is none. It walks with a stack, not with
+    recursion, so a deeply nested schema cannot reach the recursion limit."""
     stack = [schema]
     while stack:
         node = stack.pop()
@@ -1607,6 +1614,10 @@ def _pattern_keyword(schema: Any) -> str | None:
                 return str(key)
             if key == "format" and value == "regex":
                 return "format: regex"
+            if key in _DYNAMIC_REFS:
+                return str(key)
+            if key == "$ref" and not (isinstance(value, str) and _LOCAL_REF.fullmatch(value)):
+                return "a $ref other than # or #/$defs/<name>"
             if key in _SCHEMA_MAPS and isinstance(value, dict):
                 stack.extend(value.values())
             else:
@@ -1728,7 +1739,8 @@ async def _agent_session(
     and wait for its answer. `skills` names ScadBuddy skills for it to use (may be
     empty). With `result_schema` (a JSON Schema, or None) the answer is the JSON value
     it answered with, checked against the schema; without, its text. The schema cannot
-    use `pattern`, `patternProperties`, `propertyNames` or `format: regex` (ValueError).
+    use `pattern`, `patternProperties`, `propertyNames`, `format: regex`, `$dynamicRef`,
+    `$recursiveRef`, or a `$ref` other than `#` or `#/$defs/<name>` (ValueError).
     `images` (this run's, from `tool_result`) are sent with the prompt: the session sees
     them as images its user sent, never as text. The session's own outward calls wait for
     approval in its chat, unless the run's grant extends to its sessions and admits them. `grant`
