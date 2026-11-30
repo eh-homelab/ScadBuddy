@@ -155,23 +155,37 @@ func (c *client) do(ctx context.Context, method, route string, body, out any) er
 	return nil
 }
 
+// statusError is a problem whose reason names no fleetchat error: its message, with core's
+// status and reason kept for a caller that maps them (Continue).
+type statusError struct {
+	status int
+	reason string
+	msg    string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
 func problemOf(res *http.Response) error {
 	var p struct {
-		Detail string `json:"detail"`
-		Reason string `json:"reason"`
+		Detail  string     `json:"detail"`
+		Reason  string     `json:"reason"`
+		RetryAt *time.Time `json:"retry_at"`
 	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&p)
 	// A virtual sender's refusal is its reject message alone: fleet_send shows it as it is.
 	if p.Reason == "virtual-sender" {
 		return fleetchat.VirtualSenderError(p.Detail)
 	}
+	if p.Reason == "continue-too-soon" && p.RetryAt != nil {
+		return &fleetchat.TooSoonError{RetryAt: *p.RetryAt}
+	}
 	if known, ok := reasons[p.Reason]; ok {
 		return fmt.Errorf("%w: %s", known, p.Detail)
 	}
 	if p.Detail != "" {
-		return fmt.Errorf("core answered %d: %s", res.StatusCode, p.Detail)
+		return &statusError{res.StatusCode, p.Reason, fmt.Sprintf("core answered %d: %s", res.StatusCode, p.Detail)}
 	}
-	return fmt.Errorf("core answered %d", res.StatusCode)
+	return &statusError{res.StatusCode, p.Reason, fmt.Sprintf("core answered %d", res.StatusCode)}
 }
 
 type store struct{ c *client }

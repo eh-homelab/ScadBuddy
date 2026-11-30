@@ -102,8 +102,8 @@ func as[T any](impl any, step handlers.Step) (T, error) {
 	return h, nil
 }
 
-// Receive is the receive step: in.Lot on a lots route, in.Units on a units route (the
-// other is 409 wrong_counting). The flow sets in.Item and in.Choice.
+// Receive is the receive step: in.Lot on a lots route, in.Units on a units route, in.Term
+// on a terms route (any other is 409 wrong_counting). The flow sets in.Item and in.Choice.
 func (f *Flow) Receive(ctx context.Context, tx pgx.Tx, itemID string, in handlers.ReceiveIn) (handlers.ReceiveOut, error) {
 	const step = "receive"
 	item, choice, impl, err := f.call(ctx, tx, step, store.Target{Item: itemID}, true)

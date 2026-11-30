@@ -130,6 +130,13 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   `fleetchat.RotationInfo`, and a credential id that names no credential is a
   `CredentialInfo` with that id alone.
 
+  `ChatContinue(r)` is `r` as a `fleetchat.Continuer`, the send of `POST /api/continue`
+  (#8693): core's `POST …/fleet/continue` with the target alone (`{"all": true}`,
+  `{"machine_id"}` or `{"session_id"}`), which answers who was told
+  (`[{session_id, seq}]`). Core writes the text. A 404 `unknown-machine` or
+  `unknown-session` is `fleetchat.ErrUnknownTarget`, a 422 `fleetchat.ErrBadContinueTarget`,
+  and a 429 `continue-too-soon` a `*fleetchat.TooSoonError` with core's `retry_at`.
+
 - `NewExchange(coreURL, proofFile, proof)`: the `fleet` service credential from the
   service-token exchange (root `README.md`, "The service-token exchange"). `Token`
   reads the proof file again and posts it to `POST /api/v1/auth/service-token`
@@ -224,18 +231,26 @@ organisation is #8011's work, with its targets table.
 (fleetchat's `NewSessionsHandler` over `sbfleet.ChatRegistry`: the session registry, with
 each credential's id, name, kind and last 4 characters, never a secret, a token or an email;
 #7991), `GET /api/rotations` (fleetchat's `NewRotationsHandler` over `sbfleet.ChatRotations`:
-the login rotations and their checks, with the same credential names; #8693) and `GET /healthz`
+the login rotations and their checks, with the same credential names; #8693), `POST
+/api/continue` (fleetchat's `NewContinueHandler` over `sbfleet.ChatContinue`: a person's
+continue of every live session, one machine's or one session, from `rotator`; #8693) and
+`GET /healthz`
 (`ok`), and `/github/webhook` (`ghwebhook`) when a webhook secret file is set. On SIGTERM it takes no new request and lets the open ones finish for 5 s,
 then ends those still open (MCP `subscriptions/listen` streams) and stops within 10 s. Apart from the
 webhook's signature check, the server has no auth of its own. Anything on the LAN may call it, directly or through ScadBuddy's `/mcp`
 (the owner's decision of 2026-11-26): its NetworkPolicy admits ScadBuddy's pods and the LAN's Gateway. The
 internet reaches only `/github/webhook`, through the SSO host's one public Exact route
-(eh-homelab/clusters#4432). `/api/sessions` and `/api/rotations` have `/mcp`'s auth, so they show only what is
-safe on the LAN. They take no body; `/api/sessions` takes no query parameter but `limit`, and
+(eh-homelab/clusters#4432). `/api/sessions`, `/api/rotations` and `/api/continue` have `/mcp`'s auth, so they show only what is
+safe on the LAN. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
 `/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
-is not built yet (#8693 part 2); a machine's own continue after a rotation is core's (#7990).
+takes a JSON body with exactly one target, `{"all": true}`, `{"machine_id"}` or
+`{"session_id"}`, and no other field (422), and no query parameter (400). It never takes
+text: core sends its own fixed text, and allows each target once a minute across every
+replica (429 with `Retry-After` and `retry_at`). An unknown machine or session is a 404. It
+answers `{"told": [{session_id, seq}]}`. A machine's own continue after a rotation is
+core's (#7990).
 
 | Flag | Environment | Default |
 |---|---|---|
@@ -293,7 +308,7 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
 - A route on ScadBuddy's LAN-only hostname, `https://scadbuddy.internal.nullreference.io/fleet/mcp`
   rewritten to the server's `/mcp`, so anything on the LAN can call it (the owner's decision of 2026-11-26).
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
-  `/api/sessions` and `/api/rotations` have no route on that hostname yet (#8693).
+  `/api/sessions`, `/api/rotations` and `/api/continue` have no route on that hostname yet (#8693).
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart
   from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core (and
   api.github.com once the secret writer is on). The SSO host's Pomerium proxy reaches it
