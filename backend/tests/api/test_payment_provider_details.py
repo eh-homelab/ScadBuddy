@@ -23,7 +23,7 @@ from scadbuddy.payments.component import PAYMENTS
 from scadbuddy.payments.deliveries import MASK
 from scadbuddy.payments.fake import FAKE, signed_event
 from scadbuddy.payments.models import ProviderAnswer
-from tests.api.test_order_payments import with_payments
+from tests.api.test_order_payments import payable_order, request_payment, with_payments
 from tests.api.test_payment_webhook_deliveries import AGENT, PERSON_ONLY, _on_s3
 from tests.api.test_payment_webhooks import HOOK, linked_request, paid
 
@@ -186,3 +186,40 @@ def test_a_payload_not_kept_says_why(client: TestClient) -> None:
     assert [(r["source"], r["unavailable"], r["body"]) for r in rows] == [
         ("webhook", "no_store", None)
     ]
+
+
+def test_the_retention_prunes_old_capture_answers_and_their_holds(
+    s3_client: TestClient, monkeypatch: pytest.MonkeyPatch, pg_conninfo: str
+) -> None:
+    """The retention prune deletes a capture answer past `payment_webhook_retention_days`
+    and its hold, and keeps one inside it."""
+    monkeypatch.setattr(FAKE, "capture_answer", answered(PAYER))
+    monkeypatch.setattr(FAKE, "captured", [])
+    _, old_req = linked_request(s3_client)
+    approve(s3_client, old_req)
+    new_req = request_payment(s3_client, payable_order(s3_client)["id"])
+    post(s3_client, {"id": "ap2", "type": "approved", "provider_ref": new_req["provider_ref"]})
+    with psycopg.connect(pg_conninfo) as conn:
+        ids: dict[str, str] = dict(
+            conn.execute(
+                "SELECT payment_request_id, id::text FROM payment_provider_answers"
+            ).fetchall()
+        )
+        assert set(ids) == {old_req["id"], new_req["id"]}
+        conn.execute(
+            "UPDATE payment_provider_answers SET answered_at = now() - interval '40 days'"
+            " WHERE id = %s",
+            (ids[old_req["id"]],),
+        )
+    state = getattr(s3_client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    deliveries = state.components.get(PAYMENTS).deliveries
+    # The app's housekeeping prune can run first (#9110), so this call's count is 0 or 1;
+    # the rows and holds left are fixed.
+    assert deliveries.prune(None) in (0, 1)
+    with psycopg.connect(pg_conninfo) as conn:
+        left = conn.execute("SELECT id::text FROM payment_provider_answers").fetchall()
+        holds = conn.execute(
+            "SELECT holder_id FROM blob_refs WHERE holder_kind = 'payment_provider_answer'"
+        ).fetchall()
+    assert [r[0] for r in left] == [ids[new_req["id"]]]
+    assert [h[0] for h in holds] == [ids[new_req["id"]]]

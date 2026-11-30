@@ -39,7 +39,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 from psycopg.rows import DictRow
@@ -70,7 +70,8 @@ RETENTION_DAYS_DEFAULT = 30
 UNVERIFIED_PER_HOUR = 100
 #: The longest the route waits for the blob store before it keeps the row with no payload.
 STORE_TIMEOUT_S = 10.0
-#: The most rows one prune deletes; the next sweep deletes the rest.
+#: The most rows of each table (deliveries, provider answers) one prune deletes; the next
+#: sweep deletes the rest.
 PRUNE_BATCH = 1000
 #: The first bytes of a payload, so a wrong one is never read as headers.
 _MAGIC = b"SBWH1\n"
@@ -245,9 +246,9 @@ class WebhookDeliveries:
         received_at: datetime | None = None,
     ) -> str | None:
         """Keep one delivery; its id, or None when even the row failed (logged). ``body``
-        None is a body refused before it was read whole (413). ``received_at`` is when the
-        delivery's body was read whole (the row's write time when None): the row is written once it is
-        answered, after any capture its handling made. The row is written first
+        None is a body refused before it was read whole (413). ``received_at`` is when
+        the delivery's body was read whole (the row's write time when None): the row is
+        written once it is answered, after any capture its handling made. The row is written first
         (`_reserve`), then the payload is stored and the row settled (`_settle`)."""
         delivery_id = str(uuid.uuid4())
         try:
@@ -280,7 +281,12 @@ class WebhookDeliveries:
         return delivery_id
 
     async def _seal_and_put(
-        self, provider: str, headers: Sequence[tuple[str, str]], body: bytes, aad: str
+        self,
+        provider: str,
+        headers: Sequence[tuple[str, str]],
+        body: bytes,
+        aad: str,
+        what: str = "a webhook delivery",
     ) -> tuple[str | None, Envelope | None, Literal["no_kek", "no_store", "store_failed"] | None]:
         if self._kek is None:
             return None, None, "no_kek"
@@ -303,7 +309,8 @@ class WebhookDeliveries:
             await content.touch(key)
         except Exception as failed:  # any store failure keeps the row with no payload
             logger.warning(
-                "the body of a webhook delivery from %s was not stored (%s)",
+                "the body of %s from %s was not stored (%s)",
+                what,
                 provider,
                 type(failed).__name__,
             )
@@ -392,15 +399,21 @@ class WebhookDeliveries:
     ) -> str | None:
         """#8685: keep one provider answer, sealed as a delivery is; its id, or None when
         even the row failed (logged by type only). An answer that never came keeps a row
-        with no payload (``no_answer``)."""
+        with no payload (``no_answer``). It is dated before its sealed put, so a webhook
+        that arrives during a slow put lists after the answer that caused it."""
         answer_id = str(uuid.uuid4())
+        answered_at = datetime.now(UTC)
         try:
             key: str | None = None
             envelope: Envelope | None = None
             missing: AnswerMissing | None = "no_answer"
             if answer.status is not None:
                 key, envelope, missing = await self._seal_and_put(
-                    provider, answer.headers, answer.body, answer_aad(answer_id, provider)
+                    provider,
+                    answer.headers,
+                    answer.body,
+                    answer_aad(answer_id, provider),
+                    "a provider answer",
                 )
             await asyncio.to_thread(
                 self._insert_answer,
@@ -412,6 +425,7 @@ class WebhookDeliveries:
                 key,
                 envelope,
                 missing,
+                answered_at,
             )
         except Exception as failed:
             logger.warning("an answer from %s was not kept (%s)", provider, type(failed).__name__)
@@ -428,14 +442,15 @@ class WebhookDeliveries:
         key: str | None,
         envelope: Envelope | None,
         missing: AnswerMissing | None,
+        answered_at: datetime,
     ) -> None:
         with self._store.transaction() as conn:
             conn.execute(
                 "INSERT INTO payment_provider_answers (id, provider, payment_request_id, call,"
                 " answer_status, answer, body_bytes, payload_key, dek_sealed, kek_id,"
-                " payload_missing) VALUES (%s, %s,"
+                " payload_missing, answered_at) VALUES (%s, %s,"
                 " (SELECT id FROM payment_requests WHERE id = %s), %s, %s, %s, %s, %s, %s, %s,"
-                " %s)",
+                " %s, %s)",
                 (
                     answer_id,
                     provider,
@@ -448,6 +463,7 @@ class WebhookDeliveries:
                     None if envelope is None else envelope.dek_sealed,
                     None if envelope is None else envelope.kek_id,
                     missing,
+                    answered_at,
                 ),
             )
             if key is not None:
@@ -607,8 +623,9 @@ class WebhookDeliveries:
     # -- retention --------------------------------------------------------------------
 
     def prune(self, days: int | None) -> int:
-        """Delete up to `PRUNE_BATCH` rows older than ``days`` (the setting; None is
-        `RETENTION_DAYS_DEFAULT`) and their holds, in one transaction."""
+        """Delete up to `PRUNE_BATCH` deliveries and up to `PRUNE_BATCH` provider answers
+        older than ``days`` (the setting; None is `RETENTION_DAYS_DEFAULT`), with their
+        holds, in one transaction; how many went in all."""
         keep_days = RETENTION_DAYS_DEFAULT if days is None else days
         with self._store.transaction() as conn:
             rows = conn.execute(
