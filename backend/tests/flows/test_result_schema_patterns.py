@@ -21,6 +21,12 @@ from scadbuddy.workflows.flow_tools import _pattern_keyword
             {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/s"}], "$defs": {"s": {"pattern": "x"}}},
             "pattern",
         ),
+        # A `$ref` into data makes jsonschema read that data as a schema.
+        (
+            {"$ref": "#/$defs/x/const", "$defs": {"x": {"const": {"pattern": "a+"}}}},
+            "pattern",
+        ),
+        ({"enum": [{"format": "regex"}]}, "format: regex"),
     ],
 )
 def test_a_pattern_anywhere_is_found(schema: dict[str, Any], keyword: str) -> None:
@@ -31,9 +37,9 @@ def test_a_pattern_anywhere_is_found(schema: dict[str, Any], keyword: str) -> No
     "schema",
     [
         {"type": "object", "properties": {"width": {"type": "number"}}, "required": ["width"]},
-        # A property named like a keyword, and data that looks like a schema, hold no pattern.
+        # A property named like a keyword holds no pattern.
         {"type": "object", "properties": {"pattern": {"type": "string"}, "format": {}}},
-        {"const": {"pattern": "a+"}, "enum": [{"pattern": "b"}], "default": {"pattern": "c"}},
+        {"const": "a+", "enum": ["pattern", {"w": 1}], "default": {"format": "date"}},
         {"type": "string", "format": "date"},
         True,
     ],
