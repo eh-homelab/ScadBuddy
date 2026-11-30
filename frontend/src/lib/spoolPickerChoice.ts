@@ -26,6 +26,8 @@ let touched = new Set<keyof Choice>()
 let read: Promise<void> | undefined
 /** Whether the read has answered (or failed). A picker takes the remembered way once, then. */
 let loaded = false
+/** A failed read leaves the stored row unknown, so no save may overwrite it. */
+let readFailed = false
 let writes: Promise<void> = Promise.resolve()
 /** Counts forgets: a save queued before one is dropped when its turn comes. */
 let generation = 0
@@ -59,8 +61,10 @@ function startRead(): void {
         remember: touched.has('remember') ? choice.remember : fresh.remember,
       })
     })
-    // A failed read keeps what the picker shows, and says nothing.
-    .catch(() => {})
+    // A failed read keeps what the picker shows, says nothing and blocks writes.
+    .catch(() => {
+      readFailed = true
+    })
     .then(() => {
       loaded = true
       publish(choice)
@@ -72,7 +76,7 @@ function save(): void {
   const queued = generation
   writes = writes.then(async () => {
     await read
-    if (queued !== generation) return
+    if (queued !== generation || readFailed) return
     const now = choice
     const row = now.remember
       ? { style: now.style, way: now.way, remember: true }
@@ -119,6 +123,7 @@ export function useSpoolPickerChoice() {
 export function forgetSpoolPickerChoice(): void {
   generation += 1
   touched = new Set()
+  readFailed = false
   publish(DEFAULT)
 }
 
@@ -126,6 +131,7 @@ export function forgetSpoolPickerChoice(): void {
 export function resetSpoolPickerChoiceForTests(): void {
   choice = DEFAULT
   loaded = false
+  readFailed = false
   snap = { ...DEFAULT, loaded }
   touched = new Set()
   read = undefined

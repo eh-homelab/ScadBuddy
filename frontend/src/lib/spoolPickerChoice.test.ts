@@ -107,7 +107,7 @@ describe('useSpoolPickerChoice (#8704)', () => {
     expect(puts[0]).toMatchObject({ spool_picker: { style: 'palette' } })
   })
 
-  it('keeps List when the read fails, and keeps a choice when the write fails', async () => {
+  it('keeps List when the read fails, keeps a choice, and writes nothing', async () => {
     const read = gate()
     let putTried = false
     server.use(
@@ -124,9 +124,14 @@ describe('useSpoolPickerChoice (#8704)', () => {
     expect(result.current.style).toBe('list')
     act(() => result.current.setStyle('tiles'))
     read.open()
-    // The write is tried after the failed read, and fails too.
-    await waitFor(() => expect(putTried).toBe(true))
-    expect(result.current.style).toBe('tiles')
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    // The stored row is unknown, so the choice stays local and nothing is written.
+    act(() => result.current.setStyle('palette'))
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(putTried).toBe(false)
+    expect(result.current.style).toBe('palette')
   })
 
   it('shares one value and one read between two hooks', async () => {

@@ -458,7 +458,7 @@ type a label code, or pick by hand with search, filters and details.
 
 "Pick by hand" (`IdentifySpool.tsx` `HandWay`) draws its spools in one of three styles.
 
-- **List.** The rows the picker always had.
+- **List.** One row for each spool, with a radio button, or a checkbox in a tick list.
 - **Tiles.** A grid of swatch tiles (`identify/SpoolTiles.tsx`).
 - **Palette.** One short line for each spool under the search box, as the quick find draws its
   rows (`identify/SpoolPalette.tsx`). The focus goes to the search box when the style opens.
@@ -471,17 +471,20 @@ Palette is for a single pick. A caller's `pinned` suggestions keep their own loo
 The picker remembers two things in the `spool_picker` settings row: the style, and the way in
 (`pick` or `scan`). `useSpoolPickerChoice` (`lib/spoolPickerChoice.ts`) reads the row once and
 shares it with every picker on the page. The choice follows the person to other screens and
-devices. A failed read or write leaves the picker on List and says nothing.
+devices. A failed read leaves the picker on List and stores nothing until the page loads again. A failed write keeps the choice on this screen. Neither shows a message.
 
 - Each picker takes the remembered way once, when it opens or when the first read answers.
   After that it follows only its own changes. A way change in one picker does not change
   another picker.
 - A remembered scan way opens paused. No NFC scan and no camera start until the person presses
-  "Start scan". A click on the "Scan a label, barcode or tag" button starts them at once. A
+  "Start scan" or the "Scan a label, barcode or tag" button. A
   screen with several pickers does not listen in all of them.
 - The "Remember my picker choice" switch is on by default. When it is off, the row stores
   `{style: "list", way: null, remember: false}`, and the picker stops writing. The style still
   changes on this screen.
+- The switch is under the ways in, in the identify picker (`IdentifySpool`). A picker that shows
+  only the spool list (`HandWay` alone, as on the new-tag page and the Ledger) follows the
+  setting but has no switch. Settings, Remembered choices, forgets the row from any screen.
 
 Settings, Remembered choices, lists the row as "Spool picker" for "Every spool picker", with a
 value such as "Tiles, scan" or "Not remembered" (`pages/settings/RememberedChoicesPanel.tsx`).

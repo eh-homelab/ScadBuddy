@@ -34,6 +34,16 @@ describe('RememberedChoicesPanel · spool picker (#8704)', () => {
     await waitFor(() => expect(puts).toEqual([{ spool_picker: null }]))
   })
 
+  it('names the pick way as pick by hand', async () => {
+    server.use(
+      http.get('/api/v1/settings/remembered', () =>
+        HttpResponse.json({ spool_picker: { style: 'tiles', way: 'pick', remember: true } }),
+      ),
+    )
+    renderPage(<RememberedChoicesPanel targets={null} />)
+    expect(await screen.findByText('Tiles, pick by hand')).toBeInTheDocument()
+  })
+
   it('names a picker that does not remember', async () => {
     server.use(
       http.get('/api/v1/settings/remembered', () =>
