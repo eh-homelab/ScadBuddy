@@ -122,7 +122,8 @@ func captureName(display, email, host string) string {
 // refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
 // next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
-// repeat, until core answers the dir's capture with anything else.
+// repeat, until core answers the dir's capture with something other than a transient failure
+// or another refusal of the token.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
 	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
@@ -171,7 +172,7 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		if !d.tokenRefused {
 			d.tokenRefused, level = true, slog.LevelWarn
 		}
-		slog.Log(ctx, level, "fleetd:core refuses fleetd's token on the capture call (401 or 403); fleetd sends the config dir's login again at the next due adoption",
+		slog.Log(ctx, level, "fleetd: core refuses fleetd's token on the capture call (401 or 403); fleetd sends the config dir's login again at the next due adoption",
 			"config_dir", d.path, "err", err)
 		return false
 	case reasonOf(err) == "expires-too-late":

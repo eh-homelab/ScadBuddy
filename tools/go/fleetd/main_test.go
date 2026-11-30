@@ -311,7 +311,8 @@ func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
 		t.Fatal("the settings read ended before core answered")
 	default:
 	}
-	if n := core.adopts.Load(); n < 3 {
+	// One adoption for each `later(); send()` step; the last send only waits for step 2 to end.
+	if n := core.adopts.Load(); n < 2 {
 		t.Fatalf("%d adoptions before core answered, want one at each due step", n)
 	}
 	if n := core.captures.Load(); n != 0 {

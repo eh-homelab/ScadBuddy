@@ -352,7 +352,7 @@ bound to this machine: no other machine leases, shares or adopts it (core's READ
 it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat until core answers
-that dir's capture with anything else. A 403 `machine-bound` is the one 403 about the login (it is bound to another
+that dir's capture with something other than a transient failure or another refusal of the token. A 403 `machine-bound` is the one 403 about the login (it is bound to another
 machine), and it is final. Once core answers anything else, the dir's login is not sent again this run. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
 adopts nothing and leaves the dir as it is until it restarts. Core's final refusal of the login
