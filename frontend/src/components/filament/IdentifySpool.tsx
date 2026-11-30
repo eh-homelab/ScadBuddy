@@ -135,7 +135,10 @@ export function IdentifySpool({
 }) {
   // Asked once for the component's life, not on each render (#7168 review 3).
   const [support] = useState(() => nfc ?? nfcSupport())
-  const [way, setWay] = useState<Way | ''>('')
+  const remembered = useSpoolPickerChoice()
+  /** #8704: the way a person chose here; null follows the remembered way. */
+  const [own, setWay] = useState<Way | '' | null>(null)
+  const way: Way | '' = own ?? (remembered.way === 'scan' ? 'scan' : remembered.way === 'pick' ? 'hand' : '')
   /** #8372: the search a scanned code gave, which "Pick by hand" opens with. */
   const [scanned, setScanned] = useState<string | null>(null)
   const [pinnedPick, setPinnedPick] = useState<string | null>(null)
@@ -152,6 +155,8 @@ export function IdentifySpool({
   )
   const change = (next: Way | '') => {
     setWay(next)
+    // The private `hand` way is stored as `pick`. A way change never names a spool.
+    remembered.setWay(next === 'scan' ? 'scan' : next === 'hand' ? 'pick' : null)
     setScanned(null)
     // Another way: the spool named the old way is no longer the one.
     onIdentified(null)
@@ -180,6 +185,12 @@ export function IdentifySpool({
           <ListIcon /> Pick by hand
         </ToggleGroupItem>
       </ToggleGroup>
+      <div className="flex items-center gap-2">
+        <Switch id={`${ids}-remember`} checked={remembered.remember} onCheckedChange={remembered.setRemember} />
+        <Label htmlFor={`${ids}-remember`} className="text-xs font-normal text-muted-foreground">
+          Remember my picker choice
+        </Label>
+      </div>
       {way === 'scan' && (
         <SpoolScanWay
           onIdentified={named}

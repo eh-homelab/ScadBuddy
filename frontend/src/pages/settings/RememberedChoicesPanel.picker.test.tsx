@@ -1,0 +1,40 @@
+import { screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { HttpResponse, http } from 'msw'
+import { describe, expect, it } from 'vitest'
+import { server } from '../../mocks/server'
+import { renderPage } from '../../test/utils'
+import { RememberedChoicesPanel } from './RememberedChoicesPanel'
+
+describe('RememberedChoicesPanel · spool picker (#8704)', () => {
+  it('lists the picker choice, offers Forget all, and forgets it through the settings', async () => {
+    const puts: unknown[] = []
+    server.use(
+      http.get('/api/v1/settings/remembered', () =>
+        HttpResponse.json({ spool_picker: { style: 'tiles', way: 'scan', remember: true } }),
+      ),
+      http.put('/api/v1/settings', async ({ request }) => {
+        puts.push(await request.json())
+        return HttpResponse.json({})
+      }),
+    )
+    const user = userEvent.setup()
+    renderPage(<RememberedChoicesPanel targets={null} />)
+    expect(await screen.findByText('Spool picker')).toBeInTheDocument()
+    expect(screen.getByText('Every spool picker')).toBeInTheDocument()
+    expect(screen.getByText('Tiles, scan')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Forget all' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Forget spool picker for Every spool picker' }))
+    await waitFor(() => expect(puts).toEqual([{ spool_picker: null }]))
+  })
+
+  it('names a picker that does not remember', async () => {
+    server.use(
+      http.get('/api/v1/settings/remembered', () =>
+        HttpResponse.json({ spool_picker: { style: 'list', way: null, remember: false } }),
+      ),
+    )
+    renderPage(<RememberedChoicesPanel targets={null} />)
+    expect(await screen.findByText('Not remembered')).toBeInTheDocument()
+  })
+})

@@ -225,6 +225,18 @@ export function RememberedChoicesPanel({
         forget: () => api.putModelProject(modelId, { preset_id: presetId, project_id: null }),
       })
     }
+    // #8704: the shared spool picker's style and way, kept in the settings row.
+    const picker = remembered.spool_picker
+    if (picker) {
+      const style = picker.style[0]!.toUpperCase() + picker.style.slice(1)
+      rows.push({
+        key: 'spool-picker',
+        kind: 'Spool picker',
+        subject: 'Every spool picker',
+        value: picker.remember === false ? 'Not remembered' : picker.way ? `${style}, ${picker.way}` : style,
+        forget: () => api.putSettings({ spool_picker: null }),
+      })
+    }
     if (!isEmptyOptions(remembered.print_options)) {
       rows.push({
         key: 'options:global',

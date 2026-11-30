@@ -1290,3 +1290,56 @@ describe('HandWay styles (#8704)', () => {
     })
   })
 })
+
+describe('IdentifySpool remembered way (#8704)', () => {
+  beforeEach(() => {
+    resetMockState()
+    stubCanvas()
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('opens on the remembered scan way', async () => {
+    serveSettings({ style: 'list', way: 'scan', remember: true })
+    show()
+    await waitFor(() => expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'false')
+  })
+
+  it('opens on Pick by hand for a remembered pick', async () => {
+    serveSettings({ style: 'list', way: 'pick', remember: true })
+    show()
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('stores pick when the person chooses Pick by hand, and names no spool', async () => {
+    const puts = serveSettings(null)
+    const { user, onIdentified } = show()
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    await waitFor(() => expect(puts).toContainEqual({ spool_picker: { style: 'list', way: 'pick', remember: true } }))
+    expect(identified(onIdentified)).toEqual([])
+  })
+
+  it('stops the writes and keeps switching when Remember is off', async () => {
+    const puts = serveSettings(null)
+    const { user } = show()
+    await user.click(screen.getByRole('switch', { name: 'Remember my picker choice' }))
+    await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'list', way: null, remember: false } }]))
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true')
+    await user.click(screen.getByRole('radio', { name: SCAN }))
+    expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true')
+    expect(puts).toHaveLength(1)
+  })
+
+  it('keeps the caller suggestions on top whatever the way', async () => {
+    serveSettings({ style: 'list', way: 'scan', remember: true })
+    const pinned = { label: 'Suggested', onPick: vi.fn(), spools: [{ id: 'p1', code: 'S-1', rgba: '#FF0000FF', colourName: 'Red', material: 'PLA', gramsLeft: 600, labelWeightG: 1000, placeName: 'Shelf' }] }
+    renderPage(<IdentifySpool onIdentified={vi.fn()} pinned={pinned} />)
+    await waitFor(() => expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('heading', { name: 'Suggested' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /S-1\b/ })).toBeInTheDocument()
+  })
+})
