@@ -17,6 +17,7 @@ from scadbuddy.filament.bb_pull_models import PULL_READ_ACTIVITY
 from scadbuddy.filament.bb_sync_results import LocalFilamentSync
 from scadbuddy.filament.component import FILAMENT
 from scadbuddy.filament.sensors import PoolSensorNotifications
+from scadbuddy.inventory.component import INVENTORY
 from scadbuddy.operations.component import OPERATIONS
 from scadbuddy.print_watch.component import AUTO_IMPORTS
 from scadbuddy.printers.component import PRINTERS
@@ -144,6 +145,8 @@ def _state() -> SimpleNamespace:
                 PRINTERS: REGISTRY,
                 AUTO_IMPORTS: WATCHER,
                 FILAMENT: FILAMENT_STORE,
+                # The Bambuddy pull's Go stock client; never called here.
+                INVENTORY: SimpleNamespace(core=None),
             }.get(key, BAMBUDDY_LIBRARY)
         ),
         projection=SimpleNamespace(pool=None),
