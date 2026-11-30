@@ -329,6 +329,36 @@ func TestADraftMovesToAnotherSupplier(t *testing.T) {
 	}
 }
 
+// overAdopt gives the line more adopted rows than it received, as the CHECK
+// invoice_lines_adopt_ids once allowed, and puts the CHECK back NOT VALID, as the
+// migration does when such a row is there.
+func overAdopt(f *fixture, lineID string) {
+	f.t.Helper()
+	exec(f, `ALTER TABLE invoice_lines DROP CONSTRAINT invoice_lines_adopt_ids`)
+	exec(f, `UPDATE invoice_lines SET adopt_ids = ARRAY(SELECT gen_random_uuid()
+		FROM generate_series(0, coalesce(received_units, quantity * pack_size)::int)) WHERE id = $1::uuid`, lineID)
+	exec(f, `ALTER TABLE invoice_lines ADD CONSTRAINT invoice_lines_adopt_ids
+		CHECK (cardinality(adopt_ids) <= coalesce(received_units, quantity * pack_size)) NOT VALID`)
+}
+
+// #9175: a move to another supplier drops every line's offer. A line that adopts more
+// than it received refuses that update, and the answer names the line.
+func TestAMoveNamesALineThatAdoptsMoreThanItReceived(t *testing.T) {
+	f := newFixture(t)
+	one, two := supplier(f, "One"), supplier(f, "Two")
+	d := draft(f, invoiceBody(one))
+	line := id(linesOf(d)[1])
+	overAdopt(f, line)
+	got := f.refused("inventory.InvoiceUpdate", 409, "invoice_line_over_adopted", p("invoice_id", id(d)),
+		map[string]any{"supplier_id": two})
+	if got["line_id"] != line || !strings.Contains(str(got["detail"]), line) {
+		t.Fatalf("%v", got)
+	}
+	if moved := f.read("/invoices/"+id(d), 200); moved["supplier_id"] != one {
+		t.Fatalf("%v", moved)
+	}
+}
+
 func TestAMoveNamesAMissingOrArchivedSupplierAsARefError(t *testing.T) {
 	f := newFixture(t)
 	one, two := supplier(f, "One"), supplier(f, "Two")

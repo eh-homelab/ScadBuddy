@@ -580,8 +580,8 @@ async def bambu_colour_code(state: StateDep, code: str) -> ColourCode:
         **write_codes((404, "`invoice_not_found`"), _INVOICE_REFUSALS),
         409: {
             "model": pm.InvoiceConflict,
-            "description": "`invoice_exists` (with `existing_invoice_id`), `invoice_confirmed` "
-            "or `import_run_changed`",
+            "description": "`invoice_exists` (with `existing_invoice_id`), `invoice_confirmed`, "
+            "`import_run_changed` or `invoice_line_over_adopted` (with `line_id`)",
         },
     },
     summary="Change an invoice",
@@ -763,7 +763,8 @@ AMEND_REFUSALS = (
     "`invoice_not_confirmed` (a draft is edited, then confirmed), `invoice_not_reconciled` "
     "(with `difference`), `invoice_supplier_archived`, `invoice_currency` or "
     "`invoice_line_refused`; a refusal of one new line's step keeps its own code, and its "
-    "message names the line",
+    "message names the line; `invoice_line_over_adopted` (with `line_id`) for a line that "
+    "adopts more stock than it received",
 )
 
 AMEND_DESCRIPTION = (

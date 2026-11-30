@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
@@ -59,15 +60,54 @@ func badRef(format string, args ...any) error {
 // recompute wrote.
 func outOfRange() error {
 	return &Refused{Status: 422, Code: "invoice_out_of_range",
-		Detail: "a line is out of range: its adopted stock, its total or the invoice total"}
+		Detail: "a line is out of range: its total or the invoice total"}
 }
 
-// rangeErr is outOfRange for a check or a numeric overflow, else err.
+// adoptCheck is the CHECK of invoice_lines: a line adopts at most the units it received.
+// A row written under the billed bound can break it. The CHECK then stays NOT VALID and
+// refuses every update of that row.
+const adoptCheck = "invoice_lines_adopt_ids"
+
+// overAdoptedSQL finds the lines that break adoptCheck.
+const overAdoptedSQL = `cardinality(adopt_ids) > coalesce(received_units, quantity * pack_size)`
+
+// isAdoptCheck is true for a refusal by adoptCheck.
+func isAdoptCheck(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23514" && pg.ConstraintName == adoptCheck
+}
+
+// overAdopted is a line that adopts more stock rows than it received, so no update of it
+// can pass adoptCheck. lineID is empty when the caller cannot name the line.
+func overAdopted(lineID string) error {
+	if lineID == "" {
+		return &Refused{Status: 409, Code: "invoice_line_over_adopted",
+			Detail: "a line adopts more stock rows than it received, so it cannot change; find it in invoice_lines where " +
+				overAdoptedSQL}
+	}
+	return &Refused{Status: 409, Code: "invoice_line_over_adopted",
+		Detail: fmt.Sprintf("line %s adopts more stock rows than it received, so it cannot change", lineID),
+		Fields: map[string]any{"line_id": lineID}}
+}
+
+// rangeErr is overAdopted for adoptCheck, outOfRange for another check or a numeric
+// overflow, else err.
 func rangeErr(err error) error {
+	if isAdoptCheck(err) {
+		return overAdopted("")
+	}
 	if isCode(err, "23514") || isCode(err, "22003") {
 		return outOfRange()
 	}
 	return err
+}
+
+// lineRangeErr is rangeErr for an update of the line lineID.
+func lineRangeErr(err error, lineID string) error {
+	if isAdoptCheck(err) {
+		return overAdopted(lineID)
+	}
+	return rangeErr(err)
 }
 
 // moneyOf is purchasing_models.py Money: 0 or more, at most four places, below 10^8.
@@ -428,7 +468,7 @@ func UpdateInvoice(ctx context.Context, tx pgx.Tx, id string, p wire.InvoicePatc
 		if err := liveSupplier(ctx, tx, supplierID); err != nil {
 			return wire.InvoiceDetail{}, err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE invoice_lines SET offer_id = NULL, updated_at = now() WHERE invoice_id = $1::uuid`, id); err != nil {
+		if err := unlinkOffers(ctx, tx, id); err != nil {
 			return wire.InvoiceDetail{}, err
 		}
 	}
@@ -572,4 +612,30 @@ func SetInvoiceFile(ctx context.Context, tx pgx.Tx, id string, f wire.InvoiceFil
 		}
 	}
 	return wire.FileRef{Name: f.Name, MediaType: f.MediaType, Size: f.Size}, nil
+}
+
+// unlinkOffers drops the offer of each line of the invoice. A line that adopts more than it
+// received refuses the update; the answer then names the first such line.
+func unlinkOffers(ctx context.Context, tx pgx.Tx, invoiceID string) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = sp.Exec(ctx, `UPDATE invoice_lines SET offer_id = NULL, updated_at = now() WHERE invoice_id = $1::uuid`, invoiceID)
+	if err == nil {
+		return sp.Commit(ctx)
+	}
+	if !isAdoptCheck(err) {
+		return err
+	}
+	if err := sp.Rollback(ctx); err != nil {
+		return err
+	}
+	var line string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM invoice_lines WHERE invoice_id = $1::uuid AND `+overAdoptedSQL+`
+		ORDER BY position LIMIT 1`, invoiceID).Scan(&line)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	return overAdopted(line)
 }
