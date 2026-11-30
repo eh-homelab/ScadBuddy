@@ -5,12 +5,17 @@ import (
 	"context"
 	"encoding/json"
 	"flag"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
 )
 
 func TestParse(t *testing.T) {
@@ -162,5 +167,170 @@ func TestLoopScansOnChange(t *testing.T) {
 	<-done
 	if n.Load() != 2 {
 		t.Fatalf("%d scans", n.Load())
+	}
+}
+
+// The settings read never holds up the start: readSettings returns while core has not answered,
+// so run starts the rotator and the registry scans at once. The rotator's capture stays off until
+// the read ends, and the uploads wait for it.
+func TestTheSettingsReadDoesNotHoldUpTheStart(t *testing.T) {
+	release := make(chan struct{})
+	read := func(ctx context.Context) (registry.Settings, error) {
+		select {
+		case <-release:
+			return registry.Settings{CaptureLogins: true, SessionFilesUpload: true}, nil
+		case <-ctx.Done():
+			return registry.Settings{}, ctx.Err()
+		}
+	}
+	rot, err := rotator.New(rotator.Options{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := make(chan bool, 1)
+	returned := make(chan *settingsRead, 1)
+	go func() {
+		returned <- readSettings(context.Background(), read, func(on bool) {
+			rot.SetCaptureLogins(on)
+			captured <- on
+		})
+	}()
+	var r *settingsRead
+	select {
+	case r = <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readSettings waited for core's answer")
+	}
+	select {
+	case on := <-captured:
+		t.Fatalf("capture was set to %v before core answered", on)
+	default:
+	}
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.wait(short); err == nil {
+		t.Fatal("wait answered before core did")
+	}
+	close(release)
+	select {
+	case on := <-captured:
+		if !on {
+			t.Fatal("capture is off after core answered on")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture was never set")
+	}
+	if s, err := r.wait(context.Background()); err != nil || !s.SessionFilesUpload {
+		t.Fatalf("wait: %+v %v", s, err)
+	}
+}
+
+// captureCore is core's rotator routes for a config dir whose login is not in the pool: each
+// adoption answers 409 not-held, and each capture stores the login. It counts both calls. Any
+// other call panics.
+type captureCore struct {
+	rotator.Core
+	adopts, captures atomic.Int32
+}
+
+func (c *captureCore) Adopt(context.Context, string, string) (rotator.LeaseAnswer, error) {
+	c.adopts.Add(1)
+	return rotator.LeaseAnswer{}, &registry.ProblemError{Status: 409, Reason: "not-held"}
+}
+
+func (c *captureCore) Capture(context.Context, rotator.CaptureBody) (string, string, error) {
+	c.captures.Add(1)
+	return "captured", "created", nil
+}
+
+// run starts the rotator through startRotator, which starts its loop while core has not answered
+// the settings read. The loop takes rows before the read ends, so a read that holds up the
+// rotator fails this test. The config dir's login is not in the pool and is due for capture at
+// each step, but capture stays off until the read ends, and core's setting then turns it on.
+func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
+	release := make(chan struct{})
+	read := func(ctx context.Context) (registry.Settings, error) {
+		select {
+		case <-release:
+			return registry.Settings{CaptureLogins: true}, nil
+		case <-ctx.Done():
+			return registry.Settings{}, ctx.Err()
+		}
+	}
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "claude")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	creds := `{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","accountUuid":"acct-z"}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, ".credentials.json"), []byte(creds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	later := func() { mu.Lock(); defer mu.Unlock(); now = now.Add(rotator.NoRecoveryWait) }
+	core := &captureCore{}
+	opts := rotator.Options{Core: core, ConfigDirs: []string{cfgDir}, StateDir: filepath.Join(root, "state"),
+		Home: root, Now: clock}
+	ctx, cancel := context.WithCancel(context.Background())
+	rows := make(chan []discover.Row)
+	var rotating sync.WaitGroup
+	defer rotating.Wait()
+	defer cancel()
+	returned := make(chan *settingsRead, 1)
+	go func() {
+		rot, settings := startRotator(ctx, opts, read, rows, time.Hour, &rotating)
+		if rot == nil {
+			t.Error("no rotator")
+		}
+		returned <- settings
+	}()
+	var settings *settingsRead
+	select {
+	case settings = <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startRotator waited for core's answer")
+	}
+	// send gives the loop rows. The loop takes them only after its last step ends.
+	send := func() {
+		t.Helper()
+		select {
+		case rows <- nil:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the rotator's loop did not take rows")
+		}
+	}
+	for range 2 {
+		later()
+		send()
+	}
+	send()
+	select {
+	case <-settings.done:
+		t.Fatal("the settings read ended before core answered")
+	default:
+	}
+	// One adoption for each `later(); send()` step; the last send only waits for step 2 to end.
+	if n := core.adopts.Load(); n < 2 {
+		t.Fatalf("%d adoptions before core answered, want one at each due step", n)
+	}
+	if n := core.captures.Load(); n != 0 {
+		t.Fatalf("%d captures before the settings read ended, want 0", n)
+	}
+	close(release)
+	select {
+	case <-settings.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the settings read did not end after core answered")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for core.captures.Load() == 0 && time.Now().Before(deadline) {
+		later()
+		send()
+		send()
+	}
+	if core.captures.Load() == 0 {
+		t.Fatal("no capture after core's setting turned capture on")
 	}
 }

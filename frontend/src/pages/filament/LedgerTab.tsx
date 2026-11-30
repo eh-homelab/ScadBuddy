@@ -102,6 +102,8 @@ export function LedgerTab() {
   /** The spool the dialog's list has picked. An arrow key picks too, so a pick alone never filters: "Show … events" does. */
   const [picked, setPicked] = useState<Spool | null>(null)
   const latest = useRef(0)
+  /** The Spool button. "Clear spool" unmounts itself, so it puts the focus here. */
+  const spoolButton = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     let live = true
@@ -194,7 +196,7 @@ export function LedgerTab() {
         <div className="flex flex-col gap-1 text-muted-foreground">
           Spool
           <div className="flex items-center gap-1">
-            <Button type="button" variant="outline" size="sm" className="h-8 gap-2 text-[13px] font-normal" onClick={() => {
+            <Button ref={spoolButton} type="button" variant="outline" size="sm" className="h-8 gap-2 text-[13px] font-normal" onClick={() => {
                 setPicked(null)
                 setChoosing(true)
               }}
@@ -205,7 +207,11 @@ export function LedgerTab() {
               {chosenColour && <span className="text-muted-foreground">{chosenColour}</span>}
             </Button>
             {spoolNumber && (
-              <Button type="button" size="sm" variant="ghost" onClick={() => set('spool', '')}>
+              <Button type="button" size="sm" variant="ghost" onClick={() => {
+                  set('spool', '')
+                  spoolButton.current?.focus()
+                }}
+              >
                 Clear spool
               </Button>
             )}

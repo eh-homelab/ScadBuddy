@@ -43,6 +43,17 @@ func (c *HTTPCore) Capture(ctx context.Context, b CaptureBody) (string, string, 
 	return out.Credential.ID, out.Outcome, err
 }
 
+// callerRefused tells whether core refused the caller's credential (401, or a 403 such as
+// out_of_scope or machine-token-live), not the login. A 403 machine-bound is about the login
+// (it is bound to another machine), so it is a final refusal, not the caller's.
+func callerRefused(err error) bool {
+	var pe *registry.ProblemError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	return pe.Status == http.StatusUnauthorized || (pe.Status == http.StatusForbidden && reasonOf(err) != "machine-bound")
+}
+
 // oauthAccount is the part of a .claude.json's oauthAccount a capture names the login by.
 type oauthAccount struct {
 	AccountUUID  string `json:"accountUuid"`
@@ -107,9 +118,14 @@ func captureName(display, email, host string) string {
 // now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
 // off for the run. A dir's login is sent at most once a run: an answer "kept" means the row of
 // the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
-// is left as it is.
+// is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
+// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
+// transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
+// next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
+// repeat, until core answers the dir's capture with something other than a transient failure
+// or another refusal of the token.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
-	if !r.o.CaptureLogins || r.captureOff || d.captured {
+	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
 	}
 	var own loginAccount
@@ -131,6 +147,10 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		body.Name = captureName("", "", r.o.Hostname)
 	}
 	id, outcome, err := r.o.Core.Capture(ctx, body)
+	if !callerRefused(err) && (err == nil || !transient(err)) {
+		// Core answered the call with something other than a refusal of fleetd's token.
+		d.tokenRefused = false
+	}
 	switch {
 	case reasonOf(err) == "capture-off" || errors.Is(err, registry.ErrRouteMissing):
 		r.captureOff = true
@@ -142,8 +162,33 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none this run",
 			"config_dir", d.path)
 		return false
-	case err != nil:
+	case err != nil && transient(err):
 		r.failed(d, "capturing the config dir's login", err)
+		return false
+	case callerRefused(err):
+		// The 401 or 403 is about fleetd's token, not the dir's login: send it again later. The
+		// first refusal is a warning. The next ones are debug lines until core answers otherwise.
+		level := slog.LevelDebug
+		if !d.tokenRefused {
+			d.tokenRefused, level = true, slog.LevelWarn
+		}
+		slog.Log(ctx, level, "fleetd: core refuses fleetd's token on the capture call (401 or 403); fleetd sends the config dir's login again at the next due adoption",
+			"config_dir", d.path, "err", err)
+		return false
+	case reasonOf(err) == "expires-too-late":
+		d.captured = true
+		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more this run",
+			"config_dir", d.path)
+		return false
+	case reasonOf(err) == "login-disabled":
+		d.captured = true
+		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more this run",
+			"config_dir", d.path)
+		return false
+	case err != nil:
+		d.captured = true
+		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more this run",
+			"config_dir", d.path, "err", err)
 		return false
 	}
 	d.captured = true

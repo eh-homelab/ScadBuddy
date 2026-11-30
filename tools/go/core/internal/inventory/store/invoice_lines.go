@@ -170,9 +170,13 @@ func checkLine(ctx context.Context, tx pgx.Tx, supplierID string, l wire.Invoice
 			return r, badInput("received_units is above 0 with at most six places: %s", *l.ReceivedUnits)
 		}
 	}
-	billed := new(big.Rat).Mul(big.NewRat(int64(r.quantity), 1), r.pack)
-	if len(l.AdoptIDs) > adoptMax || big.NewRat(int64(len(l.AdoptIDs)), 1).Cmp(billed) > 0 {
-		return r, badInput("adopt_ids names more stock than the line bills (or more than %d)", adoptMax)
+	// A line adopts at most what it received (ruling 4), as the CHECK invoice_lines_adopt_ids.
+	received := new(big.Rat).Mul(big.NewRat(int64(r.quantity), 1), r.pack)
+	if r.received != nil {
+		received = r.received
+	}
+	if len(l.AdoptIDs) > adoptMax || big.NewRat(int64(len(l.AdoptIDs)), 1).Cmp(received) > 0 {
+		return r, badInput("adopt_ids names more stock than the line receives (or more than %d)", adoptMax)
 	}
 	r.adopt = []string{}
 	for _, id := range l.AdoptIDs {

@@ -1,11 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
-import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
+import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
 const sessionList = async () => screen.findByRole('list', { name: 'Sessions' })
 const rows = (list: HTMLElement) => within(list).getAllByRole('listitem')
@@ -151,6 +151,107 @@ it('pages the sessions by limit and the rotations by after', async () => {
   expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE + 5)
 })
 
+it('shows the fleet server’s detail when "Show older rotations" answers a JSON 404', async () => {
+  setFleetRotations(manyRotations(ROTATIONS_PAGE + 5))
+  const { user } = renderPage(<FleetPage />)
+  const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
+  // The fleet no longer holds the last rotation shown, so `after` names no rotation.
+  setFleetRotations(manyRotations(ROTATIONS_PAGE - 1))
+  await user.click(screen.getByRole('button', { name: 'Show older rotations' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the rotations: no rotation has that id')
+  expect(screen.queryByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).not.toBeInTheDocument()
+  expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE)
+})
+
+it('shows no read time when every read failed', async () => {
+  const failed = () => HttpResponse.json({ status: 502, detail: 'the fleet could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
+  server.use(http.get('/fleet/api/sessions', failed), http.get('/fleet/api/rotations', failed))
+  renderPage(<FleetPage />)
+  await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+  expect(screen.queryByText(/^Read /)).not.toBeInTheDocument()
+})
+
+it('asks for the same limit again after a failed "Show more sessions"', async () => {
+  setFleetSessions(manySessions(SESSIONS_PAGE * 3))
+  let fail = true
+  const limits: (string | null)[] = []
+  const seen = ({ request }: { request: Request }) => {
+    const url = new URL(request.url)
+    if (url.pathname === '/fleet/api/sessions') limits.push(url.searchParams.get('limit'))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  server.use(
+    http.get('/fleet/api/sessions', ({ request }) => {
+      if (fail && new URL(request.url).searchParams.get('limit') === String(SESSIONS_PAGE * 2)) {
+        return HttpResponse.json({ status: 502, detail: 'the session registry could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
+      }
+      return undefined
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the sessions: the session registry could not be read')
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+
+  // The next read asks for the limit on screen, not the one that failed.
+  fail = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  expect(limits.at(-1)).toBe(String(SESSIONS_PAGE))
+
+  // The next click asks for one more page, not two.
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await waitFor(async () => expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE * 2))
+  expect(limits.at(-1)).toBe(String(SESSIONS_PAGE * 2))
+})
+
+it('asks for the limit on screen after a poll that read the larger limit fails (#9157)', async () => {
+  setFleetSessions(manySessions(SESSIONS_PAGE * 3))
+  let fail = true
+  let release: () => void = () => {}
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const limits: (string | null)[] = []
+  const seen = ({ request }: { request: Request }) => {
+    const url = new URL(request.url)
+    if (url.pathname === '/fleet/api/sessions') limits.push(url.searchParams.get('limit'))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  server.use(
+    http.get('/fleet/api/sessions', async ({ request }) => {
+      if (fail && new URL(request.url).searchParams.get('limit') === String(SESSIONS_PAGE * 2)) {
+        await held
+        return HttpResponse.json({ status: 502, detail: 'the session registry could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
+      }
+      return undefined
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+  // The click's read waits; a refresh starts meanwhile and reads the larger limit too.
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  // While its read is held, the button is disabled: a second click cannot start (#9164).
+  // Only in the Sessions region: the header's Refresh button is busy during a poll too.
+  const more = within(screen.getByRole('region', { name: 'Sessions' }))
+    .getAllByRole('button')
+    .find((b) => b.getAttribute('aria-busy') === 'true')
+  expect(more).toBeDisabled()
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(limits.filter((l) => l === String(SESSIONS_PAGE * 2))).toHaveLength(2))
+  release()
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the sessions: the session registry could not be read')
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+
+  fail = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  expect(limits.at(-1)).toBe(String(SESSIONS_PAGE))
+})
+
 it('renders the fleet’s text as text, never as HTML', async () => {
   const hostile = '<img src=x onerror="alert(1)">'
   setFleetSessions([{ ...one, handle: '<b>h</b>', hosts: [{ ...one.hosts[0]!, git_branch: hostile, cwd: '<script>x()</script>', name: '<i>n</i>' }] }])
@@ -164,11 +265,110 @@ it('renders the fleet’s text as text, never as HTML', async () => {
   expect(container.querySelector('img, script, b, i, u')).toBeNull()
 })
 
-it('reads again on Refresh, and offers no action on a session', async () => {
+it('reads again on Refresh', async () => {
   const { user } = renderPage(<FleetPage />)
   expect(rows(await sessionList())).toHaveLength(4)
   setFleetSessions(FLEET_SESSIONS.slice(0, 1))
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   await waitFor(async () => expect(rows(await sessionList())).toHaveLength(1))
+})
+
+/** The bodies of every `POST /fleet/api/continue` the page sends during the test. */
+function continueBodies(): unknown[] {
+  const bodies: unknown[] = []
+  const seen = ({ request }: { request: Request }) => {
+    if (request.method === 'POST' && new URL(request.url).pathname === '/fleet/api/continue') void request.clone().json().then((body: unknown) => bodies.push(body))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  return bodies
+}
+
+it('asks before it continues, and sends nothing on Cancel', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: 'Continue all live sessions' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'Continue all live sessions?' })
+  expect(dialog).toHaveTextContent('The Claude login may have changed. Continue the task you were doing.')
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  expect(bodies).toEqual([])
+})
+
+it('continues every live session, one machine’s or one session, and says how many were told', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+
+  const send = async (button: HTMLElement) => {
+    await user.click(button)
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+    const said = (await within(dialog).findByRole('status', { name: 'Continue result' })).textContent
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    return said
+  }
+
+  // Three sessions have a live host: the stale one is not told.
+  expect(await send(screen.getByRole('button', { name: 'Continue all live sessions' }))).toBe('Told 3 sessions.')
+  expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Told 1 session.')
+  expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Told 1 session.')
+  // The stale session is not live, so nothing is told: that is an answer, not a failure.
+  expect(await send(within(list).getByRole('button', { name: 'Continue session 5d1e9a04' }))).toBe('No session was live, so none was told.')
+
+  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }, { session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f' }])
+})
+
+it('says when a target continued less than a minute ago can be sent again', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const button = within(list).getByRole('button', { name: 'Continue session c8b24e1d' })
+  for (const expected of ['Told 1 session.', /^This session was sent the message less than a minute ago\. You can send it again at \d/]) {
+    await user.click(button)
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+    if (typeof expected === 'string') {
+      expect(await within(dialog).findByRole('status', { name: 'Continue result' })).toHaveTextContent(expected)
+    } else {
+      expect((await within(dialog).findByRole('alert')).textContent).toMatch(expected)
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  }
+})
+
+it('says when the fleet no longer knows the target', async () => {
+  server.use(http.post('/fleet/api/continue', () => HttpResponse.json({ status: 404, detail: 'no machine or session has that id' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('alertdialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('The fleet no longer knows this machine. Refresh to see the fleet as it is now.')
+})
+
+it('offers no continue where the fleet is absent', async () => {
+  setFleetAbsent()
+  renderPage(<FleetPage />)
+  await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })
   expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
+})
+
+it('does not ask again by itself after the fleet went absent and came back', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))
+  await screen.findByRole('alertdialog')
+
+  setFleetAbsent()
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })
+  resetFleet()
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await sessionList()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
 })

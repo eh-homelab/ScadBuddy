@@ -165,6 +165,43 @@ func TestARecaptureUpdatesOnlyANewerLogin(t *testing.T) {
 	expect(t, l.audits("fleet.capture"), 5)
 }
 
+// A re-capture whose login ends more than 24 hours on is no real login: it is refused as what it
+// is, never answered kept.
+func TestARecaptureThatEndsTooLateIsRefused(t *testing.T) {
+	l := newLogins(t)
+	l.captureOn()
+	first := l.capture(captureBody(loginAt(accountA, "first-AAAA", soon(time.Hour)), accountA, "Elan on devbox"))
+	id := first.body["credential"].(map[string]any)["id"].(string)
+
+	late := l.capture(captureBody(loginAt(accountA, "late-LLLL", soon(48*time.Hour)), accountA, "Elan on devbox"))
+	expect(t, []any{late.status, late.body["reason"], late.body["outcome"]}, []any{422, "expires-too-late", nil})
+	noLogin(t, late)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND last4 = 'AAAA'`, id), 1)
+	expect(t, l.audits("fleet.capture"), 1)
+}
+
+// A row a person disabled takes no new login from a re-capture, until a person enables it again.
+// Secure by default: a machine cannot refresh a login that a person took out of use.
+func TestARecaptureOfADisabledRowIsRefused(t *testing.T) {
+	l := newLogins(t)
+	l.captureOn()
+	first := l.capture(captureBody(loginAt(accountA, "first-AAAA", soon(time.Hour)), accountA, "Elan on devbox"))
+	id := first.body["credential"].(map[string]any)["id"].(string)
+	l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, id)
+
+	newer := l.capture(captureBody(loginAt(accountA, "newer-NNNN", soon(2*time.Hour)), accountA, "Elan on devbox"))
+	expect(t, []any{newer.status, newer.body["reason"]}, []any{409, "login-disabled"})
+	noLogin(t, newer)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND last4 = 'AAAA' AND status = 'disabled'`, id), 1)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials`), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE credential_id = $1`, id), 1)
+
+	// Enabled again, the row takes the newer login.
+	l.sql(`UPDATE ai_credentials SET status = 'active' WHERE id = $1`, id)
+	again := l.capture(captureBody(loginAt(accountA, "newer-NNNN", soon(2*time.Hour)), accountA, "Elan on devbox"))
+	expect(t, []any{again.status, again.body["outcome"]}, []any{200, "updated"})
+}
+
 func TestACaptureTakesOnlyAClaudeLoginOfItsAccount(t *testing.T) {
 	l := newLogins(t)
 	l.captureOn()
