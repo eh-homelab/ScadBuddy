@@ -234,6 +234,9 @@ it('asks for the limit on screen after a poll that read the larger limit fails (
   expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
   // The click's read waits; a refresh starts meanwhile and reads the larger limit too.
   await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  // While its read is held, the button is disabled: a second click cannot start (#9164).
+  const more = screen.getAllByRole('button').find((b) => b.getAttribute('aria-busy') === 'true')
+  expect(more).toBeDisabled()
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   await waitFor(() => expect(limits.filter((l) => l === String(SESSIONS_PAGE * 2))).toHaveLength(2))
   release()
