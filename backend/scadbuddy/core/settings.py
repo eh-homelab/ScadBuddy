@@ -40,6 +40,7 @@ from scadbuddy.core.config import (
     DEFAULT_OPENSCAD,
     DEFAULT_OPENSCAD_LSP,
     DEFAULT_READ_MAX_OBJECTS,
+    DEFAULT_READ_MAX_PAINT_CODE_DIGITS,
     DEFAULT_READ_MAX_PAINT_DIGITS,
     DEFAULT_READ_MAX_TRIANGLES,
     DEFAULT_READ_MAX_VISITS,
@@ -57,6 +58,7 @@ from scadbuddy.core.config import (
     DEFAULT_TEMPORAL_TASK_QUEUE_RENDER,
     DEFAULT_WORKER_CACHE_MAX_BYTES,
     READ_MAX_OBJECTS_CEILING,
+    READ_MAX_PAINT_CODE_DIGITS_CEILING,
     READ_MAX_PAINT_DIGITS_CEILING,
     READ_MAX_VISITS_CEILING,
     Config,
@@ -194,6 +196,9 @@ class Settings(BaseSettings):
     read_max_triangles: int = Field(default=DEFAULT_READ_MAX_TRIANGLES, ge=0)
     read_max_paint_digits: int = Field(
         default=DEFAULT_READ_MAX_PAINT_DIGITS, gt=0, le=READ_MAX_PAINT_DIGITS_CEILING
+    )
+    read_max_paint_code_digits: int = Field(
+        default=DEFAULT_READ_MAX_PAINT_CODE_DIGITS, gt=0, le=READ_MAX_PAINT_CODE_DIGITS_CEILING
     )
 
     # SCADBUDDY_GOOGLE_FONTS_API_KEY. Unset is supported: the catalogue then comes
@@ -369,13 +374,19 @@ class Settings(BaseSettings):
     # #7316: where this process spools whole files while it works on them: blob-spool/
     # (the store's request-body spool: cached downloads' private copies, the slicer's
     # and print worker's PUT bodies, slice bodies, thumbnail copies, a library upload's
-    # body, an order's archive copy) and library-spool/ (every read of a Bambuddy
-    # library file). The API's, and a render worker's where it is set there. Unset,
-    # under the data volume's cache/.
+    # body, an order's archive copy), library-spool/ (every read of a Bambuddy
+    # library file) and blob-uploads/ (a render worker's uploads through core, #8741).
+    # The API's, and a render worker's where it is set there. Unset, under the data
+    # volume's cache/.
     spool_dir: Path | None = None
     # #7318: the piece cache's root on a remote store (a node-local emptyDir); unset, the
     # data volume's blobs/. Ignored on the local store, where blobs/ is the record.
     blob_cache_dir: Path | None = None
+    # #8584: how a render worker stores the blobs it writes. `api`: through core's area
+    # blobs (a presigned PUT, then a commit), and with the store's own keys only for a
+    # blob that area does not take (store/api_uploads.py). `direct`: with the store's
+    # keys, as before #8584, the fallback while a rollout needs one. The API ignores it.
+    render_blob_uploads: Literal["api", "direct"] = "api"
     # The URL Bambuddy should point its sidebar entry at; usually ScadBuddy's own
     # ingress, which the server cannot infer from a request behind a proxy.
     public_url: str | None = None
@@ -725,7 +736,9 @@ class Settings(BaseSettings):
     core_crud_url: str | None = None
     # SCADBUDDY_CAMERA_EDGE_WHEP_URL (camera live view): the live edge's cluster-internal
     # WHEP URL (MediaMTX's WebRTC port, :8889), which the API proxies the browser's WHEP to.
-    # SCADBUDDY_CAMERA_EDGE_HLS_URL: its LL-HLS URL (:8888). The edge's read user,
+    # SCADBUDDY_CAMERA_EDGE_HLS_URL: its LL-HLS URL (:8888). Each is a comma list with one
+    # URL per edge pod, the same pods in the same order (`camera_edges`, #8713): the proxy
+    # sends each printer to one of them (`api/camera.py` `edge_order`). The edge's read user,
     # SCADBUDDY_CAMERA_EDGE_READ_USER and _PASS, goes on every proxied call as HTTP Basic
     # auth. Unless all four are set, there is no live view.
     camera_edge_whep_url: str | None = None
@@ -764,11 +777,30 @@ class Settings(BaseSettings):
     def _camera_edge_urls_are_http(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None or not value.strip():
             return None
-        parts = urlsplit(value)
-        if parts.scheme not in {"http", "https"} or not parts.netloc:
-            name = f"SCADBUDDY_{str(info.field_name).upper()}"
-            raise ValueError(f"{name} must be an http(s) URL, not {value!r}")
+        for url in value.split(","):
+            parts = urlsplit(url.strip())
+            if parts.scheme not in {"http", "https"} or not parts.netloc:
+                name = f"SCADBUDDY_{str(info.field_name).upper()}"
+                raise ValueError(f"{name} must be a comma list of http(s) URLs, not {value!r}")
         return value
+
+    @model_validator(mode="after")
+    def _camera_edges_pair(self) -> Settings:
+        whep, hls = self.camera_edges(hls=False), self.camera_edges(hls=True)
+        if whep and hls and len(whep) != len(hls):
+            raise ValueError(
+                "SCADBUDDY_CAMERA_EDGE_WHEP_URL and SCADBUDDY_CAMERA_EDGE_HLS_URL must name the"
+                f" same edge pods, one URL each: {len(whep)} WHEP URLs, {len(hls)} HLS URLs"
+            )
+        return self
+
+    def camera_edges(self, *, hls: bool) -> tuple[str, ...]:
+        """The live edge pods' HLS or WHEP URLs, in order, with no trailing ``/``; none when
+        unset. Entry ``n`` of both lists is the same pod."""
+        value = self.camera_edge_hls_url if hls else self.camera_edge_whep_url
+        if value is None:
+            return ()
+        return tuple(url.strip().rstrip("/") for url in value.split(","))
 
     @field_validator("camera_edge_read_user")
     @classmethod
@@ -1195,12 +1227,13 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
             " deployment runs the `scadbuddy-print` worker."
         ),
         "camera_edge_whep_url": (
-            "Where the API reaches the live camera edge's WHEP port inside the cluster: the"
-            " deployment's Service. Unset, the camera dialog offers no live view."
+            "Where the API reaches the live camera edge's WHEP port inside the cluster: one"
+            " URL per edge pod, which the deployment names. Unset, the camera dialog offers"
+            " no live view."
         ),
         "camera_edge_hls_url": (
-            "The live camera edge's LL-HLS port inside the cluster, beside its WHEP URL: the"
-            " deployment's Service."
+            "The live camera edge's LL-HLS port inside the cluster, beside its WHEP URL: one"
+            " URL per edge pod, in the same order."
         ),
         "camera_edge_read_user": (
             "The live camera edge's read user, which the edge's own pod is given too; the"
@@ -1239,6 +1272,10 @@ BOOTSTRAP_FIELDS: Final[Mapping[str, str]] = MappingProxyType(
         "blob_cache_dir": (
             "A directory of the deployment's volumes, like the spool's: the store is built"
             " at start, from it."
+        ),
+        "render_blob_uploads": (
+            "The render worker's own rollout switch (#8584): the store is built at start,"
+            " from it, and the worker reads no stored setting before that."
         ),
         "storefront_public_url": (
             "The storefront edge's origin (#4960), set on its Deployment beside the edge's own"
@@ -1292,6 +1329,7 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "read_max_visits": "live",
         "read_max_triangles": "live",
         "read_max_paint_digits": "live",
+        "read_max_paint_code_digits": "live",
         # Read from the queue's config by each job, poll or admission check.
         "render_timeout": "live",
         # Read from the config by every pipeline submit (spec 2026-09-27 §5.2).

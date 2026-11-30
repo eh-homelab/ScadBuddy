@@ -32,7 +32,7 @@ test('the unknown-spool dialog stacks on the print dialog: focus, Escape and cli
   await expect(unknown.locator(':focus')).toHaveCount(1)
 
   // A click inside the top dialog leaves both open.
-  await unknown.getByLabel('Net weight (g)').click()
+  await unknown.getByLabel('Weight on the scale (g)').click()
   await unknown.getByRole('heading').first().click()
   await expect(unknown).toBeVisible()
   await expect(print).toBeVisible()

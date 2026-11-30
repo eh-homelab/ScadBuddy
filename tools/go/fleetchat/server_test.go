@@ -42,7 +42,7 @@ func newHarnessVersion(t *testing.T, protocol string) *harness {
 	h := &harness{ctx: ctx, store: newFakeStore(), bus: newFakeBus(), updated: make(chan string, 16)}
 	svc := NewService(h.store, h.bus, DefaultConfig())
 	var srv *mcp.Server
-	srv, h.subs = newServer(ctx, svc, "fleetchat-test", "0")
+	srv, h.subs = newServer(ctx, svc, "fleetchat-test", "0", false)
 	select {
 	case <-h.bus.subscribed:
 	case <-time.After(5 * time.Second):

@@ -27,8 +27,9 @@ export const farmTools: Tool[] = [
       '`scadbuddy` (its output or library file, template `slug`, `run_id` and linked `archive_id`), matched ' +
       "only by ScadBuddy's record of that item; a finished item has none, and so has an item queued from " +
       'Bambuddy, its reprint of a ScadBuddy print too. Each item has `picture` (#3742), a URL on ScadBuddy of its ' +
-      "image: ScadBuddy's own for its item (the output's or library file's thumbnail), else Bambuddy's thumbnail " +
-      'through ScadBuddy; null when there is none.' +
+      "image: Bambuddy's thumbnail of the item's file through ScadBuddy, whoever queued it (ScadBuddy's item " +
+      "holds the sliced file, in the spools it prints, #8618), else ScadBuddy's own for its item (the output's " +
+      "or library file's thumbnail); null when there is none." +
       PAGED,
     input: z.object({
       printer_id: z.number().int().min(-1).optional(),
@@ -88,8 +89,10 @@ export const farmTools: Tool[] = [
       '(its reprint of a ScadBuddy print too) has none; when its queue cannot be read, nothing matches. Otherwise ' +
       "a run's LAN start on that printer under the job's name matches until the run records that start ended; a " +
       'job started on the printer itself has none unless it has such a name. A working job has `picture` (#3742), a ' +
-      "URL on ScadBuddy of its image: ScadBuddy's own for its job, else Bambuddy's cover of the job through " +
-      'ScadBuddy on a card Bambuddy answered; null when there is none.',
+      "URL on ScadBuddy of its image: for ScadBuddy's own job, the sliced file it prints, in the spools it " +
+      "prints (#8618: Bambuddy's image of its queue item's file, else the file its LAN start sliced, else the " +
+      "output's thumbnail); else Bambuddy's cover of the job through ScadBuddy on a card Bambuddy answered; null " +
+      'when there is none.',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,

@@ -394,13 +394,12 @@ async def _sync_printer(
             )
         elif action == "linked":
             assert row is not None
-            row = await asyncio.to_thread(store.link_bambuddy, row.id, printer.id, by)
+            row = await store.alink_bambuddy(row.id, printer.id, by)
         else:
             assert row is not None
             if printer.serial_number is not None and is_synthetic_serial(row.serial):
                 # The serial is known now: the strip's own adoption (or merge).
-                row, wrote = await asyncio.to_thread(
-                    store.ensure_bambuddy_written,
+                row, wrote = await store.aensure_bambuddy_written(
                     printer.id,
                     serial=printer.serial_number,
                     name=printer.name,

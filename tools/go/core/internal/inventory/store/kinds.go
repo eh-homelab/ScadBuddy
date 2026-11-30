@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/handlers"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/model"
@@ -284,19 +285,58 @@ func derived(cat Catalog, chain model.Chain) (tracking, basis string, res handle
 }
 
 // rewriteDerived writes the tracking and life_basis of each kind, so the SQL readers of
-// phase 2 stay right.
-func rewriteDerived(ctx context.Context, tx pgx.Tx, cat Catalog, set kindSet, ids []string) error {
+// phase 2 stay right. It writes only a row whose copy differs, and returns how many it wrote.
+func rewriteDerived(ctx context.Context, tx pgx.Tx, cat Catalog, set kindSet, ids []string) (int, error) {
+	changed := 0
 	for _, id := range ids {
 		tracking, basis, _, _ := derived(cat, set.chain(id))
 		if tracking == "" {
 			continue
 		}
-		if _, err := tx.Exec(ctx, `UPDATE item_kinds SET tracking = $2, life_basis = $3
-			WHERE id = $1 AND (tracking, life_basis) IS DISTINCT FROM ($2, $3)`, id, tracking, basis); err != nil {
+		tag, err := tx.Exec(ctx, `UPDATE item_kinds SET tracking = $2, life_basis = $3
+			WHERE id = $1 AND (tracking, life_basis) IS DISTINCT FROM ($2, $3)`, id, tracking, basis)
+		if err != nil {
+			return changed, err
+		}
+		changed += int(tag.RowsAffected())
+	}
+	return changed, nil
+}
+
+// RefreshDerived rewrites the tracking and life_basis copies of every kind from cat (#8731).
+// The copies come from code (the special types, the counting rule and the life handlers). A
+// deploy that changes that code makes the copies of a kind that nobody saves stale. Core runs
+// this once when the inventory area starts, on every replica. It returns how many rows it
+// wrote.
+//
+// The lock: one transaction takes the kind tree's lock (lockTree) first, then reads the
+// kinds and rewrites them. Every write that changes what a copy derives from takes that lock
+// before it reads the kinds: an update (Update), a create under a parent and a restore
+// (lockParent). Each statement of a read-committed transaction reads the rows committed when
+// it starts. So the refresh reads the kinds only after the last such write committed, and
+// never writes a copy from a kind set that a concurrent save made old. Two replicas run one
+// after the other. The order is the writers' order (the tree lock, then the kinds' rows), so
+// it adds no lock cycle. The refresh does not take the event log's lock (bus.HoldLog), as a
+// store write does, because it publishes nothing: no trigger fires on tracking or
+// life_basis. A root create and a new model kind (modelKind) do not take the tree lock. That
+// is safe here: each one writes only its own new row, which the refresh cannot see before it
+// commits, and changes no input of another kind.
+func RefreshDerived(ctx context.Context, pool *pgxpool.Pool, cat Catalog) (changed int, err error) {
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := lockTree(ctx, tx); err != nil {
 			return err
 		}
+		set, err := loadKinds(ctx, tx)
+		if err != nil {
+			return err
+		}
+		changed, err = rewriteDerived(ctx, tx, cat, set, sortedKeys(set))
+		return err
+	})
+	if err != nil {
+		return 0, err
 	}
-	return nil
+	return changed, nil
 }
 
 // madeKindID is the id of a kind that ScadBuddy makes: k and the kind's number
@@ -850,7 +890,7 @@ func (k *Kinds) Update(ctx context.Context, tx pgx.Tx, id string, p wire.KindPat
 		opt(kind.Class.Role), opt(kind.Class.Counting), opt(kind.Class.Billing), opt(kind.Special), steps); err != nil {
 		return wire.ItemKind{}, err
 	}
-	if err := rewriteDerived(ctx, tx, k.Cat, next, below); err != nil {
+	if _, err := rewriteDerived(ctx, tx, k.Cat, next, below); err != nil {
 		return wire.ItemKind{}, err
 	}
 	before, _, _ := k.Cat.ResolveKind(set.chain(id))

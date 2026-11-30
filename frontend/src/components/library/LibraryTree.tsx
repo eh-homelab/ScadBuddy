@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { ChevronRightIcon, FolderIcon, FolderOpenIcon, LibraryIcon } from 'lucide-react'
 import type { LibraryFolderView } from '../../api/types'
 import { ancestry } from '../../lib/libraryPath'
@@ -9,6 +9,14 @@ import { Collapsible, CollapsibleContent } from '@/components/ui/collapsible'
 /** The top level's key: a folder id, or this for the library's root. */
 const TOP = 'top'
 type Key = number | typeof TOP
+
+/** How long files held over a closed folder take to open it, so a deeper folder can be the target. */
+export const DRAG_OPEN_MS = 600
+
+/** Whether a drag carries files from the desktop (not text or a link). */
+export function carriesFiles(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files')
+}
 
 interface Props {
   /** Bambuddy's folders, flattened depth first as the listing sends them. */
@@ -29,6 +37,11 @@ interface Props {
   wrapRow?: (folder: LibraryFolderView, row: ReactNode) => ReactNode
   /** #2290 — only the folders whose name holds every word, with their parents, all open. */
   filter?: string
+  /**
+   * Files dropped on a row (`null` for the top level). Without it the rows take no drop.
+   * Files held over a closed folder open it after `DRAG_OPEN_MS`; the selection stays.
+   */
+  onDropFiles?: (id: number | null, files: File[]) => void
 }
 
 /**
@@ -95,6 +108,7 @@ export function LibraryTree({
   rootLabel = 'Top level',
   wrapRow,
   filter = '',
+  onDropFiles,
 }: Props) {
   const folders = useMemo(() => filterFolders(all, filter), [all, filter])
   const filtering = folders !== all
@@ -162,6 +176,42 @@ export function LibraryTree({
   const [focused, setFocused] = useState<Key>(selectedKey)
   const tabStop = keys.includes(focused) ? focused : keys.includes(selectedKey) ? selectedKey : keys[0]
   const treeRef = useRef<HTMLUListElement>(null)
+  const [dropKey, setDropKey] = useState<Key | null>(null)
+  // A closed folder that files are held over opens after DRAG_OPEN_MS; moving off it cancels.
+  const openHeld = useEffectEvent((key: Key) => {
+    if (key !== TOP && hasChildren(key) && !expanded.has(key)) toggle(key, true)
+  })
+  useEffect(() => {
+    if (dropKey === null) return
+    const timer = window.setTimeout(() => openHeld(dropKey), DRAG_OPEN_MS)
+    return () => window.clearTimeout(timer)
+  }, [dropKey])
+
+  // The drop handlers of one row; none without `onDropFiles`.
+  function dropProps(key: Key) {
+    if (!onDropFiles) return {}
+    return {
+      onDragOver: (event: DragEvent<HTMLElement>) => {
+        if (!carriesFiles(event)) return
+        event.preventDefault()
+        event.stopPropagation()
+        event.dataTransfer.dropEffect = 'copy'
+        if (dropKey !== key) setDropKey(key)
+      },
+      onDragLeave: (event: DragEvent<HTMLElement>) => {
+        if (event.currentTarget.contains(event.relatedTarget as Node | null)) return
+        setDropKey((now) => (now === key ? null : now))
+      },
+      onDrop: (event: DragEvent<HTMLElement>) => {
+        if (!carriesFiles(event)) return
+        event.preventDefault()
+        event.stopPropagation()
+        setDropKey(null)
+        const files = Array.from(event.dataTransfer.files)
+        if (files.length > 0) onDropFiles(key === TOP ? null : key, files)
+      },
+    }
+  }
 
   function rowOf(key: Key): HTMLElement | null {
     return treeRef.current?.querySelector<HTMLElement>(`[data-key="${key}"]`) ?? null
@@ -235,9 +285,11 @@ export function LibraryTree({
     cn(
       'flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md pr-2 text-left text-sm transition-colors',
       'group-focus-visible/item:ring-2 group-focus-visible/item:ring-ring',
-      selectedKey === key
-        ? 'bg-accent font-medium text-accent-foreground'
-        : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+      dropKey === key
+        ? 'bg-primary/15 text-foreground ring-1 ring-primary ring-inset'
+        : selectedKey === key
+          ? 'bg-accent font-medium text-accent-foreground'
+          : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
     )
 
   function renderFolder(folder: LibraryFolderView, level: number) {
@@ -248,8 +300,10 @@ export function LibraryTree({
     const row = (
       <div
         data-row
+        data-drop-target={dropKey === folder.id || undefined}
         className={rowClass(folder.id)}
         style={{ paddingLeft: `${4 + (level - 1) * 14}px` }}
+        {...dropProps(folder.id)}
       >
         {branch ? (
           <span
@@ -350,7 +404,12 @@ export function LibraryTree({
           }}
           className="group/item outline-none"
         >
-          <div className={rowClass(TOP)} style={{ paddingLeft: '4px' }}>
+          <div
+            data-drop-target={dropKey === TOP || undefined}
+            className={rowClass(TOP)}
+            style={{ paddingLeft: '4px' }}
+            {...dropProps(TOP)}
+          >
             <span aria-hidden className="size-5 shrink-0" />
             <LibraryIcon aria-hidden className="size-4 shrink-0 opacity-70" />
             {rootLabel}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -114,14 +116,17 @@ func TestNoteErrorKeepsTheOperationRunning(t *testing.T) {
 	if err := NoteError(ctx, pool, op, errors.New("connection refused")); err != nil {
 		t.Fatal(err)
 	}
+	// A standalone activity has no workflow: its row's workflow_id is NULL, and its own note
+	// still matches it (runOf, #8628, #8643).
 	var status, lastError string
 	var attempt int
-	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error FROM inventory_operations WHERE id = $1`, op.ID).
-		Scan(&status, &attempt, &lastError); err != nil {
+	var workflowID *string
+	if err := pool.QueryRow(ctx, `SELECT status, attempt, last_error, workflow_id FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &attempt, &lastError, &workflowID); err != nil {
 		t.Fatal(err)
 	}
-	if status != "running" || attempt != 1 || lastError != "connection refused" {
-		t.Fatal(status, attempt, lastError)
+	if status != "running" || attempt != 1 || lastError != "connection refused" || workflowID != nil {
+		t.Fatal(status, attempt, lastError, workflowID)
 	}
 	op.Attempt = 2
 	if err := StartOperation(ctx, pool, op); err != nil {
@@ -133,6 +138,17 @@ func TestNoteErrorKeepsTheOperationRunning(t *testing.T) {
 	}
 	if status != "running" || attempt != 2 {
 		t.Fatal(status, attempt)
+	}
+	// And its own failure ends it.
+	if err := FailOperation(ctx, pool, op, errors.New("final")); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT status, last_error FROM inventory_operations WHERE id = $1`, op.ID).
+		Scan(&status, &lastError); err != nil {
+		t.Fatal(err)
+	}
+	if status != "failed" || lastError != "final" {
+		t.Fatal(status, lastError)
 	}
 }
 
@@ -334,6 +350,55 @@ func TestAStartKeepsTheOldFinishedRowOfItsOwnKey(t *testing.T) {
 	if n := count(t, pool, `SELECT count(*) FROM inventory_operations
 		WHERE id = 'replayed' AND status = 'succeeded' AND finished_at < now() - interval '8 days'`); n != 1 {
 		t.Fatalf("the replayed key's row changed: %d", n)
+	}
+}
+
+// TestAFailedOperationReadsAsItsGoldenFile: a refused write's operation reads as
+// testdata/operation_failed.json, which backend/tests/inventory/test_go_answers.py validates
+// with Python's Operation model (#8569). The times are set, so the file stays the same.
+func TestAFailedOperationReadsAsItsGoldenFile(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	op := Operation{ID: "browser:op:golden", Kind: "inventory.Take", Subject: "lot:l1", Attempt: 1, Actor: Actor(browser)}
+	if err := StartOperation(ctx, pool, op); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Write(WithOperation(ctx, op.ID), pool, req(op.ID, `{}`), func(pgx.Tx) (int, any, error) {
+		return 0, nil, &Refused{Status: 409, Code: "lot_empty", Detail: "no stock", Fields: map[string]any{"lot": "l1"}}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE inventory_operations SET created_at = '2026-11-26T12:00:00Z',
+		finished_at = '2026-11-26T12:00:00Z' WHERE id = $1`, op.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := ReadOperation(ctx, pool, op.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got.CreatedAt = got.CreatedAt.UTC()
+	if got.FinishedAt != nil {
+		at := got.FinishedAt.UTC()
+		got.FinishedAt = &at
+	}
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile("testdata/operation_failed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have, want any
+	if err := json.Unmarshal(raw, &have); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(file, &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(have, want) {
+		t.Fatalf("the read differs from testdata/operation_failed.json:\nread:\n%s\nfile:\n%s", raw, file)
 	}
 }
 

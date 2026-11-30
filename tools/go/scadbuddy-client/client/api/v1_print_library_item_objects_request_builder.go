@@ -16,10 +16,11 @@ type V1PrintLibraryItemObjectsRequestBuilder struct {
 
 // V1PrintLibraryItemObjectsRequestBuilderGetQueryParameters each object the file's 3MF places, with its count (#1863): what the Arrange dialog lists for a file ScadBuddy did not make. One that cannot be arranged is the arrange's own 422 (code `library_file_not_arrangeable`), saying why. The read spends the read budgets in effect, each overridable for this request (#2087).
 type V1PrintLibraryItemObjectsRequestBuilderGetQueryParameters struct {
-	Max_objects      *int32 "uriparametername:\"max_objects\""
-	Max_paint_digits *int32 "uriparametername:\"max_paint_digits\""
-	Max_triangles    *int32 "uriparametername:\"max_triangles\""
-	Max_visits       *int32 "uriparametername:\"max_visits\""
+	Max_objects           *int32 "uriparametername:\"max_objects\""
+	Max_paint_code_digits *int32 "uriparametername:\"max_paint_code_digits\""
+	Max_paint_digits      *int32 "uriparametername:\"max_paint_digits\""
+	Max_triangles         *int32 "uriparametername:\"max_triangles\""
+	Max_visits            *int32 "uriparametername:\"max_visits\""
 }
 
 // V1PrintLibraryItemObjectsRequestBuilderGetRequestConfiguration configuration for the request such as headers, query parameters, and middleware options.
@@ -35,7 +36,7 @@ type V1PrintLibraryItemObjectsRequestBuilderGetRequestConfiguration struct {
 // NewV1PrintLibraryItemObjectsRequestBuilderInternal instantiates a new V1PrintLibraryItemObjectsRequestBuilder and sets the default values.
 func NewV1PrintLibraryItemObjectsRequestBuilderInternal(pathParameters map[string]string, requestAdapter i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestAdapter) *V1PrintLibraryItemObjectsRequestBuilder {
 	m := &V1PrintLibraryItemObjectsRequestBuilder{
-		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/objects{?max_objects*,max_paint_digits*,max_triangles*,max_visits*}", pathParameters),
+		BaseRequestBuilder: *i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewBaseRequestBuilder(requestAdapter, "{+baseurl}/api/v1/print/library/{file_id}/objects{?max_objects*,max_paint_code_digits*,max_paint_digits*,max_triangles*,max_visits*}", pathParameters),
 	}
 	return m
 }

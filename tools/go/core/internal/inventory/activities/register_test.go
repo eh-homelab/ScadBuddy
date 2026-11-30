@@ -9,11 +9,11 @@ import (
 	"go.temporal.io/sdk/worker"
 )
 
-// names are the 19 activities of K1 (plan Task 12), by name.
+// names are the inventory activities (K1 plan Task 12, K3 plan Task 1), by name.
 var names = []string{
 	"inventory.KindCreate", "inventory.KindUpdate", "inventory.KindArchive", "inventory.KindRestore",
 	"inventory.ItemCreate", "inventory.ItemUpdate", "inventory.ItemArchive", "inventory.ItemRestore",
-	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.LotUpdate", "inventory.LotAdjust",
+	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.ReceiveTerm", "inventory.LotUpdate", "inventory.LotAdjust",
 	"inventory.Take", "inventory.Count", "inventory.UnitUpdate", "inventory.UnitStatus",
 	"inventory.GiveBack", "inventory.Recost", "inventory.Repoint",
 }

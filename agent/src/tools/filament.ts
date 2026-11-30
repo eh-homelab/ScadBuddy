@@ -80,6 +80,8 @@ const RESOLVE_CODES = new Set([
   'spool_missing',
   'tag_clash',
   'invalid_input',
+  'no_empty_weight',
+  'reading_below_empty',
   'resolve_pending',
   'writes_not_configured',
 ])
@@ -898,6 +900,24 @@ const tools: Tool[] = [
   }),
 
   defineTool({
+    name: 'filament_awaited_trays',
+    label: 'List tray colours prints wait for',
+    description:
+      'The tray colours a native print run waits for (#8841), the oldest wait first: its plan forces the colour ' +
+      'match, and the tray chosen for a slot no longer holds the material and colour planned, so no SB spool is ' +
+      'named (the SB spools a run waits for are listed by filament_spool_list `awaited: true`). Each names the run ' +
+      '(`run_id`), its printer (`printer_id`, `printer_name`), the slot, the material and colour (`label`, such as ' +
+      '"PLA red"), the nozzle side whose AMS must hold it (`side`, `L` or `R`) and `since`. Loading that filament ' +
+      'into a tray of the printer starts the run. A wait whose trays could not be read is not listed.',
+    input: z.object({}),
+    risk: 'read',
+    source: SOURCE,
+    routes: ['GET /api/v1/filament/awaited-trays'],
+    handler: async (_input, { backend }) =>
+      json(await ok(backend.GET('/api/v1/filament/awaited-trays'), 'list the tray colours prints wait for')),
+  }),
+
+  defineTool({
     name: 'filament_spool_list',
     label: 'List filament spools',
     description:
@@ -907,7 +927,9 @@ const tools: Tool[] = [
       '`needs_type: true` lists only spools with no type yet, `false` only typed ones. Archived spools only ' +
       'with `include_archived`. `awaiting_home: true` lists only the spools that came out of a tray and are asked ' +
       'which spool goes into their home dry box (`home_location_id`, asked at `home_asked_at`); ask the user to ' +
-      'identify the spool, then answer with filament_spool_move `answers`. `q` keeps the spools whose number, brand, material, subtype, colour name, hex, ' +
+      'identify the spool, then answer with filament_spool_move `answers`. `awaited: true` lists only the spools a ' +
+      'native print run waits for (#8683), each with `awaited_since`; loading one into a tray of that printer starts ' +
+      'the run (filament_awaited_trays lists the tray colours a run waits for). `q` keeps the spools whose number, brand, material, subtype, colour name, hex, ' +
       "place, tray, type code, type's supplier SKU, one of the spool's or its type's property values (a lot, a GTIN) or open tag's UID or " +
       'tray UUID (from 4 hex digits; `:` and `-` are left out, so `04:A1:B2` finds tag `04A1B2…`) match it. ' +
       'A `key:value` token (such as `gtin:06975337041234`) also matches a property of that key whose whole value equals it; ' +
@@ -916,6 +938,7 @@ const tools: Tool[] = [
       include_archived: z.boolean().default(false),
       needs_type: z.boolean().optional(),
       awaiting_home: z.boolean().optional(),
+      awaited: z.boolean().optional(),
       q: searchQuery,
     }),
     risk: 'read',
@@ -927,9 +950,9 @@ const tools: Tool[] = [
       'GET /api/v1/filament/tags',
       ...SEARCH_ROUTES,
     ],
-    handler: async ({ include_archived, needs_type, awaiting_home, q }, { backend }) => {
+    handler: async ({ include_archived, needs_type, awaiting_home, awaited, q }, { backend }) => {
       const spools = await ok(
-        backend.GET('/api/v1/filament/spools', { params: { query: { include_archived, needs_type, awaiting_home } } }),
+        backend.GET('/api/v1/filament/spools', { params: { query: { include_archived, needs_type, awaiting_home, awaited } } }),
         'list the spools',
       )
       const tokens = parseSearch(q)
@@ -2023,23 +2046,25 @@ const tools: Tool[] = [
       'changed gets its own ledger event, and an archived one loses its open tag binding, as filament_spool_archive does. ' +
       'Answers `changed`, `unchanged` (already so) and `not_found` (ids with no spool). A restore of a spool whose place ' +
       'is a dry box that another spool holds is a 409 `box_full` naming it (`occupant_id`), and none is changed; tell the ' +
-      'user. Only what the user says. Writes ' +
+      'user. `unplaced: true` (restore only, #8707) is for spools you link to a tray next (link_tray_spool): each spool ' +
+      'restored leaves its old place first, so a full dry box refuses none; its home stays. Only what the user says. Writes ' +
       "ScadBuddy; with tag sync on (filament_sync.tags), an archived spool's tag is then cleared in Bambuddy.",
     input: z.object({
       spool_ids: z.array(z.string().uuid()).min(1).max(500),
       archived: z.boolean().default(true),
+      unplaced: z.boolean().default(false),
     }),
     risk: 'write',
     source: SOURCE,
     routes: ['POST /api/v1/filament/spools/bulk-archive', 'POST /api/v1/filament/spools/bulk-restore'],
     summarize: ({ spool_ids, archived }) =>
       `${archived ? 'Archive' : 'Restore'} ${spool_ids.length} ${spool_ids.length === 1 ? 'spool' : 'spools'}`,
-    handler: async ({ spool_ids, archived }, { backend }) =>
+    handler: async ({ spool_ids, archived, unplaced }, { backend }) =>
       json(
         await ok(
           archived
             ? backend.POST('/api/v1/filament/spools/bulk-archive', { body: { spool_ids } })
-            : backend.POST('/api/v1/filament/spools/bulk-restore', { body: { spool_ids } }),
+            : backend.POST('/api/v1/filament/spools/bulk-restore', { body: { spool_ids, ...(unplaced ? { unplaced } : {}) } }),
           `${archived ? 'archive' : 'restore'} the spools`,
         ),
       ),
@@ -2130,16 +2155,21 @@ const tools: Tool[] = [
     description:
       'The loaded trays that no spool is linked to (#7143). A row is one tray: its `id`, printer, `slot`, place, ' +
       '`material`, `colour_rgba`, `remain_pct` and `seen_at`. `candidates` are the spools that may be in it, ranked ' +
-      'by ScadBuddy: spools with no place first, then the same material, then the nearest colour. ' +
+      'by ScadBuddy: spools with no place first, then the same material, then the nearest colour. Each has its ' +
+      '`empty_weight_g`, the empty spool that a `reading_g` is taken off (null when ScadBuddy knows none). ' +
       '`made_from_tags` lists the spools that capture made from RFID tags in the last 24 hours. ScadBuddy refuses a ' +
       'print to a printer that has a row here (422 `unknown_spool_loaded`). To fix a row, ask the user which spool is ' +
-      "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is.",
+      "in the tray, then call filament_unknown_tray_resolve with this row's `seen_at` as it is. An empty `material` " +
+      '(`material_reported` false) means that the printer reported no material: the tray is loaded, but nobody ' +
+      'set its type on the printer (#8661).',
     input: z.object({}),
     risk: 'read',
     source: SOURCE,
     routes: [],
-    handler: async (_input, { backend }) =>
-      json(await ok(unknownTrayClient(backend).GET('/api/v1/filament/unknown-trays'), 'list the unknown trays')),
+    handler: async (_input, { backend }) => {
+      const listed = await ok(unknownTrayClient(backend).GET('/api/v1/filament/unknown-trays'), 'list the unknown trays')
+      return json({ ...listed, trays: listed.trays.map((tray) => ({ ...tray, material_reported: Boolean(tray.material) })) })
+    },
   }),
 
   defineTool({
@@ -2147,12 +2177,18 @@ const tools: Tool[] = [
     label: 'Link a spool to an unknown tray',
     description:
       'Link a spool to an unknown tray (#7143). Give `tray_id` (filament_unknown_trays `id`), exactly one of ' +
-      "`spool_id` and `code` (a label code such as `S-12`), `net_weight_g` (the spool's weight without its core, " +
-      "more than 0 and at most 100000) and `seen_at` (the row's `seen_at`, as listed, never changed). It answers " +
+      "`spool_id` and `code` (a label code such as `S-12`), exactly one of `reading_g` (the scale's reading of the " +
+      'whole spool, as it goes into the AMS: the server takes off the spool\'s empty weight, its insert\'s, else its ' +
+      "type's) and `net_weight_g` (the filament left, when the user gives that number), each more than 0 and at most " +
+      "100000, and `seen_at` (the row's `seen_at`, as listed, never changed). Send `reading_g` for a weighing. It answers " +
       '`{id, number, code, location_id}`. 409 `tray_changed`: the tray changed after the list; read the list again. ' +
       '404 `code_unknown`: no spool has that code. 409 `spool_archived`. 409 `no_ams_kind`: no location kind is ' +
       'marked AMS. 404 `spool_missing`: the spool was archived or deleted while it linked. 409 `tag_clash`: the tag ' +
-      'on the tray is on another spool. 422 `invalid_input`: the body is not valid. 503 `resolve_pending`: the link ' +
+      'on the tray is on another spool. 422 `no_empty_weight`: the spool has no empty weight to take off the reading; ' +
+      'ask the user whether the number is the filament left (send it as `net_weight_g`) or to set the empty weight ' +
+      "first (filament_spool_upsert with an `insert_type_id`). 422 `reading_below_empty`: the reading is under the " +
+      "spool's empty weight; ask the user to weigh the whole spool. 422 `invalid_input`: the body is not valid. " +
+      '503 `resolve_pending`: the link ' +
       'did not answer in time and may still finish; read the list before you send it again. 503 ' +
       '`writes_not_configured`: this server has no Temporal for the link. A 404 with no `code`: the server does not ' +
       'serve the unknown-spool area yet. Use only what the user says: never pick a candidate yourself. Writes ' +
@@ -2161,16 +2197,20 @@ const tools: Tool[] = [
       tray_id: z.string().uuid(),
       spool_id: z.string().uuid().optional(),
       code: z.string().min(1).optional(),
-      net_weight_g: z.number().positive().max(100000),
+      reading_g: z.number().positive().max(100000).optional(),
+      net_weight_g: z.number().positive().max(100000).optional(),
       seen_at: z.string().min(1),
     }),
     risk: 'write',
     source: SOURCE,
     routes: [],
     summarize: ({ tray_id, spool_id, code }) => `Link spool ${code ?? spool_id} to unknown tray ${tray_id}`,
-    handler: async ({ tray_id, spool_id, code, net_weight_g, seen_at }, { backend }) => {
+    handler: async ({ tray_id, spool_id, code, reading_g, net_weight_g, seen_at }, { backend }) => {
       if ((spool_id === undefined) === (code === undefined)) throw new ToolError('give exactly one of spool_id and code')
-      const body = spool_id !== undefined ? { spool_id, net_weight_g, seen_at } : { code: code as string, net_weight_g, seen_at }
+      if ((reading_g === undefined) === (net_weight_g === undefined)) throw new ToolError('give exactly one of reading_g and net_weight_g')
+      const spool = spool_id !== undefined ? { spool_id } : { code: code as string }
+      const weight = reading_g !== undefined ? { reading_g } : { net_weight_g: net_weight_g as number }
+      const body = { ...spool, ...weight, seen_at }
       return json(
         await resolveOk(
           unknownTrayClient(backend).POST('/api/v1/filament/unknown-trays/{tray_id}/resolve', {

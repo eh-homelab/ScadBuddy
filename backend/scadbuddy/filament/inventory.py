@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final, Literal, Protocol
@@ -35,9 +35,15 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
-from scadbuddy.bambuddy.filaments import colour_distance
+from scadbuddy.bambuddy.filaments import FilamentPlan, colour_distance
 from scadbuddy.bambuddy.models import PrinterStatus, SpoolAssignment
-from scadbuddy.bambuddy.trays import CLOSE_COLOUR, place_label, seen_trays, tray_label
+from scadbuddy.bambuddy.trays import (
+    CLOSE_COLOUR,
+    occupied_trays,
+    place_label,
+    seen_trays,
+    tray_label,
+)
 from scadbuddy.filament import models as m
 from scadbuddy.filament import tags
 from scadbuddy.filament.catalog import catalog_key, resolve_or_add
@@ -239,6 +245,17 @@ def tray_fingerprint(material: str | None, colour: str | None) -> str:
     return f"{(material or '').strip().upper()}|{part}"
 
 
+NO_MATERIAL_PREFIX = "|"
+"""What every ``tray_fingerprint`` with no material starts with: the material part is empty."""
+
+
+def untyped_fingerprint(stored: str) -> bool:
+    """A ``tray_fingerprint`` with no material: the spool was placed in a tray that showed
+    no type (#8661). When the owner sets the type on the printer later, the tray shows a new
+    fingerprint, and the spool still holds the tray (`FilamentInventory.holder_by_link`)."""
+    return stored.startswith(NO_MATERIAL_PREFIX)
+
+
 class _Keys:
     """The open tag bindings and the tray placements, read once."""
 
@@ -275,9 +292,14 @@ class _Keys:
         if tray.tag_uid is not None and tray.tag_uid in self.by_tag_uid:
             return self.by_tag_uid[tray.tag_uid], "tag"
         fingerprint = tray_fingerprint(tray.material, tray.rgba or tray.colour)
-        for spool_id, stored in self.placed.get((printer_id, tray.ams_id, tray.tray_id), []):
+        placed = self.placed.get((printer_id, tray.ams_id, tray.tray_id), [])
+        for spool_id, stored in placed:
             if stored == fingerprint:
                 return spool_id, "link"
+        if tray.tray_uuid is None and tray.tag_uid is None and tray.material:
+            for spool_id, stored in placed:
+                if untyped_fingerprint(stored):
+                    return spool_id, "link"
         return None, None
 
 
@@ -298,39 +320,62 @@ class FilamentInventory:
     def holder_on(
         conn: Conn, printer_id: UUID, seen: SeenTray
     ) -> tuple[UUID | None, FoundBy | None]:
+        holder, found_by, _ = FilamentInventory.holder_on_flagged(conn, printer_id, seen)
+        return holder, found_by
+
+    @staticmethod
+    def holder_on_flagged(
+        conn: Conn, printer_id: UUID, seen: SeenTray
+    ) -> tuple[UUID | None, FoundBy | None, bool]:
         """The unarchived spool in ``seen`` (a filled tray of ``printer_id``) and how it was
         found, on ``conn`` (`trays` and `filament/capture.py` both call it). An open binding
         of the tray's ``tray_uuid``, then of its ``tag_uid``: ``"tag"``. Else the spool
         placed at the tray whose ``tray_fingerprint`` equals the tray's: ``"link"``, for a
         tray with no keys and for one whose keys no binding holds (#6263 preflight C5, the
-        AMS rescan). Else none."""
+        AMS rescan). Else, for a tray with no keys that now shows a material, the spool placed
+        there with a no-material fingerprint (#8661, `holder_by_link`). Else none. `holder_on`
+        is this without the last item, which says the match was that no-material fallback."""
         keyed = tags.holder_by_keys(conn, seen.tray_uuid, seen.tag_uid)
         if keyed is not None:
-            return keyed, "tag"
+            return keyed, "tag", False
         linked = FilamentInventory.holder_by_link(conn, printer_id, seen)
-        return (None, None) if linked is None else (linked, "link")
+        return (None, None, False) if linked is None else (linked[0], "link", linked[1])
 
     @staticmethod
-    def holder_by_link(conn: Conn, printer_id: UUID, seen: SeenTray) -> UUID | None:
+    def holder_by_link(conn: Conn, printer_id: UUID, seen: SeenTray) -> tuple[UUID, bool] | None:
         """`holder_on`'s second look only: the spool placed at the tray whose
         ``tray_fingerprint`` equals the tray's. For a caller that looked the keys up already
-        (`filament/capture.py`, through `tags.seen_on`)."""
+        (`filament/capture.py`, through `tags.seen_on`). When none equals it and the tray
+        has no keys and now shows a material, the spool placed at the tray whose fingerprint has
+        no material
+        (`untyped_fingerprint`, #8661): the owner set the type of the tray after the spool
+        was placed. Capture then stores the new fingerprint (`capture.reconcile`). A report
+        that shows the tray empty in between unloads the spool, so a swap does not hide. The
+        second item is true when the spool matched only by that no-material fallback."""
+        fingerprint = tray_fingerprint(seen.material, seen.rgba or seen.colour)
+        typed_keyless = seen.tray_uuid is None and seen.tag_uid is None and bool(seen.material)
         placed = conn.execute(
-            "SELECT s.id FROM filament_spools s JOIN filament_locations l ON l.id = s.location_id"
+            "SELECT s.id, s.tray_fingerprint = %s AS exact FROM filament_spools s"
+            " JOIN filament_locations l ON l.id = s.location_id"
             " WHERE l.printer_id = %s AND l.ams_id = %s AND l.tray_id = %s"
-            " AND l.archived_at IS NULL AND s.archived_at IS NULL AND s.tray_fingerprint = %s"
-            " ORDER BY s.updated_at DESC, s.id LIMIT 1",
+            " AND l.archived_at IS NULL AND s.archived_at IS NULL"
+            " AND (s.tray_fingerprint = %s OR (%s AND starts_with(s.tray_fingerprint, %s)))"
+            " ORDER BY s.tray_fingerprint = %s DESC, s.updated_at DESC, s.id LIMIT 1",
             (
+                fingerprint,
                 printer_id,
                 seen.ams_id,
                 seen.tray_id,
-                tray_fingerprint(seen.material, seen.rgba or seen.colour),
+                fingerprint,
+                typed_keyless,
+                NO_MATERIAL_PREFIX,
+                fingerprint,
             ),
         ).fetchone()
         if placed is None:
             return None
         found: UUID = placed["id"]
-        return found
+        return found, not placed["exact"]
 
     @staticmethod
     def place_on(
@@ -357,14 +402,16 @@ class FilamentInventory:
 
     def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
         """``seen`` (``printer_id``'s reported trays) with the SB spool each holds, and
-        the shelf. Every other registry printer's latest report is resolved too, so a
-        spool another printer holds is not on the shelf."""
+        the shelf. Every registry printer's latest report is resolved too, so a spool
+        another tray holds is not on the shelf: another printer's, or one of
+        ``printer_id``'s that ``seen`` leaves out (an untyped tray, #8668: the print
+        mapping's ``seen`` is `seen_trays`)."""
         with self._pool.connection() as conn:
             keys = _Keys(conn)
             own = [(tray, *self.holder_on(conn, printer_id, tray)) for tray in seen]
         held = {
             spool_id
-            for other, trays in self._others(printer_id)
+            for other, trays in self._others(printer_id, seen)
             for spool_id, _ in (keys.hold(other, tray) for tray in trays)
             if spool_id is not None
         }
@@ -722,7 +769,11 @@ class FilamentInventory:
         the tray's reading is the physical truth, and a spool has one tag. The old
         binding closes with ``reason='rebound'`` and a ``tag_unbound`` event.
 
-        `TrayNotFilledError` when ``seen`` is not that tray filled; `TrayTagClashError`
+        ``seen`` may have no material: an untyped tray holds a spool too (#8661, #8668).
+        The caller says the tray is filled (`occupied_trays`). The spool then takes the
+        no-material fingerprint, as the unknown-tray resolve gives it.
+
+        `TrayNotFilledError` when ``seen`` is another tray's reading; `TrayTagClashError`
         when either of the tray's tags is bound to another unarchived spool;
         `TagKeysClashError` when its two keys name two different tags; `LookupError` for
         no such printer, or no such unarchived spool.
@@ -734,7 +785,7 @@ class FilamentInventory:
         `LocationStore.move_on`, after its spool, as `LocationStore.move` does. The
         place's row is never locked ``FOR UPDATE`` here, which would invert that order. The
         tray's unknown row (#7143) is deleted last (`clear_on`), under the same locks."""
-        place = self.tray_place(printer_id, ams_id, tray_id, seen)
+        place = self.tray_place(printer_id, ams_id, tray_id, seen, typed=False)
         defaults = self._spools.defaults()
         with self._pool.connection() as conn, conn.transaction():
             self.link_on(conn, place, printer_id, ams_id, tray_id, spool_id, seen, actor=actor)
@@ -742,12 +793,21 @@ class FilamentInventory:
         assert linked is not None
         return linked
 
-    def tray_place(self, printer_id: UUID, ams_id: int, tray_id: int, seen: SeenTray) -> UUID:
+    def tray_place(
+        self,
+        printer_id: UUID,
+        ams_id: int,
+        tray_id: int,
+        seen: SeenTray,
+        *,
+        typed: bool = True,
+    ) -> UUID:
         """The tray's place, made when it has none (`LocationStore.ensure_ams`), for `link`
-        and `create_in_tray_on`. `TrayNotFilledError` when ``seen`` is not that tray
-        filled; `LookupError` for no such printer."""
+        and `create_in_tray_on`. `TrayNotFilledError` when ``seen`` is not that tray, or,
+        with ``typed`` (a spool made from the tray needs its material), when it has no
+        material; `LookupError` for no such printer."""
         material = (seen.material or "").strip()
-        if (seen.ams_id, seen.tray_id) != (ams_id, tray_id) or not material:
+        if (seen.ams_id, seen.tray_id) != (ams_id, tray_id) or (typed and not material):
             raise TrayNotFilledError()
         with self._pool.connection() as conn:
             printer = conn.execute(
@@ -928,16 +988,26 @@ class FilamentInventory:
             clear_on(conn, printer_id, tray.ams_id, tray.tray_id)
         return evicted
 
-    def _others(self, printer_id: UUID) -> list[tuple[UUID, list[SeenTray]]]:
-        """Every other registry printer's trays, as its latest stored report shows them."""
+    def _others(
+        self, printer_id: UUID, seen: Sequence[SeenTray]
+    ) -> list[tuple[UUID, list[SeenTray]]]:
+        """Every registry printer's trays, as its latest stored report shows them
+        (`_reported`), less ``printer_id``'s trays that ``seen`` names."""
         rows = {row.id: row for row in PrinterStore(self._pool, None).list()}
-        return [(other, trays) for other, trays in self._reported(rows) if other != printer_id]
+        named = {(tray.ams_id, tray.tray_id) for tray in seen}
+        return [
+            (other, trays)
+            if other != printer_id
+            else (other, [t for t in trays if (t.ams_id, t.tray_id) not in named])
+            for other, trays in self._reported(rows)
+        ]
 
     def _reported(
         self, rows: Mapping[str, PrinterRow], *, fresh_at: datetime | None = None
     ) -> list[tuple[UUID, list[SeenTray]]]:
-        """The trays of each printer among ``rows`` that has a stored report, as its latest
-        report shows them; with ``fresh_at``, only a report fresh then (`is_fresh`)."""
+        """The trays that hold a spool (`occupied_trays`: untyped ones too, #8668) of each
+        printer among ``rows`` that has a stored report, as its latest report shows them;
+        with ``fresh_at``, only a report fresh then (`is_fresh`)."""
         now = datetime.now(UTC)
         found: list[tuple[UUID, list[SeenTray]]] = []
         for printer_id, report in PrinterReportStore(self._pool).all().items():
@@ -945,7 +1015,9 @@ class FilamentInventory:
             if fresh_at is not None and not is_fresh(report[1], fresh_at):
                 continue
             if row is not None:
-                found.append((UUID(printer_id), seen_trays(report_status(row, report, now=now))))
+                found.append(
+                    (UUID(printer_id), occupied_trays(report_status(row, report, now=now)))
+                )
         return found
 
     @staticmethod
@@ -1014,11 +1086,42 @@ async def route_trays(
     inventory: FilamentInventory | None, row: PrinterRow | None, status: PrinterStatus | None
 ) -> TrayView | None:
     """The SB spool in each tray ``status`` (registry printer ``row``'s, as its LAN report
-    reads) shows, and the shelf: a Postgres read, in a thread. ``None`` without all three,
-    and the dialog then shows the trays alone."""
+    reads) shows, the shelf, and every SB spool no tray of this printer holds
+    (``others``, #8683: the dialog's print choices after the trays): a Postgres read, in
+    a thread. ``None`` without all three, and the dialog then shows the trays alone. A
+    failed read of the other spools is logged by its type and leaves ``others`` empty, as
+    `read_sb_spools` does: the trays are still offered."""
     if inventory is None or row is None or status is None:
         return None
-    return await asyncio.to_thread(inventory.trays, UUID(row.id), seen_trays(status))
+
+    def read() -> TrayView:
+        view = inventory.trays(UUID(row.id), seen_trays(status))
+        try:
+            rows = inventory.rows()
+        except Exception as error:
+            logger.warning(
+                "the SB spools no tray holds could not be read; offering the trays",
+                extra={"printer": row.id, "error": type(error).__name__},
+            )
+            return view
+        return view.model_copy(update={"others": _others_of(view, rows, row.id)})
+
+    return await asyncio.to_thread(read)
+
+
+def _others_of(
+    view: TrayView,
+    rows: Sequence[FilamentInventorySpool],
+    printer_id: str,
+    *,
+    limit: int | None = None,
+    keep: Collection[int] = (),
+) -> list[m.OtherSpool]:
+    """``rows`` less the spools ``view``'s trays hold, as `models.other_spools`."""
+    here = {tray.spool.id for tray in view.trays if tray.spool is not None}
+    return m.other_spools(
+        [row for row in rows if row.spool.id not in here], printer_id, limit=limit, keep=keep
+    )
 
 
 class SbSpoolReads(Protocol):
@@ -1065,16 +1168,42 @@ class PoolSbSpoolReads:
         return await asyncio.to_thread(self._inventory.bb_to_sb, ids)
 
 
+async def _plan_numbers(reads: SbSpoolReads, plan: FilamentPlan | None, printer: str) -> set[int]:
+    """The SB spool numbers ``plan`` names, which the bound of `read_sb_spools` keeps
+    (#8933). A ``"bb"`` plan names Bambuddy spool ids: they are mapped to their linked SB
+    spools' numbers (as `sb_plan` does), never kept as SB numbers. A mapping that cannot
+    be read is logged by its type and keeps none: the bound then applies to them too."""
+    named = [slot.spool_id for slot in plan.slots if slot.spool_id > 0] if plan else []
+    if plan is None or plan.ids == "sb" or not named:
+        return set(named)
+    try:
+        return set((await reads.bb_to_sb(named)).values())
+    except Exception as error:
+        logger.warning(
+            "a native plan could not map its Bambuddy spool ids; the bound keeps none of them",
+            extra={"printer": printer, "error": type(error).__name__},
+        )
+        return set()
+
+
 async def read_sb_spools(
-    reads: SbSpoolReads | None, row: PrinterRow | None, status: PrinterStatus | None
+    reads: SbSpoolReads | None,
+    row: PrinterRow | None,
+    status: PrinterStatus | None,
+    plan: FilamentPlan | None = None,
 ) -> SbSpools | None:
     """What a native plan reads of SB spools (#6262): the SB spool in each tray
-    ``status`` shows and the held spools' own presets for the H2C
-    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: a plan's choices are the
-    trays. ``status`` must be read from the printer's stored report: a tray's RFID keys,
-    which find its spool, never cross a workflow's history (`AmsTray` drops
-    ``tray_uuid``). ``None`` without all three, and ``None`` when a read fails, which is
-    logged by its type: the plan is then made on the trays alone, never failed."""
+    ``status`` shows, every other unarchived SB spool (``others``, #8683: the shelf and
+    other printers' trays, from ``reads.rows``), and the presets of both for the H2C
+    (`resolver.PRINTER_MODEL`, all the plan reads). No shelf: the tray questions read the
+    dialog's own view. ``status`` must be read from the printer's stored report: a tray's
+    RFID keys, which find its spool, never cross a workflow's history (`AmsTray` drops
+    ``tray_uuid``). ``None`` without all three, and ``None`` when the trays' read fails,
+    which is logged by its type: the plan is then made on the trays alone, never failed.
+    A failed read of the other spools is logged the same way and leaves ``others``
+    empty. ``others`` holds at most `models.OTHER_SPOOLS_MAX` spools (#8842), and every
+    SB spool ``plan`` names besides, so a large inventory does not grow what the plan
+    carries; the dialog's own list (`route_trays`) is not bounded."""
     from scadbuddy.bambuddy.resolver import PRINTER_MODEL
 
     if reads is None or row is None or status is None:
@@ -1091,4 +1220,17 @@ async def read_sb_spools(
             extra={"printer": row.id, "error": type(error).__name__},
         )
         return None
-    return SbSpools.of(held, presets, PRINTER_MODEL)
+    try:
+        rows = await reads.rows(())
+    except Exception as error:
+        logger.warning(
+            "a native plan could not read the SB spools no tray holds; planning on the trays",
+            extra={"printer": row.id, "error": type(error).__name__},
+        )
+        rows = []
+    keep = await _plan_numbers(reads, plan, row.id)
+    others = _others_of(held, rows, row.id, limit=m.OTHER_SPOOLS_MAX, keep=keep)
+    # Each row carries its effective presets, so no second read names them.
+    shown = {other.spool.number for other in others}
+    presets = presets | {row.spool.number: row.presets for row in rows if row.spool.number in shown}
+    return SbSpools.of(held.model_copy(update={"others": others}), presets, PRINTER_MODEL)

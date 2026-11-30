@@ -141,3 +141,24 @@ func TestAParentlessClientIsDropped(t *testing.T) {
 		t.Error("a client span under a sampled parent was dropped")
 	}
 }
+
+// signalOf reads the signal from the exporters' texts, and only from them (#8634).
+func TestSignalOf(t *testing.T) {
+	for text, want := range map[string]string{
+		"failed to send logs to https://otlp.example/v1/logs: 404 Not Found":        "logs",
+		`Post "https://otlp.example/v1/logs": EOF`:                                  "logs",
+		"OTLP partial success: full (3 logs rejected)":                              "logs",
+		`failed to upload metrics: Post "https://otlp.example/v1/metrics": EOF`:     "metrics",
+		"failed to upload incomplete metrics (bad): context deadline exceeded":      "metrics",
+		"failed to send metrics to https://otlp.example/m: 503 Service Unavailable": "metrics",
+		"OTLP partial success: full (2 metric data points rejected)":                "metrics",
+		"traces export: failed to send to https://otlp.example/v1/traces: 503":      "traces",
+		"OTLP partial success: full (1 spans rejected)":                             "traces",
+		`traces export: Post "https://otel-metrics.example/v1/traces": EOF`:         "traces",
+		"context deadline exceeded":                                                 "other",
+	} {
+		if got := signalOf(errors.New(text)); got != want {
+			t.Errorf("%q: %s, want %s", text, got, want)
+		}
+	}
+}

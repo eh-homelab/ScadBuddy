@@ -158,7 +158,8 @@ async def test_the_trays_route_needs_the_print_credential(store: SettingsStore) 
         own = FilamentInventory(store.pool).trays(PRINTER, _seen())
         assert view.trays == own.trays
         assert view.trays[0].spool is not None and view.trays[0].spool.id == held
-        # The trays only: a plan's choices are the trays, so the shelf is not sent.
+        # The trays only: the shelf is not sent; a native plan reads the other SB spools
+        # through the rows route (#8683).
         assert [spool.id for spool in own.shelf] == [on_shelf]
         assert view.shelf == []
         assert await RemoteFilamentTrays(crud).trays(PRINTER, _seen()) == view

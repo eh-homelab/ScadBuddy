@@ -25,6 +25,7 @@ was for. The print follow (``follow_print``) records what a printer did, on hold
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -709,6 +710,30 @@ def price_accepted(order: Order, accept: bool | None) -> bool:
     given, and unset the order's default, true on a `back_office` order and false on a
     `storefront` one, whose customer accepts it (#5283, storefront spec §4.5)."""
     return order.source != "storefront" if accept is None else accept
+
+
+@dataclass(frozen=True)
+class StockCall[T]:
+    """A stock write's workflow, ready to start (#8795): the checks ran, and only the start
+    and the wait are left. ``read`` turns the workflow's answer into the write's own."""
+
+    workflow: str
+    id: str
+    arg: dict[str, Any]
+    read: Callable[[Any], T]
+    #: True: a refusal is raised as the `LifecycleError` it was; else as `WorkflowRefused`.
+    as_lifecycle: bool = True
+
+    def refusal(self, refused: WorkflowRefused) -> Exception:
+        return lifecycle_error(refused.problem) if self.as_lifecycle else refused
+
+
+@dataclass(frozen=True)
+class Ready[T]:
+    """A stock write that started no workflow: its answer, committed already (an accept
+    that does not fulfil its item)."""
+
+    value: T
 
 
 class Lifecycle:
@@ -5133,7 +5158,19 @@ class Lifecycle:
         a second real batch with the first one's result. The checks run here first, with
         no lock, so a person's mistake is a 4xx and nothing starts; the workflow's first
         step runs them again under the lock. `WorkflowAccepted` when it takes longer than
-        the wait."""
+        the wait. It waits in the caller's thread; a route uses `stock` with
+        `fulfil_items_call`, which waits on the event loop (#8795)."""
+        return self._stock_now(self.fulfil_items_call(order_id, lines, by, request_key=request_key))
+
+    def fulfil_items_call(
+        self,
+        order_id: str,
+        lines: Sequence[FulfilLine],
+        by: Actor,
+        *,
+        request_key: str | None = None,
+    ) -> StockCall[list[Fulfilment]]:
+        """`fulfil_items` up to its start: the checks with no lock, and its workflow."""
         ids = [line.item_id for line in lines]
         if not ids or len(set(ids)) != len(ids):
             raise LifecycleError(
@@ -5148,12 +5185,12 @@ class Lifecycle:
                 self._checked(conn, order, "fulfil", wire)
             for line, item in zip(wire, items, strict=True):
                 line["key"] = self._parts_key(conn, order.id, item.id)
-        answer = self._start_stock(
-            workflow_id, {"order_id": order_id, "op": "fulfil", "lines": wire}, by
+        return self._fulfil_call(
+            workflow_id,
+            {"order_id": order_id, "op": "fulfil", "lines": wire},
+            by,
+            lambda answer: [Fulfilment.model_validate(a) for a in answer],
         )
-        if isinstance(answer, WorkflowAccepted):
-            return answer
-        return [Fulfilment.model_validate(a) for a in answer]
 
     def _attempt_of(
         self,
@@ -5265,7 +5302,15 @@ class Lifecycle:
         it runs attaches to it, and `WorkflowAccepted` answers one that takes longer than
         the wait. An accept that does not fulfil the item (fewer made than ordered) moves no
         stock and commits here; if, under the lock, it would fulfil after all, it refuses
-        ``order_item_changed`` and writes nothing."""
+        ``order_item_changed`` and writes nothing. It waits in the caller's thread; a
+        route uses `stock` with `accept_fulfilment_call` (#8795)."""
+        return self._stock_now(self.accept_fulfilment_call(order_id, item_id, fulfilment_id, by))
+
+    def accept_fulfilment_call(
+        self, order_id: str, item_id: str, fulfilment_id: str, by: Actor
+    ) -> StockCall[Fulfilment] | Ready[Fulfilment]:
+        """`accept_fulfilment` up to its start: the workflow of an accept that fulfils,
+        else the attempt this call accepted and committed."""
         line = {"item_id": item_id, "fulfilment_id": fulfilment_id}
         with self.store.transaction() as conn:
             order = self._read_order(conn, order_id)
@@ -5276,12 +5321,12 @@ class Lifecycle:
                 conn, "accept", self._checked(conn, order, "accept", [line])[0]
             )
         if fulfils:
-            answer = self._start_stock(
-                line["key"], {"order_id": order_id, "op": "accept", "lines": [line]}, by
+            return self._fulfil_call(
+                line["key"],
+                {"order_id": order_id, "op": "accept", "lines": [line]},
+                by,
+                lambda answer: Fulfilment.model_validate(answer[0]),
             )
-            if isinstance(answer, WorkflowAccepted):
-                return answer
-            return Fulfilment.model_validate(answer[0])
         with self.store.transaction() as conn:
             order = self._lock(conn, order_id)
             checked = self._checked(conn, order, "accept", [line])[0]
@@ -5297,7 +5342,7 @@ class Lifecycle:
             changed: list[tuple[OrderItem, int | None]] = [(item, attempt.attempt)]
             order = self._rederive(conn, order, by)
         self._told(_Change(order, changed))
-        return attempt
+        return Ready(attempt)
 
     def _accept_attempt(
         self,
@@ -5345,7 +5390,14 @@ class Lifecycle:
         Its parts come back to stock, so it is a `FulfilOrderItem` workflow (#6949 K1
         Task 16) with the item key ``order_item:<item_id>:parts:<n>:return``. While the
         item's fulfil still settles, the workflow waits for it, and nobody retries by
-        hand. `WorkflowAccepted` when it takes longer than the wait."""
+        hand. `WorkflowAccepted` when it takes longer than the wait. It waits in the
+        caller's thread; a route uses `stock` with `unfulfil_item_call` (#8795)."""
+        return self._stock_now(self.unfulfil_item_call(order_id, item_id, by, allowed=allowed))
+
+    def unfulfil_item_call(
+        self, order_id: str, item_id: str, by: Actor, *, allowed: bool = True
+    ) -> StockCall[OrderItem]:
+        """`unfulfil_item` up to its start: the checks with no lock, and its workflow."""
         if not allowed:
             raise LifecycleError(
                 "unfulfil_disabled",
@@ -5358,12 +5410,12 @@ class Lifecycle:
             line["key"] = self._parts_key(conn, order.id, item.id, unfulfil=True)
             if not self._settling(item, line["key"]):
                 self._checked(conn, order, "unfulfil", [line])
-        answer = self._start_stock(
-            line["key"], {"order_id": order_id, "op": "unfulfil", "lines": [line]}, by
+        return self._fulfil_call(
+            line["key"],
+            {"order_id": order_id, "op": "unfulfil", "lines": [line]},
+            by,
+            OrderItem.model_validate,
         )
-        if isinstance(answer, WorkflowAccepted):
-            return answer
-        return OrderItem.model_validate(answer)
 
     # -- parts (job cost spec §11, #5543; inventory lots, #7067) ---------------------------
     # An item's parts leave stock when it becomes `fulfilled` and come back when it is
@@ -5452,14 +5504,21 @@ class Lifecycle:
         orders the lot's moves name (Go's read), Go's `Recost`, then the events
         (`recost_record`). Nothing is committed before Go answers. Go's refusal raises
         `WorkflowRefused` with Go's problem; `WorkflowAccepted` when it takes longer than
-        the wait."""
-        workflow_id = f"lot:{lot_id}:recost:{request_key or uuid4()}"
-        done = self._starter().start_and_wait(
-            RECOST_LOT, {"lot_id": str(lot_id), "actor": by.model_dump(mode="json")}, id=workflow_id
+        the wait. It waits in the caller's thread; a route uses `stock` with
+        `recost_lot_call` (#8795)."""
+        return self._stock_now(self.recost_lot_call(lot_id, by, request_key=request_key))
+
+    def recost_lot_call(
+        self, lot_id: UUID, by: Actor, *, request_key: str | None = None
+    ) -> StockCall[RecostResult]:
+        """`recost_lot`'s workflow, ready to start. Its refusal stays `WorkflowRefused`."""
+        return StockCall(
+            RECOST_LOT,
+            f"lot:{lot_id}:recost:{request_key or uuid4()}",
+            {"lot_id": str(lot_id), "actor": by.model_dump(mode="json")},
+            RecostResult.model_validate,
+            as_lifecycle=False,
         )
-        if isinstance(done, WorkflowAccepted):
-            return done
-        return RecostResult.model_validate(done.body)
 
     # -- the stock workflows' steps (#6949 K1 Task 16, design §6.1a) -----------------------
     # A fulfil, an accept that fulfils and an unfulfil are `FulfilOrderItem`
@@ -5474,16 +5533,43 @@ class Lifecycle:
             raise unavailable("ScadBuddy's background service is not set up here.")
         return self.starter
 
-    def _start_stock(self, workflow_id: str, arg: dict[str, Any], by: Actor) -> Any:
-        """``FulfilOrderItem`` ``workflow_id`` started and waited for: its answer's JSON,
-        or `WorkflowAccepted`. Its refusal is raised as the `LifecycleError` it was."""
+    @staticmethod
+    def _fulfil_call[T](
+        workflow_id: str, arg: dict[str, Any], by: Actor, read: Callable[[Any], T]
+    ) -> StockCall[T]:
+        """``FulfilOrderItem`` ``workflow_id``, ready to start. Its refusal is raised as the
+        `LifecycleError` it was."""
+        return StockCall(
+            FULFIL_ORDER_ITEM, workflow_id, {**arg, "actor": by.model_dump(mode="json")}, read
+        )
+
+    def _stock_now[T](self, prepared: StockCall[T] | Ready[T]) -> T | WorkflowAccepted:
+        """``prepared`` started and waited for in this thread: the write's answer, or
+        `WorkflowAccepted`. A `Ready` is the answer as it is."""
+        if isinstance(prepared, Ready):
+            return prepared.value
         try:
-            done = self._starter().start_and_wait(
-                FULFIL_ORDER_ITEM, {**arg, "actor": by.model_dump(mode="json")}, id=workflow_id
+            done = self._starter().start_and_wait(prepared.workflow, prepared.arg, id=prepared.id)
+        except WorkflowRefused as refused:
+            raise prepared.refusal(refused) from None
+        return done if isinstance(done, WorkflowAccepted) else prepared.read(done.body)
+
+    async def stock[T](
+        self, prepare: Callable[[], StockCall[T] | Ready[T]]
+    ) -> T | WorkflowAccepted:
+        """A route's stock write (#8795): ``prepare`` (a ``*_call`` method) runs in a worker
+        thread, then the start and the wait for its workflow run on the event loop, so the
+        write holds no worker thread while it waits. The answers are `_stock_now`'s."""
+        prepared = await asyncio.to_thread(prepare)
+        if isinstance(prepared, Ready):
+            return prepared.value
+        try:
+            done = await self._starter().astart_and_wait(
+                prepared.workflow, prepared.arg, id=prepared.id
             )
         except WorkflowRefused as refused:
-            raise lifecycle_error(refused.problem) from None
-        return done if isinstance(done, WorkflowAccepted) else done.body
+            raise prepared.refusal(refused) from None
+        return done if isinstance(done, WorkflowAccepted) else prepared.read(done.body)
 
     def _read_order(self, conn: Conn, order_id: str) -> Order:
         """The order as it is, with no lock: the route's pre-check (R-K1-30)."""

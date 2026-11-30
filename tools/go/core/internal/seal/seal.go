@@ -12,6 +12,7 @@ package seal
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -264,4 +265,18 @@ func (k *Keys) Opener(id string) *KEK {
 		return k.Previous
 	}
 	return nil
+}
+
+// Derive is a 32-byte key HKDF-SHA256 derives from the current KEK under info, with no salt:
+// Python's HKDF(SHA256, length=32, salt=None, info) over the same KEK (auth/run_tokens.py,
+// auth/device_assertion.py). Nil when no KEK is held.
+func (k *Keys) Derive(info string) []byte {
+	if k == nil || k.Current == nil {
+		return nil
+	}
+	key, err := hkdf.Key(sha256.New, k.Current.key, nil, info, KEKBytes)
+	if err != nil {
+		return nil
+	}
+	return key
 }

@@ -288,7 +288,12 @@ def follow_until_settled(client: TestClient, output: str) -> dict[str, Any]:
 
 
 def _dialog_and_run(
-    client: TestClient, model: str, row: str, *, copies: int = 1
+    client: TestClient,
+    model: str,
+    row: str,
+    *,
+    copies: int = 1,
+    options: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any], dict[str, Any], dict[str, Any]]:
     output = make_output(client, model)
     choices = client.get(f"/api/v1/print/outputs/{output}/choices", params={"printer": row})
@@ -296,6 +301,8 @@ def _dialog_and_run(
     filaments = client.get(f"/api/v1/print/outputs/{output}/filaments", params={"printer": row})
     assert filaments.status_code == 200, filaments.text
     body = {**run_body(row, filaments.json()), "copies": copies}
+    if options is not None:
+        body["options"] = options
     checked = client.post(f"/api/v1/print/outputs/{output}/check", json=body)
     assert checked.status_code == 200, checked.text
     assert checked.json()["errors"] == [], checked.json()
@@ -351,6 +358,59 @@ def test_a_native_run_makes_no_bambuddy_call(
     sent = fake_lan.project_files()[-1]
     assert sent["ams_mapping"] == [0, 1]
     assert sent["use_ams"] is True
+    # #8725: nothing set, so Bambuddy's defaults: bed levelling and flow dynamics auto
+    # (the int 2, the bool false), vibration on (`printers/lan.py` `calibration_fields`).
+    assert {key: sent[key] for key in CALIBRATION_KEYS} == {
+        "bed_leveling": False,
+        "auto_bed_leveling": 2,
+        "flow_cali": False,
+        "extrude_cali_flag": 2,
+        "vibration_cali": True,
+    }
+
+
+#: The ``project_file`` keys of bed levelling, flow dynamics and vibration (#8725);
+#: nozzle offset's value depends on the fake printer's nozzle count, so it is left out.
+CALIBRATION_KEYS = (
+    "bed_leveling",
+    "auto_bed_leveling",
+    "flow_cali",
+    "extrude_cali_flag",
+    "vibration_cali",
+)
+
+
+def test_a_native_run_sends_the_remembered_and_the_asked_calibrations(
+    native_app: TestClient,
+    model: str,
+    spans: InMemorySpanExporter,
+    fake_lan: FakeLan,
+    slicer: FakeSlicer,
+) -> None:
+    """#8725: the LAN start takes each calibration from the request, else the remembered
+    choice (#6219), else Bambuddy's default. The 422 of #5602 is gone."""
+    row = lan_row(native_app, fake_lan, bambuddy_printer_id=1)
+    held_spool(native_app)
+    remembered = native_app.put(
+        "/api/v1/settings/print-options",
+        json={
+            "scope": "printer",
+            "key": row,
+            "options": {"flow_cali": "on", "vibration_cali": False, "bed_levelling": "off"},
+        },
+    )
+    assert remembered.status_code == 200, remembered.text
+    with forbid_bambuddy(spans, BASE):
+        _, _, _, run = _dialog_and_run(native_app, model, row, options={"bed_levelling": "on"})
+    assert run["status"] == "succeeded", run
+    sent = fake_lan.project_files()[-1]
+    assert {key: sent[key] for key in CALIBRATION_KEYS} == {
+        "bed_leveling": True,
+        "auto_bed_leveling": 1,
+        "flow_cali": True,
+        "extrude_cali_flag": 1,
+        "vibration_cali": False,
+    }
 
 
 def test_a_native_run_of_two_copies_prints_both_and_asks_bambuddy_nothing(

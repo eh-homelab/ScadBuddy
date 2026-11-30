@@ -1,19 +1,43 @@
 package devices
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
-// heartbeat is the device's POST every 30 s while the app is in front: Authenticate has moved
-// its token's expiry and its last_seen_at already. A device is online while its last request
-// is under OnlineWindow old.
-func (s *Store) heartbeat(_ *http.Request, _ Device) (any, error) {
+// heartbeat is the device's POST every 30 s: Authenticate has moved its token's expiry and
+// its last_seen_at already. Its body {"foreground": bool} says whether the app is in front
+// (#8574); an empty body is in front, as the app sent before it kept a socket behind. A call
+// goes only to a device in front in the last OnlineWindow (front_at).
+func (s *Store) heartbeat(r *http.Request, d Device) (any, error) {
+	front := true
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, httpx.WithReason(http.StatusRequestEntityTooLarge, "A heartbeat is a small body.", "body_too_large")
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		var body struct {
+			Foreground *bool `json:"foreground"`
+		}
+		if json.Unmarshal(raw, &body) != nil || body.Foreground == nil {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"body", "foreground"},
+				Msg: "foreground is true or false"})
+		}
+		front = *body.Foreground
+	}
+	if _, err := s.Pool.Exec(r.Context(), `UPDATE devices SET front_at = CASE WHEN $2 THEN $3::timestamptz END
+		WHERE id = $1::uuid`, d.ID, front, s.now()); err != nil {
+		return nil, err
+	}
 	return &crud.Reply{Status: http.StatusNoContent}, nil
 }
 

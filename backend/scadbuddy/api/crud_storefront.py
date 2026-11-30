@@ -101,6 +101,13 @@ store session's account must own it (`accounts.account_owns_order`), and any fai
 no session included, is the same 404 with no body. They take no visitor or client
 header: the token, or the session, is the secret; the customer actor's session is the
 link's or the account's.
+
+Area ``assets`` (#8684): ``GET …/storefront/assets/{name}`` answers a file of a deployed
+build's storefront closure, this pod's own or another build's from the blob store
+(`store/frontend_assets.py` `SharedAssets`), so an edge pod whose image lacks a chunk the
+page names (a rollout's other build) still serves it. Any other name is 404
+``asset_not_found``: the public host never serves a back-office chunk. It takes no visitor
+or client header; the file is the same for every visitor.
 """
 
 from __future__ import annotations
@@ -115,17 +122,19 @@ from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 
 from fastapi import Depends, Path, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from scadbuddy.api.deps import AppState, PathsDep, ReadBudgetDep, StateDep
 from scadbuddy.api.jobs import GLB_MEDIA_TYPE, get_job_preview
 from scadbuddy.api.orders import ensure_order_projects
 from scadbuddy.api.output_streams import blob_not_modified, stream_response
+from scadbuddy.api.static import ASSET_NAME
 from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.guard import crud_router
 from scadbuddy.crud.idempotency import MaybeIdempotencyKey, required_key
 from scadbuddy.orders.component import ORDERS, OrdersComponent, OrdersDep
+from scadbuddy.orders.currency import minor_exponent
 from scadbuddy.orders.estimate import StoreEstimate
 from scadbuddy.orders.models import Filament
 from scadbuddy.orders.storefront import order_page
@@ -216,6 +225,8 @@ from scadbuddy.orders.storefront.wire import (
     UploadSlots,
     UploadSlotsBody,
 )
+from scadbuddy.payments.component import PaymentsDep
+from scadbuddy.payments.models import PaymentRequestStatus
 from scadbuddy.payments.venmo import VenmoCheckout, venmo_checkout
 from scadbuddy.storefront.uploads import read_request
 from scadbuddy.storefront.wire import (
@@ -872,6 +883,57 @@ async def pay_checkout(body: PayCheckoutRead, orders: OrdersDep) -> VenmoCheckou
     return found
 
 
+class PayReturnRead(BaseModel):
+    """#8676: the provider's order id the payer came back with (PayPal's ``token``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(max_length=100)
+
+
+#: A provider's order id: letters, digits, ``_`` and ``-`` (PayPal's is ``[A-Z0-9]{1,36}``,
+#: `payments/paypal.py` ``_PAYPAL_ID``); any other token reads nothing, with no lookup.
+_PROVIDER_ORDER: Final = re.compile(r"[A-Za-z0-9_-]{1,100}")
+
+
+class PayReturn(BaseModel):
+    """What the storefront's return page shows: the request as ScadBuddy now has it."""
+
+    order_number: str
+    status: PaymentRequestStatus
+    amount_minor: int
+    currency: str
+    minor_exponent: int
+
+
+@router.post(
+    "/pay/return",
+    name="crud_storefront_pay_return",
+    response_model=PayReturn,
+    responses={status.HTTP_404_NOT_FOUND: {"description": "No storefront request holds it"}},
+)
+async def pay_return(
+    body: PayReturnRead, orders: OrdersDep, payments: PaymentsDep
+) -> PayReturn | Response:
+    """#8676: the payer is back on the storefront from the provider's page. The request
+    that holds the provider's order is read at the provider and an approval captured
+    (`Payments.settle_return`); the answer is the request's status after it. 404 with no
+    body for a token no storefront order's request holds, so the edge learns no reason."""
+    if not _PROVIDER_ORDER.fullmatch(body.token):
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    found = await payments.service.settle_return(body.token)
+    order = None if found is None else await asyncio.to_thread(orders.store.order, found.order_id)
+    if found is None or order is None or order.source != "storefront" or order.number is None:
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
+    return PayReturn(
+        order_number=order.number,
+        status=found.status,
+        amount_minor=found.amount_minor,
+        currency=found.currency,
+        minor_exponent=minor_exponent(found.currency),
+    )
+
+
 class TurnstileSiteKey(BaseModel):
     """The bot check's public site key; ``null`` while the check is off."""
 
@@ -1267,3 +1329,21 @@ async def order_source_preview(
     body."""
     reader, _ = order_page.read_body(await request.body(), _account_id(account))
     return _preview(await order_page.preview(state, reader, source_id))
+
+
+#: A build's file never changes under its name (Vite hashes it), as `api/static.py` says.
+ASSET_CACHE: Final = "public, max-age=31536000, immutable"
+
+
+@router.get("/assets/{name}", name="crud_storefront_asset", response_class=FileResponse)
+async def asset_route(
+    name: Annotated[str, Path(pattern=ASSET_NAME.pattern)], state: StateDep
+) -> FileResponse:
+    """A storefront chunk of a deployed build (#8684), for the edge pod whose own image
+    lacks it. 404 ``asset_not_found`` for any file outside every build's storefront
+    closure."""
+    shared = state.frontend_assets
+    file = None if shared is None else await shared.path(name, storefront=True)
+    if file is None:
+        raise problem(status.HTTP_404_NOT_FOUND, "asset_not_found", "No build has this file.")
+    return FileResponse(file, headers={"Cache-Control": ASSET_CACHE})

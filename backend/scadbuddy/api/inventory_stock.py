@@ -33,7 +33,6 @@ from scadbuddy.api.inventory import (
     IdempotencyKey,
     codes,
     forward,
-    run,
     write_codes,
 )
 from scadbuddy.inventory.component import InventoryDep
@@ -47,6 +46,7 @@ from scadbuddy.inventory.models import (
     ReceiveLot,
     ReceiveUnits,
     RecostResult,
+    TermInput,
     Unit,
     UnitPatch,
     UnitStatusInput,
@@ -236,7 +236,10 @@ async def recost_lot(
     by = current_actor()
     key = operation_key(by, idempotency_key)
     try:
-        answer = await run(lambda: orders.lifecycle.recost_lot(lot_id, by, request_key=key))
+        # The wait for the workflow runs on the event loop, not in a worker thread (#8795).
+        answer = await orders.lifecycle.stock(
+            lambda: orders.lifecycle.recost_lot_call(lot_id, by, request_key=key)
+        )
     except WorkflowRefused as refused:
         raise passed_through(int(refused.problem.get("status") or 409), refused.problem) from None
     if isinstance(answer, WorkflowAccepted):
@@ -358,6 +361,46 @@ async def receive_units(
     return await forward(
         inventory,
         "ReceiveUnits",
+        UnitList,
+        key=idempotency_key,
+        subject=f"item:{item_id}",
+        params=_item(item_id),
+        body=body,
+    )
+
+
+@router.post(
+    "/inventory/items/{item_id}/terms",
+    response_model=UnitList,
+    status_code=status.HTTP_201_CREATED,
+    summary="Receive a service term",
+    description=(
+        "One instance of a term service (a warranty, a plan): a unit in stock with a "
+        "`receive` move, from `starts_at` to the item's `term_months` later, at "
+        "`cost_minor` in minor units of the shop currency (unknown when absent). Each "
+        "entry of `covers` (`unit:<id>` or `item:<id>`) gets a `covers` relation from the "
+        "new unit (#9006). Only an item whose `receive` step is `receive.service_term` takes it."
+    ),
+    responses=write_codes(
+        (404, "`item_not_found` or `entity_not_found` (an entry of `covers`)"),
+        (409, _ITEM_CODES),
+        (
+            422,
+            "`bad_input`, `relation_target_refused` (a `covers` entry of a kind the "
+            "relation does not take), `bad_entity_ref` or `unknown_entity_kind` (a `covers` "
+            "entry)",
+        ),
+    ),
+)
+async def receive_term(
+    item_id: UUID,
+    body: TermInput,
+    inventory: InventoryDep,
+    idempotency_key: IdempotencyKey = None,
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "ReceiveTerm",
         UnitList,
         key=idempotency_key,
         subject=f"item:{item_id}",

@@ -23,6 +23,7 @@ describe('scadbuddyJobPath (#3743)', () => {
     archive_id: null,
     matched_by: 'queue_item',
     plate: null,
+    sliced_library_file_id: null,
     ...fields,
   })
 

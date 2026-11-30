@@ -83,8 +83,8 @@ the answer is still the type's value:
 
 | `x-sb-widget` | Type | The control |
 |---|---|---|
-| `scan` | string | a code, typed or scanned; the field looks it up and shows its name |
-| `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`) |
+| `scan` | string | a code, typed, or read by its Scan button; the field checks it and shows the row's name |
+| `photo`, `file` | string | an upload; the value is the id of an attachment of the task (entity kind `task`), or of the entity its `attach_to` names (#9003) |
 | `entity` | string | a pick of a row, with `kind`: `library_file` (the value is the file's id), `location` or `spool` (the value is its code, such as `S-9`) |
 | `weight` | number | a weight in grams |
 | `confirm` | boolean | a large yes or no |
@@ -98,6 +98,88 @@ unknown `x-sb-widget` is logged and draws the plain control of the type. A widge
 it does not fit, `kind` on a field that is not an `entity`, and `expects` on one that is not
 a `scan` are refused when the prompt opens (`widget_problems`). The inputs of a flow refuse
 all three keys.
+
+**A photo on an entity** (#9003). A `photo` or `file` field may have `attach_to`, and then
+its upload attaches to that entity, not to the task. `attach_to` is a fixed entity
+(`"spool:<id>"`, of a kind that takes files: not an order's entity, not a task), or
+`{"field": "<name>"}`, a `scan` field, or an `entity` field of kind `spool` or `location`, of
+the same schema: the upload attaches to the row whose code that field holds. An optional
+`role` (`^[a-z_]{1,32}$`, such as `label`) is the attachment's role; without it the role is
+`photo` for a photo and `other` for a file (a task's own upload keeps `answer`). The field
+also offers the entity's image attachments to pick, beside "Take a photo". The answer is
+still an attachment id, so a later prompt shows it with an `image` block,
+`{"entity": "<kind>:<id>", "attachment_id": <value>}`. `widget_problems` refuses `attach_to`
+on any other widget, a fixed entity of another kind, and `role` without `attach_to`;
+`attach_field_problems` refuses a `field` that names no such field. A `prompt` call from before this change replays by the old rules
+(`flow_tools.PROMPT_ATTACH_PATCH`). The answer route checks that the entity exists and takes
+files (the rule of `POST /entities/{ref}/attachments`), that a `field`'s code names a row in
+use of a kind that field takes, and that the attachment is one of that entity's
+(`answer_check.py`). On the web and in the app, a field that attaches to a scan field cannot
+take a photo until that field holds a code, and says so under the control ("Scan Spool
+first: the photo goes on what it names."); a new code there empties the photo. The phone
+uploads through core's `task-photo` with `field` and `source` (the code), and lists the
+entity's photos through `task-photos` (`tools/go/core/README.md`); core resolves the code,
+and sends Python the upload with `?task=<id>` (and `&source=<code>`, the code it resolved) and
+the task's assertion. Python checks it against the task's schema: a fixed entity, or the row
+that code names, resolved again, in use and taken by the scan field (`answer_check.py`
+`attach_matches`). With no `field`, on a task of several photo or file fields where one has
+`attach_to` (an app from before this change), core answers 422 `field_not_upload`. A picked photo, like an uploaded one, may send
+the answer by itself (#8787).
+
+**The Scan button** (#8550, `frontend/src/components/flows/widgets/ScanButton.tsx`). Each
+`scan` field, each `entity` field of kind `spool` or `location`, and the station's scan box
+have a Scan button. It offers what the device has. The camera reads QR codes on the device
+with the browser's `BarcodeDetector`; iOS Safari has none, and the frame inside Bambuddy
+gets no camera, so there the scanner says that the camera cannot read codes. NFC reads a tag
+through Web NFC, which the ScadBuddy app's web view gives the page too. The button shows only
+when the device has one of the two. A scanner that types the code and presses Enter (a
+keyboard wedge) works in the field as before. An `entity` field of kind `library_file` keeps
+its picker only.
+
+**The check on the device.** A read, typed or scanned, is checked at once against the field's
+`expects`, with no request (`frontend/src/lib/scanRead.ts`). The read can be a code (`S-36`,
+`s36`, `L-07`, folded as `GET /codes/{code}` folds it), the address of a label
+(`<origin>/x/<code>`), or the old spool label `scadbuddy:spool:<uuid>`. The field fills with
+the code and shows a check mark, or the reason, such as "L-29 is a place; this field wants
+spool S-36". The field names its own `expects`, which the screen already holds. Then
+`GET /codes/{code}` gives the row's name, and the name (and a spool's colour) shows under the
+field in place of the code. A code that names nothing, or an archived row, is refused then.
+An old spool label holds no number: it passes a `kinds` check at once, and a `codes` check
+after one read of the spool. Text that is no spool or place code (a type's code, a barcode)
+is looked up first, as before. The server stays the authority on the answer. The rule's cases
+are `test-fixtures/flows/scan-read-vectors.json`, which the browser's test and
+`backend/tests/tasks/test_scan_read_vectors.py` (the rule of `answer_check.py`) both run.
+
+**A read that matches sends itself** (#8787). A scan (the Scan button's camera or NFC, a
+scanner's Enter, or the station's scan box) that names a row the field takes fills the field.
+An uploaded photo in a `photo` field does the same, and so does a photo picked from the
+entity's photos (#9003). The answer then sends by itself, but only
+when every required field is filled, every value parses, and the form has no `confirm`
+button (that button is its own Send). A field that is left with Tab does not send. A property
+with `"x-sb-autosubmit": false` opts out: its read waits for Send. Any field may have the key;
+a value that is not a boolean is refused when the prompt opens (`widget_problems`). The rule is
+`frontend/src/lib/scanAutoSend.ts` `autoSends` on the web and `TaskForm.AutoSends` in the app.
+The answer takes the normal route and idempotency key: a 409 shows that the task was answered
+elsewhere, and a 422 shows its problems and keeps the read in the field. A sent answer says what
+it sent ("Sent S-36"). The code page (`/x/<code>`) fills a waiting task's field from its
+address but never sends it, because any link can open that address: the person taps Answer.
+A read also waits while another scan field holds typed text that is not its answer yet. A code
+that the other field looked up and refused does not hold the read, on the web and in the app
+(#8828, #8940): that field answers nothing, and a manual Send says why it refused the code.
+
+**A read with no match opens the picker** (#8787). A scan that the check refuses, a code that
+names nothing, a place for a spool field, an unbound tag, or text that names nothing does not
+only show its reason. In a field that takes spools (no `expects`, the kind `spool`, or a
+spool's code), the web opens the spool picker under the field: `IdentifySpool`'s "Pick by
+hand" (`HandWay`), with the read in its search (the code, else the text; a maker's barcode
+searches `gtin` and picks a single match by itself, as #8372 does). A pick fills the field, and
+the rule above may then send it. A pick is checked against the field's `expects` first, and a spool the field does not expect is refused and not sent. "Back to the scan" (or Escape) closes the picker and sends
+nothing. The app has no spool list (core gives a paired phone no route that lists spools), so
+its pick step puts the read's code into the field's code entry: the person types or fixes the
+spool's code and presses Enter. Enter looks the code up first (core's `task-scan`), and only a
+found row that the field takes fills the field and may send it (#8828). Until then the typed code
+is not the field's answer: another field's match does not send it, and a manual Send says to press Enter. A field that takes no
+spool only shows the reason.
 
 **Context blocks.** An item of `context` with one key that names a block is checked and
 drawn as that block (`context_problems`, `frontend/src/components/flows/ContextBlocks.tsx`):
@@ -120,14 +202,19 @@ shows the open tasks at that location's code, oldest first, over
 `GET /api/v1/tasks?place=<code>`, and it follows `tasks:<code>`, so a task that opens or is
 answered elsewhere appears or goes at once. A scan field at the top keeps the focus. A code
 scanned there goes to the one task that waits for it (`GET /api/v1/tasks?code=`); when more
-than one waits, the person chooses. Only a scan field with `expects` makes its task wait for
+than one waits, the person chooses. A read of the scan box's Scan button (camera or NFC) goes
+the same way; a label's address or an old spool label gives its code first. A tag on a spool
+gives that spool's code, and a tag on no spool offers a new spool (`UnknownTag`), whose code
+then goes the same way (#9030). Only a scan field with `expects` makes its task wait for
 a code, so a station or `/x/<code>` offers only those fields. The page is an
 ordinary signed-in session, so each answer is the signed-in person's own.
 
 **Scan to answer.** `/x/<code>`, the address of a label's QR, shows the open task that
 waits for the code before it opens the place or spool, with the code in the task's scan
 field. `tasks.expects` holds the entries (`kind:<kind>`, `code:<CODE>`) that the list by
-code reads.
+code reads. A spool label's QR holds `<label base>/x/S-<n>` since #8550, as a place label's
+holds `/x/L-<n>`. The scan page (`/scan`) opens `/x/<code>` when a read names a spool or place
+that a task waits for.
 
 **The schema.** A prompt's `schema` is the subset of a flow's `inputs.json`
 (`backend/scadbuddy/core/input_schema.py` `schema_problems`,

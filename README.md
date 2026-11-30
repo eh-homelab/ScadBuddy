@@ -417,8 +417,10 @@ on shutdown.
   #2087): one read may spend at most `SCADBUDDY_READ_MAX_OBJECTS` distinct objects
   (default 200, at most 2000), `SCADBUDDY_READ_MAX_VISITS` objects visited through
   components (20000, at most 200000), `SCADBUDDY_READ_MAX_TRIANGLES` triangles
-  (5000000, at most 10000000) and `SCADBUDDY_READ_MAX_PAINT_DIGITS` digits of Bambu
-  Studio painting (20000000, at most 50000000). Settings can change each, at once
+  (5000000, at most 10000000), `SCADBUDDY_READ_MAX_PAINT_DIGITS` digits of Bambu
+  Studio painting (20000000, at most 50000000), and
+  `SCADBUDDY_READ_MAX_PAINT_CODE_DIGITS` digits of painting on one triangle (65536, at most
+  1000000). Settings can change each, at once
   (Projects & files, Advanced). One request may override any of them: `read_budget`
   in an arrange's or a print check's body, `?max_triangles=` and the like on
   `GET /print/library/{id}/objects` and `/preview.glb`. The ceilings bound what the
@@ -1789,10 +1791,11 @@ workers restart.
 | `SCADBUDDY_DOWNLOAD_CACHE_DIR` | API: `<data>/cache/downloads`; worker: none | Whole files downloaded from Bambuddy, named by their SHA-256 (#2788). A blob this process stored or fetched, and a library 3MF Bambuddy states a hash for, is read from here rather than downloaded again. An entry is renamed in only after its bytes match its name, and every read uses a private copy whose digest was checked (or, with `SCADBUDDY_DOWNLOAD_CACHE_PRIVATE`, the entry itself, checked first), so a bad entry is a miss. **Never give a render worker write access to the API's directory**: workers run template code, which could then fill the volume. A worker with none downloads as before. |
 | `SCADBUDDY_DOWNLOAD_CACHE_MAX_BYTES` | 4 GiB | Its cap, least recently used first, trimmed on each write. An entry used within the activity timeout is kept even past it, so a read under way keeps its file. `0` keeps nothing. |
 | `SCADBUDDY_DOWNLOAD_CACHE_PRIVATE` | `false` | API only, and only with `SCADBUDDY_DOWNLOAD_CACHE_DIR` set (#7316). `true` says that directory is this container's alone (an `emptyDir` mounted in no other container): a hit is then checked and read in place, with no private copy. Never on a shared directory, and never on a render worker, which runs template code in its container. Each replica then keeps its own cache. |
-| `SCADBUDDY_SPOOL_DIR` | `<data>/cache` | #7316. Where this process spools whole files while it works on them. `blob-spool/` holds the store's request-body spool: a cached download's private copy while it is read, the slicer worker's sliced 3MF (`PUT /api/v1/internal/blobs/…`), the print worker's per-print library copy (`PUT /api/v1/internal/library/files`), a background slice's 3MF while it is read, a Bambuddy library file downloaded for a slice, a sliced 3MF on its way to the library, a native library file copied for its thumbnail, a library upload's body (`POST /api/v1/print/library/files`, put in the blob store before its run starts, #7373) and the run's copy of it on its way to Bambuddy or read for its plates, and an order item's copy of a past print's archive. `library-spool/` holds every read of a Bambuddy library file (the file route, previews, choices, analyses, Arrange, and library prints from the dialog, a batch or an order). All are this process's own: unnamed files, except the archive copy and a library upload's body, named files removed when their upload or request ends. So a node-local `emptyDir` is right. The API reads it, and so does a render worker where it is set there (`build_store`). It is set once on the download cache, so with `SCADBUDDY_DOWNLOAD_CACHE_MAX_BYTES=0` a library read spools under `<data>/cache` instead. With the `local` store, a library upload's body streams to `<data>/cache` instead and is claimed there as a file. Every other browser upload's body (media, attachments, a mesh) still streams to `<data>/cache`, since its claim is linked there for a run that may be another replica's. |
+| `SCADBUDDY_SPOOL_DIR` | `<data>/cache` | #7316. Where this process spools whole files while it works on them. `blob-spool/` holds the store's request-body spool: a cached download's private copy while it is read, the slicer worker's sliced 3MF (`PUT /api/v1/internal/blobs/…`), the print worker's per-print library copy (`PUT /api/v1/internal/library/files`), a background slice's 3MF while it is read, a Bambuddy library file downloaded for a slice, a sliced 3MF on its way to the library, a native library file copied for its thumbnail, a library upload's body (`POST /api/v1/print/library/files`, put in the blob store before its run starts, #7373) and the run's copy of it on its way to Bambuddy or read for its plates, and an order item's copy of a past print's archive. `library-spool/` holds every read of a Bambuddy library file (the file route, previews, choices, analyses, Arrange, and library prints from the dialog, a batch or an order). `blob-uploads/` holds a render worker's pieces and outputs while their `BlobUpload` run sends them through core (#8741): a folder per process (`blob-uploads/<host>-<id>/`, so replicas may share it), one named file per caller, removed when the run or its caller ends; a worker's start removes only other folders' files older than the longest upload's bound plus an hour. All are this process's own: unnamed files, except the archive copy and a library upload's body, named files removed when their upload or request ends. So a node-local `emptyDir` is right. The API reads it, and so does a render worker where it is set there (`build_store`). It is set once on the download cache, so with `SCADBUDDY_DOWNLOAD_CACHE_MAX_BYTES=0` a library read spools under `<data>/cache` instead. With the `local` store, a library upload's body streams to `<data>/cache` instead and is claimed there as a file. Every other browser upload's body (media, attachments, a mesh) still streams to `<data>/cache`, since its claim is linked there for a run that may be another replica's. |
 | `SCADBUDDY_BLOB_CACHE_DIR` | `<data>/blobs` | #7318. Where this process keeps its piece cache on the `s3` store: each rendered piece (and each kept file it serves by path, such as an order's attachment) it fetched or published, unpacked under `<key>/`, capped by `SCADBUDDY_WORKER_CACHE_MAX_BYTES`. The store is the record, and each process fetches what it lacks, so a node-local `emptyDir` is right: on the shared `/data` NFS volume every hit read a marker file over NFS and every miss unpacked a piece onto it. A job's files keep their stored names (`blobs/<key>/<file>`), wherever the cache is. A small file read whole (a filament preset document, a hosted plugin's zip) is read from the store in memory on a miss, with nothing unpacked. Each replica keeps its own cache, so each fetches a piece once. On the `local` store `<data>/blobs` is the store itself, so the setting is ignored there. After a move the old `<data>/blobs` is read by nothing; remove it by hand once every replica runs with the setting. The API reads it, and so does a render worker where it is set there (`build_store`). |
+| `SCADBUDDY_RENDER_BLOB_UPLOADS` | `api` | #8584. How a render worker stores the pieces and outputs it writes. `api`: through core's area `blobs` (`tools/go/core/README.md`), with its own service credential, which holds `crud.blobs`: each upload is one Temporal workflow (`BlobUpload`, #8741), which asks for an upload, PUTs the bytes to the presigned URL, and commits it, each step retried by Temporal and a new upload asked for when core took no bytes; the store's keys are used only for a blob that area does not take (more than 256 MiB, an answer of `kind_not_allowed`, `upload_too_large`, `not_configured`, 403 or 404, or a missing route or stale credential that lasts past the begin's 10 s budget; any other failure, a 5xx past that budget among them, fails the run and then the render activity, which Temporal retries), each logged and marked on its `store.upload` span (`scadbuddy.blob_upload.path` `direct`, `scadbuddy.blob_upload.declined`); a blob of another kind goes up with the keys as before, with no such mark. A piece or output whose object the store holds already is not sent again (a HEAD with the keys; path `held`). `direct`: every blob with the store's keys, as before #8584, the fallback while a rollout needs one. The worker still reads, checks and deletes with the keys. Only a render worker reads it. |
 
-On a node-local `emptyDir`, the download cache's free-space reserve (1 GiB) is read from the node's disk, not from the volume's `sizeLimit`, and the kubelet evicts a pod whose `emptyDir` passes its `sizeLimit` ([Kubernetes: emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)). So size the `emptyDir` for the download cache and for every body spooled at the same time. The cache: its cap, with room for its overshoot: entries read within the activity timeout are kept past the cap, each fill under way holds up to a quarter of the cap, and each spooled copy as much again. Twice `SCADBUDDY_DOWNLOAD_CACHE_MAX_BYTES` covers that (8 GiB for the default 4 GiB). The request bodies add their own sizes, one for each under way: up to 128 MiB for a sliced 3MF, a slicer PUT or a background slice read (`bambuddy/preview.py` `MAX_SLICED_BYTES`); up to 272 MiB for a per-print library copy (`bambuddy/print_source.py` `MAX_DOWNLOAD_BYTES`, 256 MiB, plus `api/internal_library.py` `LAYOUT_HEADROOM`, 16 MiB); up to 256 MiB for a library upload's body, and as much again for its run's copy (`MAX_DOWNLOAD_BYTES`); up to 1 GiB for an order's archive copy (`orders/past_prints.py` `MAX_COPY_BYTES`). A library read of a Bambuddy library file that is not kept spools the whole file, whatever its size, and a thumbnail copy spools a whole native library file: each adds its largest file. A slice of a Bambuddy library file spools up to 272 MiB (`workflows/slicing_activities.py` `MAX_INPUT_BYTES`, #7499). So start from twice the cache's cap plus 2 GiB (10 GiB for the default 4 GiB), and add more for a large library or for many prints and slices at once.
+On a node-local `emptyDir`, the download cache's free-space reserve (1 GiB) is read from the node's disk, not from the volume's `sizeLimit`, and the kubelet evicts a pod whose `emptyDir` passes its `sizeLimit` ([Kubernetes: emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)). So size the `emptyDir` for the download cache and for every body spooled at the same time. The cache: its cap, with room for its overshoot: entries read within the activity timeout are kept past the cap, each fill under way holds up to a quarter of the cap, and each spooled copy as much again. Twice `SCADBUDDY_DOWNLOAD_CACHE_MAX_BYTES` covers that (8 GiB for the default 4 GiB). The request bodies add their own sizes, one for each under way: up to 128 MiB for a sliced 3MF, a slicer PUT or a background slice read (`bambuddy/preview.py` `MAX_SLICED_BYTES`); up to 272 MiB for a per-print library copy (`bambuddy/print_source.py` `MAX_DOWNLOAD_BYTES`, 256 MiB, plus `api/internal_library.py` `LAYOUT_HEADROOM`, 16 MiB); up to 256 MiB for a library upload's body, and as much again for its run's copy (`MAX_DOWNLOAD_BYTES`); up to 1 GiB for an order's archive copy (`orders/past_prints.py` `MAX_COPY_BYTES`); on a render worker where `SCADBUDDY_SPOOL_DIR` is set, up to 256 MiB for each piece or output upload under way, its copy in `blob-uploads/` (`store/api_uploads.py` `API_UPLOAD_KINDS`). A library read of a Bambuddy library file that is not kept spools the whole file, whatever its size, and a thumbnail copy spools a whole native library file: each adds its largest file. A slice of a Bambuddy library file spools up to 272 MiB (`workflows/slicing_activities.py` `MAX_INPUT_BYTES`, #7499). So start from twice the cache's cap plus 2 GiB (10 GiB for the default 4 GiB), and add more for a large library or for many prints and slices at once.
 
 Size the piece cache's `emptyDir` (`SCADBUDDY_BLOB_CACHE_DIR`) for its cap and its overshoot. A write trims it to `SCADBUDDY_WORKER_CACHE_MAX_BYTES` (10 GiB by default), but a piece used within the activity timeout (`SCADBUDDY_RENDER_TIMEOUT` plus a margin) is kept past the cap, and each unpack under way writes the new copy before the old one is removed, so it holds a piece twice for a moment. A trim may also leave crash-left staging directories (follow-up #8). So set the `sizeLimit` to the cap plus the pieces read within one activity timeout plus slack: for the API, 12 GiB for the default 10 GiB cap, or set a smaller cap with a smaller volume. A miss holds the piece in memory while it unpacks, as before. Watch `scadbuddy_worker_cache_bytes` against the cap; the kubelet evicts a pod whose `emptyDir` passes its `sizeLimit` ([Kubernetes: emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)).
 
@@ -2588,10 +2591,20 @@ holds the manifests (the clusters PR, plan Task 11, applies the pod settings bel
   address, or a mounted ServiceAccount token. When an export activity is cancelled, the
   worker closes its connection, and the service cancels the step and closes the browser. A
   cancelled search cancels only its own step and leaves the browser open, and the worker
-  never sends `DELETE /session` for a search (#7062, R-7062-3). A search that fails
-  `browser` or `timeout` is closed by the service itself, while it still holds the one
-  step's lock, so never under a running export step; the next step signs in again
-  (R-7062-4).
+  never sends `DELETE /session` (#7062 R-7062-3, #8712). A step that
+  fails `browser` or `timeout` is closed by the service itself, while it still holds the one
+  step's lock, so never under another running step; the next step signs in again
+  (R-7062-4, #8712).
+- **Replicas (#8712).** Several workers and several browser pods may run (the count is in
+  eh-homelab/clusters), and each browser pod
+  signs in to the one 3DFP account on its own. The browser Service sends each call to any
+  browser pod, so one export's steps may run on different pods. That is safe because every
+  step opens its own page and signs in inside the step when the site asks for the login
+  (`site.py` `_signed_in`), and the one state that crosses steps, a filament in My Spools,
+  belongs to the account. No worker closes a browser: a `DELETE /session` would reach any
+  pod, not the one that failed. Each worker runs one export and one search at a time, and
+  each browser runs one step at a time, so up to one export per worker runs at once. A step that waits
+  for its pod's lock behind other steps counts toward its 600 s `STEP_REQUEST_TIMEOUT`.
 - **No database and no key.** Both processes refuse to start when `SCADBUDDY_DATABASE_URL`,
   `PGPASSWORD`, `PGPASSFILE` or `SCADBUDDY_SECRET_KEY_FILE` is set (#5295). The browser
   service also refuses a `DEBUG` that turns on a Playwright channel, because that log would
@@ -2624,8 +2637,9 @@ holds the manifests (the clusters PR, plan Task 11, applies the pod settings bel
   the password, as UTF-8, UTF-16-LE or URL-encoded bytes, in any file under the profile
   directory. Without the two changes, the same test found the email in
   `Default/Web Data`, `Default/Login Data` and `Default/Sessions` (Playwright 1.64.1's
-  Chromium). It does not check the profile while the browser runs. It exports one run at a time (one replica, strategy
-  `Recreate`), so two browsers never share one login.
+  Chromium). It does not check the profile while the browser runs. Each browser pod runs one
+  step at a time and has its own sign-in and its own profile (an `emptyDir`), so no two
+  browsers share one profile (#8712).
 - **The secret.** The 1Password item "3D Filament Profiles" in the vault `homelab - prod` has
   a `password` field. It needs a text field `email` that the owner adds (the account email;
   the item's username lacks it). This is the owner's statement of 2026-11-18 (plan Decision
@@ -2743,25 +2757,38 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   checks all three. `deploy.reusable.yml` pins the recorder and the edge in eh-homelab/clusters
   `applications/scadbuddy-camera/` to each build's `sha-<7>@sha256:<digest>` (#7997), both
   containers of each. It never moves the relay. The relay's pin moves by hand, in a reviewed
-  clusters PR, only when the relay's code or MediaMTX changes (spec §6.1): each relay restart
-  is a gap of about 10 to 30 s in every printer's recording (the spec's estimate, §6.9).
+  clusters PR, only when the relay's code or MediaMTX changes (spec §6.1): a restart of the
+  relay that leads moves the lease (below), a short gap in every printer's recording (the
+  standby's next lease call, 2 s, plus the printer's RTSPS reconnect; not measured on prod).
 - **Two containers per pod.** Each pod runs its image twice: MediaMTX
   (`args: [mediamtx, /etc/mediamtx/mediamtx.yml]`) and the controller (the default command,
   `python -m scadbuddy.camera.relay`, `.recorder` or `.edge`). The controller
   drives MediaMTX's control API on `127.0.0.1:9997`, and MediaMTX's hooks run `curl` against
   the controller on `127.0.0.1:9091`, so the two must share the pod. The control API and the
   metrics (`127.0.0.1:9998`) listen on localhost only (`deploy/camera/*.yml`).
-- **`scadbuddy-camera-relay`.** One replica, strategy `Recreate`, on the node pool that
-  reaches the printer LAN (spec §6.8). ServiceAccount `scadbuddy-camera-relay` (CRUD caller
+- **`scadbuddy-camera-relay`.** Three replicas (#8717), on the node pool that reaches the
+  printer LAN (spec §6.8). ServiceAccount `scadbuddy-camera-relay` (CRUD caller
   `camera-relay`, `auth/exchange.py` `SERVICE_ACCOUNTS`). A Service on port 8554 (RTSP)
-  for the recorders. It is the only part that holds printers' access codes, in memory only;
-  it gives them to MediaMTX through the control API, never through a file.
-- **`scadbuddy-camera-recorder`.** Two replicas with pod anti-affinity, so one node's loss
-  leaves the standby. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
+  for the recorders, the edge and Bambuddy. Each printer still has one camera client: one
+  relay holds the relay lease (core's `POST …/crud/camera-relay/lease`, area `relay-lease`,
+  `tools/go/core/internal/camerarelay`, table `camera_relay_leases`, 20 s) and is the only one
+  that reads the access codes and pulls the printers, reports feed states and exports
+  `scadbuddy_camera_relay_pulling`. Each other relay puts one regex path that reads the
+  leader's pod (its IP from the lease) on 8554 on demand with the relay read user, so any
+  relay the Service picks serves every printer. A leader whose last answered lease call was
+  sent 15 s ago, or that lost the lease, deletes its pulls first, even while a reconcile holds
+  the relay's lock; on SIGTERM it deletes them, then releases the lease (`camera/relay.py`
+  `Leadership`). So the relays may roll
+  (`RollingUpdate`) and need relay-to-relay 8554 in their NetworkPolicy, and core needs
+  `relay-lease` in `SCADBUDDY_CORE_AREAS`: without it the lease call fails, and no relay
+  leads or gets ready. The leader holds the printers' access codes, in memory only; it gives
+  them to MediaMTX through the control API, never through a file. A standby reads no code.
+- **`scadbuddy-camera-recorder`.** Three replicas with pod anti-affinity, so one node's loss
+  leaves the standbys. Roll one pod at a time (`maxSurge: 0`, `maxUnavailable: 1`), with the
   readiness probe below and `minReadySeconds: 30`, and keep a PodDisruptionBudget with
-  `minAvailable: 1`: the standby holds what the index has not reached, so one pod down leaves
-  no gap. Without the readiness probe, Kubernetes counts a new recorder available at once and
-  stops the other one before the new one holds any video. ServiceAccount `scadbuddy-camera` (CRUD caller
+  `maxUnavailable: 1`: each standby holds what the index has not reached, so one pod down
+  leaves no gap. Without the readiness probe, Kubernetes counts a new recorder available at
+  once and stops another one before the new one holds any video. ServiceAccount `scadbuddy-camera` (CRUD caller
   `camera`). Both containers mount one `emptyDir` at `/segments` with `sizeLimit` =
   `SCADBUDDY_CAMERA_DISK_MAX_BYTES` + 25% (2.5 GiB for the default 2 GiB): the recorder's cap
   counts finished segments only, and MediaMTX writes one open segment per printer beside
@@ -2770,8 +2797,12 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
 - **The three environment sets.**
   - Relay controller: `SCADBUDDY_API_INTERNAL_URL`, `SCADBUDDY_SERVICE_TOKEN_FILE` (a projected
     ServiceAccount token, audience `scadbuddy`; or `SCADBUDDY_SERVICE_BOOTSTRAP_FILE`
-    outside Kubernetes), `SCADBUDDY_LOG_LEVEL`, and `SCADBUDDY_CAMERA_MEDIAMTX_API_URL`
-    (default `http://127.0.0.1:9997`) (`camera/settings.py` `RelaySettings`).
+    outside Kubernetes), `SCADBUDDY_LOG_LEVEL`, `SCADBUDDY_CAMERA_MEDIAMTX_API_URL`
+    (default `http://127.0.0.1:9997`), and for the lease (#8717) `SCADBUDDY_CAMERA_RELAY_POD_IP`
+    (required: the downward API's `status.podIP`), `SCADBUDDY_CAMERA_RELAY_NAME` (default: the
+    pod's hostname), `SCADBUDDY_CAMERA_RELAY_READ_USER` and `SCADBUDDY_CAMERA_RELAY_READ_PASS`
+    (the relay read secret, which a standby's MediaMTX reads the leader with)
+    (`camera/settings.py` `RelaySettings`).
   - Recorder controller: the same, plus `SCADBUDDY_CAMERA_S3_ENDPOINT`,
     `SCADBUDDY_CAMERA_S3_BUCKET`, `SCADBUDDY_CAMERA_S3_PREFIX`,
     `SCADBUDDY_CAMERA_S3_ACCESS_KEY`, `SCADBUDDY_CAMERA_S3_SECRET_KEY` (the bucket's camera
@@ -2795,11 +2826,16 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   (`MTX_AUTHINTERNALUSERS_0_*`), the recorder controllers and the edge controller
   (`SCADBUDDY_CAMERA_RELAY_READ_USER`/`_PASS`). It allows reading the relay's paths over
   RTSP and nothing else.
-- **`scadbuddy-camera-edge` (live view, #7330).** One replica, strategy `Recreate`. It pulls
+- **`scadbuddy-camera-edge` (live view, #7330).** Several pods, each with its own MediaMTX
+  (#8713; eh-homelab/clusters runs a StatefulSet of three). It pulls
   from the relay only while someone watches, and serves WebRTC (WHEP) on 8889 and LL-HLS on
   8888 to the API's proxy. Browsers never reach its HTTP ports: `GET`/`POST`/`PATCH`/`DELETE`
   `/api/v1/camera/live/{printer_id}/…` on the API's origin forwards each call
-  (`api/camera.py`). ServiceAccount `scadbuddy-camera-edge` (CRUD caller `camera`,
+  (`api/camera.py`). A WHEP or HLS session lives on one pod, so the proxy sends every request
+  of one printer to one pod: the first of `edge_order` (rendezvous hashing over the pod
+  indexes, alike on every API pod), else the next one when it does not connect. A WHEP
+  session's URL names its pod (`…/whep/e<index>-<session>`). A pod's loss costs its viewers
+  one restart of the player on the printer's next pod. ServiceAccount `scadbuddy-camera-edge` (CRUD caller `camera`,
   `auth/exchange.py` `SERVICE_ACCOUNTS`). Its controller (`python -m scadbuddy.camera.edge`)
   puts one on-demand path per recorded printer in its MediaMTX
   (`source: rtsp://<read user>@<relay>/<printer id>`, `sourceOnDemand: true`,
@@ -2824,17 +2860,23 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   - `MTX_WEBRTCADDITIONALHOSTS`: the host name or address a browser can reach on UDP 8189
     (a comma list). WebRTC media does not pass the API. Without a reachable address the
     player falls back to LL-HLS after 6 s ([MediaMTX WebRTC](https://mediamtx.org/docs/features/webrtc-specific-features)).
+    Each pod needs an address of its own: MediaMTX knows only its own ICE sessions, so a
+    browser's UDP that reaches another pod is dropped. In eh-homelab/clusters each pod has a
+    LoadBalancer Service of its own, and names it from its `apps.kubernetes.io/pod-index`
+    label.
   - The API's four variables (all needed for `camera_live`; with one unset, the live
     routes whose own URL, or the user or password, is unset answer 503 `camera-edge-unset`, and
     `camera_live` is false, so the dialog keeps the MJPEG view):
-    `SCADBUDDY_CAMERA_EDGE_WHEP_URL` (the edge Service on 8889),
-    `SCADBUDDY_CAMERA_EDGE_HLS_URL` (on 8888), `SCADBUDDY_CAMERA_EDGE_READ_USER` and
+    `SCADBUDDY_CAMERA_EDGE_WHEP_URL` (each edge pod on 8889, a comma list),
+    `SCADBUDDY_CAMERA_EDGE_HLS_URL` (each on 8888, the same pods in the same order; the API
+    refuses to start when the two lists differ in length), `SCADBUDDY_CAMERA_EDGE_READ_USER` and
     `SCADBUDDY_CAMERA_EDGE_READ_PASS` (the edge read secret). They are bootstrap fields;
     the Settings view shows the password as `set`, never its value.
   - Lifetime of a pull (measured 2026-11-25, v1.21.4, by the real-MediaMTX e2e): the edge
     config sets `hlsMuxerCloseAfter: 10s`. The relay's reader of the edge is gone about
     50 s after the last HLS request (48.5 s measured; 69.2 s with the default 60 s). All
-    viewers of a printer share one pull from the relay, and the printer sees no extra client.
+    viewers of a printer share one pull from the relay (they reach one edge pod), and the
+    printer sees no extra client.
 - **No database and no key.** All three controllers refuse to start when
   `SCADBUDDY_DATABASE_URL`, `PGPASSWORD`, `PGPASSFILE`, `SCADBUDDY_SECRET_KEY_FILE` or
   `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` is set (exit 2, #5295; `camera/settings.py`).
@@ -2878,7 +2920,9 @@ holds the manifests. Phase 1 added two Deployments, the relay and the recorders.
   exits 2. Later, each lease call adds a sample: while the offset is more than 2 s,
   `/healthz` answers 503 and every feed report carries an `error` that names it.
 - **Metrics.** `/metrics` on each controller's 9090: the relay's
-  `scadbuddy_camera_relay_pulling` and `scadbuddy_camera_relay_reconnects_total`, the
+  `scadbuddy_camera_relay_pulling` and `scadbuddy_camera_relay_reconnects_total` (the leader's
+  only: a standby exports no per-printer series) and `scadbuddy_camera_relay_leading` (1 on
+  the relay that holds the lease), the
   recorders' `scadbuddy_camera_segments_indexed_total`, `_upload_lag_seconds`,
   `_backlog_bytes`, `_leader` and `_last_segment_age_seconds`, and the edge's
   `scadbuddy_camera_viewers` (MediaMTX readers of each printer's live path: one per WebRTC

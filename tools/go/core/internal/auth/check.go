@@ -81,8 +81,10 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 	case class == "public" || class == "transfer" || class == "exchange":
 		return ""
 	case c.IsFleetToken():
-		// fleetd's token (#8041, #8179): core's rotator routes and nothing else.
-		if class == FleetRotatorClass {
+		// fleetd's token (#8041, #8179): core's rotator routes and nothing else. A
+		// transcripts token (#8612): core's fleet read routes and nothing else.
+		if c.TokenScope == FleetScope && class == FleetRotatorClass ||
+			c.TokenScope == TranscriptsScope && class == TranscriptsClass {
 			return ""
 		}
 		return OutOfScope
@@ -130,6 +132,10 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 // FleetRotatorClass is the class of core's routes for fleetd, the only ones a fleet token
 // reaches (auth/routes.py FLEET_ROTATOR_CLASS).
 const FleetRotatorClass = "crud.fleet-rotator"
+
+// TranscriptsClass is the class of core's fleet read routes (#8612): a person, a
+// `transcripts` token, or a service a person granted; the handler decides whose rows.
+const TranscriptsClass = "fleet.transcripts"
 
 func scoped(c Caller, class string) string {
 	if c.Service.Has(class) {

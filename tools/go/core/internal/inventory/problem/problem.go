@@ -54,8 +54,9 @@ func NotApplicable(step, item string, class any) *Refused {
 }
 
 // WrongCounting is 409 wrong_counting: a lots call on an item counted in units, or the
-// reverse (R-K1-23, phase 2's wrong_tracking).
+// reverse, or a terms call on an item that is not a term service, or the reverse (R-K1-23,
+// phase 2's wrong_tracking).
 func WrongCounting(item string) *Refused {
 	return &Refused{Status: 409, Code: "wrong_counting",
-		Detail: "a lot call on an item counted in units, or a unit call on one counted in lots: " + item}
+		Detail: "the item receives another way (lots for an item counted in lots, units for one counted in units, a term for a term service): " + item}
 }

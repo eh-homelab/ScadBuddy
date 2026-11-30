@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -240,6 +242,68 @@ func TestTheSessionsListPages(t *testing.T) {
 	g.read("/sessions?limit=-1", 422)
 }
 
+// With ?live=true the list reads only the live hosts (#8926): limit counts the sessions with
+// a live host, so ended rows that a backfill wrote last never fill the page, and an ended
+// host sets neither the order nor a session's last_seen.
+func TestTheLiveSessionsListSkipsEndedRows(t *testing.T) {
+	g := newRegistry(t)
+	laptop := rotatorCredential(g.api, "laptop")
+	laptopID := strings.Repeat("1", 64)
+	put := func(path, body, token string) {
+		t.Helper()
+		if got := g.do("PUT", rotatorBase+path, body, bearer(token)); got.status != 200 {
+			t.Fatalf("PUT %s: %d %s", path, got.status, got.raw)
+		}
+	}
+	ended := object("config_dir", "/home/elan/.claude", "live", false)
+	g.write("/machines/"+machineID, machineBody(), 200)
+	put("/machines/"+laptopID, object("hostname", "laptop", "os", "linux", "os_user", "elan",
+		"service_version", "0.1.0"), laptop)
+
+	// alive runs on devbox only; mixed runs on devbox and has ended on the laptop; two
+	// sessions have ended everywhere.
+	alive, mixed := uuid(), uuid()
+	g.write(onMachine+alive, sessionBody(), 200)
+	g.write(onMachine+mixed, sessionBody(), 200)
+	put(hostPath(laptopID, mixed), ended, laptop)
+	for range 2 {
+		g.write(onMachine+uuid(), ended, 200)
+	}
+	// The ended rows are the newest, as after a backfill.
+	g.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '1 hour' WHERE live`)
+	g.sql(`UPDATE fleet_session_hosts SET last_seen = now() - interval '2 hours' WHERE session_id = $1`, alive)
+	g.sql(`UPDATE fleet_session_hosts SET last_seen = now() WHERE NOT live`)
+
+	// The raw list counts every row: the ended sessions fill its page.
+	raw := g.read("/sessions?limit=2", 200).body
+	expect(t, raw["more"], true)
+	for _, s := range raw["sessions"].([]any) {
+		if s.(map[string]any)["session_id"] == alive {
+			t.Fatalf("the raw page holds %s ahead of the ended sessions: %v", alive, raw)
+		}
+	}
+
+	page := g.read("/sessions?live=true&limit=2", 200).body
+	expect(t, page["more"], false)
+	list := page["sessions"].([]any)
+	expect(t, len(list), 2)
+	first, second := list[0].(map[string]any), list[1].(map[string]any)
+	expect(t, first["session_id"], mixed)
+	expect(t, second["session_id"], alive)
+	host := onlyHost(t, first)
+	expect(t, host["live"], true)
+	expect(t, host["machine"].(map[string]any)["id"], machineID)
+	expect(t, first["last_seen"], host["last_seen"])
+	expect(t, second["last_seen"], onlyHost(t, second)["last_seen"])
+
+	page = g.read("/sessions?live=true&limit=1", 200).body
+	expect(t, page["more"], true)
+	expect(t, page["sessions"].([]any)[0].(map[string]any)["session_id"], mixed)
+	g.read("/sessions?live=maybe", 422)
+	// An explicit live=false is the raw list.
+	expect(t, fmt.Sprint(g.read("/sessions?live=false&limit=2", 200).body), fmt.Sprint(raw))
+}
+
 func TestAClearedSessionLinksToTheOneBefore(t *testing.T) {
 	g := newRegistry(t)
 	g.write("/machines/"+machineID, machineBody(), 200)
@@ -428,6 +492,33 @@ func TestARevokedMachineIsRefused(t *testing.T) {
 	g.write("/machines/"+machineID, machineBody(), 401)
 }
 
+// A machine provisioned again under a new proof name never takes its old row, even once the
+// old proof is dead (no file, no live credential): nothing links the two proofs, so any
+// machine's proof could take the row. An admin deletes the old row first.
+func TestANewProofNeverTakesADeadProofsMachine(t *testing.T) {
+	g := newRegistry(t)
+	g.write("/machines/"+machineID, machineBody(), 200)
+	renamed := rotatorCredential(g.api, "devbox-2")
+	put := func() {
+		t.Helper()
+		got := g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(renamed))
+		expect(t, got.status, 403)
+		expect(t, got.body["reason"], "machine-of-another-proof")
+	}
+	put()
+	if err := os.Remove(filepath.Join(g.bootstrap, "fleet-rotator.devbox")); err != nil {
+		t.Fatal(err)
+	}
+	g.sql(`UPDATE service_credentials SET revoked_at = now() WHERE machine = 'devbox'`)
+	put()
+	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE proof_name = 'devbox'`), 1)
+	// Once an admin deletes the old row, the new proof registers the machine.
+	g.sql(`DELETE FROM fleet_machines WHERE proof_name = 'devbox'`)
+	if got := g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(renamed)); got.status != 200 {
+		t.Fatalf("the new proof after the delete: %d %s", got.status, got.raw)
+	}
+}
+
 // One Claude Code session id can run on two machines at once. Each machine writes its own
 // row of the session, and no machine changes another machine's row.
 func TestASessionRunsOnSeveralMachines(t *testing.T) {
@@ -544,4 +635,152 @@ func TestTheRemoteIsAPlainGitURL(t *testing.T) {
 			t.Errorf("%q: %d %s, want %d", c.remote, got.status, got.raw, want)
 		}
 	}
+}
+
+// The registry's limits, held to fleetd's vectors (#8590): fleetd's discover tests read the
+// same file, so the machine service never sends a value core refuses.
+
+type registryVectorGroup struct {
+	Fields  []string
+	OK, Bad []json.RawMessage
+}
+
+type registryVectors struct {
+	SessionID struct{ OK, Bad []json.RawMessage } `json:"session_id"`
+	Machine   []registryVectorGroup
+	Session   []registryVectorGroup
+}
+
+// registryVectorValue is a vector's value: a string, a number, or {prefix, repeat, n, suffix}.
+func registryVectorValue(t *testing.T, raw json.RawMessage) any {
+	t.Helper()
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var n int
+	if json.Unmarshal(raw, &n) == nil {
+		return n
+	}
+	var r struct {
+		Prefix, Repeat, Suffix string
+		N                      int
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.Repeat == "" {
+		t.Fatalf("bad vector %s", raw)
+	}
+	return r.Prefix + strings.Repeat(r.Repeat, r.N) + r.Suffix
+}
+
+func readRegistryVectors(t *testing.T) registryVectors {
+	t.Helper()
+	raw, err := os.ReadFile("../fleetd/testdata/registry-vectors.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v registryVectors
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	if len(v.SessionID.OK) == 0 || len(v.SessionID.Bad) == 0 || len(v.Machine) == 0 || len(v.Session) == 0 {
+		t.Fatal("registry-vectors.json lacks a list")
+	}
+	return v
+}
+
+func TestTheRegistryHoldsToFleetdsVectors(t *testing.T) {
+	g := newRegistry(t)
+	g.write("/machines/"+machineID, machineBody(), 200)
+	v := readRegistryVectors(t)
+	short := func(x any) string {
+		s := fmt.Sprint(x)
+		if r := []rune(s); len(r) > 40 {
+			return string(r[:40]) + "…"
+		}
+		return s
+	}
+
+	for _, raw := range v.SessionID.OK {
+		id := registryVectorValue(t, raw).(string)
+		if got := g.do("PUT", rotatorBase+onMachine+id, sessionBody(), bearer(g.rotatorToken)); got.status != 200 {
+			t.Errorf("session id %q: %d %s", id, got.status, got.raw)
+		}
+	}
+	for _, raw := range v.SessionID.Bad {
+		id := registryVectorValue(t, raw).(string)
+		if got := g.do("PUT", rotatorBase+onMachine+id, sessionBody(), bearer(g.rotatorToken)); got.status != 422 {
+			t.Errorf("session id %q: %d %s, want 422", id, got.status, got.raw)
+		}
+	}
+
+	machine := func(field string, value any) string {
+		m := map[string]any{"hostname": "devbox", "os": "linux", "os_user": "elan", "service_version": "0.1.0"}
+		m[field] = value
+		b, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, grp := range v.Machine {
+		for _, field := range grp.Fields {
+			for want, list := range map[int][]json.RawMessage{200: grp.OK, 422: grp.Bad} {
+				for _, raw := range list {
+					value := registryVectorValue(t, raw)
+					got := g.do("PUT", rotatorBase+"/machines/"+machineID, machine(field, value), bearer(g.rotatorToken))
+					if got.status != want {
+						t.Errorf("machine %s %q: %d %s, want %d", field, short(value), got.status, got.raw, want)
+					}
+				}
+			}
+		}
+	}
+	for _, grp := range v.Session {
+		for _, field := range grp.Fields {
+			for want, list := range map[int][]json.RawMessage{200: grp.OK, 422: grp.Bad} {
+				for _, raw := range list {
+					value := registryVectorValue(t, raw)
+					got := g.do("PUT", rotatorBase+onMachine+uuid(), sessionBody(field, value), bearer(g.rotatorToken))
+					if got.status != want {
+						t.Errorf("session %s %q: %d %s, want %d", field, short(value), got.status, got.raw, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+// A session whose process has ended (#8612) is a row with live false: it may name no
+// process, keeps what its live rows sent, and records the session it continued in.
+func TestAnEndedSessionKeepsWhatItsLiveRowsSent(t *testing.T) {
+	g := newRegistry(t)
+	g.write("/machines/"+machineID, machineBody(), 200)
+	ended := uuid()
+	// A session fleetd found only in projects/: no pid, no procStart, no cwd.
+	g.write(onMachine+ended, object("config_dir", "/home/elan/.claude", "live", false,
+		"transcript_path", "/home/elan/.claude/projects/x/"+ended+".jsonl"), 200)
+	host := onlyHost(t, g.read("/sessions/"+ended, 200).body)
+	expect(t, host["live"], false)
+	expect(t, host["pid"], nil)
+	expect(t, host["cwd"], nil)
+	// A live row is still whole: it needs its process.
+	g.write(onMachine+uuid(), sessionBody("pid", nil), 422)
+
+	session := uuid()
+	g.write(onMachine+session, sessionBody(), 200)
+	next := uuid()
+	g.write(onMachine+session, object("config_dir", "/home/elan/.claude", "live", false,
+		"continued_in_session_id", next), 200)
+	host = onlyHost(t, g.read("/sessions/"+session, 200).body)
+	expect(t, host["live"], false)
+	expect(t, host["pid"], float64(4242))
+	expect(t, host["cwd"], "/home/elan/repos/ScadBuddy")
+	expect(t, host["git_branch"], "feat/registry")
+	expect(t, host["continued_in_session_id"], next)
+	// Live again (a resume): the row is whole again, and the link stays only if sent.
+	g.write(onMachine+session, sessionBody(), 200)
+	host = onlyHost(t, g.read("/sessions/"+session, 200).body)
+	expect(t, host["live"], true)
+	expect(t, host["continued_in_session_id"], nil)
+	expect(t, host["archived_at"], nil)
 }

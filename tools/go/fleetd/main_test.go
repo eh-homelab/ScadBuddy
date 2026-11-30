@@ -37,6 +37,15 @@ func TestParse(t *testing.T) {
 	if err != nil || cfg.API != DefaultAPI || cfg.Interval != 10*time.Second || cfg.Refresh != 5*time.Minute {
 		t.Fatalf("run defaults: %+v %v", cfg, err)
 	}
+	if cfg.BackfillRate != 1<<20 || cfg.TmpRoot == "" {
+		t.Fatalf("upload defaults: %+v", cfg)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--backfill-rate", "0"}, &stderr); err != nil || cfg.BackfillRate != 0 {
+		t.Fatalf("no cap: %+v %v", cfg, err)
+	}
+	if _, err := parse([]string{"run", "--token-file", "/t", "--backfill-rate", "-1"}, &stderr); err == nil {
+		t.Fatal("a negative rate was accepted")
+	}
 	t.Setenv("FLEETD_API", "http://localhost:8000/api/v1")
 	t.Setenv("FLEETD_TOKEN_FILE", "/env/token")
 	cfg, err = parse([]string{"run"}, &stderr)
@@ -48,6 +57,49 @@ func TestParse(t *testing.T) {
 	}
 	if _, err := parse([]string{"mount"}, &stderr); err == nil {
 		t.Fatal("an unknown command was accepted")
+	}
+}
+
+func TestParseUpdateFlags(t *testing.T) {
+	t.Setenv("FLEETD_UPDATE_INTERVAL", "")
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.UpdateInterval != 15*time.Minute || cfg.NoUpdate {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	t.Setenv("FLEETD_UPDATE_INTERVAL", "1h")
+	if cfg, err = parse([]string{"run", "--token-file", "/t"}, &stderr); err != nil || cfg.UpdateInterval != time.Hour {
+		t.Fatalf("env: %+v %v", cfg, err)
+	}
+	if _, err := parse([]string{"run", "--token-file", "/t", "--update-interval", "10s"}, &stderr); err == nil {
+		t.Fatal("a 10s update interval was accepted")
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--no-update"}, &stderr); err != nil || !cfg.NoUpdate {
+		t.Fatalf("--no-update: %+v %v", cfg, err)
+	}
+}
+
+func TestParseRotateFlags(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "/xdg")
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoRotate || cfg.StateDir != "/xdg/fleetd" {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	cfg, err = parse([]string{"run", "--token-file", "/t", "--no-rotate", "--state-dir", "/s"}, &stderr)
+	if err != nil || !cfg.NoRotate || cfg.StateDir != "/s" {
+		t.Fatalf("flags: %+v %v", cfg, err)
+	}
+}
+
+func TestParseNoUploadFlag(t *testing.T) {
+	var stderr bytes.Buffer
+	cfg, err := parse([]string{"run", "--token-file", "/t"}, &stderr)
+	if err != nil || cfg.NoUpload {
+		t.Fatalf("defaults: %+v %v", cfg, err)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--no-upload"}, &stderr); err != nil || !cfg.NoUpload {
+		t.Fatalf("--no-upload: %+v %v", cfg, err)
 	}
 }
 

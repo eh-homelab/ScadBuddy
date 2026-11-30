@@ -1060,6 +1060,7 @@ export const settingsDefaults = {
   read_max_visits: 20_000,
   read_max_triangles: 0,
   read_max_paint_digits: 20_000_000,
+  read_max_paint_code_digits: 65_536,
   render_timeout: 120,
   template_activity_max_timeout: 1800,
   render_concurrency: 2,
@@ -1099,6 +1100,9 @@ export const settingsDefaults = {
   orders_deposit_policy: [],
   storefront_shipping_options: [],
   storefront_payment_instructions: null,
+  // #8675 — how long a kept payment webhook delivery stays: empty is 30 days.
+  payment_webhook_retention_days: null,
+  payment_webhook_readers: 'people',
   orders_customer_messaging: null,
   // #6153 — the shop slice profile: none, so no visitor sees a price.
   storefront_slice_profile: null,
@@ -1179,6 +1183,8 @@ const STORED_ONLY = new Set([
   'orders_deposit_policy',
   'storefront_shipping_options',
   'storefront_payment_instructions',
+  'payment_webhook_retention_days',
+  'payment_webhook_readers',
   'orders_customer_messaging',
   'storefront_slice_profile',
 ])
@@ -1243,6 +1249,9 @@ export const settings: Settings = {
   // #5167 — the default printer by registry id: the mocked registry's row for printer 1.
   default_printer: '00000000-0000-4000-8000-000000000001',
   default_plate: null,
+  // #8704 — the spool picker's remembered choice; none yet. The settings route keeps a
+  // saved one, and `resetMockState` puts this back.
+  spool_picker: null,
   display_unit: 'mm',
   print_run_retention_seconds: null,
   operation_retention_seconds: null,
@@ -1263,6 +1272,8 @@ export const settings: Settings = {
   filament_preset_mirror: true,
   // #7156: off holds Bambuddy's auto-add of unknown RFID spools off; stored only, on by default.
   filament_auto_add_unknown_rfid: true,
+  // #8574: a paired phone answers its owner's flow questions; stored only, on by default.
+  device_task_answers: true,
   // #6905 — how long the sync's pass history is kept; stored only, null is 30 days.
   filament_sync_pass_ttl_days: null,
   // #7157 — the label template; stored only, the 50 x 25 mm roll label by default.
@@ -1276,6 +1287,8 @@ export const settings: Settings = {
   activity_ttl_seconds: null,
   activity_repair_window_seconds: null,
   service_credential_retention_days: null,
+  // #8612 — fleetd's session-file uploads; stored only, off by default.
+  fleet_session_files_upload: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

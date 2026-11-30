@@ -202,14 +202,18 @@ security: [browser-bridge.md](../ai/browser-bridge.md).
   (`credentials.ts`), each sealed with a per-row key under the API's KEK. The API seals and
   opens them, and the agent reads them through area `credentials` (`CrudCredentials`).
   The pool is shared with the fleet's login rotator (#7983): kind `claude_login` (a whole
-  Claude Code `claudeAiOauth` login, its account in clear columns, with a machine lease) and
+  Claude Code `claudeAiOauth` login, its account in clear columns, with an optional machine lease: a machine shares a
+  login when none is free) and
   column `scope` (`agent`, `fleet` or `both`; a `claude_login` is `fleet` only). The API's
   reveal answers the agent only rows of scope `agent` or `both`, in its SQL; the agent's own
   `agentUses` check is a second, defensive one. The agent's caller cannot change a
   `claude_login` or a `fleet` row in any way: a create, save, delete, rename, reset or event
   on one is a 409 from the API, a reorder names the agent's rows only (fleet rows keep their
   priorities), and a call with no id (the deprecated single-credential routes) takes the first
-  row the agent uses. Settings shows fleet rows read-only.
+  row the agent uses. The fleet reads a `both` row too (#8587), so the agent's caller may not
+  name a scope other than `agent`, save over a `both` row, delete one or record `disabled` on
+  one (each a 409); it still uses, renames, resets and reorders a `both` row and records its
+  other health events. Settings shows fleet rows read-only.
 
 ## Tests and evals
 

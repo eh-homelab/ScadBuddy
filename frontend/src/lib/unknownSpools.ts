@@ -20,10 +20,17 @@ export function codeFromScan(text: string): string | null {
   return hit ? `S-${hit[1]}` : null
 }
 
-/** The net grams that the AMS's remain percent means for a label weight; null when either is not known. */
-export function prefillNetWeight(remainPct: number | null | undefined, labelWeightG: number | null | undefined): number | null {
-  return remainPct != null && labelWeightG != null ? Math.round((remainPct * labelWeightG) / 100) : null
+/**
+ * #8760 — the scale reading that the AMS's remain percent means: the filament (that percent of the
+ * label weight) plus the empty spool. Null when the percent, the label weight or the empty weight
+ * is not known.
+ */
+export function prefillReading(remainPct: number | null | undefined, labelWeightG: number | null | undefined, emptyWeightG: number | null | undefined): number | null {
+  return remainPct != null && labelWeightG != null && emptyWeightG != null ? Math.round((remainPct * labelWeightG) / 100) + emptyWeightG : null
 }
+
+/** #8661: what a tray says when the printer reports no material for it (nobody set its type on the printer). */
+export const NO_MATERIAL = 'No material reported'
 
 export const unknownSpoolTitle = (tray: UnknownSpoolTray): string => `Unknown spool in ${tray.printer_name} ${tray.slot}`
 

@@ -55,6 +55,20 @@ same way, `vite.config.ts`).
   requests only. The chunk loads through `loadOptionalChunk` (`lib/staleChunks.ts`), so
   a blocked one (an error naming `tracing-<hash>.js`, or Safari's naming no URL while it
   loads) does not trigger the stale-chunk reload; any other chunk's error still does.
+  Rollouts (#8684): each failed chunk load (`frontend.chunk_load_failed`, with
+  `scadbuddy.recovery` `reload`, `reload_spent` or `no_storage`) and each crash an
+  `ErrorBoundary` catches (`frontend.error_boundary`, `scadbuddy.boundary` its `name`) is a
+  span from `lib/frontendFailures.ts`, with `scadbuddy.build` and the failing `/assets/` path
+  as `scadbuddy.chunk`. A failure before the SDK loaded, or one the page reloads over, is
+  kept in sessionStorage and sent by `startTracing` (`sendKeptFailures`). While the reload
+  runs (`staleChunks.ts` `whenReloadGivesUp`) `lazyRetry` keeps the page loading instead of
+  failing, for at most `RELOAD_WAIT_MS` (a "Stay on page" answer cancels the reload); then
+  the chunk's error reaches the page boundary, which shows "ScadBuddy was updated…" for a
+  chunk failure. Once the SDK is registered, a failure it does not sample is dropped, not kept. The
+  API and the storefront edge serve the other deployed builds' chunks too, from the blob
+  store (`backend/scadbuddy/store/frontend_assets.py`). `lib/frontendFailures.ts` imports
+  no back-office module (`ErrorBoundary` reaches the storefront's bundle), so it names the
+  tracer through `lib/tracerName.ts`.
 - `frontend/src/template-ui/` — template-owned UIs (#425): `host.ts` (Host API v1 over the page's
   inputs), `TemplateUi.tsx` (loads `ui/<module>` with `import()`, mounts into a shadow root, and
   reports a failure through `onFailure`; the Customize page then falls back to the generated form
@@ -265,9 +279,12 @@ same way, `vite.config.ts`).
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
   read at once, every `ATTENTION_POLL_MS` (15 s), and when the tab shows again; `useUnknownTrayList`;
-  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillNetWeight`)
-  and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate or type or scan a spool
-  code, enter the net weight, "Link spool"; "Dismiss" is only for a slot that is no longer there). The tray's
+  `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillReading`)
+  and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
+  name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
+  with `bulk-restore` before the resolve, which always sends `spool_id` (it never sends `code`, so `code_unknown` cannot come); enter the scale's reading of the whole spool, "Weight on the scale (g)", prefilled from the remain percent plus the empty weight (#8760); for a spool known to have no empty weight (`emptyWeightG === null`) it offers "Link with … g of filament" (`net_weight_g`) or the spool's page at once and sends no `reading_g`, and it makes the same offer on 422 `no_empty_weight` (the insert catalog unreadable); "Link spool";
+  "Read the tag again", `ReadTagAgain.tsx`, #8758, sends the AMS slot refresh for a tray whose report gave no tag;
+  "Dismiss" is only for a slot that is no longer there). The tray's
   `seen_at` goes back as listed, never as a `Date`. `needsYou.ts` has the source as the kind
   `unknown_spool`, beside the agent requests, the flow grants and the pairings. Four places open the
   dialog through `useUnknownSpoolDialog` and `UnknownSpoolButton`: the Needs-you list (`AppShell.tsx`),
@@ -281,17 +298,46 @@ same way, `vite.config.ts`).
   verdict e2e is `e2e/unknown-spool.spec.ts` (the mock tray: `unknownTrays.ts` `UNKNOWN_TRAY_SEED_KEY`).
 - Devices (#7905, spec `docs/superpowers/specs/2026-11-27-devices-design.md`, plan Task 9): `api/devices.ts`
   (Go core's `/devices` routes, typed by hand because Python's spec has none; the decoders' bodies and answers are the spec's `TagReadIn`/`TagReadResult` and `api/scan.ts` `CodeScan`), `pages/DevicesPage.tsx` at `/devices`
-  (nav "Devices": each paired phone online or offline, its methods, its idle expiry and pairing end, Revoke),
+  (nav "Devices": each paired phone online, online with the app behind (`in_front` false: core sends it no call, #8574) or offline, its methods, its idle expiry and pairing end, Revoke),
   and `components/devices/`: `AddDevice` (`POST /devices/pairings`; the code as `scadbuddy://pair?url=<encoded>`,
   a QR code and a tap link, moved onto `window.location`'s host by `onThisHost`; `USER_ONLY`, as the code is a
   credential), `DeviceCall` (starts one call, follows `device:call:<id>` with `useSubscription`, reads
   `GET /devices/calls/{id}` on each `'resync'` for the events in log order, polls while the socket is down and past the deadline,
   and gives the parent the result's `read_id`) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
-  `code.scan` on an online phone, then the read to `POST /filament/tags/reads {read_id}` or
-  `POST /scan/codes {read_id}`; the pairing button when no phone is online; nothing on a 404. Mocks
-  `src/mocks/features/devices.ts` (`PHONE` online, `OLD_PHONE` offline; a call plays its events 400 ms apart
+  `code.scan` on a phone core says is `callable` (core's call rule, #8772; not `online` or `in_front`), then the read to `POST /filament/tags/reads {read_id}` or
+  `POST /scan/codes {read_id}`; the pairing button when no phone is callable; nothing on a 404. Mocks
+  `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- Fleet (#7994, epic #7972): `pages/FleetPage.tsx` at `/fleet` (nav "Fleet"), read-only. It reads the
+  fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
+  `registry.go` and `rotations.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
+  has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
+  pages read, `components/fleet/fleetView.ts` `mergeRotations`). Only the LAN host routes `/fleet/api/`
+  (eh-homelab/clusters#4657): a 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError`, which shows
+  "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
+  (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. Machines are derived from
+  the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
+  `FLEET_POLL_MS` while the tab is shown. Mocks `src/mocks/features/fleet.ts` (`setFleetAbsent`,
+  `setRotationsAbsent`).
+- A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
+  spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
+  `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
+  `ColourMatchSwitch` on a native run too. A run that waits for its spools shows them in
+  `LanRunControls` (`awaiting_spools`, with the AMS side a spool must go into, `side`;
+  `waiting_for_trays` while the trays cannot be read, #8842);
+  `lib/awaitedSpools.ts` `useAwaitedSpools` reads `GET /filament/spools?awaited=true`, and
+  `needsYou.ts` lists each as the kind `spool-wait` (source `awaited`, since
+  `awaited_since`). A run that waits because a chosen tray lost its planned colour names no
+  SB spool (#8841): the same hook reads `GET /filament/awaited-trays`, and each slot is a
+  `spool-wait` item with `tray` in place of `spool` (`spoolWaitTitle`, `awaitedTrayTitle`:
+  the material and colour, the AMS side and the printer), keyed by run and slot, from its own
+  source `awaited-trays` (#8995): each source is known once its own read answered, so a failed
+  spools read holds up no tray toast. A failed or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
+  `setMockAwaitedSpools`, `setMockAwaitedTrays`.
+  A queued run's place (#8908): `QueuedPanel` shows the progress's `lan_run.queue_place`,
+  counted at each read, and only before the first progress read the run's
+  `lan_queued.place`, which `GET /print/runs/{id}` also counts at the read.
 - Dry boxes and the home return (#7167): a dry box is a dry-storage place of capacity 1 (the
   "Dry box" switch in Filament → Locations' place form, shown only for a dry-storage kind, sets
   capacity 1; a 422 `box_has_many` shows its text). `lib/homeReturns.ts` `useHomeReturns` reads
@@ -300,9 +346,12 @@ same way, `vite.config.ts`).
   (`components/filament/useHomeReturnDialog.tsx`, `NeedsYou.answerHome`); the spool page's "Dry box"
   banner opens the same `HomeReturnDialog`. Each place row of the Locations tab that is not a tray
   (a dry box included) has a "Print label" link to the place label (`LocationTree.tsx`). The person always names the spool that goes in, through
-  `components/filament/IdentifySpool.tsx` (Scan tag only where Web NFC is; a code field always, with
-  "Use camera" where `window.BarcodeDetector` exists, else "Take a photo" through `api/scan.ts`, which
-  a 404 hides; Pick by hand; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  `components/filament/IdentifySpool.tsx` (#8758: one "Scan a label, barcode or tag" way,
+  `identify/SpoolScanWay.tsx`, where every reader listens at once and the newest read wins: the
+  phone app first, `identify/PhoneRow.tsx` "Tap on my phone" and "Scan on my phone", or "Pair a
+  phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
+  every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
+  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow`, `allowArchived` and `multiple` (tick mode; the caller owns `selected`) are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
   an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
   the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a
@@ -312,6 +361,10 @@ same way, `vite.config.ts`).
   non-print waste (`closing.non_print_waste_g`). Mocks: `mocks/features/filament/index.ts`
   `seedHomeReturn` (S-11 out of the H2C's AMS-A slot 1, home `Dry box 2` holding S-7), or `"1"` under
   `sessionStorage` `HOME_RETURN_SEED_KEY` for the dev preview.
+- The spool picker's style and way (#8704): `lib/spoolPickerChoice.ts` `useSpoolPickerChoice` keeps them in
+  the `spool_picker` settings row (`remember` off stores list and no way); `identify/StyleSwitch.tsx`
+  switches the style, and `pages/settings/RememberedChoicesPanel.tsx` lists and forgets the row
+  (`forgetSpoolPickerChoice`). The feature page: `docs/features/spools-and-filament.md`.
 - The print watcher (#4699 phase 2): Settings → Printing's "Print watcher"
   (`pages/settings/sections/print-watcher.tsx`; the list fields' form values are
   comma-joined, `values.ts` `sourcesValue`, `printerIdsValue`, `registryIdsValue`), and the Prints page's
@@ -403,7 +456,7 @@ same way, `vite.config.ts`).
   (`TypePage`; its Drying section, the temperature and hours a spool's drying form starts
   from unless the spool overrides them in Storage, the spool page saying where they came from
   and that a profile's are the AMS HT's (#6720, R-6714-18); its K table says who set each saved
-  row, and nothing on a row edited since, `KValueTable` `saved`, R-6714-19, R-6714-22; its "3DFP id" and "Fetch from 3DFP", `components/filament/ProfileFetchPanel.tsx`, #6625: the fetch uses the saved id, reads the run again every 10 s while it is `running`, lists the printer models and nozzles with no preset yet (`gaps`) when no run is going, and the page shows the presets it set unless they hold unsaved edits; the nozzles are Settings → Printing → Filament's `profile_fetch_nozzles`). `/filament/labels` (`LabelsPage`, `Label`, `labelSheet.ts`, #6264) prints labels from a copy in `#label-print-root`: a QR code of `scadbuddy:spool:<id>` (`labelPayload`) with a quiet zone of 4 modules; the layout (`roll` or `sheet`) is kept in `localStorage` under `scadbuddy.labels.layout`. The size is the label template (#7157: `GET /filament/label-templates`, 50 x 25 mm by default, a custom size, or an Avery sheet printed on its own grid, `[data-sheet-page]`), saved in the stored setting `filament_label_template`. Saved sheet grids (#7216, R-7216-11 to R-7216-13) are a "Saved sheets" group of the template picker (picker value `saved:<id>`; the choice `{template: 'saved', sheet_id}`, which `cleanChoice` keeps whole). "New sheet…" opens `components/filament/LabelSheetEditor.tsx` (it sends numbers, and shows the API's 409 and 422 text as the only check); a chosen sheet has "Edit sheet…" and "Delete" (after a confirm; a deleted choice goes back to the 50 x 25 mm roll). A saved sheet becomes the choice through the same saver, and the page reads `GET /label-templates` again after each save or delete, when its tab is shown again, and before Print, which waits for the newest read (also one a save, a delete or the shown tab starts meanwhile) and draws on its grid, but waits at most 5 s (`labelSheet.ts` `printTiming`; a failed or unanswered read prints with what the page has; R-7216-21, R-7216-22, so a sheet the agent edits meanwhile prints as edited); only the newest read's answer lands, and a delete goes back to the roll only while the choice still names the deleted sheet. `sizeOf` draws a saved sheet on its grid; a stored choice whose sheet the list lacks draws at the default with a note, and "Download" still sends it (409 `label_sheet_gone`). The mocks keep the sheets in `mocks/features/filament/index.ts` `savedSheets` with the route's refusals. The file's format, PDF or PNG, and a PNG's dpi (203, 300 or 600) are `components/filament/LabelOutputPicker.tsx`, saved in the stored setting `filament_label_output`. The same setting holds the spool label's fields (#7216, R-7216-9), chosen in `components/filament/LabelFieldsPicker.tsx` (a checkbox per field; the last checked box is off); code labels show a note instead, since they print their code and name. `labelSheet.ts` `spoolLines` makes the backend's line texts and sizes, and `fitLines` leaves off lines from the bottom by line heights only, as `label_pdf.py` `fit_lines` does (R-7216-10, the same constants; `test-fixtures/filament/label-fit-vectors.json` holds them and fit cases, which `labelFitVectors.test.ts` and the backend's `test_label_fit_vectors.py` both run, R-7216-19), so `Label` (`fields`) keeps the PDF's lines; with no `qr` the text column takes the QR box's width. One saver writes the whole value (R-7216-17): a pick changes only its part (the format, the dpi or one field's box: a tick is "this field on" or "this field off", `labelSheet.ts` `tickField`, R-7216-18), keeps the other parts as read or picked, and saves no part the page has not read; a pick before `GET /settings` answers waits for it and is saved once (each tick applied in turn to the stored fields; a tick that would leave no field is not applied), and after a failed read no pick is saved. The note's first line strips Python's whitespace set (`noteLine`), not JavaScript's `trim()`. "Download" sends the fields shown. Both settings save through `lib/useSettingSaver.ts` (R-7157-9, R-7216-16: one `PUT /settings` at a time, a newer value replaces one that waits, only the newest save's failure sets `failed`, and `savedBeforeRead` keeps a pick over a stored value read after it). "Download" (its `title` names the format) saves `api/filament.ts` `labelsFile` (`POST /filament/labels`: a PDF, one PNG, or a ZIP of PNGs) through `downloadBlob`, named by `fileName` from the answer's type, and is off, with a note beside it, for code labels while Settings gives no label address (no label address and no https public URL: the route refuses them `no_label_base`) (mocks: `mocks/features/filament/index.ts` `LABEL_TEMPLATES`; the mock `POST /labels` answers one byte of `image/png` for one PNG page and `application/zip` for more pages, counted as `label_pdf.py` `page_count` does). The Spools tab imports a CSV (`SpoolImport`: a dry run, Import is off while any
+  row, and nothing on a row edited since, `KValueTable` `saved`, R-6714-19, R-6714-22; its "3DFP id" and "Fetch from 3DFP", `components/filament/ProfileFetchPanel.tsx`, #6625: the fetch uses the saved id, reads the run again every 10 s while it is `running`, lists the printer models and nozzles with no preset yet (`gaps`) when no run is going, and the page shows the presets it set unless they hold unsaved edits; the nozzles are Settings → Printing → Filament's `profile_fetch_nozzles`). `/filament/labels` (`LabelsPage`, `Label`, `labelSheet.ts`, #6264) prints labels from a copy in `#label-print-root`: a QR code of `spoolPayload` (#8550): `<base>/x/S-<n>` when a label base is set and the address fits in 84 bytes, else `scadbuddy:spool:<id>` (`labelPayload`), with a quiet zone of 4 modules or more (`QUIET_MM`); the layout (`roll` or `sheet`) is kept in `localStorage` under `scadbuddy.labels.layout`. The size is the label template (#7157: `GET /filament/label-templates`, 50 x 25 mm by default, a custom size, or an Avery sheet printed on its own grid, `[data-sheet-page]`), saved in the stored setting `filament_label_template`. Saved sheet grids (#7216, R-7216-11 to R-7216-13) are a "Saved sheets" group of the template picker (picker value `saved:<id>`; the choice `{template: 'saved', sheet_id}`, which `cleanChoice` keeps whole). "New sheet…" opens `components/filament/LabelSheetEditor.tsx` (it sends numbers, and shows the API's 409 and 422 text as the only check); a chosen sheet has "Edit sheet…" and "Delete" (after a confirm; a deleted choice goes back to the 50 x 25 mm roll). A saved sheet becomes the choice through the same saver, and the page reads `GET /label-templates` again after each save or delete, when its tab is shown again, and before Print, which waits for the newest read (also one a save, a delete or the shown tab starts meanwhile) and draws on its grid, but waits at most 5 s (`labelSheet.ts` `printTiming`; a failed or unanswered read prints with what the page has; R-7216-21, R-7216-22, so a sheet the agent edits meanwhile prints as edited); only the newest read's answer lands, and a delete goes back to the roll only while the choice still names the deleted sheet. `sizeOf` draws a saved sheet on its grid; a stored choice whose sheet the list lacks draws at the default with a note, and "Download" still sends it (409 `label_sheet_gone`). The mocks keep the sheets in `mocks/features/filament/index.ts` `savedSheets` with the route's refusals. The file's format, PDF or PNG, and a PNG's dpi (203, 300 or 600) are `components/filament/LabelOutputPicker.tsx`, saved in the stored setting `filament_label_output`. The same setting holds the spool label's fields (#7216, R-7216-9), chosen in `components/filament/LabelFieldsPicker.tsx` (a checkbox per field; the last checked box is off); code labels show a note instead, since they print their code and name. `labelSheet.ts` `spoolLines` makes the backend's line texts and sizes, and `fitLines` leaves off lines from the bottom by line heights only, as `label_pdf.py` `fit_lines` does (R-7216-10, the same constants; `test-fixtures/filament/label-fit-vectors.json` holds them and fit cases, which `labelFitVectors.test.ts` and the backend's `test_label_fit_vectors.py` both run, R-7216-19), so `Label` (`fields`) keeps the PDF's lines; with no `qr` the text column takes the QR box's width. One saver writes the whole value (R-7216-17): a pick changes only its part (the format, the dpi or one field's box: a tick is "this field on" or "this field off", `labelSheet.ts` `tickField`, R-7216-18), keeps the other parts as read or picked, and saves no part the page has not read; a pick before `GET /settings` answers waits for it and is saved once (each tick applied in turn to the stored fields; a tick that would leave no field is not applied), and after a failed read no pick is saved. The note's first line strips Python's whitespace set (`noteLine`), not JavaScript's `trim()`. "Download" sends the fields shown. Both settings save through `lib/useSettingSaver.ts` (R-7157-9, R-7216-16: one `PUT /settings` at a time, a newer value replaces one that waits, only the newest save's failure sets `failed`, and `savedBeforeRead` keeps a pick over a stored value read after it). "Download" (its `title` names the format) saves `api/filament.ts` `labelsFile` (`POST /filament/labels`: a PDF, one PNG, or a ZIP of PNGs) through `downloadBlob`, named by `fileName` from the answer's type, and is off, with a note beside it, for code labels while Settings gives no label address (no label address and no https public URL: the route refuses them `no_label_base`) (mocks: `mocks/features/filament/index.ts` `LABEL_TEMPLATES`; the mock `POST /labels` answers one byte of `image/png` for one PNG page and `application/zip` for more pages, counted as `label_pdf.py` `page_count` does). The Spools tab imports a CSV (`SpoolImport`: a dry run, Import is off while any
   line is an error). Search (#6894): the Spools and Types tabs filter their loaded lists by
   `q=` (`FilamentSearchBox`, "/" focuses it) with `lib/filamentSearch.ts` (every token must
   match a field; `#87` is spool 87 only; a hex with or without `#`; SKUs from the suppliers'
@@ -509,8 +562,21 @@ same way, `vite.config.ts`).
   Task screens (#8062): `components/flows/TaskPanel.tsx` is a task's context and answer form,
   shared by `TaskCard`, the station and the code page. `ContextBlocks.tsx` draws the checked
   context blocks. `components/flows/widgets/` holds the controls of `x-sb-widget`
-  (`ScanField`, `UploadField`, `LibraryField`, `Stepper`, `Segmented`); `lib/flowInputs.ts`
-  reads `widget`, `expects` and `kind`, and `lib/scanMisfit.ts` says why a code does not fit.
+  (`ScanField`, `UploadField`, `LibraryField`, `Stepper`, `Segmented`; `ScanButton`, the camera
+  and NFC reader of a scan field, an entity field of a spool or place, and the station's box, #8550);
+  `lib/flowInputs.ts` reads `widget`, `expects` and `kind`, `lib/scanRead.ts` parses a read and
+  checks it on the device (vectors `test-fixtures/flows/scan-read-vectors.json`, which the backend's
+  `tests/tasks/test_scan_read_vectors.py` runs too), and `lib/scanMisfit.ts` says why a code does
+  not fit. Tests fake the camera with `src/test/cameraStub.ts`. A scan that matches (and an
+  uploaded photo) sends the answer by itself once every required field is filled, unless the
+  field has `x-sb-autosubmit` false (#8787, `lib/scanAutoSend.ts`: `useInputs` sets `auto`, and
+  `SchemaForm` submits with the note "Sent S-36"). A scan with no match in a field that takes
+  spools opens `IdentifySpool`'s exported `HandWay` under the field, with the read in its search.
+  A photo or file field with `attach_to` (#9003, `flowInputs.ts` `attachTo` and `role`) uploads to
+  that entity and offers its image attachments to pick (`UploadField`); one that attaches to a scan
+  or entity field (`inputsForm.tsx` `attachSource`) looks the field's code up (`GET /codes/{code}`)
+  and stays off, saying "Scan … first", until it names a row the field takes; another code empties
+  the answer. A picked photo, like an upload, may send the answer by itself.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's

@@ -1,0 +1,174 @@
+import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
+import { expect, it, onTestFinished } from 'vitest'
+import type { FleetRotation, FleetSession } from '../api/fleet'
+import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { server } from '../mocks/server'
+import { renderPage } from '../test/utils'
+import { FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
+
+const sessionList = async () => screen.findByRole('list', { name: 'Sessions' })
+const rows = (list: HTMLElement) => within(list).getAllByRole('listitem')
+const heading = (row: HTMLElement) => within(row).getByRole('heading', { level: 3 }).textContent
+
+const one = FLEET_SESSIONS[0]!
+const manySessions = (n: number): FleetSession[] =>
+  Array.from({ length: n }, (_, i) => ({
+    ...one,
+    session_id: `${String(i).padStart(8, '0')}-0000-4000-8000-000000000000`,
+    handle: `s${String(i).padStart(3, '0')}`,
+    hosts: one.hosts.map((host) => ({ ...host, name: null })),
+  }))
+
+const manyRotations = (n: number): FleetRotation[] =>
+  Array.from({ length: n }, (_, i) => ({
+    ...FLEET_ROTATIONS[0]!,
+    id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+    reason: `reason-${i}`,
+    rotated_at: new Date(Date.now() - (i + 1) * 60_000).toISOString(),
+    sessions: [],
+  }))
+
+it('lists the sessions live first, then by last seen, with each host’s facts', async () => {
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  // The stale session (seen 25 minutes ago) goes last, below the live one seen 5 minutes ago.
+  expect(rows(list).map(heading)).toEqual(['3c9bebacclusters-ad', 'c8b24e1d', '9a8b7c6d', '5d1e9a04'])
+
+  const both = rows(list)[1]!
+  expect(within(both).getByText('Live')).toBeInTheDocument()
+  const laptop = within(both).getByLabelText(`On ${LAPTOP.hostname}`)
+  expect(within(laptop).getByText('feat/7994-fleet-page')).toBeInTheDocument()
+  expect(within(laptop).getByText('/home/elan/repos/eh-homelab/ScadBuddy')).toBeInTheDocument()
+  expect(within(laptop).getByText('2.1.332')).toBeInTheDocument()
+  expect(within(laptop).getByText('/home/elan/.claude')).toBeInTheDocument()
+  expect(within(laptop).getByText('Work …9f2c')).toBeInTheDocument()
+  expect(within(laptop).getByText(/^Limited .* ago$/)).toBeInTheDocument()
+  expect(within(laptop).getByText(/^, resets in /)).toBeInTheDocument()
+  const builder = within(both).getByLabelText(`On ${BUILDER.hostname}`)
+  expect(within(builder).getByText('Spare …07ab')).toBeInTheDocument()
+  expect(within(builder).queryByText('Rate limit')).not.toBeInTheDocument()
+
+  const stale = rows(list)[3]!
+  expect(within(stale).getByText('Not seen lately')).toBeInTheDocument()
+  expect(within(stale).getByText('None reported')).toBeInTheDocument()
+  expect(within(rows(list)[2]!).getByText('A removed login')).toBeInTheDocument()
+})
+
+it('derives the machines from the hosts and filters the sessions by one', async () => {
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  const machines = screen.getByRole('group', { name: 'Show the sessions of' })
+  const laptop = within(machines).getByRole('button', { name: new RegExp(`^${LAPTOP.hostname}`) })
+  expect(laptop).toHaveTextContent('3 of 3 live, fleetd ba03e5c')
+  expect(laptop).toHaveTextContent(LAPTOP.os)
+  const builder = within(machines).getByRole('button', { name: new RegExp(`^${BUILDER.hostname}`) })
+  expect(builder).toHaveTextContent('1 of 2 live, fleetd v0.4.2')
+
+  await user.click(builder)
+  expect(builder).toHaveAttribute('aria-pressed', 'true')
+  const list = await sessionList()
+  expect(rows(list).map(heading)).toEqual(['c8b24e1d', '5d1e9a04'])
+  // Only the chosen machine's host is shown.
+  expect(within(list).queryByLabelText(`On ${LAPTOP.hostname}`)).not.toBeInTheDocument()
+
+  await user.click(within(machines).getByRole('button', { name: /^All machines/ }))
+  expect(rows(await sessionList())).toHaveLength(4)
+})
+
+it('says the fleet is on the LAN host only where the path is absent, with no error', async () => {
+  setFleetAbsent()
+  renderPage(<FleetPage />)
+  expect(await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Refresh' })).not.toBeInTheDocument()
+})
+
+it('takes the page’s own HTML for the path as the path being absent', async () => {
+  server.use(http.get('/fleet/api/sessions', () => new HttpResponse('<!doctype html><title>ScadBuddy</title>', { headers: { 'Content-Type': 'text/html' } })))
+  renderPage(<FleetPage />)
+  expect(await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).toBeInTheDocument()
+})
+
+it('shows a fleet server failure with its detail', async () => {
+  server.use(http.get('/fleet/api/sessions', () => HttpResponse.json({ status: 502, detail: 'the session registry could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })))
+  renderPage(<FleetPage />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the sessions: the session registry could not be read')
+  expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+})
+
+it('says when the fleet server has no rotations route yet', async () => {
+  setRotationsAbsent()
+  renderPage(<FleetPage />)
+  await sessionList()
+  expect(await screen.findByText('This fleet server does not list rotations yet.')).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).not.toBeInTheDocument()
+})
+
+it('lists the rotations newest first with the logins, reason, times and each session check', async () => {
+  renderPage(<FleetPage />)
+  const list = await screen.findByRole('list', { name: 'Rotations, newest first' })
+  const items = within(list).getAllByRole('listitem').filter((item) => item.parentElement === list)
+  expect(items).toHaveLength(3)
+  const first = items[0]!
+  expect(first).toHaveTextContent('newoldboy')
+  expect(first).toHaveTextContent('rate-limited')
+  expect(first).toHaveTextContent('Spare …07abtoWork …9f2c')
+  const checks = within(first).getByRole('list', { name: 'Session checks' })
+  expect(within(checks).getAllByRole('listitem').map((check) => check.textContent)).toEqual(['c8b24e1d Passed', '3c9bebac No answer'])
+  expect(items[1]).toHaveTextContent('A removed logintoSpare …07ab')
+  expect(items[1]).toHaveTextContent('Not yet')
+  expect(items[2]).toHaveTextContent('No logintoWork …9f2c')
+})
+
+it('pages the sessions by limit and the rotations by after', async () => {
+  setFleetSessions(manySessions(SESSIONS_PAGE + 10))
+  setFleetRotations(manyRotations(ROTATIONS_PAGE + 5))
+  const afters: (string | null)[] = []
+  const seen = ({ request }: { request: Request }) => {
+    const url = new URL(request.url)
+    if (url.pathname === '/fleet/api/rotations') afters.push(url.searchParams.get('after'))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  const { user } = renderPage(<FleetPage />)
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await waitFor(async () => expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE + 10))
+  expect(screen.queryByRole('button', { name: 'Show more sessions' })).not.toBeInTheDocument()
+
+  const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
+  expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE)
+  await user.click(screen.getByRole('button', { name: 'Show older rotations' }))
+  await waitFor(() => expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE + 5))
+  expect(afters.at(-1)).toBe(`00000000-0000-4000-8000-${String(ROTATIONS_PAGE - 1).padStart(12, '0')}`)
+  expect(screen.queryByRole('button', { name: 'Show older rotations' })).not.toBeInTheDocument()
+
+  // A refresh keeps the older page already read.
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(afters.at(-1)).toBeNull())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).not.toBeDisabled())
+  expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE + 5)
+})
+
+it('renders the fleet’s text as text, never as HTML', async () => {
+  const hostile = '<img src=x onerror="alert(1)">'
+  setFleetSessions([{ ...one, handle: '<b>h</b>', hosts: [{ ...one.hosts[0]!, git_branch: hostile, cwd: '<script>x()</script>', name: '<i>n</i>' }] }])
+  setFleetRotations([{ ...FLEET_ROTATIONS[0]!, reason: '<u>why</u>', sessions: [] }])
+  const { container } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(within(list).getByText(hostile)).toBeInTheDocument()
+  expect(within(list).getByText('<script>x()</script>')).toBeInTheDocument()
+  expect(within(list).getByText('<b>h</b>')).toBeInTheDocument()
+  expect(await screen.findByText('<u>why</u>')).toBeInTheDocument()
+  expect(container.querySelector('img, script, b, i, u')).toBeNull()
+})
+
+it('reads again on Refresh, and offers no action on a session', async () => {
+  const { user } = renderPage(<FleetPage />)
+  expect(rows(await sessionList())).toHaveLength(4)
+  setFleetSessions(FLEET_SESSIONS.slice(0, 1))
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(async () => expect(rows(await sessionList())).toHaveLength(1))
+  expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
+})

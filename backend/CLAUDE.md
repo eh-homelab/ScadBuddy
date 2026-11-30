@@ -781,15 +781,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   Bambuddy), and `native` is refused when the run would not go over the LAN
   (`LAN_PATH_REFUSAL`). Every reader that takes the request passes it: the dialog's
   checks (`dialog_route` `asked`), the background and quote slices (`slice_route`
-  `asked`, `SliceQuoteRequest.path`) and the analyzers (`AnalysisRequest.path`). A
-  native run refuses a request whose own `options` ask a calibration value the LAN start
-  cannot honour (`options.lan_calibration_refusal`, 422): it sends `flow_cali` false and no
-  field for the other three, so `flow_cali` `"off"` and `bed_levelling`/`nozzle_offset_cali`
-  `"auto"` pass (`LAN_CALIBRATIONS`), and any `vibration_cali` is refused. Its type is
-  `LAN_CALIBRATION_PROBLEM`, with `bambuddy_linked`; for a caller that is not the page
-  (`api/printing.py` `asked_by_api`; an order print's operation records it as `api`), on
-  a row that links a Bambuddy printer, the print route adds `LAN_CALIBRATION_API_HINT`,
-  which names `path` (#5602). An order print
+  `asked`, `SliceQuoteRequest.path`) and the analyzers (`AnalysisRequest.path`). The LAN
+  start sends all four calibrations (#8725, `printers/lan.py` `calibration_fields`, keys
+  from Bambuddy's `start_print`, cited there): the run's resolved options (the request's,
+  else the remembered choice), else Bambuddy's default (`options.lan_calibrations`: bed
+  levelling, flow dynamics and nozzle offset `auto`, vibration on), carried to `lan_print`
+  in `LanPrintInput.calibrations`. No route refuses a calibration. An order print
   with `path` `bambuddy` of a quote sliced over the LAN slices again (orders spec §5.4). A
   native run passes `client=None` (`bambuddy/client.py` `maybe_client`), reads printer
   state from the LAN report (`printers/reports.py`), and its filaments are the loaded
@@ -875,6 +872,41 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`lan_check`, behind `BUSY_PATCH`). When it is busy the run succeeds with nothing
   started (`PrintRunResult.lan_queued`, every print in `lan_waiting`), and its
   `PrintLanSequence` waits for the printer and a cleared plate before the first start.
+  A run's spools (#8683): a native run honours its plan's `force_colour_match` (on by
+  default, behind `SPOOL_WAIT_PATCH`). It reads the printer's trays before each start
+  (`lan_spools`, `printers/spool_wait.py`, `bambuddy/trays.py` `spools_in_trays`); while no
+  tray holds a chosen SB spool, or a planned tray lost its colour, the run succeeds queued
+  (`PrintRunResult.lan_awaiting_spools`) and its sequence waits, reads the printer again,
+  then starts with those trays mapped. Off, the check and `print_plan` refuse a chosen
+  spool in no tray with a 422, and `lan_print` maps SB numbers to trays (`_tray_mapped`).
+  At a start only a tray that feeds the nozzle the slice prints the slot from counts
+  (`LanSpoolsInput.sides` and `LanPrintInput.sides`, from `PlannedRun.nozzle_plan`;
+  `trays.sides_of`, `feeds_side`; every tray with the Filament Track Switch): a spool or
+  colour on the other side waits, named with its side ("… into the left AMS"), or with
+  the flag off is refused by side. The run never slices again (the owner's decision of
+  2026-11-29 on #8683). A failed read of the trays' SB spools is tried again, then marks
+  each SB slot `unread`: the run waits and reads again, and asks no one to load it. A
+  first check with no report of the printer at all (fresh or stored) does the same
+  (`spool_wait.unread_spools`, #8842). While every awaited spool is `unread`, the run's
+  `LanRunControl.waiting_for_trays` is true and the strip says the trays are read again.
+  The plan carries at most `filament/models.py` `OTHER_SPOOLS_MAX` of the SB spools no
+  tray holds (`read_sb_spools`, #8842), and every spool the plan names besides; the
+  dialog's list (`route_trays`) is not bounded.
+  The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
+  `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
+  A queued run's place is counted when it is shown (#8908, `printers/progress.py`
+  `live_place`): every print route that answers a run to a client
+  (`GET /print/runs/{run_id}`, the run's start and its follow, `…/stop` and
+  `…/plate-cleared`, #8995; `api/printing.py` `_shown`) answers `result.lan_queued.place` read again, and the progress gives it as
+  `lan_run.queue_place`. The place a run stored when it checked the printer can be stale,
+  so no reply shows it (only the print worker's CRUD routes answer the stored value).
+  A native run that waits for a tray's planned colour (no SB number) is listed for
+  "Needs you" by `GET /filament/awaited-trays` (#8841, `filament/spools.py`
+  `awaited_trays`): the run's printer, the slot, the material and colour (`label`), the
+  nozzle side and `since`, never an `unread` one.
+  The sequence asks for a cleared plate only while none was said since the printer's last
+  print ended (`LanSequenceWorkflow.plate_is_clear`); `GET /filament/spools?awaited=true` lists the awaited spools for "Needs you",
+  each with `awaited_since` (the earliest `AwaitedSpool.since`), never an `unread` one.
   A change to what a native run reads must keep `e2e-stack/`'s recorder pass at zero.
   A native file's associations (#6395): `print_library/associations.py` (`RELATIONS`, the
   one list; `library_file_associations`), routes `api/library_associations.py`, which adds
@@ -1164,10 +1196,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   database secret). In one transaction it takes the tray's advisory lock, the row `FOR UPDATE`,
   then `FilamentInventory.link_on`'s own locks (G9: the lock order stays in Python), links the
   spool, books the first weight and deletes the row. Only a spool with no event beyond `created`,
-  `edited`, `moved`, `tag_bound` and `tag_unbound` takes the typed net weight as its label weight
-  (D4); the `weighed` event is booked either way. Each failure is a non-retryable
+  `edited`, `moved`, `tag_bound` and `tag_unbound` takes the filament (`reading_g` less the spool's
+  effective empty weight, `empty_weight.effective_on`, or `net_weight_g` as sent; #8760) as its
+  label weight (D4); the `weighed` event is booked either way. Each failure is a non-retryable
   `ApplicationError` whose `type` is `tray_changed`, `code_unknown`, `spool_archived`,
-  `no_ams_kind`, `spool_missing` or `tag_clash`. It publishes no event. The Go routes (list,
+  `no_ams_kind`, `spool_missing`, `tag_clash`, `no_empty_weight` or `reading_below_empty`. It publishes no event. The Go routes (list,
   resolve, dismiss, and the print worker's block read) are `tools/go/core/internal/unknowntrays`
   (`tools/go/core/README.md`). Go's resolve route checks the body and starts the activity through
   core's workflow `LibraryRun` (`internal/libraryrun`, #8489), one attempt with a 30 s timeout.
@@ -1241,14 +1274,16 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `python -m scadbuddy.camera.relay` (`relay.py`, CRUD caller `camera-relay`, the only part that
   holds access codes; it gives MediaMTX one RTSPS pull per printer through the control API;
   `Relay.restart` replaces one printer's path on a `camera.reconnect` event, `follow.py`
-  `on_reconnect`), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
+  `on_reconnect`; three pods, one leader by core's lease `…/camera-relay/lease`, `Leadership`,
+  #8717: only the leader reads codes, pulls, reports and exports per-printer series, each
+  standby reads the leader's paths through one regex path), `python -m scadbuddy.camera.edge` (`edge.py`, CRUD caller `camera`, the
   service account `scadbuddy-camera-edge`: one on-demand path per recorded printer from the
   relay with the relay read secret, WebRTC and LL-HLS for the API's proxy only, behind the edge
   read user `MTX_AUTHINTERNALUSERS_0_*`; the collector `ViewersCollector` reads MediaMTX's path
   list at each scrape into `scadbuddy_camera_viewers`, a `GaugeMetricFamily` that
   `lint-dashboard.sh` reads too; `EdgeSettings`) and
-  `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, two pods: leases,
-  upload before index, handover from the standby's buffer, the disk cap, the clock check
+  `python -m scadbuddy.camera.recorder` (`recorder.py`, CRUD caller `camera`, three pods: leases,
+  upload before index, handover from a standby's buffer, the disk cap, the clock check
   against the API's `Date` header: uvicorn refreshes it once a second, so a sample is Date + 1 s
   against the middle of the call, ±1 s plus latency; the smallest of the last three samples more
   than 2 s off refuses the start with exit 2 (three samples at start), and later fails
@@ -1273,7 +1308,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `deploy/camera/`; the images are the Dockerfile's `camera-relay`, `camera-recorder` and
   `camera-edge`. The browser's side is `api/camera.py` (`GET /printers/{id}/camera`, `POST
   …/camera/reconnect`, the proxy `/camera/live/{printer_id}/whep` and `/hls/{name}`, which
-  adds the edge read user's Basic auth and forwards no browser header), set by
+  adds the edge read user's Basic auth and forwards no browser header; the two URLs are comma
+  lists, one per edge pod, `Settings.camera_edges`, and `edge_order` sends each printer to one
+  pod, #8713), set by
   `camera_edge_whep_url`, `camera_edge_hls_url`, `camera_edge_read_user` and
   `camera_edge_read_pass` (`Settings.camera_edge_ready()`: `PrinterNow.camera_live` is true only
   with all four); the player is `frontend/src/components/prints/LivePlayer.tsx`.
@@ -1293,7 +1330,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`fleet_machines`, `fleet_session_hosts`); its routes are core's. Its credential names the
   machine whose file matched (`service_credentials.machine`); a machine whose file is gone is
   refused at the exchange and, with its live credentials, at `resolve`, which revokes them
-  (`BootstrapVerifier.has_machine`), and core's resolver does the same over the same
+  (`BootstrapVerifier.has_machine`; it and the sweep's `machines` read the file now, not what
+  the replica read at start, so a rollout never revokes a new machine's credentials), and
+  core's resolver does the same over the same
   `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172; unset, core refuses them all); `main.py` `_rotate_service_credentials` (every start and
   auth sweep) revokes the rest (`revoke_machines_without_proof`). A `fleet-rotator.*` file
   whose suffix names no machine is skipped with a warning. `fleetd` sends a personal access
@@ -1303,7 +1342,16 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   routes, so `auth/check.py` `auth_check` refuses a `fleet` token (403 `out_of_scope`) on every
   route Python serves, in every mode, and `auth/routes.py` `would_refuse` says so for every
   class but `crud.fleet-rotator` (#8179); the shared `tests/fixtures/auth-vectors.json` holds
-  core to the same. #8367 retires the machines' bootstrap proofs.
+  core to the same. #8367 retires the machines' bootstrap proofs. The login rotator's lease,
+  write-back, release, event and rotation routes (#7984) are core's too (area `fleet-logins`,
+  `tools/go/core/README.md`), with the migration `20261128T1445Z_fleet_credential_events_rotations.sql`
+  (`fleet_credential_events`, one row per transcript entry uuid; `fleet_rotations`; `fleet_login_uses`,
+  a config dir's shared use of a login when no login is free to lease: a lease is optional) and the agent
+  migration `20261128T1530Z_credential_lease_dir_expiry.sql` (`ai_credentials.lease_dir`,
+  `lease_expires_at`: a lease per config dir that ends 24 hours after its last renew or write-back). Python
+  serves none of them and keeps its `agent_data/credentials.py` `agent=False` path unused; a person
+  adds a fleet login through core's `POST /api/v1/fleet/logins`, which calls Go's own `agent=False`
+  insert.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
   (identity, never reused; its code is `L-<n>`; migration `20261122T0603Z_filament_location_numbers.sql`).
@@ -1332,7 +1380,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   (`TEMPLATES`, SB's 50 x 25 mm roll, the 2 x 1 in roll `roll_2x1in` (50.8 x 25.4 mm, #7170) and Bambuddy's six; `LabelTemplateChoice`, the stored-only
   setting `filament_label_template` and the PDF body's `template`). `label_printing.py` (#7170) holds three stored-only settings for printing labels through CUPS: `filament_label_server_url`, `filament_label_queue` and `filament_label_job_options`. Only a person changes the server (`api/settings.py` `LABEL_PRINTER`, 403 `person_only`). Go's `internal/labelprint` reads `filament_label_server_url` by name; the Labels page reads and saves the queue and the job options. Also in the PDF code: `labels.py` `pdf_labels`
   (the labels from SB's rows; a code label (a place, spool type, item or kind, #7169) needs `label_base_url`, else 409 `no_label_base`,
-  never the request's host) and `label_pdf.py` (ReportLab: the browser label's lines and a vector
+  never the request's host; a spool label's QR is `spool_payload`, `<label base>/x/S-<n>`, else
+  `scadbuddy:spool:<id>` with no base or over 84 bytes, as the browser's `labelSheet.ts`
+  `spoolPayload` writes it, both pinned by `test-fixtures/filament/spool-payload-vectors.json`,
+  #8648) and `label_pdf.py` (ReportLab: the browser label's lines and a vector
   QR code; its text in `label_fonts.py`, below). Routes `GET /filament/label-templates` and `POST
   /filament/labels` (route `render_labels`: the file as the body, at most 100 labels; in
   `NOT_NUDGED`). The labels as PNG (#7216, plan
@@ -1392,7 +1443,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `NAME_SQL` is each table's name; the item kind is #6949) and `resolve` (`{kind, id, code, name, archived}`; an archived row still resolves; an
   item kind's `id` is its text id). Route `GET /api/v1/codes/{code}` (`api/codes.py`,
   404 `code_unknown`). A new prefix is an entry in `codes/resolve.py` `PREFIXES` and in Go
-  `tools/go/core/internal/scan/resolve.go` `prefixes`.
+  `tools/go/core/internal/codes/resolve.go` `prefixes`.
 - `backend/scadbuddy/store/` — the blob store. Phase 1: the directory-shaped `BlobStore`
   Protocol and `LocalBlobStore` (`local.py`, a piece in `data/blobs/<piece_key>/`),
   `BlobRefs` (`refs.py`, the `blob_refs` table that keeps a blob alive) and `sweep_blobs`
@@ -1408,13 +1459,32 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   by #7257, the API refuses to start on it, and kept only as a store migration's source on the
   API, its folders over SQL; `verify_bambuddy.py` its check), `locks.py`, `fonts.py`
   (`FontMirror`), `snapshots.py` (revision snapshots for workers) and `assets.py`
-  (`RemoteAssets`, uploads reaching workers). `factory.py` builds the `StoreBundle` that
+  (`RemoteAssets`, uploads reaching workers). `frontend_assets.py` (#8684) keeps every
+  deployed build's hashed frontend assets: each API start puts its `assets/` as one
+  `frontend` blob, `frontend-assets-<build id>` (its files and storefront closure in the
+  row's meta; one untouched for `RETENTION`, 30 days, is removed by the next start unless
+  it is one of the `KEEP_NEWEST`, 5, touched last), and `SharedAssets` serves a chunk the
+  pod's image lacks (`api/static.py` `SPAStaticFiles` `shared`). The storefront edge asks
+  for one through area `assets` (`…/storefront/assets/{name}`, a build's storefront closure
+  only), remembers a refused name for `MISS_TTL_S` (`storefront/static.py` `MissingNames`; with the API's
+  list floor `LIST_EVERY_S`, a just-published build's chunk 404s for at most their sum while the API's list reads succeed, #8817)
+  and gives one client at most `FALLBACK_MISSES` refused asks a minute (`storefront/ratelimit.py`
+  `FallbackMisses`). The pack is staged in the pod's cache, not beside the image's bundle. `factory.py` builds the `StoreBundle` that
   wires them, reading `store_backend` (a stored setting) at start, through `backends.py`
   (`build_backend`, and `UnrecordedSweeper`, the sweep of objects an upload left without a
   row). `s3.py` is `S3ContentBackend` (`store_backend` `s3`, multipart above 64 MiB).
   `migrate.py` and `workflows/store_migration.py` copy blobs between backends in two
   phases (copy and record, then flip `store_backend` and restart; `api/store.py`
-  `/store/migrate`).
+  `/store/migrate`). `api_uploads.py` (#8584) is the render worker's upload of its pieces and
+  outputs through core's area `blobs`: each upload is one Temporal workflow,
+  `workflows/blob_upload.py` `BlobUpload` (#8741, id `blob-upload:<kind>:<sha256>`, so callers of the
+  same bytes share a run; PINNED on the render queue), whose begin, put and commit activities
+  (`UploadActivities`) run on the process's own queue (`worker.py` `upload_process_id`), where the
+  bytes are spooled (`<spool>/blob-uploads/<process id>/`, a folder per process, since replicas may
+  share the spool; a start removes only other folders' files older than `STALE_AFTER`); Temporal retries them, and a commit's
+  `upload_expired` or `upload_not_received` starts a new begin in the run (`ApiUploads`,
+  `ApiUploadS3Backend`), with the store's keys only for a blob that area does not take, as
+  `SCADBUDDY_RENDER_BLOB_UPLOADS` says (README); the worker's reads and deletes still use the keys.
 
   `python -m scadbuddy.store.verify_bambuddy` re-measures §6.3; it has not yet been
   run against a live Bambuddy (`tests/bambuddy/recordings/README.md`).
@@ -3270,7 +3340,26 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   the batch (`CAPTURE_SETTLE_BATCH`, 4) goes on; an `APPROVED` order with no capture is captured again under the approval's
   key once `Lifecycle.recapture_key` says, under the order lock, that the order takes money
   (else `failed`, reason `order_not_taking_money`); a voided order, a refused capture, or
-  `CAPTURE_GIVE_UP_ATTEMPTS` unknown reads (`capture_unsettled`) mark it `failed`. The capture's events record the money. Each
+  `CAPTURE_GIVE_UP_ATTEMPTS` unknown reads (`capture_unsettled`) mark it `failed`. The capture's events record the money.
+  An approval whose webhook never arrives (#8676, ORD-2026-26) is read at PayPal
+  (`CapturingProvider.read_approval`: an `APPROVED` order ScadBuddy made with no capture,
+  keyed `approval:<order>:<hash of update_time>`), recorded and captured as the webhook's
+  would be, and its capture read back (`Payments._take_approval`): by the same sweep after
+  its captures (`read_approvals` over `approvals_due`, the open and failed requests
+  `APPROVAL_READ_FIRST_MINUTES` after they opened, doubled per read up to a day, for
+  `APPROVAL_READ_GIVE_UP_DAYS`, `APPROVAL_READ_BATCH` a run, the requests never read first, the
+  oldest first, then every other one by its due time, the earliest first, so a read
+  request's wait is bounded, #8992; migration
+  `…_payment_approval_reads.sql`), and by the storefront's return page (`/o?token=<PayPal
+  order>`, edge `POST /pay/return`, CRUD area `pay-return`, `Payments.settle_return`): only
+  a submitted storefront order's request (`storefront_request_by_ref`, checked before any
+  claim or call), at most once in `APPROVAL_RETURN_COOLDOWN_SECONDS` (`claim_approval_read`),
+  the approval's read and its capture each tried `RETURN_TRIES` times (the capture under its
+  idempotent key), the capture read back once, the page answered after
+  `RETURN_BUDGET_SECONDS` while the work goes on. `GET /payments/providers/{id}/webhook`
+  is Settings' webhook address: the storefront's (else the back office's) origin and
+  `/api/v1/payments/webhooks/<id>`, beside the URL PayPal holds for the stored webhook id
+  (`registered_webhook_url`). Each
   webhook is checked by PayPal's verify-webhook-signature call with the raw body; the
   OAuth token is cached in memory, never stored; a cancel ends open and failed requests
   (`CAPTURABLE`) and marks the order's `custom_id` as defence in depth (a failed mark is
@@ -3372,6 +3461,22 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `clock_timestamp()` (`PaymentCredentials.now`), never a replica's clock. A reconnect
   clears it; Settings shows it
   (`components/settings/WebhookError.tsx`). No route, log, problem or audit row carries a secret.
+  Every delivery to a provider ScadBuddy offers is kept (#8675, `payments/deliveries.py`,
+  migration `…_payment_webhook_deliveries.sql`), whatever the route answered: a row of
+  `payment_webhook_deliveries` (provider, time, body length, the signature's verdict
+  `WebhookReceipt`, the answer, the event id and its `payment_events` row) and, as a `webhook`
+  blob held `(payment_webhook_delivery, <id>)`, the exact body and every header in order,
+  sealed under the KEK (`seal_secret_bytes`, AAD `payment_webhook_deliveries:<id>:<provider>`).
+  The row is written first, `pending`; a delivery whose signature did not hold is counted and
+  written under the provider's transaction lock, so at most `UNVERIFIED_PER_HOUR` of them keep
+  a body (`limited` past it). No KEK, the local store, a failed or slow put
+  (`STORE_TIMEOUT_S`), a 413 or a provider not connected keep the row with no payload and say
+  why (`payload_missing`); keeping never changes the answer. The activity sweep prunes rows
+  past the stored setting `payment_webhook_retention_days` (30) with their holds. `GET
+  /payments/webhook-deliveries`, `…/{id}` (the headers) and `…/{id}/body` (the bytes) are
+  gated in the handler: a person's own session, or an agent's when the stored setting
+  `payment_webhook_readers` (only a person changes it) is `people_and_agents`; else 403
+  `person_only`.
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from scadbuddy.render.paint import (
+    QUOTED_DIGITS,
     DistinctCodes,
     PaintCodeError,
     PaintDigitsSpentError,
@@ -80,6 +81,73 @@ def test_a_code_past_the_length_cap_is_refused_before_it_is_expanded() -> None:
         states(long)
     with pytest.raises(PaintCodeError, match="longer"):
         remap(long, {1: 2})
+
+
+def _full_tree(depth: int) -> str:
+    """A valid code of a triangle split into four ``depth`` times, its leaves painted
+    extruders 1 and 2 in turn, as Bambu Studio's ``TriangleSelector::serialize`` packs it:
+    bits read from the last digit's lowest bit."""
+    bits: list[int] = []
+    leaf = 0
+
+    def put(value: int, count: int) -> None:
+        bits.extend((value >> bit) & 1 for bit in range(count))
+
+    def node(level: int) -> None:
+        nonlocal leaf
+        if level:
+            put(3, 2)
+            put(0, 2)
+            for _ in range(4):
+                node(level - 1)
+        else:
+            put(0, 2)
+            put(1 + leaf % 2, 2)
+            leaf += 1
+
+    node(depth)
+    bits += [0] * (-len(bits) % 4)
+    nibbles = [sum(bits[at + bit] << bit for bit in range(4)) for at in range(0, len(bits), 4)]
+    return "".join(f"{nibble:X}" for nibble in reversed(nibbles))
+
+
+def test_a_finely_painted_triangle_past_4096_digits_reads() -> None:
+    # A painted figure's triangle carried a 6,280-digit code; a cap of 4,096 refused its
+    # plate preview with "the 3MF could not be read (ValueError)".
+    code = _full_tree(6)
+
+    assert len(code) > 4096
+    assert states(code) == {1, 2}
+    assert remap(code, {1: 3}) != code
+
+
+def test_a_long_malformed_code_is_quoted_short_with_its_length() -> None:
+    # A code can be up to a million digits long, and its error can reach a problem
+    # detail (#9004). So the message quotes its first digits and its length only.
+    # The digit put first holds the last bits: a set bit past the triangle's end.
+    code = "1" + _full_tree(6)
+
+    for read in (states, lambda c: pieces(c, CORNERS)):
+        with pytest.raises(PaintCodeError, match="runs on past its triangle") as error:
+            read(code)
+        message = str(error.value)
+        assert len(message) < 200
+        assert f"({len(code):,} digits)" in message
+        assert repr(code[:QUOTED_DIGITS]) + "…" in message
+
+
+def test_a_long_code_not_hex_past_its_quote_names_its_length_only() -> None:
+    # The bad digit comes after the quoted digits, so the message cannot show it: it
+    # shows the quoted digits and the code's length (#9014).
+    code = "0" * (QUOTED_DIGITS * 2) + "G"
+
+    for read in (states, lambda c: pieces(c, CORNERS)):
+        with pytest.raises(PaintCodeError, match="is not hex") as error:
+            read(code)
+        message = str(error.value)
+        assert "G" not in message
+        assert f"({len(code):,} digits)" in message
+        assert repr(code[:QUOTED_DIGITS]) + "…" in message
 
 
 # A real split code from Bambuddy library file 688: leaves of extruder 0 and 1.

@@ -1,7 +1,7 @@
 import { CameraIcon, ImageUpIcon } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from 'react'
 import { ApiError } from '../../../api/client'
-import { decodeScan, storeScanImage } from '../../../api/scan'
+import { decodeScan, storeScanImage, type CodeScan } from '../../../api/scan'
 import { scanSearchQuery, searchesSpools } from '../../../lib/scanSearch'
 import { detectorClass, jpegOf, QR_FORMATS } from './camera'
 import { CameraReader } from './CameraReader'
@@ -33,9 +33,19 @@ export interface CodeSearch {
 
 const isSearch = (found: object): found is CodeSearch => 'search' in found && typeof found.search === 'string'
 
+/** What the code way gives `control`: a code scan another reader made (the phone's camera) goes the photo's path. */
+export interface CodeTools {
+  /** Before a read: the thing named so far is no longer named, and the last sentence goes. It gives the read's number. */
+  start: () => number
+  /** The code scan of read `mine` (the number `start` gave), read as a photo's is. */
+  takeScan: (scan: CodeScan, mine: number) => Promise<void>
+  /** A sentence of read `mine` that says why nothing is named. */
+  say: (text: string, mine: number) => void
+}
+
 /**
  * The code way of `IdentifySpool` and `IdentifyPlace`: a typed code, always; the camera where
- * `BarcodeDetector` exists and `camera` allows it (not in a frame), else a photo the server
+ * `BarcodeDetector` exists and `camera` allows it (not in a frame); and a photo the server
  * reads (#8155), which a 404 hides. `fromText` resolves a typed or scanned text, `fromCode` the
  * code the photo's first code of `kind` names; each gives the thing, or the sentence why none.
  * `onIdentified` gets null as soon as nothing is named any more. When a lookup gives a
@@ -43,6 +53,11 @@ const isSearch = (found: object): found is CodeSearch => 'search' in found && ty
  * photo with no code of `kind` but a code that names no thing searches that code. `formats` are
  * the code formats the camera reads (a QR code by default). A lookup that answers after the way
  * has left the page is dropped: it names nothing and starts no search.
+ *
+ * #8758: "Attach a photo" shows on every device, beside the camera, until a 404 says the server
+ * reads no photos; its file input has no `capture`, so a desktop can attach a file too. With
+ * `live`, the camera opens at once, as `ScanButton`'s scanner does. `lead` (the phone's ways)
+ * goes above the code field and `children` (a tag listener) under it; `control` gets `CodeTools`.
  */
 export function CodeWay<T extends object>({
   kind,
@@ -53,6 +68,11 @@ export function CodeWay<T extends object>({
   onSearch,
   camera: cameraAllowed,
   formats = QR_FORMATS,
+  live = false,
+  lead,
+  children,
+  onRead,
+  control,
 }: {
   kind: 'spool' | 'location'
   copy: CodeCopy
@@ -62,14 +82,21 @@ export function CodeWay<T extends object>({
   onSearch?: (text: string) => void
   camera: boolean
   formats?: readonly string[]
+  live?: boolean
+  lead?: ReactNode
+  children?: ReactNode
+  /** The tools another reader of the same way calls (`lead`'s phone, `children`'s tag listener). */
+  control?: Ref<CodeTools>
+  /** A read of this way's own starts (a typed code, the camera, a photo): an older read of another reader is no longer the newest. */
+  onRead?: () => void
 }) {
   const [text, setText] = useState('')
   const [said, setSaid] = useState<string | null>(null)
   const [looking, setLooking] = useState(false)
   const [photoBusy, setPhotoBusy] = useState(false)
-  const [camera, setCamera] = useState(false)
-  const [photosOff, setPhotosOff] = useState(false)
   const [Detector] = useState(() => (cameraAllowed ? detectorClass() : null))
+  const [camera, setCamera] = useState(() => live && Detector !== null)
+  const [photosOff, setPhotosOff] = useState(false)
   const photo = useRef<HTMLInputElement>(null)
   const ids = useId()
   /** Whether the way is still on the page: a late answer must not name a thing or move the person. */
@@ -81,9 +108,12 @@ export function CodeWay<T extends object>({
     }
   }, [])
 
-  /** The answer of a lookup: the thing, or the sentence why none, which also names none. */
-  function answer(found: T | string | CodeSearch) {
-    if (!mounted.current) return
+  /** Each read's number: only the newest read's answer names a thing (`ScanButton`'s first read wins, here the newest). */
+  const reads = useRef(0)
+
+  /** The answer of read `mine`: the thing, or the sentence why none, which also names none. */
+  function answer(found: T | string | CodeSearch, mine: number) {
+    if (!mounted.current || mine !== reads.current) return
     if (typeof found === 'string') {
       setSaid(found)
       onIdentified(null)
@@ -93,45 +123,75 @@ export function CodeWay<T extends object>({
     } else onIdentified(found)
   }
 
-  async function look(raw: string) {
-    setLooking(true)
+  /** A new read, from another reader (`CodeTools.start`) or this way's own: nothing is named until it answers. */
+  function start(): number {
+    reads.current += 1
     setSaid(null)
     onIdentified(null)
+    return reads.current
+  }
+
+  function begin(): number {
+    const mine = start()
+    onRead?.()
+    return mine
+  }
+
+  async function look(raw: string) {
+    setLooking(true)
+    const mine = begin()
     const found = await fromText(raw)
     if (!mounted.current) return
     setLooking(false)
-    answer(found)
+    answer(found, mine)
+  }
+
+  /**
+   * A code scan's answer: the first code of `kind` names the thing; else, with `onSearch`, a code
+   * that names no thing searches that code (#8372); else the sentence why nothing is named.
+   * It gives the search back, as the search can take this way off the page.
+   */
+  async function scanAnswer(scan: CodeScan, mine: number): Promise<string | null> {
+    const first = scan.codes.find((code) => code.resolved?.kind === kind)
+    const unknown = onSearch ? scan.codes.find((code) => !code.resolved && searchesSpools(code.text)) : undefined
+    if (first?.resolved) answer(await fromCode(first.resolved.code), mine)
+    else if (unknown) return scanSearchQuery(unknown.text)
+    else answer(scan.error ? 'The photo could not be read. Take it again, closer to the label.' : copy.noLabel, mine)
+    return null
+  }
+
+  /** Another reader's code scan of read `mine`, which began with `start`: it names nothing when a read began since. */
+  async function takeScan(scan: CodeScan, mine: number) {
+    const search = await scanAnswer(scan, mine)
+    if (search !== null) answer({ search }, mine)
   }
 
   async function readPhoto(file: File) {
     setPhotoBusy(true)
-    setSaid(null)
-    onIdentified(null)
+    const mine = begin()
     /** #8372: the search for a code the photo read that names no thing. */
     let search: string | null = null
     try {
       const stored = await storeScanImage(await jpegOf(file))
-      const scan = await decodeScan({ key: stored.key, source: 'shutter', location: null })
-      const first = scan.codes.find((code) => code.resolved?.kind === kind)
-      const unknown = onSearch ? scan.codes.find((code) => !code.resolved && searchesSpools(code.text)) : undefined
-      if (first?.resolved) answer(await fromCode(first.resolved.code))
-      else if (unknown) search = scanSearchQuery(unknown.text)
-      else answer(scan.error ? 'The photo could not be read. Take it again, closer to the label.' : copy.noLabel)
+      search = await scanAnswer(await decodeScan({ key: stored.key, source: 'file', location: null }), mine)
     } catch (cause) {
       // The core area is off: no photo route on this server.
       if (cause instanceof ApiError && cause.status === 404) {
         setPhotosOff(true)
-        answer('This server reads no photos. Type the code from the label.')
-      } else answer(cause instanceof ApiError ? `The photo did not go through: ${cause.detail}.` : reasonOf(cause, 'The photo did not go through. Try again.'))
+        answer('This server reads no photos. Type the code from the label.', mine)
+      } else answer(cause instanceof ApiError ? `The photo did not go through: ${cause.detail}.` : reasonOf(cause, 'The photo did not go through. Try again.'), mine)
     } finally {
       if (mounted.current) setPhotoBusy(false)
     }
     // After the busy flag: the search can remove this way from the page.
-    if (search !== null) answer({ search })
+    if (search !== null) answer({ search }, mine)
   }
+
+  useImperativeHandle(control, () => ({ start, takeScan, say: answer }))
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-dashed px-3 py-2.5">
+      {lead}
       <form
         className="flex flex-wrap items-end gap-2"
         onSubmit={(event) => {
@@ -170,16 +230,15 @@ export function CodeWay<T extends object>({
             <CameraIcon /> Use camera
           </Button>
         )}
-        {!Detector && !photosOff && (
+        {!photosOff && (
           <>
             <Button type="button" variant="outline" disabled={photoBusy} onClick={() => photo.current?.click()}>
-              <ImageUpIcon /> {photoBusy ? 'Reading the photo…' : 'Take a photo'}
+              <ImageUpIcon /> {photoBusy ? 'Reading the photo…' : 'Attach a photo'}
             </Button>
             <input
               ref={photo}
               type="file"
               accept="image/*"
-              capture="environment"
               aria-label="Photo of the label"
               className="sr-only"
               tabIndex={-1}
@@ -207,6 +266,7 @@ export function CodeWay<T extends object>({
           }}
         />
       )}
+      {children}
       {said && <Said>{said}</Said>}
     </div>
   )

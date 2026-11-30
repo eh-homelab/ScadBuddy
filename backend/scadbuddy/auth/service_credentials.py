@@ -92,7 +92,10 @@ ExchangedProof = Literal["k8s", "bootstrap", "inprocess"]
 #: What each caller may reach, as route classes (§7.1, `auth/routes.py`). The projects
 #: worker reaches only the public routes its flow host functions call (`flow.host`, #5298),
 #: not `api`. The `crud.<caller>` classes are the CRUD routes under
-#: `/internal/crud/<caller>/` (#5298); the render worker has no other class. The
+#: `/internal/crud/<caller>/` (#5298). The render worker also holds `crud.blobs`, core's
+#: shared area `/internal/crud/blobs/` (#8584, `tools/go/core/internal/blobstore`): it
+#: uploads its pieces and outputs there (`store/api_uploads.py`), not with the store's keys.
+#: No other caller holds it. The
 #: storefront edge (#5282) reaches only its own, `/internal/crud/storefront/`. The agent
 #: reports the assistant's spend on an order through its own (`crud.agent`, #5330). The
 #: intake worker (#6133) reaches only its own, `/internal/crud/intake/`. The
@@ -106,7 +109,7 @@ SCOPES: Mapping[ServiceCaller, frozenset[str]] = {
     "agent": frozenset({"api", "internal.workspace", "crud.agent"}),
     "print": frozenset({"internal.outputs", "internal.library", "crud.print"}),
     "projects": frozenset({"flow.host", "crud.projects"}),
-    "render": frozenset({"crud.render"}),
+    "render": frozenset({"crud.render", "crud.blobs"}),
     "storefront": frozenset({"crud.storefront"}),
     "intake": frozenset({"crud.intake"}),
     "profile-fetch": frozenset({"crud.profile-fetch"}),

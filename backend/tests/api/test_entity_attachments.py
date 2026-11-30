@@ -4,6 +4,7 @@ entities and a print archive's."""
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -12,6 +13,13 @@ from botocore.exceptions import ConnectTimeoutError
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.attachment_serving import INERT
+from scadbuddy.auth.component import AuthComponent
+from scadbuddy.auth.device_assertion import (
+    DEVICE_ASSERTION_HEADER,
+    ROUTE_ANSWER,
+    ROUTE_PHOTO,
+    mint_device_assertion,
+)
 from scadbuddy.entities.component import ENTITIES
 from scadbuddy.orders import attachments as attachments_module
 from scadbuddy.orders.store import ATTACHMENT_HOLDER
@@ -267,3 +275,144 @@ def test_a_run_that_committed_then_failed_adds_one_row(
     assert _rows_and_holds(client, entity) == ([added.json()["id"]], [added.json()["id"]])
     listed = client.get(f"/api/v1/entities/{entity}/attachments").json()["attachments"]
     assert [a["id"] for a in listed] == [added.json()["id"]]
+
+
+DEVICE = "3f1c3a52-6a43-4d2b-9a3e-0d2f4f0b8c11"
+
+
+def _task(client: TestClient, schema: str = "{}") -> str:
+    """An open task of a run of its own, asking ``schema`` (JSON)."""
+    run = str(uuid.uuid4())
+    with _state(client).refs.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO workflow_definitions (id, name, version, created_by)"
+            " VALUES (%s, %s, 1, '{}')",
+            # (name, version) is unique: a test that makes two tasks needs two names.
+            (run, f"f-{run}"),
+        )
+        conn.execute(
+            "INSERT INTO workflow_runs (id, definition_id, version, name, status, workflow_id,"
+            " workflow_run_id, started_by) VALUES (%s, %s, 1, 'f', 'waiting', %s, %s, '{}')",
+            (run, run, run, run),
+        )
+        row = conn.execute(
+            "INSERT INTO tasks (id, run_id, title, schema) VALUES (%s, %s, 'Photo?', %s)"
+            " RETURNING id",
+            (str(uuid.uuid4()), run, schema),
+        ).fetchone()
+    assert row is not None
+    return str(row["id"])
+
+
+@pytest.mark.parametrize("case", ["valid", "wrong key", "answer route"])
+def test_a_device_photo_of_a_task_is_the_owners(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """#8574: core sends a paired phone's task photo with its assertion; the attachment is
+    the owner's. A bad one, or an answer's, is the browser's, as with no header."""
+    key = bytes(32)
+    monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
+    task = _task(client)
+    valid = case == "valid"
+    header = mint_device_assertion(
+        bytes([1] * 32) if case == "wrong key" else key,
+        ROUTE_ANSWER if case == "answer route" else ROUTE_PHOTO,
+        DEVICE,
+        task,
+        "alice",
+        int(time.time()) + 60,
+    )
+    added = client.post(
+        f"/api/v1/entities/task:{task}/attachments",
+        files={"file": ("photo.png", png(), "image/png")},
+        data={"role": "answer"},
+        headers={**press(), DEVICE_ASSERTION_HEADER: header},
+    )
+    assert added.status_code == 200, added.text
+    by = added.json()["created_by"]
+    assert (by["kind"], by["principal"]) == ("browser", "alice" if valid else None)
+
+
+def test_a_device_photo_for_the_entity_a_task_attaches_to(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9003: core sends a phone's photo for a field with `attach_to` to that entity, naming
+    the task; the attachment is the owner's only while the task attaches there."""
+    key = bytes(32)
+    monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
+    supplier = _supplier(client)
+    schema = (
+        '{"type": "object", "properties": {"shot": {"type": "string",'
+        f' "x-sb-widget": "photo", "attach_to": "{supplier}"}}}}}}'
+    )
+    task = _task(client, schema)
+    elsewhere = _task(client)
+
+    def send(asked: str, entity: str) -> Any:
+        header = mint_device_assertion(
+            key, ROUTE_PHOTO, DEVICE, asked, "alice", int(time.time()) + 60
+        )
+        return client.post(
+            f"/api/v1/entities/{entity}/attachments?task={asked}",
+            files={"file": ("photo.png", png(), "image/png")},
+            data={"role": "label"},
+            headers={**press(), DEVICE_ASSERTION_HEADER: header},
+        )
+
+    added = send(task, supplier)
+    assert added.status_code == 200, added.text
+    assert added.json()["created_by"]["principal"] == "alice"
+    assert added.json()["entity"] == supplier
+    refused = send(elsewhere, supplier)
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["type"] == PROBLEMS + "task_does_not_attach_here"
+    assert send(task, _supplier(client)).status_code == 403
+
+
+def test_a_device_photo_for_a_scanned_row_needs_its_code(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9003 review: for a field's `attach_to`, the code core resolved must name the exact
+    row, not just a row of a kind the scan field takes."""
+    key = bytes(32)
+    monkeypatch.setattr(AuthComponent, "device_assertion_key", lambda _self: key)
+
+    def location() -> tuple[str, str]:
+        with _state(client).refs.pool.connection() as conn:
+            row = conn.execute(
+                # A top-level place's name is unique (case-insensitive): one per call.
+                "INSERT INTO filament_locations (name, kind_id)"
+                " SELECT %s, id FROM filament_location_kinds LIMIT 1 RETURNING id, number",
+                (f"Bin {uuid.uuid4()}",),
+            ).fetchone()
+        assert row is not None
+        return f"location:{row['id']}", f"L-{row['number']}"
+
+    box, code = location()
+    other, other_code = location()
+    schema = (
+        '{"type": "object", "properties": {'
+        '"s": {"type": "string", "x-sb-widget": "scan", "expects": {"kinds": ["location"]}},'
+        ' "p": {"type": "string", "x-sb-widget": "photo", "attach_to": {"field": "s"}}}}'
+    )
+    task = _task(client, schema)
+
+    def send(entity: str, source: str | None) -> int:
+        header = mint_device_assertion(
+            key, ROUTE_PHOTO, DEVICE, task, "alice", int(time.time()) + 60
+        )
+        query = f"?task={task}" + (f"&source={source}" if source is not None else "")
+        return int(
+            client.post(
+                f"/api/v1/entities/{entity}/attachments{query}",
+                files={"file": ("photo.png", png(), "image/png")},
+                data={"role": "photo"},
+                headers={**press(), DEVICE_ASSERTION_HEADER: header},
+            ).status_code
+        )
+
+    assert send(box, code) == 200
+    assert send(box, None) == 403
+    assert send(box, other_code) == 403
+    assert send(other, code) == 403
+    assert send(other, other_code) == 200

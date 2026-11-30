@@ -116,7 +116,7 @@ describe('PayPage', () => {
     expect(script.src).not.toContain(TOKEN)
   })
 
-  async function approve(): Promise<void> {
+  async function approve(thanks = 'Thanks. We will confirm your payment shortly.'): Promise<void> {
     serve(() => HttpResponse.json(CHECKOUT))
     const paypal = fakePayPal()
     renderPage(<PayPage />, { route: `/pay#${TOKEN}` })
@@ -128,8 +128,20 @@ describe('PayPage', () => {
     expect(await paypal.rendered[0]!.createOrder()).toBe(CHECKOUT.paypal_order_id)
     expect(screen.queryByText(/Thanks/)).not.toBeInTheDocument()
     await act(async () => paypal.rendered[0]!.onApprove({ orderID: CHECKOUT.paypal_order_id }))
-    expect(await screen.findByText('Thanks. We will confirm your payment shortly.')).toBeInTheDocument()
+    expect(await screen.findByText(thanks)).toBeInTheDocument()
   }
+
+  it('asks the shop after the approval and says received only on its answer (#8676)', async () => {
+    const asked: unknown[] = []
+    server.use(
+      http.post('/api/store/v1/pay/return', async ({ request }) => {
+        asked.push(await request.json())
+        return HttpResponse.json({ order_number: '2026-7', status: 'paid', amount_minor: 1250, currency: 'USD', minor_exponent: 2 })
+      }),
+    )
+    await approve('Thank you. Your payment is received.')
+    expect(asked).toEqual([{ token: CHECKOUT.paypal_order_id }])
+  })
 
   it('renders the buttons for the request\'s PayPal order and thanks the payer on approval', async () => {
     await approve()

@@ -194,8 +194,12 @@ def test_feed_and_lease_404_for_a_deleted_printer(
 
 
 def test_areas_list_printers_and_changes(client: TestClient) -> None:
-    for caller in ("camera", "camera-relay"):
+    # The relay's `relay-lease` is core's (Go, #8717); the API lists it for `wait_for_areas`.
+    for caller, areas in (
+        ("camera", ["printers", "changes"]),
+        ("camera-relay", ["printers", "changes", "relay-lease"]),
+    ):
         response = client.get(
             f"/api/v1/internal/crud/{caller}/areas", headers=bearer_of(client, caller)
         )
-        assert response.json() == {"areas": ["printers", "changes"]}
+        assert response.json() == {"areas": areas}

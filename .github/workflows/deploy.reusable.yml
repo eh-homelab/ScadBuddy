@@ -71,8 +71,8 @@ name: Deploy (reusable)
 #      runs) as its pinned image keeps its pins too, with a notice, so a build
 #      that changed none of it restarts no camera pod (#8191).
 #      The camera relay is NOT pinned here: a
-#      relay restart is a gap of about 10 to 30 s in every printer's
-#      recording, so its pin in camera-relay.yaml moves by hand, in a reviewed
+#      restart of the relay that leads moves the lease (#8717), a short gap
+#      in every printer's recording, so its pin in camera-relay.yaml moves by hand, in a reviewed
 #      clusters PR, only when its code or MediaMTX changes (camera spec §6.1).
 #      The final check accepts any relay pin in that file, and only there.
 #      Digest-pinned on purpose — nodes pull ghcr.io through a Nexus proxy that
@@ -1625,7 +1625,7 @@ jobs:
           - **Playwright MCP:** ${playwright_mcp_note}
           - **Fleet:** ${fleet_note}
           - **Core:** ${core_note}
-          - **Camera relay:** not moved: its pin moves by hand, in a reviewed PR, when its code or MediaMTX changes (a relay restart is a 10 to 30 s gap in every recording)
+          - **Camera relay:** not moved: its pin moves by hand, in a reviewed PR, when its code or MediaMTX changes (a restart of the relay that leads moves the lease, a short gap in every recording)
           - **Camera recorder:** ${camera_recorder_note}
           - **Camera edge:** ${camera_edge_note}
           - **Sandbox:** ${sandbox_note}

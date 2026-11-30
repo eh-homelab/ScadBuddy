@@ -163,3 +163,57 @@ func (v *verified) Close() error {
 	v.cancel()
 	return err
 }
+
+// PresignGet is a presigned GET of the blob the store_blobs row key names, good for ttl (at
+// most 15 minutes), and when it stops being taken. The URL is a bearer credential for that
+// one object: give it only to a caller that may read the blob, and never log it. Errors are
+// OpenKey's.
+func (b *Blobs) PresignGet(ctx context.Context, key string, ttl time.Duration, served ...Served) (string, time.Time, error) {
+	var o Served
+	if len(served) > 0 {
+		o = served[0]
+	}
+	if ttl <= 0 || ttl > urlTTL {
+		ttl = urlTTL
+	}
+	store, err := loadStore(ctx, b.Pool, b.Keys, b.LookupEnv)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("blobstore: reading the store's settings: %w", err)
+	}
+	s3, err := storeS3(store)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	ref, found, err := b.row(ctx, key)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("blobstore: reading the blob's row: %w", err)
+	}
+	if !found {
+		return "", time.Time{}, ErrBlobNotFound
+	}
+	if ref.Backend != backendS3 {
+		return "", time.Time{}, ErrNotConfigured
+	}
+	now := b.Now()
+	u, err := s3.objectURL(ref.BackendID)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("%w: %v", ErrNotConfigured, err)
+	}
+	var extra map[string]string
+	if o.ContentType != "" || o.Disposition != "" {
+		extra = map[string]string{}
+		if o.ContentType != "" {
+			extra["response-content-type"] = o.ContentType
+		}
+		if o.Disposition != "" {
+			extra["response-content-disposition"] = o.Disposition
+		}
+	}
+	return s3.presignURLWith(http.MethodGet, u, nil, extra, ttl, now), now.Add(ttl).UTC(), nil
+}
+
+// Served is how a presigned GET's answer names its bytes: S3's response-content-type and
+// response-content-disposition overrides, signed with the URL. Empty fields are left out.
+type Served struct {
+	ContentType, Disposition string
+}

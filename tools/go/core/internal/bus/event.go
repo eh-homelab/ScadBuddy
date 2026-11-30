@@ -456,6 +456,9 @@ func formatAt(t time.Time, zone string) string {
 // placeCode is codes/parse.py's _CODE, on text trimmed and upper-cased as parse_code does.
 var placeCode = regexp.MustCompile(`^([A-Z])-?([0-9]{1,10})$`)
 
+// FoldedPlace is foldedPlace, for the devices area's task places.
+func FoldedPlace(place string) string { return foldedPlace(place) }
+
 // foldedPlace is tasks/models.py folded_place: a place that is a location's code (`l7`,
 // `L-07`) as `L-7`, and any other as it is.
 func foldedPlace(place string) string {

@@ -5,7 +5,7 @@ import { api } from '../../../api/client'
 import { mockSettings, resetMockState } from '../../../mocks/handlers'
 import { server } from '../../../mocks/server'
 import { choose, optionDisabled, optionsOf } from '../../../test/select'
-import { FAKE_PROVIDER, mockConnectProvider, mockPaymentEvent, setMockKek, setMockWebhookError } from '../../../mocks/features/payments'
+import { FAKE_PROVIDER, mockConnectProvider, mockPaymentEvent, setMockKek, setMockRegisteredWebhook, setMockWebhookError } from '../../../mocks/features/payments'
 import { ORDER_ACCEPTED } from '../../../mocks/features/orders/state'
 import { enter, region, renderSettingsSection } from '../testing'
 import { Component as Payments } from './payments'
@@ -210,6 +210,61 @@ describe('Settings → Payments, paying by hand (#5281)', () => {
     await user.clear(box)
     await user.click(screen.getByRole('button', { name: 'Save instructions' }))
     await waitFor(() => expect(mockSettings().storefront_payment_instructions).toBeNull())
+  })
+})
+
+
+describe('Settings → Payments, the webhook address (#8676)', () => {
+  beforeEach(() => resetMockState())
+
+  it('shows the address ScadBuddy expects and says nothing more while the provider uses it', async () => {
+    mockConnectProvider()
+    renderSettingsSection(<Payments />, { route })
+    expect(await screen.findByText('https://shop.example/api/v1/payments/webhooks/fake')).toBeInTheDocument()
+    expect(screen.queryByText(/sends this account's webhooks to/)).not.toBeInTheDocument()
+  })
+
+  it('warns when the provider sends the webhooks somewhere else', async () => {
+    mockConnectProvider()
+    setMockRegisteredWebhook('https://scadbuddy.internal/hooks')
+    renderSettingsSection(<Payments />, { route })
+    const warning = await screen.findByText(/sends this account's webhooks to/)
+    expect(warning).toHaveTextContent('Fake sends this account\'s webhooks to https://scadbuddy.internal/hooks. Change it at Fake to the address above.')
+  })
+
+  it('says when the provider could not tell its address', async () => {
+    mockConnectProvider()
+    setMockRegisteredWebhook(null)
+    renderSettingsSection(<Payments />, { route })
+    expect(await screen.findByText('Could not read the webhook address Fake holds: PayPal did not answer')).toBeInTheDocument()
+  })
+})
+
+describe('Settings → Payments, webhook retention (#8675)', () => {
+  beforeEach(() => resetMockState())
+
+  it('saves the days and puts back the default when emptied', async () => {
+    const { user } = renderSettingsSection(<Payments />, { route })
+    const field = await screen.findByLabelText('Keep webhook deliveries for (days)')
+    await waitFor(() => expect(field).toBeEnabled())
+    await user.type(field, '7')
+    await user.click(screen.getByRole('button', { name: 'Save retention' }))
+    await waitFor(() => expect(mockSettings().payment_webhook_retention_days).toBe(7))
+    // The answer settles the form before the next save: the button is off while one is out.
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    await user.clear(field)
+    await user.click(screen.getByRole('button', { name: 'Save retention' }))
+    await waitFor(() => expect(mockSettings().payment_webhook_retention_days).toBeNull())
+  })
+
+  it('refuses a value out of bounds before it sends it', async () => {
+    const { user } = renderSettingsSection(<Payments />, { route })
+    const field = await screen.findByLabelText('Keep webhook deliveries for (days)')
+    await waitFor(() => expect(field).toBeEnabled())
+    await user.type(field, '0')
+    await user.click(screen.getByRole('button', { name: 'Save retention' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter 1 to 3650 days')
+    expect(mockSettings().payment_webhook_retention_days).toBeNull()
   })
 })
 

@@ -101,7 +101,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " holds a print whose plate must be cleared, nothing is sent: the print waits in"
             " ScadBuddy's queue (the Prints page) and starts once the printer has finished and"
             " someone says the plate is clear. Off, the print is sent at once, and a busy"
-            " printer refuses it. A run keeps the setting it started with.",
+            " printer refuses it. A run keeps the setting it started with. A print that"
+            " waited for its spools to be loaded reads the printer again before it starts,"
+            " whatever this says, so it never replaces a print started meanwhile.",
         ),
         # -- Print watcher -------------------------------------------------------------
         "print_auto_import": SettingDoc(
@@ -131,6 +133,12 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " that started the run, `sessions` for any session that a person owns, or"
             " `token:<id>` for one MCP token and its sessions. Only a person can change this.",
         ),
+        "device_task_answers": SettingDoc(
+            "Paired phones may answer flow questions",
+            "A paired phone reads and answers the flow questions its owner may answer, from"
+            " notifications and its own screens. Each phone can also be turned off on the"
+            " Devices page.",
+        ),
         # -- Projects & files ----------------------------------------------------------
         "library_folder_id": SettingDoc(
             "Inbox folder, for sends without a project",
@@ -146,6 +154,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "destination_sort": SettingDoc(
             "Sort projects and folders by",
             "How the project and folder picker opens. It can be re-sorted there.",
+        ),
+        "spool_picker": SettingDoc(
+            "Spool picker",
+            "The look of the spool picker (a list, tiles or a palette) and the way a spool"
+            " last got into it (pick or scan). The picker saves them when you switch,"
+            " and opens the same way next time. Turn Remember off in the picker to stop"
+            " saving. Forget all removes the row: the picker then opens as a list and"
+            " Remember is on.",
         ),
         "store_backend": SettingDoc(
             "Blob store",
@@ -233,6 +249,11 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Painting read from a library file (digits)",
             "Bambu Studio colour painting, counted once for every copy of a painted object."
             " At most 50,000,000.",
+        ),
+        "read_max_paint_code_digits": SettingDoc(
+            "Painting of one triangle read from a library file (digits)",
+            "Bambu Studio writes a longer code for a triangle painted more finely. A file with"
+            " a longer one is refused, saying so. At most 1,000,000.",
         ),
         # -- Uploads -------------------------------------------------------------------
         "media_upload_max_bytes": SettingDoc(
@@ -399,6 +420,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "How long Service credentials keeps a credential after it expired or was revoked."
             " 1 to 3650 days, or 0 to keep every one. Empty is the default: a day for the"
             " 15-minute credentials the services exchange, 30 days for the agent's.",
+        ),
+        "fleet_session_files_upload": SettingDoc(
+            "Upload fleet session files",
+            "On, each machine's fleet service uploads its Claude Code sessions' transcripts"
+            " and files to the blob store. They are stored in plain text and may hold secrets"
+            " from tool output. Off, the API refuses every upload at once. The fleet service"
+            " reads this when it starts.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
@@ -747,6 +775,17 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Payment instructions",
             "How a customer pays by hand. It is shown as plain text, never as HTML.",
         ),
+        "payment_webhook_retention_days": SettingDoc(
+            "Keep webhook deliveries for (days)",
+            "How long each payment webhook a provider sent is kept, sealed: its body and"
+            " headers, and what ScadBuddy answered. 1 to 3650. Empty is the default, 30 days.",
+        ),
+        "payment_webhook_readers": SettingDoc(
+            "Who may read webhook deliveries",
+            "People only (the default): a kept webhook's body and headers open for a person"
+            " signed in to ScadBuddy, never for the assistant or a service. People and agents:"
+            " the assistant may read them too. Only a person changes this.",
+        ),
         "storefront_slice_profile": SettingDoc(
             "Shop slice profile",
             "The printer, and a filament type per material, a storefront variant is"
@@ -960,12 +999,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "camera_edge_whep_url": SettingDoc(
             "Camera edge WHEP URL",
             "Where the API reaches the live camera edge's WebRTC (WHEP) port inside the"
-            " cluster. Unset, the camera dialog offers no live view.",
+            " cluster: a comma list, one URL per edge pod. Each printer is watched through"
+            " one of them. Unset, the camera dialog offers no live view.",
         ),
         "camera_edge_hls_url": SettingDoc(
             "Camera edge HLS URL",
-            "Where the API reaches the live camera edge's LL-HLS port inside the cluster."
-            " Unset, the camera dialog offers no live view.",
+            "Where the API reaches the live camera edge's LL-HLS port inside the cluster: a"
+            " comma list, one URL per edge pod, in the order of the WHEP URLs. Unset, the"
+            " camera dialog offers no live view.",
         ),
         "camera_edge_read_user": SettingDoc(
             "Camera edge read user",
@@ -1011,8 +1052,9 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "Download spool folder",
             "Where the API, and a render worker where it is set, keeps its temporary"
             " files: copies of cached downloads and of the library files it reads, the"
-            " slicer's and print worker's uploads, slice files, thumbnail copies and"
-            " order archive copies. Unset, they go under the data volume's cache folder.",
+            " slicer's and print worker's uploads, a render worker's uploads through core,"
+            " slice files, thumbnail copies and order archive copies. Unset, they go under"
+            " the data volume's cache folder.",
         ),
         "blob_cache_dir": SettingDoc(
             "Piece cache folder",
@@ -1020,6 +1062,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " rendered pieces and other blobs on the S3 store. Unset, the data"
             " volume's blobs folder. A node-local folder, such as an emptyDir, keeps them off"
             " a shared volume. Ignored on the local store, where that folder is the store.",
+        ),
+        "render_blob_uploads": SettingDoc(
+            "Render worker uploads",
+            "How a render worker stores the pieces and outputs it renders. api sends them"
+            " through core's blob uploads, and uses the store's keys only for a blob those"
+            " do not take. direct uses the store's keys for every blob, as before. Only a"
+            " render worker reads it.",
         ),
         "storefront_public_url": SettingDoc(
             "Storefront URL",

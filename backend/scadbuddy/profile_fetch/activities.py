@@ -67,7 +67,9 @@ RETRYABLE_KINDS: Final[frozenset[Kind]] = frozenset({"browser", "timeout", "bot_
 KEY_KINDS: Final[frozenset[Kind]] = frozenset({"option_missing", "file_too_large"})
 #: A failure after which the browser is closed and the next attempt launches a new one: a
 #: crash, and a timeout, which may be a page wedged with its renderer alive (Task 6
-#: review, M1). A bot check keeps the browser, and with it the check's cookie.
+#: review, M1). A bot check keeps the browser, and with it the check's cookie. The browser
+#: service closes its own browser on these (`browser.RESET_KINDS`); the worker drops only its
+#: own client, which sends no ``DELETE /session`` (#8712).
 FRESH_BROWSER_KINDS: Final[frozenset[Kind]] = frozenset({"browser", "timeout"})
 TOO_LARGE: Final = "the exported file is larger than 512 KiB"
 #: The generic text of a failure the driver did not map: its own text might quote what the
@@ -119,8 +121,9 @@ class ProfileFetchActivities:
     async def export(self, ask: FetchAsk) -> ExportReport:
         """The export (the module docstring). It heartbeats while it runs
         (`workflow.EXPORT_HEARTBEAT`). Cancelled by Temporal (a cancel, or its
-        start-to-close timeout), it closes the browser as a ``timeout`` does, since the
-        page may be wedged mid-export, and ends cancelled."""
+        start-to-close timeout), it closes its connection, so the service cancels the step
+        and closes the browser that ran it, since the page may be wedged mid-export, and it
+        ends cancelled."""
         try:
             return await heartbeating(self._export(ask))
         except asyncio.CancelledError:
@@ -243,11 +246,11 @@ class TdfpActivities:
     browser service (`steps.Site.search`, `steps.Site.create`). They call no CRUD route:
     the workflow returns the answer to the API that started it. A failure of the site is
     `site_failure`'s, raised with no cause; a crash or a timeout drops the holder, as an
-    export's does: for a create that closes the browser, and for a search only its own
-    client, which sends no ``DELETE /session`` (`remote.RemoteSite` ``closes_browser``,
-    R-7062-3); the service closes the browser itself for a search that failed so, under its
-    lock (R-7062-4). The create is never retried (`workflow.CREATE_RETRY`): a failure after
-    "Save Filament" is ``not_created``, and the filament may exist."""
+    export's does, which closes only the worker's own client and sends no
+    ``DELETE /session`` (R-7062-3, #8712); the service closes the browser itself for a step
+    that failed so, under its lock (R-7062-4). The create is never retried
+    (`workflow.CREATE_RETRY`): a failure after "Save Filament" is ``not_created``, and the
+    filament may exist."""
 
     def __init__(self, sites: SiteHolder) -> None:
         self._sites = sites

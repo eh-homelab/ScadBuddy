@@ -1,15 +1,12 @@
 import { NfcIcon, ScanQrCodeIcon } from 'lucide-react'
 import { useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { ApiError } from '../../api/client'
-import { codeScanFromDevice, tagReadFromDevice, type DeviceMethod } from '../../api/devices'
-import type { ScannedCode } from '../../api/scan'
-import type { TagReadResult } from '../../api/filament'
+import type { DeviceMethod } from '../../api/devices'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { AddDevice } from './AddDevice'
 import { DeviceCall, type CallEnd } from './DeviceCall'
-import { LIST_POLL_MS, PAIRING_POLL_MS, usePolledDevices } from './useDevices'
+import { awayText, decodeDeviceRead, noCodeText, usePhones, type Decoded } from './phoneReads'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 
@@ -18,14 +15,7 @@ const OFFERED: { method: DeviceMethod; label: string; icon: typeof NfcIcon }[] =
   { method: 'nfc.read', label: 'Read a tag', icon: NfcIcon },
   { method: 'code.scan', label: 'Scan a code', icon: ScanQrCodeIcon },
 ]
-
-type Decoded = { kind: 'tag'; result: TagReadResult } | { kind: 'codes'; codes: ScannedCode[]; error: string | null } | { kind: 'failed'; message: string }
-
-/** Why the code decoder read nothing, by its `error` (#8155). */
-const SCAN_ERROR: Record<string, string> = {
-  image_unreadable: 'ScadBuddy could not open the photo as an image. Try again.',
-  image_too_large: 'The photo is too large to decode. Try again.',
-}
+const METHODS = OFFERED.map(({ method }) => method)
 
 interface Run {
   key: number
@@ -38,12 +28,11 @@ interface Run {
  * online, it calls `nfc.read` or `code.scan` on it (`DeviceCall`), then gives the call's
  * `read_id` to the tag decoder (`POST /filament/tags/reads`) or the code decoder
  * (`POST /scan/codes`), and links what the read names. With no device online it offers the
- * pairing QR code (`AddDevice`). Where core does not serve the devices routes (404), it shows nothing.
+ * pairing QR code (`AddDevice`). Where core does not serve the devices routes (404), it shows
+ * nothing. The phone list and the decode are `phoneReads.ts`, which the spool picker shares (#8758).
  */
 export function UseMyPhone() {
-  const [pairingOpen, setPairingOpen] = useState(false)
-  const devices = usePolledDevices(pairingOpen ? PAIRING_POLL_MS : LIST_POLL_MS)
-  const [chosen, setChosen] = useState<string | null>(null)
+  const phones = usePhones(METHODS)
   const [run, setRun] = useState<Run | null>(null)
   const [decoded, setDecoded] = useState<Decoded | null>(null)
   const [decoding, setDecoding] = useState(false)
@@ -51,13 +40,8 @@ export function UseMyPhone() {
   const runs = useRef(0)
   const pickerId = useId()
 
-  if (devices.error instanceof ApiError && devices.error.status === 404) return null
-  if (!devices.data) return null
-
-  const usable = devices.data.filter((one) => one.online && OFFERED.some(({ method }) => one.capabilities.includes(method)))
-  const device = usable.find((one) => one.id === chosen) ?? usable[0]
-  /** Paired phones that could read here once their app is open. */
-  const offline = devices.data.filter((one) => !one.online && OFFERED.some(({ method }) => one.capabilities.includes(method)))
+  if (phones.hidden) return null
+  const { usable, device, away: offline, behind } = phones
   const busy = calling || decoding
 
   function begin(method: DeviceMethod) {
@@ -70,22 +54,10 @@ export function UseMyPhone() {
 
   async function ended(method: DeviceMethod, end: CallEnd) {
     setCalling(false)
-    const readId = end.result?.read_id
     if (end.outcome !== 'done') return
-    if (!readId) {
-      setDecoded({ kind: 'failed', message: 'The phone finished but stored no read, so there is nothing to open. Try again.' })
-      return
-    }
     setDecoding(true)
     try {
-      if (method === 'nfc.read') {
-        setDecoded({ kind: 'tag', result: await tagReadFromDevice(readId) })
-      } else {
-        const scan = await codeScanFromDevice(readId)
-        setDecoded({ kind: 'codes', codes: scan.codes, error: scan.error })
-      }
-    } catch (cause) {
-      setDecoded({ kind: 'failed', message: `The phone read it, but ScadBuddy could not decode the read: ${cause instanceof Error ? cause.message : String(cause)}` })
+      setDecoded(await decodeDeviceRead(method, end))
     } finally {
       setDecoding(false)
     }
@@ -101,18 +73,18 @@ export function UseMyPhone() {
           {device
             ? 'Read a tag or a code with the ScadBuddy app on a paired phone.'
             : offline.length > 0
-              ? `${offline.map((one) => one.name).join(', ')} ${offline.length === 1 ? 'is' : 'are'} offline. Open the ScadBuddy app on the phone to use it here, or pair another phone.`
+              ? `${awayText(offline, behind)}. Open the ScadBuddy app on the phone to use it here, or pair another phone.`
               : 'Pair a phone with the ScadBuddy app, then read tags and codes with it from here.'}
         </p>
       </div>
       {!device ? (
-        <AddDevice devices={devices.data} onPairing={setPairingOpen} />
+        <AddDevice devices={phones.devices} onPairing={phones.setPairingOpen} />
       ) : (
         <>
           {usable.length > 1 && (
             <div className="flex items-center gap-2">
               <span id={`${pickerId}-label`}>Phone</span>
-              <Select value={device.id} onValueChange={setChosen}>
+              <Select value={device.id} onValueChange={phones.choose}>
                 <SelectTrigger aria-labelledby={`${pickerId}-label`} className="min-w-0">
                   <SelectValue />
                 </SelectTrigger>
@@ -152,13 +124,11 @@ function DecodedRead({ decoded }: { decoded: Decoded }) {
     )
   }
   if (decoded.kind === 'codes') {
-    if (decoded.codes.length === 0) {
-      const reason = decoded.error ? (SCAN_ERROR[decoded.error] ?? `ScadBuddy could not decode the photo (${decoded.error}). Try again.`) : null
-      return <p role="status">{reason ?? 'The photo has no code that ScadBuddy can read. Try again.'}</p>
-    }
+    const { codes, error } = decoded.scan
+    if (codes.length === 0) return <p role="status">{noCodeText(error)}</p>
     return (
       <ul aria-label="Codes read" className="flex flex-col gap-1">
-        {decoded.codes.map((code, at) => (
+        {codes.map((code, at) => (
           <li key={`${at}-${code.text}`}>
             {code.resolved ? (
               <Link to={codeTarget(code.resolved)} className="font-medium text-primary underline underline-offset-4">

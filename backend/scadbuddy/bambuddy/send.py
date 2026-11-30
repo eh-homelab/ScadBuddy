@@ -34,7 +34,7 @@ from scadbuddy.bambuddy.options import PrintOptions, resolve
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore, LibraryCopy
 from scadbuddy.core.problems import ApiError
 from scadbuddy.core.tracing import span
-from scadbuddy.library.deeplink import edit_url, merge_edit_note
+from scadbuddy.library.deeplink import EDIT_NOTE, edit_url, merge_edit_note
 from scadbuddy.library.meshes import MAX_MESH_TRIANGLES
 from scadbuddy.library.outputs import OutputFiles, OutputMeta, download_filename
 from scadbuddy.library.settings_store import StoredSettings
@@ -1719,6 +1719,8 @@ async def attach_edit_link(
     library_file_id: int,
     meta: OutputMeta,
     settings: StoredSettings,
+    *,
+    if_missing: bool = False,
 ) -> str | None:
     """Best-effort: note the "Edit in ScadBuddy" link on the uploaded library file.
 
@@ -1728,14 +1730,25 @@ async def attach_edit_link(
     fail the request for work that had in fact succeeded. Same reasoning as the
     tolerated 404 in upload_copy.
 
-    Returns the link only when Bambuddy took it, so the result never claims a link
-    that is not actually on the file.
+    With ``if_missing`` (a file reused, not uploaded now), a file whose notes already
+    carry an edit link keeps that link, and nothing is written: the file may be another
+    output's of the same bytes (#2476). One with none gets this output's: a run that
+    recorded the upload and stopped before its note (#8473).
+
+    Returns the link only when it is on the file, so the result never claims a link
+    that is not actually there.
     """
     link = edit_url(settings.public_url, meta.id)
     if link is None:
         return None
     try:
         existing = await client.library_file(library_file_id)
+        if if_missing:
+            noted = [
+                line for line in (existing.notes or "").splitlines() if line.startswith(EDIT_NOTE)
+            ]
+            if noted:
+                return link if f"{EDIT_NOTE}{link}" in noted else None
         await client.annotate_library_file(library_file_id, merge_edit_note(existing.notes, link))
     except ApiError:
         logger.warning(

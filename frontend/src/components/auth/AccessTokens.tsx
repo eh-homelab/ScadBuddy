@@ -12,7 +12,8 @@ import { useAsync } from '../../lib/useAsync'
 // person's personal access tokens, for bambuddy-fs and the Go client. A new token is shown
 // once, here; ScadBuddy keeps only its SHA-256. `read` reaches every read, `write` every
 // change; neither reaches what only a person does in the browser. `fleet` (#8041) is fleetd's:
-// core's fleet-rotator routes and nothing else.
+// core's fleet-rotator routes and nothing else. `transcripts` (#8612) reads the transcripts and
+// session files of your machines (core's fleet read routes) and nothing else.
 
 const day = (iso: string) => new Date(iso).toLocaleDateString()
 
@@ -23,7 +24,12 @@ const SCOPES: Record<AccessTokenScope, { label: string; listed: string; help: st
   fleet: {
     label: 'Fleet',
     listed: 'fleet',
-    help: 'fleetd on a machine: registers the machine and its Claude sessions; nothing else.',
+    help: 'fleetd on a machine: registers the machine and its Claude sessions, and uploads their transcripts and files; reads nothing back.',
+  },
+  transcripts: {
+    label: 'Transcripts',
+    listed: 'transcripts',
+    help: 'Reads the Claude transcripts and session files your machines uploaded, in plain text; nothing else.',
   },
 }
 

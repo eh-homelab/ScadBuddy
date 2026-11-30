@@ -4,16 +4,20 @@ record."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from scadbuddy.api.deps import STATE_ATTR, AppState
+from scadbuddy.orders.component import ORDERS
 from tests.api.test_customers import create as create_customer
 from tests.api.test_orders import create_order
 from tests.api.test_orders_lifecycle import fulfil, problem, quote_and_accept
 from tests.api.test_orders_reopen import detail, item_of
 from tests.api.test_versions import upload
+from tests.support.order_stock import GatedStarter, thread_id
 
 pytestmark = pytest.mark.requires_git
 
@@ -203,3 +207,36 @@ def test_the_setting_turns_unfulfil_off_and_on(client: TestClient) -> None:
     on = client.put("/api/v1/settings", json={"orders_allow_unfulfil": True})
     assert on.json()["orders_allow_unfulfil"] is True
     assert unfulfil(client, order_id, item_id).json()["status"] == "approved"
+
+
+def test_a_stock_write_waits_on_the_event_loop_not_in_a_worker_thread(
+    client: TestClient,
+) -> None:
+    """#8795: while an accept that fulfils waits for its workflow, the wait runs on the
+    app's loop thread, and another request is served meanwhile."""
+    order_id, [item_id] = accepted_order(client)
+    made = attempt(client, order_id, item_id, "succeeded")
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    lifecycle = state.components.get(ORDERS).lifecycle
+    gated = GatedStarter(lifecycle.starter)
+    lifecycle.starter = gated
+    portal = client.portal
+    assert portal is not None
+    loop_thread = portal.call(thread_id)
+
+    with ThreadPoolExecutor(1) as pool:
+        accept = pool.submit(
+            client.post,
+            f"/api/v1/orders/{order_id}/items/{item_id}/fulfilments/{made['id']}/accept",
+        )
+        try:
+            assert gated.entered.wait(30), "the accept never started its workflow"
+            # The wait runs on the loop thread, and the app still answers.
+            assert gated.threads == [loop_thread]
+            assert detail(client, order_id)["items"][0]["status"] != "fulfilled"
+        finally:
+            gated.gate.set()
+        response = accept.result(timeout=60)
+    assert response.status_code == 200, response.text
+    assert response.json()["id"] == made["id"]
+    assert detail(client, order_id)["items"][0]["status"] == "fulfilled"

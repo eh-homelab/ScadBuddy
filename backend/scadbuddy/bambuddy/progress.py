@@ -35,6 +35,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.crud.client import CrudRefusedError, CrudUnavailableError
 from scadbuddy.library.outputs import OutputMeta, PrintRoute
 from scadbuddy.library.settings_store import StoredSettings
+from scadbuddy.printers.lan_models import AwaitedSpool
 
 if TYPE_CHECKING:
     # Annotations only: runs imports this module.
@@ -86,6 +87,17 @@ class LanRunControl(BaseModel):
     #: A queued run whose printer reads ``IDLE`` now (a restart, say): the print it was
     #: queued behind is gone from the report, but its plate may still hold it.
     printer_idle: bool = False
+    #: The spools the run waits for before its next print (#8683,
+    #: ``PrintRunResult.lan_awaiting_spools``): no tray of the printer holds each yet.
+    awaiting_spools: list[AwaitedSpool] = Field(default_factory=list)
+    #: The run waits for its spools, but the printer's trays could not be read, so no
+    #: spool is known to be missing (#8842: every awaited spool is ``unread``, and
+    #: ``awaiting_spools`` is empty). The reason then says `printers.progress.AWAITING_TRAY_READ`.
+    waiting_for_trays: bool = False
+    #: A queued run's place among ScadBuddy's runs queued on its printer, from 1, read
+    #: when the progress is read (#8908, `printers.progress.live_place`). ``None`` for a
+    #: run that is not queued, or when the place could not be read.
+    queue_place: int | None = None
 
 
 class PrintProgress(BaseModel):

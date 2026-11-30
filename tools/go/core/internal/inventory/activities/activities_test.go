@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/sdk/temporal"
@@ -319,6 +320,42 @@ func TestItemCreateCarriesProperties(t *testing.T) {
 	}
 }
 
+// A PATCH body's "properties": null, decoded as the route decodes it, sends no patch
+// (models.py InventoryItemPatch, #8256, #8724): the item keeps its properties, and with no
+// other field it is not written and no property event is sent.
+func TestAPropertiesNullPatchSendsNothing(t *testing.T) {
+	f := newFixture(t)
+	strictKind(f)
+	made := f.call("inventory.ItemCreate", 201, nil,
+		map[string]any{"kind_id": "strict", "name": "Bolt", "properties": map[string]any{"material": "steel"}})
+	ctx := context.Background()
+	updated := func() string {
+		var at string
+		if err := f.pool.QueryRow(ctx, `SELECT updated_at::text FROM items WHERE id = $1::uuid`, id(made)).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	before := updated()
+	got := f.call("inventory.ItemUpdate", 200, p("item_id", id(made)), map[string]any{"properties": nil})
+	if fmt.Sprint(got["missing_properties"]) != "[]" {
+		t.Fatalf("%v", got)
+	}
+	if after := updated(); after != before {
+		t.Fatalf(`"properties": null wrote the item: %s, then %s`, before, after)
+	}
+	for sql, want := range map[string]int{
+		`SELECT count(*) FROM entity_properties p JOIN entities e ON e.id = p.entity_id
+			WHERE e.ref = $1 AND p.key = 'material' AND p.value = '"steel"'`: 1,
+		`SELECT count(*) FROM events WHERE kind = 'entity_property.changed' AND payload->>'ref' = $1`: 1,
+	} {
+		var n int
+		if err := f.pool.QueryRow(ctx, sql, id(made)).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: %d %v, want %d", sql, n, err, want)
+		}
+	}
+}
+
 func TestAMissingPropertyIsAnAnswerNotAFailure(t *testing.T) {
 	f := newFixture(t)
 	strictKind(f)
@@ -451,6 +488,36 @@ func TestUnitsRoundTripThroughAStatus(t *testing.T) {
 	if got := f.read("/items/"+nozzle+"/units?status=in_service", 200); len(got["units"].([]any)) != 1 {
 		t.Fatalf("%v", got)
 	}
+}
+
+// A term service's instance (receive.service_term, #9006): a unit with its dates and its
+// covers relation, answered as a UnitList.
+func TestATermIsReceivedAsAUnit(t *testing.T) {
+	f := newFixture(t)
+	plan := id(f.call("inventory.ItemCreate", 201, nil, map[string]any{"kind_id": "service_plan", "name": "Care plan",
+		"steps": map[string]any{"receive": map[string]any{"params": map[string]any{"term_months": 12}}}}))
+	nozzle := item(f, "nozzle", "0.4")
+	covered := id(f.call("inventory.ReceiveUnits", 201, p("item_id", nozzle), map[string]any{"count": 1})["units"].([]any)[0].(map[string]any))
+
+	made := f.call("inventory.ReceiveTerm", 201, p("item_id", plan), map[string]any{"starts_at": "2026-11-25T00:00:00Z",
+		"cost_minor": "4900", "covers": []string{"unit:" + covered}})
+
+	units := made["units"].([]any)
+	u := units[0].(map[string]any)
+	at := func(v any, want string) bool {
+		got, err := time.Parse(time.RFC3339Nano, str(v))
+		w, _ := time.Parse(time.RFC3339, want)
+		return err == nil && got.Equal(w)
+	}
+	if len(units) != 1 || !at(u["starts_at"], "2026-11-25T00:00:00Z") || !at(u["ends_at"], "2027-11-25T00:00:00Z") || u["cost_minor"] != "4900" {
+		t.Fatalf("%v", made)
+	}
+	if n := countRows(t, f, `SELECT count(*) FROM relations WHERE type_id = 'covers'`); n != 1 {
+		t.Fatalf("%d covers relations", n)
+	}
+	f.refused("inventory.ReceiveTerm", 422, "relation_target_refused", p("item_id", plan),
+		map[string]any{"starts_at": "2026-11-25T00:00:00Z", "covers": []string{"location:" + covered}})
+	f.refused("inventory.ReceiveTerm", 409, "wrong_counting", p("item_id", nozzle), map[string]any{"starts_at": "2026-11-25T00:00:00Z"})
 }
 
 func TestStockRefusals(t *testing.T) {
@@ -713,6 +780,7 @@ func TestTheAnswersMatchTheirGoldenFiles(t *testing.T) {
 		func(t *testing.T) *fixture { return golden(t, TestAMissingPropertyIsAnAnswerNotAFailure) },
 		func(t *testing.T) *fixture { return golden(t, TestABadPropertyValueIsAnAnswer) },
 		func(t *testing.T) *fixture { return golden(t, TestAKindWithNoIDIsNumbered) },
+		func(t *testing.T) *fixture { return golden(t, TestATermIsReceivedAsAUnit) },
 	} {
 		for k, v := range run(t).answers {
 			if _, ok := all[k]; !ok {

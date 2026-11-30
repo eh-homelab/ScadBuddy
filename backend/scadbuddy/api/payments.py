@@ -23,6 +23,7 @@ from scadbuddy.payments.service import (
     ProviderConnect,
     ProviderNotFoundError,
     ProviderStatus,
+    WebhookCheck,
 )
 from scadbuddy.payments.venmo import VenmoPageMissingError
 
@@ -116,6 +117,29 @@ async def disconnect_provider(provider: str, payments: PaymentsDep) -> Response:
             status.HTTP_409_CONFLICT, str(error), type_=PROBLEMS + "provider_has_open_requests"
         ) from None
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get(
+    "/providers/{provider}/webhook",
+    response_model=WebhookCheck,
+    summary="The webhook URL ScadBuddy expects, and the one the provider holds",
+    description=(
+        "#8676: `expected_url` is the storefront's origin (else the back office's) and"
+        " `/api/v1/payments/webhooks/<provider>`. For PayPal, `registered_url` is the URL"
+        " PayPal holds for the stored webhook id, read now; `matches` is false when they"
+        " differ, and `error` says why the provider's URL could not be read. 404"
+        " `provider_not_found` for a provider not offered or not connected."
+    ),
+)
+async def provider_webhook(
+    provider: str, payments: PaymentsDep, response: Response
+) -> WebhookCheck:
+    try:
+        found = await payments.service.webhook_check(provider)
+    except ProviderNotFoundError as error:
+        raise not_found(error) from None
+    response.headers["Cache-Control"] = "no-store"
+    return found
 
 
 @router.post(

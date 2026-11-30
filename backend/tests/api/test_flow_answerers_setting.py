@@ -81,3 +81,22 @@ def test_an_unknown_answerer_is_refused(client: TestClient, value: str) -> None:
 def test_too_many_answerers_are_refused(client: TestClient) -> None:
     ids = [f"token:6f1c3a52-6a43-4d2b-9a3e-{n:012x}" for n in range(101)]
     assert client.put(SETTINGS, json={"flow_answerers": ids}).status_code == 422
+
+
+def test_device_task_answers_defaults_on_and_can_be_turned_off(client: TestClient) -> None:
+    """#8574: whether a paired phone may answer its owner's flow questions. On until a
+    person turns it off; core reads the stored row (`devices/tasks.go`)."""
+    assert client.get(SETTINGS).json()["device_task_answers"] is True
+    put = client.put(SETTINGS, json={"device_task_answers": False})
+    assert put.status_code == 200 and put.json()["device_task_answers"] is False
+    assert client.get(SETTINGS).json()["device_task_answers"] is False
+    cleared = client.put(SETTINGS, json={"device_task_answers": None})
+    assert cleared.status_code == 200 and cleared.json()["device_task_answers"] is True
+
+
+def test_an_agent_does_not_turn_device_task_answers_on(client: TestClient) -> None:
+    client.put(SETTINGS, json={"device_task_answers": False})
+    refused = client.put(SETTINGS, json={"device_task_answers": True}, headers=AGENT)
+    assert refused.status_code == 403
+    assert refused.json()["type"].endswith("person_only")
+    assert client.get(SETTINGS).json()["device_task_answers"] is False

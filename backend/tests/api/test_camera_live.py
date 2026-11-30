@@ -115,7 +115,8 @@ def test_the_offer_reaches_the_edge_and_the_location_is_rewritten(
     assert response.status_code == 201, response.text
     assert response.content == ANSWER
     assert response.headers["content-type"] == "application/sdp"
-    assert response.headers["location"] == f"/api/v1/camera/live/{printer}/whep/{SESSION}"
+    # The session's URL names its edge pod, the only one here (#8713).
+    assert response.headers["location"] == f"/api/v1/camera/live/{printer}/whep/e0-{SESSION}"
     assert response.headers["etag"] == "*"
     assert response.headers["link"] == '<stun:stun.example:3478>; rel="ice-server"'
     assert "set-cookie" not in response.headers
@@ -207,12 +208,146 @@ def test_a_patch_of_another_type_is_refused(client: TestClient, edge: Edge, prin
     assert edge.requests == []
 
 
-@pytest.mark.parametrize("session", ["a" * 65, "a.b", "a_b"])
+@pytest.mark.parametrize("session", ["a" * 65, "a.b", "a_b", f"e1-{SESSION}", f"e0-{'a' * 65}"])
 def test_a_session_of_another_shape_never_reaches_the_edge(
     client: TestClient, edge: Edge, printer: str, session: str
 ) -> None:
     assert client.delete(f"/api/v1/camera/live/{printer}/whep/{session}").status_code == 404
     assert edge.requests == []
+
+
+# Several edge pods (#8713): one serves each printer.
+
+PODS = 3
+
+
+def _pod(index: int, port: int) -> str:
+    return f"http://scadbuddy-camera-edge-{index}.scadbuddy-camera-edge-pods:{port}"
+
+
+@pytest.fixture
+def pods(client: TestClient, edge: Edge) -> Edge:
+    _configure_edge(
+        client,
+        camera_edge_whep_url=",".join(_pod(n, 8889) for n in range(PODS)),
+        camera_edge_hls_url=",".join(_pod(n, 8888) for n in range(PODS)),
+    )
+    return edge
+
+
+def _host(request: httpx.Request) -> int:
+    return int(request.url.host.split(".")[0].rsplit("-", 1)[1])
+
+
+def _down_on(*down: int) -> Handler:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if _host(request) in down:
+            raise httpx.ConnectError("connection refused", request=request)
+        if request.method == "POST":
+            return httpx.Response(
+                201, content=ANSWER, headers={"Location": f"{request.url.path}/{SESSION}"}
+            )
+        return httpx.Response(200, content=b"#EXTM3U\n")
+
+    return answer
+
+
+def test_every_api_pod_orders_the_edges_alike() -> None:
+    printers = [str(uuid.uuid4()) for _ in range(300)]
+    for printer in printers:
+        order = camera_api.edge_order(printer, PODS)
+        assert sorted(order) == list(range(PODS))
+        assert camera_api.edge_order(printer, PODS) == order
+    firsts = [camera_api.edge_order(printer, PODS)[0] for printer in printers]
+    # Rendezvous hashing spreads the printers over the pods.
+    assert all(firsts.count(n) > 50 for n in range(PODS))
+    # A pod added moves only the printers it now serves first.
+    moved = [
+        p
+        for p in printers
+        if camera_api.edge_order(p, PODS + 1)[0] != PODS
+        and camera_api.edge_order(p, PODS + 1)[0] != camera_api.edge_order(p, PODS)[0]
+    ]
+    assert moved == []
+
+
+def test_one_printer_reaches_one_edge(client: TestClient, pods: Edge, printer: str) -> None:
+    pods.answer = _down_on()
+    first = camera_api.edge_order(printer, PODS)[0]
+    offer = client.post(
+        f"/api/v1/camera/live/{printer}/whep",
+        content=OFFER,
+        headers={"Content-Type": "application/sdp"},
+    )
+    assert offer.status_code == 201
+    location = offer.headers["location"]
+    assert location == f"/api/v1/camera/live/{printer}/whep/e{first}-{SESSION}"
+    for _ in range(5):
+        assert client.get(f"/api/v1/camera/live/{printer}/hls/index.m3u8").status_code == 200
+    assert client.delete(location).status_code == 200
+    assert {_host(request) for request in pods.requests} == {first}
+    assert pods.requests[-1].url.path == f"/{printer}/whep/{SESSION}"
+
+
+def test_a_lost_edge_moves_its_printer_to_the_next(
+    client: TestClient, pods: Edge, printer: str
+) -> None:
+    first, second, _ = camera_api.edge_order(printer, PODS)
+    pods.answer = _down_on(first)
+    offer = client.post(
+        f"/api/v1/camera/live/{printer}/whep",
+        content=OFFER,
+        headers={"Content-Type": "application/sdp"},
+    )
+    assert offer.status_code == 201
+    assert offer.headers["location"].endswith(f"/whep/e{second}-{SESSION}")
+    assert client.get(f"/api/v1/camera/live/{printer}/hls/index.m3u8").status_code == 200
+    assert [_host(request) for request in pods.requests] == [first, second, first, second]
+
+
+def test_a_session_stays_on_its_edge_after_a_failover(
+    client: TestClient, pods: Edge, printer: str
+) -> None:
+    _, second, _ = camera_api.edge_order(printer, PODS)
+    pods.answer = _down_on()
+    # The session was made on the second pod while the first was down; the first is back.
+    response = client.delete(f"/api/v1/camera/live/{printer}/whep/e{second}-{SESSION}")
+    assert response.status_code == 200
+    assert [_host(request) for request in pods.requests] == [second]
+    # Its pod gone, the session is gone too: no other pod is asked.
+    pods.requests.clear()
+    pods.answer = _down_on(second)
+    response = client.delete(f"/api/v1/camera/live/{printer}/whep/e{second}-{SESSION}")
+    assert response.status_code == 502
+    assert [_host(request) for request in pods.requests] == [second]
+
+
+def test_a_session_of_no_edge_never_reaches_one(
+    client: TestClient, pods: Edge, printer: str
+) -> None:
+    response = client.delete(f"/api/v1/camera/live/{printer}/whep/e{PODS}-{SESSION}")
+    assert response.status_code == 404
+    assert pods.requests == []
+
+
+def test_every_edge_down_is_a_502(client: TestClient, pods: Edge, printer: str) -> None:
+    pods.answer = _down_on(*range(PODS))
+    response = client.get(f"/api/v1/camera/live/{printer}/hls/index.m3u8")
+    assert response.status_code == 502
+    assert response.json()["type"].endswith("/camera-edge-unreachable")
+    assert sorted(_host(request) for request in pods.requests) == list(range(PODS))
+
+
+def test_an_edge_that_answers_badly_is_not_retried(
+    client: TestClient, pods: Edge, printer: str
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    pods.answer = answer
+    response = client.get(f"/api/v1/camera/live/{printer}/hls/index.m3u8")
+    assert response.status_code == 502
+    assert len(pods.requests) == 1
 
 
 # LL-HLS.

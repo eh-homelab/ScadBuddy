@@ -163,8 +163,24 @@ export function locationExists(id: string): boolean {
 /** #7169 — the spool types, archived ones too, for the inventory mock's `nextItemNumber`. */
 export const mockTypes = (): readonly { number: number }[] => state.types
 
+/** #8683 — the SB numbers a native print run waits for (`GET /spools?awaited=true`); none by default. */
+let awaitedNumbers: number[] = []
+
+export function setMockAwaitedSpools(numbers: number[]) {
+  awaitedNumbers = [...numbers]
+}
+
+/** #8841 — the tray colours a native print run waits for (`GET /awaited-trays`); none by default. */
+let awaitedTrays: S['AwaitedTray'][] = []
+
+export function setMockAwaitedTrays(trays: S['AwaitedTray'][]) {
+  awaitedTrays = trays.map((tray) => ({ ...tray }))
+}
+
 export function reset() {
   state = seed()
+  awaitedNumbers = []
+  awaitedTrays = []
   tdfpCreates.clear()
   tdfpNext = TDFP_FIRST_NEW
   colourSyncs = []
@@ -2330,6 +2346,14 @@ export const tagOf = (tagId: string): S['Tag'] | undefined => tagById(tagId)
 /** `catalog.find_by_key`: the id of the row whose name or alias has `name`'s key (a subtype's within `material`). */
 export const findByKey = (kind: Aliased, name: string, material: string | null = null) => keyHolder(kind, name, material, undefined, false)?.id ?? null
 
+/** `empty_weight.effective_on` (#7682): the spool's effective insert's empty weight; null with none or no such spool. */
+export function effectiveEmptyWeight(spool: string): number | null {
+  const row = state.spools.find((one) => one.id === spool)
+  if (!row) return null
+  const insert = state.catalogs['insert-types'].find((one) => one.id === view(row).effective?.insert_type_id)
+  return insert?.empty_weight_g ?? null
+}
+
 /**
  * #7143 — links a spool to a printer's tray, as `link_on` does: the spool moves to the tray's
  * place (made as the AMS tray places of `seed.ts` are, under the AMS unit's place when it has
@@ -2721,14 +2745,17 @@ export const handlers = [
   }),
 
   // -- spools --
+  http.get(`${BASE}/awaited-trays`, () => HttpResponse.json(awaitedTrays)),
   http.get(`${BASE}/spools`, ({ request }) => {
     const search = new URL(request.url).searchParams
     const needsType = search.get('needs_type')
     const awaitingHome = search.get('awaiting_home')
+    const awaited = search.get('awaited')
     return HttpResponse.json(
       listed(flag(request, 'include_archived'))
         .filter((row) => needsType === null || (needsType === 'true') === !row.type_id)
         .filter((row) => awaitingHome === null || (awaitingHome === 'true') === awaitsHome(row))
+        .filter((row) => awaited === null || (awaited === 'true') === awaitedNumbers.includes(row.number))
         .map(view),
     )
   }),
@@ -2926,15 +2953,17 @@ export const handlers = [
   // #7151 — `POST /filament/spools/bulk-archive` and `bulk-restore`: each spool's outcome, reported once.
   ...([true, false] as const).map((archived) =>
     http.post(`${BASE}/spools/${archived ? 'bulk-archive' : 'bulk-restore'}`, async ({ request }) => {
-      const raw = (await request.json()) as { spool_ids?: string[] }
-      const extra = extraKeys(raw, ['spool_ids'])
+      const raw = (await request.json()) as { spool_ids?: string[]; unplaced?: boolean }
+      const extra = extraKeys(raw, archived ? ['spool_ids'] : ['spool_ids', 'unplaced'])
       if (extra) return extra
       const ids = raw.spool_ids ?? []
       if (ids.length < 1 || ids.length > 500) return problem(422, 'spool_ids: List should have 1 to 500 items')
       const found = state.spools.filter((row) => ids.includes(row.id)).sort((a, b) => a.id.localeCompare(b.id))
+      const unplaced = !archived && raw.unplaced === true
       // #7167: a restore into a dry box another spool holds is 409 `box_full`, and none is changed.
       // The backend restores in id order, so a spool restored earlier in the same call is an occupant too.
-      if (!archived) {
+      // #8707: an `unplaced` restore first moves each spool it restores to no place, so no box refuses it.
+      if (!archived && !unplaced) {
         const claimed = new Map<string, string>()
         for (const row of found) {
           const taken = boxTaken(row)
@@ -2952,7 +2981,12 @@ export const handlers = [
           unchanged.push(row.id)
           continue
         }
-        setArchived(state.spools.indexOf(row), archived)
+        if (unplaced && row.location_id) {
+          // `move_on` to no place: the home stays.
+          state.spools[state.spools.indexOf(row)] = { ...row, location_id: null, home_asked_at: null, updated_at: now() }
+          addEvent(row.id, 'moved', { data: { from: row.location_id, to: null } })
+        }
+        setArchived(state.spools.findIndex((other) => other.id === row.id), archived)
         changed.push(row.id)
       }
       return HttpResponse.json({ changed, unchanged, not_found: [...new Set(ids)].filter((id) => !found.some((row) => row.id === id)) })

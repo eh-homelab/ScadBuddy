@@ -48,7 +48,7 @@ import jsonschema
 import regex
 from pydantic import BaseModel
 
-from scadbuddy.tasks.widgets import WIDGET_KEYS, widget_problems
+from scadbuddy.tasks.widgets import ATTACH_KEYS, WIDGET_KEYS, widget_problems
 
 MAX_SCHEMA_BYTES = 16_384
 MAX_INPUTS = 50
@@ -107,6 +107,15 @@ FORMATS: Final = ("email", "date", "date-time")
 #: Checks exactly `FORMATS`, with no optional dependency. jsonschema's shared checker has a
 #: format only where its package is installed, and the image has no rfc3339-validator.
 FORMAT_CHECKER: Final = jsonschema.FormatChecker(formats=("date",))
+#: The metaschema check's formats: Draft 2020-12's own, less `regex`, which compiles each
+#: `pattern` with `re` before our length rules run (#9045). `_pattern_problem` compiles it
+#: instead, after them.
+_META_FORMAT_CHECKER: Final = jsonschema.FormatChecker(formats=())
+_META_FORMAT_CHECKER.checkers = {
+    name: checker
+    for name, checker in jsonschema.Draft202012Validator.FORMAT_CHECKER.checkers.items()
+    if name != "regex"
+}
 MAX_EMAIL: Final = 254
 #: One `@`, a local part, and a domain of two labels or more, with no whitespace, control
 #: character or any of `,;<>()[]\"` (a mail header reads those). Linear: no part can
@@ -149,6 +158,7 @@ def schema_problems(
     reserved: Collection[str] = (),
     formats: bool = False,
     widgets: bool = False,
+    attach: bool = True,
     defaults: bool = True,
     retry_timeouts: bool = False,
 ) -> list[str]:
@@ -163,6 +173,8 @@ def schema_problems(
     ``formats``: a string may have a ``format`` of `FORMATS` (a prompt's, #7364).
     ``widgets``: a property may have an ``x-sb-widget``, with its ``expects`` and ``kind``
     (a prompt's task screen, `tasks/widgets.py`); a flow's inputs may not.
+    ``attach``: with ``widgets``, a photo or file field may also have `attach_to` and `role`
+    (#9003); false is the rule from before, which a replayed `prompt` call keeps.
     ``defaults``: false skips the check of each ``default``, which runs its pattern within
     the budget below; the structure is still checked.
     ``retry_timeouts``: raise `PatternsTimedOutError` when the only problem is a default whose
@@ -178,6 +190,7 @@ def schema_problems(
         reserved=reserved,
         formats=formats,
         widgets=widgets,
+        attach=attach,
         defaults=defaults,
         retry_timeouts=retry_timeouts,
     )
@@ -191,6 +204,7 @@ def _schema_problems(
     reserved: Collection[str],
     formats: bool,
     widgets: bool,
+    attach: bool,
     defaults: bool,
     retry_timeouts: bool,
 ) -> list[str]:
@@ -199,11 +213,13 @@ def _schema_problems(
     if len(json.dumps(schema).encode()) > MAX_SCHEMA_BYTES:
         return [f"the inputs schema is over {MAX_SCHEMA_BYTES // 1024} KiB"]
     try:
-        jsonschema.Draft202012Validator.check_schema(schema)
+        # With no `regex` format, so it compiles no pattern (#9045): an 8,000-character one
+        # took `re` to the recursion limit, where any finalizer the GC ran failed.
+        jsonschema.Draft202012Validator.check_schema(schema, format_checker=_META_FORMAT_CHECKER)
     except jsonschema.SchemaError as err:
         return [f"not a JSON Schema: {err.message}"]
     except (OverflowError, RecursionError):
-        # What `re` raises for `a{99999999999999}`, and for thousands of groups.
+        # A guard only: the metaschema check compiles no pattern.
         return ["not a JSON Schema: a pattern is too large, or it is nested too deeply"]
     # After the metaschema check, which runs no pattern: a busy pod must not spend the budget there.
     token = None
@@ -217,6 +233,7 @@ def _schema_problems(
             reserved=reserved,
             formats=formats,
             widgets=widgets,
+            attach=attach,
             defaults=defaults,
             retry_timeouts=retry_timeouts,
         )
@@ -233,6 +250,7 @@ def _properties_problems(
     reserved: Collection[str],
     formats: bool,
     widgets: bool,
+    attach: bool,
     defaults: bool,
     retry_timeouts: bool,
 ) -> list[str]:
@@ -259,6 +277,7 @@ def _properties_problems(
                     stored=stored,
                     formats=formats,
                     widgets=widgets,
+                    attach=attach,
                     defaults=defaults,
                     retry_timeouts=retry_timeouts,
                 )
@@ -269,6 +288,7 @@ def _properties_problems(
                     stored=stored,
                     formats=formats,
                     widgets=widgets,
+                    attach=attach,
                     defaults=defaults,
                     retry_timeouts=retry_timeouts,
                 )
@@ -307,6 +327,7 @@ def _object_problems(
     stored: bool,
     formats: bool,
     widgets: bool,
+    attach: bool,
     defaults: bool,
     retry_timeouts: bool,
 ) -> list[str]:
@@ -333,6 +354,7 @@ def _object_problems(
                 stored=stored,
                 formats=formats,
                 widgets=widgets,
+                attach=attach,
                 defaults=defaults,
                 retry_timeouts=retry_timeouts,
             )
@@ -360,6 +382,7 @@ def _property_problems(
     stored: bool = False,
     formats: bool = False,
     widgets: bool = False,
+    attach: bool = True,
     defaults: bool = True,
     retry_timeouts: bool = False,
 ) -> list[str]:
@@ -375,12 +398,12 @@ def _property_problems(
     extra = {"format"} if formats and kind == "string" else set()
     allowed = _DESCRIBED | {"default"} | _OWN[kind] | extra
     if widgets:
-        allowed |= WIDGET_KEYS
+        allowed |= WIDGET_KEYS | (ATTACH_KEYS if attach else frozenset())
     problems = [f"{key!r} is not supported for {kind}" for key in prop if key not in allowed]
     if extra:
         problems += _format_problems(prop, "")
     if widgets:
-        problems += widget_problems(prop, kind)
+        problems += widget_problems(prop, kind, attach=attach)
     if kind == "array":
         items = prop.get("items")
         if not isinstance(items, dict) or items.get("type") not in tuple(SCALARS):
@@ -399,14 +422,8 @@ def _property_problems(
         # Schema ignores it there.
         if "pattern" not in where or where.get("type") != "string":
             continue
-        if len(str(where["pattern"])) > MAX_PATTERN:
-            # Every check runs it: a pasted one is bounded.
-            problems.append(f"a pattern is at most {MAX_PATTERN} characters")
-        elif _pattern_size(str(where["pattern"])) > MAX_PATTERN_SIZE:
-            # A short one with a large count (`a{4294967294}`) still takes long to compile.
-            problems.append(
-                f"a pattern repeats at most {MAX_PATTERN_SIZE} times, nested counts multiplied"
-            )
+        if (found := _pattern_problem(where["pattern"])) is not None:
+            problems.append(found)
         # And so is what it runs against: a short backtracking pattern on a long value is
         # still slow (#2661).
         length = where.get("maxLength")
@@ -430,14 +447,29 @@ def _property_problems(
     return problems
 
 
-def _pattern_size(pattern: str) -> int:
-    """How many items ``pattern`` holds once each counted repeat is multiplied out (an
-    open-ended one by its minimum), parsed as `re` reads it, without compiling it (#7394).
-    One `re` does not parse is sized 0: the metaschema's `regex` format refuses it."""
+def _pattern_problem(pattern: str) -> str | None:
+    """What is wrong with a string's ``pattern``, or None. The length rule and the size rule
+    run before `re` parses or compiles it, so `re` never takes a long pattern (#9045).
+    Registration compiles a schema's pattern with `re` here, after the length and size rules.
+    The metaschema check has no `regex` format. The subset refuses `patternProperties` and
+    `propertyNames` as not supported, and `format: regex` as not allowed."""
+    if len(pattern) > MAX_PATTERN:
+        # Every check runs it: a pasted one is bounded.
+        return f"a pattern is at most {MAX_PATTERN} characters"
     try:
-        return _size(re_parser.parse(pattern))
-    except (re.error, RecursionError, OverflowError):
-        return 0
+        # Parsed as `re` reads it, not compiled: each counted repeat multiplied out (an
+        # open-ended one by its minimum, #7394).
+        size = _size(re_parser.parse(pattern))
+        if size <= MAX_PATTERN_SIZE:
+            # A pattern `re` parses can still fail to compile (`(?<=a+)`).
+            re.compile(pattern)
+    except (re.error, RecursionError, OverflowError) as err:
+        # `a{99999999999999}` is an OverflowError.
+        return f"a pattern does not compile: {err}"
+    if size > MAX_PATTERN_SIZE:
+        # A short one with a large count (`a{4294967294}`) still takes long to compile.
+        return f"a pattern repeats at most {MAX_PATTERN_SIZE} times, nested counts multiplied"
+    return None
 
 
 def _size(part: object) -> int:
@@ -461,9 +493,9 @@ def _pattern(
     """jsonschema's `pattern`, run with a deadline: past PATTERN_TIMEOUT_S the value is
     refused rather than left to backtrack on the API's event loop (#2661).
 
-    A pattern runs on `regex` (VERSION0), but registration checks it with the metaschema's
-    `regex` format, which compiles it with `re`: so the dialect is what both accept, and a
-    pattern only `regex` takes (`\\p{L}`) is refused when the schema is checked (#3416)."""
+    A pattern runs on `regex` (VERSION0), but registration compiles it with `re`
+    (`_pattern_problem`): so the dialect is what both accept, and a pattern only `regex`
+    takes (`\\p{L}`) is refused when the schema is checked (#3416)."""
     if not validator.is_type(instance, "string"):
         return
     timeout = PATTERN_TIMEOUT_S

@@ -590,6 +590,31 @@ export const inventoryTools = [
       answer(await wrote(backend.POST('/api/v1/inventory/items/{item_id}/units', { params: { path: { item_id } }, body, ...keyed(callKey, 'receive') }), `receive units of item ${item_id}`)),
   }),
   defineTool({
+    name: 'inventory_term_receive',
+    label: 'Receive a service term',
+    description:
+      'One instance of a term service (a warranty, a service plan): a unit in stock from `starts_at` (ISO 8601 with a ' +
+      "time zone) to the item's `term_months` later, at `cost_minor` in minor units of the shop currency (unknown when " +
+      'absent). Each `covers` entry, `unit:<id>` or `item:<id>`, gets a `covers` relation from the new unit; another ' +
+      'kind is 422 `relation_target_refused`, and nothing is written. Only for an item whose receive step is ' +
+      '`receive.service_term` (409 `wrong_counting` otherwise; 409 `step_incomplete` when the item sets no ' +
+      '`term_months`). Writes ScadBuddy only.' +
+      INVENTORY_UI_PATH_NOTE,
+    input: z.object({
+      item_id: itemId,
+      starts_at: z.string().datetime({ offset: true }),
+      cost_minor: decimal.optional(),
+      covers: z.array(entityRef).max(100).optional(),
+      name: text(200).optional(),
+    }),
+    risk: 'write',
+    source: SOURCE,
+    routes: ['POST /api/v1/inventory/items/{item_id}/terms'],
+    summarize: ({ item_id }) => `Receive a service term of inventory item ${item_id}`,
+    handler: async ({ item_id, ...body }, { backend, callKey }) =>
+      answer(await wrote(backend.POST('/api/v1/inventory/items/{item_id}/terms', { params: { path: { item_id } }, body, ...keyed(callKey, 'receive_term') }), `receive a term of item ${item_id}`)),
+  }),
+  defineTool({
     name: 'inventory_unit_update',
     label: 'Edit a unit',
     description:

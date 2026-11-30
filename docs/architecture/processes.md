@@ -122,6 +122,12 @@ flowchart LR
   `filament_preset_mirror_again` or `filament_resolve_unknown_tray`. Without the address no
   worker starts, the reads serve, and each write answers 503 `writes_not_configured` (plan
   ruling P22).
+- **Devices worker (#8251).** With `SCADBUDDY_TEMPORAL_ADDRESS` set and the area `devices`
+  named, core also runs an unversioned Temporal worker on the task queue `devices`
+  (`SCADBUDDY_TEMPORAL_TASK_QUEUE_DEVICES`; `tools/go/core/internal/devices/retention.go`). It
+  runs the workflow `DeviceRetention` and its activity `devices.sweep_retention`, which the
+  Schedule `scadbuddy-device-retention-<queue>` starts every hour; core makes or updates that
+  Schedule at each start. Without the address the retention does not run, and core logs that.
 - **History subscriber.** `internal/history` writes the property and parameter history from
   the event stream (row `history` of `event_subscribers`). A payload it cannot store stops
   its cursor; the row's `stopped_seq` names that event, and the API's scrape exports it as
@@ -137,8 +143,8 @@ flowchart LR
   `SCADBUDDY_DATABASE_URL` (`scadbuddy/worker.py:1091-1094`) and refuses the `local` store
   (`scadbuddy/worker.py:222-256`). The S3 keys come from its
   CRUD settings route, which answers no Bambuddy key (#7882) (`scadbuddy/api/crud_render.py:199-220`).
-- **Zone.** Runs template Python and openscad; holds a 15-minute `crud.render` credential
-  and the store keys. See trust-boundaries, "Where untrusted code runs".
+- **Zone.** Runs template Python and openscad; holds a 15-minute credential (`crud.render`,
+  and `crud.blobs` for its uploads through core since #8584) and the store keys. See trust-boundaries, "Where untrusted code runs".
 
 ## Print worker
 
@@ -189,7 +195,7 @@ Fetches a new spool type's slicer presets per printer model and nozzle from
 ["Profile-fetch worker"](../../README.md#profile-fetch-worker-6625).
 
 - **Worker.** `python -m scadbuddy.profile_fetch` (`scadbuddy/profile_fetch/__main__.py:32`)
-  polls `profile-fetch` with the `ProfileFetch`, `TdfpSearch` and `TdfpCreate` workflows, one activity at a time, and `profile-fetch-search` for a search's activity alone, in a slot of its own (#7062, `scadbuddy/profile_fetch/worker.py:74-109`).
+  polls `profile-fetch` with the `ProfileFetch`, `TdfpSearch` and `TdfpCreate` workflows, one activity at a time, and `profile-fetch-search` for a search's activity alone, in a slot of its own (#7062, `scadbuddy/profile_fetch/worker.py` `temporal_workers`).
   It reads the API URL, a service proof and Temporal's address, reaches the API only as
   CRUD caller `profile-fetch` (area `runs`, `scadbuddy/api/crud_areas.py:250`), and calls the
   browser service over HTTP. It refuses a database secret, the KEK and the site login
@@ -198,6 +204,11 @@ Fetches a new spool type's slicer presets per printer model and nozzle from
   (`scadbuddy/profile_fetch/browser.py:364`) runs Chromium on the site and holds only the
   site login (`SCADBUDDY_TDFP_EMAIL`, `SCADBUDDY_TDFP_PASSWORD`). It refuses a service proof
   and a Temporal or API address (`scadbuddy/profile_fetch/settings.py:38`, `:96-102`).
+- **Replicas (#8712).** Several of each (the count is in eh-homelab/clusters). Each browser pod signs in on its own and runs one
+  step at a time; the Service sends each call to any of them, since every step opens its own
+  page (`scadbuddy/profile_fetch/site.py` `_signed_in`). No worker sends `DELETE /session`;
+  a browser pod closes its own browser after a step that fails `browser` or `timeout`
+  (`scadbuddy/profile_fetch/browser.py` `_on_site`).
 - **Image.** `scadbuddy-profile-fetch`, Dockerfile stage `profile-fetch` (`Dockerfile:654`).
 
 ## Camera relay and recorders
@@ -213,10 +224,12 @@ its image: MediaMTX and the controller. They share the pod's network (the contro
   (`scadbuddy/api/crud_camera_relay.py`), and gives MediaMTX one RTSPS pull per printer
   through the control API. MediaMTX serves the streams to the recorders and the edge on 8554
   with one read user.
-- **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), one pod, CRUD
+- **Edge.** `python -m scadbuddy.camera.edge` (`scadbuddy/camera/edge.py`), several pods (a
+  StatefulSet of three in eh-homelab/clusters, #8713), CRUD
   caller `camera` (ServiceAccount `scadbuddy-camera-edge`). Its MediaMTX pulls each recorded
   printer from the relay on demand and serves WebRTC (8889) and LL-HLS (8888) to the API's
-  proxy (`scadbuddy/api/camera.py`) behind its own read user. The controller sets
+  proxy (`scadbuddy/api/camera.py`) behind its own read user. The proxy sends each printer to
+  one pod (`edge_order`), and each pod has its own WebRTC address. The controller sets
   `scadbuddy_camera_viewers`. It holds no bucket key and no access code.
 - **Recorders.** `python -m scadbuddy.camera.recorder` (`scadbuddy/camera/recorder.py`), two
   pods. Each MediaMTX reads every stream from the relay and writes fMP4 segments to a shared
@@ -276,8 +289,10 @@ The agent fleet chat (spec
 [`2026-11-25-agent-fleet-messaging-design.md`](../superpowers/specs/2026-11-25-agent-fleet-messaging-design.md),
 feature page [agent-fleet-chat.md](../features/agent-fleet-chat.md)): an MCP server that
 lets Claude Code sessions send direct messages and channel posts to each other. The Go
-binary `scadbuddy-fleet` (`tools/go/fleet/main.go`, uid 10003) serves `/mcp` and
-`GET /healthz` on 8080. It holds no database secret and no KEK. It reaches the fleet's
+binary `scadbuddy-fleet` (`tools/go/fleet/main.go`, uid 10003) serves `/mcp`,
+`GET /api/sessions` (the session registry's view, no secret; #7991), `GET /api/rotations`
+(the login rotations and their checks, no secret; #8693) and `GET /healthz` on
+8080. It holds no database secret and no KEK. It reaches the fleet's
 tables only through core's CRUD routes under `/api/v1/internal/crud/fleet/`
 (`tools/go/core/internal/fleet`; core serves them when `SCADBUDDY_CORE_AREAS` names
 `fleet`) with the `crud.fleet` credential of caller `fleet`. It exchanges its proof for that
@@ -289,7 +304,7 @@ credential at `POST /api/v1/auth/service-token` (a projected token of the Servic
 forwards: the `fleet.*` events of the event log, with `Last-Event-ID` replay) to tell
 subscribed inboxes of new messages. Its other settings are `FLEETCHAT_LISTEN`,
 `FLEETCHAT_CORE_URL`, `FLEETCHAT_MAX_TEXT`, `FLEETCHAT_PAGE_SIZE`,
-`FLEETCHAT_MAX_PAGE_SIZE`, `FLEETCHAT_SESSION_TIMEOUT` and the "ScadBuddy Fleet" GitHub
+`FLEETCHAT_MAX_PAGE_SIZE` and the "ScadBuddy Fleet" GitHub
 App's `FLEETCHAT_GITHUB_APP_ID`, `FLEETCHAT_GITHUB_INSTALLATION_ID`,
 `FLEETCHAT_GITHUB_APP_KEY_FILE` and `FLEETCHAT_GITHUB_WEBHOOK_SECRET_FILE`
 ([`tools/go/fleet/README.md`](../../tools/go/fleet/README.md)). With the webhook secret file
@@ -308,7 +323,8 @@ admit ScadBuddy's pods, the LAN's Gateway and, for `/github/webhook`, the SSO ho
 
 Core's area `unknown-trays` (`tools/go/core/internal/unknowntrays`; core serves it when
 `SCADBUDDY_CORE_AREAS` names it) has these routes. `GET /api/v1/filament/unknown-trays` lists the
-trays that a printer reports as loaded and no spool holds, with ranked candidates,
+trays that a printer reports as loaded and no spool holds, with ranked candidates and
+`tag_read` (the report gave the tray a tag UID or tray UUID and a material, #8758, #8818),
 `POST …/{id}/resolve` links a spool to one, and `POST …/{id}/dismiss` deletes a row. All three
 are public routes behind the person-auth gate
 (`internal/auth`). The print worker's block read is `GET

@@ -866,6 +866,8 @@ export function mockRemembered() {
     model_print_options: structuredClone(state.printOptions.models ?? {}),
     project_print_targets: structuredClone(state.projectTargets),
     model_projects: structuredClone(state.modelProjects),
+    // #8704 — the spool picker's choice lives in the settings row; none when it is forgotten.
+    spool_picker: structuredClone(state.settings.spool_picker ?? null),
   }
 }
 
@@ -894,6 +896,7 @@ export function forgetMockRemembered(): void {
   state.printOptions.global_options = {}
   state.printOptions.printers = {}
   state.printOptions.models = {}
+  state.settings.spool_picker = null
 }
 
 /**

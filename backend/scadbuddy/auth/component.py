@@ -21,6 +21,7 @@ from starlette.requests import HTTPConnection
 from scadbuddy.api.components import component_dep
 from scadbuddy.auth import delegation
 from scadbuddy.auth.config import LoginConfig, LoginConfigStore
+from scadbuddy.auth.device_assertion import device_assertion_key
 from scadbuddy.auth.exchange import (
     BootstrapVerifier,
     ExchangeProof,
@@ -71,6 +72,7 @@ class AuthComponent:
         self._credentials = ServiceCredentialStore(self._pool)
         self._tokens = PersonalTokenStore(self._pool)
         self._run_key: tuple[str, bytes] | None = None
+        self._device_key: tuple[str, bytes] | None = None
         # #5494 (spec 2026-11-05 §6.2, §7.2): the proofs the service-token exchange
         # accepts, by proof. TokenReview only in a cluster with the namespace set; the
         # bootstrap secrets only with their directory set (a bad one stops the start).
@@ -152,6 +154,18 @@ class AuthComponent:
         if cached is None or cached[0] != kek.id:
             cached = (kek.id, run_token_key(kek))
             self._run_key = cached
+        return cached[1]
+
+    def device_assertion_key(self) -> bytes | None:
+        """The key core MACs a device's answer assertion under
+        (`auth/device_assertion.py`, #8574), derived once per KEK; None without one."""
+        kek = self.kek
+        if kek is None:
+            return None
+        cached = self._device_key
+        if cached is None or cached[0] != kek.id:
+            cached = (kek.id, device_assertion_key(kek))
+            self._device_key = cached
         return cached[1]
 
     def close(self) -> None:
