@@ -134,6 +134,25 @@ describe('useSpoolPickerChoice (#8704)', () => {
     expect(result.current.style).toBe('palette')
   })
 
+  it('keeps the choice local when the write fails', async () => {
+    const put = gate()
+    server.use(
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: null })),
+      http.put(URL, async () => {
+        put.open()
+        return HttpResponse.json({ title: 'down' }, { status: 500 })
+      }),
+    )
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    act(() => result.current.setStyle('tiles'))
+    await act(async () => {
+      await put.opened
+    })
+    // The PUT answered 500; the choice stays on screen.
+    expect(result.current.style).toBe('tiles')
+  })
+
   it('shares one value and one read between two hooks', async () => {
     let reads = 0
     server.use(

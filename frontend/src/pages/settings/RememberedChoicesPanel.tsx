@@ -58,6 +58,10 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   return parts.join(' · ') || 'Choices remembered'
 }
 
+function spoolPickerWayLabel(way: 'pick' | 'scan'): string {
+  return way === 'pick' ? 'pick by hand' : 'scan'
+}
+
 function describeOptions(options: PrintOptions): string {
   return (
     Object.entries(options)
@@ -234,7 +238,7 @@ export function RememberedChoicesPanel({
         key: 'spool-picker',
         kind: 'Spool picker',
         subject: 'Every spool picker',
-        value: picker.remember === false ? 'Not remembered' : picker.way ? `${style}, ${picker.way === 'pick' ? 'pick by hand' : 'scan'}` : style,
+        value: picker.remember === false ? 'Not remembered' : picker.way ? `${style}, ${spoolPickerWayLabel(picker.way)}` : style,
         forget: () => api.putSettings({ spool_picker: null }),
       })
     }
