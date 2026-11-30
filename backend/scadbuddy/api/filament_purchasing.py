@@ -29,18 +29,22 @@ from pydantic import BaseModel
 
 from scadbuddy.api import media as media_api
 from scadbuddy.api.attachment_serving import INERT, NOSNIFF
-from scadbuddy.api.deps import PathsDep, StateDep
-from scadbuddy.api.filament import nudge_after_write
+from scadbuddy.api.deps import AppState, PathsDep, StateDep
+from scadbuddy.api.filament import actor, nudge_after_write
 from scadbuddy.api.inventory import IdempotencyKey, write_codes
+from scadbuddy.auth.component import CallerDep
+from scadbuddy.auth.models import Caller
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.filament import purchasing_projection as proj
 from scadbuddy.filament.colour_codes import ColourCode, ColourTableMissingError, colour_codes
 from scadbuddy.filament.component import FilamentDep
+from scadbuddy.filament.profile_fetch import start_profile_fetches
 from scadbuddy.filament.shopping import ShoppingRefError
 from scadbuddy.inventory.component import InventoryComponent, InventoryDep
 from scadbuddy.inventory.core_client import Done, operation_key
 from scadbuddy.inventory.problems import problem
+from scadbuddy.inventory.purchasing_models import InvoiceConfirmed
 from scadbuddy.operations.store import OperationAccepted
 from scadbuddy.orders import attachments
 from scadbuddy.orders.actor import current_actor
@@ -653,6 +657,81 @@ async def delete_invoice(
         params={"invoice_id": str(invoice_id)},
     )
     return _none(done)
+
+
+#: The confirm's refusals, each a 409 with nothing written (Go's `store/confirm.go`).
+CONFIRM_REFUSALS = (
+    409,
+    "`invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency`, "
+    "`invoice_not_reconciled` (with `difference`) or `invoice_line_refused`; a refusal of "
+    "one line's step keeps its own code, and its message names the line",
+)
+
+
+async def confirm_with_go(
+    state: AppState,
+    inventory: InventoryComponent,
+    caller: Caller,
+    invoice_id: UUID,
+    idempotency_key: str | None,
+) -> Done | JSONResponse:
+    """Go's `inventory.InvoiceConfirm`, then a profile fetch for each spool type it made,
+    after Go's commit (a fetch that cannot start never fails the confirm, Decision 12). A
+    refusal of one line's step is a 409, as every confirm refusal is, keeping Go's code."""
+    try:
+        done = await _go(
+            inventory,
+            "InvoiceConfirm",
+            key=idempotency_key,
+            subject=f"invoice:{invoice_id}",
+            params={"invoice_id": str(invoice_id)},
+        )
+    except ApiError as refused:
+        if refused.status == status.HTTP_422_UNPROCESSABLE_CONTENT and "position" in (
+            refused.extensions
+        ):
+            refused.status = status.HTTP_409_CONFLICT
+            refused.title = "Conflict"
+        raise
+    if isinstance(done, Done):
+        made = InvoiceConfirmed.model_validate(done.body).new_type_ids
+        await start_profile_fetches(state, made, actor=actor(caller))
+    return done
+
+
+@router.post(
+    "/invoices/{invoice_id}/confirm",
+    response_model=pm.InvoiceDetail,
+    summary="Confirm an invoice",
+    description=(
+        "Turns a draft into spools in one transaction: new spool types for lines that propose "
+        "one, supplier products by SKU, each line's `quantity` spools (or fewer new ones when "
+        "the line fills the spools in `update_spool_ids`) with a `cost_per_kg` from the line's "
+        "allocated cost, and one price point per line. A filled spool that has its own cost and "
+        "no invoice line takes the line's cost instead, with one `edited` event by the caller "
+        "that records the old and new `cost_per_kg`. An archived spool takes its cost and "
+        "invoice line only, and stays archived. A spool on another invoice line or of another "
+        "type is refused. Confirming a confirmed invoice answers "
+        "200 with it and makes nothing more. 404 for no such invoice. 409, with nothing "
+        "written, for an invoice with no lines, one of an archived supplier, one not in the "
+        "shop's currency, one whose total is more than 0.05 from its lines plus shipping, or a "
+        "line that cannot be confirmed (the message names the line). After the commit it "
+        "starts a 3DFP preset fetch for each new type that has a `tdfp_id` (`POST "
+        "/filament/types/{type_id}/profile-fetch`); a fetch that cannot start never "
+        "fails the confirm."
+    ),
+    responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
+)
+async def confirm_invoice(
+    state: StateDep,
+    filament: FilamentDep,
+    inventory: InventoryDep,
+    caller: CallerDep,
+    invoice_id: UUID,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await confirm_with_go(state, inventory, caller, invoice_id, idempotency_key)
+    return await _shown_detail(filament, done)
 
 
 # -- an invoice's file ------------------------------------------------------------------

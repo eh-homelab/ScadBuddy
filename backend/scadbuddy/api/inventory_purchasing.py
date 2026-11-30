@@ -1,6 +1,6 @@
 """`/api/v1/inventory` purchasing for every item (#9006, K3 layer 5, design §6.1): the
 suppliers and their stats and price sheets, an item's price history, a price point's
-delete, and invoices in the one line model, with their candidates and file. The offers are
+delete, and invoices in the one line model, with their candidates, confirm and file. The offers are
 in `api/inventory.py`.
 
 scadbuddy-core owns the tables: each route parses its request, then reads Go's CRUD route
@@ -22,14 +22,21 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from scadbuddy.api.deps import PathsDep, StateDep
 from scadbuddy.api.filament import nudge_after_write
-from scadbuddy.api.filament_purchasing import keep_invoice_file, serve_invoice_file
+from scadbuddy.api.filament_purchasing import (
+    CONFIRM_REFUSALS,
+    confirm_with_go,
+    keep_invoice_file,
+    serve_invoice_file,
+)
 from scadbuddy.api.inventory import _UNAVAILABLE, IdempotencyKey, codes, forward, write_codes
+from scadbuddy.auth.component import CallerDep
 from scadbuddy.filament import purchasing_models as pm
 from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.inventory.models import OfferPricePoint
 from scadbuddy.inventory.purchasing_models import (
     CandidateList,
     InventoryInvoice,
+    InvoiceConfirmed,
     InvoiceInput,
     InvoiceLines,
     InvoiceList,
@@ -378,6 +385,36 @@ async def inventory_invoice_candidates(invoice_id: UUID, inventory: InventoryDep
     return CandidateList.model_validate(
         await inventory.core.read(f"/invoices/{invoice_id}/candidates")
     )
+
+
+@router.post(
+    "/invoices/{invoice_id}/confirm",
+    response_model=InvoiceConfirmed,
+    summary="Confirm an invoice",
+    description=(
+        "Receives a draft's stock in one transaction. A stock line makes its item (a "
+        "`proposed_item`, and its offer at the invoice's supplier) and receives its units or "
+        "lot, or adopts the stock in `adopt_ids`, at the line's unit cost; an expense or "
+        "asset line receives nothing. Each line with an offer gets an invoice price point. "
+        "Confirming a confirmed invoice answers 200 with it and makes nothing more. "
+        "`new_type_ids` are the spool types the confirm made; a 3DFP preset fetch starts "
+        "for each one with a `tdfp_id` after the commit, and a fetch that cannot start never "
+        "fails the confirm."
+    ),
+    responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
+)
+async def confirm_inventory_invoice(
+    invoice_id: UUID,
+    state: StateDep,
+    inventory: InventoryDep,
+    caller: CallerDep,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await confirm_with_go(state, inventory, caller, invoice_id, idempotency_key)
+    if isinstance(done, JSONResponse):
+        return done
+    shown = InvoiceConfirmed.model_validate(done.body).model_dump(mode="json")
+    return JSONResponse(shown, status_code=done.status)
 
 
 @router.post(

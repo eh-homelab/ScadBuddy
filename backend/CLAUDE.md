@@ -1139,42 +1139,36 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   labels are catalog names, 20 values at most, the rest `other`, null `none`, so a rename starts
   a new series). Routes: `GET /filament/spools/{id}/history`, `/filament/forecast`,
   `/filament/metrics`, `/filament/metrics/purchasing` and `/filament/metrics/material-numbers` (#7152, by type code, case folded; ranges over 1096 days are a 422); `GET /filament/cost-per-kg` (#7152, `filament/cost_calc.py`) is the cost calculator, a read in the shop's currency.
-  Purchasing (#6266, spec §5.8; plan `docs/superpowers/plans/2026-11-17-filament-suppliers.md`,
-  which holds the decisions): `suppliers.py` (`SuppliersStore`: suppliers, products by
-  `upper(sku)`, price points; a price point is the price of one pack, tax in, shipping out, and
-  `price_per_kg` is derived on read; stats and `type_prices` keep archived suppliers, marked),
-  `invoices.py` (`InvoiceStore`: drafts, their lines, the file blob, and `confirm`, one
-  transaction under `FOR UPDATE`, idempotent by state: it makes or fills the spools, the types
-  and products a line names, and the price points; a confirmed invoice is frozen but for its
-  note and file), `invoice_money.py` (tax, shipping and cost per kg, largest-remainder at four
-  places; `RECONCILE_TOLERANCE` 0.05; tax on a zero subtotal is `InvoiceMathError`, a 422) and
-  `shopping.py` (`ShoppingStore`; `type_id` is optional and the text identity stays; #6868: an empty
-  spool adds its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's
-  transaction on the move from above 0 g to 0 or an `archived` event, once per type while an item
-  is `pending`, with `empty_spool_id` and a note naming the spool; the stored-only setting
-  `filament_shopping_auto_add_empty`, on by default, read there with SQL; a savepoint, never
-  failing the write; plan Decisions 18-30). Every
-  store sets `updated_at` itself. Routes: `api/filament_purchasing.py`; a repeated
-  `import_run_id` returns the invoice (200), a number that collides is a 409 whose body has
-  `existing_invoice_id`, and confirm refuses (409) a foreign currency, a difference over the
-  tolerance, an archived named product, a line with no SKU and a description over 128
-  characters, an invoice with no lines and an invoice whose supplier is archived. Confirm turns
-  only a client conflict into a 409 naming the line; any other error is a 500. A draft write
-  (create, PATCH, PUT lines) answers 422 for an archived supplier, for a line with more
-  `update_spool_ids` than its `quantity` or a total past `numeric(12,4)`, and for a database
-  `CheckViolation` or `DataError` (`_LINE_BOUNDS`); `Quantity` is at most 1,000. Confirm locks
-  every line's spools in one sorted query before it writes, so two confirms cannot deadlock. The agent's tools are
-  `agent/src/tools/filamentPurchasing.ts` (an invoice edit is a PATCH then a PUT, not atomic).
+  Purchasing (#6266, spec §5.8; plan `docs/superpowers/plans/2026-11-17-filament-suppliers.md`;
+  #9006 K3, plan `docs/superpowers/plans/2026-11-29-inventory-k3-purchasing-go.md`): scadbuddy-core
+  owns the suppliers, offers, price points, invoices, their lines and links
+  (`tools/go/core/internal/inventory`), and `tests/test_no_python_stock_writes.py` keeps Python's
+  SQL off them. The routes forward to Go: `api/filament_purchasing.py` keeps the `/filament`
+  contract through `filament/purchasing_projection.py` (a product is a filament item's offer, a
+  line's `type_id` its item, `update_spool_ids` the spools of its `adopt_ids`, `spool_ids` the
+  spools of what it `made`; money as 4-place strings), and `api/inventory_purchasing.py` serves
+  `/inventory/suppliers`, `/inventory/invoices` and the prices for every item
+  (`inventory/purchasing_models.py`). A write takes an `Idempotency-Key`; one request's second
+  write keys itself apart (`_scoped`). The invoice file stays this process's blob
+  (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
+  …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
+  API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`), and every
+  refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
+  largest-remainder at four places) is read by the spool page and the metrics, and
+  `shopping.py` (`ShoppingStore`, the table `shopping_items`, Python's still; an item names its
+  type's `item_id`; #6868: an empty spool adds its type, `add_for_empty_on`, called by
+  `ledger.record` in the emptying write's transaction, once per type while an item is
+  `pending`; the stored-only setting `filament_shopping_auto_add_empty`, on by default; plan
+  Decisions 18-30). `metrics/purchasing` and `cost-per-kg` read the renamed tables, filament
+  offers only. The agent's tools are `agent/src/tools/filamentPurchasing.ts` (an invoice edit is
+  a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
   `colour_codes.py` (`ColourCodes`, Bambu Studio's `filaments_color_codes.json` read from
   `slicer_profiles_dir`/`BBL/filament/`, cached per process; `GET /filament/bambu-colour-codes?code=`
-  answers 404 for an unknown code and 503 for a missing table), `InvoiceStore.candidates` (`GET
-  /filament/invoices/{id}/candidates`: per line, the spools (archived ones too, marked `archived`)
-  whose own `cost_per_kg` is NULL and which have no invoice line, and the costed ones, matched by
-  effective material and RGBA; confirm may fill an archived spool, which takes its cost and invoice
-  line only and stays archived, #6707), and
-  `InvoicePatch.import_run_id` with the conditional `if_import_run_id` (one UPDATE under the invoice's
-  row lock, so two starts cannot both claim it). An empty PATCH `{}` returns the invoice unchanged.
+  answers 404 for an unknown code and 503 for a missing table), the candidates (`GET
+  /filament/invoices/{id}/candidates`, Go's: per line, the spools of its material and colour that
+  no invoice line received, uncosted and costed), and `InvoicePatch.import_run_id` with the
+  conditional `if_import_run_id`.
   The agent's session blobs accept `application/pdf` (6 MiB, migration
   `20261118T0811Z_session_blobs_pdf.sql`) and store it (`crud_agent_blobs.py` stores and checks the bytes only; the attachment header is set by the agent's sessions route).
 - Unknown spools (#7143, spec `docs/superpowers/specs/2026-11-23-unknown-spool-flow-design.md`):
@@ -2000,8 +1994,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `GET /inventory/operations/{id}`), `activity.py` (the Activities
   tab's `inventory.<Name>` kinds), `kinds.py` (`merged_schema`, `item_schema` and
   `keys_in_use` of the `item_kinds` tree; Go writes the kinds and items now),
-  `offers.py` (`OfferStore`: `supplier_offers` and
-  `offer_price_points`), `stock.py` (reads only since #6949 K1 Task 16: `estimate_unit_cost`, and
+  `purchasing_models.py` (the generic purchasing contract, #9006 K3; Go writes the offers and
+  price points), `stock.py` (reads only since #6949 K1 Task 16: `estimate_unit_cost`, and
   `parts_moved`, the one reader of job cost's parts figure; Go writes every stock row, and
   `tests/test_no_python_stock_writes.py` keeps it so; phase 2's writes live on as the tests' stand-in
   for Go, `tests/support/python_stock.py`), `problems.py` (the 4xx problems, `refused`) and

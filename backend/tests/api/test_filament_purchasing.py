@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -488,6 +488,164 @@ def test_candidates_are_the_spools_go_finds(client: TestClient, go: Go) -> None:
     assert [s["id"] for s in row["costed"]] == [costed["id"]]
     assert row["uncosted"][0]["number"] == new["number"]
     assert row["uncosted"][0]["rgba"] == "#FFFFFFFF"
+
+
+# -- confirming an invoice ----------------------------------------------------------------
+
+
+def _fetches(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
+    """The profile fetches the confirm starts, by their type ids."""
+    started: list[list[Any]] = []
+
+    async def start(state: Any, type_ids: Any, *, actor: str) -> None:
+        started.append(list(type_ids))
+
+    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_profile_fetches", start)
+    return started
+
+
+def test_a_confirm_is_gos_and_starts_the_new_types_fetches(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    new_type = str(uuid4())
+    go.temporal.answers.append(done(200, made | {"new_type_ids": [new_type]}))
+
+    confirmed = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=press())
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert (go.start.name, go.start.arg["params"]) == (
+        "inventory.InvoiceConfirm",
+        {"invoice_id": made["id"]},
+    )
+    [line] = confirmed.json()["lines"]
+    assert line["spool_ids"] == [m["spool_id"] for m in made["lines"][0]["made"]]
+    assert line["supplier_product_id"] == made["lines"][0]["offer_id"]
+    assert confirmed.json()["status"] == "confirmed"
+    assert "new_type_ids" not in confirmed.json()
+    assert started == [[UUID(new_type)]]
+
+
+def test_a_repeat_confirm_starts_no_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    go.temporal.answers.append(done(200, answer("InvoiceConfirm")))
+    again = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+    assert again.status_code == 200, again.text
+    assert started == [[]]
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [
+        ("invoice_no_lines", "an invoice with no lines cannot be confirmed"),
+        ("invoice_supplier_archived", "the supplier is archived: restore it"),
+        ("invoice_currency", "the invoice is in EUR but the shop's currency is USD"),
+        ("invoice_not_reconciled", "the total is 0.20 away from the lines plus shipping"),
+        ("invoice_line_refused", "line 1: a spool type with code PLA-WHT exists"),
+    ],
+)
+def test_a_confirm_refusal_is_a_409_with_its_message(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch, code: str, detail: str
+) -> None:
+    started = _fetches(monkeypatch)
+    sent = refusal(409, code) | {"body": refusal(409, code)["body"] | {"detail": detail}}
+    go.temporal.answers.append(sent)
+    refused = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["detail"]) == (code, detail)
+    assert started == []
+
+
+def test_a_lines_step_refused_as_a_422_is_a_409(client: TestClient, go: Go) -> None:
+    """Go keeps a line step's own status (`atLine`); the confirm's contract is a 409 for
+    every refusal, so the API answers it as one, with Go's code and the line."""
+    body = refusal(422, "bad_proposed_item")["body"] | {
+        "detail": "line 2: no material",
+        "position": 2,
+    }
+    go.temporal.answers.append(done(422, body))
+    refused = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["position"]) == ("bad_proposed_item", 2)
+    assert "line 2" in refused.json()["detail"]
+
+
+def test_a_missing_invoice_is_a_404(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(refusal(404, "invoice_not_found"))
+    assert client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press()).status_code == 404
+
+
+def test_the_generic_confirm_answers_the_new_types(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    new_type = str(uuid4())
+    go.temporal.answers.append(done(200, made | {"new_type_ids": [new_type]}))
+
+    confirmed = client.post(f"/api/v1/inventory/invoices/{made['id']}/confirm", headers=press())
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == made | {"new_type_ids": [new_type]}
+    assert started == [[UUID(new_type)]]
+
+
+# -- the generic /inventory purchasing routes ---------------------------------------------
+
+INVENTORY = "/api/v1/inventory"
+
+
+def test_the_generic_reads_answer_gos_json(client: TestClient, go: Go) -> None:
+    supplier, invoice = answer("Supplier"), answer("Invoice")
+    for path, name in (
+        ("/suppliers", "SupplierList"),
+        ("/suppliers/stats", "SupplierStatsList"),
+        (f"/suppliers/{supplier['id']}", "Supplier"),
+        (f"/suppliers/{supplier['id']}/price-sheet", "PriceSheet"),
+        (f"/items/{MISSING}/prices", "ItemPriceList"),
+        ("/invoices", "InvoiceList"),
+        (f"/invoices/{invoice['id']}", "Invoice"),
+        (f"/invoices/{invoice['id']}/candidates", "Candidates"),
+    ):
+        go.reads[path] = (200, answer(name))
+        got = client.get(INVENTORY + path)
+        assert (got.status_code, got.json()) == (200, answer(name)), path
+    assert go.temporal.starts == []
+
+
+def test_the_generic_writes_send_the_one_line_model(client: TestClient, go: Go) -> None:
+    go.temporal.answers += [
+        done(201, answer("SupplierCreate")),
+        done(201, answer("InvoiceCreate")),
+        done(200, answer("InvoiceLinesReplace")),
+        done(200, answer("InvoiceDelete")),
+        done(200, answer("PriceDelete")),
+    ]
+    line = {"description": "M3 bolt", "quantity": 1, "unit_price": "40", "kind": "expense"}
+    body = _invoice_body(MISSING, lines=[line])
+    invoice = answer("Invoice")["id"]
+
+    made = client.post(f"{INVENTORY}/suppliers", json={"name": "Bolt Depot"}, headers=press())
+    drafted = client.post(f"{INVENTORY}/invoices", json=body, headers=press())
+    lines = client.put(
+        f"{INVENTORY}/invoices/{invoice}/lines", json={"lines": [line]}, headers=press()
+    )
+    gone = client.delete(f"{INVENTORY}/invoices/{invoice}", headers=press())
+    price = client.delete(f"{INVENTORY}/prices/{MISSING}", headers=press())
+
+    assert [r.status_code for r in (made, drafted, lines, gone, price)] == [201, 201, 200, 204, 204]
+    names = [s.name.removeprefix("inventory.") for s in go.temporal.starts]
+    assert names == [
+        "SupplierCreate",
+        "InvoiceCreate",
+        "InvoiceLinesReplace",
+        "InvoiceDelete",
+        "PriceDelete",
+    ]
+    assert go.temporal.starts[1].arg["body"]["lines"] == [line]
 
 
 # -- an invoice's file ------------------------------------------------------------------

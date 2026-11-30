@@ -100,6 +100,7 @@ from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.flows.component import FLOWS
 from scadbuddy.flows.store import FlowStore
+from scadbuddy.inventory.component import INVENTORY, InventoryComponent
 from scadbuddy.library.assets import AssetStore
 from scadbuddy.library.libraries import CheckoutGate, CheckoutLeases, InstallPermits
 from scadbuddy.library.output_prints import OutputPrintStore
@@ -129,6 +130,7 @@ from scadbuddy.workflows.flows_client import connect_flows
 from scadbuddy.workflows.payload_codec import Connect, PgPayloadKeys, payload_key_context
 from tests.conftest import open_pg_pool
 from tests.support.agent_tables import AGENT_KEY_MIGRATIONS
+from tests.support.purchasing import SqlLinkCore
 
 #: The KEK of the API and the worker in a test.
 TEST_KEK = kek_from_base64(base64.b64encode(b"\x5a" * 32).decode())
@@ -710,6 +712,8 @@ def print_crud_app(
         # A native run's SB spools (#6262 Task 6) and the Bambuddy sync's plan and results
         # (#6265 Task 6): the API's own stores on ``store``'s pool.
         FILAMENT: filament_on(store.pool),
+        # Go's inventory for the pull's supplier links (#9006 K3): SQL on ``store``'s pool.
+        INVENTORY: InventoryComponent(store.pool, SqlLinkCore(store.pool).core()),
     }
     app.state.scadbuddy = SimpleNamespace(
         settings=SimpleNamespace(auth_mode="enforce"),

@@ -178,6 +178,13 @@ class InventoryInvoice(pm.Invoice):
     lines: list[InventoryInvoiceLine] = Field(default_factory=list)
 
 
+class InvoiceConfirmed(InventoryInvoice):
+    """A confirmed invoice, with the spool types its confirm made (none when it was
+    confirmed already), which the API starts a profile fetch for."""
+
+    new_type_ids: list[UUID] = Field(default_factory=list)
+
+
 class InvoiceList(BaseModel):
     invoices: list[pm.Invoice]
 
