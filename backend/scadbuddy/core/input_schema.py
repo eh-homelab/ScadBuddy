@@ -219,7 +219,7 @@ def _schema_problems(
     except jsonschema.SchemaError as err:
         return [f"not a JSON Schema: {err.message}"]
     except (OverflowError, RecursionError):
-        # A guard only: the metaschema check compiles no pattern now.
+        # A guard only: the metaschema check compiles no pattern.
         return ["not a JSON Schema: a pattern is too large, or it is nested too deeply"]
     # After the metaschema check, which runs no pattern: a busy pod must not spend the budget there.
     token = None
@@ -449,10 +449,10 @@ def _property_problems(
 
 def _pattern_problem(pattern: str) -> str | None:
     """What is wrong with a string's ``pattern``, or None. The length rule and the size rule
-    run before `re` parses or compiles it, so `re` never takes a long pattern (#9045). This is
-    the only place a schema's pattern is compiled at registration: the metaschema check has
-    no `regex` format, and the subset refuses every other keyword that holds a pattern
-    (`patternProperties`, `propertyNames`, `format: regex`) as not supported."""
+    run before `re` parses or compiles it, so `re` never takes a long pattern (#9045).
+    Registration compiles a schema's pattern with `re` here, after the length and size rules.
+    The metaschema check has no `regex` format. The subset refuses `patternProperties` and
+    `propertyNames` as not supported, and `format: regex` as not allowed."""
     if len(pattern) > MAX_PATTERN:
         # Every check runs it: a pasted one is bounded.
         return f"a pattern is at most {MAX_PATTERN} characters"
