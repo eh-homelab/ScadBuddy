@@ -174,8 +174,8 @@ def settings(
     )
     # Before the runs: a Schedule left behind would start more on a queue nobody serves.
     # The sensor notifications' one too (#9023): it ticks every minute on the minute, so
-    # the ones every earlier app left behind all fired at once on the session's dev
-    # server, and the load stalled a test's app for more than a check's budget.
+    # one left by each earlier app would fire at the same second on the session's dev
+    # server, and that load can stall a test's app past a check's budget.
     workflow_reaper.delete_schedules(
         schedule_id_for(f"{queue}-library"),
         prune_schedule_id_for(f"{queue}-library"),
