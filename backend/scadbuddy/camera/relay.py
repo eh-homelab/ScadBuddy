@@ -111,7 +111,9 @@ _SOURCES = TypeAdapter(list[dict[str, Any]])
 #: The relays' lease route (core's area ``relay-lease``).
 LEASE: Final = f"{BASE}/lease"
 #: How often a relay asks for the lease: a leader renews it, a standby learns the leader.
-LEASE_TICK: Final = 2.0
+#: A leader's renew is a commit, and a standby's call a read (#9087); `LEAD_FOR` leaves a
+#: leader two more calls before it stops.
+LEASE_TICK: Final = 5.0
 #: A leader whose last answered lease call was sent this long ago stops pulling. The API
 #: holds the lease for 20 s by its own clock (``camerarelay.LeaseSeconds``), from when it
 #: took the call, which is after the call was sent. So the leader stops before any other

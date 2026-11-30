@@ -10,9 +10,11 @@ import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolColour, spoolName } from '../../lib/filamentColour'
 import { choicesOf, chosenOf, readPickerFilters, writePickerFilters, type PickerFilters } from '../../lib/filamentPickerFilters'
 import { loadKindPropertyTexts } from '../entities/api'
+import { parseRead } from '../../lib/scanRead'
 import { loadTypeSkus, matchesSearch, namesNumber, parseSearch, spoolSearchDoc, traysBySpool, typeSearchDoc, type PropertyText } from '../../lib/filamentSearch'
 import { ClearSwatch, Swatch } from '../print/Swatch'
 import { FilterChips } from './FilterChips'
+import { SpoolScanButton } from './SpoolScanButton'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Command, CommandDialog, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
@@ -80,6 +82,8 @@ async function load(): Promise<Loaded> {
  * its spools is). The search is the tabs' (`lib/filamentSearch.ts`); Enter opens the spool or
  * the type. The lists are read each time it opens. Ctrl+K stays out of every text field except
  * one marked `data-quick-find` (the tabs' own `FilamentSearchBox`).
+ * #9030: its Scan button fills the search. A spool's label or tag opens that spool, as Enter
+ * on a typed `#87` does; an unknown tag offers a new spool (`SpoolScanButton`).
  */
 export function FilamentQuickFind() {
   const [open, setOpen] = useState(false)
@@ -113,6 +117,8 @@ function QuickFindList({ onDone }: { onDone: () => void }) {
   const location = useLocation()
   const [state, setState] = useState<State>({ kind: 'loading' })
   const [text, setText] = useState('')
+  /** Keystrokes: a tag read that began before one opens nothing (`SpoolScanButton`'s `generation`). */
+  const [typed, setTyped] = useState(0)
   const [filters, setFilters] = useState<PickerFilters>(readPickerFilters)
   const setFilter = (next: Partial<PickerFilters>) => {
     const merged = { ...filters, ...next }
@@ -175,9 +181,29 @@ function QuickFindList({ onDone }: { onDone: () => void }) {
     void navigate(path, searchable ? { state: { back: location.search } } : undefined)
   }
 
+  function scanned(raw: string) {
+    const read = parseRead(raw)
+    if (read && 'id' in read) return go(filamentLinks.spool(read.id))
+    if (read?.kind !== 'spool') return setText(read?.code ?? raw.trim())
+    const number = Number(read.code.slice(2))
+    const row = data?.spools.find((one) => one.spool.number === number)
+    // Not read yet, or not a spool the list holds (archived): the search shows what it finds.
+    if (row) go(filamentLinks.spool(row.spool.id))
+    else setText(`#${number}`)
+  }
+
   return (
     <Command shouldFilter={false} label="Find filament" className="rounded-none! p-0">
-      <CommandInput placeholder="Search: #87, brand, colour, hex, SKU, place" value={text} onValueChange={setText} />
+      <SpoolScanButton small generation={typed} className="pr-1" onRead={scanned} onSpool={(spool) => go(filamentLinks.spool(spool.id))}>
+        <CommandInput
+          placeholder="Search: #87, brand, colour, hex, SKU, place"
+          value={text}
+          onValueChange={(value) => {
+            setText(value)
+            setTyped((count) => count + 1)
+          }}
+        />
+      </SpoolScanButton>
       {view && (view.materials.length > 1 || view.anyLoaded) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-2 py-1.5">
           {view.materials.length > 1 && (

@@ -1,4 +1,6 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { HttpResponse, http } from 'msw'
+import { server } from '../mocks/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeRealtime } from '../lib/realtime.fake'
 import { L } from '../mocks/features/filament/seed'
@@ -6,6 +8,7 @@ import { api } from '../api/client'
 import { addTask, setTask } from '../mocks/features/tasks'
 import { upsertLocation } from '../api/filament'
 import { installCamera } from '../test/cameraStub'
+import { installNdefStub } from '../test/ndefStub'
 import { renderPage } from '../test/utils'
 import { StationPage } from './StationPage'
 
@@ -162,6 +165,113 @@ describe('the station page', () => {
     } finally {
       camera.restore()
     }
+  })
+
+  it('routes the spool a tag is on to the task that waits for it (#9030)', async () => {
+    addTask({ id: 'tag', title: 'Load spool three', place: 'L-2', schema: scanSchema({ codes: ['S-3'] }) })
+    const nfc = installNdefStub()
+    try {
+      const { user } = station()
+      await screen.findByRole('region', { name: 'Load spool three' })
+      const box = screen.getByRole('textbox', { name: 'Scan a code' }).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      const field = within(screen.getByRole('region', { name: 'Load spool three' })).getByRole('textbox', { name: /Spool/ })
+      await waitFor(() => expect(field).toHaveValue('S-3'))
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it('offers a new spool for an unknown tag, then routes it (#9030)', async () => {
+    addTask({ id: 'new', title: 'Load a spool', place: 'L-2', schema: scanSchema({ kinds: ['spool'] }, { 'x-sb-autosubmit': false }) })
+    const nfc = installNdefStub()
+    const openspool = new TextEncoder().encode('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB","brand":"Generic","min_temp":"220","max_temp":"240"}')
+    try {
+      const { user } = station()
+      await screen.findByRole('region', { name: 'Load a spool' })
+      const box = screen.getByRole('textbox', { name: 'Scan a code' }).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:77:66:55:44:33:34', records: [{ recordType: 'mime', mediaType: 'application/json', data: openspool }] })
+      expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Make a spool from this tag' }))
+      const field = within(screen.getByRole('region', { name: 'Load a spool' })).getByRole('textbox', { name: /Spool/ })
+      await waitFor(() => expect((field as HTMLInputElement).value).toMatch(/^S-\d+$/))
+      expect(field).not.toHaveValue('S-3')
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it("sends a tag's text that is no ScadBuddy code to the scan box, as before (#9030)", async () => {
+    seed()
+    const nfc = installNdefStub()
+    try {
+      const { user } = station()
+      const box = (await screen.findByRole('textbox', { name: 'Scan a code' })).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:cc', records: [{ recordType: 'url', data: new TextEncoder().encode('https://sb.example.com/datasheet') }] })
+      expect(await screen.findByText('This label names no spool or place.')).toBeInTheDocument()
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it('keeps a typed code over a tag read that answers after it (#9030)', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    const nfc = installNdefStub()
+    try {
+      const { user } = station()
+      const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
+      await user.click(within(scan.closest('form')!).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await waitFor(() => expect(held).toBe(true))
+      await user.type(scan, 'gold')
+      release()
+      await waitFor(() => expect(answered).toBe(true))
+      await act(async () => {})
+      expect(screen.getByRole('textbox', { name: 'Scan a code' })).toHaveValue('gold')
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it('keeps the scan field, and its focus, when the Scan button goes (#9030)', async () => {
+    seed()
+    // The devices check is held while the person goes back to the scan field.
+    let release = () => {}
+    let held = false
+    server.use(
+      http.get('/api/v1/devices', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        return HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })
+      }),
+    )
+    const { user } = station()
+    const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
+    await user.click(within(scan.closest('form')!).getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(held).toBe(true))
+    await user.click(scan)
+    expect(scan).toHaveFocus()
+    release()
+    await waitFor(() => expect(within(scan.closest('form')!).queryByRole('button', { name: 'Scan' })).toBeNull())
+    expect(screen.getByRole('textbox', { name: 'Scan a code' })).toBe(scan)
+    expect(scan).toHaveFocus()
   })
 
   it('never offers a scan to an entity field', async () => {

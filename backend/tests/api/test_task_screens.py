@@ -156,6 +156,51 @@ def test_photo_answer_must_be_this_tasks_attachment(
     assert post(client, call_id, {"shot": mine.json()["id"]}, "k3").status_code == 200
 
 
+def test_photo_attached_to_a_fixed_entity_must_be_its_attachment(
+    client: TestClient, rows: Rows, harness: Harness
+) -> None:
+    """#9003: with `attach_to`, the photo is a file of that entity, not of the task."""
+    run_id, call_id = parked(client)
+    shelf, bench = location(client, "Shelf"), location(client, "Bench")
+    shot = {"type": "string", "x-sb-widget": "photo", "attach_to": f"location:{shelf['id']}"}
+    add(rows, run_id, {"type": "object", "properties": {"shot": shot}}, task_id=call_id)
+    on_task = upload(client, f"task:{call_id}", png(), "a.png", role="photo")
+    on_bench = upload(client, f"location:{bench['id']}", png(), "b.png", role="photo")
+    for wrong, key in ((on_task, "k1"), (on_bench, "k2")):
+        refused = post(client, call_id, {"shot": wrong.json()["id"]}, key)
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["problems"][0]["field"] == "shot"
+    picked = upload(client, f"location:{shelf['id']}", png(), "c.png", role="label")
+    assert picked.status_code == 200, picked.text
+    assert post(client, call_id, {"shot": picked.json()["id"]}, "k3").status_code == 200
+
+
+def test_photo_attached_to_a_scan_field_follows_its_code(
+    client: TestClient, rows: Rows, harness: Harness
+) -> None:
+    """#9003: `attach_to` {"field"} attaches to what the answer's scan names."""
+    run_id, call_id = parked(client)
+    shelf, bench = location(client, "Shelf"), location(client, "Bench")
+    schema = {
+        "type": "object",
+        "properties": {
+            "box": {"type": "string", "x-sb-widget": "scan", "expects": {"kinds": ["location"]}},
+            "shot": {"type": "string", "x-sb-widget": "photo", "attach_to": {"field": "box"}},
+        },
+    }
+    add(rows, run_id, schema, task_id=call_id)
+    photo = upload(client, f"location:{shelf['id']}", png(), "a.png", role="label").json()["id"]
+    no_box = post(client, call_id, {"shot": photo}, "k1")
+    assert no_box.status_code == 422, no_box.text
+    assert no_box.json()["problems"][0]["field"] == "shot"
+    other = post(client, call_id, {"box": f"L-{bench['number']}", "shot": photo}, "k2")
+    assert other.status_code == 422, other.text
+    assert [p["field"] for p in other.json()["problems"]] == ["shot"]
+    assert harness.sends == []
+    good = post(client, call_id, {"box": f"L-{shelf['number']}", "shot": photo}, "k3")
+    assert good.status_code == 200, good.text
+
+
 def test_task_entity_kind(client: TestClient, rows: Rows) -> None:
     run_id, call_id = parked(client)
     add(rows, run_id, box_schema(), task_id=call_id)

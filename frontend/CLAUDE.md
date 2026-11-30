@@ -309,6 +309,17 @@ same way, `vite.config.ts`).
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart
   on the mock socket, `setStepMs` in tests); e2e `e2e/devices.spec.ts`. After a reconnect `lib/realtime.ts`
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
+- Fleet (#7994, epic #7972): `pages/FleetPage.tsx` at `/fleet` (nav "Fleet"), read-only. It reads the
+  fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
+  `registry.go` and `rotations.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
+  has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
+  pages read, `components/fleet/fleetView.ts` `mergeRotations`). Only the LAN host routes `/fleet/api/`
+  (eh-homelab/clusters#4657): a 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError`, which shows
+  "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
+  (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. Machines are derived from
+  the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
+  `FLEET_POLL_MS` while the tab is shown. Mocks `src/mocks/features/fleet.ts` (`setFleetAbsent`,
+  `setRotationsAbsent`).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
@@ -350,6 +361,10 @@ same way, `vite.config.ts`).
   non-print waste (`closing.non_print_waste_g`). Mocks: `mocks/features/filament/index.ts`
   `seedHomeReturn` (S-11 out of the H2C's AMS-A slot 1, home `Dry box 2` holding S-7), or `"1"` under
   `sessionStorage` `HOME_RETURN_SEED_KEY` for the dev preview.
+- The spool picker's style and way (#8704): `lib/spoolPickerChoice.ts` `useSpoolPickerChoice` keeps them in
+  the `spool_picker` settings row (`remember` off stores list and no way); `identify/StyleSwitch.tsx`
+  switches the style, and `pages/settings/RememberedChoicesPanel.tsx` lists and forgets the row
+  (`forgetSpoolPickerChoice`). The feature page: `docs/features/spools-and-filament.md`.
 - The print watcher (#4699 phase 2): Settings → Printing's "Print watcher"
   (`pages/settings/sections/print-watcher.tsx`; the list fields' form values are
   comma-joined, `values.ts` `sourcesValue`, `printerIdsValue`, `registryIdsValue`), and the Prints page's
@@ -557,6 +572,11 @@ same way, `vite.config.ts`).
   field has `x-sb-autosubmit` false (#8787, `lib/scanAutoSend.ts`: `useInputs` sets `auto`, and
   `SchemaForm` submits with the note "Sent S-36"). A scan with no match in a field that takes
   spools opens `IdentifySpool`'s exported `HandWay` under the field, with the read in its search.
+  A photo or file field with `attach_to` (#9003, `flowInputs.ts` `attachTo` and `role`) uploads to
+  that entity and offers its image attachments to pick (`UploadField`); one that attaches to a scan
+  or entity field (`inputsForm.tsx` `attachSource`) looks the field's code up (`GET /codes/{code}`)
+  and stays off, saying "Scan … first", until it names a row the field takes; another code empties
+  the answer. A picked photo, like an upload, may send the answer by itself.
   `pages/StationPage.tsx` is `/station` and `/station/:place` (a location's id; it lists the
   tasks whose place is that location's code, `L-7`), and `pages/CodePage.tsx` offers
   the task that waits for a scanned code before it opens the place or spool. The place's

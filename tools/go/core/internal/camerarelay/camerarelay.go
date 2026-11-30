@@ -9,6 +9,9 @@
 // expires_at}: whether the holder holds the lease now, and the row as it stands after the
 // call (nulls for none). One statement takes the lease, so two relays that ask at once
 // cannot both get it, as the recorders' lease (backend/scadbuddy/camera/store.py _lease).
+// An acquire that finds another holder's live lease answers from a read and writes nothing
+// (#9087): an INSERT ... ON CONFLICT whose WHERE is false still locks the row, and so
+// costs a commit on every standby's call.
 //
 // The leader is the only relay that reads access codes and opens a session to a printer;
 // the others read the leader's streams from address (its pod IP) on 8554
@@ -36,7 +39,7 @@ const (
 	// Area is the lease's area.
 	Area = "relay-lease"
 	// LeaseSeconds is how long a lease holds without a new acquire. The relay renews it every
-	// 2 s and stops pulling 15 s after its last answered call was sent (relay.py LEAD_FOR).
+	// relay.py LEASE_TICK and stops pulling LEAD_FOR after its last answered call was sent.
 	LeaseSeconds = 20
 	bodyMax      = 4 << 10
 )
@@ -65,6 +68,9 @@ type Answer struct {
 	Address   *string    `json:"address"`
 	ExpiresAt *wire.Time `json:"expires_at"`
 }
+
+// othersLive is whether another holder's lease has not expired: such an acquire cannot win.
+const othersLive = `SELECT holder <> $1 AND expires_at > now() FROM camera_relay_leases`
 
 const take = `INSERT INTO camera_relay_leases AS l (holder, address, expires_at)
 	VALUES ($1, $2::inet, now() + make_interval(secs => $3))
@@ -96,12 +102,19 @@ func (l *Lease) lease(r *http.Request, _ crud.Params) (any, error) {
 				return err
 			}
 		} else {
-			var won string
-			err := tx.QueryRow(ctx, take, holder, ip.String(), LeaseSeconds).Scan(&won)
+			var others bool
+			err := tx.QueryRow(ctx, othersLive, holder).Scan(&others)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			answer.Held = err == nil
+			if !others {
+				var won string
+				err := tx.QueryRow(ctx, take, holder, ip.String(), LeaseSeconds).Scan(&won)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				answer.Held = err == nil
+			}
 		}
 		var at wire.Time
 		var who, where string

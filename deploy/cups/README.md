@@ -41,10 +41,20 @@ head is closed, labels are in, the printer is not paused, and the label length t
 printer measured at its last calibration is within `tolerance` dots (default 10 % of
 `length`) of `length`. Otherwise the job waits, processing, and the backend asks again
 every `interval` seconds (30). Meanwhile the queue shows the state reason
-`media-needed` (or `cover-open`, `media-empty`, `paused`) and a message such as "1.02 in
-labels are loaded; this queue prints 6.00 in labels. Load them and calibrate (hold
-Feed). Waiting." Once the right labels are loaded and calibrated, the job prints; it is
-never cancelled for the wrong labels. Only that queue waits; the others print.
+`media-needed` (or `cover-open`, `media-empty`, or `other` for a paused printer) and a
+message such as "1.02 in labels are loaded; this queue prints 6.00 in labels. Load them
+and calibrate (hold Feed). Waiting." Once the right labels are loaded and calibrated, the
+job prints; it is never cancelled for the wrong labels. Only that queue waits; the others
+print.
+
+- A paused printer never shows the reason `paused`: cupsd stops a queue when that reason
+  is added and starts it when it is removed
+  ([`scheduler/printers.c` `cupsdSetPrinterReasons`](https://github.com/OpenPrinting/cups/blob/2.4.x/scheduler/printers.c)),
+  so the queue would stay stopped after its job was cancelled, and a waiting job would undo
+  an admin's Pause Printer (#9035). The CUPS smoke in `ci.yml` checks that a queue waiting
+  on a paused printer stays enabled.
+- ZPL `~PS` on :9100 resumes a paused printer (measured 2026-11-29 on the GK420t: the
+  `~HS` pause field went from 1 to 0, and the waiting job printed).
 
 - `length` is the label's length in dots at 203 dpi: 203 for 1 in, 1218 for 6 in. The
   GK420t reported `0208` with 2 x 1 in labels loaded (`~HS`, 2026-11-25).

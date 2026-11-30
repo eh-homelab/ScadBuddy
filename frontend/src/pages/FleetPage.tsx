@@ -1,0 +1,508 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { ArrowRightIcon, RefreshCwIcon } from 'lucide-react'
+import {
+  FLEET_MAX_PAGE,
+  FleetAbsentError,
+  lanFleetUrl,
+  readRotations,
+  readSessions,
+  type FleetHost,
+  type FleetRotation,
+  type FleetSession,
+  type RotationsPage,
+  type SessionsPage,
+} from '../api/fleet'
+import {
+  CHECK_LABEL,
+  credentialText,
+  isLive,
+  machinesOf,
+  mergeRotations,
+  onMachine,
+  sessionLabel,
+  shortVersion,
+  sortSessions,
+  type MachineSummary,
+} from '../components/fleet/fleetView'
+import { PageLoading } from '../components/PageState'
+import { Spinner } from '../components/ui/spinner'
+import { formatFullTime, timeAgo } from '../lib/format'
+import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+
+/** How many sessions a read asks for, and how many more each "Show more" adds. */
+export const SESSIONS_PAGE = 50
+/** How many rotations a page holds. */
+export const ROTATIONS_PAGE = 20
+/** How often the page reads the fleet again while the tab is shown. */
+export const FLEET_POLL_MS = 30_000
+
+/**
+ * #7994 — the Fleet page: the fleet server's sessions, the machines they run on, and the
+ * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
+ * never from core's tables. Read-only. It reads again on "Refresh" and every
+ * `FLEET_POLL_MS` while the tab is shown. Every text from the fleet is rendered as text.
+ */
+export function FleetPage() {
+  const fleet = useFleet()
+  const [machineId, setMachineId] = useState<string | null>(null)
+
+  return (
+    <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div className="flex min-w-0 flex-col gap-1">
+          <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
+          <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
+        </div>
+        {!fleet.absent && (
+          <div className="flex items-center gap-3">
+            {fleet.readAt !== undefined && (
+              <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
+                Read {timeAgo(new Date(fleet.readAt).toISOString())}
+              </span>
+            )}
+            <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow} disabled={fleet.refreshing} aria-busy={fleet.refreshing}>
+              {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
+              Refresh
+            </Button>
+          </div>
+        )}
+      </header>
+
+      {fleet.absent ? (
+        <LanOnly />
+      ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
+        <PageLoading label="Loading the fleet" rows={3} />
+      ) : (
+        <>
+          {fleet.sessionsError && (
+            <div role="alert" className="flex flex-col items-start gap-2">
+              <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
+              {!fleet.sessions && (
+                <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
+                  Try again
+                </Button>
+              )}
+            </div>
+          )}
+          {fleet.sessions && (
+            <SessionsArea
+              page={fleet.sessions}
+              limit={fleet.limit}
+              machineId={machineId}
+              onMachine={setMachineId}
+              onMore={fleet.moreSessions}
+              loadingMore={fleet.sessionsBusy}
+            />
+          )}
+          <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
+        </>
+      )}
+    </div>
+  )
+}
+
+function LanOnly() {
+  const url = lanFleetUrl()
+  return (
+    <section aria-labelledby="fleet-lan-only" className="flex max-w-prose flex-col gap-2 rounded-lg border border-line p-5">
+      <h2 id="fleet-lan-only" className="font-medium">
+        The fleet is reachable on the LAN host only
+      </h2>
+      <p className="text-muted-foreground">This host does not route the fleet server. Open this page on the LAN host to see the sessions, machines and rotations.</p>
+      {url && (
+        <p>
+          <a href={url} className="font-medium text-primary underline underline-offset-4">
+            Open Fleet on {new URL(url).host}
+          </a>
+        </p>
+      )}
+    </section>
+  )
+}
+
+function SessionsArea({
+  page,
+  limit,
+  machineId,
+  onMachine: pick,
+  onMore,
+  loadingMore,
+}: {
+  page: SessionsPage
+  limit: number
+  machineId: string | null
+  onMachine: (id: string | null) => void
+  onMore: () => void
+  loadingMore: boolean
+}) {
+  const machines = machinesOf(page.sessions)
+  // A machine that left the list (its sessions ended) no longer filters.
+  const chosen = machines.some((machine) => machine.id === machineId) ? machineId : null
+  const shown = sortSessions(onMachine(page.sessions, chosen))
+  const live = page.sessions.filter(isLive).length
+
+  return (
+    <>
+      <section aria-labelledby="fleet-machines" className="flex flex-col gap-3">
+        <h2 id="fleet-machines" className="font-medium">
+          Machines
+        </h2>
+        {machines.length === 0 ? (
+          <p className="text-muted-foreground">No machine reports a running session.</p>
+        ) : (
+          <div role="group" aria-label="Show the sessions of" className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-2">
+            <MachineButton pressed={chosen === null} onClick={() => pick(null)}>
+              <span className="font-medium">All machines</span>
+              <span className="text-xs text-muted-foreground">
+                {page.sessions.length} {page.sessions.length === 1 ? 'session' : 'sessions'}, {live} live
+              </span>
+            </MachineButton>
+            {machines.map((machine) => (
+              <MachineButton key={machine.id} pressed={chosen === machine.id} onClick={() => pick(chosen === machine.id ? null : machine.id)}>
+                <MachineFacts machine={machine} />
+              </MachineButton>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section aria-labelledby="fleet-sessions" className="flex flex-col gap-3">
+        <h2 id="fleet-sessions" className="font-medium">
+          Sessions
+        </h2>
+        {shown.length === 0 ? (
+          <p className="text-muted-foreground">No session is running. A session shows here once its machine's service reports it.</p>
+        ) : (
+          <ul aria-label="Sessions" className="flex flex-col divide-y divide-line rounded-lg border border-line">
+            {shown.map((session) => (
+              <SessionRow key={session.session_id} session={session} />
+            ))}
+          </ul>
+        )}
+        {page.more &&
+          (limit < FLEET_MAX_PAGE ? (
+            <div>
+              <Button type="button" variant="outline" size="sm" onClick={onMore} disabled={loadingMore} aria-busy={loadingMore}>
+                {loadingMore ? <Spinner /> : 'Show more sessions'}
+              </Button>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">These are the {FLEET_MAX_PAGE} most recently seen sessions; the fleet holds more.</p>
+          ))}
+      </section>
+    </>
+  )
+}
+
+function MachineButton({ pressed, onClick, children }: { pressed: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={cn(
+        'flex min-w-0 flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50',
+        pressed ? 'border-line-strong bg-surface-2' : 'border-line hover:bg-surface-2/60',
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+function MachineFacts({ machine }: { machine: MachineSummary }) {
+  return (
+    <>
+      <span className="flex w-full min-w-0 items-center justify-between gap-2">
+        <span className="truncate font-medium">{machine.hostname}</span>
+        {/* One mark per session host on the machine: filled is live, hollow is stale. */}
+        <span aria-hidden="true" className="flex shrink-0 flex-wrap justify-end gap-0.5">
+          {Array.from({ length: Math.min(machine.sessions, 12) }, (_, index) => (
+            <span key={index} className={cn('size-1.5 rounded-full', index < machine.live ? 'bg-ok' : 'border border-faint')} />
+          ))}
+        </span>
+      </span>
+      <span className="w-full truncate text-xs text-muted-foreground">{machine.os}</span>
+      <span className="text-xs text-muted-foreground">
+        {machine.live} of {machine.sessions} live, fleetd {shortVersion(machine.service_version)}
+      </span>
+      <span className="text-xs text-muted-foreground" title={formatFullTime(Date.parse(machine.last_seen))}>
+        Seen {timeAgo(machine.last_seen)}
+      </span>
+    </>
+  )
+}
+
+function SessionRow({ session }: { session: FleetSession }) {
+  const live = isLive(session)
+  const named = session.hosts.find((host) => host.name)?.name
+  return (
+    <li className="flex flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <h3 className="flex min-w-0 items-baseline gap-2">
+          <span className="font-mono font-medium">{sessionLabel(session)}</span>
+          {named && <span className="truncate text-muted-foreground">{named}</span>}
+        </h3>
+        <span className="flex items-center gap-1.5 text-xs">
+          <span aria-hidden="true" className={cn('size-2 rounded-full', live ? 'bg-ok' : 'border border-faint')} />
+          <span className={live ? 'text-ok' : 'text-muted-foreground'}>{live ? 'Live' : 'Not seen lately'}</span>
+          <span className="text-muted-foreground" title={formatFullTime(Date.parse(session.last_seen))}>
+            , seen {timeAgo(session.last_seen)}
+          </span>
+        </span>
+      </div>
+      <div className="flex flex-col gap-3">
+        {session.hosts.map((host) => (
+          <HostFacts key={host.machine.id} host={host} many={session.hosts.length > 1} />
+        ))}
+      </div>
+    </li>
+  )
+}
+
+/** "resets in 2 hours" ahead, "reset 5 minutes ago" once past. */
+function resetText(iso: string): string {
+  const when = timeAgo(iso)
+  return when.endsWith(' ago') ? `reset ${when}` : `resets ${when}`
+}
+
+const code = 'font-mono text-[0.8125rem] break-all'
+
+function HostFacts({ host, many }: { host: FleetHost; many: boolean }) {
+  return (
+    <dl
+      aria-label={`On ${host.machine.hostname}`}
+      className={cn('grid grid-cols-[minmax(6.5rem,auto)_1fr] gap-x-4 gap-y-1 text-sm', many && 'border-l-2 border-line pl-3')}
+    >
+      <dt className="text-muted-foreground">Machine</dt>
+      <dd className="min-w-0">
+        {host.machine.hostname} <span className="text-muted-foreground">({host.machine.os})</span>
+        {host.stale && <span className="text-muted-foreground">, not seen for {timeAgo(host.last_seen).replace(/ ago$/, '')}</span>}
+      </dd>
+      <dt className="text-muted-foreground">Path</dt>
+      <dd className={host.cwd ? code : 'text-muted-foreground'}>{host.cwd ?? 'Not reported'}</dd>
+      <dt className="text-muted-foreground">Branch</dt>
+      <dd className={host.git_branch ? code : 'text-muted-foreground'}>{host.git_branch ?? 'Not reported'}</dd>
+      <dt className="text-muted-foreground">Claude Code</dt>
+      <dd className={host.cc_version ? undefined : 'text-muted-foreground'}>{host.cc_version ?? 'Not reported'}</dd>
+      <dt className="text-muted-foreground">Config dir</dt>
+      <dd className={code}>{host.config_dir}</dd>
+      <dt className="text-muted-foreground">Login</dt>
+      <dd className={host.credential ? undefined : 'text-muted-foreground'}>{credentialText(host.credential)}</dd>
+      {host.last_rate_limit_at && (
+        <>
+          <dt className="text-muted-foreground">Rate limit</dt>
+          <dd>
+            <span title={formatFullTime(Date.parse(host.last_rate_limit_at))}>Limited {timeAgo(host.last_rate_limit_at)}</span>
+            {host.last_reset_at && (
+              <span title={formatFullTime(Date.parse(host.last_reset_at))}>
+                , {resetText(host.last_reset_at)}
+              </span>
+            )}
+          </dd>
+        </>
+      )}
+    </dl>
+  )
+}
+
+function RotationsArea({ fleet, sessions }: { fleet: Fleet; sessions: readonly FleetSession[] }) {
+  const handles = new Map(sessions.map((session) => [session.session_id, sessionLabel(session)]))
+  const page = fleet.rotations
+  return (
+    <section aria-labelledby="fleet-rotations" className="flex flex-col gap-3">
+      <h2 id="fleet-rotations" className="font-medium">
+        Rotations
+      </h2>
+      {fleet.rotationsAbsent ? (
+        <p role="status" className="text-muted-foreground">
+          This fleet server does not list rotations yet.
+        </p>
+      ) : (
+        <>
+          {fleet.rotationsError && (
+            <p role="alert" className="text-warn">
+              Could not read the rotations: {fleet.rotationsError.message}
+            </p>
+          )}
+          {page === undefined ? (
+            !fleet.rotationsError && <PageLoading label="Loading the rotations" rows={1} />
+          ) : page.rotations.length === 0 ? (
+            <p className="text-muted-foreground">No machine has moved a config dir to another login yet.</p>
+          ) : (
+            <ol aria-label="Rotations, newest first" className="flex flex-col border-l border-line-strong">
+              {page.rotations.map((rotation) => (
+                <RotationRow key={rotation.id} rotation={rotation} handles={handles} />
+              ))}
+            </ol>
+          )}
+          {page?.more && (
+            <div>
+              <Button type="button" variant="outline" size="sm" onClick={fleet.olderRotations} disabled={fleet.rotationsBusy} aria-busy={fleet.rotationsBusy}>
+                {fleet.rotationsBusy ? <Spinner /> : 'Show older rotations'}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function RotationRow({ rotation, handles }: { rotation: FleetRotation; handles: ReadonlyMap<string, string> }) {
+  return (
+    <li className="relative flex flex-col gap-1.5 py-3 pl-5">
+      <span aria-hidden="true" className="absolute top-[1.15rem] -left-[5px] size-2.5 rounded-full border-2 border-bg bg-line-strong" />
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+        <time dateTime={rotation.rotated_at} title={formatFullTime(Date.parse(rotation.rotated_at))} className="font-medium">
+          {timeAgo(rotation.rotated_at)}
+        </time>
+        <span>{rotation.machine.hostname}</span>
+        <span className="text-muted-foreground">{rotation.reason}</span>
+      </div>
+      <p className="flex flex-wrap items-center gap-x-2 text-sm">
+        <span>{rotation.from_credential ? credentialText(rotation.from_credential) : 'No login'}</span>
+        <ArrowRightIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+        <span className="sr-only">to</span>
+        <span className="font-medium">{rotation.to_credential ? credentialText(rotation.to_credential) : 'No login'}</span>
+      </p>
+      <dl className="grid grid-cols-[minmax(6.5rem,auto)_1fr] gap-x-4 gap-y-0.5 text-sm">
+        <dt className="text-muted-foreground">Config dir</dt>
+        <dd className={rotation.config_dir ? code : 'text-muted-foreground'}>{rotation.config_dir ?? 'Not reported'}</dd>
+        <dt className="text-muted-foreground">Verified</dt>
+        <dd className={rotation.verified_at ? undefined : 'text-muted-foreground'}>
+          {rotation.verified_at ? <span title={formatFullTime(Date.parse(rotation.verified_at))}>{timeAgo(rotation.verified_at)}</span> : 'Not yet'}
+        </dd>
+      </dl>
+      {rotation.sessions.length > 0 && (
+        <ul aria-label="Session checks" className="flex flex-wrap gap-1.5">
+          {rotation.sessions.map((check) => (
+            <li
+              key={check.session_id}
+              className={cn(
+                'rounded-md border px-2 py-0.5 text-xs',
+                check.result === 'passed' ? 'border-ok/50 text-ok' : check.result === 'failed' || check.result === 'unreachable' ? 'border-warn/50 text-warn' : 'border-line text-muted-foreground',
+              )}
+            >
+              <span className="font-mono">{handles.get(check.session_id) ?? check.session_id.slice(0, 8)}</span> {CHECK_LABEL[check.result] ?? check.result}
+            </li>
+          ))}
+        </ul>
+      )}
+    </li>
+  )
+}
+
+type Fleet = ReturnType<typeof useFleet>
+
+/**
+ * The page's reads. A failed read keeps what is on screen. Sessions page by `limit` (the
+ * route has no cursor); rotations by `after`, and a refresh lays the first page over the
+ * pages already read.
+ */
+function useFleet() {
+  const [limit, setLimit] = useState(SESSIONS_PAGE)
+  const [sessions, setSessions] = useState<SessionsPage>()
+  const [sessionsError, setSessionsError] = useState<Error>()
+  const [absent, setAbsent] = useState(false)
+  const [rotations, setRotations] = useState<RotationsPage>()
+  const [rotationsError, setRotationsError] = useState<Error>()
+  const [rotationsAbsent, setRotationsAbsent] = useState(false)
+  const [readAt, setReadAt] = useState<number>()
+  const [refreshing, setRefreshing] = useState(false)
+  const [sessionsBusy, setSessionsBusy] = useState(false)
+  const [rotationsBusy, setRotationsBusy] = useState(false)
+  const limitRef = useRef(SESSIONS_PAGE)
+  const sessionsSeq = useRef(0)
+  const rotationsSeq = useRef(0)
+
+  const loadSessions = useCallback(async (want: number) => {
+    const mine = ++sessionsSeq.current
+    try {
+      const page = await readSessions(want)
+      if (mine !== sessionsSeq.current) return
+      limitRef.current = want
+      setLimit(want)
+      setSessions(page)
+      setSessionsError(undefined)
+      setAbsent(false)
+    } catch (cause) {
+      if (mine !== sessionsSeq.current) return
+      if (cause instanceof FleetAbsentError) setAbsent(true)
+      else setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
+    }
+  }, [])
+
+  const loadRotations = useCallback(async () => {
+    const mine = ++rotationsSeq.current
+    try {
+      const first = await readRotations({ limit: ROTATIONS_PAGE })
+      if (mine !== rotationsSeq.current) return
+      setRotations((shown) =>
+        shown && shown.rotations.length > first.rotations.length ? { rotations: mergeRotations(shown.rotations, first.rotations), more: shown.more } : first,
+      )
+      setRotationsError(undefined)
+      setRotationsAbsent(false)
+    } catch (cause) {
+      if (mine !== rotationsSeq.current) return
+      if (cause instanceof FleetAbsentError) setRotationsAbsent(true)
+      else setRotationsError(cause instanceof Error ? cause : new Error(String(cause)))
+    }
+  }, [])
+
+  const refresh = useCallback(async () => {
+    await Promise.all([loadSessions(limitRef.current), loadRotations()])
+    setReadAt(Date.now())
+  }, [loadSessions, loadRotations])
+
+  useEffect(() => {
+    void refresh()
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh()
+    }, FLEET_POLL_MS)
+    return () => clearInterval(timer)
+  }, [refresh])
+
+  const refreshNow = useCallback(() => {
+    setRefreshing(true)
+    void refresh().finally(() => setRefreshing(false))
+  }, [refresh])
+
+  const moreSessions = useCallback(() => {
+    setSessionsBusy(true)
+    const want = Math.min(limitRef.current + SESSIONS_PAGE, FLEET_MAX_PAGE)
+    limitRef.current = want
+    void loadSessions(want).finally(() => setSessionsBusy(false))
+  }, [loadSessions])
+
+  const olderRotations = useCallback(() => {
+    const last = rotations?.rotations.at(-1)
+    if (!last) return
+    setRotationsBusy(true)
+    readRotations({ limit: ROTATIONS_PAGE, after: last.id })
+      .then((older) => {
+        setRotations((shown) => ({ rotations: mergeRotations(shown?.rotations ?? [], older.rotations), more: older.more }))
+        setRotationsError(undefined)
+      })
+      .catch((cause: unknown) => setRotationsError(cause instanceof Error ? cause : new Error(String(cause))))
+      .finally(() => setRotationsBusy(false))
+  }, [rotations])
+
+  return {
+    limit,
+    sessions,
+    sessionsError,
+    absent,
+    rotations,
+    rotationsError,
+    rotationsAbsent,
+    readAt,
+    refreshing,
+    sessionsBusy,
+    rotationsBusy,
+    refreshNow,
+    moreSessions,
+    olderRotations,
+  }
+}

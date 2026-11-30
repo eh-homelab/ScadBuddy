@@ -57,7 +57,7 @@ async def running(client: Client, tmp_path: Path) -> AsyncIterator[Running]:
     workflows = Worker(
         client, task_queue=queue, workflows=[BlobUpload], workflow_runner=sandboxed_runner()
     )
-    activities = uploads.bind(client, workflow_queue=queue, process=f"test-{queue}")
+    activities = await uploads.bind(client, workflow_queue=queue, process=f"test-{queue}")
     async with workflows, activities:
         # The process's own folder of the spool, where its uploads are spooled.
         yield Running(core, uploads, uploads.spool)
