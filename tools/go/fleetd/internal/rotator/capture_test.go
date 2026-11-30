@@ -141,6 +141,88 @@ func TestAKeptCaptureIsNotSentAgain(t *testing.T) {
 	}
 }
 
+// Core's final refusal of the dir's login (a 400 for an email it refuses) is sent once: the dir's
+// login is not sent again at the next due adoption.
+func TestARefusedCaptureIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{status: 400})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	for range 3 {
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if n := strings.Count(e.logs.String(), "core refuses the config dir's login"); n != 1 {
+		t.Fatalf("logged the refusal %d times:\n%s", n, e.logs.String())
+	}
+	if st := e.state0(); st.Lease != nil {
+		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// Core's 422 expires-too-late is logged as what it is, never as a newer login core holds, and
+// the dir's login is not sent again.
+func TestAnExpiresTooLateCaptureIsNamedAndNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{422, "expires-too-late"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if n := strings.Count(e.logs.String(), "422 expires-too-late"); n != 1 {
+		t.Fatalf("logged expires-too-late %d times:\n%s", n, e.logs.String())
+	}
+	if strings.Contains(e.logs.String(), "holds a newer login") {
+		t.Fatalf("logged expires-too-late as a newer login:\n%s", e.logs.String())
+	}
+}
+
+// A transient failure (a 503) is not a refusal: the dir's login is sent again at the next due
+// adoption.
+func TestATransientCaptureFailureIsSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{status: 503})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 2 {
+		t.Fatalf("%d captures, want 2", n)
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "captured" {
+		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// Capture starts off when core's setting has not read yet: SetCaptureLogins turns it on while
+// the rotator runs, and the next due adoption captures.
+func TestSetCaptureLoginsTurnsCaptureOn(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.Hostname = "devbox"
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases"})
+	r.SetCaptureLogins(true)
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1: %v", n, e.core.keys())
+	}
+}
+
 // The oauthAccount of another account names nothing: the login's own account is sent, and the
 // name falls back to the hostname alone.
 func TestACaptureNamesOnlyTheLoginsOwnAccount(t *testing.T) {
