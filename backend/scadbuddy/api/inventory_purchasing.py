@@ -49,10 +49,10 @@ from scadbuddy.inventory.purchasing_models import (
     CostPerUnitQuery,
     EntityLineList,
     InventoryInvoice,
+    InventoryInvoiceAmend,
+    InventoryInvoiceAmended,
     InventoryPurchasingMetrics,
     InventoryShoppingItem,
-    InvoiceAmend,
-    InvoiceAmended,
     InvoiceConfirmed,
     InvoiceInput,
     InvoiceLines,
@@ -520,14 +520,14 @@ async def confirm_inventory_invoice(
 
 @router.post(
     "/invoices/{invoice_id}/amend",
-    response_model=InvoiceAmended,
+    response_model=InventoryInvoiceAmended,
     summary="Amend a confirmed invoice",
     description=AMEND_DESCRIPTION + " `new_type_ids` are the spool types the new lines made.",
     responses=write_codes((404, "`invoice_not_found`"), AMEND_REFUSALS, _INVOICE_REFUSALS),
 )
 async def amend_inventory_invoice(
     invoice_id: UUID,
-    body: InvoiceAmend,
+    body: InventoryInvoiceAmend,
     state: StateDep,
     inventory: InventoryDep,
     caller: CallerDep,
@@ -544,7 +544,7 @@ async def amend_inventory_invoice(
     )
     if isinstance(done, JSONResponse):
         return done
-    shown = InvoiceAmended.model_validate(done.body).model_dump(mode="json")
+    shown = InventoryInvoiceAmended.model_validate(done.body).model_dump(mode="json")
     return JSONResponse(shown, status_code=done.status)
 
 
