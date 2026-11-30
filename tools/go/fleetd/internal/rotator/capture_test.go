@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -203,6 +204,57 @@ func TestATransientCaptureFailureIsSentAgain(t *testing.T) {
 	}
 	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "captured" {
 		t.Fatalf("state %+v", st.Lease)
+	}
+}
+
+// A 401 or 403 refuses fleetd's token, not the dir's login: the login is sent again at the next
+// due adoption, and the log names the token.
+func TestACaptureRefusedForTheTokenIsSentAgain(t *testing.T) {
+	for _, status := range []int{401, 403} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			e := newEnv(t, false)
+			e.personDir("acct-z")
+			e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+			e.core.queue("POST /machines/"+machineID+"/logins", answer{status: status})
+			r := e.rotator()
+			r.Step(context.Background(), e.rows())
+			e.clock.add(NoRecoveryWait)
+			r.Step(context.Background(), e.rows())
+			if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 2 {
+				t.Fatalf("%d captures, want 2", n)
+			}
+			if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "captured" {
+				t.Fatalf("state %+v", st.Lease)
+			}
+			logs := e.logs.String()
+			if !strings.Contains(logs, "core refuses fleetd's token on the capture call") {
+				t.Fatalf("no log line names the token:\n%s", logs)
+			}
+			if strings.Contains(logs, "core refuses the config dir's login") {
+				t.Fatalf("logged the token's refusal as the login's:\n%s", logs)
+			}
+		})
+	}
+}
+
+// A 403 machine-bound is about the login, not fleetd's token: it is a final refusal and the
+// dir's login is not sent again.
+func TestAMachineBoundCaptureIsNotSentAgain(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{403, "machine-bound"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	for range 3 {
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if strings.Contains(e.logs.String(), "core refuses fleetd's token") {
+		t.Fatalf("logged a login's refusal as the token's:\n%s", e.logs.String())
 	}
 }
 

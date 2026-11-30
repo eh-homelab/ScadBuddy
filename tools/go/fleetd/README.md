@@ -350,7 +350,9 @@ email, account_uuid}` and then adopts it by its hash as above. Core stores it as
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
 `fleet-logins`"). Capture is off until the settings read ends, so the rotator never waits for
 it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
-Once core answers, the dir's login is not sent again this run. When core answers `outcome: "kept"`
+So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
+token's refusal. A 403 `machine-bound` is the one 403 about the login (it is bound to another
+machine), and it is final. Once core answers anything else, the dir's login is not sent again this run. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
 adopts nothing and leaves the dir as it is until it restarts. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than

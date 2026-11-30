@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -220,4 +221,49 @@ func TestTheSettingsReadDoesNotHoldUpTheStart(t *testing.T) {
 	if s, err := r.wait(context.Background()); err != nil || !s.SessionFilesUpload {
 		t.Fatalf("wait: %+v %v", s, err)
 	}
+}
+
+// run starts the rotator through startRotator, which starts its loop while core has not answered
+// the settings read. The loop takes rows before the read ends, so a read that holds up the
+// rotator fails this test.
+func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	read := func(ctx context.Context) (registry.Settings, error) {
+		select {
+		case <-release:
+			return registry.Settings{CaptureLogins: true}, nil
+		case <-ctx.Done():
+			return registry.Settings{}, ctx.Err()
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	rows := make(chan []discover.Row)
+	var rotating sync.WaitGroup
+	returned := make(chan *settingsRead, 1)
+	go func() {
+		rot, settings := startRotator(ctx, rotator.Options{StateDir: t.TempDir()}, read, rows, time.Hour, &rotating)
+		if rot == nil {
+			t.Error("no rotator")
+		}
+		returned <- settings
+	}()
+	var settings *settingsRead
+	select {
+	case settings = <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startRotator waited for core's answer")
+	}
+	select {
+	case rows <- nil:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the rotator's loop did not take rows before core answered")
+	}
+	select {
+	case <-settings.done:
+		t.Fatal("the settings read ended before core answered")
+	default:
+	}
+	cancel()
+	rotating.Wait()
 }
