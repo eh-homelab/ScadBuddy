@@ -76,7 +76,7 @@ export function initialPrinters(): PrinterRow[] {
     // The rows of `printersNow.ts`'s other cards, which carry these ids. They have no LAN link,
     // so the Printers page says why they show no slots.
     row({ id: '00000000-0000-4000-8000-000000000002', serial: '01P00A000000002', name: '3DP-77A-114' }),
-    row({ id: '00000000-0000-4000-8000-000000000003', serial: '03900A000000003', name: 'Spare', model: 'A1' }),
+    row({ id: '00000000-0000-4000-8000-000000000003', serial: '03900A000000003', name: 'Spare' }),
   ]
 }
 

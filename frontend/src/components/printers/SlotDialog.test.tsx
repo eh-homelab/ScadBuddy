@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 import { setSpoolPresets, type PresetInput } from '../../api/filament'
 import type { AmsView } from '../../api/types'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { H2C, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
+import { H2C, setAmsBusy, setAmsPrinting, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import { server } from '../../mocks/server'
@@ -144,6 +144,9 @@ it('remembers a preset that differs from the suggestion', async () => {
   expect(bodies('PUT', `/spools/${S3}/presets`)).toEqual([
     [P1S_ROW, { printer_model: 'H2C', nozzle_diameter: '0.4', slicer_filament: MATTE, slicer_filament_name: MATTE }],
   ])
+  // The spool's choices are read again, so its suggestion is the remembered row.
+  const choiceReads = () => sent.filter((one) => one.method === 'GET' && one.path.endsWith('/trays/0/2/preset-choices'))
+  await waitFor(() => expect(choiceReads().length).toBeGreaterThanOrEqual(3))
 })
 
 it('with the toggle off writes no spool preset', async () => {
@@ -203,4 +206,62 @@ it('opens Advanced when the printer has no model', async () => {
   expect(within(dialog).getByRole('button', { name: 'Advanced' })).toHaveAttribute('aria-expanded', 'true')
   expect(within(dialog).getByRole('textbox', { name: 'Preset id' })).toBeInTheDocument()
   expect(within(dialog).getByRole('spinbutton', { name: 'Nozzle min (°C)' })).toBeInTheDocument()
+})
+
+it('opens locked while the AMS is busy, and unlocks when its read answers', async () => {
+  setAmsBusy(true)
+  const { user } = renderPage(<PrintersPage />)
+  const third = await swatch('AMS-A slot 3')
+  setAmsBusy(false)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get(
+      '/api/v1/printers/:id/ams',
+      async () => {
+        await held
+        return HttpResponse.json(await api.printerAms(H2C))
+      },
+      { once: true },
+    ),
+  )
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  await pickS3(user, dialog)
+  expect(within(dialog).getByText('The AMS is busy. Slot changes wait until it is idle.')).toHaveAttribute('role', 'status')
+  expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled()
+
+  release()
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeEnabled())
+  expect(within(dialog).queryByText('The AMS is busy. Slot changes wait until it is idle.')).toBeNull()
+})
+
+it('locks when a print starts while the dialog is open', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeEnabled())
+
+  setAmsPrinting(true)
+  // The tab shows again: the card reads its slots at once.
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled())
+  expect(within(dialog).getByText(`${H2C_NAME} is printing. Slot changes wait until the print has ended.`)).toBeInTheDocument()
+})
+
+it('opens the hand way for an empty slot', async () => {
+  const { dialog } = await open('AMS-A slot 4')
+  expect(await within(dialog).findByRole('searchbox', { name: 'Find a spool' })).toHaveValue('')
+})
+
+it('sends no preset with no material for an empty slot', async () => {
+  setMockPresetChoices([
+    {
+      choice: { slicer_filament: 'Odd', name: 'Odd', source: 'scadbuddy', preset_id: 'GFL99', material: null, nozzle_temp_min: 200, nozzle_temp_max: 240, suggested: false },
+    },
+  ])
+  const { user, dialog } = await open('AMS-A slot 4')
+  await user.click(within(dialog).getByRole('radio', { name: 'Choose a preset' }))
+  await user.type(within(dialog).getByRole('textbox', { name: 'Colour' }), '#00AE42')
+  await user.click(await within(dialog).findByRole('radio', { name: /^Odd/ }))
+  expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled()
 })

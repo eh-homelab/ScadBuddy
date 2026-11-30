@@ -18,6 +18,13 @@ function hashTarget(hash: string): string | null {
   }
 }
 
+/** `opened` with the card's newest view of its unit and slot; as opened when that view lacks them. */
+function liveTarget(opened: SlotTarget, view: AmsView | undefined): SlotTarget {
+  const unit = view?.units.find((one) => one.ams_id === opened.unit.ams_id)
+  const slot = unit?.slots.find((one) => one.tray_id === opened.slot.tray_id)
+  return view && unit && slot ? { ...opened, view, unit, slot } : opened
+}
+
 /**
  * #8948 — every printer (`usePrintersNow`, the read the `/prints` strip makes), each with its
  * nozzles and the filament in each slot (`PrinterCard`). An address with `#printer-<id>` (the
@@ -47,9 +54,13 @@ export function PrintersPage() {
     },
     [target],
   )
-  const [slot, setSlot] = useState<SlotTarget | null>(null)
-  const closeSlot = useCallback(() => setSlot(null), [])
-  const wroteSlot = useCallback((view: AmsView) => slot?.ams.wrote(view), [slot])
+  /** The slot a swatch opened, and each card's newest view, which the open dialog follows. */
+  const [opened, setOpened] = useState<SlotTarget | null>(null)
+  const [views, setViews] = useState<Record<string, AmsView>>({})
+  const viewed = useCallback((printerId: string, view: AmsView) => setViews((was) => ({ ...was, [printerId]: view })), [])
+  const slot = opened && liveTarget(opened, views[opened.printerId])
+  const closeSlot = useCallback(() => setOpened(null), [])
+  const wroteSlot = useCallback((view: AmsView) => opened?.ams.wrote(view), [opened])
 
   const loading = cards === null && error === null
   return (
@@ -80,7 +91,7 @@ export function PrintersPage() {
           <ul className="grid items-start gap-4 lg:grid-cols-2" aria-label="Printers">
             {cards.map((card) => (
               <li key={card.printer.id} className="min-w-0">
-                <PrinterCard card={card} onSlot={setSlot} onSettled={settled} />
+                <PrinterCard card={card} onSlot={setOpened} onSettled={settled} onView={viewed} />
               </li>
             ))}
           </ul>

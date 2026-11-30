@@ -134,18 +134,19 @@ function viewWith(view: AmsView, amsId: number, trayId: number, sent: SlotConfig
   }
 }
 
-/** A read of the preset choices: `null` while it runs. */
+/** A read of the preset choices: `null` while it runs. A new `round` reads them again. */
 function useChoices(
   target: SlotTarget,
   query: { spool_id?: string; material?: string } | null,
+  round = 0,
 ): { choices: SlotPresetChoices | null; error: string | null } {
   const [held, setHeld] = useState<{ key: string; choices: SlotPresetChoices | null; error: string | null } | null>(null)
-  const key = query === null ? null : JSON.stringify(query)
+  const key = query === null ? null : `${round} ${JSON.stringify(query)}`
   const { printerId, unit, slot } = target
   useEffect(() => {
     if (key === null) return
     let live = true
-    api.slotPresetChoices(printerId, unit.ams_id, slot.tray_id, JSON.parse(key) as { spool_id?: string; material?: string }).then(
+    api.slotPresetChoices(printerId, unit.ams_id, slot.tray_id, JSON.parse(key.slice(key.indexOf(' ') + 1)) as { spool_id?: string; material?: string }).then(
       (choices) => live && setHeld({ key, choices, error: null }),
       (cause: unknown) => live && setHeld({ key, choices: null, error: problem(cause, 'The presets could not be read.') }),
     )
@@ -181,10 +182,8 @@ export function SlotDialog({
 
 function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onClose: () => void; onWrote: (view: AmsView) => void }) {
   const ids = useId()
-  const { printerId, printerName, unit } = target
-  /** The view the dialog writes on: the card's, then each write's. */
-  const [view, setView] = useState(target.view)
-  const slot = view.units.find((one) => one.ams_id === unit.ams_id)?.slots.find((one) => one.tray_id === target.slot.tray_id) ?? target.slot
+  // The card's newest view: the page passes it on each read and each write.
+  const { printerId, printerName, unit, view, slot } = target
   const commands = usePrinterCommand(printerId)
   const [way, setWay] = useState<Way>('spool')
   const [spool, setSpool] = useState<Spool | null>(null)
@@ -203,9 +202,12 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const { refresh } = target.ams
   useEffect(() => refresh(), [refresh])
 
-  const material = target.slot.material ?? undefined
+  /** The slot's material as the dialog opened: the search and the filter stay as they began. */
+  const [material] = useState(() => target.slot.material ?? undefined)
+  /** Counts the remembered presets: each one reads the spool's choices again, so its suggestion moves. */
+  const [remembered, setRemembered] = useState(0)
   const listed = useChoices(target, everyMaterial || !material ? {} : { material })
-  const forSpool = useChoices(target, spool ? { spool_id: spool.id } : null)
+  const forSpool = useChoices(target, spool ? { spool_id: spool.id } : null, remembered)
   const reason = listed.choices ? listReason(listed.choices) : null
   const advancedOpen = advanced ?? reason !== null
 
@@ -255,13 +257,12 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         warn = true
         text += ` The slot’s saved preset was not changed: ${problem(cause, 'it could not be saved.')}`
       }
-      const next = viewWith(view, unit.ams_id, slot.tray_id, sent, saved)
-      setView(next)
-      onWrote(next)
+      onWrote(viewWith(view, unit.ams_id, slot.tray_id, sent, saved))
       if (extra.remember) {
         const { spool: named, key, row } = extra.remember
         try {
           await rememberSpoolPreset(named.id, key, row)
+          setRemembered((n) => n + 1)
           text += ` ${spoolCode(named)} now suggests ${row.name} on this printer and nozzle.`
         } catch (cause) {
           warn = true
@@ -294,9 +295,10 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
     }
     const row = chosenPresetRow
     const colourSent = slotColour ?? pickedColour
-    if (!row || !colourSent) return
+    const materialSent = row?.material ?? slot.material
+    if (!row || !colourSent || !materialSent) return
     void configure({
-      material: row.material ?? slot.material,
+      material: materialSent,
       colour: colourSent,
       preset_id: row.preset_id,
       preset_name: row.name,
@@ -305,7 +307,11 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
     })
   }
 
-  const ready = way === 'spool' ? spool !== null : chosenPresetRow !== null && (slotColour ?? pickedColour) !== null
+  // A preset way write needs a material: the row's, else the slot's.
+  const ready =
+    way === 'spool'
+      ? spool !== null
+      : chosenPresetRow !== null && (slotColour ?? pickedColour) !== null && (chosenPresetRow.material ?? slot.material) != null
   const band = slot.filled && slotColour ? slotColour.slice(0, 7) : null
 
   return (
@@ -344,7 +350,10 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           </ToggleGroupItem>
         </ToggleGroup>
 
-        {locked && <p className="text-[13px] text-warn">{locked}</p>}
+        {/* Mounted always, so the lock coming or going is announced. */}
+        <p role="status" className="text-[13px] text-warn empty:sr-only">
+          {locked}
+        </p>
         {reason && <p className="text-[13px] text-muted-foreground">{reason}</p>}
         {listed.error && (
           <p role="alert" className="text-[13px] text-warn">
@@ -356,6 +365,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           <div className="flex flex-col gap-4">
             <IdentifySpool
               initialSearch={material}
+              openOnHand
               onIdentified={(next) => {
                 setSpool(next)
                 setSpoolRow(null)

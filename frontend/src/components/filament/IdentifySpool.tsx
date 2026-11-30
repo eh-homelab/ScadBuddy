@@ -118,6 +118,7 @@ export function IdentifySpool({
   pinned,
   narrow,
   initialSearch,
+  openOnHand = false,
 }: {
   onIdentified: OnIdentified
   nfc?: ReturnType<typeof nfcSupport>
@@ -133,17 +134,16 @@ export function IdentifySpool({
    * yet: the first is #8703.
    */
   narrow?: (spool: Spool) => boolean
-  /**
-   * #8948: the search "Pick by hand" opens with when no code was scanned (a slot's material).
-   * With no remembered way, the picker opens on "Pick by hand".
-   */
+  /** #8948: the search "Pick by hand" opens with when no code was scanned (a slot's material). */
   initialSearch?: string
+  /** #8948: with no remembered way, the picker opens on "Pick by hand". That way is not stored. */
+  openOnHand?: boolean
 }) {
   // Asked once for the component's life, not on each render (#7168 review 3).
   const [support] = useState(() => nfc ?? nfcSupport())
   const remembered = useSpoolPickerChoice()
   const fromStore = (stored: PickerWay | null): Way | '' =>
-    stored === 'scan' ? 'scan' : stored === 'pick' || initialSearch ? 'hand' : ''
+    stored === 'scan' ? 'scan' : stored === 'pick' || openOnHand ? 'hand' : ''
   /**
    * #8704: this picker takes the remembered way once, when the read has answered (at mount when
    * it has), and then follows only its own changes. Null: not taken yet.

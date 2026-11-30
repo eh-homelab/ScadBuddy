@@ -193,6 +193,7 @@ export function setMockPresetsUnavailable(on: boolean): void {
 const state = {
   amses: new Map<string, AmsState>(),
   printing: false,
+  amsBusy: false,
   unconfirmed: false,
   sent: [] as string[],
   presets: [] as SlotPresetBody[],
@@ -205,6 +206,7 @@ const state = {
 export function reset(): void {
   state.amses = new Map()
   state.printing = false
+  state.amsBusy = false
   state.unconfirmed = false
   state.sent = []
   state.presets = []
@@ -234,6 +236,11 @@ export function setMockAms(id: string, ams: { units: AmsUnitView[]; nozzles?: No
 
 export function setAmsPrinting(on: boolean): void {
   state.printing = on
+}
+
+/** Makes the view report the AMS busy (`ams_busy`). */
+export function setAmsBusy(on: boolean): void {
+  state.amsBusy = on
 }
 
 /** Overrides the view's `tray_now` (`null` is a status that did not say); `undefined` derives it. */
@@ -293,7 +300,7 @@ function view(id: string): AmsView {
     connected: true,
     state: state.printing ? 'RUNNING' : 'IDLE',
     printing: state.printing,
-    ams_busy: false,
+    ams_busy: state.amsBusy,
     tray_now: state.trayNow !== undefined ? state.trayNow : units[0]?.slots.find((s) => s.loaded) ? 0 : 255,
     printer_model: modelOf(id),
     nozzles,

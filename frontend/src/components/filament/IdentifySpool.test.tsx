@@ -1315,10 +1315,19 @@ describe('IdentifySpool remembered way (#8704)', () => {
   })
 
   it('opens the hand way with initialSearch as its search', async () => {
-    serveSettings(null)
-    renderPage(<IdentifySpool onIdentified={vi.fn()} initialSearch="PETG" />)
+    const puts = serveSettings(null)
+    renderPage(<IdentifySpool onIdentified={vi.fn()} initialSearch="PETG" openOnHand />)
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
     expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toHaveValue('PETG')
+    // openOnHand is the caller's choice for this picker, not the person's: nothing is stored.
+    expect(puts).toEqual([])
+  })
+
+  it('keeps a remembered scan way over openOnHand', async () => {
+    serveSettings({ style: 'list', way: 'scan', remember: true })
+    renderPage(<IdentifySpool onIdentified={vi.fn()} openOnHand />)
+    await waitFor(() => expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
   })
 
   it('stores pick when the person chooses Pick by hand, and names no spool', async () => {

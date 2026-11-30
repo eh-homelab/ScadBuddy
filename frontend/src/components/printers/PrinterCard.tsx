@@ -41,11 +41,14 @@ export function PrinterCard({
   card,
   onSlot,
   onSettled,
+  onView,
 }: {
   card: NowCard
   onSlot: (target: SlotTarget) => void
   /** Called once, when the first read of the slots leaves `loading`. */
   onSettled?: (printerId: string) => void
+  /** Called with each view of the slots the card shows, so an open slot dialog follows it. */
+  onView?: (printerId: string, view: AmsView) => void
 }) {
   const { printer } = card
   const { read, refresh, wrote } = usePrinterAms(printer.id)
@@ -59,6 +62,9 @@ export function PrinterCard({
   const headingId = `${id}-name`
   const activity = ACTIVITY[printer.activity]
   const view = read.state === 'ready' || read.state === 'failed' ? read.view : undefined
+  useEffect(() => {
+    if (view) onView?.(printer.id, view)
+  }, [view, onView, printer.id])
   const twoNozzles = (view?.nozzles.length ?? 0) > 1
   return (
     <section
