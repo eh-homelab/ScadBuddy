@@ -428,6 +428,17 @@ describe('the scan button on the search box (#9030)', () => {
     expect(screen.getByRole('searchbox', { name: 'Search spools' })).toBeInTheDocument()
   })
 
+  it('does not offer the button to a new box once another found core serves no devices routes', async () => {
+    server.use(http.get('/api/v1/devices', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
+    const first = show()
+    await first.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull())
+    first.unmount()
+    show()
+    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull()
+  })
+
   it('offers a new spool for an unknown tag, then searches for it', async () => {
     nfc = installNdefStub()
     const { user, box } = show()

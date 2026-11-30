@@ -232,6 +232,32 @@ describe('the scan button on the code box', () => {
     expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.SHELF_A}`)
   })
 
+  it('keeps a typed code over a tag read that answers after it', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(held).toBe(true))
+    await user.type(screen.getByRole('textbox', { name: 'Code' }), 'L-2')
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(screen.queryByTestId('where')).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'Code' })).toHaveValue('L-2')
+  })
+
   it('opens the spool a tag is on', async () => {
     nfc = installNdefStub()
     const { user } = await shown()
