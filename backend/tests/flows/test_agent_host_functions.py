@@ -267,12 +267,10 @@ async def test_a_schema_ref_that_cannot_be_resolved_is_a_script_error(
 async def test_a_result_schema_with_a_pattern_is_refused_before_the_session_starts(
     outward: Outward, sessions: tuple[Sessions, str]
 ) -> None:
-    """#9049: 4,000 nested groups took `re` to its recursion limit in the metaschema's
-    `regex` format, and a pattern ran on the answer with no deadline. Now the call is
-    refused before the metaschema check, and no session starts."""
+    """#9049: a pattern ran on the answer with no deadline. The call is refused for the
+    keyword, whatever the pattern, before the metaschema check, and no session starts."""
     served, queue = sessions
-    deep = "(" * 4000 + ")" * 4000
-    schema = {"type": "object", "properties": {"w": {"type": "string", "pattern": deep}}}
+    schema = {"type": "object", "properties": {"w": {"type": "string", "pattern": "(a+)+$"}}}
     run_id = await outward.run(
         script(
             "try:",
