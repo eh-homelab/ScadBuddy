@@ -869,6 +869,15 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   (`frontend/src/components/entities/KindKeysForm.tsx`, #7656); an item's are its item kind's,
   on `/inventory/kinds`. A list value has one field per item. A rename or an add onto a key the entity
   already has asks first, since it replaces that key's value.
+- Scan into a search box (#9030): the Filament tabs' search box, the quick find ("Find
+  filament", Ctrl+K) and the code box of `/x/<code>` each have the shared Scan button
+  (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). The
+  paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
+  reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
+  the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
+  and the quick find and the code box open it. A tag with no text record is looked up with
+  `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
+  the shared spool picker shows it).
 - Search: the Spools and Types tabs' search also matches property values, beside the hex
   match on a spool's tag UID and tray UUID (#7151)
   (`frontend/src/lib/filamentSearch.ts` `propertyTexts`, loaded by

@@ -66,6 +66,8 @@ export function usePhones(methods: readonly DeviceMethod[]) {
   const away = list.filter((one) => !one.callable && able(one))
   return {
     hidden: missing || !devices.data,
+    /** Core serves no devices routes (404): there is no phone to call. */
+    missing,
     devices: devices.data,
     usable,
     device: usable.find((one) => one.id === chosen) ?? usable[0],

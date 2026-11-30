@@ -8,6 +8,7 @@ import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
 import { SchemaForm } from './SchemaForm'
+import { ScanButton } from './widgets/ScanButton'
 
 // #8062 — the widgets a task's form draws from `x-sb-widget` and the plain types.
 
@@ -310,6 +311,36 @@ describe('the Scan button (#8550)', () => {
     await user.click(screen.getByRole('button', { name: 'Scan' }))
     await waitFor(() => expect(screen.getByLabelText(/Spool/)).toHaveValue('S-9'))
     expect(await screen.findByText(/Gold/)).toBeInTheDocument()
+  })
+
+  it('hands a tag with no code to onTag, and says it holds no code without onTag (#9030)', async () => {
+    nfc = installNdefStub()
+    const onRead = vi.fn()
+    const onTag = vi.fn()
+    const view = renderPage(
+      <ScanButton onRead={onRead} onTag={onTag}>
+        <input aria-label="Box" />
+      </ScanButton>,
+    )
+    await view.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:aa', records: [] })
+    await waitFor(() => expect(onTag).toHaveBeenCalledWith(expect.objectContaining({ uid: '04:aa', records: [] })))
+    expect(onRead).not.toHaveBeenCalled()
+    expect(screen.queryByRole('group', { name: 'Scanner' })).not.toBeInTheDocument()
+    view.unmount()
+
+    const plain = renderPage(
+      <ScanButton onRead={onRead}>
+        <input aria-label="Box" />
+      </ScanButton>,
+    )
+    await plain.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:bb', records: [] })
+    expect(await screen.findByText('This tag holds no code. Hold a label’s tag to the phone, or type the code.')).toBeInTheDocument()
+    expect(onRead).not.toHaveBeenCalled()
+    expect(onTag).toHaveBeenCalledTimes(1)
   })
 
   it('shows no Scan button where the device reads neither the camera nor NFC', () => {

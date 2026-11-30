@@ -8,6 +8,9 @@ import { Input } from '@/components/ui/input'
 import { Card, CardContent } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskPanel } from '../components/flows/TaskPanel'
+import { SpoolScanButton } from '../components/filament/SpoolScanButton'
+import { filamentLinks } from '../lib/filamentLinks'
+import { parseRead } from '../lib/scanRead'
 import { inputFields } from '../lib/flowInputs'
 import { flowRunPath } from '../lib/flows'
 import { misfit } from '../lib/scanMisfit'
@@ -20,6 +23,8 @@ export function CodePage() {
   const { code = '' } = useParams()
   const navigate = useNavigate()
   const [typed, setTyped] = useState('')
+  /** Keystrokes: a tag read that began before one opens nothing (`SpoolScanButton`'s `generation`). */
+  const [keys, setKeys] = useState(0)
   const found = useAsync(() => resolveCode(code), [code])
 
   // A failed read is logged and leaves today's navigation.
@@ -94,17 +99,32 @@ export function CodePage() {
   const unknown = found.error instanceof ApiError && found.error.status === 404
   // #8372: a text that is not a ScadBuddy code, such as a barcode, searches the spools.
   if (unknown && !isScadBuddyCode(code)) return <Navigate to={scanSearchPath(code)} replace />
+  const open = (text: string) => {
+    const next = text.trim()
+    if (next) void navigate(`/x/${encodeURIComponent(next)}`)
+  }
   const go = (event: FormEvent) => {
     event.preventDefault()
-    const next = typed.trim()
-    if (next) void navigate(`/x/${encodeURIComponent(next)}`)
+    open(typed)
+  }
+  // #9030: a read fills the box and opens, as Open does; an old spool label opens its spool.
+  const scanned = (text: string) => {
+    setTyped(text)
+    const read = parseRead(text)
+    if (read && 'id' in read) void navigate(filamentLinks.spool(read.id))
+    else open(read?.code ?? text)
   }
   return (
     <div className="mx-auto flex w-full max-w-md flex-col gap-4 p-4">
       <h1 className="text-lg font-semibold">{unknown ? `No such code: ${code}` : `Could not look up ${code}`}</h1>
       {found.error && !unknown && <p role="alert" className="text-sm text-destructive">{found.error.message}</p>}
-      <form onSubmit={go} className="flex gap-2">
-        <Input aria-label="Code" placeholder="L-12, T-4 or I-9" value={typed} onChange={(event) => setTyped(event.target.value)} autoCapitalize="characters" autoComplete="off" />
+      <form onSubmit={go} className="flex items-start gap-2">
+        <SpoolScanButton small generation={keys} className="min-w-0 flex-1" onRead={scanned} onSpool={(spool) => void navigate(filamentLinks.spool(spool.id))}>
+          <Input aria-label="Code" placeholder="L-12, T-4 or I-9" value={typed} onChange={(event) => {
+            setKeys((count) => count + 1)
+            setTyped(event.target.value)
+          }} autoCapitalize="characters" autoComplete="off" />
+        </SpoolScanButton>
         <Button type="submit">Open</Button>
       </form>
     </div>

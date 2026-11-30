@@ -32,18 +32,20 @@ interface Run<T> {
  * paired phone, a small "Pair a phone" shows the pairing QR code (`AddDevice`). Where core does
  * not serve the devices routes (404), nothing shows. `onStart` runs as a call begins. What it
  * gives goes back with that call's answer, so the caller can drop the answer of a read that is
- * no longer the newest.
+ * no longer the newest. #9030: `onMissing` runs once core answers that it serves no devices routes.
  */
 export function PhoneRow<T>({
   onStart,
   onTag,
   onCodes,
   onFail,
+  onMissing,
 }: {
   onStart: () => T
   onTag: (result: TagReadResult, token: T) => void
   onCodes: (scan: CodeScan, token: T) => void
   onFail: (message: string, token: T) => void
+  onMissing?: () => void
 }) {
   const phones = usePhones(METHODS)
   const [run, setRun] = useState<Run<T> | null>(null)
@@ -59,6 +61,14 @@ export function PhoneRow<T>({
       mounted.current = false
     }
   }, [])
+
+  const missing = useRef(onMissing)
+  useEffect(() => {
+    missing.current = onMissing
+  }, [onMissing])
+  useEffect(() => {
+    if (phones.missing) missing.current?.()
+  }, [phones.missing])
 
   if (phones.hidden) return null
   const { usable, device, away, behind } = phones
