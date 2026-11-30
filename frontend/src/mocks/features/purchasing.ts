@@ -355,7 +355,7 @@ function purchasingMetrics(since: string, until: string): S['InventoryPurchasing
       pack_uom: offer.pack_uom,
       points: [],
     }
-    found.points.push({ on_date: price.on_date, price_per_unit: price.price_per_unit, price_per_kg: price.price_per_kg ?? null })
+    found.points.push({ on_date: price.on_date, created_at: price.created_at, price_per_unit: price.price_per_unit, price_per_kg: price.price_per_kg ?? null })
     series.set(key, found)
   }
   const spend = new Map<string, S['InventorySpendRow']>()
