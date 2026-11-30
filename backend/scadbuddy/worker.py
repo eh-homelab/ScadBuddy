@@ -1207,7 +1207,7 @@ async def _serve_render(
                 # Before the render worker polls and after it stops: its activities wait
                 # on these runs (#8741).
                 await uploading.enter_async_context(
-                    uploads.bind(
+                    await uploads.bind(
                         client,
                         workflow_queue=settings.temporal_task_queue_render,
                         process=upload_process_id(),

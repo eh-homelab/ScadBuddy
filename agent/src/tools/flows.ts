@@ -126,6 +126,11 @@ export const flowTools: Tool[] = [
       "title, context and ui are limited in size and the refusal names the limit, and for an answer that does not fit its field's type), " +
       "a property may add `x-sb-widget` to draw a control: `scan` (a code; `expects` {kinds, codes} limits it, as in {kinds: ['spool']} or {codes: ['S-3']}), " +
       "`photo` or `file` (an attachment id), `entity` (with `kind` of library_file, location or spool), `weight` (grams) or `confirm` (a boolean); a scan, entity or photo field sends the answer by itself after a read that matches, once every required field is filled, and `x-sb-autosubmit` false waits for Send; " +
+      "to have a person tap a spool's tag, ask with a `scan` field (the phone app reads the tag natively and sends by itself), not tool('nfc_read') followed by a 'Try again / Skip' prompt; " +
+      "a `photo` or `file` field's upload is the task's unless it has `attach_to`: a fixed entity ('spool:<id>') or {field: '<name>'}, a scan field " +
+      "(or an entity field of kind spool or location) of the same schema whose code names the entity; the upload then attaches to that entity, " +
+      'with the optional `role` (such as label), the field also offers its photos to pick, and the answer is still the attachment id, ' +
+      'shown later with an image block of that entity; ' +
       "a `context` item of one key may be a block: entity ('<kind>:<ref>'), text, image ({entity, attachment_id}), table ({columns, rows}), " +
       'checklist (a list of texts) or expect ({weight_g, tolerance_g}); `place` is the code of the station that shows the task, ' +
       "a location's code such as L-7 (l7 is stored as L-7); `assignee` names who the task is for and limits no one; " +

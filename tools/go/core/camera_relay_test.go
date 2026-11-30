@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 )
@@ -8,6 +9,13 @@ import (
 // The camera relay's lease (#8717), area relay-lease, through newRouter.
 
 const relayLeasePath = "/api/v1/internal/crud/camera-relay/lease"
+
+func relayXmax(t *testing.T, a *api, into *string) {
+	t.Helper()
+	if err := a.pool.QueryRow(context.Background(), `SELECT xmax::text FROM camera_relay_leases`).Scan(into); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func leaseBody(holder, address, action string) string {
 	return `{"holder":"` + holder + `","address":"` + address + `","action":"` + action + `"}`
@@ -33,6 +41,21 @@ func TestTheFirstRelayTakesTheLeaseAndTheOthersSeeIt(t *testing.T) {
 	// The holder's acquire renews it.
 	again := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.42.5.102", "acquire"), relay)
 	expect(t, again.body["held"], true)
+}
+
+// #9087: a standby's acquire answers from a read. The row keeps its xmax, which a row lock
+// (an ON CONFLICT update whose WHERE is false) would set.
+func TestAStandbysAcquireWritesNothing(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay).body["held"], true)
+	var before, after string
+	relayXmax(t, a, &before)
+	got := a.do("POST", relayLeasePath, leaseBody("relay-b", "10.0.0.2", "acquire"), relay)
+	expect(t, got.body["held"], false)
+	expect(t, got.body["holder"], "relay-a")
+	relayXmax(t, a, &after)
+	expect(t, after, before)
 }
 
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {

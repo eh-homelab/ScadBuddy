@@ -82,6 +82,8 @@ const PAGES = [
   '/filament/scan',
   // Paired phones (#7905), with the mock's two devices (src/mocks/features/devices.ts).
   '/devices',
+  // The agent fleet (#7994), with the mock's sessions and rotations (src/mocks/features/fleet.ts).
+  '/fleet',
   // The Inventory area (#7067), with the mock's seeded items (src/mocks/features/inventorySeed.ts).
   '/inventory',
   '/inventory/kinds',

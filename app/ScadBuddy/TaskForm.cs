@@ -105,7 +105,13 @@ public static class TaskForm
 			{
 				"confirm" when type == "boolean" => spec with { Kind = ControlKind.Confirm },
 				"scan" when type == "string" => spec with { Kind = ControlKind.Scan, Expects = (prop["expects"] as JsonObject)?.DeepClone() as JsonObject },
-				"photo" when type == "string" => spec with { Kind = ControlKind.Photo },
+				"photo" when type == "string" => spec with
+				{
+					Kind = ControlKind.Photo,
+					// #9003: a fixed entity, or the scan or entity field whose code names it.
+					AttachTo = Str(prop, "attach_to"),
+					AttachField = prop["attach_to"] is JsonObject to ? Str(to, "field") : null,
+				},
 				"entity" when type == "string" && Str(prop, "kind") is "spool" or "location" => spec with { Kind = ControlKind.Entity, EntityKind = Str(prop, "kind") },
 				"weight" when type is "number" or "integer" => spec with { Kind = ControlKind.Weight },
 				// file, an entity of a library file, and any widget the app does not know.
@@ -337,6 +343,34 @@ public static class TaskForm
 		catch (Exception error) when (error is JsonException or InvalidOperationException) { return false; }
 	}
 
+	/// <summary>
+	/// A problem's code: core's <c>reason</c>, else the last part of the problem's <c>type</c>
+	/// (Python's, such as <c>…/task_does_not_attach_here</c>). Null when the body names none.
+	/// </summary>
+	public static string? ProblemCode(string body)
+	{
+		try
+		{
+			if (JsonNode.Parse(body) is not JsonObject o) return null;
+			if (Str(o, "reason") is { Length: > 0 } reason) return reason;
+			if (Str(o, "type") is not { Length: > 0 } type || type == "about:blank") return null;
+			var last = type[(type.LastIndexOf('/') + 1)..];
+			return last.Length > 0 ? last : null;
+		}
+		catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
+	}
+
+	/// <summary>#9003 — what a refused photo upload says, by the problem's code; null for a code it does not know.</summary>
+	public static string? PhotoRefusal(string? code) => code switch
+	{
+		"attach_source_unresolved" => "The photo was not kept: the code in the field it goes on names nothing that field takes.",
+		"field_not_upload" => "The photo was not kept: that field of the task takes no photo. Open the task again.",
+		"not_a_photo" => "The photo was not kept: it is not a JPEG, PNG or WebP image.",
+		"task_does_not_attach_here" => "The photo was not kept: the task is closed, or does not put its photo there.",
+		"upload_too_large" => "The photo was not kept: it is too large.",
+		_ => null,
+	};
+
 	/// <summary><c>task-scan</c>'s answer: the code read, what it names, and whether it fits the field.</summary>
 	public static ScanResult? ScanOf(string body)
 	{
@@ -359,6 +393,37 @@ public static class TaskForm
 		try { return JsonNode.Parse(body) is JsonObject o && Str(o, "attachment_id") is { Length: > 0 } id ? id : null; }
 		catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
 	}
+
+	/// <summary>#9003 — <c>task-photos</c>' answer: the entity's photos, newest first, as (id, file name). Null when the text is no list.</summary>
+	public static List<(string Id, string Filename)>? PhotosOf(string body)
+	{
+		try
+		{
+			if (JsonNode.Parse(body) is not JsonObject o || o["photos"] is not JsonArray photos) return null;
+			return photos.OfType<JsonObject>()
+				.Select(p => (Id: Str(p, "id") ?? "", Filename: Str(p, "filename") ?? ""))
+				.Where(p => p.Id.Length > 0).ToList();
+		}
+		catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
+	}
+
+	/// <summary>
+	/// #9003 — why a photo field cannot take a photo yet, or null when it can: a field whose
+	/// <c>attach_to</c> names a scan or entity field waits until that field holds a code.
+	/// Core resolves the code on the upload and refuses one the field does not take.
+	/// </summary>
+	public static string? PhotoWaits(IReadOnlyList<FieldSpec> fields, IReadOnlyDictionary<string, JsonNode?> values, FieldSpec photo)
+	{
+		if (photo.AttachField is not { } name) return null;
+		values.TryGetValue(name, out var value);
+		if (!string.IsNullOrWhiteSpace(TextOf(value))) return null;
+		var label = fields.FirstOrDefault(f => f.Name == name)?.Label ?? name;
+		return $"Scan {label} first: the photo goes on what it names.";
+	}
+
+	/// <summary>The query a photo field's upload, photo list and image reads add: <c>&amp;field=</c>, and with <c>attach_to</c> a field, <c>&amp;source=</c> its code.</summary>
+	public static string PhotoQuery(FieldSpec photo, string? source) =>
+		$"&field={Uri.EscapeDataString(photo.Name)}" + (photo.AttachField is not null ? $"&source={Uri.EscapeDataString(source ?? "")}" : "");
 
 	/// <summary>The web task screen on the set origin. A fallback that is not a path of it opens the station page.</summary>
 	public static string FallbackOf(string origin, string fallback)
@@ -493,6 +558,12 @@ public sealed record FieldSpec(string Name, string Label, ControlKind Kind, bool
 	public string? Description { get; init; }
 	/// <summary>#8787 — false when <c>x-sb-autosubmit</c> is false: a matching read waits for Send.</summary>
 	public bool AutoSubmit { get; init; } = true;
+	/// <summary>#9003 — a photo field's fixed <c>attach_to</c> entity (<c>spool:&lt;id&gt;</c>).</summary>
+	public string? AttachTo { get; init; }
+	/// <summary>#9003 — the scan or entity field whose code names the entity a photo attaches to.</summary>
+	public string? AttachField { get; init; }
+	/// <summary>#9003 — whether the photo goes on an entity, not the task: the control then offers the entity's photos.</summary>
+	public bool Attached => AttachTo is not null || AttachField is not null;
 	/// <summary>A choice's options as its buttons show them.</summary>
 	public string[]? Options => Enum?.Select(TaskForm.ChoiceText).ToArray();
 }

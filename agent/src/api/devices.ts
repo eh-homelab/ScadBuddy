@@ -16,6 +16,8 @@ export interface Device {
   last_seen_at: string | null
   /** A request in the last 75 s: the socket is up, the app in front or behind. */
   online: boolean
+  /** The app's last heartbeat said it is in front. */
+  in_front?: boolean
   /** #8772: whether a call would go through now (core's call rule); false is 409 `offline`. */
   callable: boolean
   expires_at: string | null
@@ -75,6 +77,18 @@ export interface DeviceRead {
   missing_blocks: number[] | null
 }
 
+/**
+ * A device read's `tag_dump` blob (core `devices.checkDump`; the app's `DeviceProtocol.Dump`):
+ * the UID, the tag's tech, its data blocks (no key trailer) and its NDEF records, in the shape
+ * `POST /api/v1/filament/tags/reads` takes them.
+ */
+export interface DeviceTagDump {
+  uid: string
+  tech: string
+  blocks: { index: number; data_hex: string }[]
+  records: Record<string, unknown>[]
+}
+
 /** Core's problem body: `reason` names the refusal (httpx.WithReason). */
 export type DeviceProblem = { reason?: string; detail?: string; title?: string; call_id?: string }
 
@@ -112,6 +126,13 @@ export interface DevicePaths {
       parameters: { query?: never; header?: never; path: { id: string }; cookie?: never }
       requestBody: { content: { 'application/json': { on_behalf_of: string } } }
       responses: { 202: Json<{ call_id: string }>; default: Problem }
+    }
+  }
+  '/api/v1/devices/reads/{id}/blob': {
+    get: {
+      parameters: { query: { on_behalf_of: string }; header?: never; path: { id: string }; cookie?: never }
+      requestBody?: never
+      responses: { 200: Json<DeviceTagDump>; default: Problem }
     }
   }
   '/api/v1/devices/reads/{id}': {

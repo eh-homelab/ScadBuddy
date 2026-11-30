@@ -32,11 +32,6 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
       "The labels file (#7157, R-7157-10, #7216): the answer is a PDF, a PNG or a ZIP of PNGs, a binary file that the assistant cannot read as text. The download tools' pattern (outputs.ts `binary`) embeds base64, which images and files never travel as (#2479), or links a GET, and this is a POST. The Labels page downloads it; the assistant reads the codes with filament_printer_labels and the sizes with filament_label_templates.",
   },
   {
-    operation: 'POST /api/v1/filament/tags/reads',
-    reason:
-      "The phone page's own Web NFC reading (#7273): the browser reads the tag. An agent reads a tag through nfc_read, which queues a job that the phone page runs.",
-  },
-  {
     operation: 'POST /api/v1/filament/tags/backups',
     reason:
       "The phone page backs a tag up right before it writes, in the same tap (#7273 G7). An agent's write is backed up by the page when it runs the nfc_write job.",

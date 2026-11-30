@@ -223,6 +223,7 @@ func (s *Store) Public() []auth.Public {
 		device("POST", "/api/v1/devices/task-photo", s.taskPhoto, photoMax),
 		device("POST", "/api/v1/devices/task-scan", s.taskScan, photoMax),
 		device("GET", "/api/v1/devices/task-image", s.taskImage, 0),
+		device("GET", "/api/v1/devices/task-photos", s.taskPhotos, 0),
 	}
 }
 

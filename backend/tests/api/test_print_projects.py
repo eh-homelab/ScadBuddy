@@ -412,3 +412,34 @@ def test_the_default_is_the_project_the_content_is_in_else_the_settings_one(
     assert default(62) == {"project_id": 7, "reason": "settings"}
     listed = client.get("/api/v1/print/projects").json()
     assert (listed["last_project_id"], listed["sort"]) == (7, "name")
+
+
+def test_the_spool_picker_choice_is_saved_cleared_and_checked(client: TestClient) -> None:
+    """#8704: a PUT sets it, a `null` clears it, an unknown style is 422, and Forget all
+    clears it."""
+    assert client.get("/api/v1/settings").json()["spool_picker"] is None
+    saved = client.put("/api/v1/settings", json={"spool_picker": {"style": "tiles", "way": "scan"}})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["spool_picker"] == {
+        "style": "tiles",
+        "way": "scan",
+        "remember": True,
+    }
+    assert client.get("/api/v1/settings").json()["spool_picker"] == {
+        "style": "tiles",
+        "way": "scan",
+        "remember": True,
+    }
+    refused = client.put("/api/v1/settings", json={"spool_picker": {"style": "grid"}})
+    assert refused.status_code == 422
+    assert client.get("/api/v1/settings").json()["spool_picker"]["style"] == "tiles"
+    cleared = client.put("/api/v1/settings", json={"spool_picker": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["spool_picker"] is None
+    client.put("/api/v1/settings", json={"spool_picker": {"style": "palette"}})
+    listed = client.get("/api/v1/settings/remembered")
+    assert listed.json()["spool_picker"] == {"style": "palette", "remember": True}
+    forgotten = client.delete("/api/v1/settings/remembered")
+    assert forgotten.status_code == 200
+    assert "spool_picker" not in forgotten.json()
+    assert client.get("/api/v1/settings").json()["spool_picker"] is None

@@ -48,6 +48,11 @@ abstract class TaskControl : ContentView
 
 	protected void RaiseMatched(string sent) => Matched?.Invoke(this, sent);
 
+	/// <summary>#9003 — the field's value may have changed (a code typed, read or cleared): a photo field that attaches to it looks again.</summary>
+	public event Action? Edited;
+
+	protected void RaiseEdited() => Edited?.Invoke();
+
 	public void Show(string? text)
 	{
 		problem.Text = text;
@@ -251,29 +256,127 @@ sealed class ConfirmControl : TaskControl
 	public override JsonNode? Value => true;
 }
 
+/// <summary>
+/// A photo field: "Take a photo", kept on the task. #9003 — with <c>attach_to</c> it is kept on
+/// that entity, and the control also offers the entity's photos to pick (a tap picks one and,
+/// as an upload does, may send the answer). One that attaches to a scan field waits until that
+/// field holds a code (<see cref="TaskForm.PhotoWaits"/>), and says so; a new code drops the
+/// photo the old one named. <see cref="TaskPage"/> wires <see cref="Follow"/>.
+/// </summary>
 sealed class PhotoControl : TaskControl
 {
+	const int PhotosShown = 12;
 	readonly string taskId;
+	readonly Button take = TaskTheme.Quiet("Take a photo");
+	readonly Label waits = TaskTheme.Small("");
+	readonly Label pickLabel = TaskTheme.Small("Or pick a photo it has");
+	readonly FlexLayout photos = new() { Wrap = Microsoft.Maui.Layouts.FlexWrap.Wrap, IsVisible = false };
 	readonly Image preview = new() { HeightRequest = 180, Aspect = Aspect.AspectFit, IsVisible = false };
 	readonly Label state = TaskTheme.Small("");
 	string? attachment;
+	bool busy;
+	Func<string?> source = () => null;
+	Func<string?> waiting = () => null;
+	// The source code the shown photos (and the answer) belong to; "" before the first read.
+	string? shownFor = "";
+	int reads;
 
 	public PhotoControl(FieldSpec field, string taskId) : base(field)
 	{
 		this.taskId = taskId;
-		var take = TaskTheme.Quiet("Take a photo");
 		take.Clicked += async (_, _) =>
 		{
-			take.IsEnabled = false;
-			try { await Take(take); }
-			finally { take.IsEnabled = true; }
+			busy = true;
+			Refresh();
+			try { await Take(); }
+			finally
+			{
+				busy = false;
+				Refresh();
+			}
 		};
+		waits.IsVisible = false;
+		pickLabel.IsVisible = false;
 		Body.Add(take);
+		Body.Add(waits);
+		Body.Add(pickLabel);
+		Body.Add(photos);
 		Body.Add(preview);
 		Body.Add(state);
+		// A fixed entity's photos now; one named by a field once TaskPage follows that field.
+		if (field.AttachTo is not null) Refresh();
 	}
 
-	async Task Take(Button take)
+	/// <summary>#9003 — the code of the field the photo attaches to, and why it cannot be taken yet (<see cref="TaskForm.PhotoWaits"/>).</summary>
+	public void Follow(Func<string?> code, Func<string?> why)
+	{
+		source = code;
+		waiting = why;
+		Refresh();
+	}
+
+	/// <summary>Draws the wait and, once the entity is known, its photos.</summary>
+	public void Refresh()
+	{
+		var why = waiting();
+		waits.Text = why;
+		waits.IsVisible = why is not null;
+		take.IsEnabled = why is null && !busy;
+		if (!Field.Attached) return;
+		var code = why is null ? source() : null;
+		if (code == shownFor) return;
+		if (shownFor is not "" && attachment is not null)
+		{
+			// Another code names another entity: the photo was the old one's.
+			attachment = null;
+			preview.IsVisible = false;
+			state.Text = "";
+		}
+		shownFor = code;
+		_ = LoadPhotos(code, why is null);
+	}
+
+	async Task LoadPhotos(string? code, bool ready)
+	{
+		var read = ++reads;
+		photos.Children.Clear();
+		photos.IsVisible = pickLabel.IsVisible = false;
+		if (!ready) return;
+		var listed = await TaskInbox.Instance.Photos(taskId, Field, code);
+		foreach (var (id, filename) in listed.Take(PhotosShown))
+		{
+			var bytes = await TaskInbox.Instance.FieldImage(taskId, id, Field, code);
+			if (read != reads) return;
+			if (bytes is null) continue;
+			var tile = new ImageButton
+			{
+				Source = ImageSource.FromStream(() => new MemoryStream(bytes)),
+				WidthRequest = 84,
+				HeightRequest = 84,
+				Aspect = Aspect.AspectFill,
+				Margin = new Thickness(0, 0, 8, 8),
+				CornerRadius = 8,
+			};
+			SemanticProperties.SetDescription(tile, filename);
+			tile.Clicked += (_, _) => Choose(id, filename, bytes);
+			photos.Children.Add(tile);
+		}
+		if (read != reads) return;
+		photos.IsVisible = pickLabel.IsVisible = photos.Children.Count > 0;
+	}
+
+	void Choose(string id, string filename, byte[] bytes)
+	{
+		if (busy) return;
+		Show(null);
+		attachment = id;
+		preview.Source = ImageSource.FromStream(() => new MemoryStream(bytes));
+		preview.IsVisible = true;
+		state.Text = $"Picked {filename}.";
+		RaiseMatched("Sent the photo");
+	}
+
+	async Task Take()
 	{
 		Show(null);
 		(byte[] Bytes, string MediaType)? photo;
@@ -281,9 +384,17 @@ sealed class PhotoControl : TaskControl
 		catch (InvalidOperationException error) { Show(error.Message); return; }
 		if (photo is not { } taken) return;
 		state.Text = "Sending the photo…";
+		var sentFor = source();
 		try
 		{
-			attachment = await TaskInbox.Instance.UploadPhoto(taskId, taken.Bytes, taken.MediaType);
+			var uploaded = await TaskInbox.Instance.UploadPhoto(taskId, Field, sentFor, taken.Bytes, taken.MediaType);
+			// Another code was scanned meanwhile: the photo is the old entity's.
+			if (source() != sentFor)
+			{
+				state.Text = "";
+				return;
+			}
+			attachment = uploaded;
 			preview.Source = ImageSource.FromStream(() => new MemoryStream(taken.Bytes));
 			preview.IsVisible = true;
 			state.Text = "Photo added.";
@@ -293,6 +404,8 @@ sealed class PhotoControl : TaskControl
 		catch (Exception error)
 		{
 			state.Text = "";
+			// The old entity's refusal says nothing about the code the field holds now.
+			if (source() != sentFor) return;
 			Show(error is InvalidOperationException ? error.Message : "The photo was not sent. Check the connection and take it again.");
 		}
 	}
@@ -347,12 +460,14 @@ sealed class ScanControl : TaskControl
 			refused = null;
 			found.Content = null;
 			Show(null);
+			RaiseEdited();
 		};
 		code.Completed += async (_, _) =>
 		{
 			if (!picking)
 			{
 				Typed();
+				RaiseEdited();
 				return;
 			}
 			// In the pick step a typed code is never the answer by itself: Enter looks it up.
@@ -366,7 +481,11 @@ sealed class ScanControl : TaskControl
 			}
 			await Pick(typed);
 		};
-		code.Unfocused += (_, _) => Typed();
+		code.Unfocused += (_, _) =>
+		{
+			Typed();
+			RaiseEdited();
+		};
 		var back = TaskTheme.Quiet("Back to the scan");
 		back.Clicked += (_, _) =>
 		{
@@ -465,6 +584,7 @@ sealed class ScanControl : TaskControl
 		ClosePicker();
 		code.Text = result.Code;
 		value = result.Code;
+		RaiseEdited();
 		found.Content = TaskTheme.Card(new VerticalStackLayout
 		{
 			Spacing = 2,

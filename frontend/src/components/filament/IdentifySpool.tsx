@@ -6,11 +6,17 @@ import { spoolCode } from '../../lib/homeReturns'
 import { codeFromScan } from '../../lib/unknownSpools'
 import { matchesSearch, parseSearch, spoolSearchDoc, type PropertyText } from '../../lib/filamentSearch'
 import { scanSearchQuery, searchesSpools } from '../../lib/scanSearch'
+import { useSpoolPickerChoice, type PickerWay } from '../../lib/spoolPickerChoice'
 import { nfcSupport } from '../../lib/webNfc'
 import { loadKindPropertyTexts } from '../entities/api'
 import type { CodeSearch } from './identify/CodeWay'
 import { reasonOf } from './identify/reason'
+import { NoColour } from './identify/NoColour'
+import { gramsOfLabel, productOf, spoolFacts } from './identify/spoolFacts'
+import { SpoolPalette } from './identify/SpoolPalette'
 import { SpoolScanWay } from './identify/SpoolScanWay'
+import { SpoolTiles } from './identify/SpoolTiles'
+import { StyleSwitch } from './identify/StyleSwitch'
 import { usable } from './identify/usable'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -129,7 +135,20 @@ export function IdentifySpool({
 }) {
   // Asked once for the component's life, not on each render (#7168 review 3).
   const [support] = useState(() => nfc ?? nfcSupport())
-  const [way, setWay] = useState<Way | ''>('')
+  const remembered = useSpoolPickerChoice()
+  const fromStore = (stored: PickerWay | null): Way | '' => (stored === 'scan' ? 'scan' : stored === 'pick' ? 'hand' : '')
+  /**
+   * #8704: this picker takes the remembered way once, when the read has answered (at mount when
+   * it has), and then follows only its own changes. Null: not taken yet.
+   */
+  const [way, setWay] = useState<Way | '' | null>(() => (remembered.loaded ? fromStore(remembered.way) : null))
+  /** A remembered scan way waits for "Start scan": no reader and no camera starts by itself. */
+  const [paused, setPaused] = useState(() => remembered.loaded && remembered.way === 'scan')
+  if (way === null && remembered.loaded) {
+    const taken = fromStore(remembered.way)
+    setWay(taken)
+    setPaused(taken === 'scan')
+  }
   /** #8372: the search a scanned code gave, which "Pick by hand" opens with. */
   const [scanned, setScanned] = useState<string | null>(null)
   const [pinnedPick, setPinnedPick] = useState<string | null>(null)
@@ -146,6 +165,9 @@ export function IdentifySpool({
   )
   const change = (next: Way | '') => {
     setWay(next)
+    setPaused(false)
+    // The private `hand` way is stored as `pick`. A way change never names a spool.
+    remembered.setWay(next === 'scan' ? 'scan' : next === 'hand' ? 'pick' : null)
     setScanned(null)
     // Another way: the spool named the old way is no longer the one.
     onIdentified(null)
@@ -154,6 +176,7 @@ export function IdentifySpool({
     setPinnedPick(spool.id)
     // The ways start afresh; the caller's `onPick` replaces what they named.
     setWay('')
+    setPaused(false)
     setScanned(null)
     pinned?.onPick(spool)
   }
@@ -163,8 +186,12 @@ export function IdentifySpool({
         type="single"
         variant="outline"
         aria-label="How do you name the spool?"
-        value={way}
-        onValueChange={(next) => change(next as Way | '')}
+        value={way ?? ''}
+        onValueChange={(next) => {
+          // A press on the remembered scan way starts it.
+          if (next === '' && paused) setPaused(false)
+          else change(next as Way | '')
+        }}
         className="flex-wrap"
       >
         <ToggleGroupItem value="scan">
@@ -174,7 +201,18 @@ export function IdentifySpool({
           <ListIcon /> Pick by hand
         </ToggleGroupItem>
       </ToggleGroup>
-      {way === 'scan' && (
+      <div className="flex items-center gap-2">
+        <Switch id={`${ids}-remember`} checked={remembered.remember} onCheckedChange={remembered.setRemember} />
+        <Label htmlFor={`${ids}-remember`} className="text-xs font-normal text-muted-foreground">
+          Remember my picker choice
+        </Label>
+      </div>
+      {way === 'scan' && paused && (
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={() => setPaused(false)}>
+          Start scan
+        </Button>
+      )}
+      {way === 'scan' && !paused && (
         <SpoolScanWay
           onIdentified={named}
           onPickByHand={() => change('hand')}
@@ -240,18 +278,6 @@ function Note({ children }: { children: ReactNode }) {
   return <p className="text-[13px] text-muted-foreground">{children}</p>
 }
 
-/** A dashed ring where a spool has no colour yet, as large as a row's swatch. */
-function NoColour() {
-  return <span aria-hidden="true" className="size-8 shrink-0 rounded-full border-2 border-dashed" />
-}
-
-/** "640 of 1000 g left", or less when a weight is not known. */
-function gramsOfLabel(grams: number | null | undefined, label: number | null | undefined): string {
-  if (grams == null) return 'grams not known'
-  const left = Number(grams.toFixed(1))
-  return label != null ? `${left} of ${Number(label.toFixed(1))} g left` : `${left} g left`
-}
-
 /** Where a spool is, for the "Where" filter: in a printer's tray, on another place, or in no place. */
 type Where = 'tray' | 'shelf' | 'none'
 const WHERE_CHOICES: readonly (readonly [Where, string])[] = [
@@ -278,8 +304,6 @@ function searchText(spool: Spool): string {
     .toLowerCase()
 }
 
-const productOf = (spool: Spool) => [spool.names?.brand, spool.names?.material, spool.names?.subtype].filter(Boolean).join(' ')
-
 /**
  * Every spool that `narrow` keeps (the archived ones too, with `allowArchived` and "Show archived" on). Each word of
  * the box matches its code, colour, material, subtype, brand or place, or the filament search over
@@ -292,6 +316,11 @@ const productOf = (spool: Spool) => [spool.names?.brand, spool.names?.material, 
  * With `multiple` (#8756) each row is a checkbox and `selected` holds the ticked ids. A row past
  * `max` is off unless ticked. The list calls `multiple.onChange`, never `onIdentified`, and
  * names no spool by itself after a scan. Then `onIdentified` is not needed.
+ *
+ * #8704: the switch in the header draws the same spools as a List, Tiles (`identify/SpoolTiles`)
+ * or a Palette (`identify/SpoolPalette`, which puts the focus in the search box). The style is the
+ * remembered `spool_picker` choice (`useSpoolPickerChoice`), shared by every picker on the page.
+ * A tick list offers List and Tiles, and shows a remembered Palette as the List.
  */
 export function HandWay({
   onIdentified,
@@ -329,6 +358,22 @@ export function HandWay({
   /** Whether the scan's one decision is made (or there is none to make). A ref, so StrictMode's second effect run does not make it again. */
   const decided = useRef(!fromScan)
   const ids = useId()
+  const { style, setStyle } = useSpoolPickerChoice()
+  const shown = ticks && style === 'palette' ? 'list' : style
+  const root = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLInputElement>(null)
+  /** What had the focus when the list opened: the "Pick by hand" button, or a dialog's trigger. */
+  const [focusAtOpen] = useState(() => document.activeElement)
+
+  // The Palette puts the focus in the search box when it opens, also when a late read gives a
+  // remembered Palette. It moves the focus only if the person has not moved it since the list
+  // opened: the focus is still where it was then, on the body, or in the list. So a late read
+  // never takes it from another field, or from where a dialog's own autofocus put it.
+  useEffect(() => {
+    if (shown !== 'palette') return
+    const now = document.activeElement
+    if (!now || now === document.body || now === focusAtOpen || root.current?.contains(now)) box.current?.focus()
+  }, [shown, focusAtOpen])
 
   useEffect(() => {
     let alive = true
@@ -429,22 +474,34 @@ export function HandWay({
 
   const filtered = search.trim() !== '' || materialNow !== null || brandNow !== null || whereNow !== null
   const pickedSpool = picked === null ? null : (spools?.find((one) => one.id === picked) ?? null)
+  /** A single pick, in every style: it selects the spool and names it. */
+  const pick = (next: string) => {
+    const spool = spools?.find((one) => one.id === next)
+    if (!spool) return
+    setPicked(spool.id)
+    onIdentified?.(spool)
+  }
 
   return (
-    <div className="flex flex-col gap-2">
-      <Label htmlFor={`${ids}-search`} className="sr-only">
-        Find a spool
-      </Label>
-      <Input
-        id={`${ids}-search`}
-        type="search"
-        placeholder="Code, colour, material, brand or place"
-        value={search}
-        onChange={(event) => {
-          edited()
-          setSearch(event.target.value)
-        }}
-      />
+    <div ref={root} className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <Label htmlFor={`${ids}-search`} className="sr-only">
+          Find a spool
+        </Label>
+        <Input
+          ref={box}
+          id={`${ids}-search`}
+          type="search"
+          placeholder="Code, colour, material, brand or place"
+          className="min-w-0 flex-1"
+          value={search}
+          onChange={(event) => {
+            edited()
+            setSearch(event.target.value)
+          }}
+        />
+        <StyleSwitch value={shown} onChange={setStyle} multiple={ticks} />
+      </div>
       {(materials.length > 1 || brands.length > 1 || trays !== null || allowArchived) && (
         <div className="flex flex-col gap-1.5 text-xs">
           {materials.length > 1 && <FilterRow label="Material" choices={materials} value={materialNow} onChange={(next) => (edited(), setMaterial(next))} />}
@@ -479,8 +536,12 @@ export function HandWay({
       <p role="status" aria-live="polite" className="text-xs text-muted-foreground">
         {spools !== null && !looking && filtered && found.length > 0 ? `${found.length} of ${spools.length} spools match.` : ''}
       </p>
-      {multiple ? (
-        <div role="group" aria-label="Spools" className={`grid ${LIST_CLASS}`}>
+      {shown === 'tiles' ? (
+        <SpoolTiles spools={looking ? [] : found} ids={ids} picked={picked} onPick={pick} multiple={multiple} />
+      ) : shown === 'palette' ? (
+        <SpoolPalette spools={looking ? [] : found} ids={ids} picked={picked} onPick={pick} />
+      ) : multiple ? (
+        <div role="group" aria-label="Spools" data-style="list" className={`grid ${LIST_CLASS}`}>
           {!looking &&
             found.map((spool) => {
               const on = multiple.selected.includes(spool.id)
@@ -497,17 +558,7 @@ export function HandWay({
             })}
         </div>
       ) : (
-      <RadioGroup
-        aria-label="Spools"
-        value={picked ?? ''}
-        onValueChange={(next) => {
-          const spool = spools?.find((one) => one.id === next)
-          if (!spool) return
-          setPicked(spool.id)
-          onIdentified?.(spool)
-        }}
-        className={LIST_CLASS}
-      >
+      <RadioGroup aria-label="Spools" data-style="list" value={picked ?? ''} onValueChange={pick} className={LIST_CLASS}>
         {!looking &&
           found.map((spool) => {
             const id = `${ids}-${spool.id}`
@@ -549,14 +600,7 @@ const LIST_CLASS = '@container max-h-72 gap-0.5 overflow-y-auto rounded-lg borde
  * place stand in columns; in a narrower one they share a second line.
  */
 function SpoolRow({ spool, id, control }: { spool: Spool; id: string; control: ReactNode }) {
-  const rgba = spool.effective?.rgba ?? spool.rgba
-  const label = spool.effective?.label_weight_g ?? spool.label_weight_g
-  const product = productOf(spool)
-  const colour = spool.effective?.colour_name ?? spool.colour_name
-  const place = spool.names?.location ?? 'No place yet'
-  const grams = gramsOfLabel(spool.grams_left, label)
-  /** The product shows on its own only when the colour names the row; else the row's name is the product. */
-  const shownProduct = colour ? product : ''
+  const { code, rgba, label, name, shownProduct, place, grams } = spoolFacts(spool)
   return (
     <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 has-[[data-state=checked]]:bg-muted">
       {control}
@@ -569,7 +613,7 @@ function SpoolRow({ spool, id, control }: { spool: Spool; id: string; control: R
         {/* One set of texts: `@lg:contents` lifts the second line's parts into the row's columns. */}
         <span className="flex min-w-0 flex-col leading-tight @lg:contents">
           <span className="flex flex-wrap items-baseline gap-x-1.5">
-            <span className="font-medium tabular-nums">{spoolCode(spool)}</span> <span>{colour || product || 'No colour yet'}</span>
+            <span className="font-medium tabular-nums">{code}</span> <span>{name}</span>
             {spool.archived_at && (
               <>
                 {' '}

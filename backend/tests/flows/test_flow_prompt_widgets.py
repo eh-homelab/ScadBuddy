@@ -108,3 +108,54 @@ async def test_a_prompt_from_before_8062_does_not_check_its_blocks(flows: Flows)
     run_id = await flows.start(script(f"await prompt('q', {plain!r}, context={old!r})"))
     run = await parked(flows, run_id)
     assert (await task_of(flows, run.waiting_on[0].call_id)).context == old
+
+
+ATTACHED: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "box": {"type": "string", "x-sb-widget": "scan"},
+        "shot": {"type": "string", "x-sb-widget": "photo", "attach_to": {"field": "box"}},
+    },
+}
+
+
+@temporal
+@postgres
+async def test_an_attach_to_schema_reaches_the_task_unchanged(flows: Flows) -> None:
+    """#9003."""
+    run_id = await flows.start(script(f"await prompt('q', {ATTACHED!r})"))
+    run = await parked(flows, run_id)
+    assert (await task_of(flows, run.waiting_on[0].call_id)).schema_ == ATTACHED
+
+
+@pytest.fixture
+def prompts_before_9003(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new run's `prompt` checks as a call from before #9003 replays: without
+    `PROMPT_ATTACH_PATCH`."""
+    from temporalio import workflow
+
+    from scadbuddy.workflows.flow_tools import PROMPT_ATTACH_PATCH
+
+    patched = workflow.patched
+
+    def before(patch_id: str) -> bool:
+        return not patch_id.startswith(f"{PROMPT_ATTACH_PATCH}:") and patched(patch_id)
+
+    monkeypatch.setattr(workflow, "patched", before)
+
+
+@temporal
+@postgres
+@pytest.mark.usefixtures("prompts_before_9003")
+async def test_a_prompt_from_before_9003_refuses_attach_to(flows: Flows) -> None:
+    run_id = await flows.start(
+        script(
+            "try:",
+            f"    await prompt('q', {ATTACHED!r})",
+            "except ValueError as e:",
+            "    return str(e)",
+        )
+    )
+    done = await flows.finished(run_id)
+    assert done.status == "succeeded" and "'attach_to' is not supported" in (done.result or "")
+    assert await run_tasks(flows, run_id) == []
