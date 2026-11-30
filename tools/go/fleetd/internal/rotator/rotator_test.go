@@ -134,7 +134,7 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case key == "POST /leases" && body["holds_sha256"] != nil:
 		// An adoption: the row whose stored refresh token has that hash, answered with no login.
-		for _, id := range []string{"old", "new", "third"} {
+		for _, id := range []string{"old", "new", "third", "captured"} {
 			if refreshSHA([]byte(f.loginOf(id))) == body["holds_sha256"] {
 				f.answer(w, id, "null")
 				return
@@ -186,6 +186,13 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &raw)
 		f.stored[id] = string(raw["login"])
 		_, _ = fmt.Fprintf(w, `{"credential":{"id":%q,"epoch":3}}`, id)
+	case key == "POST /machines/"+machineID+"/logins":
+		// A capture (#9063): the login is stored as the row "captured", which an adoption by
+		// its hash then finds.
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal(b, &raw)
+		f.stored["captured"] = string(raw["login"])
+		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
 	case key == "POST /rotations":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))

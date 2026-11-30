@@ -1351,7 +1351,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `lease_expires_at`: a lease per config dir that ends 24 hours after its last renew or write-back). Python
   serves none of them and keeps its `agent_data/credentials.py` `agent=False` path unused; a person
   adds a fleet login through core's `POST /api/v1/fleet/logins`, which calls Go's own `agent=False`
-  insert.
+  insert. fleetd captures a machine's login with core's `POST …/fleet-rotator/machines/{machine_id}/logins`
+  (#9063) while the stored setting `fleet_capture_logins` is on, bound to that machine by a row of
+  `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`).
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
   (identity, never reused; its code is `L-<n>`; migration `20261122T0603Z_filament_location_numbers.sql`).

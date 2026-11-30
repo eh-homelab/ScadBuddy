@@ -76,6 +76,11 @@ type Options struct {
 	// Events are still sent, and a lease an earlier run holds is still written back and
 	// renewed.
 	NoRotate bool
+	// CaptureLogins is core's setting fleet_capture_logins, read at start (#9063): a dir's login
+	// that is not in the pool is sent to core, bound to this machine, and then adopted.
+	CaptureLogins bool
+	// Hostname names a captured login: "<display name or email> on <hostname>".
+	Hostname string
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }
@@ -124,6 +129,9 @@ type Rotator struct {
 	dirs    []*dir
 	outbox  []*item
 	missing bool
+	// captureOff: core refused a capture (409 capture-off, or no such route); none is sent again
+	// this run.
+	captureOff bool
 }
 
 // New loads each config dir's state.
@@ -1003,6 +1011,11 @@ func (r *Rotator) adopt(ctx context.Context, d *dir) {
 	}
 	d.lastAttempt = r.now()
 	ans, proof, err := r.adoptBy(ctx, d, holds, d.st.LostStoredSHA)
+	if reasonOf(err) == "not-held" && r.capture(ctx, d, login) {
+		// The pool holds the dir's login now, bound to this machine: adopt it by its hash.
+		ans, err = r.o.Core.Adopt(ctx, d.path, holds)
+		proof = holds
+	}
 	if reasonOf(err) == "not-held" {
 		r.ok()
 		d.waitUntil = r.now().Add(NoRecoveryWait)
