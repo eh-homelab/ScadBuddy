@@ -1,8 +1,8 @@
+import { useEffect, useRef } from 'react'
 import { Link } from 'react-router'
 import type { AmsUnitView, AmsView, NozzleView, SlotView } from '../../api/types'
 import { filamentLinks } from '../../lib/filamentLinks'
-import { ACTIVITY, PATH_LABEL } from '../prints/NowPrinting'
-import { lastSeen, type NowCard } from '../prints/nowCards'
+import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
 import { SlotSwatch } from './SlotSwatch'
 import { usePrinterAms } from './usePrinterAms'
@@ -33,9 +33,24 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
  * no LAN link shows no slots, only the reason and a link to Settings → Printers. A failed read
  * shows its detail in an alert, beside the last good slots when there are any.
  */
-export function PrinterCard({ card, onSlot }: { card: NowCard; onSlot: (target: SlotTarget) => void }) {
+export function PrinterCard({
+  card,
+  onSlot,
+  onSettled,
+}: {
+  card: NowCard
+  onSlot: (target: SlotTarget) => void
+  /** Called once, when the first read of the slots leaves `loading`. */
+  onSettled?: (printerId: string) => void
+}) {
   const { printer } = card
   const { read } = usePrinterAms(printer.id)
+  const settled = useRef(false)
+  useEffect(() => {
+    if (read.state === 'loading' || settled.current) return
+    settled.current = true
+    onSettled?.(printer.id)
+  }, [read.state, onSettled, printer.id])
   const id = printerCardId(printer.id)
   const headingId = `${id}-name`
   const activity = ACTIVITY[printer.activity]
@@ -79,7 +94,7 @@ export function PrinterCard({ card, onSlot }: { card: NowCard; onSlot: (target: 
       {card.stale && <p className="mt-1 text-[11.5px] text-muted-foreground">{lastSeen(card)}</p>}
 
       {read.state === 'loading' && (
-        <div className="mt-4 grid grid-cols-4 gap-2">
+        <div className="mt-4 grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
           {[0, 1, 2, 3].map((n) => (
             <Skeleton key={n} className="h-24 rounded-lg" />
           ))}
@@ -103,13 +118,14 @@ export function PrinterCard({ card, onSlot }: { card: NowCard; onSlot: (target: 
         <div className="mt-3 space-y-3">
           {view.units.map((unit) => {
             const name = unit.label ?? unit.unit
+            const unitId = `${id}-unit-${unit.ams_id}`
             return (
-              <div key={unit.ams_id} role="group" aria-label={name}>
-                <h3 className="mb-1 px-1.5 text-xs font-medium text-muted-foreground">
+              <div key={unit.ams_id} role="group" aria-labelledby={unitId}>
+                <h3 id={unitId} className="mb-1 px-1.5 text-xs font-medium text-muted-foreground">
                   {name}
                   {unit.label && unit.label !== unit.unit && <span className="font-normal"> ({unit.unit})</span>}
                 </h3>
-                <ul className="grid grid-cols-4 gap-1">
+                <ul className="grid grid-cols-2 gap-1 min-[420px]:grid-cols-4">
                   {unit.slots.map((slot) => (
                     <li key={slot.tray_id} className="min-w-0">
                       <SlotSwatch

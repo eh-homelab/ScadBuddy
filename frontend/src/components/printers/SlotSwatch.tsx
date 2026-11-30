@@ -24,18 +24,17 @@ function remaining(slot: SlotView): string | null {
 /**
  * #8948 — one AMS or external slot: its colour as a chip, the material, the preset name and the
  * filament left. `nozzleLabel` names the side the slot feeds on a printer with two nozzles. A
- * slot whose preset does not match its spool carries a warning mark. A click calls `onOpen`.
+ * slot whose preset does not match its spool carries a warning mark and a short line. A click
+ * calls `onOpen`.
  */
 export function SlotSwatch({
   slot,
   nozzleLabel,
   onOpen,
-  disabled = false,
 }: {
   slot: SlotView
   nozzleLabel: string | null
   onOpen: () => void
-  disabled?: boolean
 }) {
   const colour = slot.filled ? cssColour(slot.colour) : null
   const left = slot.filled ? remaining(slot) : null
@@ -44,8 +43,7 @@ export function SlotSwatch({
     <button
       type="button"
       onClick={onOpen}
-      disabled={disabled}
-      className="flex w-full min-w-0 flex-col gap-1.5 rounded-lg p-1.5 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50"
+      className="flex w-full min-w-0 flex-col gap-1.5 rounded-lg p-1.5 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50"
     >
       <span className="sr-only">{slot.label}</span>
       <span
@@ -91,6 +89,12 @@ export function SlotSwatch({
             </span>
           )}
           {left && <span className="sb-num text-[11.5px]">{left}</span>}
+          {/* The mark's accessible name says this already. */}
+          {slot.preset_mismatch && (
+            <span aria-hidden="true" className="text-[11.5px] text-warn">
+              Preset does not match
+            </span>
+          )}
           {nozzleLabel && <span className="text-[11.5px] text-muted-foreground">{nozzleLabel}</span>}
         </span>
       ) : (

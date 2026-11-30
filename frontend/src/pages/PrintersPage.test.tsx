@@ -17,6 +17,8 @@ const swatches = (within_: HTMLElement) => within(within_).findAllByRole('button
 
 afterEach(() => {
   vi.restoreAllMocks()
+  // jsdom has no scrollIntoView; a test that adds one takes it away again here.
+  delete (Element.prototype as Partial<Element>).scrollIntoView
 })
 
 it('shows one card per printer, each with its own model and slots', async () => {
@@ -34,6 +36,8 @@ it('shows one card per printer, each with its own model and slots', async () => 
   expect(within(h2c).getByText('Left 0.4 mm')).toBeInTheDocument()
   expect(within(h2c).queryByText('P1S')).toBeNull()
   expect(h2c).toHaveAttribute('id', `printer-${H2C}`)
+  expect(within(h2c).getByRole('group', { name: 'AMS-A' })).toBeInTheDocument()
+  expect(within(h2c).getByRole('group', { name: 'External' })).toBeInTheDocument()
 
   const garage = await card('Garage')
   expect(await within(garage).findByText('P1S')).toBeInTheDocument()
@@ -81,6 +85,7 @@ it('marks a slot whose preset does not match its spool', async () => {
 
   const [first, second] = await swatches(await card(H2C_NAME))
   expect(within(second!).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
+  expect(within(second!).getByText('Preset does not match')).toBeInTheDocument()
   expect(within(first!).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
 })
 
@@ -119,9 +124,8 @@ it('shows an empty slot as empty', async () => {
   expect(within(fourth).getByText('Empty')).toBeInTheDocument()
 })
 
-it("scrolls the address's printer into view once its card is drawn", async () => {
+it("scrolls the address's printer into view once its card is drawn, and again once its slots are read", async () => {
   const scrolled: Element[] = []
-  // jsdom has no scrollIntoView.
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(this)
   }
@@ -129,9 +133,22 @@ it("scrolls the address's printer into view once its card is drawn", async () =>
   setLanLinked(GARAGE)
   renderPage(<PrintersPage />, { route: `/printers#printer-${GARAGE}` })
 
-  await card('Garage')
-  await waitFor(() => expect(scrolled.map((element) => element.id)).toEqual([`printer-${GARAGE}`]))
-  delete (Element.prototype as Partial<Element>).scrollIntoView
+  const garage = await card('Garage')
+  await swatches(garage)
+  await waitFor(() => expect(scrolled.map((element) => element.id)).toEqual([`printer-${GARAGE}`, `printer-${GARAGE}`]))
+})
+
+it('ignores a hash that does not decode', async () => {
+  const scrolled: Element[] = []
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this)
+  }
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(<PrintersPage />, { route: '/printers#%E0%A4%A' })
+
+  await swatches(await card(H2C_NAME))
+  expect(scrolled).toEqual([])
 })
 
 it('says when there are no printers, and where to add one', async () => {

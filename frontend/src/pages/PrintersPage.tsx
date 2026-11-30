@@ -1,27 +1,50 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { Link, useLocation } from 'react-router'
 import { PrinterCard } from '../components/printers/PrinterCard'
+import { printerCardId } from '../components/printers/printerCardPath'
 import { usePrintersNow } from '../components/prints/NowPrinting'
 import { filamentLinks } from '../lib/filamentLinks'
 import { Skeleton } from '@/components/ui/skeleton'
 
+/** The element id the address's hash names; `null` with no hash or one that does not decode. */
+function hashTarget(hash: string): string | null {
+  if (hash.length < 2) return null
+  try {
+    return decodeURIComponent(hash.slice(1))
+  } catch {
+    return null
+  }
+}
+
 /**
  * #8948 — every printer (`usePrintersNow`, the read the `/prints` strip makes), each with its
  * nozzles and the filament in each slot (`PrinterCard`). An address with `#printer-<id>` (the
- * strip's "Slots" link) scrolls that printer's card into view once the card is drawn.
+ * strip's "Slots" link) scrolls that printer's card into view once the card is drawn, and again
+ * once its slots are read.
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
   const { hash } = useLocation()
-  /** The hash already scrolled to, so a later read does not scroll the page again. */
-  const scrolled = useRef<string | null>(null)
+  const target = hashTarget(hash)
+  /** The target already scrolled to once its card was drawn, and once its slots were read. */
+  const drawnFor = useRef<string | null>(null)
+  const settledFor = useRef<string | null>(null)
   useEffect(() => {
-    if (!hash || scrolled.current === hash || cards === null) return
-    const target = document.getElementById(decodeURIComponent(hash.slice(1)))
-    if (!target) return
-    scrolled.current = hash
-    target.scrollIntoView?.({ block: 'start' })
-  }, [hash, cards])
+    if (target === null || drawnFor.current === target || cards === null) return
+    const card = document.getElementById(target)
+    if (!card) return
+    drawnFor.current = target
+    card.scrollIntoView?.({ block: 'start' })
+  }, [target, cards])
+  // The card grows when its slots come in, so the page scrolls to it again then.
+  const settled = useCallback(
+    (printerId: string) => {
+      if (target !== printerCardId(printerId) || settledFor.current === target) return
+      settledFor.current = target
+      document.getElementById(target)?.scrollIntoView?.({ block: 'start' })
+    },
+    [target],
+  )
   const openSlot = useCallback(() => undefined, [])
 
   const loading = cards === null && error === null
@@ -53,7 +76,7 @@ export function PrintersPage() {
           <ul className="grid items-start gap-4 lg:grid-cols-2" aria-label="Printers">
             {cards.map((card) => (
               <li key={card.printer.id} className="min-w-0">
-                <PrinterCard card={card} onSlot={openSlot} />
+                <PrinterCard card={card} onSlot={openSlot} onSettled={settled} />
               </li>
             ))}
           </ul>

@@ -22,7 +22,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { JobPicture } from './JobPicture'
 import { LivePlayer } from './LivePlayer'
-import { lastSeen, mergeCards, type NowCard } from './nowCards'
+import { ACTIVITY, lastSeen, mergeCards, PATH_LABEL, type NowCard } from './nowCards'
 import { LanRunControls } from '../print/LanRunControls'
 import { printerCardPath } from '../printers/printerCardPath'
 import { PlateWarning } from './PlateWarning'
@@ -36,16 +36,6 @@ export const NOW_POLL_MS = 15_000
  * announces about once a second while it prints (`printers/watch.py`), and every read asks
  * Bambuddy about each of its printers. */
 export const NOW_SIGNAL_MS = 2_000
-
-export const ACTIVITY: Record<PrinterNow['activity'], { label: string; tone: string }> = {
-  printing: { label: 'Printing', tone: 'border-primary/30 bg-muted' },
-  paused: { label: 'Paused', tone: 'border-warn/40 bg-warn/10 text-warn' },
-  idle: { label: 'Idle', tone: 'text-muted-foreground' },
-  finished: { label: 'Finished', tone: 'border-ok/40 bg-ok/10 text-ok' },
-  failed: { label: 'Failed', tone: 'border-warn/40 bg-warn/10 text-warn' },
-  offline: { label: 'Offline', tone: 'border-dashed text-muted-foreground' },
-  unknown: { label: 'Unknown', tone: 'text-muted-foreground' },
-}
 
 /** What {@link usePrintersNow} gives: the cards as last read, and the last read's error. */
 export interface PrintersNowState {
@@ -190,8 +180,6 @@ export function PrinterStrip({ now }: { now: PrintersNowState }) {
   )
 }
 
-/** Which link answered for a card (`PrinterNow.path`); a printer never heard from has none. */
-export const PATH_LABEL: Record<PrinterNow['path'], string | null> = { native: 'LAN', bambuddy: 'Bambuddy', none: null }
 const PATH_TITLE: Record<PrinterNow['path'], string> = {
   native: "From the printer's own report over the LAN",
   bambuddy: 'From Bambuddy',
