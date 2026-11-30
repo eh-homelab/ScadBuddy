@@ -477,6 +477,8 @@ class RememberedChoices(BaseModel):
     #: into (#1660). A preset's entry carries the preset's name now, so Settings needs
     #: no read per model; one for a preset its model no longer lists is not here.
     model_projects: dict[str, ModelProject] = Field(default_factory=dict)
+    #: #8704: the spool picker's last style and way in; ``None``: nothing remembered.
+    spool_picker: SpoolPickerChoice | None = None
 
 
 class BambuddyStatus(BaseModel):
@@ -952,6 +954,7 @@ def _remembered(
         model_print_options=settings.model_print_options,
         printer_rack_algorithms=settings.printer_rack_algorithms,
         model_projects=settings.model_projects if model_projects is None else model_projects,
+        spool_picker=settings.spool_picker,
     )
 
 
