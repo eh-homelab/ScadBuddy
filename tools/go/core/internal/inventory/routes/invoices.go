@@ -19,7 +19,23 @@ func invoiceRoutes(r *reads) []crud.Route {
 		{Method: "GET", Path: "/invoices", Handle: wrap(r.invoiceList)},
 		{Method: "GET", Path: "/invoices/{invoice_id}", Handle: wrap(r.invoice)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.candidates)},
+		{Method: "GET", Path: "/invoices/{invoice_id}/file", Handle: wrap(r.invoiceFile)},
 	}
+}
+
+// invoiceFile is the invoice's file with its blob key ({key, name, media_type, size}), for
+// the API's file route, which serves the bytes from the blob store (R-K3-9).
+func (s *reads) invoiceFile(r *http.Request, p crud.Params) (any, error) {
+	id, err := pathUUID(p, "invoice_id")
+	if err != nil {
+		return nil, err
+	}
+	var out wire.InvoiceFile
+	err = s.within(r, func(tx pgx.Tx) error {
+		out, err = store.InvoiceFileGet(r.Context(), tx, id)
+		return err
+	})
+	return out, err
 }
 
 type (

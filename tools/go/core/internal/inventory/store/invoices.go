@@ -516,6 +516,30 @@ func DeleteInvoice(ctx context.Context, tx pgx.Tx, id string) (wire.InvoiceDetai
 	return gone, err
 }
 
+// InvoiceFileGet is the invoice's file with its blob key, which the API serves from the
+// blob store (R-K3-9): invoice_not_found, or invoice_file_not_found for an invoice with no
+// file.
+func InvoiceFileGet(ctx context.Context, q Querier, id string) (wire.InvoiceFile, error) {
+	if !uuidText.MatchString(id) {
+		return wire.InvoiceFile{}, invoiceNotFound(id)
+	}
+	var key, name, media *string
+	var size *int64
+	err := q.QueryRow(ctx, `SELECT file_key, file_name, file_media_type, file_size
+		FROM invoices WHERE id = $1::uuid`, id).Scan(&key, &name, &media, &size)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return wire.InvoiceFile{}, invoiceNotFound(id)
+	}
+	if err != nil {
+		return wire.InvoiceFile{}, err
+	}
+	if key == nil || name == nil || media == nil || size == nil {
+		return wire.InvoiceFile{}, &Refused{Status: 404, Code: "invoice_file_not_found",
+			Detail: fmt.Sprintf("invoice %s has no file", id)}
+	}
+	return wire.InvoiceFile{Key: *key, Name: *name, MediaType: *media, Size: *size}, nil
+}
+
 // SetInvoiceFile is invoices.py set_file: key is the invoice's file, replacing a previous
 // one; the old hold goes and the new one comes in this transaction. A confirmed invoice
 // takes a file too. invoice_not_found.

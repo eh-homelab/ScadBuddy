@@ -19,7 +19,7 @@ import (
 // handler, reason, missing?}]; a class_changed answer names the key it changes (owner, key,
 // from, to). K3's purchasing codes (#9006): supplier_not_found, offer_not_found and
 // price_not_found (404); supplier_exists, supplier_archived, offer_exists and
-// price_from_invoice (409). K3's invoice codes: invoice_not_found (404); invoice_exists
+// price_from_invoice (409). K3's invoice codes: invoice_not_found and invoice_file_not_found (404); invoice_exists
 // (with existing_invoice_id), invoice_confirmed and import_run_changed (409);
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
 // invoice_out_of_range (422). K3's spool codes: spool_refused and spool_type_refused (409).
@@ -28,7 +28,7 @@ var Codes = map[string]int{
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
 	"location_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
 	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
-	"invoice_not_found": 404,
+	"invoice_not_found": 404, "invoice_file_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
 	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409,
