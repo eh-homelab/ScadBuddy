@@ -43,6 +43,8 @@ export interface PricePanelProps {
   onUseAsCost?: (price: string, from: string) => void
   /** Offers "Add supplier product"; off where the page has its own (the item page's Offers). */
   canAddOffer?: boolean
+  /** Called after a price or a supplier product is added here, so the page can read its own copy again. */
+  onPriceAdded?: () => void
 }
 
 /**
@@ -51,7 +53,7 @@ export interface PricePanelProps {
  * time. "Use as default cost" hands the newest price to the page, which fills its cost field
  * and waits for Save (Decision 1). "Add price" is the supplier page's form.
  */
-export function PricePanel({ itemId, filament = false, currency, exponent, onUseAsCost, canAddOffer = true }: PricePanelProps) {
+export function PricePanel({ itemId, filament = false, currency, exponent, onUseAsCost, canAddOffer = true, onPriceAdded }: PricePanelProps) {
   const [data, setData] = useState<Loaded | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState<string | null>(null)
@@ -164,6 +166,7 @@ export function PricePanel({ itemId, filament = false, currency, exponent, onUse
                   onAdded={() => {
                     setAdding(null)
                     void load()
+                    onPriceAdded?.()
                   }}
                 />
               </div>
@@ -224,6 +227,7 @@ export function PricePanel({ itemId, filament = false, currency, exponent, onUse
           onAdded={() => {
             setSheet(false)
             void load()
+            onPriceAdded?.()
           }}
         />
       )}
