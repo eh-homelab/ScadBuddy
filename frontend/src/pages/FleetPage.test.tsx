@@ -151,6 +151,62 @@ it('pages the sessions by limit and the rotations by after', async () => {
   expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE + 5)
 })
 
+it('shows the fleet server’s detail when "Show older rotations" answers a JSON 404', async () => {
+  setFleetRotations(manyRotations(ROTATIONS_PAGE + 5))
+  const { user } = renderPage(<FleetPage />)
+  const rotations = await screen.findByRole('list', { name: 'Rotations, newest first' })
+  // The fleet no longer holds the last rotation shown, so `after` names no rotation.
+  setFleetRotations(manyRotations(ROTATIONS_PAGE - 1))
+  await user.click(screen.getByRole('button', { name: 'Show older rotations' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the rotations: no rotation has that id')
+  expect(screen.queryByRole('heading', { name: 'The fleet is reachable on the LAN host only' })).not.toBeInTheDocument()
+  expect(within(rotations).getAllByRole('listitem')).toHaveLength(ROTATIONS_PAGE)
+})
+
+it('shows no read time when every read failed', async () => {
+  const failed = () => HttpResponse.json({ status: 502, detail: 'the fleet could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
+  server.use(http.get('/fleet/api/sessions', failed), http.get('/fleet/api/rotations', failed))
+  renderPage(<FleetPage />)
+  await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+  expect(screen.queryByText(/^Read /)).not.toBeInTheDocument()
+})
+
+it('asks for the same limit again after a failed "Show more sessions"', async () => {
+  setFleetSessions(manySessions(SESSIONS_PAGE * 3))
+  let fail = true
+  const limits: (string | null)[] = []
+  const seen = ({ request }: { request: Request }) => {
+    const url = new URL(request.url)
+    if (url.pathname === '/fleet/api/sessions') limits.push(url.searchParams.get('limit'))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  server.use(
+    http.get('/fleet/api/sessions', ({ request }) => {
+      if (fail && new URL(request.url).searchParams.get('limit') === String(SESSIONS_PAGE * 2)) {
+        return HttpResponse.json({ status: 502, detail: 'the session registry could not be read' }, { status: 502, headers: { 'Content-Type': 'application/problem+json' } })
+      }
+      return undefined
+    }),
+  )
+  const { user } = renderPage(<FleetPage />)
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not read the sessions: the session registry could not be read')
+  expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE)
+
+  // The next read asks for the limit on screen, not the one that failed.
+  fail = false
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  expect(limits.at(-1)).toBe(String(SESSIONS_PAGE))
+
+  // The next click asks for one more page, not two.
+  await user.click(screen.getByRole('button', { name: 'Show more sessions' }))
+  await waitFor(async () => expect(rows(await sessionList())).toHaveLength(SESSIONS_PAGE * 2))
+  expect(limits.at(-1)).toBe(String(SESSIONS_PAGE * 2))
+})
+
 it('renders the fleet’s text as text, never as HTML', async () => {
   const hostile = '<img src=x onerror="alert(1)">'
   setFleetSessions([{ ...one, handle: '<b>h</b>', hosts: [{ ...one.hosts[0]!, git_branch: hostile, cwd: '<script>x()</script>', name: '<i>n</i>' }] }])
