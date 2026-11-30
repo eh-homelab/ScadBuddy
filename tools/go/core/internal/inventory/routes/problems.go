@@ -28,12 +28,14 @@ import (
 // link_currency (409) and link_consumer_twice (422, plan Task 11);
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
 // invoice_out_of_range (422). K3's spool codes: spool_refused and spool_type_refused (409).
+// K3's shopping list codes (plan Task 12): shopping_item_not_found (404) and
+// bad_shopping_ref (422); cost per unit's cost_too_high (422, plan Task 13).
 var Codes = map[string]int{
 	// 404
 	"kind_not_found": 404, "item_not_found": 404, "lot_not_found": 404, "unit_not_found": 404,
 	"location_not_found": 404, "entity_not_found": 404, "operation_not_found": 404,
 	"supplier_not_found": 404, "offer_not_found": 404, "price_not_found": 404,
-	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404,
+	"invoice_not_found": 404, "invoice_file_not_found": 404, "invoice_line_not_found": 404, "shopping_item_not_found": 404,
 	// 409
 	"kind_exists": 409, "kind_in_use": 409, "kind_archived": 409, "item_exists": 409,
 	"lot_empty": 409, "unit_installed": 409, "serial_exists": 409,
@@ -50,7 +52,7 @@ var Codes = map[string]int{
 	"class_invalid": 422, "bad_input": 422, "bad_limit": 422,
 	"missing_required_properties": 422, "bad_property_value": 422, "relation_target_refused": 422,
 	"bad_invoice_ref": 422, "bad_proposed_item": 422, "mixed_line_tax": 422, "invoice_math": 422,
-	"invoice_out_of_range": 422, "link_consumer_twice": 422,
+	"invoice_out_of_range": 422, "link_consumer_twice": 422, "bad_shopping_ref": 422, "cost_too_high": 422,
 	// 500: an activity that Temporal closed without an answer (an operation's error only).
 	"inventory_activity_failed": 500,
 }

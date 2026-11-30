@@ -23,7 +23,6 @@ from scadbuddy.filament.profile_fill import TypeFiller
 from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sb_presets import FilamentPresetStore
 from scadbuddy.filament.sensors import SensorStore
-from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.orders.density import DensityTable, density_table
@@ -41,8 +40,6 @@ class Filament:
     presets: PoolSpoolPresets
     #: The RFID override mode's row (#6264).
     rfid: RfidModeStore
-    #: The spools a person means to buy (#6266).
-    shopping: ShoppingStore
     #: A spool's history, the forecast and the inventory metrics (#6269).
     metrics: MetricsStore
     #: Bambuddy's tray assignments, as this app last read them (#6580).
@@ -141,7 +138,6 @@ def _build(core: Core, components: Components) -> Filament:
         sensors=SensorStore(pool),
         presets=PoolSpoolPresets(pool),
         rfid=RfidModeStore(pool),
-        shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, metrics_settings),
         profile_table=lambda: density_table(core.settings.slicer_profiles_dir),
         own_presets=FilamentPresetStore(pool, lambda: core.store.blobs),

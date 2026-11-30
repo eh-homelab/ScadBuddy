@@ -225,6 +225,9 @@ class Item(_Decimals):
     #: Some lot with stock on hand, or some unit in stock, has no known cost.
     cost_unknown: bool
     low: bool
+    #: A use, retire or count that leaves the item at or under `low_stock` adds one pending
+    #: shopping list row, unless one is pending (#9006 plan Task 12).
+    shopping_auto_add: bool = False
     #: Its unarchived supplier offers (R-P2-37).
     offer_count: int
     #: The item's own steps (design §4.2 layer 4).
@@ -268,6 +271,8 @@ class ItemInput(BaseModel):
     life_hours: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     life_months: int | None = Field(default=None, gt=0, le=MAX_LIFE_MONTHS)
     saleable: bool | None = None
+    #: The low_stock auto-add of the shopping list (`Item.shopping_auto_add`).
+    shopping_auto_add: bool = False
     source: Text = Field(default="manual", min_length=1, max_length=100)
     #: A blank one is stored as null.
     source_ref: Text | None = Field(default=None, max_length=200)
@@ -290,6 +295,8 @@ class InventoryItemPatch(BaseModel):
     life_hours: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     life_months: int | None = Field(default=None, gt=0, le=MAX_LIFE_MONTHS)
     saleable: bool | None = None
+    #: The low_stock auto-add of the shopping list; null keeps it.
+    shopping_auto_add: bool | None = None
     note: Text | None = Field(default=None, max_length=4000)
     steps: Steps | None = None
     properties: ItemProperties | None = None

@@ -15,15 +15,12 @@ from psycopg.types.json import Jsonb
 from scadbuddy.filament import ledger
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.models import Material, SpoolCreate, SpoolEventAdd, SpoolTypeCreate
-from scadbuddy.filament.purchasing_models import (
-    ShoppingItem,
-    ShoppingItemCreate,
-    ShoppingItemPatch,
-)
-from scadbuddy.filament.shopping import AUTO_ADD_SETTING, ShoppingStore
+from scadbuddy.filament.purchasing_models import ShoppingItem
+from scadbuddy.filament.shopping import AUTO_ADD_SETTING
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from tests.conftest import PgPool
+from tests.support import shopping_rows
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -74,7 +71,7 @@ def _weigh(pool: PgPool, spool: UUID, grams: float) -> None:
 
 
 def _items(pool: PgPool) -> list[ShoppingItem]:
-    return ShoppingStore(pool).list()
+    return shopping_rows.rows(pool)
 
 
 def _number(pool: PgPool, spool: UUID) -> int:
@@ -140,7 +137,7 @@ def test_archiving_a_spool_already_empty_adds_nothing_more(pg_pool: PgPool) -> N
 def test_an_archived_spool_that_reaches_zero_adds_nothing(pg_pool: PgPool) -> None:
     spool = _spool(pg_pool, type_id=_type(pg_pool))
     FilamentSpoolStore(pg_pool).archive(spool, True, actor="ann")
-    ShoppingStore(pg_pool).clear(purchased_only=False)
+    shopping_rows.clear(pg_pool)
     _use(pg_pool, spool, 100)
     assert _items(pg_pool) == []
 
@@ -155,8 +152,7 @@ def test_a_second_empty_spool_of_the_type_adds_nothing_while_one_is_pending(
     [item] = _items(pg_pool)
     assert item.empty_spool_id == first
     # Once it is bought, the next empty spool of the type adds one again.
-    store = ShoppingStore(pg_pool)
-    store.update(item.id, ShoppingItemPatch(status="purchased"))
+    shopping_rows.mark(pg_pool, item.id, "purchased")
     third = _spool(pg_pool, type_id=kind)
     _weigh(pg_pool, third, 0)
     assert [i.empty_spool_id for i in _items(pg_pool) if i.status == "pending"] == [third]
@@ -164,7 +160,7 @@ def test_a_second_empty_spool_of_the_type_adds_nothing_while_one_is_pending(
 
 def test_a_pending_item_added_by_hand_counts(pg_pool: PgPool) -> None:
     kind = _type(pg_pool)
-    ShoppingStore(pg_pool).add(ShoppingItemCreate(type_id=kind))
+    shopping_rows.add_type(pg_pool, kind)
     _weigh(pg_pool, _spool(pg_pool, type_id=kind), 0)
     assert len(_items(pg_pool)) == 1
 

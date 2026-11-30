@@ -291,6 +291,53 @@ def offer_input(supplier_id: UUID, body: pm.ProductCreate) -> dict[str, Any]:
     return out
 
 
+def is_filament_row(row: Mapping[str, Any]) -> bool:
+    """A shopping row the filament list shows: free text, or a spool type's item."""
+    return row["item_id"] is None or row["type_id"] is not None
+
+
+def shopping_item(row: Mapping[str, Any]) -> pm.ShoppingItem:
+    """Go's `ShoppingItem` as the filament row: ``type_id`` its item's spool type,
+    ``material`` its ``text``, ``quantity_spools`` its ``quantity_packs``."""
+    return pm.ShoppingItem(
+        id=row["id"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        type_id=row["type_id"],
+        material=row["text"],
+        subtype=row["subtype"],
+        brand=row["brand"],
+        colour_name=row["colour_name"],
+        quantity_spools=row["quantity_packs"],
+        note=row["note"],
+        status=row["status"],
+        purchased_at=row["purchased_at"],
+        empty_spool_id=row["empty_spool_id"],
+    )
+
+
+def shopping_input(body: pm.ShoppingItemCreate) -> dict[str, Any]:
+    """A filament row as Go's `ShoppingInput`: a type's item is the type's id."""
+    sent = body.model_dump(mode="json", exclude_unset=True)
+    out: dict[str, Any] = {"quantity_packs": body.quantity_spools}
+    if body.type_id is not None:
+        out["item_id"] = str(body.type_id)
+    if "material" in sent:
+        out["text"] = sent["material"]
+    for name in ("subtype", "brand", "colour_name", "note"):
+        if name in sent:
+            out[name] = sent[name]
+    return out
+
+
+def shopping_patch(body: pm.ShoppingItemPatch) -> dict[str, Any]:
+    """A filament row's patch as Go's `ShoppingPatch`."""
+    sent = body.model_dump(mode="json", exclude_unset=True)
+    if "quantity_spools" in sent:
+        sent["quantity_packs"] = sent.pop("quantity_spools")
+    return sent
+
+
 def offer_patch(body: pm.ProductPatch) -> dict[str, Any]:
     """A product patch as Go's `OfferPatch`, without ``archived`` and ``type_id``."""
     sent = body.model_dump(mode="json", exclude_unset=True)

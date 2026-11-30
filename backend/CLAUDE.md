@@ -1155,12 +1155,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`), and every
   refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
   largest-remainder at four places) is read by the spool page and the metrics, and
-  `shopping.py` (`ShoppingStore`, the table `shopping_items`, Python's still; an item names its
-  type's `item_id`; #6868: an empty spool adds its type, `add_for_empty_on`, called by
-  `ledger.record` in the emptying write's transaction, once per type while an item is
-  `pending`; the stored-only setting `filament_shopping_auto_add_empty`, on by default; plan
-  Decisions 18-30). `metrics/purchasing` and `cost-per-kg` read the renamed tables, filament
-  offers only. The agent's tools are `agent/src/tools/filamentPurchasing.ts` (an invoice edit is
+  `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
+  `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
+  its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
+  once per type while an item is `pending`; the stored-only setting
+  `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30.
+  `metrics/purchasing` and `cost-per-kg` read the renamed tables, filament offers only. The agent's tools are `agent/src/tools/filamentPurchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
   `colour_codes.py` (`ColourCodes`, Bambu Studio's `filaments_color_codes.json` read from

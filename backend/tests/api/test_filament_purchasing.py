@@ -769,56 +769,115 @@ def test_an_upload_with_no_file_part_is_422(client: TestClient, go: Go) -> None:
     assert refused.status_code == 422, refused.text
 
 
-# -- the shopping list (still this process's, K3 layer 7) ---------------------------------
+# -- the shopping list (Go's, K3 layer 7) --------------------------------------------------
 
 
-def test_a_zero_quantity_is_a_422(client: TestClient) -> None:
+def test_a_bad_quantity_or_no_material_is_refused_before_go(client: TestClient, go: Go) -> None:
     refused = client.post(f"{URL}/shopping-list", json={"material": "PLA", "quantity_spools": 0})
-    assert refused.status_code == 422
-    item = client.post(f"{URL}/shopping-list", json={"material": "PLA"}).json()
-    zero = client.patch(f"{URL}/shopping-list/{item['id']}", json={"quantity_spools": 0})
-    assert zero.status_code == 422
-    null = client.patch(f"{URL}/shopping-list/{item['id']}", json={"status": None})
-    assert null.status_code == 422
+    zero = client.patch(f"{URL}/shopping-list/{MISSING}", json={"quantity_spools": 0})
+    null = client.patch(f"{URL}/shopping-list/{MISSING}", json={"status": None})
+    neither = client.post(f"{URL}/shopping-list", json={"note": "x"})
+    malformed = client.patch(f"{URL}/shopping-list/nope", json={"note": "x"})
+    assert [r.status_code for r in (refused, zero, null, neither, malformed)] == [422] * 5
+    assert go.temporal.starts == []
 
 
-def test_an_item_with_neither_type_nor_material_is_a_422(client: TestClient) -> None:
-    assert client.post(f"{URL}/shopping-list", json={"note": "x"}).status_code == 422
-    assert client.post(f"{URL}/shopping-list", json={"type_id": MISSING}).status_code == 422
+def test_the_filament_list_shows_free_text_and_filament_rows(client: TestClient, go: Go) -> None:
+    listed = answer("ShoppingList")
+    bolt = {**listed["items"][0], "id": str(uuid4()), "item_id": str(uuid4()), "type_id": None}
+    go.reads["/shopping-list"] = (200, {"items": [*listed["items"], bolt]})
+
+    rows = client.get(f"{URL}/shopping-list", params={"status": "pending"}).json()
+
+    assert dict(go.seen[0].url.params) == {"status": "pending"}
+    assert [r["id"] for r in rows] == [r["id"] for r in listed["items"]]
+    first = listed["items"][0]
+    assert rows[0] == {
+        "id": first["id"],
+        "created_at": first["created_at"],
+        "updated_at": first["updated_at"],
+        "type_id": first["type_id"],
+        "material": first["text"],
+        "subtype": first["subtype"],
+        "brand": first["brand"],
+        "colour_name": first["colour_name"],
+        "quantity_spools": first["quantity_packs"],
+        "note": first["note"],
+        "status": first["status"],
+        "purchased_at": first["purchased_at"],
+        "empty_spool_id": first["empty_spool_id"],
+    }
 
 
-def test_the_shopping_list_is_added_changed_filtered_and_cleared(client: TestClient) -> None:
-    type_id = _type(client)
-    from_type = client.post(f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3})
-    assert from_type.status_code == 201, from_type.text
-    assert from_type.json()["material"] == "PLA"
-    assert from_type.json()["quantity_spools"] == 3
-    assert from_type.json()["type_id"] == type_id
-    other = client.post(f"{URL}/shopping-list", json={"material": "PETG"}).json()
-    bought = client.patch(f"{URL}/shopping-list/{other['id']}", json={"status": "purchased"})
-    assert bought.status_code == 200
-    assert bought.json()["purchased_at"] is not None
-    assert [i["status"] for i in client.get(f"{URL}/shopping-list").json()] == [
-        "pending",
-        "purchased",
+def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
+    added = answer("ShoppingAdd")
+    go.temporal.answers += [
+        done(201, added),
+        done(200, answer("ShoppingUpdate")),
+        done(200, answer("ShoppingRemove")),
+        done(200, {"removed": 2}),
     ]
-    only = client.get(f"{URL}/shopping-list", params={"status": "purchased"}).json()
-    assert [i["id"] for i in only] == [other["id"]]
-    assert client.get(f"{URL}/shopping-list", params={"status": "bogus"}).status_code == 422
-    cleared = client.delete(f"{URL}/shopping-list", params={"purchased_only": "true"})
-    assert (cleared.status_code, cleared.json()) == (200, {"removed": 1})
-    pending_id = from_type.json()["id"]
-    changed = client.patch(f"{URL}/shopping-list/{pending_id}", json={"quantity_spools": 2})
-    assert changed.json()["quantity_spools"] == 2
-    assert client.delete(f"{URL}/shopping-list/{pending_id}").status_code == 204
-    assert client.delete(f"{URL}/shopping-list/{pending_id}").status_code == 404
-    assert client.patch(f"{URL}/shopping-list/{pending_id}", json={"note": "x"}).status_code == 404
-    client.post(f"{URL}/shopping-list", json={"material": "ABS"})
-    assert client.delete(f"{URL}/shopping-list").json() == {"removed": 1}
+    type_id = added["type_id"]
+
+    made = client.post(
+        f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3}, headers=press()
+    )
+    changed = client.patch(
+        f"{URL}/shopping-list/{added['id']}",
+        json={"quantity_spools": 2, "status": "purchased"},
+        headers=press(),
+    )
+    removed = client.delete(f"{URL}/shopping-list/{added['id']}", headers=press())
+    cleared = client.delete(
+        f"{URL}/shopping-list", params={"purchased_only": "true"}, headers=press()
+    )
+
+    assert made.status_code == 201, made.text
+    assert (made.json()["material"], made.json()["type_id"]) == (added["text"], type_id)
+    assert changed.status_code == 200, changed.text
+    assert removed.status_code == 204, removed.text
+    assert (cleared.status_code, cleared.json()) == (200, {"removed": 2})
+    add, update, remove, clear = go.temporal.starts
+    assert (add.name, add.arg["body"]) == (
+        "inventory.ShoppingAdd",
+        {"item_id": type_id, "quantity_packs": 3},
+    )
+    assert (update.arg["params"], update.arg["body"]) == (
+        {"shopping_id": added["id"]},
+        {"quantity_packs": 2, "status": "purchased"},
+    )
+    assert (remove.name, remove.arg["params"]) == (
+        "inventory.ShoppingRemove",
+        {"shopping_id": added["id"]},
+    )
+    assert clear.arg["body"] == {"purchased_only": True, "kind_id": "filament"}
 
 
-def test_a_malformed_shopping_item_id_is_a_422(client: TestClient) -> None:
-    assert client.patch(f"{URL}/shopping-list/nope", json={"note": "x"}).status_code == 422
+def test_a_missing_shopping_row_or_type_passes_gos_code(client: TestClient, go: Go) -> None:
+    go.temporal.answers += [
+        refusal(404, "shopping_item_not_found"),
+        refusal(422, "bad_shopping_ref"),
+    ]
+    missing = client.patch(f"{URL}/shopping-list/{MISSING}", json={"note": "x"}, headers=press())
+    no_type = client.post(f"{URL}/shopping-list", json={"type_id": MISSING}, headers=press())
+    assert (missing.status_code, missing.json()["code"]) == (404, "shopping_item_not_found")
+    assert (no_type.status_code, no_type.json()["code"]) == (422, "bad_shopping_ref")
+
+
+def test_the_inventory_list_is_every_items(client: TestClient, go: Go) -> None:
+    go.reads["/shopping-list"] = (200, answer("ShoppingList"))
+    go.temporal.answers += [done(201, answer("ShoppingAdd")), done(200, {"removed": 0})]
+
+    listed = client.get("/api/v1/inventory/shopping-list")
+    made = client.post("/api/v1/inventory/shopping-list", json={"text": "M3 bolt"}, headers=press())
+    cleared = client.delete("/api/v1/inventory/shopping-list", headers=press())
+
+    assert listed.json() == answer("ShoppingList")
+    assert (made.status_code, made.json()) == (201, answer("ShoppingAdd"))
+    assert cleared.json() == {"removed": 0}
+    add, clear = go.temporal.starts
+    assert add.arg["body"] == {"text": "M3 bolt"}
+    assert clear.arg["body"] == {"purchased_only": False}
 
 
 # -- Bambu's colour codes -------------------------------------------------------------------

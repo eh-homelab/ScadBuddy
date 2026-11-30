@@ -377,3 +377,73 @@ class InventoryLineCandidates(BaseModel):
 
 class CandidateList(BaseModel):
     candidates: list[InventoryLineCandidates]
+
+
+# -- the shopping list (plan Task 12) -----------------------------------------------------
+
+
+class InventoryShoppingItem(BaseModel):
+    """A row of the shopping list (`wire.ShoppingItem`): an item (and maybe one of its
+    offers) or free text. ``text`` is the row's own words, kept when its item is renamed or
+    archived: a filament item's material, another item's name, or what a person typed.
+    ``item_name``, ``kind_id`` and ``type_id`` (a filament item's spool type) are read from
+    the item."""
+
+    id: UUID
+    created_at: datetime
+    updated_at: datetime
+    item_id: UUID | None
+    item_name: str | None
+    kind_id: str | None
+    type_id: UUID | None
+    offer_id: UUID | None
+    text: str
+    subtype: str | None
+    brand: str | None
+    colour_name: str | None
+    quantity_packs: int
+    note: str | None
+    status: pm.ShoppingStatus
+    purchased_at: datetime | None
+    #: The spool whose move into empty added the row (#6868), else ``None``.
+    empty_spool_id: UUID | None
+
+
+ShoppingPacks = Annotated[int, Field(gt=0, le=1000)]
+
+
+class ShoppingItemInput(BaseModel):
+    """A row to add: an ``item_id``, an ``offer_id`` (its item is the row's) or a
+    ``text``. Each text field left out is read from the item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: UUID | None = None
+    offer_id: UUID | None = None
+    text: Text | None = None
+    subtype: Text | None = None
+    brand: Text | None = None
+    colour_name: Text | None = None
+    quantity_packs: ShoppingPacks = 1
+    note: Note | None = None
+
+
+class ShoppingItemChange(BaseModel):
+    """Only the fields sent change: ``status`` (``purchased`` stamps ``purchased_at``,
+    ``pending`` clears it), ``quantity_packs``, ``note`` and ``offer_id`` (``null`` clears
+    either of the last two)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    quantity_packs: ShoppingPacks | None = None
+    note: Note | None = None
+    status: pm.ShoppingStatus | None = None
+    offer_id: UUID | None = None
+
+
+class ShoppingList(BaseModel):
+    items: list[InventoryShoppingItem]
+
+
+class ShoppingCleared(BaseModel):
+    removed: int

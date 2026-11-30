@@ -48,6 +48,11 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.InvoiceConfirm":      a.InvoiceConfirm,
 		"inventory.InvoiceAmend":        a.InvoiceAmend,
 		"inventory.LineLinkSet":         a.LineLinkSet,
+
+		"inventory.ShoppingAdd":    a.ShoppingAdd,
+		"inventory.ShoppingUpdate": a.ShoppingUpdate,
+		"inventory.ShoppingRemove": a.ShoppingRemove,
+		"inventory.ShoppingClear":  a.ShoppingClear,
 	} {
 		w.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
 	}

@@ -1,0 +1,19 @@
+{
+  "brand": null,
+  "colour_name": null,
+  "created_at": "2026-11-26T12:00:00Z",
+  "empty_spool_id": null,
+  "id": "00000000-0000-4000-8000-000000000001",
+  "item_id": null,
+  "item_name": null,
+  "kind_id": null,
+  "note": null,
+  "offer_id": null,
+  "purchased_at": null,
+  "quantity_packs": 1,
+  "status": "pending",
+  "subtype": null,
+  "text": "PETG",
+  "type_id": null,
+  "updated_at": "2026-11-26T12:00:00Z"
+}

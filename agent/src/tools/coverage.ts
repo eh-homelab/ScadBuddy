@@ -219,6 +219,19 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     reason:
       "An invoice line's links to any entity and an entity's \"bought on\" list (#9006, K3 plan Task 11, spec §6.7): the generic invoice_* tools of K3 layer 9 bring the assistant's tool.",
   })),
+  ...(
+    [
+      'GET /api/v1/inventory/shopping-list',
+      'POST /api/v1/inventory/shopping-list',
+      'DELETE /api/v1/inventory/shopping-list',
+      'PATCH /api/v1/inventory/shopping-list/{shopping_id}',
+      'DELETE /api/v1/inventory/shopping-list/{shopping_id}',
+    ] as const
+  ).map((operation) => ({
+    operation,
+    reason:
+      "The shopping list for every item (#9006, K3 plan Task 12, spec §6.5): the filament_shopping_* tools reach its filament rows, and the generic shopping_* tools of K3 layer 9 bring the assistant's tool.",
+  })),
   {
     operation: 'GET /api/v1/inventory/invoices/{invoice_id}/file',
     reason: "An invoice's file is a PDF or photo for people, uploaded and viewed on the invoice's page (#9006, K3); the assistant's invoice tools read the invoice without its bytes.",

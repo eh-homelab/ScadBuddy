@@ -1,6 +1,7 @@
 """Python writes no stock (#6949 K1 Task 16, design §6.1a) and no purchasing (#9006 K3
 layer 5): Go is the one writer of the kind, item and stock tables and of the suppliers,
-offers, price points, invoices, their lines and the lines' links. A scan of
+offers, price points, invoices, their lines and the lines' links, and of the shopping list
+(#9006 K3 layer 7, but for `KEPT`). A scan of
 `backend/scadbuddy/**/*.py` (not the migrations) finds no statement that inserts into,
 updates or deletes from one of them by name. A statement that names its table at run time
 (`f"UPDATE {table}"`) is not seen; the Bambuddy sync's own link columns on `suppliers`
@@ -24,7 +25,11 @@ TABLES = (
     "invoices",
     "invoice_lines",
     "invoice_line_links",
+    "shopping_items",
 )
+#: The one Python write each table keeps, by file: a spool that runs out adds its type to
+#: the shopping list in the spool ledger's transaction until K4 (R-K3-7 of #9006).
+KEPT = {("filament/shopping.py", "shopping_items")}
 WRITE = re.compile(
     r"\b(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(?:" + "|".join(TABLES) + r")\b",
     re.IGNORECASE,
@@ -38,6 +43,9 @@ def _hits() -> list[str]:
             continue
         text = path.read_text(encoding="utf-8")
         for match in WRITE.finditer(text):
+            table = match.group(0).split()[-1].lower()
+            if (path.relative_to(PACKAGE).as_posix(), table) in KEPT:
+                continue
             line = text.count("\n", 0, match.start()) + 1
             found.append(f"{path.relative_to(PACKAGE)}:{line}: {match.group(0)}")
     return found

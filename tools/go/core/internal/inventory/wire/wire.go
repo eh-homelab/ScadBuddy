@@ -186,6 +186,7 @@ type Item struct {
 	StockValueMinor   string      `json:"stock_value_minor"`
 	CostUnknown       bool        `json:"cost_unknown"`
 	Low               bool        `json:"low"`
+	ShoppingAutoAdd   bool        `json:"shopping_auto_add"`
 	OfferCount        int         `json:"offer_count"`
 	Steps             model.Steps `json:"steps"`
 	IncompleteSteps   []string    `json:"incomplete_steps"`
@@ -199,35 +200,37 @@ type Item struct {
 // each CompatibleWith code becomes a compatible_with relation to a model kind (R-K1-11).
 // Properties are written with the item, in its transaction (R-K1-33).
 type ItemInput struct {
-	KindID         string        `json:"kind_id"`
-	Name           string        `json:"name"`
-	Manufacturer   string        `json:"manufacturer,omitempty"`
-	CompatibleWith []string      `json:"compatible_with,omitempty"`
-	LowStock       *Decimal      `json:"low_stock,omitempty"`
-	LifeHours      *Decimal      `json:"life_hours,omitempty"`
-	LifeMonths     *int64        `json:"life_months,omitempty"`
-	Saleable       *bool         `json:"saleable,omitempty"`
-	Source         Opt[string]   `json:"source,omitzero"`
-	SourceRef      *string       `json:"source_ref,omitempty"`
-	Note           string        `json:"note,omitempty"`
-	Steps          model.Steps   `json:"steps,omitempty"`
-	Properties     PropertyPatch `json:"properties,omitempty"`
+	KindID          string        `json:"kind_id"`
+	Name            string        `json:"name"`
+	Manufacturer    string        `json:"manufacturer,omitempty"`
+	CompatibleWith  []string      `json:"compatible_with,omitempty"`
+	LowStock        *Decimal      `json:"low_stock,omitempty"`
+	LifeHours       *Decimal      `json:"life_hours,omitempty"`
+	LifeMonths      *int64        `json:"life_months,omitempty"`
+	Saleable        *bool         `json:"saleable,omitempty"`
+	ShoppingAutoAdd bool          `json:"shopping_auto_add,omitempty"`
+	Source          Opt[string]   `json:"source,omitzero"`
+	SourceRef       *string       `json:"source_ref,omitempty"`
+	Note            string        `json:"note,omitempty"`
+	Steps           model.Steps   `json:"steps,omitempty"`
+	Properties      PropertyPatch `json:"properties,omitempty"`
 }
 
 // InventoryItemPatch is models.py InventoryItemPatch: an absent field keeps its value.
 // life_hours, life_months and saleable null clear it; another null keeps the value. Steps
 // replaces the item's own steps. Properties is a patch of the item's properties.
 type InventoryItemPatch struct {
-	Name           *string       `json:"name,omitempty"`
-	Manufacturer   *string       `json:"manufacturer,omitempty"`
-	CompatibleWith *[]string     `json:"compatible_with,omitempty"`
-	LowStock       *Decimal      `json:"low_stock,omitempty"`
-	LifeHours      Opt[Decimal]  `json:"life_hours,omitzero"`
-	LifeMonths     Opt[int64]    `json:"life_months,omitzero"`
-	Saleable       Opt[bool]     `json:"saleable,omitzero"`
-	Note           *string       `json:"note,omitempty"`
-	Steps          *model.Steps  `json:"steps,omitempty"`
-	Properties     PropertyPatch `json:"properties,omitempty"`
+	Name            *string       `json:"name,omitempty"`
+	Manufacturer    *string       `json:"manufacturer,omitempty"`
+	CompatibleWith  *[]string     `json:"compatible_with,omitempty"`
+	LowStock        *Decimal      `json:"low_stock,omitempty"`
+	LifeHours       Opt[Decimal]  `json:"life_hours,omitzero"`
+	LifeMonths      Opt[int64]    `json:"life_months,omitzero"`
+	Saleable        Opt[bool]     `json:"saleable,omitzero"`
+	ShoppingAutoAdd *bool         `json:"shopping_auto_add,omitempty"`
+	Note            *string       `json:"note,omitempty"`
+	Steps           *model.Steps  `json:"steps,omitempty"`
+	Properties      PropertyPatch `json:"properties,omitempty"`
 }
 
 // Unit is models.py Unit (C29), plus its steps (parameters only, §4.2 layer 5) and a
