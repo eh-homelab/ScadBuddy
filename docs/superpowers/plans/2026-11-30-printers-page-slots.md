@@ -678,3 +678,18 @@ git commit -m "feat(printers): Settings points at the Printers page; e2e and doc
 - **Confirms.** "Set slot" is the confirm of a configure (the third click). Load, Unload, Read the tag again and Reset keep one inline confirm, as the Settings form asked before every printer write.
 - **The agent** gets a read tool for the new route, so the coverage check needs no allowlist entry.
 - **K profiles** stay in Settings → Printers; the spec moves only the slot form.
+
+## Pre-flight rulings (2026-11-30)
+
+- F1: a printer with no LAN link shows no slots (already ruled above); the PR body names it as a ruled change from the spec.
+- F2: Task 3's own-row test is written in full (helper `_spool_with_own_preset`) and asserts the range `(200, 240)`.
+- F3: Task 3's expected temperatures are the numbers in `tests/slicing/conftest.py` `PROFILES`.
+- F4: Task 8's late-read test drives the read with `refresh()`, not a `printer.report` event, so no real wait runs.
+- F5: one helper in `ams_slots.py` picks the spool's preset for a model and nozzle and maps it through the catalogue and `slot_ids`; `get_printer_ams` (Task 2) and `preset_choices` (Task 4) both use it. Task 2 adds it.
+- F6: every `INSERT INTO printers` in `test_rfid_slots.py` sets `model` to `'H2C'`, with a null-model case beside them.
+- F7: Task 6's labels are 1-based; a mismatch slot keeps both the spool and the preset ways.
+- F8: Task 7's remaining-filament test sets its own units with `setMockAms`.
+- F9: `NowPrinting.tsx` exports `ACTIVITY` and `PATH_LABEL`; the new `PrinterCard` file keeps its name.
+- F10: "move" in Tasks 8 and 9 means copy; Task 10 deletes the old file.
+- F11: the docs keep no new line numbers; a sentence a task rewrites drops its `file:line` references.
+- F12: `...` in the test sketches stands for full calls the implementer writes.
