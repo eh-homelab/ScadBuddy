@@ -217,9 +217,9 @@ func resolveOrAdd(ctx context.Context, tx pgx.Tx, kind, name string, material *s
 
 // CreateSpoolType is types.py create_on for a proposed spool type body (models.py
 // SpoolTypeCreate), with its filament item. It answers the type's id, which is its item's
-// id. A body that SpoolTypeCreate refuses, a cost_per_kg (whose price book row Go
-// does not write), a duplicate type or a catalog row that does not exist is refused, 409
-// spool_type_refused.
+// id. A type with a cost_per_kg gets its price book row in the same transaction
+// (linkPriceBook). A body that SpoolTypeCreate refuses, a duplicate type or a catalog row
+// that does not exist is refused, 409 spool_type_refused.
 func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessage, by Actor) (string, error) {
 	var in spoolTypeIn
 	dec := json.NewDecoder(bytes.NewReader(body))
@@ -230,9 +230,6 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 	}
 	if len(in.Properties) > 0 && string(in.Properties) != "null" {
 		return "", spoolTypeRefused("a proposed spool type takes no properties")
-	}
-	if in.CostPerKg != nil {
-		return "", spoolTypeRefused("a proposed spool type takes no cost_per_kg: the line's cost is its spools' cost")
 	}
 	code, err := catalogName("code", in.Code)
 	if err != nil {
@@ -317,6 +314,10 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 	if err != nil {
 		return "", err
 	}
+	cost, err := decimalIn("cost_per_kg", in.CostPerKg, 0, 100_000_000, true)
+	if err != nil {
+		return "", err
+	}
 	// The order of types.py create_on: material, brand, then the material's subtype.
 	for _, noun := range []string{"material", "brand", "subtype"} {
 		if names[noun] == nil {
@@ -353,11 +354,11 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 		bed_temp_min, bed_temp_max, drying_temp_c, drying_hours, label_weight_g, insert_type_id, low_stock_pct, cost_per_kg,
 		lead_time_days, safety_margin_days, tdfp_id, note)
 		VALUES ($1::uuid, $2, $1::uuid, $3, $4::uuid, $5::uuid, $6::uuid, $7::uuid, $8::uuid, $9, $10, $11, $12::numeric,
-		$13::numeric, $14, $15, $16, $17, $18, $19::numeric, $20, $21::uuid, $22, NULL, $23, $24, $25, $26)`,
+		$13::numeric, $14, $15, $16, $17, $18, $19::numeric, $20, $21::uuid, $22, $27::numeric, $23, $24, $25, $26)`,
 		typeID, number, code, ids["brand"], ids["material"], ids["subtype"], in.CategoryID, in.EffectID, in.ColourName, rgba,
 		extra, diameterText, density, ints["nozzle_temp_min"], ints["nozzle_temp_max"], ints["bed_temp_min"],
 		ints["bed_temp_max"], ints["drying_temp_c"], hours, ints["label_weight_g"], in.InsertTypeID, ints["low_stock_pct"],
-		ints["lead_time_days"], ints["safety_margin_days"], ints["tdfp_id"], in.Note)
+		ints["lead_time_days"], ints["safety_margin_days"], ints["tdfp_id"], in.Note, cost)
 	switch {
 	case isCode(err, "23505"):
 		return "", spoolTypeRefused("a spool type like %q already exists; choose it instead", code)
@@ -373,5 +374,77 @@ func (Stock) CreateSpoolType(ctx context.Context, tx pgx.Tx, body json.RawMessag
 		WHERE t.id = $1::uuid`, typeID, string(by)); err != nil {
 		return "", err
 	}
+	if cost != nil {
+		if err := linkPriceBook(ctx, tx, typeID); err != nil {
+			return "", err
+		}
+	}
 	return typeID, nil
+}
+
+// bookEffects maps catalog.py catalog_key of each orders/models.py FilamentEffect value to
+// the value.
+var bookEffects = map[string]string{"SPARKLE": "sparkle", "WOOD": "wood", "MARBLE": "marble", "GLOW": "glow",
+	"MATTE": "matte", "SILK": "silk", "GALAXY": "galaxy", "RAINBOW": "rainbow", "METAL": "metal",
+	"TRANSLUCENT": "translucent", "GRADIENT": "gradient", "DUALCOLOR": "dual-color", "TRICOLOR": "tri-color",
+	"MULTICOLOR": "multicolor"}
+
+// linkPriceBook is types.py _link_price_book for a new type with a cost. The price book
+// row of the type's identity (its material, subtype and brand names, the #RRGGBB of its
+// rgba and its alpha: orders/store.py existing_filament) takes the type's cost and keeps
+// its label and look. With no such row, one is inserted with the type's colour name,
+// alpha, first eight colour stops and effect (insert_filament, types.py _book_effect).
+// The type then names the row in filament_id.
+func linkPriceBook(ctx context.Context, tx pgx.Tx, typeID string) error {
+	var material string
+	var subtype, brand, colourName *string
+	var colour, cost string
+	var alpha int
+	var extra, effectKeys []string
+	if err := tx.QueryRow(ctx, `SELECT m.name, s.name, b.name, t.colour_name, substr(t.rgba, 1, 7),
+		('x' || substr(t.rgba, 8, 2))::bit(8)::int, t.cost_per_kg::text, coalesce(t.extra_colours[1:8], '{}'),
+		coalesce((SELECT array_agg(n.key ORDER BY NOT n.canonical, upper(n.name), n.name) FROM filament_effect_names n
+			WHERE n.effect_id = t.effect_id), '{}')
+		FROM filament_spool_types t JOIN filament_materials m ON m.id = t.material_id
+		LEFT JOIN filament_subtypes s ON s.id = t.subtype_id LEFT JOIN filament_brands b ON b.id = t.brand_id
+		WHERE t.id = $1::uuid`, typeID).Scan(&material, &subtype, &brand, &colourName, &colour, &alpha, &cost, &extra,
+		&effectKeys); err != nil {
+		return err
+	}
+	var target string
+	err := tx.QueryRow(ctx, `SELECT id FROM filaments WHERE upper(material) = upper($1)
+		AND upper(coalesce(subtype, '')) = upper(coalesce($2, '')) AND upper(coalesce(brand, '')) = upper(coalesce($3, ''))
+		AND upper(colour) = upper($4) AND alpha = $5 AND archived_at IS NULL ORDER BY alpha DESC, id LIMIT 1`,
+		material, subtype, brand, colour, alpha).Scan(&target)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		// FilamentInput's bounds, which a catalog name or a colour name can pass.
+		for field, v := range map[string]*string{"material": &material, "subtype": subtype, "brand": brand, "colour_name": colourName} {
+			if v != nil && utf8.RuneCountInString(*v) > 100 {
+				return spoolTypeRefused("the price book takes a %s of at most 100 characters", field)
+			}
+		}
+		var effect *string
+		for _, key := range effectKeys {
+			if v, ok := bookEffects[key]; ok {
+				effect = &v
+				break
+			}
+		}
+		if err := tx.QueryRow(ctx, `INSERT INTO filaments (material, subtype, brand, colour_name, colour, cost_per_kg, alpha,
+			extra_colours, effect, colour_source) VALUES ($1, $2, $3, $4, $5, $6::numeric, $7, $8, $9, 'manual') RETURNING id`,
+			material, subtype, brand, colourName, colour, cost, alpha, extra, effect).Scan(&target); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	default:
+		if _, err := tx.Exec(ctx, `UPDATE filaments SET cost_per_kg = $2::numeric, updated_at = now()
+			WHERE id = $1 AND cost_per_kg <> $2::numeric`, target, cost); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE filament_spool_types SET filament_id = $2 WHERE id = $1::uuid
+		AND filament_id IS DISTINCT FROM $2`, typeID, target)
+	return err
 }

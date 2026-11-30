@@ -1255,9 +1255,8 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
   only `spool_id`.
 - Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
-  proposed spool type with a `cost_per_kg` is refused (409 `spool_type_refused`), because Go
-  does not write the price book row that `filament/types.py` `_link_price_book` writes for
-  one. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+  proposed spool type whose names are too long for the price book (over 100 characters) is
+  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
   adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
   the shopping list (`ledger.py` `_check_empty`, R-K3-7).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
