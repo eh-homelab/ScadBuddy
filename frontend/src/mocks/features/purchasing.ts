@@ -555,8 +555,8 @@ async function linesRefusal(invoice: Stored, lines: Line[]): Promise<Response | 
       if (!offer || offer.archived_at || offer.supplier_id !== invoice.supplier_id) return lineRefused(line, "its offer is archived or not this supplier's")
       if (line.item_id && offer.item_id !== line.item_id) return lineRefused(line, 'its offer is of another item')
     }
-    const billed = billedOf(line)
-    if (cmpDecimals(String(line.adopt_ids.length), billed) > 0) return lineRefused(line, `it adopts ${line.adopt_ids.length} rows but bills ${billed}`)
+    const received = receivedOf(line)
+    if (cmpDecimals(String(line.adopt_ids.length), received) > 0) return lineRefused(line, `it adopts ${line.adopt_ids.length} rows but receives ${received}`)
     for (const id of line.adopt_ids) {
       if (claimed.has(id)) return lineRefused(line, `it names ${id} twice`)
       claimed.add(id)
