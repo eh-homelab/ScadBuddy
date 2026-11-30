@@ -1,0 +1,188 @@
+import { HttpResponse, http } from 'msw'
+import type { FleetHost, FleetMachine, FleetRotation, FleetSession } from '../../api/fleet'
+
+/**
+ * #7994 — the fleet server's `GET /api/sessions` and `GET /api/rotations`
+ * (`tools/go/fleetchat` `registry.go`, `rotations.go`), as the LAN host serves them under
+ * `/fleet/api/`. Two machines, four sessions (one on both machines, one stale) and three
+ * rotations. `setFleetAbsent()` answers as a host that does not route the path (a plain
+ * 404), and `setRotationsAbsent()` as a fleet server that has no rotations route yet.
+ */
+
+const SESSIONS = '/fleet/api/sessions'
+const ROTATIONS = '/fleet/api/rotations'
+
+const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
+
+export const LAPTOP: FleetMachine = {
+  id: '1bbde9660ba29b1e72fd1dbc7041637930b6eadc9b5a76317ddce4ab929a29c9',
+  hostname: 'newoldboy',
+  os: 'linux/amd64 Ubuntu 24.04.5 LTS',
+  os_user: 'elan',
+  service_version: 'ba03e5c9cd73d68894253a8fdccac149a848625d',
+  last_seen: ago(1),
+}
+
+export const BUILDER: FleetMachine = {
+  id: '7f3a0c2d9e8b1a6f5c4d3e2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f',
+  hostname: 'builder-01',
+  os: 'linux/arm64 Debian GNU/Linux 12 (bookworm)',
+  os_user: 'ci',
+  service_version: 'v0.4.2',
+  last_seen: ago(3),
+}
+
+const host = (machine: FleetMachine, over: Partial<FleetHost>): FleetHost => ({
+  machine,
+  pid: 49754,
+  cwd: '/home/elan/repos/eh-homelab/ScadBuddy',
+  config_dir: '/home/elan/.claude',
+  transcript_path: null,
+  worktree_root: '/home/elan/repos/eh-homelab/ScadBuddy',
+  git_remote: 'https://github.com/eh-homelab/ScadBuddy',
+  git_branch: 'main',
+  git_head: '8ce854ae8d2a3f1b0c9e7d6a5b4c3d2e1f0a9b8c',
+  cc_version: '2.1.332',
+  kind: 'interactive',
+  entrypoint: 'cli',
+  name: null,
+  status: 'busy',
+  credential: { id: 'c1', name: 'Work', kind: 'oauth', last4: '9f2c' },
+  last_rate_limit_at: null,
+  last_reset_at: null,
+  last_seen: ago(1),
+  stale: false,
+  ...over,
+})
+
+export const FLEET_SESSIONS: FleetSession[] = [
+  {
+    session_id: '3c9bebac-e652-4625-a8da-5b721515d93c',
+    handle: '3c9bebac',
+    last_seen: ago(1),
+    hosts: [host(LAPTOP, { name: 'clusters-ad', git_branch: 'docs/primary-cilium-bgp-plan', cwd: '/home/elan/repos/eh-homelab/clusters', status: 'shell' })],
+  },
+  {
+    session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980',
+    handle: 'c8b24e1d',
+    last_seen: ago(2),
+    hosts: [
+      host(LAPTOP, { git_branch: 'feat/7994-fleet-page', last_seen: ago(2), last_rate_limit_at: ago(90), last_reset_at: new Date(Date.now() + 2 * 3_600_000).toISOString() }),
+      host(BUILDER, { config_dir: '/home/ci/.claude-b', cwd: '/srv/ci/ScadBuddy', credential: { id: 'c2', name: 'Spare', kind: 'oauth', last4: '07ab' }, last_seen: ago(3), pid: 1201 }),
+    ],
+  },
+  {
+    session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f',
+    handle: null,
+    last_seen: ago(25),
+    hosts: [host(BUILDER, { cwd: null, git_branch: null, cc_version: null, credential: null, last_seen: ago(25), stale: true, pid: null })],
+  },
+  {
+    session_id: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
+    handle: '9a8b7c6d',
+    last_seen: ago(5),
+    hosts: [host(LAPTOP, { config_dir: '/home/elan/.claude-2', credential: { id: 'gone', name: null, kind: '', last4: '' }, last_seen: ago(5) })],
+  },
+]
+
+export const FLEET_ROTATIONS: FleetRotation[] = [
+  {
+    id: '0b3f2a1e-4c5d-4e6f-8a7b-9c0d1e2f3a4b',
+    machine: { id: LAPTOP.id, hostname: LAPTOP.hostname },
+    config_dir: '/home/elan/.claude',
+    from_credential: { id: 'c2', name: 'Spare', kind: 'oauth', last4: '07ab' },
+    to_credential: { id: 'c1', name: 'Work', kind: 'oauth', last4: '9f2c' },
+    reason: 'rate-limited',
+    rotated_at: ago(30),
+    verified_at: ago(29),
+    sessions: [
+      { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980', result: 'passed', at: ago(29) },
+      { session_id: '3c9bebac-e652-4625-a8da-5b721515d93c', result: 'no-answer', at: null },
+    ],
+  },
+  {
+    id: '1c4a3b2f-5d6e-4f7a-9b8c-0d1e2f3a4b5c',
+    machine: { id: BUILDER.id, hostname: BUILDER.hostname },
+    config_dir: '/home/ci/.claude-b',
+    from_credential: { id: 'gone', name: null, kind: '', last4: '' },
+    to_credential: { id: 'c2', name: 'Spare', kind: 'oauth', last4: '07ab' },
+    reason: 'manual',
+    rotated_at: ago(300),
+    verified_at: null,
+    sessions: [{ session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f', result: 'failed', at: ago(299) }],
+  },
+  {
+    id: '2d5b4c3a-6e7f-4a8b-8c9d-1e2f3a4b5c6d',
+    machine: { id: LAPTOP.id, hostname: LAPTOP.hostname },
+    config_dir: null,
+    from_credential: null,
+    to_credential: { id: 'c1', name: 'Work', kind: 'oauth', last4: '9f2c' },
+    reason: 'expired',
+    rotated_at: ago(2_000),
+    verified_at: null,
+    sessions: [],
+  },
+]
+
+let sessions: FleetSession[] = FLEET_SESSIONS
+let rotations: FleetRotation[] = FLEET_ROTATIONS
+let absent = false
+let rotationsAbsent = false
+
+export function setFleetSessions(next: FleetSession[]): void {
+  sessions = next
+}
+export function setFleetRotations(next: FleetRotation[]): void {
+  rotations = next
+}
+export function setFleetAbsent(): void {
+  absent = true
+}
+export function setRotationsAbsent(): void {
+  rotationsAbsent = true
+}
+
+export function reset(): void {
+  sessions = FLEET_SESSIONS
+  rotations = FLEET_ROTATIONS
+  absent = false
+  rotationsAbsent = false
+}
+
+const problem = (status: number, detail: string) => HttpResponse.json({ status, detail }, { status, headers: { 'Content-Type': 'application/problem+json' } })
+const notFound = () => new HttpResponse('404 page not found\n', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
+
+/** A limit as the fleet server takes it: 1 to 200, else a 400; none is its page size, 50. */
+function limitOf(url: URL): number | Response {
+  const text = url.searchParams.get('limit')
+  if (text === null) return 50
+  const n = Number(text)
+  return Number.isInteger(n) && n >= 1 && n <= 200 ? n : problem(400, 'limit must be a whole number from 1 to 200')
+}
+
+export const handlers = [
+  http.get(SESSIONS, ({ request }) => {
+    if (absent) return notFound()
+    const url = new URL(request.url)
+    if ([...url.searchParams.keys()].some((key) => key !== 'limit')) return problem(400, 'the only query parameter is limit, once')
+    const limit = limitOf(url)
+    if (limit instanceof Response) return limit
+    return HttpResponse.json({ sessions: sessions.slice(0, limit), more: sessions.length > limit }, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
+  http.get(ROTATIONS, ({ request }) => {
+    if (absent || rotationsAbsent) return notFound()
+    const url = new URL(request.url)
+    const limit = limitOf(url)
+    if (limit instanceof Response) return limit
+    const after = url.searchParams.get('after')
+    let start = 0
+    if (after) {
+      const at = rotations.findIndex((rotation) => rotation.id === after)
+      if (at < 0) return problem(404, 'no rotation has that id')
+      start = at + 1
+    }
+    const page = rotations.slice(start, start + limit)
+    return HttpResponse.json({ rotations: page, more: rotations.length > start + limit }, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+]

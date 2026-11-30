@@ -17,6 +17,7 @@ import {
   PackageIcon,
   PrinterIcon,
   ReceiptIcon,
+  NetworkIcon,
   ScanLineIcon,
   SettingsIcon,
   SmartphoneIcon,
@@ -127,6 +128,8 @@ const NAV = [
   { to: '/storefront', label: 'Storefront', end: false, icon: StoreIcon },
   { to: '/workflows', label: 'Workflows', end: false, icon: WorkflowIcon },
   { to: '/activity', label: 'Activity', end: false, icon: ActivityIcon },
+  // #7994 — the agent fleet: its sessions, machines and login rotations, from the fleet server's own API.
+  { to: '/fleet', label: 'Fleet', end: true, icon: NetworkIcon },
   { to: '/settings', label: 'Settings', end: false, icon: SettingsIcon },
 ]
 
