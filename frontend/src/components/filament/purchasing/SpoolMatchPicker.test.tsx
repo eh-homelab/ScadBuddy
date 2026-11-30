@@ -99,6 +99,8 @@ describe('the spools a line may fill (#6707)', () => {
   it('keeps Show archived off when every ticked spool is open', async () => {
     const { dialog, list } = await show({ candidates: [open, spent], quantity: 1, start: [open.id], onChange: vi.fn() })
     expect(within(dialog).getByRole('switch', { name: 'Show archived' })).not.toBeChecked()
+    // The open spool's row is drawn first, so the used-up spool's absence is checked on a filled list.
+    expect(await within(list).findByRole('checkbox', { name: /S-1\b/ })).toBeChecked()
     expect(within(list).queryByRole('checkbox', { name: /S-19\b/ })).toBeNull()
   })
 
