@@ -5,18 +5,22 @@ import { filamentLinks } from '../../lib/filamentLinks'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
 import { SlotSwatch } from './SlotSwatch'
-import { usePrinterAms } from './usePrinterAms'
+import { usePrinterAms, type PrinterAms } from './usePrinterAms'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
-/** The slot a swatch opens: the printer, the AMS view it was read in, its unit and the slot. */
+/**
+ * The slot a swatch opens: the printer, the AMS view it was read in, its unit and the slot, and
+ * the card's read, which the slot dialog reads again and tells of a write.
+ */
 export interface SlotTarget {
   printerId: string
   printerName: string
   view: AmsView
   unit: AmsUnitView
   slot: SlotView
+  ams: Pick<PrinterAms, 'refresh' | 'wrote'>
 }
 
 /** Extruder 0 is the right nozzle, extruder 1 the left (`bambuddy/extruders.py` `RIGHT`, `LEFT`). */
@@ -44,7 +48,7 @@ export function PrinterCard({
   onSettled?: (printerId: string) => void
 }) {
   const { printer } = card
-  const { read } = usePrinterAms(printer.id)
+  const { read, refresh, wrote } = usePrinterAms(printer.id)
   const settled = useRef(false)
   useEffect(() => {
     if (read.state === 'loading' || settled.current) return
@@ -131,7 +135,9 @@ export function PrinterCard({
                       <SlotSwatch
                         slot={slot}
                         nozzleLabel={twoNozzles && slot.extruder != null ? (SIDE[slot.extruder] ?? null) : null}
-                        onOpen={() => onSlot({ printerId: printer.id, printerName: printer.name, view, unit, slot })}
+                        onOpen={() =>
+                          onSlot({ printerId: printer.id, printerName: printer.name, view, unit, slot, ams: { refresh, wrote } })
+                        }
                       />
                     </li>
                   ))}

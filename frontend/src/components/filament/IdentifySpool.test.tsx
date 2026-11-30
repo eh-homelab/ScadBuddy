@@ -1314,6 +1314,13 @@ describe('IdentifySpool remembered way (#8704)', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
   })
 
+  it('opens the hand way with initialSearch as its search', async () => {
+    serveSettings(null)
+    renderPage(<IdentifySpool onIdentified={vi.fn()} initialSearch="PETG" />)
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toHaveValue('PETG')
+  })
+
   it('stores pick when the person chooses Pick by hand, and names no spool', async () => {
     const puts = serveSettings(null)
     const { user, onIdentified } = show()

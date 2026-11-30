@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router'
-import { PrinterCard } from '../components/printers/PrinterCard'
+import { PrinterCard, type SlotTarget } from '../components/printers/PrinterCard'
 import { printerCardId } from '../components/printers/printerCardPath'
+import { SlotDialog } from '../components/printers/SlotDialog'
 import { usePrintersNow } from '../components/prints/NowPrinting'
 import { filamentLinks } from '../lib/filamentLinks'
+import type { AmsView } from '../api/types'
 import { Skeleton } from '@/components/ui/skeleton'
 
 /** The element id the address's hash names; `null` with no hash or one that does not decode. */
@@ -20,7 +22,7 @@ function hashTarget(hash: string): string | null {
  * #8948 — every printer (`usePrintersNow`, the read the `/prints` strip makes), each with its
  * nozzles and the filament in each slot (`PrinterCard`). An address with `#printer-<id>` (the
  * strip's "Slots" link) scrolls that printer's card into view once the card is drawn, and again
- * once its slots are read.
+ * once its slots are read. A swatch opens the slot's dialog (`SlotDialog`).
  */
 export function PrintersPage() {
   const { cards, error } = usePrintersNow()
@@ -45,7 +47,9 @@ export function PrintersPage() {
     },
     [target],
   )
-  const openSlot = useCallback(() => undefined, [])
+  const [slot, setSlot] = useState<SlotTarget | null>(null)
+  const closeSlot = useCallback(() => setSlot(null), [])
+  const wroteSlot = useCallback((view: AmsView) => slot?.ams.wrote(view), [slot])
 
   const loading = cards === null && error === null
   return (
@@ -76,12 +80,13 @@ export function PrintersPage() {
           <ul className="grid items-start gap-4 lg:grid-cols-2" aria-label="Printers">
             {cards.map((card) => (
               <li key={card.printer.id} className="min-w-0">
-                <PrinterCard card={card} onSlot={openSlot} onSettled={settled} />
+                <PrinterCard card={card} onSlot={setSlot} onSettled={settled} />
               </li>
             ))}
           </ul>
         )}
       </div>
+      <SlotDialog target={slot} onClose={closeSlot} onWrote={wroteSlot} />
     </div>
   )
 }

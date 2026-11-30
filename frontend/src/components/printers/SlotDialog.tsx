@@ -1,0 +1,582 @@
+import { ChevronRightIcon, LayersIcon, SpoolIcon } from 'lucide-react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
+import { api, ApiError, mayHaveRun } from '../../api/client'
+import type { Spool } from '../../api/filament'
+import type {
+  AmsView,
+  SavedSlotPreset,
+  SlotConfigureBody,
+  SlotConfigured,
+  SlotPresetBody,
+  SlotPresetChoice,
+  SlotPresetChoices,
+  SlotView,
+} from '../../api/types'
+import { spoolCode } from '../../lib/homeReturns'
+import { IdentifySpool } from '../filament/IdentifySpool'
+import { ChoiceSelect, LabeledInput } from '../settings/form'
+import { Said, stopped, usePrinterCommand } from '../settings/usePrinterCommand'
+import { Spinner } from '../ui/spinner'
+import type { SlotTarget } from './PrinterCard'
+import { rememberSpoolPreset, type PresetKey } from './presetMemory'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { Switch } from '@/components/ui/switch'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { cn } from '@/lib/utils'
+
+/**
+ * #8948 — the dialog a slot's swatch opens. It sets the slot in one of two ways: from a spool
+ * (`IdentifySpool`, opened with the slot's material as its search; the server takes the spool's
+ * material, colour, temperatures and preset), or from a preset that fits the printer's model and
+ * the slot's nozzle (`api.slotPresetChoices`). Advanced, closed at first, holds the free-text
+ * values. "Set slot" is the confirm: it sends the configure at once.
+ *
+ * A named spool's suggested preset comes first. Another row sends its preset id and name with
+ * the spool, and "Remember for this spool" (on each time) stores that row as the spool's own
+ * preset for the printer's model and nozzle once the configure has answered (`presetMemory.ts`).
+ * After an answer, the slot's saved preset follows what was sent, as Settings → Printers did,
+ * and `onWrote` gets the view with the slot's sent values.
+ */
+
+type PresetSource = NonNullable<SlotPresetBody['preset_source']>
+type Way = 'spool' | 'preset'
+type Message = { text: string; warn: boolean }
+
+const NOZZLES = [
+  { value: '', label: 'As the printer reports' },
+  ...['0.2', '0.4', '0.6', '0.8'].map((value) => ({ value, label: `${value} mm` })),
+]
+
+const PRESET_SOURCES: { value: PresetSource; label: string }[] = [
+  { value: 'cloud', label: 'Bambu cloud' },
+  { value: 'local', label: 'Local' },
+  { value: 'builtin', label: 'Built-in' },
+  { value: 'orca_cloud', label: 'Orca cloud' },
+]
+
+/** A hex colour as the configure takes it: six digits, with or without the alpha pair. */
+const HEX = /^#?[0-9a-f]{6}([0-9a-f]{2})?$/i
+
+function problem(cause: unknown, fallback: string): string {
+  return cause instanceof ApiError ? cause.detail : fallback
+}
+
+/** A write's `message` is `sent` when the printer acknowledged it, else it says it did not. */
+const unconfirmed = (message: string) => message !== 'sent'
+
+/** A write the printer has not answered yet (its route's 202): it was sent, and runs. */
+const WAITING: Message = { text: 'Sent to the printer. Waiting for it to answer.', warn: false }
+
+/** Why the slot takes no write now; `null` when it does. */
+function lockReason(view: AmsView): string | null {
+  if (!view.connected) return `ScadBuddy has not heard from ${view.name} lately. Slot changes wait until it reports again.`
+  if (view.printing) return `${view.name} is printing. Slot changes wait until the print has ended.`
+  if (view.ams_busy) return 'The AMS is busy. Slot changes wait until it is idle.'
+  return null
+}
+
+/** Why the answer lists no presets; `null` when it can. */
+function listReason(choices: SlotPresetChoices): string | null {
+  if (!choices.available) return 'ScadBuddy has no slicer profiles, so it cannot list presets.'
+  if (!choices.printer_model) return 'This printer has no model in Settings → Printers, so ScadBuddy cannot list its presets.'
+  if (!choices.nozzle_diameter) return 'The printer reports no nozzle for this slot, so ScadBuddy cannot list its presets.'
+  return null
+}
+
+/** The rows to offer: the suggested one first, then the others. */
+function rowsOf(choices: SlotPresetChoices): SlotPresetChoice[] {
+  const suggested = choices.suggested ?? choices.choices.find((row) => row.suggested) ?? null
+  const rest = choices.choices.filter((row) => row.slicer_filament !== suggested?.slicer_filament)
+  return suggested ? [{ ...suggested, suggested: true }, ...rest] : rest
+}
+
+/** The key a remembered preset goes under; `null` when the answer names no model or nozzle. */
+function keyOf(choices: SlotPresetChoices | null): PresetKey | null {
+  return choices?.printer_model && choices.nozzle_diameter
+    ? { printer_model: choices.printer_model, nozzle_diameter: choices.nozzle_diameter }
+    : null
+}
+
+/** `view` with the sent values in the slot, and its saved preset as it now is. */
+function viewWith(view: AmsView, amsId: number, trayId: number, sent: SlotConfigured, saved: SavedSlotPreset | null): AmsView {
+  return {
+    ...view,
+    units: view.units.map((unit) =>
+      unit.ams_id !== amsId
+        ? unit
+        : {
+            ...unit,
+            slots: unit.slots.map((slot) =>
+              slot.tray_id !== trayId
+                ? slot
+                : {
+                    ...slot,
+                    filled: true,
+                    material: sent.material,
+                    colour: sent.colour,
+                    preset_id: sent.preset_id,
+                    preset_name: sent.preset_name,
+                    nozzle_temp_min: sent.nozzle_temp_min,
+                    nozzle_temp_max: sent.nozzle_temp_max,
+                    saved_preset: saved,
+                    // As the server: the linked spool's preset is set and is not the slot's.
+                    preset_mismatch: slot.spool_preset_id ? slot.spool_preset_id !== sent.preset_id : false,
+                  },
+            ),
+          },
+    ),
+  }
+}
+
+/** A read of the preset choices: `null` while it runs. */
+function useChoices(
+  target: SlotTarget,
+  query: { spool_id?: string; material?: string } | null,
+): { choices: SlotPresetChoices | null; error: string | null } {
+  const [held, setHeld] = useState<{ key: string; choices: SlotPresetChoices | null; error: string | null } | null>(null)
+  const key = query === null ? null : JSON.stringify(query)
+  const { printerId, unit, slot } = target
+  useEffect(() => {
+    if (key === null) return
+    let live = true
+    api.slotPresetChoices(printerId, unit.ams_id, slot.tray_id, JSON.parse(key) as { spool_id?: string; material?: string }).then(
+      (choices) => live && setHeld({ key, choices, error: null }),
+      (cause: unknown) => live && setHeld({ key, choices: null, error: problem(cause, 'The presets could not be read.') }),
+    )
+    return () => {
+      live = false
+    }
+  }, [key, printerId, unit.ams_id, slot.tray_id])
+  return held && held.key === key ? held : { choices: null, error: null }
+}
+
+export function SlotDialog({
+  target,
+  onClose,
+  onWrote,
+}: {
+  target: SlotTarget | null
+  onClose: () => void
+  onWrote: (view: AmsView) => void
+}) {
+  return (
+    <Dialog open={target !== null} onOpenChange={(next) => !next && onClose()}>
+      {target && (
+        <SlotDialogBody
+          key={`${target.printerId}/${target.unit.ams_id}/${target.slot.tray_id}`}
+          target={target}
+          onClose={onClose}
+          onWrote={onWrote}
+        />
+      )}
+    </Dialog>
+  )
+}
+
+function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onClose: () => void; onWrote: (view: AmsView) => void }) {
+  const ids = useId()
+  const { printerId, printerName, unit } = target
+  /** The view the dialog writes on: the card's, then each write's. */
+  const [view, setView] = useState(target.view)
+  const slot = view.units.find((one) => one.ams_id === unit.ams_id)?.slots.find((one) => one.tray_id === target.slot.tray_id) ?? target.slot
+  const commands = usePrinterCommand(printerId)
+  const [way, setWay] = useState<Way>('spool')
+  const [spool, setSpool] = useState<Spool | null>(null)
+  const [spoolRow, setSpoolRow] = useState<string | null>(null)
+  const [everyMaterial, setEveryMaterial] = useState(false)
+  const [presetRow, setPresetRow] = useState<string | null>(null)
+  const [colour, setColour] = useState('')
+  const [remember, setRemember] = useState(true)
+  const [advanced, setAdvanced] = useState<boolean | null>(null)
+  const [busy, setBusy] = useState(false)
+  /** A configure that may have reached the printer: "Set slot" goes, so it is not sent again. */
+  const [unsure, setUnsure] = useState(false)
+  const [message, setMessage] = useState<Message | null>(null)
+
+  // The card reads the slots again as the dialog opens.
+  const { refresh } = target.ams
+  useEffect(() => refresh(), [refresh])
+
+  const material = target.slot.material ?? undefined
+  const listed = useChoices(target, everyMaterial || !material ? {} : { material })
+  const forSpool = useChoices(target, spool ? { spool_id: spool.id } : null)
+  const reason = listed.choices ? listReason(listed.choices) : null
+  const advancedOpen = advanced ?? reason !== null
+
+  const locked = lockReason(view)
+  const writable = locked === null && !busy && !unsure
+
+  const spoolRows = forSpool.choices ? rowsOf(forSpool.choices) : []
+  const chosenSpoolRow = spoolRows.find((row) => row.slicer_filament === spoolRow) ?? null
+  const presetRows = listed.choices ? rowsOf(listed.choices).map((row) => ({ ...row, suggested: false })) : []
+  const chosenPresetRow = presetRows.find((row) => row.slicer_filament === presetRow) ?? null
+  const rememberKey = keyOf(forSpool.choices)
+  const offersRemember = way === 'spool' && spool !== null && chosenSpoolRow !== null && !chosenSpoolRow.suggested && rememberKey !== null
+  const slotColour = slot.colour && HEX.test(slot.colour) ? slot.colour : null
+  const pickedColour = HEX.test(colour) ? (colour.startsWith('#') ? colour : `#${colour}`).toUpperCase() : null
+
+  async function configure(body: SlotConfigureBody, extra: { presetSource?: PresetSource; remember?: { spool: Spool; key: PresetKey; row: SlotPresetChoice } } = {}) {
+    setBusy(true)
+    setMessage(null)
+    const where = `${unit.ams_id}/${slot.tray_id}`
+    try {
+      // The answer is the route's own (`printerCommand` follows a 202).
+      const sent = await commands.send(where, 'configure', body, (options) =>
+        api.configureSlot(printerId, unit.ams_id, slot.tray_id, body, { ...options, onWaiting: () => setMessage(WAITING) }),
+      )
+      let text = `Set ${slot.label}: ${sent.material} ${sent.preset_name}.`
+      let warn = false
+      if (unconfirmed(sent.message)) {
+        text = `Sent to ${slot.label}; the printer did not confirm it. Read the slots before you send it again.`
+        warn = true
+      }
+      let saved = slot.saved_preset ?? null
+      try {
+        // The saved preset follows what the slot was sent; none (a material with no generic id
+        // answers "") clears it. Only Advanced gives a preset source.
+        if (sent.preset_id) {
+          saved = await api.setSlotPreset(printerId, unit.ams_id, slot.tray_id, {
+            preset_id: sent.preset_id,
+            preset_name: sent.preset_name,
+            ...(extra.presetSource ? { preset_source: extra.presetSource } : {}),
+            tray_info_idx: sent.preset_id,
+          })
+        } else if (slot.saved_preset) {
+          await api.clearSlotPreset(printerId, unit.ams_id, slot.tray_id)
+          saved = null
+        }
+      } catch (cause) {
+        warn = true
+        text += ` The slot’s saved preset was not changed: ${problem(cause, 'it could not be saved.')}`
+      }
+      const next = viewWith(view, unit.ams_id, slot.tray_id, sent, saved)
+      setView(next)
+      onWrote(next)
+      if (extra.remember) {
+        const { spool: named, key, row } = extra.remember
+        try {
+          await rememberSpoolPreset(named.id, key, row)
+          text += ` ${spoolCode(named)} now suggests ${row.name} on this printer and nozzle.`
+        } catch (cause) {
+          warn = true
+          text += ` ${spoolCode(named)} does not remember the preset: ${problem(cause, 'it could not be saved.')}`
+        }
+      }
+      setMessage({ text, warn })
+    } catch (cause) {
+      if (stopped(cause)) {
+        // The follow is over: leave the status empty rather than a stale "Waiting…".
+        setMessage(null)
+        return
+      }
+      if (mayHaveRun(cause)) setUnsure(true)
+      setMessage({ text: problem(cause, `Could not set ${slot.label}.`), warn: true })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function setSlot() {
+    if (way === 'spool') {
+      if (!spool) return
+      const row = chosenSpoolRow
+      // The spool's own preset needs no more: the server resolves it with its temperatures.
+      const body: SlotConfigureBody =
+        row === null || row.suggested ? { spool_id: spool.id } : { spool_id: spool.id, preset_id: row.preset_id, preset_name: row.name }
+      void configure(body, offersRemember && remember && row && rememberKey ? { remember: { spool, key: rememberKey, row } } : {})
+      return
+    }
+    const row = chosenPresetRow
+    const colourSent = slotColour ?? pickedColour
+    if (!row || !colourSent) return
+    void configure({
+      material: row.material ?? slot.material,
+      colour: colourSent,
+      preset_id: row.preset_id,
+      preset_name: row.name,
+      nozzle_temp_min: row.nozzle_temp_min,
+      nozzle_temp_max: row.nozzle_temp_max,
+    })
+  }
+
+  const ready = way === 'spool' ? spool !== null : chosenPresetRow !== null && (slotColour ?? pickedColour) !== null
+  const band = slot.filled && slotColour ? slotColour.slice(0, 7) : null
+
+  return (
+    <DialogContent showCloseButton={false} className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl">
+      {/* The slot's own colour, as on its swatch: the dialog reads as that slot. */}
+      <div
+        aria-hidden="true"
+        className={cn('h-2 shrink-0', !band && 'bg-[repeating-linear-gradient(135deg,transparent_0_4px,var(--color-border)_4px_5px)]')}
+        style={band ? { backgroundColor: band } : undefined}
+      />
+      <DialogHeader className="shrink-0 border-b px-5 py-4">
+        <DialogTitle>
+          {slot.label} on {printerName}
+        </DialogTitle>
+        <DialogDescription>
+          {slot.filled
+            ? `It holds ${[slot.material, slot.preset_name].filter(Boolean).join(', ')}.`
+            : 'It holds no filament.'}
+        </DialogDescription>
+      </DialogHeader>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        <ToggleGroup
+          type="single"
+          variant="outline"
+          aria-label="How do you set the slot?"
+          value={way}
+          onValueChange={(next) => next && setWay(next as Way)}
+          className="flex-wrap"
+        >
+          <ToggleGroupItem value="spool">
+            <SpoolIcon /> Choose a spool
+          </ToggleGroupItem>
+          <ToggleGroupItem value="preset">
+            <LayersIcon /> Choose a preset
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        {locked && <p className="text-[13px] text-warn">{locked}</p>}
+        {reason && <p className="text-[13px] text-muted-foreground">{reason}</p>}
+        {listed.error && (
+          <p role="alert" className="text-[13px] text-warn">
+            {listed.error}
+          </p>
+        )}
+
+        {way === 'spool' && (
+          <div className="flex flex-col gap-4">
+            <IdentifySpool
+              initialSearch={material}
+              onIdentified={(next) => {
+                setSpool(next)
+                setSpoolRow(null)
+              }}
+            />
+            {spool && (
+              <section aria-labelledby={`${ids}-spool-presets`} className="flex flex-col gap-1.5">
+                <h3 id={`${ids}-spool-presets`} className="text-sm font-medium">
+                  Preset for {spoolCode(spool)}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  With no row chosen, the slot takes the spool’s own preset. The temperatures are the spool’s.
+                </p>
+                {forSpool.error && (
+                  <p role="alert" className="text-[13px] text-warn">
+                    {forSpool.error}
+                  </p>
+                )}
+                {forSpool.choices === null && !forSpool.error && <p className="text-[13px] text-muted-foreground">Reading the presets…</p>}
+                {forSpool.choices && !reason && (
+                  <PresetRows label={`Preset for ${spoolCode(spool)}`} rows={spoolRows} value={spoolRow} onChange={setSpoolRow} />
+                )}
+                {offersRemember && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <Switch id={`${ids}-remember`} checked={remember} onCheckedChange={setRemember} />
+                    <Label htmlFor={`${ids}-remember`} className="text-xs font-normal">
+                      Remember for this spool
+                    </Label>
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+
+        {way === 'preset' && (
+          <section aria-label="Presets" className="flex flex-col gap-2">
+            {material && (
+              <div className="flex items-center gap-2">
+                <Switch
+                  id={`${ids}-every`}
+                  checked={everyMaterial}
+                  onCheckedChange={(next) => {
+                    setEveryMaterial(next)
+                    setPresetRow(null)
+                  }}
+                />
+                <Label htmlFor={`${ids}-every`} className="text-xs font-normal">
+                  Show every material, not only {material}
+                </Label>
+              </div>
+            )}
+            {!slotColour && (
+              <div className="flex items-end gap-2">
+                <LabeledInput
+                  label="Colour"
+                  placeholder="#00AE42"
+                  maxLength={9}
+                  value={colour}
+                  onChange={(event) => setColour(event.target.value.trim())}
+                  className="w-36"
+                />
+                <Input
+                  type="color"
+                  aria-label="Pick the colour"
+                  value={(pickedColour ?? '#FFFFFF').slice(0, 7)}
+                  onChange={(event) => setColour(event.target.value.toUpperCase())}
+                  className="h-9 w-12 p-1"
+                />
+              </div>
+            )}
+            {listed.choices === null && !listed.error && <p className="text-[13px] text-muted-foreground">Reading the presets…</p>}
+            {listed.choices && !reason && presetRows.length === 0 && (
+              <p className="text-[13px] text-muted-foreground">No preset fits this printer and nozzle{material && !everyMaterial ? ` for ${material}` : ''}.</p>
+            )}
+            {listed.choices && !reason && presetRows.length > 0 && (
+              <PresetRows label="Presets" rows={presetRows} value={presetRow} onChange={setPresetRow} />
+            )}
+          </section>
+        )}
+
+        <Collapsible open={advancedOpen} onOpenChange={setAdvanced}>
+          <CollapsibleTrigger asChild>
+            <Button type="button" size="sm" variant="ghost" aria-expanded={advancedOpen} className="-ml-2 self-start">
+              <ChevronRightIcon className={advancedOpen ? 'rotate-90 transition-transform' : 'transition-transform'} />
+              Advanced
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            {advancedOpen && (
+              <ConfigureForm slot={slot} disabled={!writable} onSubmit={(body, presetSource) => void configure(body, { presetSource })} />
+            )}
+          </CollapsibleContent>
+        </Collapsible>
+      </div>
+
+      <DialogFooter className="m-0 shrink-0 flex-row flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
+        <div className="mr-auto min-w-0 flex-1 basis-60">
+          <Said message={message} />
+        </div>
+        <Button type="button" variant="outline" onClick={onClose}>
+          {message ? 'Done' : 'Cancel'}
+        </Button>
+        {!unsure && (
+          <Button type="button" disabled={!writable || !ready} onClick={setSlot}>
+            {busy && <Spinner />}
+            Set slot
+          </Button>
+        )}
+      </DialogFooter>
+    </DialogContent>
+  )
+}
+
+/** The temperature range of a row, or nothing when it has none. */
+function temps(row: SlotPresetChoice): string | null {
+  if (row.nozzle_temp_min == null || row.nozzle_temp_max == null) return null
+  return `${row.nozzle_temp_min}–${row.nozzle_temp_max} °C`
+}
+
+/** A list of preset rows, none chosen until a click; a row is keyed by its `slicer_filament`. */
+function PresetRows({
+  label,
+  rows,
+  value,
+  onChange,
+}: {
+  label: string
+  rows: readonly SlotPresetChoice[]
+  value: string | null
+  onChange: (next: string) => void
+}) {
+  const ids = useId()
+  return (
+    <RadioGroup aria-label={label} value={value ?? ''} onValueChange={onChange} className="max-h-72 gap-0.5 overflow-y-auto rounded-lg border p-1">
+      {rows.map((row) => {
+        const id = `${ids}-${row.slicer_filament}`
+        const range = temps(row)
+        return (
+          <div key={row.slicer_filament} className="flex items-center gap-2.5 rounded-md px-2 py-1.5 has-[[data-state=checked]]:bg-muted">
+            <RadioGroupItem value={row.slicer_filament} id={id} />
+            <Label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-baseline gap-x-2 gap-y-0.5 font-normal">
+              <span className="min-w-0 truncate font-medium">{row.name}</span>
+              {row.suggested && (
+                <Badge variant="secondary" className="font-normal">
+                  Suggested
+                </Badge>
+              )}
+              <span className="ml-auto flex gap-2 text-xs text-muted-foreground">
+                {row.material && <span>{row.material}</span>}
+                {range && <span className="tabular-nums">{range}</span>}
+                <span>{row.source === 'scadbuddy' ? 'ScadBuddy' : 'Slicer'}</span>
+              </span>
+            </Label>
+          </div>
+        )
+      })}
+    </RadioGroup>
+  )
+}
+
+/** The slot's values typed by hand, sent as typed. */
+function ConfigureForm({
+  slot,
+  disabled,
+  onSubmit,
+}: {
+  slot: SlotView
+  disabled: boolean
+  onSubmit: (body: SlotConfigureBody, presetSource: PresetSource) => void
+}) {
+  const [material, setMaterial] = useState(slot.material ?? '')
+  const [colour, setColour] = useState((slot.colour ?? '#FFFFFFFF').slice(0, 7))
+  const [presetId, setPresetId] = useState(slot.preset_id ?? '')
+  const [presetName, setPresetName] = useState(slot.preset_name ?? '')
+  const [low, setLow] = useState(slot.nozzle_temp_min?.toString() ?? '')
+  const [high, setHigh] = useState(slot.nozzle_temp_max?.toString() ?? '')
+  const [nozzle, setNozzle] = useState('')
+  const [presetSource, setPresetSource] = useState<PresetSource>('cloud')
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    const body: SlotConfigureBody = {
+      material: material.trim(),
+      colour,
+      preset_id: presetId.trim() || null,
+      preset_name: presetName.trim() || null,
+      nozzle_temp_min: low ? Number(low) : null,
+      nozzle_temp_max: high ? Number(high) : null,
+    }
+    if (nozzle) body.nozzle_diameter = nozzle as SlotConfigureBody['nozzle_diameter']
+    onSubmit(body, presetSource)
+  }
+
+  return (
+    <form onSubmit={submit} aria-label={`Values for ${slot.label}`} className="mt-1 grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+      <LabeledInput label="Material" value={material} required maxLength={32} onChange={(e) => setMaterial(e.target.value)} />
+      <LabeledInput label="Colour" type="color" value={colour} onChange={(e) => setColour(e.target.value.toUpperCase())} />
+      <LabeledInput label="Preset id" value={presetId} maxLength={64} placeholder="GFA00" onChange={(e) => setPresetId(e.target.value)} />
+      <LabeledInput label="Preset name" value={presetName} maxLength={64} onChange={(e) => setPresetName(e.target.value)} />
+      <LabeledInput label="Nozzle min (°C)" type="number" min={0} max={500} required value={low} onChange={(e) => setLow(e.target.value)} />
+      <LabeledInput label="Nozzle max (°C)" type="number" min={0} max={500} required value={high} onChange={(e) => setHigh(e.target.value)} />
+      <div className="grid gap-1.5">
+        <span className="text-xs font-normal">Preset source</span>
+        <ChoiceSelect
+          aria-label="Preset source"
+          size="sm"
+          value={presetSource}
+          onValueChange={(value) => setPresetSource(value as PresetSource)}
+          choices={PRESET_SOURCES}
+        />
+      </div>
+      <div className="grid gap-1.5">
+        <span className="text-xs font-normal">Nozzle</span>
+        <ChoiceSelect aria-label="Nozzle" size="sm" value={nozzle} onValueChange={setNozzle} choices={NOZZLES} />
+      </div>
+      <div className="sm:col-span-2">
+        <Button size="sm" type="submit" variant="outline" disabled={disabled}>
+          Set slot with these values
+        </Button>
+      </div>
+    </form>
+  )
+}
