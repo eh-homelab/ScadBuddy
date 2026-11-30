@@ -190,8 +190,6 @@ const DATE = z
   }, 'Not a real calendar date')
   .describe('A date, YYYY-MM-DD')
 
-/** #7152: a money amount as `purchasing_models.Money` takes it: at most 8 whole digits and 4 places. */
-
 /** The events `filament_spool_history` returns: the route sends them newest first. */
 const HISTORY_EVENTS = 50
 
