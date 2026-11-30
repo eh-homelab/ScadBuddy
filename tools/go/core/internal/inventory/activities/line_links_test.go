@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"testing"
+	"time"
 )
 
 // An invoice line's links and the consumer rows they write (#9006, plan Task 11; spec §6.7
@@ -232,5 +233,107 @@ func TestALinkToADeletedOrderOrPrinterIsNoTarget(t *testing.T) {
 	confirmInvoice(f, id(pending))
 	if m, e := maintenance(f), costEntries(f); len(m) != 0 || len(e) != 0 {
 		t.Fatalf("%v %v", m, e)
+	}
+}
+
+// A link change takes the orders' locks first, as Python's purchase record does: while a
+// purchase write holds the order, the link change waits and has deleted nothing, so the
+// purchase can still name the line's entry; the change then finishes and tells the order.
+func TestALinkChangeWaitsForTheOrdersLock(t *testing.T) {
+	f := newFixture(t)
+	o, oi := order(f, "o7", "accepted")
+	line := expenseLine(f, "Magnets")
+	setLinks(f, line, to("order:"+o))
+	var entry string
+	if err := f.pool.QueryRow(context.Background(), `SELECT id FROM order_cost_entries WHERE order_id = $1`, o).
+		Scan(&entry); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM orders WHERE id = $1 FOR UPDATE`, o); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		status int
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		answer, err := f.try("inventory.LineLinkSet", p("line_id", line), map[string]any{"links": []any{to("order_item:" + oi)}})
+		done <- result{answer.Status, err}
+	}()
+	time.Sleep(time.Second)
+	if _, err := holder.Exec(ctx, `SET LOCAL lock_timeout = '3s'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `UPDATE order_cost_entries SET amount_minor = amount_minor WHERE id = $1`, entry); err != nil {
+		t.Fatalf("the link change touched the order's entry before its lock: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.err != nil || r.status != 200 {
+		t.Fatalf("%+v", r)
+	}
+	if e := costEntries(f); len(e) != 1 || e[0] != fmt.Sprintf("%s %s material 1000 invoice_line:%s", o, oi, line) {
+		t.Fatalf("%v", e)
+	}
+	var told int
+	if err := f.pool.QueryRow(ctx, `SELECT count(*) FROM events WHERE kind = 'order.changed' AND payload->>'order_id' = $1`, o).
+		Scan(&told); err != nil || told < 2 {
+		t.Fatalf("order.changed events %d %v", told, err)
+	}
+}
+
+// A storefront cart not yet submitted takes no cost from a line, as Python's cost entry
+// refuses it (check_submitted).
+func TestALinkToAStorefrontCartIsRefused(t *testing.T) {
+	f := newFixture(t)
+	o, _ := order(f, "o8", "draft")
+	exec(f, `UPDATE orders SET source = 'storefront', submitted_at = NULL WHERE id = $1`, o)
+	line := expenseLine(f, "Magnets")
+	f.refused("inventory.LineLinkSet", 409, "link_order_not_submitted", p("line_id", line),
+		map[string]any{"links": []any{to("order:" + o)}})
+}
+
+// A purchase recorded from a line names the line's entry on its order. When the line's link
+// moves to another order, that purchase names no entry; when it moves back, the new entry.
+func TestARecordedPurchaseFollowsItsLinesEntry(t *testing.T) {
+	f := newFixture(t)
+	a, ai := order(f, "oa", "accepted")
+	b, _ := order(f, "ob", "accepted")
+	line := expenseLine(f, "Magnets")
+	setLinks(f, line, to("order:"+a))
+	entryOf := func(order string) string {
+		var id string
+		if err := f.pool.QueryRow(context.Background(), `SELECT id FROM order_cost_entries WHERE order_id = $1`, order).
+			Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	exec(f, `INSERT INTO order_item_sources (id, order_id, item_id, position, kind, purpose, url, link_type, status,
+		invoice_line_id, cost_entry_id) VALUES ('s1', $1, $2, 0, 'link', 'purchase', 'https://shop.test/m', 'manual',
+		'recorded', $3::uuid, $4)`, a, ai, line, entryOf(a))
+	named := func() *string {
+		var id *string
+		if err := f.pool.QueryRow(context.Background(), `SELECT cost_entry_id FROM order_item_sources WHERE id = 's1'`).
+			Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	setLinks(f, line, to("order:"+b))
+	if got := named(); got != nil {
+		t.Fatalf("the purchase still names %s", *got)
+	}
+	setLinks(f, line, to("order:"+a))
+	if got, want := named(), entryOf(a); got == nil || *got != want {
+		t.Fatalf("%v, want %s", got, want)
 	}
 }

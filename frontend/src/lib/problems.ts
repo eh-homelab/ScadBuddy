@@ -90,6 +90,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
   invoice_not_confirmed: 'Only a confirmed invoice can be amended. Confirm it first.',
   link_currency: 'That order is in another currency than the invoice. Link the line to an order in the same currency.',
+  link_order_not_submitted: 'That order is a storefront cart that has not been submitted yet. Link the line to a submitted order.',
   link_consumer_twice: 'Two links reach the same printer or order. Keep one link for each.',
   spool_refused: 'A spool on this invoice cannot be written. Check the spool and its type, then try again.',
   spool_type_refused: 'A new spool type on this invoice cannot be made. Check its code and names, then try again.',
