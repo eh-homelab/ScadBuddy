@@ -5,7 +5,8 @@ Since K1 (#6949, design §6.1a) scadbuddy-core owns the stock: each route here p
 request, then reads Go's CRUD route or starts Go's activity on the queue `inventory`
 (`inventory/core_client.py`), and answers Go's JSON, or 202 `OperationAccepted` when the
 write takes longer than 15 s. Go's problems pass through with their codes (R-K1-23): a lots
-call on an item counted in units, or the reverse, is 409 `wrong_counting`; a step the
+call on an item counted in units, or the reverse, or a terms call on an item that is not a
+term service, or a lots or units call on one, is 409 `wrong_counting`; a step the
 item's class has none of (a service's receive) is 409 `step_not_applicable`; a handler K1
 does not build (a durable's use, a service's) is 409 `handler_not_built`; a step that lacks
 a required parameter is 409 `step_incomplete`.

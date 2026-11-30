@@ -134,7 +134,8 @@ ask "Try again / Skip" in a second prompt.
 
 Call `nfc_read` only when you need the tag's raw UID and records. It calls the person's paired
 phone when the app is in front and lists `nfc.read` (the answer has `via: "device"`), and
-queues an NFC job for the `/scan` page only when there is none. `nfc_write` does the same for
+queues an NFC job for the `/scan` page when there is none (or when the call cannot reach the phone).
+`nfc_write` does the same for
 `nfc.write`; on the phone it first waits for a person to approve the write in the ScadBuddy UI.
 Sources: `agent/src/tools/nfc.ts`, `docs/features/flows.md` ("Widgets"),
 `docs/features/spools-and-filament.md` (tags).
