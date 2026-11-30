@@ -19,13 +19,15 @@ runtime (``api/components.py``).
 """
 
 import asyncio
+import json
 import logging
 import re
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Query, Request, Response, status
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, JsonValue
 
 from scadbuddy.api.payments import PROBLEMS, not_found
 from scadbuddy.core.authorship import by_a_person, current_author
@@ -36,8 +38,11 @@ from scadbuddy.payments.deliveries import (
     Delivery,
     DeliveryAnswer,
     DeliveryNotFoundError,
+    KeptAnswer,
     OpenedDelivery,
     PayloadUnavailableError,
+    masked_headers,
+    masked_json,
 )
 from scadbuddy.payments.provider import (
     BadSignatureError,
@@ -293,3 +298,115 @@ async def _opened(payments: PaymentsDep, delivery_id: str) -> OpenedDelivery:
             type_=PROBLEMS + "delivery_payload_unavailable",
             reason=error.reason,
         ) from None
+
+
+# -- the payloads behind one order payment (#8685) ---------------------------------------
+
+#: The longest body a payload shows as text when it is not JSON.
+BODY_TEXT_MAX = 64 * 1024
+
+
+class ProviderPayload(BaseModel):
+    """One provider payload behind an order payment, opened for a person to read: a capture
+    answer (``capture``) or a webhook delivery (``webhook``). Headers and the body's JSON
+    keys that name a credential or a signature are masked (`deliveries.SECRET_NAME`)."""
+
+    source: Literal["capture", "webhook"]
+    id: str
+    provider: str
+    at: datetime
+    #: The provider's HTTP status for a capture answer; ScadBuddy's own answer to a
+    #: webhook delivery. None when the provider never answered.
+    status: int | None
+    #: What ScadBuddy made of it: an event's outcome, a problem's name, ``captured``.
+    answer: str
+    #: A delivery's signature verdict; None for a capture answer.
+    signature: str | None = None
+    event_id: str | None = None
+    headers: list[tuple[str, str]] = []
+    #: The body as JSON, masked; None when it is not JSON or not kept.
+    body: JsonValue = None
+    #: The body as text when it is not JSON, at most `BODY_TEXT_MAX` characters.
+    body_text: str | None = None
+    #: Why the payload cannot be shown (`PayloadUnavailableError`'s reason); None when it is.
+    unavailable: str | None = None
+
+
+def _shown(headers: list[tuple[str, str]], body: bytes) -> dict[str, object]:
+    try:
+        return {"headers": masked_headers(headers), "body": masked_json(json.loads(body))}
+    except ValueError:
+        return {
+            "headers": masked_headers(headers),
+            "body_text": body.decode("utf-8", "replace")[:BODY_TEXT_MAX],
+        }
+
+
+async def _answer_payload(payments: PaymentsDep, kept: KeptAnswer) -> ProviderPayload:
+    base = ProviderPayload(
+        source="capture",
+        id=kept.id,
+        provider=kept.provider,
+        at=kept.answered_at,
+        status=kept.answer_status,
+        answer=kept.answer,
+    )
+    try:
+        opened = await payments.deliveries.open_answer(kept.id)
+    except PayloadUnavailableError as error:
+        return base.model_copy(update={"unavailable": error.reason})
+    except DeliveryNotFoundError:
+        return base.model_copy(update={"unavailable": "gone"})
+    return base.model_copy(update=_shown(opened.headers, opened.body))
+
+
+async def _delivery_payload(payments: PaymentsDep, kept: Delivery) -> ProviderPayload:
+    base = ProviderPayload(
+        source="webhook",
+        id=kept.id,
+        provider=kept.provider,
+        at=kept.received_at,
+        status=kept.answer_status,
+        answer=kept.answer,
+        signature=kept.signature,
+        event_id=kept.event_id,
+    )
+    try:
+        opened = await payments.deliveries.open(kept.id)
+    except PayloadUnavailableError as error:
+        return base.model_copy(update={"unavailable": error.reason})
+    except DeliveryNotFoundError:
+        return base.model_copy(update={"unavailable": "gone"})
+    return base.model_copy(update=_shown(opened.headers, opened.body))
+
+
+@router.get(
+    "/order-payments/{payment_id}/payloads",
+    response_model=list[ProviderPayload],
+    summary="The provider payloads behind one order payment, opened and masked",
+    description=(
+        "A person's route, as the webhook deliveries' are (#8685; agents too when"
+        " `payment_webhook_readers` is `people_and_agents`, else 403 `person_only`): the"
+        " provider's answers to the captures made for the payment's request, and the webhook"
+        " deliveries whose event names its request or the payment, oldest first, each with"
+        " its headers and its body as JSON (or text), opened with the KEK. Headers and JSON"
+        " keys that name a credential or a signature are masked. A payload not kept, or"
+        " past `payment_webhook_retention_days`, is listed with `unavailable` or not at all."
+        " 404 `payment_not_found` for no such payment."
+    ),
+)
+async def payment_payloads(payment_id: str, payments: PaymentsDep) -> JSONResponse:
+    await _may_read(payments)
+    found = await asyncio.to_thread(payments.deliveries.for_payment, payment_id)
+    if found is None:
+        raise ApiError(
+            status.HTTP_404_NOT_FOUND,
+            f"no order payment {payment_id}",
+            type_=PROBLEMS + "payment_not_found",
+        )
+    answers, deliveries = found
+    shown = [await _answer_payload(payments, a) for a in answers] + [
+        await _delivery_payload(payments, d) for d in deliveries
+    ]
+    shown.sort(key=lambda p: p.at)
+    return JSONResponse([p.model_dump(mode="json") for p in shown], headers=_NO_STORE)

@@ -2351,6 +2351,8 @@ class Lifecycle:
             # A hosted page is paid once: this is the same money told again. A provider
             # that tells the fee only in a later update of the same payment (#5666:
             # Square's ``payment.updated``) adds it now, on that payment, once.
+            # #8685: what this telling says of the payment fills its details.
+            self.store.add_details(conn, told.id, event.details)
             if event.fee_minor and self._write_fee(
                 conn, order, told.id, provider, event.fee_minor, by
             ):
@@ -2367,6 +2369,8 @@ class Lifecycle:
             notes="",
             provider=provider,
             payment_request_id=found.id,
+            details=event.details,
+            request_details=event.kind == "paid",
         )
         self._event(
             conn,
@@ -2495,6 +2499,8 @@ class Lifecycle:
             raise EventTooEarlyError(
                 f"the {provider} payment this fee belongs to is not recorded yet"
             )
+        # #8685: the fee's balance transaction fills the payment's details.
+        self.store.add_details(conn, payment.id, event.details)
         written = self._write_fee(conn, order, payment.id, provider, event.fee_minor, by)
         return ("recorded" if written else "ignored"), payment
 

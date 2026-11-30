@@ -36,6 +36,11 @@
     "paid": true,
     "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa",
     "refunded": false,
-    "status": "succeeded"
+    "status": "succeeded",
+    "receipt_url": "https://pay.stripe.com/receipts/payment/CAcaFwoVYWNjdF8x",
+    "billing_details": {
+      "email": "jenny@example.com",
+      "name": "Jenny Rosen"
+    }
   }
 }

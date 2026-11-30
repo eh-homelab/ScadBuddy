@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field
 
 from scadbuddy.orders.lifecycle import CAPTURABLE, ENDED, LifecycleError
-from scadbuddy.orders.models import Actor, Money, Order, Payment
+from scadbuddy.orders.models import Actor, Money, Order, Payment, PaymentDetails
 from scadbuddy.orders.store import UNSET, Conn, UnsetType
 from scadbuddy.payments import store as payments
 from scadbuddy.payments.credentials import (
@@ -30,10 +30,12 @@ from scadbuddy.payments.credentials import (
     WebhookError,
 )
 from scadbuddy.payments.models import (
+    CaptureOutcome,
     EventOutcome,
     HostedRequest,
     PaymentRequestKind,
     PaymentRequestView,
+    ProviderAnswer,
     ProviderEvent,
 )
 from scadbuddy.payments.provider import (
@@ -211,6 +213,10 @@ class WebhookReceipt:
     event_id: str | None = None
 
 
+#: #8685: keeps one provider answer (provider, request id, the answer, what it meant).
+KeepAnswer = Callable[[str, str | None, ProviderAnswer, str], Awaitable[object]]
+
+
 class Payments:
     def __init__(
         self,
@@ -221,9 +227,12 @@ class Payments:
         storefront_url: Callable[[], str | None] = lambda: None,
         *,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        keep_answer: KeepAnswer | None = None,
     ) -> None:
         self._orders = orders
         self._sleep = sleep
+        #: #8685: where a provider's answers to the calls made here are kept, sealed.
+        self._keep_answer = keep_answer
         #: #8676: the returns still settling past their page's budget, kept until they end.
         self._returns: set[asyncio.Future[None]] = set()
         self._credentials = credentials
@@ -533,7 +542,9 @@ class Payments:
             if key is None:
                 return True
             try:
-                captured = await adapter.capture_request(credential, request.provider_ref, key)
+                captured = await self._captured(
+                    adapter, provider, credential, request.provider_ref, key, request.id
+                )
             except ProviderUnavailableError:
                 return await self._unsettled(provider, request)
             except ProviderError as refused:
@@ -905,7 +916,9 @@ class Payments:
             return asyncio.to_thread(self._orders.lifecycle.capture_failed, provider, found.id)
 
         try:
-            captured = await adapter.capture_request(credential, event.provider_ref, event.event_id)
+            captured = await self._captured(
+                adapter, provider, credential, event.provider_ref, event.event_id, found.id
+            )
         except ProviderUnavailableError:
             raise
         except ProviderError as refused:
@@ -915,6 +928,66 @@ class Payments:
         if captured == "declined":
             logger.info("%s declined the capture of payment request %s", provider, found.id)
             await failed()
+
+    async def _captured(
+        self,
+        adapter: CapturingProvider,
+        provider: str,
+        credential: Credential,
+        provider_ref: str,
+        key: str,
+        request_id: str,
+    ) -> CaptureOutcome:
+        """#8685: ``capture_request``, and each answer the provider gave it kept, sealed,
+        whatever it was; the details it names go on the request and its payment. Keeping
+        them never changes the capture's outcome."""
+        answers: list[ProviderAnswer] = []
+        outcome = "no_answer"
+        try:
+            captured = await adapter.capture_request(credential, provider_ref, key, answers=answers)
+            outcome = captured
+            return captured
+        except ProviderUnavailableError:
+            outcome = "unavailable"
+            raise
+        except ProviderError:
+            outcome = "refused"
+            raise
+        finally:
+            await self._answered(provider, request_id, answers, outcome)
+
+    async def _answered(
+        self, provider: str, request_id: str, answers: list[ProviderAnswer], outcome: str
+    ) -> None:
+        for answer in answers:
+            said = outcome if answer.status is not None else "no_answer"
+            if self._keep_answer is not None:
+                await self._keep_answer(provider, request_id, answer, said)
+            if answer.details is None:
+                continue
+            found = answer.details.model_dump_json(exclude_none=True)
+            try:
+                await asyncio.to_thread(self._add_details, request_id, found)
+            except Exception:
+                logger.exception(
+                    "payment request %s: its capture's details were not kept", request_id
+                )
+
+    def _add_details(self, request_id: str, details: str) -> None:
+        """Under the order's lock, taken first as the lifecycle takes it, so this write and
+        the lifecycle's of the payment never wait on each other's rows."""
+        with self._orders.store.transaction() as conn:
+            found = conn.execute(
+                "SELECT order_id FROM payment_requests WHERE id = %s", (request_id,)
+            ).fetchone()
+            if found is None:
+                return
+            self._orders.store.lock_order(conn, found["order_id"])
+            payment_id = payments.add_request_details(conn, request_id, details)
+            if payment_id is not None:
+                self._orders.store.add_details(
+                    conn, payment_id, PaymentDetails.model_validate_json(details)
+                )
 
     # -- the shop's accounts ----------------------------------------------------------
 

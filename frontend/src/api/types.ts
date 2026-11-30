@@ -547,6 +547,9 @@ export type PaymentRequestView = Schemas['PaymentRequestView']
 export type ProviderStatus = Schemas['ProviderStatus']
 /** #8676: the webhook URL ScadBuddy expects, and the one the provider holds. */
 export type WebhookCheck = Schemas['WebhookCheck']
+/** #8685 — a provider's own details of one payment, and the payloads behind it. */
+export type PaymentDetails = Schemas['PaymentDetails']
+export type ProviderPayload = Schemas['ProviderPayload']
 export type ProviderConnect = Schemas['ProviderConnect']
 /** #4961 — the shop's bank account linked through Plaid, beside the providers. */
 export type BankStatus = Schemas['BankStatus']

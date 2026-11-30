@@ -17,6 +17,7 @@ from scadbuddy.payments.models import (
     CaptureState,
     HostedRequest,
     PaymentRequestView,
+    ProviderAnswer,
     ProviderEvent,
     ProviderEventKind,
 )
@@ -66,6 +67,8 @@ class FakeProvider:
         self.approval_reads: dict[str, ProviderEvent | Exception | None] = {}
         #: The webhook URL ``registered_webhook_url`` answers (#8676).
         self.webhook_url: str | None = None
+        #: The answer ``capture_request`` hands the service to keep (#8685); none unset.
+        self.capture_answer: ProviderAnswer | None = None
 
     async def verify(self, credential: Credential) -> Verified:
         return Verified(account_label=f"Fake account {credential.settings.get('account', '')}")
@@ -88,9 +91,16 @@ class FakeProvider:
         self.cancelled.append(provider_ref)
 
     async def capture_request(
-        self, credential: Credential, provider_ref: str, event_id: str
+        self,
+        credential: Credential,
+        provider_ref: str,
+        event_id: str,
+        *,
+        answers: list[ProviderAnswer] | None = None,
     ) -> CaptureOutcome:
         self.captured.append((provider_ref, event_id))
+        if answers is not None and self.capture_answer is not None:
+            answers.append(self.capture_answer)
         return "captured"
 
     async def read_capture(
@@ -128,6 +138,7 @@ class FakeProvider:
                 fee_minor=data.get("fee_minor"),
                 created_at=data.get("created_at"),
                 reverses=data.get("reverses"),
+                details=data.get("details"),
             )
         except (ValueError, KeyError, TypeError, AttributeError, ValidationError):
             raise ProviderError("the event body is malformed") from None

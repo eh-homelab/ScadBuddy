@@ -48,7 +48,9 @@ def captures(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """Each (provider_ref, event_id) the fake was asked to capture; it answers captured."""
     calls: list[tuple[str, str]] = []
 
-    async def capture(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def capture(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         calls.append((provider_ref, event_id))
         return "captured"
 
@@ -65,7 +67,9 @@ def cancels(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 def answer_with(monkeypatch: pytest.MonkeyPatch, do: Callable[[str, str], Any]) -> list[str]:
     calls: list[str] = []
 
-    async def capture(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def capture(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         calls.append(event_id)
         result: CaptureOutcome = do(provider_ref, event_id)
         return result
@@ -134,7 +138,7 @@ def test_the_capture_runs_after_the_commit_with_no_lock_held(
     order_id, req = linked(client)
     seen: list[tuple[str, bool]] = []
 
-    def check(provider_ref: str, event_id: str) -> CaptureOutcome:
+    def check(provider_ref: str, event_id: str, **_: object) -> CaptureOutcome:
         with psycopg.connect(pg_conninfo, autocommit=True) as conn:
             row = conn.execute(
                 "SELECT status FROM payment_requests WHERE id = %s", (req["id"],)

@@ -3477,6 +3477,22 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   gated in the handler: a person's own session, or an agent's when the stored setting
   `payment_webhook_readers` (only a person changes it) is `people_and_agents`; else 403
   `person_only`.
+  A provider payment keeps the provider's details (#8685, `orders/models.py`
+  `PaymentDetails`, migration `…_payment_provider_details.sql`): the ids, the payer, the
+  status, gross, fee and net, the times, the invoice and custom ids, Stripe's receipt link
+  (PayPal documents no transaction link). An adapter puts them on its event
+  (`ProviderEvent.details`: PayPal's `_details` from the capture and its order's payer,
+  Stripe's from the session, its Charge and the balance transaction); the lifecycle writes them
+  with the payment and lays a later telling's over them (`OrderStore.add_details`: a field
+  told replaces, one left out is kept). Each answer to a capture (`capture_request`'s
+  `answers`, `Payments._captured`) is kept sealed as a delivery is, in
+  `payment_provider_answers` (`WebhookDeliveries.keep_answer`, AAD
+  `payment_provider_answers:<id>:<provider>`, held `(payment_provider_answer, <id>)`, pruned
+  with the deliveries), and its details go on the request (`payment_requests.provider_details`,
+  `store.add_request_details`) and its payment; the payment that pays a request starts from
+  them. `GET /payments/order-payments/{id}/payloads` (gated as the deliveries are) opens the
+  capture answers and the deliveries behind one payment (`for_payment`), headers and JSON keys
+  that name a credential or a signature masked (`SECRET_NAME`).
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by

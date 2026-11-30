@@ -17,8 +17,8 @@ import httpx
 import pytest
 import respx
 
-from scadbuddy.orders.models import Actor
-from scadbuddy.payments.models import PaymentRequestView, ProviderEvent
+from scadbuddy.orders.models import Actor, PaymentDetails
+from scadbuddy.payments.models import PaymentRequestView, ProviderAnswer, ProviderEvent
 from scadbuddy.payments.paypal import API, CANCELLED, PAYPAL, PayPalProvider
 from scadbuddy.payments.provider import (
     BadSignatureError,
@@ -649,6 +649,92 @@ async def test_capture_request_captures_keyed_on_the_approval(
     assert request.headers["content-type"] == "application/json"
 
 
+#: #8685: what the capture in ``payment.capture.completed.json`` says of the payment.
+CAPTURE_DETAILS = PaymentDetails(
+    transaction_id=CAPTURE,
+    order_id=ORDER,
+    status="COMPLETED",
+    gross_minor=700,
+    fee_minor=69,
+    net_minor=631,
+    currency="USD",
+    created_at=datetime(2026, 11, 7, 10, 0, 5, tzinfo=UTC),
+    updated_at=datetime(2026, 11, 7, 10, 0, 5, tzinfo=UTC),
+    invoice_id="ORD-2026-7-req-1",
+    custom_id="req-1",
+)
+
+
+async def test_a_capture_answer_is_handed_over_with_its_payer_and_capture(
+    paypal: PayPalProvider, pp: Any
+) -> None:
+    """#8685: the capture's answer, its headers and exact body, goes to ``answers`` with the
+    details its order names: the payer, which no capture webhook carries, and the capture.
+    The call's own request (its bearer token) is never part of it."""
+    body = (PAYLOADS / "api.order.captured.payer.json").read_bytes()
+    pp.post(f"/v2/checkout/orders/{ORDER}/capture").respond(
+        201, content=body, headers={"Content-Type": "application/json", "PayPal-Debug-Id": "d1"}
+    )
+    answers: list[ProviderAnswer] = []
+    assert await paypal.capture_request(CRED, ORDER, EVENT_ID, answers=answers) == "captured"
+    [answer] = answers
+    assert (answer.call, answer.status, answer.body) == ("capture", 201, body)
+    assert ("PayPal-Debug-Id", "d1") in answer.headers
+    assert TOKEN not in repr(answer)
+    assert answer.details == CAPTURE_DETAILS.model_copy(
+        update={
+            "payer_id": "QYR5Z8XDVJNXQ",
+            "payer_email": "customer@example.com",
+            "payer_name": "John Doe",
+        }
+    )
+
+
+async def test_a_refused_capture_is_handed_over_with_no_details(
+    paypal: PayPalProvider, pp: Any
+) -> None:
+    pp.post(f"/v2/checkout/orders/{ORDER}/capture").respond(
+        422, json=payload("api.error.instrument_declined.json")
+    )
+    answers: list[ProviderAnswer] = []
+    assert await paypal.capture_request(CRED, ORDER, EVENT_ID, answers=answers) == "declined"
+    [answer] = answers
+    assert (answer.status, answer.details) == (422, None)
+    assert json.loads(answer.body) == payload("api.error.instrument_declined.json")
+
+
+async def test_a_capture_with_no_answer_hands_over_none(paypal: PayPalProvider, pp: Any) -> None:
+    pp.post(f"/v2/checkout/orders/{ORDER}/capture").mock(side_effect=httpx.ConnectError("x"))
+    answers: list[ProviderAnswer] = []
+    with pytest.raises(ProviderUnavailableError):
+        await paypal.capture_request(CRED, ORDER, EVENT_ID, answers=answers)
+    assert [(a.status, a.body, a.headers) for a in answers] == [(None, b"", [])]
+
+
+async def test_a_capture_read_from_its_order_names_the_payer(
+    paypal: PayPalProvider, pp: Any
+) -> None:
+    """#8685: the sweep's read of the order gives the payer too."""
+    pp.routes["order"].respond(json=payload("api.order.captured.payer.json"))
+    read = await paypal.read_capture(CRED, ORDER)
+    assert isinstance(read, ProviderEvent) and read.details is not None
+    assert (read.details.payer_email, read.details.net_minor) == ("customer@example.com", 631)
+
+
+async def test_details_out_of_shape_are_left_out_never_an_error(
+    paypal: PayPalProvider, pp: Any
+) -> None:
+    """A capture whose times and breakdown are not PayPal's shapes is still paid: its
+    details leave those fields out."""
+    found = payload("payment.capture.completed.json")
+    found["resource"]["create_time"] = "yesterday"
+    found["resource"]["seller_receivable_breakdown"]["net_amount"] = "6.31"
+    event = await paypal.parse_webhook(CRED, HEADERS, json.dumps(found).encode())
+    assert event.kind == "paid" and event.details is not None
+    assert (event.details.created_at, event.details.net_minor) == (None, None)
+    assert event.details.transaction_id == CAPTURE
+
+
 async def test_an_order_already_captured_counts_as_captured(
     paypal: PayPalProvider, pp: Any
 ) -> None:
@@ -715,6 +801,8 @@ async def test_a_completed_capture_is_paid_with_its_fee(paypal: PayPalProvider, 
         event_id="WH-3F562076HD293871E-75F399086E414290U", kind="paid", provider_ref=ORDER,
         amount_minor=700, currency="USD", fee_minor=69,
         created_at=datetime(2026, 11, 7, 10, 0, 6, 355000, tzinfo=UTC),
+        # #8685: the capture's own details; a capture event names no payer.
+        details=CAPTURE_DETAILS,
     )  # fmt: skip
     # #5769 review: with Venmo off, no order is read for a funding source.
     assert not pp["order"].called
@@ -894,6 +982,14 @@ async def test_a_capture_made_reads_as_paid_keyed_by_the_capture(
         amount_minor=700,
         currency="USD",
         fee_minor=50,
+        details=PaymentDetails(
+            transaction_id=CAPTURE,
+            order_id=ORDER,
+            status=status,
+            gross_minor=700,
+            fee_minor=50,
+            currency="USD",
+        ),
     )
 
 

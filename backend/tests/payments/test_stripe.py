@@ -19,7 +19,7 @@ import httpx
 import pytest
 import respx
 
-from scadbuddy.orders.models import Actor
+from scadbuddy.orders.models import Actor, PaymentDetails
 from scadbuddy.payments.models import PaymentRequestView, ProviderEvent
 from scadbuddy.payments.provider import (
     BadSignatureError,
@@ -303,6 +303,14 @@ async def test_a_card_payment_is_paid_with_its_fee() -> None:
     assert event == ProviderEvent(
         event_id="evt_1card", kind="paid", provider_ref=CS, amount_minor=700,
         currency="USD", fee_minor=50, created_at=MADE,
+        # #8685: the session, its PaymentIntent and its Charge with the balance transaction.
+        details=PaymentDetails(
+            transaction_id="ch_3MtwBwLkdIwHu7ix2KhxTz3v", order_id=CS, payment_intent_id=PI,
+            balance_transaction_id=TXN, payer_email="jenny@example.com", payer_name="Jenny Rosen",
+            status="succeeded", gross_minor=700, fee_minor=50, net_minor=650, currency="USD",
+            created_at=datetime.fromtimestamp(1762560000, UTC), custom_id="req-1",
+            receipt_url="https://pay.stripe.com/receipts/payment/CAcaFwoVYWNjdF8x",
+        ),
     )  # fmt: skip
     assert fetched.calls.last.request.url.params["expand[]"] == "latest_charge.balance_transaction"
 
@@ -344,10 +352,12 @@ async def test_stripe_not_answering_for_the_fee_is_unavailable(
 async def test_a_bank_debit_is_pending_then_paid_or_failed() -> None:
     with respx.mock:
         pending = await parse("checkout.session.completed.ach.json")
-    assert pending == ProviderEvent(
+    assert pending.model_copy(update={"details": None}) == ProviderEvent(
         event_id="evt_1ach", kind="pending", provider_ref=CS, amount_minor=700, currency="USD",
         created_at=MADE,
     )  # fmt: skip
+    assert pending.details is not None
+    assert (pending.details.order_id, pending.details.status) == (CS, "unpaid")
     with respx.mock:
         respx.get(f"{API}/v1/payment_intents/{PI}").mock(
             return_value=httpx.Response(200, json=payload("api.payment_intent.expanded.json"))
@@ -377,6 +387,7 @@ async def test_each_refund_is_recorded_once_for_its_own_amount() -> None:
     assert first == ProviderEvent(
         event_id="refund:re_1first", kind="refunded", provider_ref=CS, amount_minor=400,
         currency="USD", created_at=datetime.fromtimestamp(1762560100, UTC),
+        details=PaymentDetails(refund_id="re_1first", status="succeeded"),
     )  # fmt: skip
     assert listed.calls.last.request.url.params["payment_intent"] == PI
     second = await parse("refund.created.second.json")
@@ -483,10 +494,15 @@ async def test_the_balance_transaction_arriving_is_a_fee_event() -> None:
         return_value=httpx.Response(200, json=payload("api.checkout_sessions.list.json"))
     )
     event = await parse("charge.updated.balance_transaction.json")
-    assert event == ProviderEvent(
+    assert event.model_copy(update={"details": None}) == ProviderEvent(
         event_id="evt_1fee", kind="fee", provider_ref=CS, currency="USD", fee_minor=50,
         created_at=MADE,
     )  # fmt: skip
+    # #8685: the balance transaction's gross, fee and net fill the payment's details.
+    assert event.details is not None
+    assert (
+        event.details.balance_transaction_id, event.details.fee_minor, event.details.net_minor
+    ) == (TXN, 50, 650)  # fmt: skip
 
 
 async def test_another_charge_update_is_other_with_no_call() -> None:

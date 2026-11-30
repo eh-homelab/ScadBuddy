@@ -16,6 +16,7 @@ from scadbuddy.payments.models import (
     CaptureState,
     HostedRequest,
     PaymentRequestView,
+    ProviderAnswer,
     ProviderEvent,
 )
 
@@ -135,9 +136,15 @@ class CapturingProvider(PaymentProvider, Protocol):
     captured."""
 
     async def capture_request(
-        self, credential: Credential, provider_ref: str, event_id: str
+        self,
+        credential: Credential,
+        provider_ref: str,
+        event_id: str,
+        *,
+        answers: list[ProviderAnswer] | None = None,
     ) -> CaptureOutcome:
         """Capture the approved payment, keyed on ``event_id`` so a retry captures once.
+        Each answer the provider gave (#8685), refusals too, is appended to ``answers``.
         ``ProviderUnavailableError`` when the provider did not answer (the request stays
         ``pending`` and the event's row is kept, so the provider's retry of the event reads
         ``replayed`` and captures again under the same key);
