@@ -27,8 +27,8 @@ Since K1, scadbuddy-core (Go) writes the kinds, items, lots, units and moves
 (`tools/go/core/internal/inventory`, area `inventory`). The Python API is a forwarder. It reads
 over core's CRUD routes (`SCADBUDDY_CORE_CRUD_URL`; unset, a read is 503
 `inventory_unavailable`) and writes by starting a Temporal standalone activity on the queue
-`inventory`. Python keeps the offers and price points (`OfferStore`, until K3) and the
-reads that job cost needs (`stock.py`). The routes are `backend/scadbuddy/api/inventory.py`
+`inventory`. Since K3 (#9006) Go also owns the suppliers, offers, price points and invoices;
+Python keeps the reads that job cost needs (`stock.py`). The routes are `backend/scadbuddy/api/inventory.py`
 and `inventory_stock.py`. The code is `backend/scadbuddy/inventory/`, registered as
 `InventoryComponent` (`backend/scadbuddy/inventory/component.py:26`).
 
@@ -56,9 +56,10 @@ Since K3 (#9006) a spool type is an item, and its offers are the filament produc
 `/filament/suppliers/{id}/products`. Only filament offers reach Bambuddy (D16).
 
 A price point (`offer_price_points`) is a pack price in any ISO currency (R-7067-11, Ruling 11).
-It has a date and a source (`invoice` with its invoice line, or `manual`). Phase 2 writes
-`manual` points only. The newest by date is the offer's price. The table already has the
-final shape that the filament price points move into in phase 3 (Ruling 4).
+It has a date and a source (`invoice` with its invoice line, or `manual`). A manual point
+comes from `inventory.PriceAdd`; an invoice confirm writes an `invoice` point for each line with
+an offer (`tools/go/core/internal/inventory/store/confirm.go`). The newest by date, then by when
+it was written, is the offer's price.
 
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
