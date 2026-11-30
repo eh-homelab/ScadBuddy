@@ -153,8 +153,12 @@ func TestMoneyMatchesPython(t *testing.T) {
 		}
 	}
 	for _, tc := range c.PricePerPack {
-		got := String(PricePerPack(rat(t, tc.LineTotal), rat(t, tc.Quantity), rat(t, tc.PackSize)))
-		if got != tc.Price {
+		price, err := PricePerPack(rat(t, tc.LineTotal), rat(t, tc.Quantity), rat(t, tc.PackSize))
+		if err != nil {
+			t.Errorf("PricePerPack(%s, %s, %s): %v", tc.LineTotal, tc.Quantity, tc.PackSize, err)
+			continue
+		}
+		if got := String(price); got != tc.Price {
 			t.Errorf("PricePerPack(%s, %s, %s) = %s, Python %s",
 				tc.LineTotal, tc.Quantity, tc.PackSize, got, tc.Price)
 		}
@@ -164,6 +168,15 @@ func TestMoneyMatchesPython(t *testing.T) {
 		if got != tc.Difference {
 			t.Errorf("Difference(%s, %v, %s) = %s, Python %s",
 				tc.Total, tc.Totals, tc.Shipping, got, tc.Difference)
+		}
+	}
+}
+
+func TestPricePerPackRefusesAQuantityOrPackOfZeroOrLess(t *testing.T) {
+	for _, tc := range [][2]string{{"0", "1"}, {"-1", "1"}, {"2", "0"}, {"2", "-1"}} {
+		price, err := PricePerPack(rat(t, "10.00"), rat(t, tc[0]), rat(t, tc[1]))
+		if !errors.Is(err, ErrInvoiceMath) || price != nil {
+			t.Errorf("PricePerPack(10.00, %s, %s) = %v, %v; want ErrInvoiceMath", tc[0], tc[1], price, err)
 		}
 	}
 }

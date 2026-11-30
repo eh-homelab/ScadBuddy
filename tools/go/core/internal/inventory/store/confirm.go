@@ -225,9 +225,13 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 			return err
 		}
 	}
+	price, err := money.PricePerPack(numeric(l.LineTotal), billed, offerPack)
+	if err != nil {
+		return lineRefused(l.Position, "its price point cannot be worked out (%v)", err)
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO offer_price_points (offer_id, price, currency, on_date, source, invoice_line_id)
 		VALUES ($1::uuid, $2::numeric, $3, $4::date, 'invoice', $5::uuid)`,
-		offerID, money.String(money.PricePerPack(numeric(l.LineTotal), billed, offerPack)), run.head.currency, run.head.date,
+		offerID, money.String(price), run.head.currency, run.head.date,
 		l.ID); err != nil {
 		if isCode(err, "22003") || isCode(err, "23514") {
 			return lineRefused(l.Position, "its price point cannot be written (%v)", err)
