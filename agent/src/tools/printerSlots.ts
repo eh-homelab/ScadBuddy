@@ -97,8 +97,9 @@ export const printerSlotTools: Tool[] = [
       "The filament presets the slicer offers for a slot: those that fit the printer's model and the slot's " +
       'nozzle, ScadBuddy\'s own first. Answers `printer_model`, `nozzle_diameter`, `extruder`, `available` (false ' +
       'when the image has no slicer profiles) and `choices`, each with `slicer_filament`, `name`, `source`, ' +
-      '`preset_id` (the id the slot takes), `material` and `nozzle_temp_min` and `nozzle_temp_max`. `material` keeps ' +
-      "one material. With `spool_id`, `suggested` is that spool's preset for this model and nozzle, listed first. " +
+      '`preset_id` (the id the slot takes), `material` and `nozzle_temp_min` and `nozzle_temp_max`. `material` limits ' +
+      'the choices to one material. The choices are empty when the printer has no model or the slot has no nozzle. ' +
+      "With `spool_id`, `suggested` is that spool's preset for this model and nozzle, listed first. " +
       'Sends nothing to the printer. 404 for an unknown printer or spool; 409 `not_lan_linked`; 422 for a unit or ' +
       'slot no printer has.',
     input: slotInput.extend({
