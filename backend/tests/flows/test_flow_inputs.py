@@ -125,14 +125,43 @@ def test_a_long_pattern_is_refused() -> None:
     assert any("pattern" in p for p in schema_problems(schema))
 
 
-def test_a_pattern_that_does_not_compile_is_refused_when_saved() -> None:
-    """#3416: found when the version is registered, not at its first Start: the
-    metaschema's `regex` format already refuses it, before any rule of ours runs."""
-    schema = {
-        "type": "object",
-        "properties": {"s": {"type": "string", "pattern": "(", "maxLength": 8}},
-    }
-    assert schema_problems(schema) == ["not a JSON Schema: '(' is not a 'regex'"]
+@pytest.mark.parametrize(
+    ("pattern", "error"),
+    [
+        ("(", "missing ), unterminated subpattern at position 0"),
+        ("a{99999999999999}", "the repetition number is too large"),
+        ("(?<=a+)b", "look-behind requires fixed-width pattern"),
+        (r"\p{L}", "bad escape \\p at position 0"),
+    ],
+)
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_pattern_that_does_not_compile_is_refused_when_saved(
+    pattern: str, error: str, stored: bool
+) -> None:
+    """#3416: found when the version is registered, not at its first Start. Since #9045 our
+    own rule compiles it with `re`, after the length and size rules; the metaschema does not."""
+    assert schema_problems(_patterned(pattern), stored=stored) == [
+        f"s: a pattern does not compile: {error}"
+    ]
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_the_metaschema_check_compiles_no_pattern(stored: bool) -> None:
+    """#9045: a short pattern that `re` parses but cannot compile passes the metaschema check,
+    which has no `regex` format. With one, its answer would be "not a JSON Schema"."""
+    assert schema_problems(_patterned("(?<=a+)b"), stored=stored) == [
+        "s: a pattern does not compile: look-behind requires fixed-width pattern"
+    ]
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_deeply_nested_pattern_is_refused_by_its_length(stored: bool) -> None:
+    """#9045: `re` took 4,000 nested groups to its recursion limit inside the metaschema's
+    `regex` format, where any finalizer the GC ran failed. The length rule refuses it first."""
+    deep = "(" * 4000 + ")" * 4000
+    assert schema_problems(_patterned(deep), stored=stored) == [
+        f"s: a pattern is at most {MAX_PATTERN} characters"
+    ]
 
 
 def test_a_mismatch_names_the_pattern_not_the_value() -> None:

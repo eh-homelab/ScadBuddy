@@ -123,6 +123,21 @@ with no offer: `archived` (the spool), `no_insert` (no insert, or an archived on
 `no_label_weight`, `used`, `not_above_label`, `derived_too_heavy` and `mean_below_1g` (the new
 mean rounds below 1 g).
 
+### Ask a person to tap a tag (#9076)
+
+In a flow (`spool-intake` and the like), ask for a spool's tag with a `prompt` field that has
+`"x-sb-widget": "scan"` (with `expects` `{"kinds": ["spool"]}` when only a spool will do). The
+ScadBuddy phone app reads the tag natively and sends the answer by itself when the read matches
+(#8787); the web Scan button reads it through Web NFC. Do not call `tool('nfc_read')` and then
+ask "Try again / Skip" in a second prompt.
+
+Call `nfc_read` only when you need the tag's raw UID and records. It calls the person's paired
+phone when the app is in front and lists `nfc.read` (the answer has `via: "device"`), and
+queues an NFC job for the `/scan` page only when there is none. `nfc_write` does the same for
+`nfc.write`; on the phone it first waits for a person to approve the write in the ScadBuddy UI.
+Sources: `agent/src/tools/nfc.ts`, `docs/features/flows.md` ("Widgets"),
+`docs/features/spools-and-filament.md` (tags).
+
 ## Import an invoice
 
 Load the `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`) and follow its

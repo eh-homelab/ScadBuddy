@@ -3,6 +3,8 @@ task's context. This module does no I/O at import: a workflow imports it."""
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass
 from typing import Any, TypedDict
 
 from scadbuddy.codes.parse import format_code, parse_code
@@ -12,8 +14,21 @@ from scadbuddy.entities.registry import KINDS
 WIDGETS = ("scan", "photo", "file", "entity", "weight", "confirm")
 #: The keys a property may add to its type's own, for a prompt.
 WIDGET_KEYS = frozenset({"x-sb-widget", "expects", "kind", "x-sb-autosubmit"})
+#: #9003 — the keys a `photo` or `file` field may add: the entity its upload attaches to, and
+#: the attachment's role. A call from before #9003 refuses them (`flow_tools.PROMPT_ATTACH_PATCH`).
+ATTACH_KEYS = frozenset({"attach_to", "role"})
 #: What an `entity` field may pick.
 ENTITY_KINDS = ("library_file", "location", "spool")
+_FILE_WIDGETS = ("photo", "file")
+#: The entities whose files only the order routes write (`entities/attachments.py`
+#: `ORDER_KINDS`, which a workflow does not import), and a task, whose id a script never knows.
+_NOT_ATTACHABLE = frozenset(
+    {"order", "order_item", "order_item_fulfilment", "order_item_revision", "task"}
+)
+#: The kinds a fixed `attach_to` may name: those `/entities/{ref}/attachments` adds files to.
+ATTACHABLE_KINDS = tuple(kind for kind in KINDS if kind not in _NOT_ATTACHABLE)
+#: An attachment's role (`entities/problems.py` `ROLE`).
+_ROLE = re.compile(r"^[a-z_]{1,32}$")
 MAX_EXPECTS = 20
 
 _TYPES: dict[str, tuple[str, ...]] = {
@@ -38,8 +53,9 @@ class Expects(TypedDict):
     codes: tuple[str, ...]
 
 
-def widget_problems(prop: dict[str, Any], type_: str) -> list[str]:
-    """What is wrong with the widget keys of one property of JSON type ``type_``."""
+def widget_problems(prop: dict[str, Any], type_: str, *, attach: bool = True) -> list[str]:
+    """What is wrong with the widget keys of one property of JSON type ``type_``. Without
+    ``attach``, `ATTACH_KEYS` are not widget keys (the rules from before #9003)."""
     widget = prop.get("x-sb-widget")
     problems: list[str] = []
     if "x-sb-widget" in prop:
@@ -63,6 +79,102 @@ def widget_problems(prop: dict[str, Any], type_: str) -> list[str]:
             problems.append("'expects' needs 'x-sb-widget' scan")
         else:
             problems += _expects_problems(prop["expects"])
+    if attach:
+        problems += _attach_problems(prop, widget)
+    return problems
+
+
+def _attach_problems(prop: dict[str, Any], widget: Any) -> list[str]:
+    """#9003 — `attach_to` and `role` of one property. Whether a `field` names a scan or
+    entity field of the same schema is `attach_field_problems`'s check."""
+    problems: list[str] = []
+    if "attach_to" in prop:
+        target = prop["attach_to"]
+        if widget not in _FILE_WIDGETS:
+            problems.append("'attach_to' needs 'x-sb-widget' photo or file")
+        elif isinstance(target, str):
+            kind, sep, ref = target.partition(":")
+            if not (sep and ref and kind in ATTACHABLE_KINDS):
+                problems.append(
+                    "'attach_to' is '<kind>:<id>' of a kind that takes files, such as 'spool:<id>'"
+                )
+        elif not (
+            isinstance(target, dict)
+            and set(target) == {"field"}
+            and isinstance(target["field"], str)
+        ):
+            problems.append("'attach_to' is '<kind>:<id>' or {\"field\": \"<field name>\"}")
+    if "role" in prop:
+        if "attach_to" not in prop:
+            problems.append("'role' needs 'attach_to'")
+        elif not isinstance(prop["role"], str) or not _ROLE.match(prop["role"]):
+            problems.append("'role' is 1 to 32 lower-case letters or underscores, such as label")
+    return problems
+
+
+@dataclass(frozen=True)
+class AttachTo:
+    """#9003 — where a `photo` or `file` field's upload goes: the fixed entity ``ref``, or
+    what the scan or entity field ``source`` names. ``role`` is the attachment's role."""
+
+    ref: str | None
+    source: str | None
+    role: str | None
+
+
+def attach_to(prop: Any) -> AttachTo | None:
+    """The `attach_to` of a `photo` or `file` property; None when it has none (its upload
+    is the task's). A malformed one is None too: the open refused it."""
+    if not isinstance(prop, dict) or prop.get("x-sb-widget") not in _FILE_WIDGETS:
+        return None
+    target = prop.get("attach_to")
+    role = prop.get("role") if isinstance(prop.get("role"), str) else None
+    if isinstance(target, str):
+        return AttachTo(ref=target, source=None, role=role)
+    if isinstance(target, dict) and isinstance(target.get("field"), str):
+        return AttachTo(ref=None, source=target["field"], role=role)
+    return None
+
+
+def source_kinds(schema: dict[str, Any], name: str) -> tuple[str, ...] | None:
+    """The entity kinds that the scan field, or the spool or place entity field, ``name``
+    may name; None when ``name`` is no such field."""
+    properties = schema.get("properties")
+    prop = properties.get(name) if isinstance(properties, dict) else None
+    if not isinstance(prop, dict):
+        return None
+    if prop.get("x-sb-widget") == "entity":
+        kind = prop.get("kind")
+        return (kind,) if kind in ("location", "spool") else None
+    if prop.get("x-sb-widget") != "scan":
+        return None
+    expects = scan_fields(schema)[name]
+    if not expects["kinds"] and not expects["codes"]:
+        return _CODE_KINDS
+    kinds = set(expects["kinds"])
+    for code in expects["codes"]:
+        parsed = parse_code(code)
+        if parsed is not None and parsed.prefix in PREFIXES:
+            kinds.add(PREFIXES[parsed.prefix].kind)
+    return tuple(kind for kind in _CODE_KINDS if kind in kinds)
+
+
+def attach_field_problems(schema: Any) -> list[str]:
+    """#9003 — each `attach_to` {"field": …} names a scan field, or an entity field of kind
+    spool or location, of the same schema."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(properties, dict):
+        return []
+    problems: list[str] = []
+    for name, prop in properties.items():
+        target = attach_to(prop)
+        if target is None or target.source is None:
+            continue
+        if target.source == name or source_kinds(schema, target.source) is None:
+            problems.append(
+                f"{name}: 'attach_to' field must name a scan field, or an entity field of"
+                " kind spool or location, of this schema"
+            )
     return problems
 
 
