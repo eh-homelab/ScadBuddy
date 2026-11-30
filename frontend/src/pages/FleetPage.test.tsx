@@ -1,11 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { expect, it, onTestFinished } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
-import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
-import { FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
+import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
 
 const sessionList = async () => screen.findByRole('list', { name: 'Sessions' })
 const rows = (list: HTMLElement) => within(list).getAllByRole('listitem')
@@ -253,4 +253,21 @@ it('offers no continue where the fleet is absent', async () => {
   renderPage(<FleetPage />)
   await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })
   expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
+})
+
+it('does not ask again by itself after the fleet went absent and came back', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  const { user } = renderPage(<FleetPage />, { userEventOptions: { advanceTimers: vi.advanceTimersByTime } })
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))
+  await screen.findByRole('alertdialog')
+
+  setFleetAbsent()
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })
+  resetFleet()
+  await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
+  await sessionList()
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
 })
