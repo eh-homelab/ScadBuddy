@@ -120,7 +120,13 @@ export function SpoolScanButton({
         </p>
       )}
       {unknown && (
-        <div role="group" aria-label="New tag" className="relative rounded-xl border border-border bg-muted/40 p-3 pr-11 text-sm">
+        <div
+          role="group"
+          aria-label="New tag"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') event.stopPropagation()
+          }}
+          className="relative rounded-xl border border-border bg-muted/40 p-3 pr-11 text-sm">
           <Button type="button" variant="ghost" size="icon" aria-label="Close" className="absolute top-1.5 right-1.5" onClick={() => setUnknown(null)}>
             <XIcon />
           </Button>

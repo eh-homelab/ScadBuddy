@@ -50,7 +50,11 @@ export function FilamentSearchBox({
     return () => document.removeEventListener('keydown', onKey)
   }, [])
 
+  // Bumped by every fill and keystroke, so a late spool lookup never overwrites a newer search.
+  const scans = useRef(0)
+
   function fill(next: string) {
+    scans.current += 1
     setText(next)
     onChange(next.trim())
   }
@@ -59,9 +63,13 @@ export function FilamentSearchBox({
     const read = parseRead(raw)
     if (read && 'id' in read) {
       // An old label names the spool by its id: its number is the search.
+      const mine = ++scans.current
       try {
-        return fill(`#${(await getSpool(read.id)).number}`)
+        const spool = await getSpool(read.id)
+        if (mine !== scans.current) return
+        return fill(`#${spool.number}`)
       } catch {
+        if (mine !== scans.current) return
         return fill(raw.trim())
       }
     }
@@ -80,6 +88,7 @@ export function FilamentSearchBox({
           placeholder={placeholder}
           value={text}
           onChange={(event) => {
+            scans.current += 1
             setText(event.target.value)
             onChange(event.target.value.trim())
           }}
