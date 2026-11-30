@@ -275,7 +275,7 @@ export function RememberedChoicesPanel({
     setBusy(key)
     setError(null)
     try {
-      // #8704: the delete waits for the pickers' saves, and the pickers then go back to their defaults.
+      // #8704: the delete goes in the pickers' queue, after their saves, and the pickers then go back to their defaults.
       await (key === 'spool-picker' || key === 'all' ? forgetSpoolPickerChoice(action) : action())
       state.refresh()
     } catch (cause) {
