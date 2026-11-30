@@ -55,6 +55,23 @@ public static class TaskForm
 		catch (JsonException) { return null; }
 	}
 
+	/// <summary>
+	/// Why <see cref="ListOf"/> took no list, for the reload's log (#9077): <c>empty</c>,
+	/// <c>not_json</c> (with the byte it stopped at), <c>too_deep</c>, <c>not_object</c>,
+	/// <c>no_tasks_array</c>, or <c>ok</c>. It names no field and no value.
+	/// </summary>
+	public static string ListShape(string text)
+	{
+		if (string.IsNullOrWhiteSpace(text)) return "empty";
+		try
+		{
+			if (JsonNode.Parse(text) is not JsonObject o) return "not_object";
+			return o["tasks"] is JsonArray ? "ok" : "no_tasks_array";
+		}
+		catch (JsonException e) when (e.Message.Contains("depth", StringComparison.OrdinalIgnoreCase)) { return "too_deep"; }
+		catch (JsonException e) { return $"not_json@{e.LineNumber}:{e.BytePositionInLine}"; }
+	}
+
 	/// <summary>One task's answer (<c>GET /devices/task</c>), or null.</summary>
 	public static DeviceTask? OneOf(string text)
 	{

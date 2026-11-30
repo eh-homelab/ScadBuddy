@@ -183,7 +183,16 @@ That stays until a release key signs every build (the #8376 follow-up).
   reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
   user memory, `Ndef.getMaxSize()` and `isWritable()`.
 - `Platforms/Android/ScanChromeClient.cs`: the camera and the location, for the set origin only.
-- `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`).
+- `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`). Every device request
+  (`DeviceLink.NewClient`'s handler, `Traced`) is a client span named by its method and route
+  template (`DeviceProtocol.RouteOf`: no query, a call's id as `{call}`), with its status or
+  error type, and sends `traceparent`, so core's server span joins its trace (#9077).
+  `TaskInbox.Reload` is a `tasks.reload` span (`tasks.trigger`, `tasks.outcome`, the status,
+  `error.type`, `tasks.open`, `tasks.gate_wait_ms`) and one logcat line under the tag
+  `ScadBuddyTasks` with the same fields and the trace id. A list core did not send (a 200 that is
+  no JSON list) is `parse_failed`, with `TaskForm.ListShape`, the content type and the length.
+  Find them with `adb -P 5039 logcat -d -s ScadBuddyTasks`, and in Tempo with
+  `{ resource.service.name = "scadbuddy-app" && name = "tasks.reload" }`.
 
 ## Rules
 
@@ -208,3 +217,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   `device.call`, with `device.method`, `device.outcome` and the error's code only
   (`DeviceProtocol.CodeOf`). The local logcat line (tag `ScadBuddyNfc`) names the UID and the
   block counts, never block data.
+- A task's id, title, schema, context or answer is in no span and no log line, the reload's
+  included: it records counts, statuses and error types only.
+- A device route the phone calls must also be a public path on the SSO host
+  (eh-homelab/clusters `clusters/prod/pomerium/routes/cluster-apps.yaml`, `scadbuddy-devices` and
+  `scadbuddy-devices-stream`). Without it, a phone paired on that host gets Pomerium's sign-in
+  page, a 200 `text/html`, in place of core's answer (#9077).

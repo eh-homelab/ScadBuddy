@@ -28,7 +28,10 @@ public sealed class TaskInbox
 	const string PhotosPath = "/api/v1/devices/task-photos";
 
 	// A photo on a slow link takes longer than the shared client's 30 s.
-	static readonly HttpClient Uploads = new() { Timeout = TimeSpan.FromMinutes(2) };
+	static readonly HttpClient Uploads = DeviceLink.NewClient(TimeSpan.FromMinutes(2));
+
+	/// <summary>The logcat tag of each reload's outcome (#9077). It names no task.</summary>
+	public const string LogTag = "ScadBuddyTasks";
 
 	readonly object gate = new();
 	// The list's reads and changes, one at a time; each bounded, so one that never ends (a
@@ -53,60 +56,129 @@ public sealed class TaskInbox
 	/// <summary>A task left the list (answered, cancelled, expired, or no longer this phone's).</summary>
 	public event Action<string>? Left;
 
-	/// <summary>Reads the list again. It answers false when the list could not be read (offline, a server error, too slow).</summary>
-	public async Task<bool> Reload()
+	/// <summary>
+	/// Reads the list again. It answers false when the list could not be read (offline, a server
+	/// error, too slow). Each reload is a <c>tasks.reload</c> span and one logcat line (tag
+	/// <see cref="LogTag"/>) saying how it ended (#9077): never a task's id, title or content.
+	/// </summary>
+	public async Task<bool> Reload(string why = "page")
 	{
-		var p = await DeviceLink.Instance.PairingNow();
-		if (p is null) return false;
+		using var span = Telemetry.Source.StartActivity("tasks.reload");
+		var started = Environment.TickCount64;
+		long? turnAt = null;
+		string? outcome = null;
+		int? status = null;
+		string? error = null;
+		int? count = null;
 		var read = false;
-		// Offline or too slow: the list stays as it was, and the next connect reads it again.
-		await reading.Run(async turn =>
+		try
 		{
-			using var request = DeviceLink.Request(p, HttpMethod.Get, Tasks);
-			using var answer = await DeviceLink.Client.SendAsync(request, turn.Token);
-			var body = await answer.Content.ReadAsStringAsync(turn.Token);
-			if (answer.StatusCode == HttpStatusCode.Unauthorized)
+			var p = await DeviceLink.Instance.PairingNow();
+			if (p is null)
 			{
-				DeviceLink.Instance.Ended(p, null);
-				return;
+				outcome = "no_pairing";
+				return false;
 			}
-			if (answer.StatusCode == HttpStatusCode.Forbidden && TaskForm.TasksOff(body))
+			// Offline or too slow: the list stays as it was, and the next connect reads it again.
+			var ended = await reading.Run(async turn =>
 			{
-				read = turn.Commit(() =>
+				turnAt = Environment.TickCount64;
+				try
 				{
-					Off = true;
-					Replace([]);
-				});
-				return;
-			}
-			// A ScadBuddy without the task routes yet: no tasks, nothing to notify.
-			if (answer.StatusCode == HttpStatusCode.NotFound)
-			{
-				read = turn.Commit(() =>
+					using var request = DeviceLink.Request(p, HttpMethod.Get, Tasks);
+					using var answer = await DeviceLink.Client.SendAsync(request, turn.Token);
+					status = (int)answer.StatusCode;
+					var body = await answer.Content.ReadAsStringAsync(turn.Token);
+					if (answer.StatusCode == HttpStatusCode.Unauthorized)
+					{
+						outcome = "unauthorized";
+						DeviceLink.Instance.Ended(p, null);
+						return;
+					}
+					if (answer.StatusCode == HttpStatusCode.Forbidden && TaskForm.TasksOff(body))
+					{
+						outcome = "tasks_off";
+						count = 0;
+						read = turn.Commit(() =>
+						{
+							Off = true;
+							Replace([]);
+						});
+						return;
+					}
+					// A ScadBuddy without the task routes yet: no tasks, nothing to notify.
+					if (answer.StatusCode == HttpStatusCode.NotFound)
+					{
+						outcome = "not_found";
+						count = 0;
+						read = turn.Commit(() =>
+						{
+							Off = false;
+							Replace([]);
+						});
+						return;
+					}
+					if (!answer.IsSuccessStatusCode)
+					{
+						outcome = "status";
+						return;
+					}
+					if (TaskForm.ListOf(body) is not { } tasks)
+					{
+						outcome = "parse_failed";
+						var headers = answer.Content.Headers;
+						error = $"{TaskForm.ListShape(body)} type={headers.ContentType?.MediaType ?? "-"} encoding={string.Join('+', headers.ContentEncoding)} chars={body.Length}";
+						return;
+					}
+					// The list has no context cards: a new task is read whole for its notification.
+					var fresh = new List<DeviceTask>();
+					foreach (var task in tasks.Where(t => t.State == "open"))
+					{
+						DeviceTask? existing;
+						lock (gate) existing = open.Find(o => o.Id == task.Id);
+						// The list has no context_view: a known task keeps the cards it was read with.
+						if (existing is not null) fresh.Add(task with { ContextView = existing.ContextView });
+						else fresh.Add(await ReadOrNull(p, task.Id, turn.Token) ?? task);
+					}
+					count = fresh.Count;
+					read = turn.Commit(() =>
+					{
+						Off = false;
+						Replace(fresh);
+					});
+					outcome = read ? "ok" : "late";
+				}
+				catch (Exception e)
 				{
-					Off = false;
-					Replace([]);
-				});
-				return;
-			}
-			if (!answer.IsSuccessStatusCode || TaskForm.ListOf(body) is not { } tasks) return;
-			// The list has no context cards: a new task is read whole for its notification.
-			var fresh = new List<DeviceTask>();
-			foreach (var task in tasks.Where(t => t.State == "open"))
-			{
-				DeviceTask? existing;
-				lock (gate) existing = open.Find(o => o.Id == task.Id);
-				// The list has no context_view: a known task keeps the cards it was read with.
-				if (existing is not null) fresh.Add(task with { ContextView = existing.ContextView });
-				else fresh.Add(await ReadOrNull(p, task.Id, turn.Token) ?? task);
-			}
-			read = turn.Commit(() =>
-			{
-				Off = false;
-				Replace(fresh);
+					outcome ??= "error";
+					error = e.GetType().Name;
+					throw;
+				}
 			});
-		});
-		return read;
+			// The turn ran past its bound without throwing first: WaitAsync let go of it.
+			if (!ended && outcome is null) outcome = "gate_timeout";
+			return read;
+		}
+		catch (Exception e)
+		{
+			outcome ??= "error";
+			error ??= e.GetType().Name;
+			return false;
+		}
+		finally
+		{
+			var ms = Environment.TickCount64 - started;
+			var waited = turnAt is { } at ? at - started : (long?)null;
+			span?.SetTag("tasks.trigger", why);
+			span?.SetTag("tasks.outcome", outcome);
+			if (status is { } s) span?.SetTag("http.response.status_code", s);
+			if (error is not null) span?.SetTag("error.type", error);
+			if (count is { } c) span?.SetTag("tasks.open", c);
+			if (waited is { } w) span?.SetTag("tasks.gate_wait_ms", w);
+			if (outcome is not ("ok" or "not_found" or "tasks_off")) span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, outcome);
+			Android.Util.Log.Info(LogTag,
+				$"reload trigger={why} outcome={outcome} status={status?.ToString() ?? "-"} open={count?.ToString() ?? "-"} error={error ?? "-"} gate_wait_ms={waited?.ToString() ?? "-"} ms={ms} trace={span?.TraceId.ToHexString() ?? "-"}");
+		}
 	}
 
 	/// <summary>
