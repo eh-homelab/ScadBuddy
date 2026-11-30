@@ -418,6 +418,15 @@ opens every one and seals it again byte for byte).
     person's approval and answers `pending_action_id`; `device_call_confirm` sends it once
     approved, so the agent's gate asks for no second approval. `args_too_large` is a 422
     (#8384). Tests: `test/devices.test.ts`.
+    `nfc_read` and `nfc_write` (`src/tools/nfc.ts`, #9076) use the same routes first: with a
+    person's phone `callable`, `in_front` and listing the method, they make the call (a write
+    waits up to `timeout_s` for core's pending action to be approved, then confirms), read the
+    read's dump through `GET /api/v1/devices/reads/{id}/blob`, and record it inline through
+    `POST /api/v1/filament/tags/reads` (not as `read_id`: core's tag route lets only the
+    device's owner name a read, and the agent calls with its service credential). They answer
+    in the NFC job's shape with `via: "device"`, and queue a job only when there is no such
+    phone, the caller acts for no person, core serves no devices area, or the call is 409
+    `offline`. Tests: `test/nfc.test.ts`.
   - Data: the agent has no database ("Database access" above); the API owns the `ai_*`
     tables and applies their migrations (#5299 D6). The tests make their schemas with
     `test/support/migrations.ts` (`test/support/postgres.ts` `migrateSchema`), and

@@ -89,6 +89,12 @@ the answer is still the type's value:
 | `weight` | number | a weight in grams |
 | `confirm` | boolean | a large yes or no |
 
+A flow that wants a person to tap a spool's tag asks with a `scan` field (#9076). The phone app
+reads the tag natively and sends the answer by itself when the read matches (#8787), and the web
+Scan button reads it through Web NFC. Do not call `tool('nfc_read')` and then ask "Try again /
+Skip" in a second prompt. `nfc_read` is for a tag's raw UID and records, and it reaches the
+person's phone app by a device call when the app is in front.
+
 A `scan` field may also have `expects`, with `kinds` (`spool`, `location`) and `codes` (such
 as `S-3`). The route refuses an answer whose code is none of them, or names an archived row
 (`backend/scadbuddy/tasks/answer_check.py`). It never says which of the reasons it is. An
