@@ -78,15 +78,15 @@ describe('useSpoolPickerChoice (#8704)', () => {
     await waitFor(() => expect(puts).toHaveLength(2))
     expect(puts[1]).toEqual({ spool_picker: { style: 'list', way: null, remember: false } })
     expect(result.current.remember).toBe(false)
-    act(() => result.current.setWay('tap'))
+    act(() => result.current.setWay('scan'))
     act(() => result.current.setStyle('palette'))
-    expect(result.current.way).toBe('tap')
+    expect(result.current.way).toBe('scan')
     expect(result.current.style).toBe('palette')
     expect(puts).toHaveLength(2)
     // Turning remember on writes the current value.
     act(() => result.current.setRemember(true))
     await waitFor(() => expect(puts).toHaveLength(3))
-    expect(puts[2]).toEqual({ spool_picker: { style: 'palette', way: 'tap', remember: true } })
+    expect(puts[2]).toEqual({ spool_picker: { style: 'palette', way: 'scan', remember: true } })
   })
 
   it('reads a stored remember-off as off, on List', async () => {
@@ -97,19 +97,37 @@ describe('useSpoolPickerChoice (#8704)', () => {
     expect(result.current.way).toBeNull()
   })
 
+  it('never writes after only a read', async () => {
+    const puts = serve({ style: 'tiles', way: 'scan', remember: true })
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.style).toBe('tiles'))
+    // Let any write the read started reach the server.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(puts).toEqual([])
+  })
+
   it('keeps List when the read fails, and keeps a choice when the write fails', async () => {
+    const read = gate()
+    let putTried = false
     server.use(
-      http.get(URL, () => HttpResponse.json({ title: 'down' }, { status: 500 })),
-      http.put(URL, () => HttpResponse.json({ title: 'down' }, { status: 500 })),
+      http.get(URL, async () => {
+        await read.opened
+        return HttpResponse.json({ title: 'down' }, { status: 500 })
+      }),
+      http.put(URL, () => {
+        putTried = true
+        return HttpResponse.json({ title: 'down' }, { status: 500 })
+      }),
     )
     const { result } = renderHook(() => useSpoolPickerChoice())
     expect(result.current.style).toBe('list')
     act(() => result.current.setStyle('tiles'))
-    // Let the failed read and write finish.
-    await act(async () => {
-      await Promise.resolve()
-    })
-    await waitFor(() => expect(result.current.style).toBe('tiles'))
+    read.open()
+    // The write is tried after the failed read, and fails too.
+    await waitFor(() => expect(putTried).toBe(true))
+    expect(result.current.style).toBe('tiles')
   })
 
   it('shares one value and one read between two hooks', async () => {

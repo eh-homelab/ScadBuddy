@@ -158,7 +158,7 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         "spool_picker": SettingDoc(
             "Spool picker",
             "The look of the spool picker (a list, tiles or a palette) and the way a spool"
-            " last got into it (pick, scan or tap). The picker saves them when you switch,"
+            " last got into it (pick or scan). The picker saves them when you switch,"
             " and opens the same way next time. Turn Remember off in the picker to stop"
             " saving. Forget all removes the row: the picker then opens as a list and"
             " Remember is on.",

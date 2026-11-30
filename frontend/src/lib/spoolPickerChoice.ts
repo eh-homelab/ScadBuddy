@@ -10,7 +10,7 @@ import { api } from '../api/client'
  */
 
 export type PickerStyle = 'list' | 'tiles' | 'palette'
-export type PickerWay = 'pick' | 'scan' | 'tap'
+export type PickerWay = 'pick' | 'scan'
 
 type Choice = {
   style: PickerStyle
@@ -74,7 +74,9 @@ function change(patch: Partial<Choice>): void {
   for (const key of Object.keys(patch) as (keyof Choice)[]) touched.add(key)
   const was = choice.remember
   publish({ ...choice, ...patch })
-  // Off writes the off row once; nothing is written while it stays off.
+  // Off writes the off row once; nothing is written while it stays off. One case writes
+  // the off row again: a change made before the read, when the read then says off. The
+  // save reads the value after the read, so it writes the same off row. That is safe.
   if (choice.remember || was) save()
 }
 

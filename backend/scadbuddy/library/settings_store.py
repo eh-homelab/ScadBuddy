@@ -419,7 +419,7 @@ class SpoolPickerChoice(BaseModel):
     ignored then."""
 
     style: Literal["list", "tiles", "palette"]
-    way: Literal["pick", "scan", "tap"] | None = None
+    way: Literal["pick", "scan"] | None = None
     remember: bool = True
 
 
