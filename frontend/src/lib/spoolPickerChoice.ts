@@ -1,0 +1,105 @@
+import { useEffect, useSyncExternalStore } from 'react'
+import { api } from '../api/client'
+
+/**
+ * #8704 — the shared spool picker's remembered style and way in. Both live in the
+ * `spool_picker` setting, so the choice follows the person to every screen and device.
+ *
+ * One store serves every picker on the page. The first picker that mounts starts one
+ * read; the others share its answer and see each change at once. The read never writes.
+ */
+
+export type PickerStyle = 'list' | 'tiles' | 'palette'
+export type PickerWay = 'pick' | 'scan' | 'tap'
+
+type Choice = {
+  style: PickerStyle
+  way: PickerWay | null
+  remember: boolean
+}
+
+const DEFAULT: Choice = { style: 'list', way: null, remember: true }
+
+let choice: Choice = DEFAULT
+/** The fields a person changed. A late read does not overwrite them. */
+let touched = new Set<keyof Choice>()
+let read: Promise<void> | undefined
+let writes: Promise<void> = Promise.resolve()
+const listeners = new Set<() => void>()
+
+function publish(next: Choice): void {
+  choice = next
+  for (const listener of listeners) listener()
+}
+
+function startRead(): void {
+  if (read) return
+  read = api
+    .getSettings()
+    .then((settings) => {
+      const stored = settings.spool_picker
+      // No row: remember is on and nothing is stored yet.
+      const fresh: Choice = stored
+        ? stored.remember === false
+          ? { style: 'list', way: null, remember: false }
+          : { style: stored.style, way: stored.way ?? null, remember: true }
+        : DEFAULT
+      publish({
+        style: touched.has('style') ? choice.style : fresh.style,
+        way: touched.has('way') ? choice.way : fresh.way,
+        remember: touched.has('remember') ? choice.remember : fresh.remember,
+      })
+    })
+    // A failed read keeps what the picker shows, and says nothing.
+    .catch(() => {})
+}
+
+/** Saves the value as it is when the turn comes: after the read, in the order made. */
+function save(): void {
+  writes = writes.then(async () => {
+    await read
+    const now = choice
+    const row = now.remember
+      ? { style: now.style, way: now.way, remember: true }
+      : { style: 'list' as const, way: null, remember: false }
+    try {
+      await api.putSettings({ spool_picker: row })
+    } catch {
+      // A failed write keeps the local value, and says nothing.
+    }
+  })
+}
+
+function change(patch: Partial<Choice>): void {
+  for (const key of Object.keys(patch) as (keyof Choice)[]) touched.add(key)
+  const was = choice.remember
+  publish({ ...choice, ...patch })
+  // Off writes the off row once; nothing is written while it stays off.
+  if (choice.remember || was) save()
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+const snapshot = () => choice
+
+const setStyle = (style: PickerStyle) => change({ style })
+const setWay = (way: PickerWay | null) => change({ way })
+const setRemember = (remember: boolean) => change({ remember })
+
+export function useSpoolPickerChoice() {
+  const value = useSyncExternalStore(subscribe, snapshot, snapshot)
+  useEffect(startRead, [])
+  return { ...value, setStyle, setWay, setRemember }
+}
+
+/** For tests only: forgets the shared value and the read, as a new page would. */
+export function resetSpoolPickerChoiceForTests(): void {
+  choice = DEFAULT
+  touched = new Set()
+  read = undefined
+  writes = Promise.resolve()
+  listeners.clear()
+}
