@@ -94,6 +94,25 @@ func TestCoreRefusingCaptureStopsItForTheRun(t *testing.T) {
 	}
 }
 
+// Core's 409 capture-cap (it holds as many captured logins as it takes) stops the captures for
+// the run too, logged once, never retried on every pass.
+func TestCoreAtItsCaptureCapStopsItForTheRun(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
+	e.core.queue("POST /machines/"+machineID+"/logins", answer{409, "capture-cap"})
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /machines/" + machineID + "/logins")); n != 1 {
+		t.Fatalf("%d captures, want 1", n)
+	}
+	if n := strings.Count(e.logs.String(), "capture-cap"); n != 1 {
+		t.Fatalf("logged the refusal %d times:\n%s", n, e.logs.String())
+	}
+}
+
 // The oauthAccount of another account names nothing: the login's own account is sent, and the
 // name falls back to the hostname alone.
 func TestACaptureNamesOnlyTheLoginsOwnAccount(t *testing.T) {

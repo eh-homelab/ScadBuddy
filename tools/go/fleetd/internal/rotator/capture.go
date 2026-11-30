@@ -104,7 +104,8 @@ func captureName(display, email, host string) string {
 }
 
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
-// now. A refusal (409 capture-off, or a core with no such route) turns capture off for the run.
+// now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
+// off for the run.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
 	if !r.o.CaptureLogins || r.captureOff {
 		return false
@@ -133,6 +134,11 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		r.captureOff = true
 		slog.Info("fleetd: core does not take captured logins (409 capture-off, or no such route); none this run",
 			"config_dir", d.path, "reason", reasonOf(err))
+		return false
+	case reasonOf(err) == "capture-cap":
+		r.captureOff = true
+		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none this run",
+			"config_dir", d.path)
 		return false
 	case err != nil:
 		r.failed(d, "capturing the config dir's login", err)

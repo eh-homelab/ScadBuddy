@@ -452,7 +452,11 @@ machine leases, writes back, records and rotates only for its own machines:
   adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
   own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
   Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
-  capture. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  capture. A machine's token may name any account, so captures are capped: at most
+  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
+  package, counting only bindings whose credential exists), so captures never fill the
+  credential cap every other credential shares; a capture that would make a row past either is
+  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
   an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
   login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
   the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),

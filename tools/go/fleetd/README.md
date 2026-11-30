@@ -353,7 +353,8 @@ login with none is not captured). The name is the dir's `.claude.json` `oauthAcc
 `displayName`, else its `emailAddress`, else "Claude login", then " on <hostname>", at most 60
 characters, and `email` is that `emailAddress`; both only when that `oauthAccount` is of the
 login's account. fleetd writes neither file. Core's 409 `capture-off` (the setting went off
-since the start) or a 404 (a core with no such route) stops captures for the run, logged once.
+since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
+404 (a core with no such route) stops captures for the run, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
 turned on, restart fleetd.
 

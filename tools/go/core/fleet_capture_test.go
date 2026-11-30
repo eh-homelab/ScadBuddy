@@ -2,9 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/secrets"
 )
 
 // A machine's captured login (#9063): fleetd sends a config dir's Claude login that is not in
@@ -180,4 +183,42 @@ func TestACaptureTakesOnlyAClaudeLoginOfItsAccount(t *testing.T) {
 		expect(t, got.status, 422)
 	}
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials`), 0)
+}
+
+// One machine's token can name any account_uuid, so captures are capped per machine and across
+// the pool: a machine cannot fill the credential cap that every other credential needs.
+func TestCapturesAreCappedPerMachineAndAcrossThePool(t *testing.T) {
+	l := newLogins(t)
+	l.captureOn()
+	accountN := func(n int) string { return fmt.Sprintf("8d2c3a4e-0000-4000-8000-%012x", 0x100+n) }
+	for n := range secrets.CaptureMachineMax {
+		got := l.capture(captureBody(loginOf(accountN(n), fmt.Sprintf("cap-%04d", n)), accountN(n), "Elan on devbox"))
+		expect(t, got.status, 200)
+	}
+	got := l.capture(captureBody(loginOf(accountN(99), "cap-0099"), accountN(99), "Elan on devbox"))
+	expect(t, []any{got.status, got.body["reason"]}, []any{409, "capture-cap"})
+	// A later capture of an account the machine already holds still updates its row.
+	again := l.capture(captureBody(loginOf(accountN(0), "cap-0000"), accountN(0), "Elan on devbox"))
+	expect(t, again.status, 200)
+
+	// Across machines, the pool's captured rows stop at secrets.CapturePoolMax.
+	token, _ := accessToken(l.api, "fleet")
+	next := secrets.CaptureMachineMax
+	for m := 2; next < secrets.CapturePoolMax+1; m++ {
+		id := strings.Repeat(fmt.Sprintf("%x", m), 64)
+		expect(t, l.do("PUT", rotatorBase+"/machines/"+id, machineBody(), bearer(token)).status, 200)
+		for range secrets.CaptureMachineMax {
+			got := l.do("POST", rotatorBase+capturePath(id),
+				captureBody(loginOf(accountN(next), fmt.Sprintf("cap-%04d", next)), accountN(next), "Elan"), bearer(token))
+			if next < secrets.CapturePoolMax {
+				expect(t, got.status, 200)
+			} else {
+				expect(t, []any{got.status, got.body["reason"]}, []any{409, "capture-cap"})
+				next++
+				break
+			}
+			next++
+		}
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines`), secrets.CapturePoolMax)
 }

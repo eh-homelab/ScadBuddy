@@ -1481,6 +1481,14 @@ func (s *Store) addFleetLogin(r *http.Request) (any, error) {
 	return one(out), nil
 }
 
+// A machine's token may name any account_uuid, so captures are capped: per machine, and across
+// the pool, so captured rows never fill maxCredentials, which every other credential shares. A
+// binding whose credential is gone counts for neither.
+const (
+	CaptureMachineMax = 4
+	CapturePoolMax    = 20
+)
+
 // captured is a capture's answer: the stored row, never its secret, and what the capture did
 // (created, updated, or kept: the stored login is as new or newer).
 type captured struct {
@@ -1495,7 +1503,8 @@ type captured struct {
 // account_uuid (422 account-mismatch). One row per (machine, account): a later capture of the
 // account on the machine seals its login over the row only when it is newer (laterLogin, the
 // shared write-back's rule), and is otherwise answered the stored row. A row a person deleted
-// binds nothing, and the capture makes a new one. It answers the row, never the secret, and
+// binds nothing, and the capture makes a new one, within CaptureMachineMax and CapturePoolMax
+// (else 409 capture-cap). It answers the row, never the secret, and
 // audits fleet.capture.
 func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 	machine, err := p.Match("machine_id", fleet.MachinePattern)
@@ -1583,6 +1592,17 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 				return err
 			}
 		} else {
+			var mine, all int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE b.machine_id = $1), count(*)
+				FROM fleet_login_machines b JOIN ai_credentials c ON c.id = b.credential_id`,
+				machine).Scan(&mine, &all); err != nil {
+				return err
+			}
+			if mine >= CaptureMachineMax || all >= CapturePoolMax {
+				return httpx.WithReason(http.StatusConflict, fmt.Sprintf(
+					"at most %d captured logins per machine and %d in the pool; delete one first",
+					CaptureMachineMax, CapturePoolMax), "capture-cap")
+			}
 			if found {
 				// Its credential is gone (a person deleted it): the binding goes with it.
 				if _, err := tx.Exec(ctx, `DELETE FROM fleet_login_machines WHERE credential_id = $1`, id); err != nil {
