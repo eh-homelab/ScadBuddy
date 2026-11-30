@@ -218,7 +218,14 @@ DECLARE
     cost numeric := filament_spool_rule_cost(s);
     unit uuid := gen_random_uuid();
 BEGIN
-    SELECT t.item_id INTO STRICT item FROM filament_spool_types t WHERE t.id = s.type_id;
+    SELECT t.item_id INTO item FROM filament_spool_types t WHERE t.id = s.type_id;
+    -- The trigger runs before the row's foreign keys are checked: a missing type is the
+    -- same refusal the foreign key gives.
+    IF item IS NULL THEN
+        RAISE foreign_key_violation USING
+            MESSAGE = format('spool type %s does not exist', s.type_id),
+            CONSTRAINT = 'filament_spools_type_id_fkey';
+    END IF;
     INSERT INTO stock_units (id, item_id, status, cost_minor, cost_unknown, origin,
         invoice_line_id, retired_at, received_at, created_by)
     VALUES (unit, item,
