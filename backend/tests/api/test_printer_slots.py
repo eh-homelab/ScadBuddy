@@ -104,10 +104,11 @@ def lan_printer(
     *,
     age: timedelta | None = None,
     model: str | None = "H2C",
+    serial: str = SERIAL,
 ) -> str:
     printers = printers_of(client)
     printers.store.kek = KEK
-    row = printers.store.create(PrinterCreate(serial=SERIAL, name="H2C", model=model))
+    row = printers.store.create(PrinterCreate(serial=serial, name="H2C", model=model))
     printers.store.link_lan(
         row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
     )
@@ -169,6 +170,73 @@ def test_the_view_reads_the_stored_report_and_sends_nothing(
     assert tray["saved_preset"]["preset_id"] == "GFSG00"
     assert units[255]["slots"][0]["refreshable"] is False
     assert scripted.published == []
+
+
+def test_the_view_names_each_slots_nozzle_and_extruder(client: TestClient) -> None:
+    pid = lan_printer(client)
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    units = {u["ams_id"]: u for u in view["units"]}
+    left, right = units[0]["slots"][0], units[1]["slots"][0]
+    assert (left["extruder"], left["nozzle_diameter"]) == (1, "0.4")
+    assert (right["extruder"], right["nozzle_diameter"]) == (0, "0.6")
+    assert [(n["extruder"], n["diameter"]) for n in view["nozzles"]] == [(0, "0.6"), (1, "0.4")]
+    assert view["printer_model"] == "H2C"
+
+
+def tagged(report: dict[str, Any], tray_id: int, **fields: Any) -> dict[str, Any]:
+    """``report`` with AMS 0's tray ``tray_id`` set to ``fields``."""
+    report["ams"]["ams"][0]["tray"][tray_id].update(fields)
+    return report
+
+
+def test_a_tagged_tray_is_rfid(client: TestClient) -> None:
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16, "remain": 63}
+    zeros = {"tray_uuid": "0" * 32, "tag_uid": "0" * 16, "remain": 63}
+    pid = lan_printer(client, tagged(tagged(idle(), 0, **key), 1, **zeros))
+    slots = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"]
+    assert (slots[0]["rfid"], slots[0]["remain"]) == (True, 63)
+    assert (slots[1]["rfid"], slots[1]["remain"]) == (False, None)
+
+
+def test_the_view_takes_each_printers_model(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
+    h2c = lan_printer(client, report)
+    p1s = lan_printer(client, report, model="P1S", serial="01P00A000000072")
+    spool = preset_spool(client, BASIC)  # a preset for the H2C's 0.4 nozzle only
+    for pid in (h2c, p1s):
+        linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+        assert linked.status_code == 200, linked.text
+
+    on_h2c = client.get(f"/api/v1/printers/{h2c}/ams").json()
+    on_p1s = client.get(f"/api/v1/printers/{p1s}/ams").json()
+
+    assert (on_h2c["printer_model"], on_p1s["printer_model"]) == ("H2C", "P1S")
+    assert on_h2c["units"][0]["slots"][0]["spool_preset_id"] == "GFA00"
+    assert on_p1s["units"][0]["slots"][0]["spool_preset_id"] is None
+
+
+def test_the_view_names_the_linked_spool_and_a_mismatch(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFG00")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert first["spool_id"] == str(spool)
+    assert first["spool_number"] == linked.json()["number"]
+    assert (first["spool_preset_id"], first["preset_mismatch"]) == ("GFA00", True)
+    other = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][1]
+    assert (other["spool_id"], other["spool_preset_id"], other["preset_mismatch"]) == (
+        None,
+        None,
+        False,
+    )
 
 
 def test_a_printer_with_no_report_is_offline_with_no_units(

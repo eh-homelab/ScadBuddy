@@ -357,3 +357,52 @@ def test_no_model_takes_no_spool_preset() -> None:
         catalogue=catalogue(),
     )
     assert sent.preset_id == "GFL99"
+
+
+def two_nozzle_status(*, right: str, left: str) -> PrinterStatus:
+    return status(
+        nozzles=[
+            NozzleInfo(nozzle_type="HS01", nozzle_diameter=right),
+            NozzleInfo(nozzle_type="HH01", nozzle_diameter=left),
+        ]
+    )
+
+
+def one_nozzle_status(diameter: str) -> PrinterStatus:
+    # A second, empty entry, as Bambuddy reports for a printer with one nozzle.
+    return status(nozzles=[NozzleInfo(nozzle_type="HS01", nozzle_diameter=diameter), NozzleInfo()])
+
+
+def test_a_two_nozzle_printer_has_both_nozzles() -> None:
+    views = s.nozzle_views(two_nozzle_status(right="0.4", left="0.6"))
+    assert [(v.extruder, v.diameter) for v in views] == [(0, "0.4"), (1, "0.6")]
+    assert [v.nozzle_type for v in views] == ["HS01", "HH01"]
+
+
+def test_a_one_nozzle_printer_has_one_nozzle_and_extruder_0() -> None:
+    state = one_nozzle_status("0.4")
+    assert [(v.extruder, v.diameter) for v in s.nozzle_views(state)] == [(0, "0.4")]
+    assert s.slot_extruder(state, 0, 2) == 0 and s.nozzle_of(state, 0, 2) == "0.4"
+
+
+def test_a_blank_nozzle_is_none() -> None:
+    views = s.nozzle_views(status(nozzles=[NozzleInfo()]))
+    assert [(v.extruder, v.diameter, v.nozzle_type) for v in views] == [(0, None, None)]
+
+
+def test_a_slot_mismatch_needs_a_spool_preset() -> None:
+    assert s.slot_mismatch("GFA00", "GFG00") is True
+    assert s.slot_mismatch("GFA00", "GFA00") is False
+    assert s.slot_mismatch("GFA00", None) is False
+    assert s.slot_mismatch(None, "GFA00") is True
+
+
+def test_a_spool_preset_id_needs_model_nozzle_preset_and_catalogue() -> None:
+    cat = catalogue()
+    presets = [h2c_04_basic()]
+    assert s.spool_preset_id(presets, "H2C", "0.4", cat) == "GFA00"
+    assert s.spool_preset_id(presets, "P1S", "0.4", cat) is None
+    assert s.spool_preset_id(presets, "H2C", "0.6", cat) is None
+    assert s.spool_preset_id(presets, None, "0.4", cat) is None
+    assert s.spool_preset_id(presets, "H2C", None, cat) is None
+    assert s.spool_preset_id(presets, "H2C", "0.4", None) is None

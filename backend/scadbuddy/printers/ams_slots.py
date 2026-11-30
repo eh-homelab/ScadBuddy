@@ -24,7 +24,7 @@ from fastapi import status as http
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
-from scadbuddy.bambuddy.extruders import extruder_of, two_nozzles
+from scadbuddy.bambuddy.extruders import LEFT, RIGHT, extruder_of, two_nozzles
 from scadbuddy.bambuddy.filaments3mf import model_key
 from scadbuddy.bambuddy.models import AmsTray, PresetRef, PrinterStatus
 from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label
@@ -199,6 +199,23 @@ class SlotView(BaseModel):
     loadable: bool
     #: It has an RFID reader to refresh.
     refreshable: bool
+    #: The extruder it feeds (0 the right, 1 the left); ``None`` when the report names none.
+    extruder: int | None = None
+    #: The diameter of that extruder's nozzle, as the report names it.
+    nozzle_diameter: str | None = None
+    #: The report gives the tray a tag key.
+    rfid: bool = False
+    #: The AMS's remaining percent for a tray with a tag; ``None`` otherwise.
+    remain: int | None = None
+    #: The ScadBuddy spool linked to the tray, and its number and grams left.
+    spool_id: UUID | None = None
+    spool_number: int | None = None
+    spool_grams_left: float | None = None
+    #: The tray id of the linked spool's preset for the printer's model and the slot's
+    #: nozzle (`spool_preset_id`).
+    spool_preset_id: str | None = None
+    #: The spool's preset is set and is not the slot's `preset_id`.
+    preset_mismatch: bool = False
 
 
 class AmsUnitView(BaseModel):
@@ -211,6 +228,13 @@ class AmsUnitView(BaseModel):
     place_id: UUID | None = None
     place_name: str | None = None
     slots: list[SlotView]
+
+
+class NozzleView(BaseModel):
+    #: 0 the right (main) extruder, 1 the left.
+    extruder: int
+    diameter: str | None
+    nozzle_type: str | None
 
 
 class AmsView(BaseModel):
@@ -226,6 +250,10 @@ class AmsView(BaseModel):
     #: The AMS changes filament or reads a tag.
     ams_busy: bool
     tray_now: int | None
+    #: The model key a spool's presets are read by (`preset_model`).
+    printer_model: str | None = None
+    #: Each extruder's nozzle: one on a printer with one nozzle.
+    nozzles: list[NozzleView] = []
     units: list[AmsUnitView]
 
 
@@ -359,6 +387,28 @@ def nozzle_of(status: PrinterStatus, ams_id: int, tray_id: int) -> str | None:
     return status.nozzles[extruder].nozzle_diameter or None
 
 
+def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
+    """The nozzle of extruder 0, and of extruder 1 when the printer has two nozzles; a
+    blank size or type is ``None``."""
+    extruders = (RIGHT, LEFT) if two_nozzles(status) else (RIGHT,)
+    views: list[NozzleView] = []
+    for extruder in extruders:
+        info = status.nozzles[extruder] if extruder < len(status.nozzles) else None
+        views.append(
+            NozzleView(
+                extruder=extruder,
+                diameter=(info.nozzle_diameter if info else "") or None,
+                nozzle_type=(info.nozzle_type if info else "") or None,
+            )
+        )
+    return views
+
+
+def slot_mismatch(slot_preset: str | None, spool_preset: str | None) -> bool:
+    """The spool has a preset and the slot is not set to it."""
+    return spool_preset is not None and spool_preset != slot_preset
+
+
 @dataclass(frozen=True)
 class SlotIds:
     """What a slot is configured with for a preset: its Bambu ``filament_id`` and its
@@ -394,6 +444,23 @@ def slot_ids(catalogue: Catalogue, slicer_filament: str) -> SlotIds | None:
     if choice is None or not choice.filament_id:
         return None
     return SlotIds(choice.filament_id, setting_id)
+
+
+def spool_preset_id(
+    presets: Sequence[m.EffectivePreset],
+    printer_model: str | None,
+    nozzle: str | None,
+    catalogue: Catalogue | None,
+) -> str | None:
+    """The tray id (`SlotIds.tray_info_idx`) of the spool's preset for the printer's model
+    and the nozzle diameter, read on ``catalogue``. ``None`` when the model or nozzle is
+    unknown, the spool has no preset for the key, there is no catalogue, or the catalogue
+    has no filament id for the preset."""
+    if printer_model is None or nozzle is None or catalogue is None:
+        return None
+    preset = preset_for(presets, printer_model, nozzle)
+    ids = None if preset is None else slot_ids(catalogue, preset.slicer_filament)
+    return None if ids is None else ids.tray_info_idx
 
 
 def _row(rows: Sequence[PresetChoice], source: str, ref_id: str) -> PresetChoice | None:
