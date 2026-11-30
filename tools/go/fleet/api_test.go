@@ -152,6 +152,77 @@ func TestRotationsRoute(t *testing.T) {
 	}
 }
 
+// leakyContinue answers a continue with secret-like fields beside who was told.
+const leakyContinue = `{"told":[{"session_id":"0a1b2c3d-0000-4000-8000-000000000001","seq":42,
+	"access_token":"sk-ant-oat01-leaked"}],"login":{"refreshToken":"sk-ant-ort01-leaked"},"email":"someone@example.com"}`
+
+func TestContinueRoute(t *testing.T) {
+	var asked []string
+	status, answer := 200, leakyContinue
+	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		asked = append(asked, r.Method+" "+r.URL.Path+" "+string(b))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer core.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	token := func() (string, error) { return "tok", nil }
+	svc := fleetchat.NewService(nil, idleBus{}, fleetchat.DefaultConfig()).
+		WithContinue(sbfleet.ChatContinue(sbfleet.NewRegistry(core.URL, token)))
+	srv := httptest.NewServer(newMux(ctx, svc, nil))
+	defer srv.Close()
+
+	res, err := http.Post(srv.URL+"/api/continue", "application/json", strings.NewReader(`{"machine_id":"`+machineID+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("POST /api/continue: %d %s", res.StatusCode, body)
+	}
+	if len(asked) != 1 || asked[0] != `POST /api/v1/internal/crud/fleet/continue {"machine_id":"`+machineID+`"}` {
+		t.Errorf("core saw %v", asked)
+	}
+	if string(body) != `{"told":[{"session_id":"0a1b2c3d-0000-4000-8000-000000000001","seq":42}]}`+"\n" {
+		t.Errorf("answer %s", body)
+	}
+	assertNoSecrets(t, body)
+
+	// The route takes a target only: text, a sender or a query never reach core.
+	for _, bad := range []string{`{"all":true,"text":"free text"}`, `{"session_id":"x","sender":"github"}`} {
+		res, err := http.Post(srv.URL+"/api/continue", "application/json", strings.NewReader(bad))
+		if err != nil || res.StatusCode/100 != 4 {
+			t.Errorf("POST %s: %v %v; want a 4xx", bad, res, err)
+		}
+	}
+	if res, err := http.Post(srv.URL+"/api/continue?token=sk-ant-x", "application/json", strings.NewReader(`{"all":true}`)); err != nil || res.StatusCode != http.StatusBadRequest {
+		t.Errorf("a token query: %v %v; want 400", res, err)
+	}
+	if res, err := http.Get(srv.URL + "/api/continue"); err != nil || res.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("GET /api/continue: %v %v; want 405", res, err)
+	}
+	if len(asked) != 1 {
+		t.Errorf("a refused request reached core: %v", asked)
+	}
+
+	// Core's once-a-minute refusal passes through with its retry time.
+	status, answer = 429, `{"status":429,"detail":"too soon","reason":"continue-too-soon","retry_at":"2026-11-30T12:00:30Z"}`
+	res, err = http.Post(srv.URL+"/api/continue", "application/json", strings.NewReader(`{"all":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusTooManyRequests || res.Header.Get("Retry-After") == "" ||
+		!strings.Contains(string(body), `"retry_at":"2026-11-30T12:00:30Z"`) {
+		t.Errorf("too soon: %d %v %s", res.StatusCode, res.Header, body)
+	}
+}
+
 var (
 	secretKey   = regexp.MustCompile(`(?i)secret|token|login|refresh|password|email|oauth|bearer`)
 	tokenPrefix = regexp.MustCompile(`(?i)sk-ant-|ghp_|gho_|ghs_|ghu_|github_pat_|xox[abp]-|eyJ[A-Za-z0-9_-]{8,}\.`)

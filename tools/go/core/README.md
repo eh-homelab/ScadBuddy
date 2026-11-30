@@ -239,6 +239,23 @@ no channels: sbfleet maps the 422 `legacy-channel-name` to `fleetchat.ErrBadChan
 (the handle's check), not a 404. Its `GET /changes` is
 area `changes` (below).
 
+The area also serves caller `fleet` a person's continue (#8693; design
+`docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.8), which the
+fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
+`{"all": true}`, `{"machine_id"}` or `{"session_id"}`, and no other field (422; so no text and
+no sender). Core tells each target session that has a live registry row and a fleet agent the
+fixed text `PersonContinueText` ("The Claude login may have changed. Continue the task you were
+doing.") as a DM from `rotator` (`internal/fleet/continue_target.go`, with the same send as the
+machine's continue, `tellFromRotator`), and answers `{told: [{session_id, seq}]}`. An unknown
+machine is a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`; a
+session that is not live is told nothing. Each target (`all`, a machine, a session) is continued
+at most once a minute: the last continue of each is a row of `fleet_continue_limits`, read and
+written under the send lock in the send's transaction, so every fleet server replica shares it,
+and a second request within the minute is a 429 `continue-too-soon` with `retry_at` and
+`Retry-After` that tells no one. Each continue writes the `ai_audit` row
+`fleet.continue-person` naming the target and the count told. The machine's fleet token gets
+none of it (the route takes no token).
+
 ## The event stream (#7768)
 
 `internal/bus` publishes on the event bus and reads it. One `LISTEN` connection per process,

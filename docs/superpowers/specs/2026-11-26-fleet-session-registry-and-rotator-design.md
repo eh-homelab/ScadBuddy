@@ -516,7 +516,8 @@ to a working one. a lease should be optional"):
     check lives in fleetd's memory: a restart ends it, with the results core last stored.
   - Only a dir fleetd rotated is told anything: a dir with no pool login, or `--no-rotate`, sends
     no message and runs no check.
-  - The person's `POST /api/continue` on the fleet server (§6.8, #8693) is not built yet.
+  - The person's `POST /api/continue` on the fleet server is built (§6.8, #8693): it takes a
+    target only, and core writes its own text, which names no login.
 
 ### 6.8 The fleet's API and tools
 
@@ -542,7 +543,17 @@ to a working one. a lease should be optional"):
   built (#8693): it reads core's caller-`fleet` route `GET …/crud/fleet/rotations?limit=&after=&machine_id=`
   (area `fleet-logins`), which answers each rotation's machine, config dir, from and to
   credential (id, name, kind, last 4), reason, times and check, newest first, and no secret
-  column (`tools/go/core/README.md`, "Area `fleet-logins`"). `POST /api/continue` is not built yet (#8693 part 2); the machine's continue is built (§6.7, #7990).
+  column (`tools/go/core/README.md`, "Area `fleet-logins`"). `POST /api/continue` is built (#8693 part 2): it calls core's caller-`fleet` route `POST …/crud/fleet/continue`
+  (area `fleet`) with exactly one of `{"all": true}`, `{"machine_id"}` or `{"session_id"}` and no other field
+  (422). Core tells each target session with a live registry row and a fleet agent the fixed text
+  "The Claude login may have changed. Continue the task you were doing." from `rotator`, with the
+  machine's continue's send (`internal/fleet/continue.go` `tellFromRotator`), and answers
+  `{told: [{session_id, seq}]}`. The **(call)** on the rate limit, as built: one continue a minute per
+  target (`all`, a machine, a session, each its own), kept in the table `fleet_continue_limits` and
+  checked under the send lock in the send's transaction, so every fleet server replica shares it; a
+  second request within the minute is a 429 `continue-too-soon` with `retry_at` and `Retry-After`,
+  and tells no one. Each continue is audited `fleet.continue-person` (`tools/go/core/README.md`, area
+  `fleet`). The machine's continue is built (§6.7, #7990).
 
 ## 7. Deploying
 

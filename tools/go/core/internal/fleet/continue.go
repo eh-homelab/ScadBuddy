@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -44,6 +45,29 @@ func ContinueText(hostname, credential string) string {
 		credential = "another login"
 	}
 	return fmt.Sprintf("The Claude login on %s moved to %s. Continue the task you were doing.", hostname, credential)
+}
+
+// PersonContinueText is the fixed continue message a person sends from the fleet server's
+// POST /api/continue (§6.8): it names no login, since a person's continue follows no rotation.
+const PersonContinueText = "The Claude login may have changed. Continue the task you were doing."
+
+// tellFromRotator stores a DM from `rotator` to session with text, and its delivery, in tx. The
+// caller holds sendLock and has checked that session has a fleet agent; it announces the
+// message after the commit.
+func tellFromRotator(ctx context.Context, tx pgx.Tx, session, text string) (toldMessage, recipient, error) {
+	var seq int64
+	var handle string
+	if err := tx.QueryRow(ctx, `WITH m AS (INSERT INTO fleet_messages (from_sender, to_session, text)
+			VALUES ($1, $2, $3) RETURNING seq)
+		SELECT m.seq, a.handle FROM m, fleet_agents a WHERE a.session_id = $2`,
+		continueSender, session, text).Scan(&seq, &handle); err != nil {
+		return toldMessage{}, recipient{}, err
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO fleet_deliveries (session_id, seq) VALUES ($1, $2)`,
+		session, seq); err != nil {
+		return toldMessage{}, recipient{}, err
+	}
+	return toldMessage{SessionID: session, Seq: seq}, recipient{Session: session, Handle: handle}, nil
 }
 
 // toldSession is one entry of a rotation's sessions: the check's result for one session.
@@ -139,20 +163,12 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 				s.Result = "unreachable"
 				continue
 			}
-			var seq int64
-			var handle string
-			if err := tx.QueryRow(ctx, `WITH m AS (INSERT INTO fleet_messages (from_sender, to_session, text)
-					VALUES ($1, $2, $3) RETURNING seq)
-				SELECT m.seq, a.handle FROM m, fleet_agents a WHERE a.session_id = $2`,
-				continueSender, s.SessionID, text).Scan(&seq, &handle); err != nil {
+			m, rc, err := tellFromRotator(ctx, tx, s.SessionID, text)
+			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO fleet_deliveries (session_id, seq) VALUES ($1, $2)`,
-				s.SessionID, seq); err != nil {
-				return err
-			}
-			told = append(told, toldMessage{SessionID: s.SessionID, Seq: seq})
-			sent = append(sent, recipient{Session: s.SessionID, Handle: handle})
+			told = append(told, m)
+			sent = append(sent, rc)
 		}
 		encoded, err := json.Marshal(sessions)
 		if err != nil {

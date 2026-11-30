@@ -737,6 +737,9 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// `github`.
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RegistryWrites(pool)...)
 			router.Add(fleet.VirtualCaller, fleet.VirtualRoutes(pool)...)
+			// A person's continue from the fleet chat server (#8693): a target only, never
+			// text; core writes the fixed text and allows each target once a minute.
+			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool)...)
 		case secrets.FleetLoginsArea:
 			// The rotator's leases reveal a sealed login, and a person's fleet login is sealed
 			// (#7984): the area needs the KEK. Its machine binding reads area fleet's tables.
