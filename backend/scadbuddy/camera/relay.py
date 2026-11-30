@@ -749,10 +749,10 @@ async def _keep_lease(lease: Leadership, stop: asyncio.Event, tick: float = LEAS
         except Exception as error:
             if not failing:
                 logger.warning(
-                    "camera relay: the lease call failed (%s: %s); trying every %.0f s",
+                    "camera relay: the lease call failed (%s: %s); trying again in %.1f s",
                     type(error).__name__,
                     error,
-                    tick,
+                    lease.next_wait(tick),
                 )
             failing = True
         else:
