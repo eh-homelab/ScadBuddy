@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowRightIcon, RefreshCwIcon } from 'lucide-react'
+import { ArrowRightIcon, PlayIcon, RefreshCwIcon } from 'lucide-react'
 import {
   FLEET_MAX_PAGE,
   FleetAbsentError,
@@ -24,6 +24,7 @@ import {
   sortSessions,
   type MachineSummary,
 } from '../components/fleet/fleetView'
+import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -40,12 +41,14 @@ export const FLEET_POLL_MS = 30_000
 /**
  * #7994 — the Fleet page: the fleet server's sessions, the machines they run on, and the
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
- * never from core's tables. Read-only. It reads again on "Refresh" and every
- * `FLEET_POLL_MS` while the tab is shown. Every text from the fleet is rendered as text.
+ * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
+ * tab is shown. Its one write is the continue (all live sessions, one machine's or one
+ * session), which `ContinueDialog` confirms first. Every text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
   const [machineId, setMachineId] = useState<string | null>(null)
+  const [ask, setAsk] = useState<ContinueAsk | null>(null)
 
   return (
     <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
@@ -65,6 +68,18 @@ export function FleetPage() {
               {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
               Refresh
             </Button>
+            {fleet.sessions && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label="Continue all live sessions"
+                onClick={() => setAsk({ target: { all: true }, name: 'Continue all live sessions', subject: 'All live sessions', kind: null })}
+              >
+                <PlayIcon aria-hidden="true" />
+                Continue all
+              </Button>
+            )}
           </div>
         )}
       </header>
@@ -93,11 +108,13 @@ export function FleetPage() {
               onMachine={setMachineId}
               onMore={fleet.moreSessions}
               loadingMore={fleet.sessionsBusy}
+              onContinue={setAsk}
             />
           )}
           <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
         </>
       )}
+      <ContinueDialog ask={fleet.absent ? null : ask} onClose={() => setAsk(null)} />
     </div>
   )
 }
@@ -128,6 +145,7 @@ function SessionsArea({
   onMachine: pick,
   onMore,
   loadingMore,
+  onContinue,
 }: {
   page: SessionsPage
   limit: number
@@ -135,6 +153,7 @@ function SessionsArea({
   onMachine: (id: string | null) => void
   onMore: () => void
   loadingMore: boolean
+  onContinue: (ask: ContinueAsk) => void
 }) {
   const machines = machinesOf(page.sessions)
   // A machine that left the list (its sessions ended) no longer filters.
@@ -159,9 +178,17 @@ function SessionsArea({
               </span>
             </MachineButton>
             {machines.map((machine) => (
-              <MachineButton key={machine.id} pressed={chosen === machine.id} onClick={() => pick(chosen === machine.id ? null : machine.id)}>
-                <MachineFacts machine={machine} />
-              </MachineButton>
+              <div key={machine.id} className="flex min-w-0 flex-col items-start gap-1">
+                <MachineButton pressed={chosen === machine.id} onClick={() => pick(chosen === machine.id ? null : machine.id)}>
+                  <MachineFacts machine={machine} />
+                </MachineButton>
+                <ContinueButton
+                  name={`Continue the sessions on ${machine.hostname}`}
+                  onClick={() =>
+                    onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
+                  }
+                />
+              </div>
             ))}
           </div>
         )}
@@ -176,7 +203,13 @@ function SessionsArea({
         ) : (
           <ul aria-label="Sessions" className="flex flex-col divide-y divide-line rounded-lg border border-line">
             {shown.map((session) => (
-              <SessionRow key={session.session_id} session={session} />
+              <SessionRow
+                key={session.session_id}
+                session={session}
+                onContinue={() =>
+                  onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
+                }
+              />
             ))}
           </ul>
         )}
@@ -202,12 +235,22 @@ function MachineButton({ pressed, onClick, children }: { pressed: boolean; onCli
       aria-pressed={pressed}
       onClick={onClick}
       className={cn(
-        'flex min-w-0 flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50',
+        'flex w-full min-w-0 flex-col items-start gap-1 rounded-lg border px-3 py-2.5 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50',
         pressed ? 'border-line-strong bg-surface-2' : 'border-line hover:bg-surface-2/60',
       )}
     >
       {children}
     </button>
+  )
+}
+
+/** A quiet "Continue" whose accessible name says who it tells. */
+function ContinueButton({ name, onClick }: { name: string; onClick: () => void }) {
+  return (
+    <Button type="button" variant="ghost" size="xs" aria-label={name} onClick={onClick} className="text-muted-foreground hover:text-foreground">
+      <PlayIcon aria-hidden="true" />
+      Continue
+    </Button>
   )
 }
 
@@ -234,7 +277,7 @@ function MachineFacts({ machine }: { machine: MachineSummary }) {
   )
 }
 
-function SessionRow({ session }: { session: FleetSession }) {
+function SessionRow({ session, onContinue }: { session: FleetSession; onContinue: () => void }) {
   const live = isLive(session)
   const named = session.hosts.find((host) => host.name)?.name
   return (
@@ -250,6 +293,7 @@ function SessionRow({ session }: { session: FleetSession }) {
           <span className="text-muted-foreground" title={formatFullTime(Date.parse(session.last_seen))}>
             , seen {timeAgo(session.last_seen)}
           </span>
+          <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />
         </span>
       </div>
       <div className="flex flex-col gap-3">

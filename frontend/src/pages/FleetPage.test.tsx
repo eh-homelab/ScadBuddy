@@ -164,11 +164,93 @@ it('renders the fleet’s text as text, never as HTML', async () => {
   expect(container.querySelector('img, script, b, i, u')).toBeNull()
 })
 
-it('reads again on Refresh, and offers no action on a session', async () => {
+it('reads again on Refresh', async () => {
   const { user } = renderPage(<FleetPage />)
   expect(rows(await sessionList())).toHaveLength(4)
   setFleetSessions(FLEET_SESSIONS.slice(0, 1))
   await user.click(screen.getByRole('button', { name: 'Refresh' }))
   await waitFor(async () => expect(rows(await sessionList())).toHaveLength(1))
+})
+
+/** The bodies of every `POST /fleet/api/continue` the page sends during the test. */
+function continueBodies(): unknown[] {
+  const bodies: unknown[] = []
+  const seen = ({ request }: { request: Request }) => {
+    if (request.method === 'POST' && new URL(request.url).pathname === '/fleet/api/continue') void request.clone().json().then((body: unknown) => bodies.push(body))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  return bodies
+}
+
+it('asks before it continues, and sends nothing on Cancel', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: 'Continue all live sessions' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'Continue all live sessions?' })
+  expect(dialog).toHaveTextContent('The Claude login may have changed. Continue the task you were doing.')
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  expect(bodies).toEqual([])
+})
+
+it('continues every live session, one machine’s or one session, and says how many were told', async () => {
+  const bodies = continueBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+
+  const send = async (button: HTMLElement) => {
+    await user.click(button)
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+    const said = (await within(dialog).findByRole('status', { name: 'Continue result' })).textContent
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    return said
+  }
+
+  // Three sessions have a live host: the stale one is not told.
+  expect(await send(screen.getByRole('button', { name: 'Continue all live sessions' }))).toBe('Told 3 sessions.')
+  expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Told 1 session.')
+  expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Told 1 session.')
+  // The stale session is not live, so nothing is told: that is an answer, not a failure.
+  expect(await send(within(list).getByRole('button', { name: 'Continue session 5d1e9a04' }))).toBe('No session was live, so none was told.')
+
+  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }, { session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f' }])
+})
+
+it('says when a target continued less than a minute ago can be sent again', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const button = within(list).getByRole('button', { name: 'Continue session c8b24e1d' })
+  for (const expected of ['Told 1 session.', /^This session was sent the message less than a minute ago\. You can send it again at \d/]) {
+    await user.click(button)
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+    if (typeof expected === 'string') {
+      expect(await within(dialog).findByRole('status', { name: 'Continue result' })).toHaveTextContent(expected)
+    } else {
+      expect((await within(dialog).findByRole('alert')).textContent).toMatch(expected)
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  }
+})
+
+it('says when the fleet no longer knows the target', async () => {
+  server.use(http.post('/fleet/api/continue', () => HttpResponse.json({ status: 404, detail: 'no machine or session has that id' }, { status: 404, headers: { 'Content-Type': 'application/problem+json' } })))
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` }))
+  const dialog = await screen.findByRole('alertdialog')
+  await user.click(within(dialog).getByRole('button', { name: 'Send' }))
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('The fleet no longer knows this machine. Refresh to see the fleet as it is now.')
+})
+
+it('offers no continue where the fleet is absent', async () => {
+  setFleetAbsent()
+  renderPage(<FleetPage />)
+  await screen.findByRole('heading', { name: 'The fleet is reachable on the LAN host only' })
   expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
 })
