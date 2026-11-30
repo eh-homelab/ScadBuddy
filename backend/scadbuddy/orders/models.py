@@ -323,7 +323,7 @@ class PaymentDetails(BaseModel):
     payment_intent_id: ProviderText | None = None
     #: Stripe's balance transaction, where its fee is.
     balance_transaction_id: ProviderText | None = None
-    #: A PayPal refund's own id, for a refund.
+    #: Stripe's Refund id, for a refund.
     refund_id: ProviderText | None = None
     payer_id: ProviderText | None = None
     payer_email: ProviderText | None = None
