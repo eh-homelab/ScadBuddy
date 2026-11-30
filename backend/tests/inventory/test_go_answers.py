@@ -59,6 +59,7 @@ MODELS: dict[str, type[BaseModel]] = {
     "MoveList": MoveList,
     "ReceiveLot": Lot,
     "ReceiveUnits": UnitList,
+    "ReceiveTerm": UnitList,
     "Recost": RecostResult,
     "RecostResult": RecostResult,
     "Repoint": Moved,

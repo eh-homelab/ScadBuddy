@@ -180,6 +180,64 @@ func (Stock) ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wir
 		ORDER BY received_at, id`, made)
 }
 
+func checkReceiveTerm(in wire.ReceiveTerm, months int) error {
+	if in.StartsAt.IsZero() {
+		return badInput("a term needs starts_at")
+	}
+	if months < 1 {
+		return badInput("term_months is at least 1, not %d", months)
+	}
+	if len(in.Covers) > 100 {
+		return badInput("a term covers at most 100 things")
+	}
+	if err := checkUUID("invoice_line_id", in.InvoiceLineID); err != nil {
+		return err
+	}
+	return checkText("name", in.Name, 200)
+}
+
+// ReceiveTerm is receive.service_term's write (design §4.6): one unit in_stock with
+// starts_at and ends_at (months later, by the calendar), and its receive move. With no
+// cost_minor its cost is unknown. A term bought on an invoice line has origin
+// invoice_line.
+func (Stock) ReceiveTerm(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveTerm, months int, by json.RawMessage) (wire.Unit, error) {
+	if err := checkReceiveTerm(in, months); err != nil {
+		return wire.Unit{}, err
+	}
+	unitCost, unknown := new(big.Rat), true
+	if in.CostMinor != nil {
+		c, err := cost(*in.CostMinor)
+		if err != nil {
+			return wire.Unit{}, err
+		}
+		unitCost, unknown = c, false
+	}
+	origin := "manual"
+	if in.InvoiceLineID != nil {
+		origin = "invoice_line"
+	}
+	starts := in.StartsAt.UTC()
+	var id string
+	var at time.Time
+	err := tx.QueryRow(ctx, `INSERT INTO stock_units (item_id, name, cost_minor, cost_unknown, origin, invoice_line_id,
+		starts_at, ends_at, created_by) VALUES ($1::uuid, $2, $3::numeric, $4, $5, $6::uuid, $7, $8, $9::jsonb)
+		RETURNING id::text, received_at`,
+		item.ID, in.Name, arg(unitCost), unknown, origin, in.InvoiceLineID, starts, starts.AddDate(0, months, 0),
+		string(by)).Scan(&id, &at)
+	if isCode(err, "23503") {
+		return wire.Unit{}, badInput("no invoice line: %s", deref(in.InvoiceLineID))
+	}
+	if err != nil {
+		return wire.Unit{}, err
+	}
+	if _, err := (move{Item: item.ID, Unit: &id, Kind: "receive", Qty: big.NewRat(1, 1), Cost: unitCost,
+		Unknown: unknown, By: by, At: &at}).write(ctx, tx); err != nil {
+		return wire.Unit{}, err
+	}
+	u, _, err := Unit(ctx, tx, id)
+	return u, err
+}
+
 func checkUse(in wire.UseInput) error {
 	if err := checkUUID("lot_id", in.LotID); err != nil {
 		return err

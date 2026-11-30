@@ -19,6 +19,7 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.ItemRestore":  a.ItemRestore,
 		"inventory.ReceiveLot":   a.ReceiveLot,
 		"inventory.ReceiveUnits": a.ReceiveUnits,
+		"inventory.ReceiveTerm":  a.ReceiveTerm,
 		"inventory.LotUpdate":    a.LotUpdate,
 		"inventory.LotAdjust":    a.LotAdjust,
 		"inventory.Take":         a.Take,

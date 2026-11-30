@@ -71,7 +71,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   step_not_applicable: 'This item cannot do that: its kind has no such step.',
   step_incomplete: "The item's kind has not set up this step yet. Finish the kind first.",
   handler_not_built: 'ScadBuddy cannot do this step for this kind yet.',
-  wrong_counting: 'This item is counted another way: use lots for an item counted in lots, and units for one counted in units.',
+  wrong_counting: 'This item is counted another way: use lots for an item counted in lots, units for one counted in units, and a term for a term service.',
   recost_orders_moved: 'Orders kept taking from this lot while it was re-costed. Try again.',
   supplier_exists: 'A supplier already has that name. Choose another name.',
   supplier_archived: 'The supplier is archived. Restore the supplier first.',
@@ -88,6 +88,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   bad_limit: 'Ask for 1 to 5000 rows.',
   bad_input: 'Some of the values are not correct. Check them and try again.',
   bad_property_value: 'A property value does not fit its key.',
+  relation_target_refused: 'A service term covers only a unit or an item. Remove the other entry.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
 }

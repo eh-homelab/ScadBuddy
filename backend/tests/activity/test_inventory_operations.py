@@ -33,6 +33,7 @@ ACTIVITIES = (
     "ItemRestore",
     "ReceiveLot",
     "ReceiveUnits",
+    "ReceiveTerm",
     "LotUpdate",
     "LotAdjust",
     "Take",

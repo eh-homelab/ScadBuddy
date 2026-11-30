@@ -1,0 +1,450 @@
+{
+  "tolerance": "0.05",
+  "spread": [
+    {
+      "total": "5.00",
+      "weights": [
+        "10",
+        "10",
+        "10"
+      ],
+      "shares": [
+        "1.6667",
+        "1.6667",
+        "1.6666"
+      ]
+    },
+    {
+      "total": "0.01",
+      "weights": [
+        "1",
+        "1",
+        "1"
+      ],
+      "shares": [
+        "0.0034",
+        "0.0033",
+        "0.0033"
+      ]
+    },
+    {
+      "total": "4.50",
+      "weights": [
+        "9"
+      ],
+      "shares": [
+        "4.5000"
+      ]
+    },
+    {
+      "total": "3",
+      "weights": [
+        "0",
+        "30"
+      ],
+      "shares": [
+        "0.0000",
+        "3.0000"
+      ]
+    },
+    {
+      "total": "3",
+      "weights": [
+        "0",
+        "0"
+      ],
+      "shares": [
+        "1.5000",
+        "1.5000"
+      ]
+    },
+    {
+      "total": "0.0002",
+      "weights": [
+        "1",
+        "2"
+      ],
+      "shares": [
+        "0.0001",
+        "0.0001"
+      ]
+    },
+    {
+      "total": "0.0001",
+      "weights": [
+        "1",
+        "2"
+      ],
+      "shares": [
+        "0.0000",
+        "0.0001"
+      ]
+    },
+    {
+      "total": "0.0003",
+      "weights": [
+        "1",
+        "1",
+        "1",
+        "1"
+      ],
+      "shares": [
+        "0.0001",
+        "0.0001",
+        "0.0001",
+        "0.0000"
+      ]
+    },
+    {
+      "total": "1",
+      "weights": [
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1"
+      ],
+      "shares": [
+        "0.1429",
+        "0.1429",
+        "0.1429",
+        "0.1429",
+        "0.1428",
+        "0.1428",
+        "0.1428"
+      ]
+    },
+    {
+      "total": "10.00005",
+      "weights": [
+        "2",
+        "3"
+      ],
+      "shares": [
+        "4.0000",
+        "6.0001"
+      ]
+    },
+    {
+      "total": "0",
+      "weights": [
+        "1",
+        "2"
+      ],
+      "shares": [
+        "0.0000",
+        "0.0000"
+      ]
+    },
+    {
+      "total": "7",
+      "weights": [],
+      "shares": []
+    },
+    {
+      "total": "-1",
+      "weights": [
+        "1"
+      ],
+      "error": "invoice_math"
+    }
+  ],
+  "tax_per_line": [
+    {
+      "subtotals": [
+        "40",
+        "60"
+      ],
+      "given": [
+        null,
+        null
+      ],
+      "tax": "7",
+      "taxes": [
+        "2.8000",
+        "4.2000"
+      ],
+      "basis": "receipt-wide 7.0%"
+    },
+    {
+      "subtotals": [
+        "20",
+        "30"
+      ],
+      "given": [
+        "1.40",
+        "2.10"
+      ],
+      "tax": "0",
+      "taxes": [
+        "1.4000",
+        "2.1000"
+      ],
+      "basis": "line"
+    },
+    {
+      "subtotals": [
+        "20",
+        "30"
+      ],
+      "given": [
+        "1.40",
+        "2.10"
+      ],
+      "tax": "5",
+      "taxes": [
+        "1.4000",
+        "2.1000"
+      ],
+      "basis": "line"
+    },
+    {
+      "subtotals": [
+        "20",
+        "30"
+      ],
+      "given": [
+        "1",
+        null
+      ],
+      "tax": "0",
+      "error": "mixed_line_tax"
+    },
+    {
+      "subtotals": [
+        "20",
+        "30"
+      ],
+      "given": [
+        null,
+        null
+      ],
+      "tax": "0",
+      "taxes": [
+        "0.0000",
+        "0.0000"
+      ],
+      "basis": "none"
+    },
+    {
+      "subtotals": [
+        "40"
+      ],
+      "given": [
+        null
+      ],
+      "tax": "2.90",
+      "taxes": [
+        "2.9000"
+      ],
+      "basis": "receipt-wide 7.3%"
+    },
+    {
+      "subtotals": [
+        "400"
+      ],
+      "given": [
+        null
+      ],
+      "tax": "29",
+      "taxes": [
+        "29.0000"
+      ],
+      "basis": "receipt-wide 7.3%"
+    },
+    {
+      "subtotals": [
+        "120"
+      ],
+      "given": [
+        null
+      ],
+      "tax": "10",
+      "taxes": [
+        "10.0000"
+      ],
+      "basis": "receipt-wide 8.3%"
+    },
+    {
+      "subtotals": [
+        "12.99",
+        "24.50",
+        "7.25"
+      ],
+      "given": [
+        null,
+        null,
+        null
+      ],
+      "tax": "3.71",
+      "taxes": [
+        "1.0772",
+        "2.0316",
+        "0.6012"
+      ],
+      "basis": "receipt-wide 8.3%"
+    },
+    {
+      "subtotals": [
+        "0",
+        "0"
+      ],
+      "given": [
+        null,
+        null
+      ],
+      "tax": "1",
+      "error": "invoice_math"
+    },
+    {
+      "subtotals": [
+        "0",
+        "0"
+      ],
+      "given": [
+        null,
+        null
+      ],
+      "tax": "0",
+      "taxes": [
+        "0.0000",
+        "0.0000"
+      ],
+      "basis": "none"
+    }
+  ],
+  "allocate": [
+    {
+      "totals": [
+        "30",
+        "70"
+      ],
+      "shipping": "10",
+      "allocated": [
+        "33.0000",
+        "77.0000"
+      ]
+    },
+    {
+      "totals": [
+        "10",
+        "10",
+        "10"
+      ],
+      "shipping": "5.00",
+      "allocated": [
+        "11.6667",
+        "11.6667",
+        "11.6666"
+      ]
+    },
+    {
+      "totals": [
+        "0",
+        "0"
+      ],
+      "shipping": "3",
+      "allocated": [
+        "1.5000",
+        "1.5000"
+      ]
+    },
+    {
+      "totals": [
+        "19.99",
+        "0.01"
+      ],
+      "shipping": "4.99",
+      "allocated": [
+        "24.9775",
+        "0.0125"
+      ]
+    },
+    {
+      "totals": [
+        "12.5"
+      ],
+      "shipping": "0",
+      "allocated": [
+        "12.5000"
+      ]
+    },
+    {
+      "totals": [
+        "10",
+        "20"
+      ],
+      "shipping": "-1",
+      "error": "invoice_math"
+    }
+  ],
+  "price_per_pack": [
+    {
+      "line_total": "60",
+      "quantity": "3",
+      "pack_size": "2",
+      "price": "40.0000"
+    },
+    {
+      "line_total": "10",
+      "quantity": "3",
+      "pack_size": "1",
+      "price": "3.3333"
+    },
+    {
+      "line_total": "20.00005",
+      "quantity": "1",
+      "pack_size": "1",
+      "price": "20.0001"
+    },
+    {
+      "line_total": "7",
+      "quantity": "6",
+      "pack_size": "4",
+      "price": "4.6667"
+    },
+    {
+      "line_total": "6.0005",
+      "quantity": "6",
+      "pack_size": "3",
+      "price": "3.0003"
+    }
+  ],
+  "difference": [
+    {
+      "total": "110",
+      "totals": [
+        "30",
+        "70"
+      ],
+      "shipping": "10",
+      "difference": "0.0000"
+    },
+    {
+      "total": "110.04",
+      "totals": [
+        "30",
+        "70"
+      ],
+      "shipping": "10",
+      "difference": "0.0400"
+    },
+    {
+      "total": "100",
+      "totals": [
+        "30",
+        "70"
+      ],
+      "shipping": "10",
+      "difference": "-10.0000"
+    },
+    {
+      "total": "0",
+      "totals": [],
+      "shipping": "0",
+      "difference": "0.0000"
+    }
+  ]
+}

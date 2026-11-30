@@ -90,6 +90,14 @@ calling it is 409 `step_incomplete` (R-K1-8). The parameter history starts in K1
 publishes `handler_config.changed` and a subscriber writes `handler_config_history`
 (R-K1-13).
 
+A term service (a warranty, a service plan) has instances (#9006, K3). `POST
+/inventory/items/{item_id}/terms` (agent tool `inventory_term_receive`) runs the item's
+receive step, `receive.service_term`: it writes one unit in stock from `starts_at` to the
+item's `term_months` later, with a `receive` move, and one `covers` relation from the unit to
+each `unit:<id>` or `item:<id>` of `covers`. A target of another kind is 422
+`relation_target_refused`, and nothing is written. A lots or units call on a term item, and a
+terms call on another item, is 409 `wrong_counting`. The term's end and its notices are K2.
+
 The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
 `step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
 is `handler_not_built`. `unit_installed` stays. Since K3 (#9006) Go makes filament items and
@@ -313,7 +321,7 @@ stops the migration (R-P2-24).
 
 ## The agent tools
 
-`agent/src/tools/inventory.ts` has 19 tools. Each answer but `inventory_operation_get`'s has a `ui_path` beside an id
+`agent/src/tools/inventory.ts` has the `inventory_*` tools below. Each answer but `inventory_operation_get`'s has a `ui_path` beside an id
 (`agent/src/tools/inventoryLinks.ts`; the vectors are shared with the frontend in
 `test-fixtures/inventory/ui-paths.json`). Reads are `read`; every write is `write`,
 including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
@@ -324,7 +332,7 @@ including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
 | Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
 | Offers | `inventory_offer_list`, `inventory_offer_upsert`, `inventory_offer_price_add` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
-| Units | `inventory_unit_receive`, `inventory_unit_update`, `inventory_unit_status` |
+| Units | `inventory_unit_receive`, `inventory_term_receive`, `inventory_unit_update`, `inventory_unit_status` |
 | Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
 

@@ -1142,7 +1142,7 @@ async def accept_run(
     repeated = await runs.store.find(key, has_request_id=has_request_id)
     if repeated is not None:
         response.status_code = status.HTTP_200_OK
-        return repeated.model_copy(update={"repeated": True})
+        return await _shown(runs, repeated.model_copy(update={"repeated": True}))
     if request.accepted_fixes:
         if amend is None:
             raise ApiError(
@@ -1245,7 +1245,7 @@ async def accept_run(
                 " tell whether it was queued. Check Bambuddy's queue before printing again.",
             ) from None
         response.status_code = status.HTTP_200_OK
-        return closed.model_copy(update={"repeated": True})
+        return await _shown(runs, closed.model_copy(update={"repeated": True}))
     except (CommandStillAcceptingError, CommandClosedError):
         # A closed command recorded nothing, and its execution ended unsuccessfully, so
         # the same request sent again starts a new one.
@@ -1261,7 +1261,16 @@ async def accept_run(
     await attribute_request(activity.index, f"print_run:{run.id}")
     if answer.repeated:
         response.status_code = status.HTTP_200_OK
-    return run
+    return await _shown(runs, run)
+
+
+async def _shown(runs: PrintCommands, run: PrintRun) -> PrintRun:
+    """``run`` as a route answers it: a native run queued on a busy printer has its place
+    (``result.lan_queued.place``) read now, never as the run stored it (#8908, #8995).
+    Any other run is answered as it is, with no read."""
+    if run.result is None or run.result.lan_queued is None:
+        return run
+    return await with_live_place(runs.store.queue_place, run)
 
 
 def _temporal_problem(error: TemporalRefusedError | TemporalUnavailableError) -> ApiError:
@@ -1306,7 +1315,7 @@ async def follow_run(runs: PrintCommands, workflow_id: str, update_id: str) -> P
         answer = await follow_update(runs.client, workflow_id, update_id, result_type=AcceptAnswer)
     except (TemporalRefusedError, TemporalUnavailableError) as error:
         raise _temporal_problem(error) from None
-    return _answered(answer)
+    return await _shown(runs, _answered(answer))
 
 
 @router.get(
@@ -1330,7 +1339,7 @@ async def get_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     run = await runs.store.get(run_id)
     if run is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"there is no print run {run_id}")
-    return await with_live_place(runs.store.queue_place, run)
+    return await _shown(runs, run)
 
 
 #: Why a stop or a plate-cleared finds nothing to act on (#4942, #4939).
@@ -1467,10 +1476,12 @@ async def post_stop_run(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     and the progress shows them cancelled. The print on the printer carries on; one
     being started as the stop arrives still starts. Answers **202** with the run as it
     was read; follow it, or the output's progress, for the stop. A sequence that is no
-    longer running had stopped them already: the run records so and is the answer."""
+    longer running had stopped them already: the run records so and is the answer. A run
+    queued on a busy printer has its place read now, as ``GET /print/runs/{run_id}`` reads
+    it (#8995)."""
     run = await _waiting_run(runs, run_id)
     stopped = await _to_sequence(runs, run_id, lambda handle: handle.cancel())
-    return stopped or run
+    return await _shown(runs, stopped or run)
 
 
 @router.post(
@@ -1488,7 +1499,9 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     the setting says. While it waits its result says so (``lan_awaiting_clear``). This
     tells it the plate is clear, and it starts the next print. Answers **202** with the
     run as it was read; 409 when the run is not waiting for a clear, or its sequence is
-    no longer running (the run then records its prints still to start as stopped)."""
+    no longer running (the run then records its prints still to start as stopped). A run
+    queued on a busy printer has its place read now, as ``GET /print/runs/{run_id}`` reads
+    it (#8995)."""
     run = await _waiting_run(runs, run_id)
     assert run.result is not None  # `_waiting_run` answers a run with a result
     if not run.result.lan_awaiting_clear:
@@ -1500,7 +1513,7 @@ async def post_plate_cleared(run_id: RunIdPath, runs: PrintRunsDep) -> PrintRun:
     )
     if gone is not None:
         raise ApiError(status.HTTP_409_CONFLICT, SEQUENCE_GONE)
-    return run
+    return await _shown(runs, run)
 
 
 @router.post(

@@ -120,6 +120,21 @@ def test_a_finely_painted_triangle_past_4096_digits_reads() -> None:
     assert remap(code, {1: 3}) != code
 
 
+def test_a_long_malformed_code_is_quoted_short_with_its_length() -> None:
+    # A code can be up to a million digits long, and its error can reach a problem
+    # detail (#9004). So the message quotes its first digits and its length only.
+    # The digit put first holds the last bits: a set bit past the triangle's end.
+    code = "1" + _full_tree(6)
+
+    for read in (states, lambda c: pieces(c, CORNERS)):
+        with pytest.raises(PaintCodeError, match="runs on past its triangle") as error:
+            read(code)
+        message = str(error.value)
+        assert len(message) < 200
+        assert f"({len(code):,} digits)" in message
+        assert repr(code[:64]) + "…" in message
+
+
 # A real split code from Bambuddy library file 688: leaves of extruder 0 and 1.
 MIXED = "00400644002044A3003003"
 # Split in two (sides 01, special side 0), both halves extruder 2.

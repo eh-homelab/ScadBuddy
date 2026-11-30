@@ -1,6 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bulkArchiveSpools } from '../../api/filament'
 import { seedEntityProperties } from '../../mocks/features/entities'
@@ -12,7 +12,7 @@ import { resetMockState } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { installNdefStub, type NdefStub } from '../../test/ndefStub'
 import { renderPage } from '../../test/utils'
-import { IdentifySpool } from './IdentifySpool'
+import { HandWay, IdentifySpool } from './IdentifySpool'
 
 /** #8758: the one Scan way: the phone, a typed code, the camera, a photo and Web NFC. */
 const SCAN = 'Scan a label, barcode or tag'
@@ -1021,5 +1021,62 @@ describe('IdentifySpool (#7167)', () => {
       const swatch = list.querySelector('[data-testid="rgba-swatch"]') as HTMLElement
       expect(swatch.style.width).toBe('32px')
     })
+  })
+})
+
+describe('HandWay with several spools (#8756)', () => {
+  beforeEach(() => resetMockState())
+
+  /** A HandWay that keeps its own ticks, so a click shows. `onChange` sees every new list. */
+  function Several({ max, start = [], onChange, onIdentified, allowArchived }: { max: number; start?: string[]; onChange: (next: string[]) => void; onIdentified?: () => void; allowArchived?: boolean }) {
+    const [selected, setSelected] = useState<string[]>(start)
+    return (
+      <HandWay
+        onIdentified={onIdentified}
+        allowArchived={allowArchived}
+        multiple={{
+          selected,
+          max,
+          onChange: (next) => {
+            setSelected(next)
+            onChange(next)
+          },
+        }}
+      />
+    )
+  }
+
+  it('ticks two rows and tells the caller both ids, never onIdentified', async () => {
+    const onChange = vi.fn()
+    const onIdentified = vi.fn()
+    const { user } = renderPage(<Several max={3} onChange={onChange} onIdentified={onIdentified} />)
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    await user.click(await within(list).findByRole('checkbox', { name: /S-1\b/ }))
+    await user.click(within(list).getByRole('checkbox', { name: /S-2\b/ }))
+    expect(onChange).toHaveBeenLastCalledWith([spoolId(1), spoolId(2)])
+    expect(within(list).getByRole('checkbox', { name: /S-1\b/ })).toBeChecked()
+    expect(onIdentified).not.toHaveBeenCalled()
+  })
+
+  it('disables the other rows at max, and lets a ticked row be unticked', async () => {
+    const onChange = vi.fn()
+    const { user } = renderPage(<Several max={1} start={[spoolId(1)]} onChange={onChange} />)
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    const other = await within(list).findByRole('checkbox', { name: /S-2\b/ })
+    expect(other).toBeDisabled()
+    const ticked = within(list).getByRole('checkbox', { name: /S-1\b/ })
+    expect(ticked).toBeEnabled()
+    await user.click(ticked)
+    expect(onChange).toHaveBeenLastCalledWith([])
+    expect(other).toBeEnabled()
+  })
+
+  it('shows an archived row only with Show archived on', async () => {
+    const { user } = renderPage(<Several max={3} onChange={vi.fn()} allowArchived />)
+    const list = await screen.findByRole('group', { name: 'Spools' })
+    await within(list).findByRole('checkbox', { name: /S-1\b/ })
+    expect(within(list).queryByRole('checkbox', { name: /S-19\b/ })).toBeNull()
+    await user.click(screen.getByRole('switch', { name: 'Show archived' }))
+    expect(await within(list).findByRole('checkbox', { name: /S-19\b/ })).toBeInTheDocument()
   })
 })

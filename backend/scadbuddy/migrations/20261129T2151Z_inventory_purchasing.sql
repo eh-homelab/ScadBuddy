@@ -564,6 +564,23 @@ BEFORE UPDATE OF type_id ON filament_spools
 FOR EACH ROW WHEN (OLD.type_id IS DISTINCT FROM NEW.type_id)
 EXECUTE FUNCTION filament_spools_unit();
 
+-- A spool's archive retires its unit at the archive's time, and a restore puts it back in
+-- stock: the back-fill's rule.
+CREATE FUNCTION filament_spools_unit_archive() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE stock_units
+    SET status = CASE WHEN NEW.archived_at IS NULL THEN 'in_stock' ELSE 'retired' END,
+        retired_at = NEW.archived_at
+    WHERE id = NEW.unit_id;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER filament_spools_unit_archive
+BEFORE UPDATE OF archived_at ON filament_spools
+FOR EACH ROW WHEN (OLD.archived_at IS DISTINCT FROM NEW.archived_at AND NEW.unit_id IS NOT NULL)
+EXECUTE FUNCTION filament_spools_unit_archive();
+
 -- Drop the unit of a spool whose type was cleared, or that was deleted. A deleted spool's
 -- unit goes even when an invoice line bought it: the line keeps its own record.
 CREATE FUNCTION filament_spools_unit_after() RETURNS trigger
