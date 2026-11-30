@@ -24,6 +24,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
+from scadbuddy.filament import metrics_models as mm
 from scadbuddy.filament import models as m
 from scadbuddy.filament import purchasing_models as pm
 
@@ -289,6 +290,125 @@ def offer_input(supplier_id: UUID, body: pm.ProductCreate) -> dict[str, Any]:
     if "note" in sent:
         out["note"] = sent["note"]
     return out
+
+
+def is_filament_row(row: Mapping[str, Any]) -> bool:
+    """A shopping row the filament list shows: free text, or a spool type's item."""
+    return row["item_id"] is None or row["type_id"] is not None
+
+
+def shopping_item(row: Mapping[str, Any]) -> pm.ShoppingItem:
+    """Go's `ShoppingItem` as the filament row: ``type_id`` its item's spool type,
+    ``material`` its ``text``, ``quantity_spools`` its ``quantity_packs``."""
+    return pm.ShoppingItem(
+        id=row["id"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        type_id=row["type_id"],
+        material=row["text"],
+        subtype=row["subtype"],
+        brand=row["brand"],
+        colour_name=row["colour_name"],
+        quantity_spools=row["quantity_packs"],
+        note=row["note"],
+        status=row["status"],
+        purchased_at=row["purchased_at"],
+        empty_spool_id=row["empty_spool_id"],
+    )
+
+
+def shopping_input(body: pm.ShoppingItemCreate) -> dict[str, Any]:
+    """A filament row as Go's `ShoppingInput`: a type's item is the type's id."""
+    sent = body.model_dump(mode="json", exclude_unset=True)
+    out: dict[str, Any] = {"quantity_packs": body.quantity_spools}
+    if body.type_id is not None:
+        out["item_id"] = str(body.type_id)
+    if "material" in sent:
+        out["text"] = sent["material"]
+    for name in ("subtype", "brand", "colour_name", "note"):
+        if name in sent:
+            out[name] = sent[name]
+    return out
+
+
+def shopping_patch(body: pm.ShoppingItemPatch) -> dict[str, Any]:
+    """A filament row's patch as Go's `ShoppingPatch`."""
+    sent = body.model_dump(mode="json", exclude_unset=True)
+    if "quantity_spools" in sent:
+        sent["quantity_packs"] = sent.pop("quantity_spools")
+    return sent
+
+
+def purchasing_metrics(body: Mapping[str, Any]) -> mm.PurchasingMetrics:
+    """Go's `PurchasingMetrics` as the filament one: the series of filament items only, one
+    per spool type, supplier and currency (an offer's ``pack_uom`` does not split it), with
+    each point's price per kg, by type code, supplier name and currency, in the order Go's
+    points were written (``on_date``, then ``created_at``); and the spend."""
+    series: dict[tuple[str, str, str], mm.PriceSeries] = {}
+    points: dict[tuple[str, str, str], list[Mapping[str, Any]]] = {}
+    for found in body["prices"]:
+        if found["type_id"] is None:
+            continue
+        key = (found["type_id"], found["supplier_id"], found["currency"])
+        series.setdefault(
+            key,
+            mm.PriceSeries(
+                type_id=found["type_id"],
+                type_label=found["type_label"],
+                supplier_id=found["supplier_id"],
+                supplier_name=found["supplier_name"],
+                currency=found["currency"],
+                points=[],
+            ),
+        )
+        points.setdefault(key, []).extend(found["points"])
+    for key, kept in series.items():
+        kept.points = [
+            mm.PricePerKg(on_date=p["on_date"], price_per_kg=p["price_per_kg"])
+            for p in sorted(points[key], key=lambda p: (p["on_date"], p["created_at"]))
+        ]
+    return mm.PurchasingMetrics(
+        prices=sorted(
+            series.values(),
+            key=lambda s: (s.type_label.upper(), s.supplier_name.upper(), s.currency),
+        ),
+        spend=[mm.SpendRow.model_validate(row) for row in body["spend"]],
+    )
+
+
+def plain(value: object) -> str:
+    """A query value as Go's `plainDecimal` reads it: a decimal with no exponent
+    (``Decimal("1E+2")`` is ``"100"``)."""
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
+
+
+def cost_query(query: pm.CostQuery, currency: str) -> dict[str, str]:
+    """A filament cost query as Go's `/cost-per-unit` query: a spool is a pack of
+    ``net_weight_g`` grams, so the cost is per kg."""
+    return {
+        "price": plain(query.price),
+        "tax": plain(query.tax),
+        "shipping": plain(query.shipping),
+        "quantity": plain(query.quantity),
+        "pack_size": plain(query.net_weight_g),
+        "uom": "g",
+        "currency": currency,
+    }
+
+
+def cost_calculation(body: Mapping[str, Any]) -> pm.CostCalculation:
+    """Go's `CostPerUnit` for ``uom=g`` as the filament `CostCalculation`."""
+    return pm.CostCalculation(
+        currency=body["currency"],
+        price=body["price"],
+        tax=body["tax"],
+        shipping=body["shipping"],
+        quantity=body["quantity"],
+        net_weight_g=int(Decimal(body["pack_size"])),
+        total=body["total"],
+        cost_per_kg=body["cost_per_unit"],
+        price_per_kg=body["price_per_unit"],
+    )
 
 
 def offer_patch(body: pm.ProductPatch) -> dict[str, Any]:

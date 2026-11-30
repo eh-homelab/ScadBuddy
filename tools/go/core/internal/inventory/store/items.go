@@ -65,7 +65,7 @@ func itemExists(name string) error {
 const itemsBase = `
 SELECT i.id, i.number, i.kind_id, k.tracking, k.uom, i.name, i.manufacturer, i.low_stock, i.saleable,
     coalesce(i.saleable, k.saleable) AS effective_saleable, i.source, i.source_ref,
-    i.edited_fields, i.note, i.archived_at, i.steps,
+    i.edited_fields, i.note, i.archived_at, i.steps, i.shopping_auto_add,
     CASE k.tracking WHEN 'lot' THEN l.on_hand WHEN 'unit' THEN u.on_hand ELSE 0 END AS on_hand,
     CASE k.tracking WHEN 'lot' THEN l.value WHEN 'unit' THEN u.value ELSE 0 END AS stock_value_minor,
     CASE k.tracking WHEN 'lot' THEN l.unknown WHEN 'unit' THEN u.unknown ELSE false END AS cost_unknown,
@@ -99,7 +99,7 @@ const itemColumns = `s.id::text, s.number, s.kind_id, s.tracking, s.uom, s.name,
         THEN trim_scale((s.steps #>> '{life,params,hours}')::numeric)::text END,
     CASE WHEN jsonb_typeof(s.steps #> '{life,params,months}') = 'number'
         THEN (s.steps #>> '{life,params,months}')::numeric::bigint END,
-    ` + lowSQL
+    s.shopping_auto_add, ` + lowSQL
 
 // lowSQL is phase 2's _LOW: low_stock > 0 and on_hand <= low_stock, for a counted kind.
 const lowSQL = `(s.tracking IN ('lot', 'unit') AND s.low_stock > 0 AND s.on_hand <= s.low_stock)`
@@ -193,7 +193,7 @@ func (s *Items) read(ctx context.Context, q Querier, clause string, args ...any)
 		if err := rows.Scan(&it.ID, &it.Number, &it.KindID, &it.Tracking, &it.UOM, &it.Name, &it.Manufacturer, &it.LowStock,
 			&it.Saleable, &it.EffectiveSaleable, &it.Source, &it.SourceRef, &it.EditedFields, &it.Note,
 			&it.ArchivedAt, &steps, &it.OnHand, &it.StockValueMinor, &it.CostUnknown, &it.OfferCount,
-			&it.LifeHours, &it.LifeMonths, &it.Low); err != nil {
+			&it.LifeHours, &it.LifeMonths, &it.ShoppingAutoAdd, &it.Low); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -474,8 +474,8 @@ func (s *Items) Create(ctx context.Context, tx pgx.Tx, in wire.ItemInput, by Act
 	}
 	var id string
 	err = tx.QueryRow(ctx, `INSERT INTO items (kind_id, name, manufacturer, low_stock, saleable, source,
-		source_ref, note, steps) VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9) RETURNING id::text`,
-		in.KindID, in.Name, in.Manufacturer, low, in.Saleable, source, ref, in.Note, stepsText).Scan(&id)
+		source_ref, note, steps, shopping_auto_add) VALUES ($1, $2, $3, $4::numeric, $5, $6, $7, $8, $9, $10) RETURNING id::text`,
+		in.KindID, in.Name, in.Manufacturer, low, in.Saleable, source, ref, in.Note, stepsText, in.ShoppingAutoAdd).Scan(&id)
 	if isUnique(err) {
 		return wire.Item{}, itemExists(in.Name)
 	}
@@ -537,6 +537,14 @@ func (s *Items) Update(ctx context.Context, tx pgx.Tx, id string, p wire.Invento
 	}
 	if sendsNothing(p) {
 		return cur, nil
+	}
+	// The low_stock auto-add's toggle (plan Task 12) is no import-owned field: it never
+	// joins edited_fields.
+	if p.ShoppingAutoAdd != nil && *p.ShoppingAutoAdd != cur.ShoppingAutoAdd {
+		if _, err := tx.Exec(ctx, `UPDATE items SET shopping_auto_add = $2, updated_at = now() WHERE id = $1::uuid`,
+			id, *p.ShoppingAutoAdd); err != nil {
+			return wire.Item{}, err
+		}
 	}
 	norm := func(d wire.Decimal) (string, error) {
 		var out string
@@ -658,7 +666,7 @@ func (s *Items) Update(ctx context.Context, tx pgx.Tx, id string, p wire.Invento
 func sendsNothing(p wire.InventoryItemPatch) bool {
 	return p.Name == nil && p.Manufacturer == nil && p.CompatibleWith == nil && p.LowStock == nil &&
 		!p.LifeHours.Set && !p.LifeMonths.Set && !p.Saleable.Set && p.Note == nil && p.Steps == nil &&
-		p.Properties == nil
+		p.Properties == nil && p.ShoppingAutoAdd == nil
 }
 
 // Archive archives the item.

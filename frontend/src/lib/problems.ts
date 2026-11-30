@@ -62,6 +62,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_not_found: 'That invoice is not there. It may have been deleted.',
   invoice_line_not_found: 'That invoice line is not there. It may have been removed from its invoice.',
   invoice_file_not_found: 'That invoice has no file. Attach one first.',
+  shopping_item_not_found: 'That shopping list entry is not there. It may have been removed.',
   // 409
   kind_exists: 'An item kind already has that id. Choose another id.',
   kind_in_use: 'The kind has items or live child kinds, or it is built in, so it cannot change like that.',
@@ -110,6 +111,8 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   mixed_line_tax: 'Give a tax on every line, or on no line.',
   invoice_math: 'The invoice amounts cannot be worked out. Check the tax and the line amounts.',
   invoice_out_of_range: 'A line amount or the invoice total is too large.',
+  bad_shopping_ref: 'The shopping list entry names an item or offer that is not there, or an offer of another item.',
+  cost_too_high: 'The cost per unit is too large to keep. Check the amounts.',
   relation_target_refused: 'A service term covers only a unit or an item. Remove the other entry.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',

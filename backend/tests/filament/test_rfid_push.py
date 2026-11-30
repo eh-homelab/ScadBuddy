@@ -34,7 +34,6 @@ from scadbuddy.filament.presets import PoolSpoolPresets
 from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.rfid_push import PUSH_LOCK, drain_tags, error_label, push_pending
 from scadbuddy.filament.sensors import SensorStore
-from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.library.settings_store import StoredSettings
@@ -67,7 +66,6 @@ def _filament(pool: PgPool) -> Filament:
         presets=PoolSpoolPresets(pool),
         sensors=SensorStore(pool),
         rfid=RfidModeStore(pool),
-        shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, MetricsSettings),
     )
 

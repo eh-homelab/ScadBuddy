@@ -17,9 +17,9 @@ from scadbuddy.filament import models as m
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.metrics import plates
 from scadbuddy.filament.purchasing_models import ShoppingItem
-from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore, _setting_defaults
 from tests.conftest import PgPool
+from tests.support import shopping_rows
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -50,7 +50,7 @@ def _closing(pool: PgPool, spool: UUID) -> dict[str, object]:
 
 
 def _items(pool: PgPool) -> list[ShoppingItem]:
-    return ShoppingStore(pool).list()
+    return shopping_rows.rows(pool)
 
 
 def test_archive_with_grams_left_books_waste_and_zeroes(pg_pool: PgPool) -> None:
@@ -144,7 +144,7 @@ def test_waste_zero_does_not_add_a_shopping_row(pg_pool: PgPool) -> None:
     [item] = _items(pg_pool)
     assert item.empty_spool_id == spool and item.note is not None and "archived" in item.note
     # A spool archived at 0 g after a final weighing of 0 adds none beyond its own.
-    ShoppingStore(pg_pool).clear(purchased_only=False)
+    shopping_rows.clear(pg_pool)
     again = _spool(pg_pool, 50)
     FilamentSpoolStore(pg_pool).archive(again, True, actor="ann", reason="other", final_grams=0)
     [row] = _items(pg_pool)

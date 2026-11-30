@@ -10,8 +10,8 @@ parses its request, reads Go's CRUD route or starts Go's activity on the queue `
 (`filament/purchasing_projection.py`), or 202 `OperationAccepted` when a write takes longer
 than 15 s. Go's problems pass through with their codes. A write takes an `Idempotency-Key`:
 the same key again answers the first write. The file upload stays here (the blob API,
-R-K3-9) and Go records its key. The shopping list is still this process's
-(`filament/shopping.py`) until K3 layer 7. Money is a `Decimal` and goes over the wire as a
+R-K3-9) and Go records its key. The shopping list shows the free text rows and the rows of
+filament items (`proj.is_filament_row`). Money is a `Decimal` and goes over the wire as a
 string.
 
 No ``from __future__ import annotations``: FastAPI reads the dependency annotations at
@@ -42,7 +42,6 @@ from scadbuddy.filament import purchasing_projection as proj
 from scadbuddy.filament.colour_codes import ColourCode, ColourTableMissingError, colour_codes
 from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.profile_fetch import start_profile_fetches
-from scadbuddy.filament.shopping import ShoppingRefError
 from scadbuddy.inventory.component import InventoryComponent, InventoryDep
 from scadbuddy.inventory.confirm_fetches import not_fetched_since
 from scadbuddy.inventory.core_client import Done, operation_key
@@ -55,14 +54,6 @@ from scadbuddy.orders.actor import current_actor
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/filament", tags=["filament"], dependencies=[Depends(nudge_after_write)])
-
-
-def _no_item(item_id: UUID) -> ApiError:
-    return ApiError(status.HTTP_404_NOT_FOUND, f"no shopping list item {item_id}")
-
-
-def _unprocessable(exc: ValueError) -> ApiError:
-    return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
 
 
 async def _go(
@@ -963,13 +954,15 @@ class ShoppingRemoved(BaseModel):
     summary="The shopping list",
     description=(
         "The spools to buy: pending items first, then the newest. Only one `status` "
-        "(`pending` or `purchased`) when given."
+        "(`pending` or `purchased`) when given. The rows of items that are not filament "
+        "are on `/inventory/shopping-list` only."
     ),
 )
 async def list_shopping(
-    filament: FilamentDep, status: pm.ShoppingStatus | None = None
+    inventory: InventoryDep, status: pm.ShoppingStatus | None = None
 ) -> list[pm.ShoppingItem]:
-    return await asyncio.to_thread(filament.shopping.list, status=status)
+    found = await inventory.core.read("/shopping-list", params={"status": status})
+    return [proj.shopping_item(r) for r in found["items"] if proj.is_filament_row(r)]
 
 
 @router.post(
@@ -980,15 +973,22 @@ async def list_shopping(
     description=(
         "A spool to buy, by `type_id` (its material, subtype, brand and colour name fill what "
         "the body leaves out) or by `material` and any of `subtype`, `brand`, `colour_name`. "
-        "`quantity_spools` is 1 to 1000, default 1. 422 for neither a type nor a material, "
-        "for a bad quantity, or for a type that does not exist."
+        "`quantity_spools` is 1 to 1000, default 1. 422 for neither a type nor a material or "
+        "for a bad quantity, and 422 `bad_shopping_ref` for a type that does not exist."
     ),
+    responses=write_codes((422, "`bad_shopping_ref`")),
 )
-async def add_shopping(filament: FilamentDep, body: pm.ShoppingItemCreate) -> pm.ShoppingItem:
-    try:
-        return await asyncio.to_thread(filament.shopping.add, body)
-    except ShoppingRefError as exc:
-        raise _unprocessable(exc) from None
+async def add_shopping(
+    inventory: InventoryDep, body: pm.ShoppingItemCreate, idempotency_key: IdempotencyKey = None
+) -> Response:
+    done = await _go(
+        inventory,
+        "ShoppingAdd",
+        key=idempotency_key,
+        subject="shopping",
+        body=proj.shopping_input(body),
+    )
+    return _shown(done, proj.shopping_item)
 
 
 @router.delete(
@@ -996,13 +996,33 @@ async def add_shopping(filament: FilamentDep, body: pm.ShoppingItemCreate) -> pm
     response_model=ShoppingRemoved,
     summary="Clear the shopping list",
     description=(
-        "Remove every item, or only the purchased ones with `purchased_only=true`. "
-        "Answers how many it `removed`."
+        "Remove every item this list shows, or only the purchased ones with "
+        "`purchased_only=true`. Answers how many it `removed`. Rows of items that are not "
+        "filament stay."
     ),
+    responses=write_codes(),
 )
-async def clear_shopping(filament: FilamentDep, purchased_only: bool = False) -> ShoppingRemoved:
-    count = await asyncio.to_thread(filament.shopping.clear, purchased_only=purchased_only)
-    return ShoppingRemoved(removed=count)
+async def clear_shopping(
+    inventory: InventoryDep, purchased_only: bool = False, idempotency_key: IdempotencyKey = None
+) -> Response:
+    done = await _go(
+        inventory,
+        "ShoppingClear",
+        key=idempotency_key,
+        subject="shopping",
+        body={"purchased_only": purchased_only, "spool_types_only": True},
+    )
+    return _shown(done, ShoppingRemoved.model_validate)
+
+
+async def _listed_shopping(inventory: InventoryComponent, item_id: UUID) -> None:
+    """404 `shopping_item_not_found` for a row this list does not show (`is_filament_row`):
+    the filament list changes only its own rows."""
+    found = await inventory.core.read("/shopping-list")
+    if not any(r["id"] == str(item_id) and proj.is_filament_row(r) for r in found["items"]):
+        raise problem(
+            status.HTTP_404_NOT_FOUND, "shopping_item_not_found", f"no shopping list item {item_id}"
+        )
 
 
 @router.patch(
@@ -1011,26 +1031,45 @@ async def clear_shopping(filament: FilamentDep, purchased_only: bool = False) ->
     summary="Change a shopping list item",
     description=(
         "Only the fields sent change: `status` (`purchased` stamps `purchased_at`, `pending` "
-        "clears it), `quantity_spools` and `note` (`null` clears it). 404 for none, 422 for "
-        "a bad value."
+        "clears it), `quantity_spools` and `note` (`null` clears it). 404 "
+        "`shopping_item_not_found` for none, 422 for a bad value."
     ),
+    responses=write_codes((404, "`shopping_item_not_found`")),
 )
 async def update_shopping(
-    filament: FilamentDep, item_id: UUID, body: pm.ShoppingItemPatch
-) -> pm.ShoppingItem:
-    found = await asyncio.to_thread(filament.shopping.update, item_id, body)
-    if found is None:
-        raise _no_item(item_id)
-    return found
+    inventory: InventoryDep,
+    item_id: UUID,
+    body: pm.ShoppingItemPatch,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    await _listed_shopping(inventory, item_id)
+    done = await _go(
+        inventory,
+        "ShoppingUpdate",
+        key=idempotency_key,
+        subject="shopping",
+        params={"shopping_id": str(item_id)},
+        body=proj.shopping_patch(body),
+    )
+    return _shown(done, proj.shopping_item)
 
 
 @router.delete(
     "/shopping-list/{item_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove a shopping list item",
-    description="404 for none.",
+    description="404 `shopping_item_not_found` for none.",
+    responses=write_codes((404, "`shopping_item_not_found`")),
 )
-async def remove_shopping(filament: FilamentDep, item_id: UUID) -> Response:
-    if not await asyncio.to_thread(filament.shopping.remove, item_id):
-        raise _no_item(item_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+async def remove_shopping(
+    inventory: InventoryDep, item_id: UUID, idempotency_key: IdempotencyKey = None
+) -> Response:
+    await _listed_shopping(inventory, item_id)
+    done = await _go(
+        inventory,
+        "ShoppingRemove",
+        key=idempotency_key,
+        subject="shopping",
+        params={"shopping_id": str(item_id)},
+    )
+    return _none(done)

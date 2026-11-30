@@ -54,7 +54,6 @@ from scadbuddy.filament.print_uses import SlotUse, record_uses, settle_uses
 from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sb_presets import create_on
 from scadbuddy.filament.sensors import SensorStore
-from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.library.settings_store import StoredSettings
@@ -68,6 +67,7 @@ from tests.filament.test_bb_sync_plan import _row as _plan_row
 from tests.filament.test_bb_sync_plan import _spool as _plan_spool
 from tests.filament.test_bb_sync_plan import _type as _plan_type
 from tests.filament.test_bb_sync_results import _apply, _bb_now, _created, _ok
+from tests.support import shopping_rows
 from tests.support.pg_waits import wait_for_blocked
 
 pytestmark = pytest.mark.requires_postgres
@@ -89,7 +89,6 @@ def _filament(pool: PgPool) -> Filament:
         inventory=FilamentInventory(pool),
         presets=PoolSpoolPresets(pool),
         rfid=RfidModeStore(pool),
-        shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, MetricsSettings),
     )
 
@@ -1305,9 +1304,9 @@ def test_a_bb_archive_of_a_linked_spool_adds_its_type_to_the_shopping_list(
     (made,) = pull(f, [bb(updated_at=_bb_time(-2))], now=NOW).created_ids
     spool = f.spools.get(made)
     assert spool is not None and spool.grams_left and spool.grams_left > 0
-    assert ShoppingStore(pg_pool).list() == []
+    assert shopping_rows.rows(pg_pool) == []
     pull(f, [bb(archived_at=_bb_time(-1), updated_at=_bb_time(-1))], now=NOW)
-    [item] = ShoppingStore(pg_pool).list()
+    [item] = shopping_rows.rows(pg_pool)
     assert item.empty_spool_id == made
     assert item.note is not None and "was archived" in item.note
 

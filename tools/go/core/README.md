@@ -760,8 +760,19 @@ spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&statu
 same transaction (a printer's maintenance event, an order's material cost entry with source
 `invoice_line:<line id>`, logged on a closed order), and the confirm and the amend write them
 again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links` and
-`/entities/{kind:ref}/invoice-lines`. Their recorded answers are in
-`activities/testdata/answers/purchasing/`.
+`/entities/{kind:ref}/invoice-lines`. The shopping list's writes are `…ShoppingAdd` (a row
+of an item, an offer or free text; an item fills the text the body leaves out),
+`…ShoppingUpdate`, `…ShoppingRemove` and `…ShoppingClear` (with `kind_id`, only the free text
+rows and that kind's), over `store/shopping.go`, and its read is `GET /shopping-list`
+(`?status=`). A use, a retire or a count (`flow.Flow` `Consume`, `Count`, `Retire`) that
+leaves an item with `shopping_auto_add` at or under its `low_stock` adds one pending row in
+the same transaction, under a transaction lock of the item, unless a pending row of the item
+is there (`store.ShoppingAutoAdd`). The purchasing metrics are `GET /metrics/purchasing`
+(`?since=&until=`: each item's price per unit per supplier, currency and pack unit, the
+confirmed invoices' spend per supplier and month, and their lines' allocated cost per item
+kind), and `GET /cost-per-unit` (`?price=&tax=&shipping=&quantity=&pack_size=&uom=&currency=`,
+per kg for `uom=g`, 422 `cost_too_high` at 10^8), both in `store/purchasing_metrics.go`.
+Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.

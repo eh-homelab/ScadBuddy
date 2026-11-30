@@ -130,7 +130,8 @@ func (f *Flow) Consume(ctx context.Context, tx pgx.Tx, itemID string, in handler
 		return nil, err
 	}
 	in.Item, in.Choice = item, choice
-	return h.Consume(ctx, tx, in)
+	ms, err := h.Consume(ctx, tx, in)
+	return ms, lowStock(ctx, tx, item.ID, err)
 }
 
 // Count is the count step: of the whole item (at.Item, in.Count), or of one lot (at.Lot,
@@ -146,7 +147,8 @@ func (f *Flow) Count(ctx context.Context, tx pgx.Tx, at store.Target, in handler
 		return nil, err
 	}
 	in.Item, in.Choice, in.LotID = item, choice, at.Lot
-	return h.Count(ctx, tx, in)
+	ms, err := h.Count(ctx, tx, in)
+	return ms, lowStock(ctx, tx, item.ID, err)
 }
 
 // Move is the move step: a new place for the lot (at.Lot) or the unit (at.Unit).
@@ -176,7 +178,18 @@ func (f *Flow) Retire(ctx context.Context, tx pgx.Tx, unitID string, in handlers
 		return wire.Unit{}, err
 	}
 	in.Item, in.Choice, in.UnitID = item, choice, unitID
-	return h.Retire(ctx, tx, in)
+	u, err := h.Retire(ctx, tx, in)
+	return u, lowStock(ctx, tx, item.ID, err)
+}
+
+// lowStock is the last part of a use, a count and a retire: when the step wrote (err is
+// nil), the item's low_stock auto-add in the same transaction (store.ShoppingAutoAdd, #9006
+// plan Task 12).
+func lowStock(ctx context.Context, tx pgx.Tx, itemID string, err error) error {
+	if err != nil {
+		return err
+	}
+	return store.ShoppingAutoAdd(ctx, tx, itemID)
 }
 
 // Estimate is the cost step's estimate: what a take of qty would charge per unit now, and

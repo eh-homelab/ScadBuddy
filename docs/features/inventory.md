@@ -184,6 +184,30 @@ Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
 and `GET /inventory/suppliers/{id}/offers` (`api/inventory.py`).
 
+### The shopping list
+
+Since K3 (#9006, plan Task 12) there is one shopping list for every item
+(`/api/v1/inventory/shopping-list`; Go `store/shopping.go`, table `shopping_items`). A row names
+an item (and maybe one of its offers) or free text, a quantity in packs and a status
+(`pending` or `purchased`). A row keeps its text when its item is renamed or archived. An
+item's save sets `shopping_auto_add`. Then a use, a retire or a count that leaves the item at
+or under its `low_stock` adds one pending row in the same Go transaction, unless a pending
+row of the item is there. It orders nothing. A spool that runs out still adds its type's row
+in Python (`filament/shopping.py` `add_for_empty_on`, R-K3-7). `/api/v1/filament/shopping-list`
+keeps its contract and shows the free text rows and the rows of filament items only.
+
+### Purchasing metrics and the cost per unit
+
+Since K3 (#9006, plan Task 13) Go reads the purchasing metrics for every item
+(`/api/v1/inventory/metrics/purchasing`; Go `store/purchasing_metrics.go`): each item's price
+per unit at each supplier, one series per currency and pack unit (with the price per kg for a
+filament item), the confirmed invoices' totals per supplier, month and currency, and their
+lines' allocated cost per item kind. `/api/v1/inventory/cost-per-unit` works out what a price,
+tax and shipping come to per unit of a pack, in the shop's currency; with `uom` `g` it is per
+kg. A cost of 10^8 or more is 422 `cost_too_high`. `/api/v1/filament/metrics/purchasing` and
+`/api/v1/filament/cost-per-kg` keep their contract over these
+(`filament/purchasing_projection.py`).
+
 ### Lots, units and moves
 
 A **lot** (`stock_lots`) is a batch of a `lot` item: a received quantity, an `on_hand` that
@@ -420,8 +444,7 @@ There is no outbox, no sweep and no manual retry.
 ## Limits and known issues
 
 - Spool parts (#7278) wait for phase 3 (#7068). `spool_part` stays seeded (Ruling 7).
-- Filament items, shopping lists, the `inventory_moves` view and spool cost in job cost
-  are phase 3 (#7068). Install and value over life are phase 4 (#7069). Production is
+- The `inventory_moves` view and spool cost in job cost are phase 3 (#7068). Install and value over life are phase 4 (#7069). Production is
   phase 5 (#7070). Selling from stock is phase 6 (#7071).
 - `model_part_rules` become model-owned recipes in phase 5 (#7070). Phase 2 repoints the
   rules in place.

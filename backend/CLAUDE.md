@@ -1134,11 +1134,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   plate's `length_m` from its end's `data.length_m`, the spool's `used_m` and the density the
   lengthed plates imply, `implied_density`, against the type's, `DENSITY_TOLERANCE` 5 %),
   `metrics_models.py` (plain `BaseModel`s), `metrics_store.py` (`MetricsStore`: the spool history,
-  forecast, inventory and purchasing reads, on a `MetricsSettings` callable) and
+  forecast and inventory reads, on a `MetricsSettings` callable; the purchasing metrics are
+  Go's, `store/purchasing_metrics.go`) and
   `metrics_export.py` (the Prometheus gauges from one snapshot, at most every 60 s per process;
   labels are catalog names, 20 values at most, the rest `other`, null `none`, so a rename starts
   a new series). Routes: `GET /filament/spools/{id}/history`, `/filament/forecast`,
-  `/filament/metrics`, `/filament/metrics/purchasing` and `/filament/metrics/material-numbers` (#7152, by type code, case folded; ranges over 1096 days are a 422); `GET /filament/cost-per-kg` (#7152, `filament/cost_calc.py`) is the cost calculator, a read in the shop's currency.
+  `/filament/metrics`, `/filament/metrics/purchasing` and `/filament/metrics/material-numbers` (#7152, by type code, case folded; ranges over 1096 days are a 422); `GET /filament/cost-per-kg` (#7152) is the cost calculator, a read in the shop's currency; since #9006 K3 both `metrics/purchasing` and `cost-per-kg` forward to Go (`/inventory/metrics/purchasing`, `/inventory/cost-per-unit` with `uom=g`) through `filament/purchasing_projection.py`.
   Purchasing (#6266, spec §5.8; plan `docs/superpowers/plans/2026-11-17-filament-suppliers.md`;
   #9006 K3, plan `docs/superpowers/plans/2026-11-29-inventory-k3-purchasing-go.md`): scadbuddy-core
   owns the suppliers, offers, price points, invoices, their lines and links
@@ -1156,12 +1157,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
   refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
   largest-remainder at four places) is read by the spool page and the metrics, and
-  `shopping.py` (`ShoppingStore`, the table `shopping_items`, Python's still; an item names its
-  type's `item_id`; #6868: an empty spool adds its type, `add_for_empty_on`, called by
-  `ledger.record` in the emptying write's transaction, once per type while an item is
-  `pending`; the stored-only setting `filament_shopping_auto_add_empty`, on by default; plan
-  Decisions 18-30). `metrics/purchasing` and `cost-per-kg` read the renamed tables, filament
-  offers only. The agent's tools are `agent/src/tools/filamentPurchasing.ts` (an invoice edit is
+  `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
+  `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
+  its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
+  once per type while an item is `pending`; the stored-only setting
+  `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30.
+  `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/filamentPurchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
   `colour_codes.py` (`ColourCodes`, Bambu Studio's `filaments_color_codes.json` read from

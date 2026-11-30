@@ -377,3 +377,170 @@ class InventoryLineCandidates(BaseModel):
 
 class CandidateList(BaseModel):
     candidates: list[InventoryLineCandidates]
+
+
+# -- the shopping list (plan Task 12) -----------------------------------------------------
+
+
+class InventoryShoppingItem(BaseModel):
+    """A row of the shopping list (`wire.ShoppingItem`): an item (and maybe one of its
+    offers) or free text. ``text`` is the row's own words, kept when its item is renamed or
+    archived: a filament item's material, another item's name, or what a person typed.
+    ``item_name``, ``kind_id`` and ``type_id`` (a filament item's spool type) are read from
+    the item."""
+
+    id: UUID
+    created_at: datetime
+    updated_at: datetime
+    item_id: UUID | None
+    item_name: str | None
+    kind_id: str | None
+    type_id: UUID | None
+    offer_id: UUID | None
+    text: str
+    subtype: str | None
+    brand: str | None
+    colour_name: str | None
+    quantity_packs: int
+    note: str | None
+    status: pm.ShoppingStatus
+    purchased_at: datetime | None
+    #: The spool whose move into empty added the row (#6868), else ``None``.
+    empty_spool_id: UUID | None
+
+
+ShoppingPacks = Annotated[int, Field(gt=0, le=1000)]
+
+
+class ShoppingItemInput(BaseModel):
+    """A row to add: an ``item_id``, an ``offer_id`` (its item is the row's) or a
+    ``text``. Each text field left out is read from the item."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    item_id: UUID | None = None
+    offer_id: UUID | None = None
+    text: Text | None = None
+    subtype: Text | None = None
+    brand: Text | None = None
+    colour_name: Text | None = None
+    quantity_packs: ShoppingPacks = 1
+    note: Note | None = None
+
+
+class ShoppingItemChange(BaseModel):
+    """Only the fields sent change: ``status`` (``purchased`` stamps ``purchased_at``,
+    ``pending`` clears it), ``quantity_packs``, ``note`` and ``offer_id`` (``null`` clears
+    either of the last two)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    quantity_packs: ShoppingPacks | None = None
+    note: Note | None = None
+    status: pm.ShoppingStatus | None = None
+    offer_id: UUID | None = None
+
+
+class ShoppingList(BaseModel):
+    items: list[InventoryShoppingItem]
+
+
+class ShoppingCleared(BaseModel):
+    removed: int
+
+
+# -- purchasing metrics and the cost per unit (#9006, K3 layer 7) --------------------------
+
+
+class InventoryPricePoint(BaseModel):
+    """A price point's price per unit of its offer's ``pack_uom``, and per kg for a filament
+    item (its spool type's label weight)."""
+
+    on_date: date
+    #: When the point was written: the order of points on one day.
+    created_at: datetime
+    price_per_unit: Decimal
+    price_per_kg: Decimal | None
+
+
+class InventoryPriceSeries(BaseModel):
+    """One item's price at one supplier, in one currency and one unit: no series mixes
+    currencies or units. ``type_id`` and ``type_label`` are a filament item's spool type."""
+
+    item_id: UUID
+    item_name: str
+    kind_id: str
+    type_id: UUID | None
+    type_label: str | None
+    supplier_id: UUID
+    supplier_name: str
+    currency: str
+    pack_uom: str
+    points: list[InventoryPricePoint]
+
+
+class InventorySpendRow(BaseModel):
+    """The confirmed invoices of one supplier, month and currency, never converted."""
+
+    supplier_id: UUID
+    supplier_name: str
+    month: date
+    currency: str
+    total: Decimal
+    invoices: int
+
+
+class KindSpendRow(BaseModel):
+    """The allocated cost of the confirmed invoices' lines of one supplier, month, currency
+    and item kind. ``kind_id`` is ``None`` for a line that names no item."""
+
+    supplier_id: UUID
+    supplier_name: str
+    month: date
+    currency: str
+    kind_id: str | None
+    total: Decimal
+    lines: int
+
+
+class InventoryPurchasingMetrics(BaseModel):
+    prices: list[InventoryPriceSeries]
+    spend: list[InventorySpendRow]
+    spend_by_kind: list[KindSpendRow]
+
+
+CostPackSize = Annotated[Decimal, Field(gt=0, lt=10**14, decimal_places=6)]
+Uom = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class CostPerUnitQuery(BaseModel):
+    """What was paid for ``quantity`` packs of ``pack_size`` units of ``uom`` each."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    price: pm.Money
+    tax: pm.Money = Decimal(0)
+    shipping: pm.Money = Decimal(0)
+    quantity: pm.Quantity = 1
+    pack_size: CostPackSize
+    uom: Uom = "each"
+
+
+class CostPerUnit(BaseModel):
+    """The sums, in ``currency`` (the shop's ``orders_currency``). ``per`` is ``kg`` when
+    ``uom`` is ``g``, else ``uom``."""
+
+    currency: str
+    price: Decimal
+    tax: Decimal
+    shipping: Decimal
+    quantity: int
+    pack_size: Decimal
+    uom: str
+    per: str
+    #: Price, tax and shipping.
+    total: Decimal
+    #: ``total`` per ``per``: what an invoice line gives its stock.
+    cost_per_unit: Decimal
+    #: Price and tax per ``per``, shipping out: a price point's basis.
+    price_per_unit: Decimal

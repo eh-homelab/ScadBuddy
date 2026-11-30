@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -60,7 +61,7 @@ func Reads(pool *pgxpool.Pool, temporal store.Temporal) []crud.Route {
 		{Method: "GET", Path: "/lots/{lot_id}", Handle: wrap(r.lot)},
 		{Method: "GET", Path: "/units/{unit_id}", Handle: wrap(r.unit)},
 		{Method: "GET", Path: "/moves", Handle: wrap(r.moveList)},
-	}, append(purchasingRoutes(r), invoiceRoutes(r)...)...)
+	}, slices.Concat(purchasingRoutes(r), invoiceRoutes(r), shoppingRoutes(r))...)
 }
 
 type reads struct {
