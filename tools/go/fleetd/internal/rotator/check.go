@@ -152,10 +152,24 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 		}
 		now := r.now()
 		for _, s := range ans.Sessions {
-			if e := c.entry(s.SessionID); e != nil && s.Result == "unreachable" {
-				e.Result, e.At = s.Result, s.At
+			e := c.entry(s.SessionID)
+			if e == nil {
+				continue
+			}
+			e.At = s.At
+			if s.Result == "unreachable" {
+				e.Result = s.Result
 				slog.Info("fleetd: a session that stopped on the limit is not in the fleet; it is unreachable",
 					"config_dir", d.path, "session", s.SessionID, "rotation", c.id)
+				continue
+			}
+			if s.Result == "pending" && s.At != nil {
+				// Told by an earlier call whose reply was lost: watch it from when core told it.
+				at, perr := time.Parse(time.RFC3339Nano, *s.At)
+				if perr != nil {
+					at = now
+				}
+				c.told[s.SessionID] = at
 			}
 		}
 		for _, s := range ans.Told {
