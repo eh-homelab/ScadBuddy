@@ -126,7 +126,8 @@ async function readFleet<T>(path: string, signal?: AbortSignal): Promise<T> {
   // `manual`: a front door that sends the browser to a sign-in page answers a redirect,
   // which is the path being absent here, not a page to follow.
   const response = await fetch(`/fleet/api/${path}`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal })
-  if (response.type === 'opaqueredirect' || response.status === 404 || !isJson(response)) throw new FleetAbsentError()
+  if (response.type === 'opaqueredirect' || response.status === 404 || (response.ok && !isJson(response))) throw new FleetAbsentError()
+  if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
   const body: unknown = await response.json()
   if (!response.ok) {
     const detail = typeof body === 'object' && body !== null && 'detail' in body && typeof body.detail === 'string' ? body.detail : `HTTP ${response.status}`

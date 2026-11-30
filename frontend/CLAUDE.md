@@ -314,7 +314,7 @@ same way, `vite.config.ts`).
   `registry.go` and `rotations.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
   has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
   pages read, `components/fleet/fleetView.ts` `mergeRotations`). Only the LAN host routes `/fleet/api/`
-  (eh-homelab/clusters#4657): a 404, a non-JSON answer or a redirect is `FleetAbsentError`, which shows
+  (eh-homelab/clusters#4657): a 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError`, which shows
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
   (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. Machines are derived from
   the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
