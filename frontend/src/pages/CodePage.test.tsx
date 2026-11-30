@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes, useLocation, useNavigationType } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -188,6 +188,19 @@ describe('the scan button on the code box', () => {
     await user.click(screen.getByRole('button', { name: 'Scan' }))
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/filament/spools'))
     expect(new URLSearchParams(screen.getByTestId('query').textContent ?? '').get('q')).toBe('gtin:6975373321234')
+  })
+
+  it('keeps Enter in the new-tag card from submitting the code box', async () => {
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.type(screen.getByRole('textbox', { name: 'Code' }), 'L-2')
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:77:66:55:44:33:36', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+    const card = await screen.findByRole('group', { name: 'New tag' })
+    await user.type(await within(card).findByRole('textbox'), 'L-77{Enter}')
+    expect(screen.getByRole('heading', { name: 'No such code: Q-9' })).toBeInTheDocument()
+    expect(screen.queryByTestId('where')).toBeNull()
   })
 
   it('opens the spool a tag is on', async () => {

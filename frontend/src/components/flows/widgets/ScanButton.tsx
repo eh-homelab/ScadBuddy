@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils'
  *
  * #9030 — with `onTag`, a tag whose records name no code goes to `onTag` whole (its serial number
  * and records), so the caller can look the tag up and offer a new spool for an unknown one.
- * Without it, such a tag says it holds no code, as before. `small` fits a compact search box.
+ * Without it, such a tag says it holds no code. `small` fits a compact search box.
  * `lead` (the paired phone's ways) goes first in the scanner, and with it the button shows on
  * every device; it gets the function that closes the scanner.
  */

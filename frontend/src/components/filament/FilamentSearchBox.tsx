@@ -50,7 +50,10 @@ export function FilamentSearchBox({
     return () => document.removeEventListener('keydown', onKey)
   }, [])
 
+  /** Each fill or keystroke: a read that answers after a newer one fills nothing. */
+  const scans = useRef(0)
   function fill(next: string) {
+    scans.current += 1
     setText(next)
     onChange(next.trim())
   }
@@ -59,11 +62,15 @@ export function FilamentSearchBox({
     const read = parseRead(raw)
     if (read && 'id' in read) {
       // An old label names the spool by its id: its number is the search.
+      const mine = ++scans.current
+      let next: string
       try {
-        return fill(`#${(await getSpool(read.id)).number}`)
+        next = `#${(await getSpool(read.id)).number}`
       } catch {
-        return fill(raw.trim())
+        next = raw.trim()
       }
+      if (mine === scans.current) fill(next)
+      return
     }
     fill(read?.kind === 'spool' ? `#${read.code.slice(2)}` : (read?.code ?? raw.trim()))
   }
@@ -80,6 +87,7 @@ export function FilamentSearchBox({
           placeholder={placeholder}
           value={text}
           onChange={(event) => {
+            scans.current += 1
             setText(event.target.value)
             onChange(event.target.value.trim())
           }}

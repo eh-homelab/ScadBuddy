@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import { Route, Routes, useLocation } from 'react-router'
 import { HttpResponse, http } from 'msw'
 import { useState } from 'react'
@@ -208,6 +208,18 @@ describe('the scan button on the quick find (#9030)', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('keeps Enter in the new-tag card from opening a result', async () => {
+    nfc = installNdefStub()
+    const { user, dialog } = await openFind()
+    await user.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:77:66:55:44:33:35', records: [{ recordType: 'mime', mediaType: 'application/json', data: OPENSPOOL_PLA }] })
+    const card = await within(dialog).findByRole('group', { name: 'New tag' })
+    await user.type(await within(card).findByRole('textbox'), 'L-77{Enter}')
+    expect(screen.getByTestId('here').textContent).toBe('/filament/ledger')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
   it('opens the spool a tag is on', async () => {
     nfc = installNdefStub()
     const { user, dialog } = await openFind()
@@ -332,6 +344,37 @@ describe('the scan button on the search box (#9030)', () => {
       expect(bodies[1]).toEqual({ uid: '1a:2b:3c:4d', tag_type: null, records: [] })
       expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
     })
+  })
+
+  it('keeps a newer search when an old label answers late', async () => {
+    let release = () => {}
+    let answered = false
+    server.use(
+      http.get('/api/v1/filament/spools/:id', async () => {
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    camera = installCamera(`scadbuddy:spool:${spoolId(5)}`)
+    const { user, box } = show()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Scanner' })).toBeNull())
+    await user.type(box(), 'gold')
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(box()).toHaveValue('gold')
+  })
+
+  it('hides the button once it finds the device reads nothing and core serves no devices routes', async () => {
+    server.use(http.get('/api/v1/devices', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
+    const { user } = show()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText('This device reads no codes or tags, and this server pairs no phones. Type the code.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Scanner' })).toBeNull()
+    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toBeInTheDocument()
   })
 
   it('offers a new spool for an unknown tag, then searches for it', async () => {

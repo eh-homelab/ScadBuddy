@@ -1,10 +1,14 @@
 import { XIcon } from 'lucide-react'
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ApiError } from '../../api/client'
+import { listDevices } from '../../api/devices'
 import type { NdefRecord, Spool, TagReadResult } from '../../api/filament'
 import type { CodeScan } from '../../api/scan'
 import { parseRead } from '../../lib/scanRead'
-import type { Reading } from '../../lib/webNfc'
+import { isEmbedded } from '../../lib/embed'
+import { nfcSupport, type Reading } from '../../lib/webNfc'
 import { ScanButton } from '../flows/widgets/ScanButton'
+import { detectorClass } from './identify/camera'
 import { PhoneRow } from './identify/PhoneRow'
 import { reasonOf } from './identify/reason'
 import { bambuSide, postTap } from './identify/tapRead'
@@ -41,6 +45,14 @@ export function SpoolScanButton({
   const [unknown, setUnknown] = useState<{ key: number; uid: string; records: NdefRecord[]; result: TagReadResult } | null>(null)
   const [said, setSaid] = useState<string | null>(null)
   const reads = useRef(0)
+  /**
+   * Whether core serves the devices routes, learnt as the scanner opens (not on every box's
+   * mount). A 404 takes the phone's ways out; then the button shows only where the browser reads
+   * codes or tags itself (`ScanButton` offers no photo).
+   */
+  const [phones, setPhones] = useState(true)
+  /** Whether the browser reads codes or tags itself, as `ScanButton` decides it. */
+  const [readsItself] = useState(() => (!isEmbedded() && detectorClass() !== null) || nfcSupport() === 'ok')
 
   function newRead(): number {
     setUnknown(null)
@@ -86,6 +98,32 @@ export function SpoolScanButton({
     if (mine === reads.current) setSaid(message)
   }
 
+  /** The paired phone's ways, first in the scanner, and the one check of the devices routes. */
+  const phoneWays = (close: () => void) => (
+    <>
+      <DevicesCheck
+        onMissing={() => {
+          setPhones(false)
+          // With no reader of its own, the button goes: say why once.
+          if (!readsItself) setSaid('This device reads no codes or tags, and this server pairs no phones. Type the code.')
+        }}
+      />
+      <PhoneRow
+        onStart={newRead}
+        // The phone read the whole tag (core loads it): there is no unseen side.
+        onTag={(result, mine) => {
+          close()
+          take(result.tag?.tag_uid ?? '', [], result, true, mine)
+        }}
+        onCodes={(scan, mine) => {
+          close()
+          phoneCodes(scan, mine)
+        }}
+        onFail={phoneSaid}
+      />
+    </>
+  )
+
   return (
     <div className={cn('flex flex-col gap-2', className)}>
       <ScanButton
@@ -96,21 +134,7 @@ export function SpoolScanButton({
           onRead(text)
         }}
         onTag={(reading) => void tagRead(reading)}
-        lead={(close) => (
-          <PhoneRow
-            onStart={newRead}
-            // The phone read the whole tag (core loads it): there is no unseen side.
-            onTag={(result, mine) => {
-              close()
-              take(result.tag?.tag_uid ?? '', [], result, true, mine)
-            }}
-            onCodes={(scan, mine) => {
-              close()
-              phoneCodes(scan, mine)
-            }}
-            onFail={phoneSaid}
-          />
-        )}
+        lead={phones ? phoneWays : undefined}
       >
         {children}
       </ScanButton>
@@ -120,7 +144,18 @@ export function SpoolScanButton({
         </p>
       )}
       {unknown && (
-        <div role="group" aria-label="New tag" className="relative rounded-xl border border-border bg-muted/40 p-3 pr-11 text-sm">
+        <div
+          role="group"
+          aria-label="New tag"
+          className="relative rounded-xl border border-border bg-muted/40 p-3 pr-11 text-sm"
+          // Keys stay in the card: a quick find's list must not take Enter or the arrows, and Enter in
+          // a field submits no outer form (the box's own). Escape still closes a dialog.
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') return
+            event.stopPropagation()
+            if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault()
+          }}
+        >
           <Button type="button" variant="ghost" size="icon" aria-label="Close" className="absolute top-1.5 right-1.5" onClick={() => setUnknown(null)}>
             <XIcon />
           </Button>
@@ -139,4 +174,22 @@ export function SpoolScanButton({
       )}
     </div>
   )
+}
+
+/** Asks once whether core serves the devices routes; `onMissing` on a 404. */
+function DevicesCheck({ onMissing }: { onMissing: () => void }) {
+  const missing = useRef(onMissing)
+  useEffect(() => {
+    missing.current = onMissing
+  }, [onMissing])
+  useEffect(() => {
+    let live = true
+    listDevices().catch((cause: unknown) => {
+      if (live && cause instanceof ApiError && cause.status === 404) missing.current()
+    })
+    return () => {
+      live = false
+    }
+  }, [])
+  return null
 }
