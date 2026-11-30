@@ -119,9 +119,11 @@ class LanQueued(BaseModel):
     job: LanStarted | None = None
     #: Its place among ScadBuddy's runs queued on the printer, from 1, when it was
     #: read; ``None`` when that could not be read. The stored value can go stale (an
-    #: older run starts, stops or goes back into the queue), so nothing shows it:
-    #: ``GET /print/runs/{run_id}`` and the progress read it again
-    #: (`printers.progress.live_place`, #8908).
+    #: older run starts, stops or goes back into the queue), so no reply shows it: every
+    #: print route that answers a run to a client (``GET /print/runs/{run_id}``, the
+    #: run's start and its follow, ``…/stop`` and ``…/plate-cleared``) and the progress
+    #: read it again (`printers.progress.live_place`, #8908, #8995). Only the print
+    #: worker's CRUD routes answer the stored value.
     place: int | None = None
 
 

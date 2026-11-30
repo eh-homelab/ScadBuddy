@@ -17,14 +17,16 @@ import (
 // step's Choice (its parameters), who the write is by (By, a store.Actor), and the phase 2
 // input of the route or activity that called the step.
 
-// ReceiveIn is a receive: a lot (ReceiveLot, a lots route) or units (ReceiveUnits, a units
-// route), and the shop's currency, which a lot's cost is in unless it names another.
+// ReceiveIn is a receive: a lot (ReceiveLot, a lots route), units (ReceiveUnits, a units
+// route) or a term (ReceiveTerm, a terms route), and the shop's currency, which a lot's
+// cost is in unless it names another.
 type ReceiveIn struct {
 	Item   wire.Item
 	Choice Choice
 	By     json.RawMessage
 	Lot    *wire.ReceiveLot
 	Units  *wire.ReceiveUnits
+	Term   *wire.ReceiveTerm
 	Shop   string
 }
 
@@ -144,6 +146,12 @@ type Stock interface {
 	ReceiveLot(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveLot, shop string, by json.RawMessage) (wire.Lot, error)
 	// ReceiveUnits is receive_units: units in_stock, each with a receive move.
 	ReceiveUnits(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveUnits, by json.RawMessage) ([]wire.Unit, error)
+	// ReceiveTerm is a term service's instance: one unit in_stock from in.StartsAt to
+	// months later, with a receive move.
+	ReceiveTerm(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.ReceiveTerm, months int, by json.RawMessage) (wire.Unit, error)
+	// Cover gives the unit one open covers relation to each entity of to (`kind:ref`), as
+	// relation_types.to_rule of covers allows.
+	Cover(ctx context.Context, tx pgx.Tx, unitID string, to []string, by json.RawMessage) error
 	// Take is use and take: the named lot first, then FIFO, a shortfall on the newest lot.
 	Take(ctx context.Context, tx pgx.Tx, item wire.Item, in wire.UseInput, by json.RawMessage) ([]wire.Move, error)
 	// CountItem is count_item: adjust moves, a negative lot settled first.

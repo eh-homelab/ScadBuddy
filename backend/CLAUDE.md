@@ -895,9 +895,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The card (`PrintRuns.lan_waiting`) puts such a run after the runs that can print, and
   `queue_place` still counts it, as it may go back to the busy queue ahead of newer runs.
   A queued run's place is counted when it is shown (#8908, `printers/progress.py`
-  `live_place`): `GET /print/runs/{run_id}` answers `result.lan_queued.place` read again,
-  and the progress gives it as `lan_run.queue_place`. The place a run stored when it
-  checked the printer can be stale, so nothing shows it.
+  `live_place`): every print route that answers a run to a client
+  (`GET /print/runs/{run_id}`, the run's start and its follow, `…/stop` and
+  `…/plate-cleared`, #8995; `api/printing.py` `_shown`) answers `result.lan_queued.place` read again, and the progress gives it as
+  `lan_run.queue_place`. The place a run stored when it checked the printer can be stale,
+  so no reply shows it (only the print worker's CRUD routes answer the stored value).
   A native run that waits for a tray's planned colour (no SB number) is listed for
   "Needs you" by `GET /filament/awaited-trays` (#8841, `filament/spools.py`
   `awaited_trays`): the run's printer, the slot, the material and colour (`label`), the

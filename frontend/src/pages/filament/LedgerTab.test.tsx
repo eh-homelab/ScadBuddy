@@ -1,12 +1,21 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
+import { useLocation } from 'react-router'
 import { server } from '../../mocks/server'
 import { spoolId } from '../../mocks/features/filament/seed'
 import { renderPage } from '../../test/utils'
 import { choose } from '../../test/select'
 import { LedgerTab } from './LedgerTab'
 
+const Where = () => <p data-testid="search">{useLocation().search}</p>
+const page = () => (
+  <>
+    <LedgerTab />
+    <Where />
+  </>
+)
+const search = () => screen.getByTestId('search').textContent
 const ledger = () => screen.findByRole('table', { name: 'Ledger' })
 const dataRows = (table: HTMLElement) => within(table).getAllByRole('row').filter((row) => row.dataset.event)
 
@@ -72,7 +81,7 @@ describe('the Ledger tab', () => {
     expect(params.get('kind')).toBe('weighed')
     expect(params.get('source')).toBe('scale')
     expect(params.get('since')).toMatch(/^2026-1[01]-/)
-    expect(screen.getByLabelText('Spool number')).toHaveValue(4)
+    expect(screen.getByRole('button', { name: /Spool: S-4/ })).toBeInTheDocument()
     expect(screen.getByText('No events match.')).toBeInTheDocument()
   })
 
@@ -105,5 +114,100 @@ describe('the Ledger tab', () => {
     await choose(user, screen.getByRole('combobox', { name: 'Kind' }), 'Dried')
     await waitFor(() => expect(dataRows(screen.getByRole('table', { name: 'Ledger' }))).toHaveLength(1))
     expect(screen.getByRole('combobox', { name: 'Kind' })).toHaveTextContent('Dried')
+  })
+
+  it('opens the shared spool list from the Spool button; a pick and "Show S-4\'s events" set spool=<number> and close it', async () => {
+    const { user } = renderPage(page())
+    await ledger()
+    expect(screen.getByRole('button', { name: 'Spool: Any spool' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Clear spool/ })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(await within(dialog).findByRole('radio', { name: /S-4\b/ }))
+    await user.click(await within(dialog).findByRole('button', { name: "Show S-4's events" }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(search()).toBe('?spool=4')
+    expect(await screen.findByRole('button', { name: /Spool: S-4/ })).toBeInTheDocument()
+  })
+
+  it('an arrow key through the list neither closes the dialog nor changes the URL', async () => {
+    const { user } = renderPage(page())
+    await ledger()
+    await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
+    const dialog = await screen.findByRole('dialog')
+    const first = (await within(dialog).findAllByRole('radio'))[0]!
+    first.focus()
+    // Radix checks the row that took focus only while the arrow key is held.
+    await user.keyboard('{ArrowDown>}')
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: /^Show S-\d+'s events$/ })).toBeEnabled())
+    await user.keyboard('{/ArrowDown}')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(search()).toBe('')
+  })
+
+  it('Clear spool removes spool from the URL', async () => {
+    const { user } = renderPage(page(), { route: '/filament/ledger?spool=4&kind=weighed' })
+    await ledger()
+    await user.click(await screen.findByRole('button', { name: 'Clear spool' }))
+    expect(search()).toBe('?kind=weighed')
+    expect(screen.getByRole('button', { name: 'Spool: Any spool' })).toBeInTheDocument()
+  })
+
+  it('picks an archived spool with Show archived', async () => {
+    const { user } = renderPage(page())
+    await ledger()
+    await user.click(screen.getByRole('button', { name: 'Spool: Any spool' }))
+    const dialog = await screen.findByRole('dialog')
+    await within(dialog).findByRole('radio', { name: /S-4\b/ })
+    expect(within(dialog).queryByRole('radio', { name: /S-19\b/ })).toBeNull()
+    await user.click(within(dialog).getByRole('switch', { name: 'Show archived' }))
+    await user.click(await within(dialog).findByRole('radio', { name: /S-19\b/ }))
+    await user.click(await within(dialog).findByRole('button', { name: "Show S-19's events" }))
+    await waitFor(() => expect(search()).toBe('?spool=19'))
+  })
+
+  it('says so when the number in the URL names no spool', async () => {
+    renderPage(page(), { route: '/filament/ledger?spool=9999' })
+    expect(await screen.findByText('No spool has the number 9999.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Spool: #9999' })).toBeInTheDocument()
+  })
+
+  it('has no form around the filters', async () => {
+    renderPage(<LedgerTab />)
+    await ledger()
+    expect(document.querySelector('form')).toBeNull()
+  })
+
+  it('returns focus to the Spool button after a pick and after Escape', async () => {
+    const { user } = renderPage(page())
+    await ledger()
+    const button = () => screen.getByRole('button', { name: /^Spool: / })
+    await user.click(button())
+    const dialog = await screen.findByRole('dialog')
+    await user.click(await within(dialog).findByRole('radio', { name: /S-4\b/ }))
+    await user.click(within(dialog).getByRole('button', { name: "Show S-4's events" }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(button()).toHaveFocus())
+    await user.click(button())
+    await screen.findByRole('dialog')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await waitFor(() => expect(button()).toHaveFocus())
+  })
+
+  it('names the spool by its number while the spools load, then by its code', async () => {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    server.use(
+      http.get('/api/v1/filament/spools', async () => {
+        await held
+      }),
+    )
+    renderPage(page(), { route: '/filament/ledger?spool=19' })
+    expect(await screen.findByRole('button', { name: 'Spool: #19' })).toBeInTheDocument()
+    release()
+    expect(await screen.findByRole('button', { name: /Spool: S-19/ })).toBeInTheDocument()
   })
 })

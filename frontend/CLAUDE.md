@@ -320,8 +320,9 @@ same way, `vite.config.ts`).
   `awaited_since`). A run that waits because a chosen tray lost its planned colour names no
   SB spool (#8841): the same hook reads `GET /filament/awaited-trays`, and each slot is a
   `spool-wait` item with `tray` in place of `spool` (`spoolWaitTitle`, `awaitedTrayTitle`:
-  the material and colour, the AMS side and the printer), keyed by run and slot. A failed
-  or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
+  the material and colour, the AMS side and the printer), keyed by run and slot, from its own
+  source `awaited-trays` (#8995): each source is known once its own read answered, so a failed
+  spools read holds up no tray toast. A failed or 404 read of the trays lists none. Mocks: `mocks/features/filament/index.ts`
   `setMockAwaitedSpools`, `setMockAwaitedTrays`.
   A queued run's place (#8908): `QueuedPanel` shows the progress's `lan_run.queue_place`,
   counted at each read, and only before the first progress read the run's
@@ -339,7 +340,7 @@ same way, `vite.config.ts`).
   phone app first, `identify/PhoneRow.tsx` "Tap on my phone" and "Scan on my phone", or "Pair a
   phone"; a typed code; the live camera where `window.BarcodeDetector` exists; "Attach a photo" on
   every device through `api/scan.ts`, which a 404 hides; and Web NFC where the browser has it.
-  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow` and `allowArchived` are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
+  Pick by hand, with search and the Material, Brand and Where filters, `FilterChips`, and row details, #8699; `pinned` suggestions, `narrow`, `allowArchived` and `multiple` (tick mode; the caller owns `selected`) are opt-in props; a code that names no thing becomes a "Pick by hand" search, `lib/scanSearch.ts` `searchesSpools`, #8372): nothing is preselected, the unloaded spool included. The box's spool or
   an empty box moves with `if_occupied: 'refuse'`, any other spool with `replace` and
   `expected_occupant_id` (the box's spool it showed; a replace without it is a 422 `expected_occupant_required`), each with `answers`; a 409 `box_full` reads
   the box again. `IdentifySpool` calls `onIdentified(null)` whenever no spool is named any more (a

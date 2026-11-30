@@ -9,12 +9,12 @@ import (
 	"go.temporal.io/sdk/worker"
 )
 
-// k1Names are the activities of K1 (plan Task 12), and purchasingNames K3's (#9006), by
-// name.
+// k1Names are the activities of K1 (plan Task 12) and receive.service_term's (K3 plan
+// Task 1), and purchasingNames K3's (#9006), by name.
 var k1Names = []string{
 	"inventory.KindCreate", "inventory.KindUpdate", "inventory.KindArchive", "inventory.KindRestore",
 	"inventory.ItemCreate", "inventory.ItemUpdate", "inventory.ItemArchive", "inventory.ItemRestore",
-	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.LotUpdate", "inventory.LotAdjust",
+	"inventory.ReceiveLot", "inventory.ReceiveUnits", "inventory.ReceiveTerm", "inventory.LotUpdate", "inventory.LotAdjust",
 	"inventory.Take", "inventory.Count", "inventory.UnitUpdate", "inventory.UnitStatus",
 	"inventory.GiveBack", "inventory.Recost", "inventory.Repoint",
 }

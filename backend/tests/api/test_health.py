@@ -179,7 +179,10 @@ async def test_the_data_dir_answer_is_reused_until_it_is_due(
     calls: list[int] = []
 
     def counted(path: object, mode: int) -> bool:
-        calls.append(mode)
+        # Only this check's own dir: a check thread another test left, or any other
+        # `os.access` in the process, must not count here.
+        if path == tmp_path:
+            calls.append(mode)
         return True
 
     monkeypatch.setattr(os, "access", counted)

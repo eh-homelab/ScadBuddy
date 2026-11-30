@@ -30,8 +30,8 @@ export function NeedsYouHarness({ children, openSession = null }: { children: Re
   // From whichever read has answered, as `AppShell` builds it.
   const items = useMemo(
     () =>
-      counts || grants || unknown || homes || awaited
-        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays)
+      counts || grants || unknown || homes || awaited || awaitedTrays
+        ? needsYouItems(counts?.waiting ?? [], grants, [], unknown?.trays, homes ?? [], awaited ?? [], awaitedTrays ?? [])
         : null,
     [counts, grants, unknown, homes, awaited, awaitedTrays],
   )

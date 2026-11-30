@@ -100,6 +100,18 @@ func ActorText(by json.RawMessage) string {
 	return "anonymous"
 }
 
+// ReceiveTerm is models.py TermInput: one instance of a term service (a warranty, a
+// plan) that starts at starts_at, at cost_minor in the shop currency (unknown when
+// absent). Covers names what it covers, each `kind:ref` (`unit:<id>`, `item:<id>`).
+// InvoiceLineID is the invoice line that bought it; only a confirm sets it.
+type ReceiveTerm struct {
+	StartsAt      time.Time `json:"starts_at"`
+	CostMinor     *Decimal  `json:"cost_minor,omitempty"`
+	Covers        []string  `json:"covers,omitempty"`
+	Name          string    `json:"name,omitempty"`
+	InvoiceLineID *string   `json:"invoice_line_id,omitempty"`
+}
+
 // UseInput is models.py UseInput, plus the order and order item an order's take names.
 type UseInput struct {
 	Qty         Decimal `json:"qty"`

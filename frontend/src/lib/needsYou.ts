@@ -190,7 +190,7 @@ function toastDetail(item: NeedsYouItem): string {
 export const NEEDS_YOU_TOAST_MS = 30_000
 
 /** Where an item is read from; each answers on its own, so the list is built from those that have. */
-export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited'
+export type NeedsYouSource = 'agent' | 'grants' | 'pairings' | 'filament' | 'homes' | 'awaited' | 'awaited-trays'
 
 export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
   item.kind === 'agent'
@@ -202,7 +202,9 @@ export const sourceOf = (item: NeedsYouItem): NeedsYouSource =>
         : item.kind === 'home-return'
           ? 'homes'
           : item.kind === 'spool-wait'
-            ? 'awaited'
+            ? item.tray
+              ? 'awaited-trays'
+              : 'awaited'
             : 'grants'
 
 /**
