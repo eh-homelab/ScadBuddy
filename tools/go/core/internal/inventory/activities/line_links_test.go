@@ -337,3 +337,51 @@ func TestARecordedPurchaseFollowsItsLinesEntry(t *testing.T) {
 		t.Fatalf("%v, want %s", got, want)
 	}
 }
+
+// An amend that re-spreads the shipping over the lines writes an expense line's consumer rows
+// again at its new cost.
+func TestARespreadRewritesAnExpenseLinesConsumers(t *testing.T) {
+	f := newFixture(t)
+	a := printer(f, "A")
+	line := expenseLine(f, "Hotend repair")
+	invoice := str(jsonRows(f, `SELECT jsonb_build_object('id', invoice_id::text) FROM invoice_lines WHERE id = $1::uuid`, line)[0]["id"])
+	setLinks(f, line, to("printer:"+a))
+	f.call("inventory.InvoiceAmend", 200, p("invoice_id", invoice), map[string]any{
+		"subtotal": "10", "tax": "0", "shipping": "10", "total": "20", "lines": []any{}, "respread": true})
+	if m := maintenance(f); m[a] != "Hotend repair 20.0000 invoice_line:"+line+" 2026-11-01" {
+		t.Fatalf("%v", m)
+	}
+}
+
+// A link change does not wait for a purchase record's foreign-key lock on its line (FOR KEY
+// SHARE): it locks the line FOR NO KEY UPDATE, so the two take no locks in opposite orders.
+func TestALinkChangeDoesNotWaitForTheLinesKeyShare(t *testing.T) {
+	f := newFixture(t)
+	a := printer(f, "A")
+	line := expenseLine(f, "Hotend repair")
+	ctx := context.Background()
+	holder, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM invoice_lines WHERE id = $1::uuid FOR KEY SHARE`, line); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		answer, err := f.try("inventory.LineLinkSet", p("line_id", line), map[string]any{"links": []any{to("printer:" + a)}})
+		if err == nil && answer.Status != 200 {
+			err = fmt.Errorf("%d %s", answer.Status, answer.Body)
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the link change waited for the line's key share")
+	}
+}
