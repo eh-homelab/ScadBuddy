@@ -27,6 +27,7 @@ Each is also on eh-homelab/ScadBuddy#8704.
 - In tick mode (`multiple`), the switch offers List and Tiles only. Palette is for a single pick.
 - A caller's `pinned` suggestions keep their own look in every style.
 - A failed settings read or write never blocks a pick: the picker falls back to List and says nothing.
+- Settings must show the choice: `RememberedChoices` (`GET`/`DELETE /settings/remembered`) carries `spool_picker`, and the Remembered choices panel lists it (kind "Spool picker", subject "Every spool picker", value like "Tiles, scan") with its own forget (`PUT /settings {spool_picker: null}`). The backend field is in Task 1; the panel row is in Task 4 (Task 1 review, 2026-11-29).
 
 ## Global Constraints
 
@@ -95,6 +96,7 @@ Each is also on eh-homelab/ScadBuddy#8704.
 - Modify: `frontend/src/components/filament/IdentifySpool.tsx` (`IdentifySpool`: the way radios)
 - Test: `IdentifySpool.test.tsx`, and the callers' tests that assert the first way shown
 
+- [ ] Settings → Remembered choices (`frontend/src/pages/settings/RememberedChoicesPanel.tsx`, the settings mock): a `spool_picker` row with its own forget; "Forget all" shows when it is the only remembered choice. Test it in the panel's test file.
 - [ ] Tests: with `way: "scan"` remembered, the picker opens on the scan way; choosing "Pick by hand" stores `pick`; "Remember" off stops the writes and clears the row; a caller's `pinned` suggestions stay on top whatever the way.
 - [ ] Implement. Run the changed files; eslint; typecheck. Commit.
 
