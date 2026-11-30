@@ -413,3 +413,37 @@ async def test_the_keeper_steps_again_at_the_lead_deadline() -> None:
     now[0] = 116.0
     assert lease.next_wait(2.0) == 0.0
     await a.aclose()
+
+
+async def test_a_leader_survives_one_renew_that_hangs_to_its_timeout() -> None:
+    # #9142: held at 100, the renew sent at 105 times out at 110. A retry one tick later
+    # (115) would have no time left; the leader asks again after RENEW_RETRY instead.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(
+        api.client(),
+        a,
+        "relay-a",
+        "10.0.0.1",
+        lead_for=15.0,
+        call_seconds=5.0,
+        renew_retry=1.0,
+        clock=lambda: now[0],
+    )
+    await lease.step()
+    assert lease.next_wait(5.0) == 5.0
+    now[0] = 105.0
+    api.lease_failures = 1
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    now[0] = 110.0
+    assert a.leading()
+    assert lease.next_wait(5.0) == 1.0
+    now[0] = 111.0
+    await lease.step()
+    assert a.leading() and P1 in mtx.paths
+    # Answered again: back to the tick.
+    assert lease.next_wait(5.0) == 5.0
+    await a.aclose()
