@@ -222,7 +222,14 @@ func TestAnOfferUpdateRestoresInTheSameWrite(t *testing.T) {
 	}
 	f.call("inventory.OfferUpdate", 200, p("offer_id", id(made)), map[string]any{"archived": true})
 	f.call("inventory.SupplierUpdate", 200, p("supplier_id", sid), map[string]any{"archived": true})
+	before := f.read("/offers/"+id(made), 200)
 	f.refused("inventory.OfferUpdate", 409, "supplier_archived", p("offer_id", id(made)), map[string]any{"note": "n", "archived": false})
+	// The field change goes with the refused restore: nothing of the call is written.
+	f.refused("inventory.OfferUpdate", 409, "supplier_archived", p("offer_id", id(made)), map[string]any{"sku": "B-3", "archived": false})
+	after := f.read("/offers/"+id(made), 200)
+	if after["sku"] != "B-2" || after["archived_at"] == nil || after["note"] != before["note"] {
+		t.Fatalf("a refused restore wrote its fields: before %v, after %v", before, after)
+	}
 }
 
 func TestThePriceSheetComparesNewestWithPrevious(t *testing.T) {
