@@ -25,7 +25,9 @@ var (
 	// ErrUnknownRotation says that a query's After names no rotation.
 	ErrUnknownRotation = errors.New("no rotation has that id")
 
-	uuidText    = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	uuidText = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	// machineText is core's fleet.MachinePattern. Core's TestFleetchatMachinePatternIsCores
+	// reads this line from this file, so keep it here, as a raw-string literal.
 	machineText = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 

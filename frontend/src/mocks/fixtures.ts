@@ -1289,6 +1289,8 @@ export const settings: Settings = {
   service_credential_retention_days: null,
   // #8612 — fleetd's session-file uploads; stored only, off by default.
   fleet_session_files_upload: false,
+  // #9063 — fleetd's login capture; stored only, off by default.
+  fleet_capture_logins: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

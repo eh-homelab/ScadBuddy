@@ -428,6 +428,14 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " from tool output. Off, the API refuses every upload at once. The fleet service"
             " reads this when it starts.",
         ),
+        "fleet_capture_logins": SettingDoc(
+            "Capture machines' Claude logins",
+            "On, a machine's fleet service adds a Claude login it finds in a config dir, and"
+            " that is not in the fleet's logins yet, as a fleet login. It is named from the"
+            " account and the machine, and only that machine uses it. Off, the API refuses"
+            " every capture at once. Delete a captured login as any fleet login. The fleet"
+            " service reads this when it starts.",
+        ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",

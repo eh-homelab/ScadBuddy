@@ -30,7 +30,7 @@ public sealed class DeviceLink
 	// RFC 6455 close code realtime.SignedOut: the pairing ended (revoked, or its token expired).
 	const int SignedOut = 4401;
 
-	static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
+	static readonly HttpClient Http = NewClient(TimeSpan.FromSeconds(30));
 
 	readonly object gate = new();
 	Pairing? pairing;
@@ -244,7 +244,7 @@ public sealed class DeviceLink
 				// answer tasks. Then the list is read, so a task opened while the socket was down
 				// is not missed, and none notifies twice (TaskInbox).
 				await SendText(ws, DeviceProtocol.SubscribeTasks, stop);
-				_ = TaskInbox.Instance.Reload();
+				ReloadTasks("connect");
 				await Listen(ws, p, catchUp, stop);
 				if (ws.CloseStatus is (WebSocketCloseStatus)SignedOut)
 				{
@@ -258,7 +258,10 @@ public sealed class DeviceLink
 				Ended(p, null);
 				return;
 			}
-			catch (Exception) { }
+			catch (Exception error)
+			{
+				Android.Util.Log.Info(TaskInbox.LogTag, $"socket ended error={error.GetType().Name}");
+			}
 			finally
 			{
 				if (ws.State == WebSocketState.Open)
@@ -284,7 +287,7 @@ public sealed class DeviceLink
 			{
 				tasksRead = DateTime.UtcNow;
 				await SendText(ws, DeviceProtocol.SubscribeTasks, stop);
-				_ = TaskInbox.Instance.Reload();
+				ReloadTasks("tick");
 			}
 			var got = await ws.ReceiveAsync(buffer, stop);
 			if (got.MessageType == WebSocketMessageType.Close) return;
@@ -314,7 +317,7 @@ public sealed class DeviceLink
 				case ResyncFrame:
 					// Events were lost: the calls and the task list are read again.
 					CatchUp(p, catchUp, stop);
-					_ = TaskInbox.Instance.Reload();
+					ReloadTasks("resync");
 					break;
 			}
 		}
@@ -468,12 +471,29 @@ public sealed class DeviceLink
 		catch (Exception) { return false; }
 	}
 
+	/// <summary>
+	/// Starts a reload of the task list and does not wait for it. A throw before the reload's own
+	/// task exists (its type's initialiser) is logged, not lost in the discarded task (#9077).
+	/// </summary>
+	static void ReloadTasks(string why)
+	{
+		try { _ = TaskInbox.Instance.Reload(why); }
+		catch (Exception error)
+		{
+			Android.Util.Log.Warn(TaskInbox.LogTag, $"reload trigger={why} outcome=not_started error={error.GetType().Name}");
+		}
+	}
+
 	internal static HttpRequestMessage Request(Pairing p, HttpMethod method, string path)
 	{
 		var request = new HttpRequestMessage(method, new Uri(new Uri(p.Origin), path));
 		request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", p.Token);
+		request.Options.Set(Traced.Route, DeviceProtocol.RouteOf(path));
 		return request;
 	}
+
+	/// <summary>An HttpClient whose every request is a client span (<see cref="Traced"/>).</summary>
+	internal static HttpClient NewClient(TimeSpan timeout) => new(new Traced()) { Timeout = timeout };
 
 	internal static HttpClient Client => Http;
 
@@ -515,7 +535,7 @@ public sealed class DeviceCall
 	readonly Channel<JsonObject> events = Channel.CreateUnbounded<JsonObject>(new UnboundedChannelOptions { SingleReader = true });
 	readonly Task pump;
 	readonly CancellationTokenSource cancel;
-	static readonly HttpClient Uploads = new() { Timeout = Timeout.InfiniteTimeSpan };
+	static readonly HttpClient Uploads = DeviceLink.NewClient(Timeout.InfiniteTimeSpan);
 	readonly CancellationTokenSource ended = new();
 
 	internal DeviceCall(DeviceLink link, Pairing pairing, CallRequest call, CancellationToken token)
@@ -618,4 +638,41 @@ public sealed class DeviceCall
 public sealed class UploadFailed(int status) : Exception($"upload_failed: ScadBuddy answered {status}")
 {
 	public int Status { get; } = status;
+}
+
+/// <summary>
+/// A device request as a client span (#9077): <c>http.request.method</c>, <c>http.route</c> (the
+/// template, <see cref="DeviceProtocol.RouteOf"/>), the status or the error's type, and a
+/// <c>traceparent</c>, so core's server span joins it. No token, query or body is recorded.
+/// </summary>
+sealed class Traced() : DelegatingHandler(new HttpClientHandler())
+{
+	public static readonly HttpRequestOptionsKey<string> Route = new("scadbuddy.route");
+
+	protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+	{
+		var route = request.Options.TryGetValue(Route, out var r) ? r : "other";
+		using var span = Telemetry.Source.StartActivity($"{request.Method.Method} {route}", System.Diagnostics.ActivityKind.Client);
+		if (span is not null)
+		{
+			span.SetTag("http.request.method", request.Method.Method);
+			span.SetTag("http.route", route);
+			span.SetTag("server.address", request.RequestUri?.Host);
+			request.Headers.Remove("traceparent");
+			request.Headers.TryAddWithoutValidation("traceparent", $"00-{span.TraceId.ToHexString()}-{span.SpanId.ToHexString()}-{(span.Recorded ? "01" : "00")}");
+		}
+		try
+		{
+			var answer = await base.SendAsync(request, token);
+			span?.SetTag("http.response.status_code", (int)answer.StatusCode);
+			if ((int)answer.StatusCode >= 400) span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error);
+			return answer;
+		}
+		catch (Exception error)
+		{
+			span?.SetTag("error.type", error.GetType().FullName);
+			span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error);
+			throw;
+		}
+	}
 }

@@ -482,4 +482,15 @@ public class TaskFormTests
 		Assert.Null(TaskForm.PhotoRefusal("something_else"));
 		Assert.Null(TaskForm.PhotoRefusal(null));
 	}
+
+	// #9077: Pomerium's sign-in page (200, text/html) came back for the list on the SSO host, and the
+	// reload's log says why the list was not taken without naming a field or a value.
+	[Theory]
+	[InlineData("", "empty")]
+	[InlineData("<!DOCTYPE html>\n<html>", "not_json@0:0")]
+	[InlineData("[]", "not_object")]
+	[InlineData("""{"tasks":null}""", "no_tasks_array")]
+	[InlineData("""{"tasks":[]}""", "ok")]
+	public void TheListsShapeSaysWhyNoListWasTaken(string body, string shape) =>
+		Assert.Equal(shape, TaskForm.ListShape(body));
 }

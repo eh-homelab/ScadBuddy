@@ -93,6 +93,8 @@ export const HAND_LAID: Partial<Record<SectionId, readonly FieldName[]>> = {
     'service_credential_retention_days',
     // #8612 — whether fleetd uploads session files (stored only, off by default).
     'fleet_session_files_upload',
+    // #9063 — whether fleetd captures a machine's Claude login (stored only, off by default).
+    'fleet_capture_logins',
   ],
   // #959 — where the agent's `fetch_asset` (and `POST /models/{slug}/assets/fetch`) may fetch from.
   uploads: ['asset_fetch_domains'],
@@ -242,6 +244,7 @@ export function baseline(settings: Settings, name: FieldName): string {
   if (name === 'filament_preset_mirror') return settings.filament_preset_mirror === false ? 'false' : 'true'
   // #8612 — off until the settings say otherwise, as the backend's default.
   if (name === 'fleet_session_files_upload') return settings.fleet_session_files_upload === true ? 'true' : 'false'
+  if (name === 'fleet_capture_logins') return settings.fleet_capture_logins === true ? 'true' : 'false'
   // #7156 — on until the settings say otherwise, as the backend's default.
   if (name === 'filament_auto_add_unknown_rfid') return settings.filament_auto_add_unknown_rfid === false ? 'false' : 'true'
   if (name === 'flow_answerers') return answerersValue(settings.flow_answerers ?? [])
@@ -288,6 +291,7 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
     name === 'filament_preset_mirror' ||
     name === 'filament_auto_add_unknown_rfid' ||
     name === 'fleet_session_files_upload' ||
+    name === 'fleet_capture_logins' ||
     name === 'device_task_answers'
   )
     return raw === 'true'
