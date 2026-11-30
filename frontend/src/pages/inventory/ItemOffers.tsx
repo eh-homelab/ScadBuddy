@@ -1,13 +1,13 @@
 import { useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { ApiError } from '../../api/client'
-import { listSuppliers, type Supplier } from '../../api/filamentPurchasing'
-import { SafeLink } from '../../components/filament/purchasing/SafeLink'
-import type { ShopMoney } from '../../components/filament/purchasing/useMoney'
+import { listSuppliers, type Supplier } from '../../api/purchasing'
+import { SafeLink } from '../../components/inventory/purchasing/SafeLink'
+import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
 import { DataTable, type Column } from '../../components/records/DataTable'
 import { formatCost, parseDecimal } from '../../lib/decimal'
-import { filamentLinks } from '../../lib/filamentLinks'
-import { inventoryAnchors } from '../../lib/inventoryLinks'
+import { inventoryAnchors, inventoryPaths } from '../../lib/inventoryLinks'
+import { PricePanel } from '../../components/inventory/purchasing/PricePanel'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -28,8 +28,9 @@ function priceText(offer: Offer, money: ShopMoney): string {
 }
 
 /**
- * #7067 — an item's supplier offers: the supplier's SKU, pack and link (opened in a new tab),
- * the newest pack price and "Add price". Nothing here reaches Bambuddy (D16). `named` is the
+ * #7067, #9006 K3 — an item's supplier offers: the supplier's SKU, pack and link (opened in a
+ * new tab), the newest pack price and "Add price", then each offer's price history
+ * (`PricePanel`: per pack and per unit, with a sparkline). Nothing here reaches Bambuddy (D16). `named` is the
  * offer an address names by anchor (`inventoryPaths.offer`).
  */
 export function ItemOffers({ item, offers, money, named, onChanged }: { item: Item; offers: Offer[]; money: ShopMoney; named: string | null; onChanged: () => void }) {
@@ -53,7 +54,7 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
       header: 'Supplier',
       className: 'break-words',
       cell: (offer) => (
-        <Link to={filamentLinks.supplier(offer.supplier_id)} className="underline-offset-4 hover:underline">
+        <Link to={inventoryPaths.supplier(offer.supplier_id)} className="underline-offset-4 hover:underline">
           {offer.supplier_name}
         </Link>
       ),
@@ -122,6 +123,7 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
           {error}
         </p>
       )}
+      {offers.length > 0 && <PricePanel key={offers.map((offer) => offer.latest_price?.id ?? offer.id).join()} itemId={item.id} filament={item.tracking === 'filament'} currency={money.currency} exponent={money.exponent} canAddOffer={false} />}
     </section>
   )
 }
@@ -240,8 +242,8 @@ function AddOfferForm({ item, onDone, onCancel }: { item: Item; onDone: () => vo
       )}
       <p className="text-muted-foreground">
         Suppliers are kept on{' '}
-        <Link to={filamentLinks.suppliers} className="underline underline-offset-4">
-          Filament → Suppliers
+        <Link to={inventoryPaths.suppliers} className="underline underline-offset-4">
+          Purchasing → Suppliers
         </Link>
         .
       </p>

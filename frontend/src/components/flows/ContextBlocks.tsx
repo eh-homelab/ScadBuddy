@@ -18,8 +18,8 @@ const PAGES: Record<string, (ref: string) => string> = {
   spool: (ref) => `/filament/spools/${encodeURIComponent(ref)}`,
   location: (ref) => `/filament/locations/${encodeURIComponent(ref)}`,
   spool_type: (ref) => `/filament/types/${encodeURIComponent(ref)}`,
-  supplier: (ref) => `/filament/suppliers/${encodeURIComponent(ref)}`,
-  invoice: (ref) => `/filament/invoices/${encodeURIComponent(ref)}`,
+  supplier: (ref) => `/inventory/suppliers/${encodeURIComponent(ref)}`,
+  invoice: (ref) => `/inventory/invoices/${encodeURIComponent(ref)}`,
   model: (ref) => `/m/${encodeURIComponent(ref)}`,
 }
 

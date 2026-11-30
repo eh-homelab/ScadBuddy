@@ -6,7 +6,7 @@ import { addSpoolEvent, archiveSpool, createTagBackup, getSpool, getType, listSp
 import { SPOOL_ADVANCED_KEY } from '../../components/filament/SpoolSections'
 import { seedHomeReturn } from '../../mocks/features/filament'
 import { H2C, L, spoolId, T, TAG } from '../../mocks/features/filament/seed'
-import { INVOICE, LINE, SUPPLIER } from '../../mocks/features/filamentPurchasingSeed'
+import { INVOICE, LINE, SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { ORDER_CLOSED } from '../../mocks/features/orders/state'
 import { mockSettings, setMockSettings } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
@@ -741,9 +741,9 @@ describe('the spool page', () => {
     open(1)
     await heading(1)
     const link = await screen.findByRole('link', { name: 'Invoice US-441907' })
-    expect(link).toHaveAttribute('href', `/filament/invoices/${INVOICE.CONFIRMED_A}#line-${LINE.CONFIRMED_A1}`)
+    expect(link).toHaveAttribute('href', `/inventory/invoices/${INVOICE.CONFIRMED_A}#line-${LINE.CONFIRMED_A1}`)
     expect(link.parentElement).toHaveTextContent(/from Bambu Lab \(line 1/)
-    expect(within(link.parentElement!).getByRole('link', { name: 'Bambu Lab' })).toHaveAttribute('href', `/filament/suppliers/${SUPPLIER.BAMBU}`)
+    expect(within(link.parentElement!).getByRole('link', { name: 'Bambu Lab' })).toHaveAttribute('href', `/inventory/suppliers/${SUPPLIER.BAMBU}`)
     const purchasing = screen.getByText('Purchasing').parentElement!
     expect(purchasing).toHaveTextContent('Bambu Lab')
     expect(purchasing).toHaveTextContent('A00-W1')

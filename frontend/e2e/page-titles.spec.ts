@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import { L, spoolId, T } from '../src/mocks/features/filament/seed'
-import { INVOICE, SUPPLIER } from '../src/mocks/features/filamentPurchasingSeed'
+import { INVOICE, SUPPLIER } from '../src/mocks/features/purchasingSeed'
 import { INVENTORY } from '../src/mocks/features/inventorySeed'
 
 // #2454 review — every routed page names its tab from its <h1> (usePageTitle). A page
@@ -56,8 +56,7 @@ const PAGES = [
   // A seeded preset's page (#7204): its tab is the preset's name.
   '/filament/presets/3',
   '/filament/tags',
-  // Purchasing (#6266): a seeded supplier and a seeded invoice, from
-  // src/mocks/features/filamentPurchasingSeed.ts.
+  // Purchasing's old addresses (#6266) redirect to the pages for every item (#9006 K3), listed below.
   '/filament/suppliers',
   `/filament/suppliers/${SUPPLIER.BAMBU}`,
   '/filament/invoices',
@@ -90,6 +89,14 @@ const PAGES = [
   `/inventory/units/${INVENTORY.NOZZLE_UNIT}`,
   // A lot opens its item's page, which names the tab.
   `/inventory/lots/${INVENTORY.HOOK_LOT}`,
+  // Purchasing for every item (#9006 K3): a seeded supplier and a seeded invoice, from
+  // src/mocks/features/purchasingSeed.ts.
+  '/inventory/suppliers',
+  `/inventory/suppliers/${SUPPLIER.BAMBU}`,
+  '/inventory/invoices',
+  `/inventory/invoices/${INVOICE.CONFIRMED_A}`,
+  '/inventory/shopping-list',
+  '/inventory/metrics/purchasing',
   // The component gallery (#3653): in the mocked build only, which this spec runs on.
   '/ui-gallery',
 ]

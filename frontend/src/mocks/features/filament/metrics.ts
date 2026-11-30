@@ -2,9 +2,8 @@ import { HttpResponse, http } from 'msw'
 import type { components } from '../../../api/schema'
 import type { FilamentSpool } from '../../../api/types'
 import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, toScaled } from '../../../lib/decimal'
-// Cycles (`handlers.ts` loads every feature; the purchasing mock imports the Filament one): only inside functions.
+// Cycles (`handlers.ts` loads every feature): only inside functions.
 import { mockSettings } from '../../handlers'
-import { purchasingMetrics } from '../filamentPurchasing'
 import { burnOf, emptyOn, MAX_FORECAST_DAYS, metricsInput, nonPrintWaste, type MockPlate } from './index'
 
 type S = components['schemas']
@@ -14,8 +13,7 @@ type WasteDimension = S['WasteRow']['dimension']
 type Input = ReturnType<typeof metricsInput>
 
 /**
- * #6269 — `GET /filament/forecast`, `GET /filament/metrics` and `GET /filament/metrics/purchasing`
- * (and #7152's `GET /filament/metrics/material-numbers` and `GET /filament/cost-per-kg`)
+ * #6269 — `GET /filament/forecast` and `GET /filament/metrics` (and #7152's `GET /filament/metrics/material-numbers` and `GET /filament/cost-per-kg`)
  * (`backend/scadbuddy/api/filament.py`) over the Filament and purchasing mocks' state, by
  * `filament/metrics_store.py`'s rules: the plates are `index.ts`'s one plate rule
  * (`metrics.plates`), a type's or a group's burn is the burn of the union of its spools'
@@ -347,10 +345,5 @@ export const handlers = [
   http.get(`${BASE}/cost-per-kg`, ({ request }) => {
     const found = costPerKg(new URL(request.url))
     return found instanceof Response ? found : HttpResponse.json(found)
-  }),
-  http.get(`${BASE}/metrics/purchasing`, ({ request }) => {
-    const found = range(new URL(request.url), 365)
-    if (found instanceof Response) return found
-    return HttpResponse.json(purchasingMetrics(...found))
   }),
 ]

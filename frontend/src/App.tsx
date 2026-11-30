@@ -7,6 +7,7 @@ import { lazyRetry } from './lib/lazyRetry'
 import { ActivityPage } from './pages/ActivityPage'
 import { CataloguePage } from './pages/CataloguePage'
 import { FILAMENT_HOME } from './pages/filament/tabs'
+import { MovedPurchasing, MovedPurchasingTab } from './pages/inventory/purchasing/moved'
 
 // #2356 — every page but the catalogue is its own chunk, so the shell's entry chunk
 // carries no page's dependencies: three.js only loads with a page that draws in 3D.
@@ -28,8 +29,9 @@ const LabelsPage = lazyRetry(async () => ({ default: (await import('./pages/fila
 const SwapPage = lazyRetry(async () => ({ default: (await import('./pages/filament/SwapPage')).SwapPage }))
 const ScanPage = lazyRetry(async () => ({ default: (await import('./pages/filament/ScanPage')).ScanPage }))
 const DevicesPage = lazyRetry(async () => ({ default: (await import('./pages/DevicesPage')).DevicesPage }))
-const SupplierPage = lazyRetry(async () => ({ default: (await import('./pages/filament/SupplierPage')).SupplierPage }))
-const InvoicePage = lazyRetry(async () => ({ default: (await import('./pages/filament/InvoicePage')).InvoicePage }))
+const SupplierPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/purchasing/SupplierPage')).SupplierPage }))
+const InvoicePage = lazyRetry(async () => ({ default: (await import('./pages/inventory/purchasing/InvoicePage')).InvoicePage }))
+const PurchasingPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/purchasing/PurchasingPage')).PurchasingPage }))
 const FilamentPage = lazyRetry(async () => ({ default: (await import('./pages/filament/FilamentPage')).FilamentPage }))
 const InventoryPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/InventoryPage')).InventoryPage }))
 const ItemPage = lazyRetry(async () => ({ default: (await import('./pages/inventory/ItemPage')).ItemPage }))
@@ -140,23 +142,30 @@ export function App() {
         <Route path="filament/locations/:id" element={<LocationPage />} />
         <Route path="filament/types/:id" element={<TypePage />} />
         <Route path="filament/presets/:id" element={<PresetPage />} />
-        <Route path="filament/suppliers/:id" element={<SupplierPage />} />
-        <Route path="filament/invoices/:id" element={<InvoicePage />} />
+        {/* #9006 K3 — the purchasing pages moved to the Inventory area; the old paths keep their id, query and hash. */}
+        <Route path="filament/suppliers/:id" element={<MovedPurchasing to={inventoryPaths.supplier} />} />
+        <Route path="filament/invoices/:id" element={<MovedPurchasing to={inventoryPaths.invoice} />} />
+        <Route path="filament/suppliers" element={<MovedPurchasingTab to={inventoryPaths.suppliers} />} />
+        <Route path="filament/invoices" element={<MovedPurchasingTab to={inventoryPaths.invoices} />} />
+        <Route path="filament/shopping-list" element={<MovedPurchasingTab to={inventoryPaths.shoppingList} />} />
         {/* One literal path per available tab (`pages/filament/tabs.ts`): e2e/page-titles.spec.ts reads these. */}
         <Route path="filament/spools" element={<FilamentPage tab="spools" />} />
         <Route path="filament/types" element={<FilamentPage tab="types" />} />
         <Route path="filament/presets" element={<FilamentPage tab="presets" />} />
         <Route path="filament/tags" element={<FilamentPage tab="tags" />} />
-        <Route path="filament/suppliers" element={<FilamentPage tab="suppliers" />} />
-        <Route path="filament/invoices" element={<FilamentPage tab="invoices" />} />
         <Route path="filament/locations" element={<FilamentPage tab="locations" />} />
         <Route path="filament/catalog" element={<FilamentPage tab="catalog" />} />
         <Route path="filament/metrics" element={<FilamentPage tab="metrics" />} />
-        <Route path="filament/shopping-list" element={<FilamentPage tab="shopping-list" />} />
         <Route path="filament/ledger" element={<FilamentPage tab="ledger" />} />
         {/* #7067 — the Inventory area; a lot opens its item's page at the lot's row. */}
         <Route path="inventory" element={<InventoryPage />} />
         <Route path="inventory/kinds" element={<KindsPage />} />
+        <Route path="inventory/invoices" element={<PurchasingPage tab="invoices" />} />
+        <Route path="inventory/invoices/:id" element={<InvoicePage />} />
+        <Route path="inventory/suppliers" element={<PurchasingPage tab="suppliers" />} />
+        <Route path="inventory/suppliers/:id" element={<SupplierPage />} />
+        <Route path="inventory/shopping-list" element={<PurchasingPage tab="shopping-list" />} />
+        <Route path="inventory/metrics/purchasing" element={<PurchasingPage tab="metrics" />} />
         <Route path="inventory/items/:id" element={<ItemPage />} />
         <Route path="inventory/units/:id" element={<UnitPage />} />
         <Route path="inventory/lots/:id" element={<LotPage />} />

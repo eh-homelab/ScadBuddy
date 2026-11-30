@@ -9,7 +9,7 @@ import { definedKeys, fieldErrorsOf, propertiesPatch, sentValues, type FieldErro
 import { IncompleteMark } from '../../components/entities/IncompleteMark'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { PropertiesPanel } from '../../components/entities/PropertiesPanel'
-import { useMoney } from '../../components/filament/purchasing/useMoney'
+import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { inventoryPaths } from '../../lib/inventoryLinks'
 import { useAsync } from '../../lib/useAsync'

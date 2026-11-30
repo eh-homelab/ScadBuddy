@@ -108,11 +108,13 @@ export const inventoryApi = {
   restoreItem: (id: string, o?: WriteOptions) => write<Item>(`${BASE}/items/${seg(id)}/restore`, post, o),
 
   itemOffers: (itemId: string) => request<{ offers: Offer[] }>(`${BASE}/items/${seg(itemId)}/offers`).then((body) => body.offers),
-  supplierOffers: (supplierId: string) => request<{ offers: Offer[] }>(`${BASE}/suppliers/${seg(supplierId)}/offers`).then((body) => body.offers),
+  supplierOffers: (supplierId: string, archived = false) => request<{ offers: Offer[] }>(`${BASE}/suppliers/${seg(supplierId)}/offers${query({ archived })}`).then((body) => body.offers),
   createOffer: (body: OfferInput) => request<Offer>(`${BASE}/offers`, json('POST', body)),
   archiveOffer: (id: string) => request<Offer>(`${BASE}/offers/${seg(id)}/archive`, { method: 'POST' }),
   /** A pack price, `manual`; the shop's currency and today when absent. */
   addPrice: (offerId: string, body: PriceInput) => request<OfferPricePoint>(`${BASE}/offers/${seg(offerId)}/prices`, json('POST', body)),
+  /** An offer's price points, newest first. */
+  prices: (offerId: string) => request<{ prices: OfferPricePoint[] }>(`${BASE}/offers/${seg(offerId)}/prices`).then((body) => body.prices),
 
   lots: (itemId: string) => request<{ lots: Lot[] }>(`${BASE}/items/${seg(itemId)}/lots`).then((body) => body.lots),
   lot: (id: string) => request<Lot>(`${BASE}/lots/${seg(id)}`),

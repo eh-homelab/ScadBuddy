@@ -68,11 +68,11 @@ describe('filament ui paths (#6869)', () => {
       names: { location: 'Dry box' },
       invoice: {
         invoice_id: INVOICE,
-        invoice_ui_path: `/filament/invoices/${INVOICE}`,
+        invoice_ui_path: `/inventory/invoices/${INVOICE}`,
         line_id: LINE,
         supplier_id: SUPPLIER,
-        supplier_ui_path: `/filament/suppliers/${SUPPLIER}`,
-        invoice_line_ui_path: `/filament/invoices/${INVOICE}#line-${LINE}`,
+        supplier_ui_path: `/inventory/suppliers/${SUPPLIER}`,
+        invoice_line_ui_path: `/inventory/invoices/${INVOICE}#line-${LINE}`,
       },
     })
   })
@@ -87,9 +87,9 @@ describe('filament ui paths (#6869)', () => {
       ui_path: string
       lines: Record<string, unknown>[]
     }
-    expect(invoice.ui_path).toBe(`/filament/invoices/${INVOICE}`)
+    expect(invoice.ui_path).toBe(`/inventory/invoices/${INVOICE}`)
     expect(invoice.lines[0]).toMatchObject({
-      ui_path: `/filament/invoices/${INVOICE}#line-${LINE}`,
+      ui_path: `/inventory/invoices/${INVOICE}#line-${LINE}`,
       spool_ui_paths: [`/filament/spools/${SPOOL}`],
     })
   })
@@ -122,7 +122,7 @@ describe('filament ui paths (#6869)', () => {
 
   it("anchors a price sheet's product on its supplier's page", () => {
     const [row] = withUiPaths([{ product: { id: PRODUCT, supplier_id: SUPPLIER, type_id: TYPE } }], 'price_sheet_row') as { product: Record<string, unknown> }[]
-    expect(row!.product.ui_path).toBe(`/filament/suppliers/${SUPPLIER}#product-${PRODUCT}`)
+    expect(row!.product.ui_path).toBe(`/inventory/suppliers/${SUPPLIER}#product-${PRODUCT}`)
   })
 
   it.each(vectors.filter((one) => one.kind === 'catalog'))('gives a $key row from filament_catalog_list the frontend\'s $path', async ({ key, path }) => {

@@ -30,4 +30,15 @@ describe('inventoryPaths (#7067)', () => {
     expect(inventoryAnchors.lot('l1')).toBe('lot-l1')
     expect(inventoryAnchors.offer('o1')).toBe('offer-o1')
   })
+
+  it('names the purchasing pages for every item (#9006 K3)', () => {
+    expect(inventoryPaths.invoices).toBe('/inventory/invoices')
+    expect(inventoryPaths.invoice('a b')).toBe('/inventory/invoices/a%20b')
+    expect(inventoryPaths.invoiceLine('i1', 'l1')).toBe('/inventory/invoices/i1#line-l1')
+    expect(inventoryPaths.suppliers).toBe('/inventory/suppliers')
+    expect(inventoryPaths.supplierOffer('s1', 'o1')).toBe('/inventory/suppliers/s1#product-o1')
+    expect(inventoryPaths.supplierInvoices('s1')).toBe('/inventory/invoices?supplier=s1')
+    expect(inventoryPaths.shoppingList).toBe('/inventory/shopping-list')
+    expect(inventoryPaths.purchasingMetrics).toBe('/inventory/metrics/purchasing')
+  })
 })

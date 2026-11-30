@@ -1,7 +1,7 @@
 import { HttpResponse, http } from 'msw'
 import type { components } from '../../../api/schema'
 import { mockSettings, problem } from '../../handlers'
-import { SUPPLIER } from '../filamentPurchasingSeed'
+import { SUPPLIER } from '../purchasingSeed'
 import { restoreFilamentSync } from '../settings'
 import { spoolId } from './seed'
 

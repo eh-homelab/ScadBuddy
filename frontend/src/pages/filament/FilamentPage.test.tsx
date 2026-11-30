@@ -33,7 +33,8 @@ describe('the Filament section', () => {
       'ledger',
     ])
     expect(FILAMENT_TABS.filter((tab) => !tab.available).map((tab) => tab.id)).toEqual([])
-    for (const tab of FILAMENT_TABS) expect(tab.path).toBe(`/filament/${tab.id}`)
+    const out = new Set(['suppliers', 'invoices', 'shopping-list'])
+    for (const tab of FILAMENT_TABS) expect(tab.path).toBe(out.has(tab.id) ? `/inventory/${tab.id}` : `/filament/${tab.id}`)
   })
 
   it('shows the eleven tabs in spec order, with "Invoices" and "Metrics"', () => {
@@ -46,12 +47,12 @@ describe('the Filament section', () => {
       '/filament/types',
       '/filament/presets',
       '/filament/tags',
-      '/filament/suppliers',
-      '/filament/invoices',
+      '/inventory/suppliers',
+      '/inventory/invoices',
       '/filament/locations',
       '/filament/catalog',
       '/filament/metrics',
-      '/filament/shopping-list',
+      '/inventory/shopping-list',
       '/filament/ledger',
     ])
     expect(within(tabs).getByRole('link', { name: 'Invoices' })).toBeInTheDocument()

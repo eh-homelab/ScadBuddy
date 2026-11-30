@@ -41,7 +41,7 @@ describe('ItemPage (#7067)', () => {
     const link = within(offers).getByRole('link', { name: /amazon\.com/ })
     expect(link).toHaveAttribute('target', '_blank')
     expect(link).toHaveAttribute('rel', 'noopener noreferrer')
-    expect(within(offers).getByRole('link', { name: 'Amazon' })).toHaveAttribute('href', expect.stringMatching(/^\/filament\/suppliers\//))
+    expect(within(offers).getByRole('link', { name: 'Amazon' })).toHaveAttribute('href', expect.stringMatching(/^\/inventory\/suppliers\//))
     expect(offers).toHaveTextContent('$5.99')
     expect(document.getElementById(`offer-${INVENTORY.HOOK_OFFER}`)).not.toBeNull()
   })
@@ -357,7 +357,7 @@ describe('ItemPage (#7067)', () => {
     await screen.findByRole('table', { name: 'Offers' })
     await user.click(screen.getByRole('button', { name: 'Add offer' }))
     const form = screen.getByRole('form', { name: 'Add offer' })
-    expect(within(form).getByRole('link', { name: 'Filament → Suppliers' })).toHaveAttribute('href', '/filament/suppliers')
+    expect(within(form).getByRole('link', { name: 'Purchasing → Suppliers' })).toHaveAttribute('href', '/inventory/suppliers')
     await choose(user, within(form).getByRole('combobox', { name: 'Supplier' }), 'Amazon')
     await user.type(within(form).getByLabelText('SKU'), 'B0HOOK500')
     const size = within(form).getByLabelText('Pack size')
@@ -370,7 +370,7 @@ describe('ItemPage (#7067)', () => {
   })
 
   it('says when the suppliers cannot be read for a new offer', async () => {
-    server.use(broken('get', '/filament/suppliers'))
+    server.use(broken('get', '/inventory/suppliers'))
     const { user } = render(INVENTORY.HOOK)
     await screen.findByRole('table', { name: 'Offers' })
     await user.click(screen.getByRole('button', { name: 'Add offer' }))

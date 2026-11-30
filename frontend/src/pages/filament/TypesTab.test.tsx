@@ -3,10 +3,10 @@ import { delay, http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { api } from '../../api/client'
 import { listCatalog, listTypes, upsertCatalog, upsertType, type SpoolTypeCreate } from '../../api/filament'
-import { listShopping } from '../../api/filamentPurchasing'
+import { listShopping } from '../../api/purchasing'
 import { server } from '../../mocks/server'
 import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
-import { SUPPLIER } from '../../mocks/features/filamentPurchasingSeed'
+import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { M, ST, T } from '../../mocks/features/filament/seed'
 import { FILAMENT_PETG } from '../../mocks/features/orders/state'
 import { renderPage } from '../../test/utils'
@@ -55,7 +55,7 @@ describe('the Types tab', () => {
   })
 
   it('keeps the prices of the sheets that loaded when one fails, and does not call the rest unpriced', async () => {
-    server.use(http.get(`/api/v1/filament/suppliers/${SUPPLIER.MICRO}/price-sheet`, () => HttpResponse.json({ detail: 'down' }, { status: 500 })))
+    server.use(http.get(`/api/v1/inventory/suppliers/${SUPPLIER.MICRO}/price-sheet`, () => HttpResponse.json({ detail: 'down' }, { status: 500 })))
     renderPage(<TypesTab />)
     const rows = typeRows(await types())
     const jade = rows.find((row) => row.dataset.type === T.JADE)!

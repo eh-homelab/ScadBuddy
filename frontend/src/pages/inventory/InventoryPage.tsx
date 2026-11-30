@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router'
 import { DefinedFields } from '../../components/entities/DefinedFields'
 import { fieldErrorsOf, isIncomplete, propertiesPatch, type FieldErrors, type Values } from '../../components/entities/definedProperties'
 import { IncompleteMark } from '../../components/entities/IncompleteMark'
-import { useMoney } from '../../components/filament/purchasing/useMoney'
+import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { PartRules } from '../../components/orders/PartRules'
 import { DataTable, type Column } from '../../components/records/DataTable'
 import { inventoryPaths, isPartKind } from '../../lib/inventoryLinks'
@@ -97,6 +97,9 @@ export function InventoryPage() {
             <p className="mt-0.5 text-[13px] text-muted-foreground">Parts, consumables, equipment and services: what you buy for the shop besides filament, and what is on the shelf.</p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button asChild variant="outline" size="sm">
+              <Link to={inventoryPaths.invoices}>Purchasing</Link>
+            </Button>
             <Button asChild variant="outline" size="sm">
               <Link to={inventoryPaths.kinds}>Kinds</Link>
             </Button>
