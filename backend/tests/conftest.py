@@ -683,6 +683,13 @@ for index, arg in enumerate(args):
 
 source = pathlib.Path(args[-1])
 text = source.read_text(encoding="utf-8", errors="replace") if source.is_file() else ""
+if "%%NOBOSL2%%" in text:
+    # The warning OpenSCAD prints for an include no pin covers, before the rest (#8638).
+    print(
+        "WARNING: Can't find include file 'BOSL2/std.scad'. in file model.scad, line 1",
+        file=sys.stderr,
+    )
+
 if "%%FAIL%%" in text:
     print("ERROR: Parser error: syntax error", file=sys.stderr)
     raise SystemExit(1)
