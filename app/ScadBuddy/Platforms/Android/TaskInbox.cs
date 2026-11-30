@@ -31,7 +31,9 @@ public sealed class TaskInbox
 	static readonly HttpClient Uploads = new() { Timeout = TimeSpan.FromMinutes(2) };
 
 	readonly object gate = new();
-	readonly SemaphoreSlim reading = new(1, 1);
+	// The list's reads and changes, one at a time; each bounded, so one that never ends (a
+	// request parked after the network went away) cannot stop every later read (#9077).
+	readonly TaskReadGate reading = new(TimeSpan.FromSeconds(60));
 	List<DeviceTask> open = [];
 	// The ids already announced: a task notifies once per process.
 	readonly HashSet<string> announced = [];
@@ -51,37 +53,43 @@ public sealed class TaskInbox
 	/// <summary>A task left the list (answered, cancelled, expired, or no longer this phone's).</summary>
 	public event Action<string>? Left;
 
-	/// <summary>Reads the list again. It answers false when the list could not be read (offline, a server error).</summary>
+	/// <summary>Reads the list again. It answers false when the list could not be read (offline, a server error, too slow).</summary>
 	public async Task<bool> Reload()
 	{
 		var p = await DeviceLink.Instance.PairingNow();
 		if (p is null) return false;
-		await reading.WaitAsync();
-		try
+		var read = false;
+		// Offline or too slow: the list stays as it was, and the next connect reads it again.
+		await reading.Run(async turn =>
 		{
 			using var request = DeviceLink.Request(p, HttpMethod.Get, Tasks);
-			using var answer = await DeviceLink.Client.SendAsync(request);
-			var body = await answer.Content.ReadAsStringAsync();
+			using var answer = await DeviceLink.Client.SendAsync(request, turn.Token);
+			var body = await answer.Content.ReadAsStringAsync(turn.Token);
 			if (answer.StatusCode == HttpStatusCode.Unauthorized)
 			{
 				DeviceLink.Instance.Ended(p, null);
-				return false;
+				return;
 			}
 			if (answer.StatusCode == HttpStatusCode.Forbidden && TaskForm.TasksOff(body))
 			{
-				Off = true;
-				Replace([]);
-				return true;
+				read = turn.Commit(() =>
+				{
+					Off = true;
+					Replace([]);
+				});
+				return;
 			}
 			// A ScadBuddy without the task routes yet: no tasks, nothing to notify.
 			if (answer.StatusCode == HttpStatusCode.NotFound)
 			{
-				Off = false;
-				Replace([]);
-				return true;
+				read = turn.Commit(() =>
+				{
+					Off = false;
+					Replace([]);
+				});
+				return;
 			}
-			if (!answer.IsSuccessStatusCode || TaskForm.ListOf(body) is not { } tasks) return false;
-			Off = false;
+			if (!answer.IsSuccessStatusCode || TaskForm.ListOf(body) is not { } tasks) return;
 			// The list has no context cards: a new task is read whole for its notification.
 			var fresh = new List<DeviceTask>();
 			foreach (var task in tasks.Where(t => t.State == "open"))
@@ -90,17 +98,15 @@ public sealed class TaskInbox
 				lock (gate) existing = open.Find(o => o.Id == task.Id);
 				// The list has no context_view: a known task keeps the cards it was read with.
 				if (existing is not null) fresh.Add(task with { ContextView = existing.ContextView });
-				else fresh.Add(await ReadOrNull(p, task.Id) ?? task);
+				else fresh.Add(await ReadOrNull(p, task.Id, turn.Token) ?? task);
 			}
-			Replace(fresh);
-			return true;
-		}
-		catch (Exception)
-		{
-			// Offline: the list stays as it was, and the next connect reads it again.
-			return false;
-		}
-		finally { reading.Release(); }
+			read = turn.Commit(() =>
+			{
+				Off = false;
+				Replace(fresh);
+			});
+		});
+		return read;
 	}
 
 	/// <summary>
@@ -108,45 +114,43 @@ public sealed class TaskInbox
 	/// for a running <see cref="Reload"/>, whose list was read before the change, so the reload
 	/// never drops a task the change just added (and its notification with it).
 	/// </summary>
-	public async Task OnChange(string id, string state)
-	{
-		await reading.WaitAsync();
-		try { await Change(id, state); }
-		finally { reading.Release(); }
-	}
+	public Task OnChange(string id, string state) => reading.Run(turn => Change(turn, id, state));
 
-	async Task Change(string id, string state)
+	async Task Change(TaskReadGate.Turn turn, string id, string state)
 	{
 		if (state != "open")
 		{
-			Remove(id);
+			turn.Commit(() => Remove(id));
 			return;
 		}
 		var p = await DeviceLink.Instance.PairingNow();
 		if (p is null) return;
 		DeviceTask? task;
-		try { task = await Read(p, id); }
+		try { task = await Read(p, id, turn.Token); }
 		catch (Exception) { return; }
 		// Not this phone's (another person's, another place) or gone meanwhile.
 		if (task is null || task.State != "open")
 		{
-			Remove(id);
+			turn.Commit(() => Remove(id));
 			return;
 		}
-		DeviceTask? arrived = null;
-		Off = false;
-		lock (gate)
+		turn.Commit(() =>
 		{
-			var at = open.FindIndex(o => o.Id == id);
-			if (at >= 0) open[at] = task;
-			else
+			DeviceTask? arrived = null;
+			Off = false;
+			lock (gate)
 			{
-				open.Add(task);
-				if (announced.Add(id)) arrived = task;
+				var at = open.FindIndex(o => o.Id == id);
+				if (at >= 0) open[at] = task;
+				else
+				{
+					open.Add(task);
+					if (announced.Add(id)) arrived = task;
+				}
 			}
-		}
-		Changed?.Invoke();
-		if (arrived is not null) Arrived?.Invoke(arrived);
+			Changed?.Invoke();
+			if (arrived is not null) Arrived?.Invoke(arrived);
+		});
 	}
 
 	/// <summary>
@@ -165,20 +169,20 @@ public sealed class TaskInbox
 	/// One task, or null when this phone does not follow it (404, 403). Any other failure (a
 	/// 5xx during a rollout, no network) throws, so a task still open is never taken as gone.
 	/// </summary>
-	async Task<DeviceTask?> Read(Pairing p, string id)
+	async Task<DeviceTask?> Read(Pairing p, string id, CancellationToken token = default)
 	{
 		using var request = DeviceLink.Request(p, HttpMethod.Get, $"{One}?id={Uri.EscapeDataString(id)}");
-		using var answer = await DeviceLink.Client.SendAsync(request);
+		using var answer = await DeviceLink.Client.SendAsync(request, token);
 		if (answer.StatusCode == HttpStatusCode.Unauthorized) DeviceLink.Instance.Ended(p, null);
 		if (answer.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Forbidden) return null;
 		answer.EnsureSuccessStatusCode();
-		return TaskForm.OneOf(await answer.Content.ReadAsStringAsync());
+		return TaskForm.OneOf(await answer.Content.ReadAsStringAsync(token));
 	}
 
 	// A new task's whole read for the list; on any failure the list's own entry stands in.
-	async Task<DeviceTask?> ReadOrNull(Pairing p, string id)
+	async Task<DeviceTask?> ReadOrNull(Pairing p, string id, CancellationToken token)
 	{
-		try { return await Read(p, id); }
+		try { return await Read(p, id, token); }
 		catch (Exception) { return null; }
 	}
 
@@ -202,9 +206,11 @@ public sealed class TaskInbox
 			if (status is 200 or 202 or 409 or 404)
 			{
 				// Under the reload's lock, so a reload read before the answer does not put it back.
-				await reading.WaitAsync();
-				try { Remove(id); }
-				finally { reading.Release(); }
+				await reading.Run(turn =>
+				{
+					turn.Commit(() => Remove(id));
+					return Task.CompletedTask;
+				});
 			}
 			if (status == 403 && TaskForm.TasksOff(await reply.Content.ReadAsStringAsync()))
 			{
