@@ -181,20 +181,25 @@ const generic: Tool[] = [
           throw new ToolError('a new offer needs `item_id`, `supplier_id` and `sku` in `fields`')
         }
         if (archived) throw new ToolError('archived needs an offer_id')
-        row = await ok(
+        const added = await wrote(
           backend.POST('/api/v1/inventory/offers', { body: { ...changes(fields), item_id, supplier_id, sku }, ...keyed(callKey, 'add') }),
           'add a supplier offer',
         )
-        return answer(row, 'offer')
+        return isStillRunning(added) ? json(added) : answer(added, 'offer')
       }
       if (fields.item_id !== undefined || fields.supplier_id !== undefined) {
         throw new ToolError("an offer's item and supplier do not change: archive it and add another")
       }
       const path = { params: { path: { offer_id } } }
       if (!empty(fields)) {
-        row = await ok(backend.PATCH('/api/v1/inventory/offers/{offer_id}', { ...path, body: changes(fields), ...keyed(callKey, 'edit') }), `edit offer ${offer_id}`)
+        row = await wrote(backend.PATCH('/api/v1/inventory/offers/{offer_id}', { ...path, body: changes(fields), ...keyed(callKey, 'edit') }), `edit offer ${offer_id}`)
+        // A 202: the edit still runs, so the archive waits for the model to read the offer again.
+        if (isStillRunning(row)) return json(row)
       } else if (!archived) throw new ToolError('nothing to change: give `fields` or `archived`')
-      if (archived) row = await ok(backend.POST('/api/v1/inventory/offers/{offer_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive offer ${offer_id}`)
+      if (archived) {
+        row = await wrote(backend.POST('/api/v1/inventory/offers/{offer_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive offer ${offer_id}`)
+        if (isStillRunning(row)) return json(row)
+      }
       return answer(row, 'offer')
     },
   }),
@@ -238,11 +243,13 @@ const generic: Tool[] = [
     source: SOURCE,
     routes: ['POST /api/v1/inventory/offers/{offer_id}/prices'],
     summarize: ({ offer_id, price, currency }) => `Add the pack price ${price}${currency ? ` ${currency}` : ''} to offer ${offer_id}`,
-    handler: async ({ offer_id, ...body }, { backend, callKey }) =>
-      answer(
-        await ok(backend.POST('/api/v1/inventory/offers/{offer_id}/prices', { params: { path: { offer_id } }, body, ...keyed(callKey, 'price') }), `add a price to offer ${offer_id}`),
-        'price',
-      ),
+    handler: async ({ offer_id, ...body }, { backend, callKey }) => {
+      const done = await wrote(
+        backend.POST('/api/v1/inventory/offers/{offer_id}/prices', { params: { path: { offer_id } }, body, ...keyed(callKey, 'price') }),
+        `add a price to offer ${offer_id}`,
+      )
+      return isStillRunning(done) ? json(done) : answer(done, 'price')
+    },
   }),
 
   defineTool({

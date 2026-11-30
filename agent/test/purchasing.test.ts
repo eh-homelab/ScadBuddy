@@ -186,6 +186,20 @@ describe('purchasing tools', () => {
     expect(calls).toBe(1)
   })
 
+  it('says an offer or price write that runs past 15 s still runs, and sends nothing after it', async () => {
+    const sent: string[] = []
+    const running = ({ request }: { request: Request }) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`)
+      return HttpResponse.json({ id: 'op-2', status: 'running' }, { status: 202 })
+    }
+    server.use(http.post(`${INV}/offers/${OFFER}/prices`, running), http.patch(`${INV}/offers/${OFFER}`, running), http.post(`${INV}/offers/${OFFER}/archive`, running))
+    const price = firstText(await run(tool('price_add'), { offer_id: OFFER, price: '19.99' }, ctx('session-1:price'))) as Record<string, unknown>
+    expect(price).toMatchObject({ still_running: true, operation_id: 'op-2' })
+    const offer = firstText(await run(tool('offer_upsert'), { offer_id: OFFER, fields: { note: 'x' }, archived: true }, ctx('session-1:offer'))) as Record<string, unknown>
+    expect(offer).toMatchObject({ still_running: true, operation_id: 'op-2' })
+    expect(sent).toEqual([`POST /api/v1/inventory/offers/${OFFER}/prices`, `PATCH /api/v1/inventory/offers/${OFFER}`])
+  })
+
   it('never lets the model set the import link (#6267)', async () => {
     const seen = record()
     await expect(tool('invoice_upsert').execute({ invoice_id: INVOICE, fields: { import_run_id: 'x' } }, ctx())).rejects.toThrow('import_run_id')
