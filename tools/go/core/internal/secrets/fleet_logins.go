@@ -1202,8 +1202,11 @@ func orNone(s *string) string {
 	return *s
 }
 
-// putRotation writes a rotation's check whole: each told session's result, and verified_at
-// (null clears it). Only the rotation's machine's owner writes it.
+// putRotation writes a rotation's check: each told session's result, and verified_at (null
+// clears it). Only the rotation's machine's owner writes it. A PUT never undoes a told session,
+// so continue tells each session once: a stored at is kept when the body sends none, a stored
+// result past pending is kept when the body sends pending, and a stored session with an at
+// that the body leaves out is kept.
 func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -1230,15 +1233,15 @@ func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
-	encoded, err := json.Marshal(sessions)
-	if err != nil {
-		return nil, err
-	}
 	ctx := r.Context()
 	var out rotation
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		var machine string
-		err := tx.QueryRow(ctx, `SELECT machine_id FROM fleet_rotations WHERE id = $1 FOR UPDATE`, id).Scan(&machine)
+		var (
+			machine string
+			raw     []byte
+		)
+		err := tx.QueryRow(ctx, `SELECT machine_id, sessions FROM fleet_rotations WHERE id = $1 FOR UPDATE`,
+			id).Scan(&machine, &raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound, "no rotation has that id", "unknown-rotation")
 		}
@@ -1246,6 +1249,36 @@ func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		if err := fleet.OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		var stored []told
+		if len(raw) > 0 {
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				return err
+			}
+		}
+		named := map[string]bool{}
+		for i := range sessions {
+			named[sessions[i].SessionID] = true
+			for _, was := range stored {
+				if was.SessionID != sessions[i].SessionID || was.At == nil {
+					continue
+				}
+				if sessions[i].At == nil {
+					sessions[i].At = was.At
+				}
+				if sessions[i].Result == "pending" {
+					sessions[i].Result = was.Result
+				}
+			}
+		}
+		for _, was := range stored {
+			if was.At != nil && !named[was.SessionID] {
+				sessions = append(sessions, was)
+			}
+		}
+		encoded, err := json.Marshal(sessions)
+		if err != nil {
 			return err
 		}
 		out, err = scanRotation(tx.QueryRow(ctx, `UPDATE fleet_rotations SET sessions = $2::jsonb,

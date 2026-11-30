@@ -175,3 +175,46 @@ func (l *logins) inboxOf(session string) ([]map[string]any, bool) {
 }
 
 func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
+
+// A machine's PUT cannot undo a told session: core keeps a stored at and a stored result past
+// pending, and a dropped told session comes back, so a later continue tells no one again.
+func TestAPutCannotResetAToldSession(t *testing.T) {
+	l := newLogins(t)
+	to := l.add(loginOf(accountB, "to-BBBB"))
+	id := l.rotate(homeDir, "", to, nowUTC())
+	told, other := uuid(), uuid()
+	l.liveOn(told)
+	l.liveOn(other)
+	l.named(id, told)
+	l.rotator("POST", continuePath(id), object("machine_id", machineID), 200)
+	_, _ = l.inboxOf(told)
+
+	// The PUT names the told session pending with no at, then drops it for another.
+	l.named(id, told)
+	again := l.rotator("POST", continuePath(id), object("machine_id", machineID), 200)
+	expect(t, len(again.body["told"].([]any)), 0)
+	l.named(id, other)
+	stored := l.rotator("POST", continuePath(id), object("machine_id", machineID), 200)
+	toldIDs := []any{}
+	for _, s := range stored.body["told"].([]any) {
+		toldIDs = append(toldIDs, s.(map[string]any)["session_id"])
+	}
+	expect(t, toldIDs, []any{other})
+	msgs, _ := l.inboxOf(told)
+	expect(t, len(msgs), 0)
+
+	// A result past pending stays: a PUT of pending does not reopen it.
+	l.rotator("PUT", "/rotations/"+id, object("sessions", []any{
+		map[string]any{"session_id": told, "result": "passed", "at": nowUTC()}}), 200)
+	back := l.rotator("PUT", "/rotations/"+id, object("sessions", []any{
+		map[string]any{"session_id": told, "result": "pending"}}), 200)
+	results := map[string]any{}
+	for _, s := range back.body["sessions"].([]any) {
+		e := s.(map[string]any)
+		results[e["session_id"].(string)] = e["result"]
+		if e["at"] == nil {
+			t.Errorf("session %s lost its at: %s", e["session_id"], back.raw)
+		}
+	}
+	expect(t, results, map[string]any{told: "passed", other: "pending"})
+}

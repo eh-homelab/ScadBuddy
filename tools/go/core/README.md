@@ -446,9 +446,11 @@ machine leases, writes back, records and rotates only for its own machines:
   answers their ids as `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
   reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
-  verified_at?}`, the check written whole (`result` `pending`, `passed`, `failed`, `no-answer`
-  or `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
-  `unknown-rotation`).
+  verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
+  `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
+  `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
+  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
+  it is kept when the body leaves it out, so a continue never tells it again.
 - `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
   The body takes no text and no session list. Core tells each session the rotation names
   with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
