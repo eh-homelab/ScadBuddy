@@ -19,6 +19,7 @@ runtime (``api/components.py``).
 """
 
 import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 from uuid import UUID
@@ -43,12 +44,15 @@ from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.profile_fetch import start_profile_fetches
 from scadbuddy.filament.shopping import ShoppingRefError
 from scadbuddy.inventory.component import InventoryComponent, InventoryDep
+from scadbuddy.inventory.confirm_fetches import not_fetched_since
 from scadbuddy.inventory.core_client import Done, operation_key
 from scadbuddy.inventory.problems import problem
 from scadbuddy.inventory.purchasing_models import InvoiceConfirmed
 from scadbuddy.operations.store import OperationAccepted
 from scadbuddy.orders import attachments
 from scadbuddy.orders.actor import current_actor
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/filament", tags=["filament"], dependencies=[Depends(nudge_after_write)])
 
@@ -59,11 +63,6 @@ def _no_item(item_id: UUID) -> ApiError:
 
 def _unprocessable(exc: ValueError) -> ApiError:
     return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc))
-
-
-def _scoped(key: str | None, step: str) -> str | None:
-    """The key of a second write one request makes: its own, so Go's ledger keeps both."""
-    return None if key is None else f"{key}:{step}"
 
 
 async def _go(
@@ -308,31 +307,26 @@ async def patch_product(
         offer = await inventory.core.read(f"/offers/{product_id}")
         if offer.get("type_id") != str(body.type_id):
             raise _offer_item_fixed(product_id)
-    done: Done | JSONResponse | None = None
+    # The fields and the archive state are one write (R-K3-16), so a 202 loses neither.
     patch = proj.offer_patch(body)
     if patch:
-        done = await _go(
-            inventory,
-            "OfferUpdate",
-            key=idempotency_key,
-            subject=subject,
-            params=params,
-            body=patch,
-        )
-        if isinstance(done, JSONResponse):
-            return done
-    if body.archived is not None:
-        done = await _go(
-            inventory,
-            "OfferArchive" if body.archived else "OfferRestore",
-            key=_scoped(idempotency_key, "archive") if patch else idempotency_key,
-            subject=subject,
-            params=params,
-        )
-    if done is None:
+        name = "OfferUpdate"
+        if body.archived is not None:
+            patch["archived"] = body.archived
+    elif body.archived is not None:
+        name = "OfferArchive" if body.archived else "OfferRestore"
+    else:
         if offer is None:
             offer = await inventory.core.read(f"/offers/{product_id}")
         return JSONResponse(proj.product(offer).model_dump(mode="json"))
+    done = await _go(
+        inventory,
+        name,
+        key=idempotency_key,
+        subject=subject,
+        params=params,
+        body=patch or None,
+    )
     return _shown(done, proj.product)
 
 
@@ -700,6 +694,14 @@ async def confirm_with_go(
         raise
     if isinstance(done, Done):
         made = InvoiceConfirmed.model_validate(done.body).new_type_ids
+        if idempotency_key is not None:
+            # A repeat of the key answers the stored confirm again: skip the types whose
+            # fetch started since that confirm began. A failed read starts them all.
+            key = operation_key(current_actor(), idempotency_key)
+            try:
+                made = await not_fetched_since(state, inventory, key, made)
+            except Exception:
+                logger.warning("could not read the fetches of confirm %s", key, exc_info=True)
         await start_profile_fetches(state, made, actor=actor(caller))
     return done
 
