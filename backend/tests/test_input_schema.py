@@ -365,7 +365,7 @@ def test_the_patterns_budget_starts_after_the_metaschema_check(
     """A fake clock: the metaschema check takes ten budgets."""
     now = [100.0]
 
-    def check_schema(schema: Any) -> None:
+    def check_schema(schema: Any, **_: Any) -> None:
         now[0] += PATTERNS_BUDGET_S * 10
 
     monkeypatch.setattr(jsonschema.Draft202012Validator, "check_schema", check_schema)
