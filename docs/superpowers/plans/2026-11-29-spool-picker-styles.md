@@ -23,7 +23,7 @@ Each is also on eh-homelab/ScadBuddy#8704.
 
 - The app's settings live only in the Python API (`library/settings_store.py`, `api/settings.py` `PUT /settings`). Go core's `/settings` is the agent's own `ai_settings`, so this field has no Go copy.
 - The row is `spool_picker`, a JSON object `{style: "list" | "tiles" | "palette", way: "pick" | "scan" | "tap" | null}`. Null (no row) is "nothing remembered": the picker opens on List and no way. It joins `REMEMBERED_ROWS`.
-- "Remember" off clears the row and stops writes; the picker still switches styles for this screen. The toggle's state is the row's presence: no extra setting.
+- Remember defaults on. The row stores `remember` (default true), so Off persists as `{style: "list", way: null, remember: false}` and stops the writes; the picker still switches styles for this screen. "Forget all" deletes the row, which goes back to on (ruling at the Task 2 dispatch, 2026-11-29; it replaced "the toggle's state is the row's presence", which could not keep Off across a reload).
 - In tick mode (`multiple`), the switch offers List and Tiles only. Palette is for a single pick.
 - A caller's `pinned` suggestions keep their own look in every style.
 - A failed settings read or write never blocks a pick: the picker falls back to List and says nothing.
