@@ -32,9 +32,12 @@ runs as uid 10001 (measured on prod 2026-11-28, pod `scadbuddy-75c5db88f9-2scw8`
   URL) is not a key. It is resolved to a key first (§4.3).
 - **D4. One writer per key and location.** For each pair (location, key) there is one path
   that writes: one workflow id (§4.2). Two callers that want the same entry at the same place
-  join one run. Reads take no lock, because an entry is published whole by an atomic rename
-  and never changed after. So locks are needed only for writes, and the workflow id is the
-  lock.
+  join one run. Reads take no lock, because an entry is published whole by one atomic step
+  and never changed after: a rename on `local`, a single-object PUT on `blob`, and on
+  `nfs-git` the ref that names the commit (§4.1). So locks are needed only for writes, and
+  the workflow id is the lock. A bare mirror is one more thing to write: every key of a
+  repository shares its refs, packs and `gc`, so every write to one mirror, a fill's fetch
+  and a resolve alike, goes through that repository's one `MirrorWriter` (§4.3).
 - **D5. Tiers chain.** A storage tier fills a miss from the tier above it, never from
   upstream past it. The usual chain is: local disk, then blob store, then (for git) the NFS
   mirror, then upstream. Only the top tier talks to upstream.
@@ -78,7 +81,7 @@ The sources:
 
 | Source | Resolve | Fetch |
 |---|---|---|
-| `git` | `git ls-remote` or a fetch of the ref into the mirror | `git fetch` of the commit into `nfs-git` |
+| `git` | the repository's `MirrorWriter` `resolve` Update: a fetch of the ref into the mirror (§4.3) | its `fetch` Update: `git fetch` of the commit into `nfs-git` |
 | `http` | none: an HTTP key is the sha256 the pin records; a first fetch hashes what arrives | a GET with the URL import's guards (https, public addresses, pinned address, byte cap, deadline) |
 | `blob` | none | a read of the blob, for `local` only |
 
@@ -95,7 +98,12 @@ One workflow type for every tier. Its input is `{store, key, from}`. It:
 1. asks `store.has(key)`, and returns at once on a hit;
 2. ensures `from` holds the key: a child `CacheFill` on the tier above, or `source.fetch` on
    the top tier;
-3. writes the key into `store` from `from`, to a temporary name, then renames it into place;
+3. writes the key into `store` from `from` and publishes it in one step: on `local`, to a
+   temporary name, then a rename into place; on `blob`, one PUT of the whole archive (a
+   multipart upload is complete only at its last call); on `nfs-git`, an Update to the
+   repository's `MirrorWriter` (§4.3), which fetches the commit and then sets
+   `refs/cache/<commit>` to it. That ref is the publish: `has` checks for it, and it keeps
+   the commit reachable, so `gc` never drops it (§8);
 4. returns where the entry is.
 
 Each step is an activity on the store's own task queue: `cache-nfs` for `nfs-git` (polled
@@ -115,14 +123,28 @@ closed always starts a new run; that run's step 1 (`store.has`) finds the entry 
 at once, so only a run whose entry has gone since (a sweep, a new pod) fetches again. This is the pattern `PackageMirror` uses today
 (`agent/src/temporal/packageMirror.ts`).
 
-### 4.3 `CacheResolve`
+### 4.3 `MirrorWriter` and `CacheResolve`
 
-A name that can move is resolved by the top tier of its source: `git` asks the mirror,
-which fetches the ref from upstream into `nfs-git`. One run per repository at a time
-(`cache-resolve-git-<repo>`), so fetches into one bare repository never overlap: D4 for the
-one mutable thing, the mirror's refs. A resolve is a person's action (a new pin, "update to
-latest") or an optional Schedule that keeps refs warm for update checks. A pin stores the
-key it resolved to, never the name alone.
+`MirrorWriter` is the one writer of one bare mirror, id `cache-mirror-<host>-<owner>-<repo>`,
+on `cache-nfs`. It takes two Updates and runs them one at a time, in the order they arrive:
+
+- `fetch(commit)`: fetches the commit from upstream, unless `refs/cache/<commit>` is there
+  already, and sets that ref (§4.1 step 3);
+- `resolve(ref)`: fetches the ref from upstream, answers the commit it names, and sets
+  `refs/cache/<commit>` for it too.
+
+So fetches into one bare repository never overlap, whether a fill or a resolve asked for
+them, and git never meets a second ref update in the same repository (`cannot lock ref`). A
+caller sends its Update with start (`USE_EXISTING`, `ALLOW_DUPLICATE`). The run ends after a
+minute with no Update, and continues as new when its history grows long. An Update that
+reaches a run as it closes is refused, and the caller sends it again with start. A
+`CacheFill` on `nfs-git` keeps its own per-commit id (§4.2), so the callers that want one
+commit still join one fill, and that fill's step 3 is its `fetch` Update.
+
+`CacheResolve` resolves a name that can move: for `git`, it is the `resolve` Update. A
+resolve is a person's action (a new pin, "update to latest") or an optional Schedule that
+keeps refs warm for update checks. A pin stores the key it resolved to, never the name
+alone.
 
 ### 4.4 Subscribers
 
@@ -165,7 +187,7 @@ stream can replace that later without a change to the engine.
 
 ## 7. Work
 
-1. `tools/go/upstreamcache`: the engine (`CacheFill`, `CacheResolve`), the `Store` and `Source`
+1. `tools/go/upstreamcache`: the engine (`CacheFill`, `MirrorWriter`, `CacheResolve`), the `Store` and `Source`
    interfaces, `upstreamcache/git`, and tests on a local upstream.
 2. The `nfs-git` and `blob` stores, run by core's worker in the API pod.
 3. The `local` store, the `upstreamcache-local` sidecar for the render pod (an image and
@@ -179,7 +201,8 @@ stream can replace that later without a change to the engine.
 ## 8. Answered questions (owner, 2026-11-28)
 
 - **The `nfs-git` mirror is never pruned.** It keeps every commit it fetched, so an old pin
-  never goes back to upstream. Git's own `gc` may still pack it; nothing deletes a commit.
+  never goes back to upstream. Each commit it fetched keeps its `refs/cache/<commit>` (§4.1),
+  so git's own `gc` may pack it but never drops it, and nothing deletes one.
 - **The `local` store is each pod's own disk, at a configurable path.** The default is
   `<state>/upstream-cache/`, on the pod's emptyDir, and a setting of the store's worker can move
   it (to the NFS share, for one). A moved root has a name in the same setting, and that name,
