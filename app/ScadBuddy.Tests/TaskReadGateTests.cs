@@ -43,17 +43,50 @@ public class TaskReadGateTests
 		var gate = new TaskReadGate(Limit);
 		var late = new TaskCompletionSource();
 		var applied = false;
-		var committed = true;
+		// Set by the late continuation only, so the asserts wait for it to run.
+		var committed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 		var first = gate.Run(async turn =>
 		{
 			await late.Task;
-			committed = turn.Commit(() => applied = true);
+			committed.SetResult(turn.Commit(() => applied = true));
 		});
 		Assert.False(await Within(first));
 		late.SetResult();
-		await Task.Delay(50);
-		Assert.False(committed);
+		Assert.False(await Within(committed.Task));
 		Assert.False(applied);
+	}
+
+	[Fact]
+	public async Task ACancelFromTheTurnsLimitIsATimeout()
+	{
+		var gate = new TaskReadGate(Limit);
+		// A request that honours its token: it throws a cancel when the turn's limit comes.
+		var timedOut = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		var first = gate.Run(async turn =>
+		{
+			try { await Task.Delay(Timeout.Infinite, turn.Token); }
+			catch (Exception e)
+			{
+				timedOut.SetResult(turn.TimedOut(e));
+				throw;
+			}
+		});
+		Assert.False(await Within(first));
+		Assert.True(await Within(timedOut.Task));
+	}
+
+	[Fact]
+	public async Task AnErrorInTimeIsNoTimeout()
+	{
+		var gate = new TaskReadGate(TimeSpan.FromSeconds(5));
+		var timedOut = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+		Assert.False(await Within(gate.Run(turn =>
+		{
+			// A cancel from another token (a client's own timeout) and any other error are the request's own.
+			timedOut.SetResult(turn.TimedOut(new TaskCanceledException()) || turn.TimedOut(new HttpRequestException("offline")));
+			throw new HttpRequestException("offline");
+		})));
+		Assert.False(await Within(timedOut.Task));
 	}
 
 	[Fact]

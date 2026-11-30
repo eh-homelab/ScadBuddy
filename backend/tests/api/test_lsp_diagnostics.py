@@ -76,6 +76,10 @@ while True:
                 diags.append({"range": {"start": {"line": number, "character": 0},
                                         "end": {"line": number, "character": 1}},
                               "severity": 2, "message": opened})
+            if line.startswith("include <"):
+                diags.append({"range": {"start": {"line": number, "character": 0},
+                                        "end": {"line": number, "character": len(line)}},
+                              "severity": 1, "message": "file not found!"})
             if "CWD" in line:
                 diags.append({"range": {"start": {"line": number, "character": 0},
                                         "end": {"line": number, "character": 1}},
@@ -115,6 +119,7 @@ def test_diagnostics_come_back_one_based_and_in_order(client: TestClient) -> Non
                 "end_column": 6,
                 "severity": "error",
                 "message": "syntax error",
+                "fix": None,
             },
             {
                 "line": 3,
@@ -123,9 +128,31 @@ def test_diagnostics_come_back_one_based_and_in_order(client: TestClient) -> Non
                 "end_column": 4,
                 "severity": "error",
                 "message": "syntax error",
+                "fix": None,
             },
         ],
     }
+
+
+def test_a_missing_library_include_carries_the_pin_fix(client: TestClient, model: str) -> None:
+    """openscad-lsp's `file not found!` names no file; the statement on its line does,
+    and a library no pin covers comes back with the pin that fixes it (#8638)."""
+    body = post(client, "include <BOSL2/std.scad>\ninclude <lib.scad>\n", slug=model)
+
+    diagnostics = body["diagnostics"]
+    assert isinstance(diagnostics, list)
+    fixes = [d["fix"] for d in diagnostics]
+    assert fixes[1] is None
+    assert fixes[0]["kind"] == "pin_library"
+    assert (fixes[0]["name"], fixes[0]["source"]) == ("BOSL2", "catalogue")
+
+
+def test_without_a_slug_no_fix_is_offered(client: TestClient) -> None:
+    body = post(client, "include <BOSL2/std.scad>\n")
+
+    diagnostics = body["diagnostics"]
+    assert isinstance(diagnostics, list)
+    assert [d["fix"] for d in diagnostics] == [None]
 
 
 def test_clean_source_has_none(client: TestClient) -> None:

@@ -1,11 +1,11 @@
 import Editor from '@monaco-editor/react'
 import type * as Monaco from 'monaco-editor/editor/editor.api'
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import type { Diagnostic } from '../api/types'
+import { useCallback, useEffect, useId, useRef, useState, type RefObject } from 'react'
+import type { Diagnostic, PinLibraryFix } from '../api/types'
 import { connectLanguageServer } from '../lib/languageClient'
 import { LEAVE_HINT, letTabLeave } from '../lib/editorExit'
 import { definitionFile, definitionLabel, directoryOf, type DefinitionFile } from '../lib/lsp'
-import { MARKER_OWNER, toMarkers } from '../lib/markers'
+import { MARKER_OWNER, pinActions, pinTitle, toMarkers } from '../lib/markers'
 import { OPENSCAD_LANGUAGE_ID, monaco, setupMonaco } from '../lib/monaco'
 import { editorTheme } from '../lib/openscadLanguage'
 import { useLatest } from '../lib/useLatest'
@@ -51,6 +51,11 @@ interface Props {
   editRef?: RefObject<SourceEditHandle | null>
   /** #997 — what Ctrl/Cmd+S does in the editor: the page's own Save. */
   onSave?: () => void
+  /**
+   * #8638 — runs a diagnostic's "pin this library" fix. With it, the marker of a missing
+   * library file offers the pin as a quick fix (Ctrl/Cmd+. or the light bulb).
+   */
+  onPinLibrary?: (fix: PinLibraryFix) => void
 }
 
 /** A definition's file the editor is showing in place of the model's source. */
@@ -113,13 +118,16 @@ export function SourceEditor({
   readOnly = false,
   editRef,
   onSave,
+  onPinLibrary,
 }: Props) {
   const editor = useRef<Monaco.editor.IStandaloneCodeEditor | null>(null)
   const [textModel, setTextModel] = useState<Monaco.editor.ITextModel | null>(null)
   const [viewing, setViewing] = useState<Viewing | null>(null)
   // Where to put the cursor once the editor shows the model a jump switched to.
   const landing = useRef<Target | null>(null)
-  const latest = useLatest({ uri, onChange, onSave })
+  const latest = useLatest({ uri, onChange, onSave, errors, onPinLibrary })
+  // Monaco's commands are global: one id per editor, so two editors never run each other's.
+  const pinCommand = `scadbuddy.pinLibrary.${useId()}`
   // A new model ends any definition view, rather than hiding it until that model comes
   // back: by then the file's model has gone with the old session, and the view would
   // reopen on an empty one. Reset while rendering, React's way to follow a prop.
@@ -139,6 +147,35 @@ export function SourceEditor({
   }, [errors, ownModel])
 
   useEffect(applyMarkers, [applyMarkers])
+
+  // #8638 — a missing library file's marker offers its pin as a quick fix.
+  const pins = onPinLibrary !== undefined
+  useEffect(() => {
+    if (!pins) return
+    const command = monaco.editor.registerCommand(pinCommand, (_accessor: unknown, fix: PinLibraryFix) =>
+      latest.current.onPinLibrary?.(fix),
+    )
+    const provider = monaco.languages.registerCodeActionProvider(OPENSCAD_LANGUAGE_ID, {
+      provideCodeActions(model, _range, context) {
+        const own = model.uri.toString() === monaco.Uri.parse(latest.current.uri).toString()
+        const found = own ? pinActions(context.markers, latest.current.errors, model.getValue()) : []
+        return {
+          actions: found.map(({ marker, fix }) => ({
+            title: pinTitle(fix),
+            kind: 'quickfix',
+            diagnostics: [marker],
+            isPreferred: true,
+            command: { id: pinCommand, title: pinTitle(fix), arguments: [fix] },
+          })),
+          dispose: () => {},
+        }
+      },
+    })
+    return () => {
+      provider.dispose()
+      command.dispose()
+    }
+  }, [pins, pinCommand, latest])
 
   useEffect(
     () => () => {

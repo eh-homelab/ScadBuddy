@@ -13,7 +13,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 Severity = Literal["error", "warning", "trace"]
 
@@ -33,6 +33,19 @@ _DIAGNOSTIC_RE = re.compile(
 )
 
 
+class PinLibraryFix(BaseModel):
+    """A fix for an ``include``/``use`` no pin covers: pin this library to the model,
+    as `PUT /models/{slug}/libraries/{name}` with `url` and `ref` (#8638)."""
+
+    kind: Literal["pin_library"] = "pin_library"
+    name: str = Field(description="The library to pin, as `PUT /models/{slug}/libraries/{name}`")
+    url: str
+    ref: str
+    source: Literal["catalogue", "installed"] = Field(
+        description="`catalogue`: a curated library; `installed`: another model's pin"
+    )
+
+
 class Diagnostic(BaseModel):
     """One OpenSCAD message, with the line it points at when it names one."""
 
@@ -40,6 +53,10 @@ class Diagnostic(BaseModel):
     message: str
     line: int | None = None
     file: str | None = None
+    fix: PinLibraryFix | None = Field(
+        default=None,
+        description="For a missing library file: the library that provides it, to pin",
+    )
 
 
 def _relative(raw: str, roots: Sequence[Path]) -> str:

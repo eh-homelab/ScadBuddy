@@ -1,7 +1,7 @@
-import { SpanStatusCode, trace } from '@opentelemetry/api'
+import { trace } from '@opentelemetry/api'
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { afterEach, describe, expect, it } from 'vitest'
-import { takeMifare } from './nativeMifare'
+import { mifareSpan, takeMifare } from './nativeMifare'
 
 const block = (index: number) => ({ index, dataHex: '4131372d503100004746413137000000' })
 
@@ -38,24 +38,15 @@ describe('takeMifare', () => {
     expect(takeMifare('9CC69CE3')?.mifare_blocks.map((b) => b.index)).toEqual([1])
   })
 
-  it('records the read as an nfc.read span with its block count, never the UID or data (#9097)', () => {
+  it('records no span: NfcSession records the tap’s span (#9109)', () => {
     const exporter = new InMemorySpanExporter()
     trace.setGlobalTracerProvider(new TracerProvider({ spanProcessors: [new SimpleSpanProcessor({ exporter })] }))
     try {
       window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [block(1), block(2)] } }
-      takeMifare('9CC69CE3')
-      window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [block(1), { index: 2, dataHex: '00' }] } }
-      takeMifare('9CC69CE3')
+      expect(takeMifare('9CC69CE3')).not.toBeNull()
       window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 99, dataHex: block(1).dataHex }] } }
       expect(takeMifare('9CC69CE3')).toBeNull()
-      const spans = exporter.getFinishedSpans()
-      expect(spans.map((span) => [span.name, span.attributes])).toEqual([
-        ['nfc.read', { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'complete', 'nfc.mifare.blocks': 2 }],
-        ['nfc.read', { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'partial', 'nfc.mifare.blocks': 1 }],
-        ['nfc.read', { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'error', 'nfc.mifare.blocks': 0, 'nfc.error.kind': 'no_usable_blocks' }],
-      ])
-      expect(spans[2]?.status.code).toBe(SpanStatusCode.ERROR)
-      expect(JSON.stringify(spans.map((span) => span.attributes))).not.toMatch(/9CC69CE3|4131/i)
+      expect(exporter.getFinishedSpans()).toHaveLength(0)
     } finally {
       trace.disable()
     }
@@ -63,5 +54,29 @@ describe('takeMifare', () => {
 
   it('is null in a browser without the app', () => {
     expect(takeMifare('9CC69CE3')).toBeNull()
+  })
+})
+
+describe('mifareSpan (#9097)', () => {
+  afterEach(() => {
+    delete window.ScadBuddyNfc
+  })
+
+  it('gives the read’s span with its block count, never the UID or data, and leaves the blocks for takeMifare', () => {
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [block(1), block(2)] } }
+    expect(mifareSpan('9c:c6:9c:e3')).toEqual({ kind: 'mifare_classic', outcome: 'complete', blocks: 2 })
+    expect(window.ScadBuddyNfc.lastMifare).not.toBeNull()
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [block(1), { index: 2, dataHex: '00' }] } }
+    expect(mifareSpan('9CC69CE3')).toEqual({ kind: 'mifare_classic', outcome: 'partial', blocks: 1 })
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 99, dataHex: block(1).dataHex }] } }
+    const failed = mifareSpan('9CC69CE3')
+    expect(failed).toEqual({ kind: 'mifare_classic', outcome: 'error', blocks: 0, error: 'no_usable_blocks' })
+    expect(JSON.stringify(failed)).not.toMatch(/9CC69CE3|4131/i)
+  })
+
+  it('is null for another tag and in a browser without the app', () => {
+    expect(mifareSpan('9CC69CE3')).toBeNull()
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: 'DCAE1CE1', blocks: [block(1)] } }
+    expect(mifareSpan('04:a2:b3:c4')).toBeNull()
   })
 })

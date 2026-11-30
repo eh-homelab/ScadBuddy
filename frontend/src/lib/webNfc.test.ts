@@ -2,6 +2,7 @@ import { SpanStatusCode, trace } from '@opentelemetry/api'
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installNdefStub, type NdefStub } from '../test/ndefStub'
+import { takeMifare, type MifareRead } from './nativeMifare'
 import {
   decodeText,
   NfcSession,
@@ -269,13 +270,43 @@ describe('NfcSession spans (#9097)', () => {
     expect(JSON.stringify(spans.map((span) => span.attributes))).not.toMatch(/04:a2|PLA|https/)
   })
 
-  it('leaves a tap the app read as MIFARE Classic to takeMifare', async () => {
+  it('records one MIFARE Classic span for a tap that no consumer takes (#9109)', async () => {
     const session = new NfcSession()
     await session.start()
     window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 1, dataHex: '00'.repeat(16) }] } }
     stub.tap({ serialNumber: '9C:C6:9C:E3', records: [] })
     session.stop()
-    expect(exporter.getFinishedSpans()).toHaveLength(0)
+    expect(exporter.getFinishedSpans().map((span) => span.attributes)).toEqual([
+      { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'complete', 'nfc.mifare.blocks': 1 },
+    ])
+  })
+
+  it('records one error span for a MIFARE Classic tap with no usable block (#9136)', async () => {
+    const session = new NfcSession()
+    await session.start()
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 99, dataHex: '00'.repeat(16) }] } }
+    stub.tap({ serialNumber: '9C:C6:9C:E3', records: [] })
+    session.stop()
+    const spans = exporter.getFinishedSpans()
+    expect(spans.map((span) => span.attributes)).toEqual([
+      { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'error', 'nfc.mifare.blocks': 0, 'nfc.error.kind': 'no_usable_blocks' },
+    ])
+    expect(spans.map((span) => span.status.code)).toEqual([SpanStatusCode.ERROR])
+  })
+
+  it('records one span for a MIFARE Classic tap that a listener takes (#9109)', async () => {
+    const session = new NfcSession()
+    const taken: (MifareRead | null)[] = []
+    session.onReading((reading) => taken.push(takeMifare(reading.uid)))
+    await session.start()
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 1, dataHex: '00'.repeat(16) }] } }
+    stub.tap({ serialNumber: '9C:C6:9C:E3', records: [] })
+    session.stop()
+    expect(taken).toHaveLength(1)
+    expect(taken[0]?.mifare_blocks).toHaveLength(1)
+    expect(exporter.getFinishedSpans().map((span) => span.attributes)).toEqual([
+      { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'complete', 'nfc.mifare.blocks': 1 },
+    ])
   })
 })
 

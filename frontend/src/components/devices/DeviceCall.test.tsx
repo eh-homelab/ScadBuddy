@@ -1,4 +1,5 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import type { CallView } from '../../api/devices'
@@ -128,6 +129,32 @@ it('cancels its open call when it unmounts, so the phone stops waiting (#9097)',
   unmount()
   await waitFor(() => expect(cancels).toHaveLength(1))
   expect(cancels[0]).toMatch(/^\/api\/v1\/devices\/calls\/[0-9a-f-]+\/cancel$/)
+})
+
+it('under StrictMode, cancels nothing until the real unmount, then cancels its call once (#9109)', async () => {
+  setStepMs(10_000)
+  const starts: string[] = []
+  const cancels: string[] = []
+  server.events.on('request:start', ({ request }) => {
+    if (request.method !== 'POST') return
+    const path = new URL(request.url).pathname
+    if (path.endsWith('/cancel')) cancels.push(path)
+    else if (path.endsWith('/calls')) starts.push(path)
+  })
+  onTestFinished(() => server.events.removeAllListeners())
+  const { unmount } = render(
+    <StrictMode>
+      <DeviceCall deviceId={PHONE.id} method="nfc.read" />
+    </StrictMode>,
+  )
+  await screen.findByText('Hold the tag to the back of the phone.')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(starts).toHaveLength(1)
+  expect(cancels).toEqual([])
+  unmount()
+  await waitFor(() => expect(cancels).toHaveLength(1))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(cancels).toHaveLength(1)
 })
 
 it('cancels a call that starts after it unmounted, and ignores a failed cancel', async () => {
