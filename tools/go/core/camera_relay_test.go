@@ -81,6 +81,11 @@ func TestTheHoldersRenewWrites(t *testing.T) {
 	expect(t, moved.body["held"], true)
 	expect(t, moved.body["holder"], "relay-a")
 	expect(t, moved.body["address"], "10.0.0.2")
+	var stored string
+	if err := a.pool.QueryRow(context.Background(), `SELECT host(address) FROM camera_relay_leases`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, stored, "10.0.0.2")
 }
 
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {
