@@ -3,11 +3,14 @@ import type {
   AmsLabelSaved,
   AmsUnitView,
   AmsView,
+  NozzleView,
   SavedSlotPreset,
   SlotCommandSent,
   SlotConfigureBody,
   SlotConfigured,
   SlotPresetBody,
+  SlotPresetChoice,
+  SlotPresetChoices,
   SlotView,
 } from '../../api/types'
 import { answersAtOnce, commandAnswer, joined, lanRefusal } from './printerCommands'
@@ -23,10 +26,18 @@ import { printersState } from './printers'
  * unacknowledged; `printerCommands.ts` `setPrinterCommandSlow` makes every write a 202 to follow.
  * The saved presets and the labels are ScadBuddy's own and need only the printer's row. A
  * configure from a spool sends its type's preset's filament id, `GFL99`.
+ *
+ * #8948 — each printer id has its own AMS state (`amsFor`), seeded with the H2C's units for any
+ * id; `setMockAms` replaces one. Slot labels are 1-based (`AMS-A slot 1` is tray 0). The H2C's
+ * seed has a tagged first slot, and a second slot whose linked spool S-3 wants another preset
+ * than the slot holds (`preset_mismatch`). The preset choices of a slot
+ * (`GET /printers/{id}/trays/{ams}/{tray}/preset-choices`) come from a fixed list, kept by the
+ * printer's model and the slot's nozzle as the backend keeps them.
  */
 
 export const H2C = '00000000-0000-4000-8000-000000000001'
 const FEATURE = 'AMS'
+export const H2C_SPOOL_ID = '00000000-0000-4000-8000-0000000000e3'
 const SENT = 'sent'
 const UNCONFIRMED = 'sent; the printer did not acknowledge it in time'
 
@@ -45,6 +56,10 @@ function slot(tray_id: number, values: Partial<SlotView>): SlotView {
     saved_preset: null,
     loadable: true,
     refreshable: true,
+    extruder: 0,
+    nozzle_diameter: '0.4',
+    rfid: false,
+    preset_mismatch: false,
     ...values,
   }
 }
@@ -58,8 +73,12 @@ function seedUnits(): AmsUnitView[] {
       place_id: '00000000-0000-4000-8000-00000000a0a0',
       place_name: 'H2C AMS-A',
       slots: [
-        slot(0, { colour: '#000000FF', loaded: true }),
+        slot(0, { colour: '#000000FF', loaded: true, rfid: true }),
         slot(1, {
+          spool_id: H2C_SPOOL_ID,
+          spool_number: 3,
+          spool_preset_id: 'GFA00',
+          preset_mismatch: true,
           material: 'PETG',
           colour: '#00AE42FF',
           preset_id: 'GFG00',
@@ -94,6 +113,8 @@ function seedUnits(): AmsUnitView[] {
           nozzle_temp_min: null,
           nozzle_temp_max: null,
           refreshable: false,
+          extruder: null,
+          nozzle_diameter: null,
         }),
         label: `External slot ${tray_id + 1}`,
       })),
@@ -101,22 +122,111 @@ function seedUnits(): AmsUnitView[] {
   ]
 }
 
+/** One extruder, one AMS of four filled slots, all on extruder 0 with a 0.4 nozzle. */
+export const ONE_NOZZLE_UNITS: AmsUnitView[] = [
+  {
+    ams_id: 0,
+    unit: 'AMS-A',
+    label: null,
+    place_id: null,
+    place_name: null,
+    slots: [0, 1, 2, 3].map((tray_id) => slot(tray_id, { colour: '#FFFFFFFF' })),
+  },
+]
+
+const H2C_NOZZLES: NozzleView[] = [
+  { extruder: 0, diameter: '0.4', nozzle_type: 'hardened_steel' },
+  { extruder: 1, diameter: '0.4', nozzle_type: 'hardened_steel' },
+]
+
+interface AmsState {
+  units: AmsUnitView[]
+  nozzles: NozzleView[]
+}
+
+export interface MockChoice {
+  choice: SlotPresetChoice
+  /** The models the preset names (`fits_printer`); none names none, so it fits any printer. */
+  models?: string[]
+}
+
+function choice(slicer_filament: string, name: string, preset_id: string, material: string, source: 'scadbuddy' | 'system', temps = [190, 230]): SlotPresetChoice {
+  return {
+    slicer_filament,
+    name,
+    source,
+    preset_id,
+    material,
+    nozzle_temp_min: temps[0]!,
+    nozzle_temp_max: temps[1]!,
+    suggested: false,
+  }
+}
+
+/** ScadBuddy's own presets first, then the system's, each by name, as the backend sorts them. */
+const CHOICES: MockChoice[] = [
+  { choice: choice('sb-1', 'Shop PLA', 'GFL99', 'PLA', 'scadbuddy') },
+  { choice: choice('Bambu PLA Basic @BBL H2C', 'Bambu PLA Basic @BBL H2C', 'GFA00', 'PLA', 'system'), models: ['H2C'] },
+  { choice: choice('Bambu PLA Matte @BBL H2C', 'Bambu PLA Matte @BBL H2C', 'GFA01', 'PLA', 'system', [190, 230]), models: ['H2C'] },
+  { choice: choice('Bambu PETG Basic @BBL H2C', 'Bambu PETG Basic @BBL H2C', 'GFG00', 'PETG', 'system', [230, 260]), models: ['H2C'] },
+  { choice: choice('Bambu PLA Basic @BBL A1', 'Bambu PLA Basic @BBL A1', 'GFA00', 'PLA', 'system'), models: ['A1'] },
+]
+
+/** Replaces the presets the choices route lists; one with `models` fits only those models. */
+export function setMockPresetChoices(rows: MockChoice[]): void {
+  state.choices = rows
+}
+
+/** The `slicer_filament` of the preset the choices route suggests for a request with a `spool_id`; `null` suggests none. */
+export function setMockSuggested(slicerFilament: string | null): void {
+  state.suggested = slicerFilament
+}
+
+/** The image has no slicer profiles: the choices route answers `available: false` and no choices. */
+export function setMockPresetsUnavailable(on: boolean): void {
+  state.presetsUnavailable = on
+}
+
 const state = {
-  units: seedUnits(),
+  amses: new Map<string, AmsState>(),
   printing: false,
   unconfirmed: false,
   sent: [] as string[],
   presets: [] as SlotPresetBody[],
   trayNow: undefined as number | null | undefined,
+  choices: CHOICES,
+  suggested: null as string | null,
+  presetsUnavailable: false,
 }
 
 export function reset(): void {
-  state.units = seedUnits()
+  state.amses = new Map()
   state.printing = false
   state.unconfirmed = false
   state.sent = []
   state.presets = []
   state.trayNow = undefined
+  state.choices = CHOICES
+  state.suggested = null
+  state.presetsUnavailable = false
+}
+
+/** The AMS state of printer `id`: the H2C's units until `setMockAms` says otherwise. */
+export function amsFor(id: string): AmsState {
+  let ams = state.amses.get(id)
+  if (!ams) {
+    ams = { units: seedUnits(), nozzles: H2C_NOZZLES.map((nozzle) => ({ ...nozzle })) }
+    state.amses.set(id, ams)
+  }
+  return ams
+}
+
+/** Replaces printer `id`'s units and, when given, its nozzles. */
+export function setMockAms(id: string, ams: { units: AmsUnitView[]; nozzles?: NozzleView[] }): void {
+  state.amses.set(id, {
+    units: structuredClone(ams.units),
+    nozzles: ams.nozzles ?? H2C_NOZZLES.map((nozzle) => ({ ...nozzle })),
+  })
 }
 
 export function setAmsPrinting(on: boolean): void {
@@ -128,9 +238,9 @@ export function setAmsTrayNow(value: number | null | undefined): void {
   state.trayNow = value
 }
 
-/** Marks only AMS-A's tray `tray` loaded, or none with `null`. */
-export function setAmsLoaded(tray: number | null): void {
-  state.units.forEach((u) => u.slots.forEach((s) => (s.loaded = u.ams_id === 0 && s.tray_id === tray)))
+/** Marks only AMS-A's tray `tray` loaded, or none with `null`, on printer `id` (the H2C by default). */
+export function setAmsLoaded(tray: number | null, id: string = H2C): void {
+  amsFor(id).units.forEach((u) => u.slots.forEach((s) => (s.loaded = u.ams_id === 0 && s.tray_id === tray)))
 }
 
 /** Every printer write answers that the printer did not acknowledge it in time. */
@@ -148,16 +258,42 @@ export function amsSent(): string[] {
   return state.sent
 }
 
-function view(): AmsView {
+/** The backend's `preset_model`: the row's model without the "Bambu Lab " brand. */
+function modelOf(id: string): string | null {
+  const model = printersState().find((row) => row.id === id)?.model
+  return model ? model.replace(/^Bambu Lab /, '') : null
+}
+
+/** The route's rules (`ams_slots.py` `preset_choices`): no model or no nozzle gives no choices. */
+function choicesFor(id: string, slot: SlotView, material: string | null, withSpool: boolean): SlotPresetChoices {
+  const model = modelOf(id)
+  const nozzle = slot.nozzle_diameter ?? null
+  const head = { printer_model: model, nozzle_diameter: nozzle, extruder: slot.extruder ?? null }
+  if (state.presetsUnavailable) return { ...head, available: false, suggested: null, choices: [] }
+  if (model === null || nozzle === null) return { ...head, available: true, suggested: null, choices: [] }
+  const pick = withSpool && state.suggested ? state.choices.find((row) => row.choice.slicer_filament === state.suggested) : undefined
+  const suggested = pick ? { ...pick.choice, suggested: true } : null
+  const rest = state.choices
+    .filter((row) => row !== pick)
+    .filter((row) => !row.models || row.models.includes(model))
+    .filter((row) => material === null || (row.choice.material ?? '').toUpperCase() === material.toUpperCase())
+    .map((row) => row.choice)
+  return { ...head, available: true, suggested, choices: suggested ? [suggested, ...rest] : rest }
+}
+
+function view(id: string): AmsView {
+  const { units, nozzles } = amsFor(id)
   return {
-    printer_id: H2C,
-    name: 'H2C',
+    printer_id: id,
+    name: printersState().find((row) => row.id === id)?.name ?? 'H2C',
     connected: true,
     state: state.printing ? 'RUNNING' : 'IDLE',
     printing: state.printing,
     ams_busy: false,
-    tray_now: state.trayNow !== undefined ? state.trayNow : state.units[0]!.slots.find((s) => s.loaded) ? 0 : 255,
-    units: state.units,
+    tray_now: state.trayNow !== undefined ? state.trayNow : units[0]?.slots.find((s) => s.loaded) ? 0 : 255,
+    printer_model: modelOf(id),
+    nozzles,
+    units,
   }
 }
 
@@ -197,12 +333,21 @@ const problem = (status: number, detail: string, code?: string) =>
 const noPrinter = (id: string) =>
   printersState().some((row) => row.id === id) ? undefined : problem(404, `no printer ${id}`)
 
-function find(ams: number, tray: number): SlotView | undefined {
-  return state.units.find((u) => u.ams_id === ams)?.slots.find((s) => s.tray_id === tray)
+function find(id: string, ams: number, tray: number): SlotView | undefined {
+  return amsFor(id).units.find((u) => u.ams_id === ams)?.slots.find((s) => s.tray_id === tray)
 }
 
 export const handlers = [
-  http.get('/api/v1/printers/:id/ams', ({ params }) => lanRefusal(String(params.id), FEATURE) ?? HttpResponse.json(view())),
+  http.get('/api/v1/printers/:id/ams', ({ params }) => lanRefusal(String(params.id), FEATURE) ?? HttpResponse.json(view(String(params.id)))),
+  http.get('/api/v1/printers/:id/trays/:ams/:tray/preset-choices', ({ params, request }) => {
+    const id = String(params.id)
+    const refused = lanRefusal(id, 'AMS')
+    if (refused) return refused
+    const slot = find(id, Number(params.ams), Number(params.tray))
+    if (!slot) return problem(422, `no slot ${params.ams}/${params.tray}`)
+    const query = new URL(request.url).searchParams
+    return HttpResponse.json(choicesFor(id, slot, query.get('material'), query.has('spool_id')))
+  }),
   http.post('/api/v1/printers/:id/trays/:ams/:tray/:action', async ({ params, request }) => {
     const id = String(params.id)
     const refused = lanRefusal(id, FEATURE) ?? joined(id, request)
@@ -214,7 +359,7 @@ export const handlers = [
     if (state.printing) {
       return problem(409, `H2C is printing (RUNNING); ${action} the slot once the print has ended`, 'printer_busy')
     }
-    const target = find(ams, tray)
+    const target = find(id, ams, tray)
     if (!target) return problem(409, `H2C reports no ${label}`, 'no_slot')
     const message = state.unconfirmed ? UNCONFIRMED : SENT
     if (action === 'configure') {
@@ -253,7 +398,7 @@ export const handlers = [
     if (action === 'load') {
       if (!target.filled) return problem(409, `H2C's ${label} holds no spool to load`, 'tray_empty')
       if (target.loaded) return problem(409, `H2C is already loaded from ${label}`, 'already_loaded')
-      state.units.forEach((u) => u.slots.forEach((s) => (s.loaded = false)))
+      amsFor(id).units.forEach((u) => u.slots.forEach((s) => (s.loaded = false)))
       target.loaded = true
     }
     if (action === 'unload') {
@@ -261,8 +406,8 @@ export const handlers = [
       target.loaded = false
     }
     // As `ams_slots.any_loaded`: a slot shows `loaded`, or `tray_now` names a slot.
-    const trayNow = view().tray_now
-    const anyLoaded = (trayNow != null && trayNow !== 255) || state.units.some((u) => u.slots.some((s) => s.loaded))
+    const trayNow = view(id).tray_now
+    const anyLoaded = (trayNow != null && trayNow !== 255) || amsFor(id).units.some((u) => u.slots.some((s) => s.loaded))
     if (action === 'refresh' && anyLoaded) {
       return problem(409, 'H2C has filament loaded; unload it before the AMS can read a tag again', 'filament_loaded')
     }
@@ -279,7 +424,7 @@ export const handlers = [
     if (refused) return refused
     const body = (await request.json()) as SlotPresetBody
     state.presets.push(body)
-    const target = find(Number(params.ams), Number(params.tray))
+    const target = find(String(params.id), Number(params.ams), Number(params.tray))
     const saved = {
       preset_id: body.preset_id,
       preset_name: body.preset_name,
@@ -291,7 +436,7 @@ export const handlers = [
   http.delete('/api/v1/printers/:id/trays/:ams/:tray/preset', ({ params }) => {
     const refused = noPrinter(String(params.id))
     if (refused) return refused
-    const target = find(Number(params.ams), Number(params.tray))
+    const target = find(String(params.id), Number(params.ams), Number(params.tray))
     if (target) target.saved_preset = null
     return new HttpResponse(null, { status: 204 })
   }),
@@ -299,14 +444,14 @@ export const handlers = [
     const refused = noPrinter(String(params.id))
     if (refused) return refused
     const { label } = (await request.json()) as { label: string }
-    const unit = state.units.find((u) => u.ams_id === Number(params.ams))
+    const unit = amsFor(String(params.id)).units.find((u) => u.ams_id === Number(params.ams))
     if (unit) Object.assign(unit, { label, place_name: label })
     return HttpResponse.json({ ams_id: Number(params.ams), label, place: null, place_problem: null } satisfies AmsLabelSaved)
   }),
   http.delete('/api/v1/printers/:id/ams/:ams/label', ({ params }) => {
     const refused = noPrinter(String(params.id))
     if (refused) return refused
-    const unit = state.units.find((u) => u.ams_id === Number(params.ams))
+    const unit = amsFor(String(params.id)).units.find((u) => u.ams_id === Number(params.ams))
     if (unit) Object.assign(unit, { label: null, place_name: `H2C ${unit.unit}` })
     return HttpResponse.json({ ams_id: Number(params.ams), label: null, place: null, place_problem: null } satisfies AmsLabelSaved)
   }),

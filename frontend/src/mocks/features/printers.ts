@@ -206,6 +206,11 @@ function update(id: string, fields: Partial<PrinterRow>): PrinterRow {
   return next
 }
 
+/** #8948 — sets (or clears with `null`) a row's model, as a printer's sync would, and signals the change. */
+export function setMockPrinterModel(id: string, model: string | null): void {
+  update(id, { model })
+}
+
 /** #7276 — links a row over the LAN before a test renders, as `PUT /printers/{id}/lan` does; answers the row. */
 export function setLanLinked(id: string): PrinterRow {
   const next = withLanLinked({ ...found(id)!, lan_host: '10.0.0.10', lan_cert_sha256: 'ab'.repeat(32), has_access_code: true })
