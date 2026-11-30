@@ -40,6 +40,9 @@ type check struct {
 	told     map[string]time.Time // when each told session got the message (fleetd's clock)
 	verified *time.Time
 	dirty    bool // a result changed since core last stored them
+	// held are the answers and rate limits read while the continue is retried (its reply was
+	// lost, so core may have told the session already): replayed once core says when it told it.
+	held map[string][]claudecreds.Event
 }
 
 func newCheck(id string, sessions []string) *check {
@@ -50,10 +53,15 @@ func newCheck(id string, sessions []string) *check {
 	return c
 }
 
-// watches tells whether session's transcript is read for answers.
+// watches tells whether session's transcript is read for answers: while the continue is sent
+// (its reply may be lost after core told the session) and while the check waits for one.
 func (c *check) watches(session string) bool {
-	if c == nil || c.phase != watching {
+	if c == nil || c.phase == naming {
 		return false
+	}
+	if c.phase == telling {
+		e := c.entry(session)
+		return e != nil && e.Result == "pending"
 	}
 	_, ok := c.told[session]
 	return ok && c.entry(session).Result == "pending"
@@ -103,6 +111,16 @@ func (d *dir) watching(session string) bool {
 
 func (r *Rotator) observeOne(d *dir, c *check, session string, ev claudecreds.Event) {
 	if !c.watches(session) {
+		return
+	}
+	if c.phase == telling {
+		if ev.Timestamp.IsZero() {
+			ev.Timestamp = r.now()
+		}
+		if c.held == nil {
+			c.held = map[string][]claudecreds.Event{}
+		}
+		c.held[session] = append(c.held[session], ev)
 		return
 	}
 	at := ev.Timestamp
@@ -196,6 +214,12 @@ func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool)
 			}
 		}
 		c.phase = watching
+		for session, events := range c.held {
+			for _, ev := range events {
+				r.observeOne(d, c, session, ev)
+			}
+		}
+		c.held = nil
 	}
 	now := r.now()
 	open := false

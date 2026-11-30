@@ -18,7 +18,8 @@ import (
 // 2026-11-26-fleet-session-registry-and-rotator-design §6.7). A machine's fleet token never
 // posts as a virtual sender (POST /virtual-messages is service-only). Instead it asks core to
 // continue one of its own rotations: core tells only the sessions that rotation names and that
-// run on that machine, with a text it builds from the rotation's row, never the caller's.
+// run on that machine, with a text it builds from the rotation's row (its hostname is the one
+// the machine reported with PUT /machines/{id}), never text from the caller's body.
 
 // continueSender is the virtual sender a continue message comes from.
 const continueSender = "rotator"

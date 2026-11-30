@@ -221,3 +221,35 @@ func TestASecondRotationLetsTheFirstCheckRunOut(t *testing.T) {
 		t.Fatalf("%d checks still run", len(d.checks))
 	}
 }
+
+// An answer written after core told the session but before fleetd's retried continue succeeds
+// is held and counts: the session passes, not no-answer.
+func TestAnAnswerBeforeTheRetriedContinueStillPasses(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	// Core commits the continue, but its reply is lost, twice.
+	e.core.hooks[continueCall] = func() {
+		e.core.mu.Lock()
+		e.core.toldAt[sessionID] = clockStart.Format(time.RFC3339Nano)
+		e.core.mu.Unlock()
+	}
+	e.core.queue(continueCall, answer{503, ""}, answer{503, ""})
+	r.Step(context.Background(), e.rows())
+	// The session got the message and answers before fleetd's continue goes through.
+	e.clock.add(5 * time.Second)
+	e.appendLine("testdata/assistant.jsonl", answerUUID, e.clock.now())
+	r.Step(context.Background(), e.rows())
+	delete(e.core.hooks, continueCall)
+	e.core.reset()
+	e.clock.add(10 * time.Second)
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{continueCall, rotationPut})
+	if result, _ := lastResult(t, e); result != "passed" {
+		t.Fatalf("result %s, want passed", result)
+	}
+}
