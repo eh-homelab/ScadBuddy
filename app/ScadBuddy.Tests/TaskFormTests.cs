@@ -242,6 +242,18 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AListSaysHowManyItemsItLeftOut()
+	{
+		var one = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "tasks", "field-scan.json"));
+		Assert.Single(TaskForm.ListOf($$"""{"tasks":[{{one}},{"id":"broken"},1]}""", out var dropped)!);
+		Assert.Equal(2, dropped);
+		Assert.Single(TaskForm.ListOf($$"""{"tasks":[{{one}}]}""", out dropped)!);
+		Assert.Equal(0, dropped);
+		Assert.Null(TaskForm.ListOf("not json", out dropped));
+		Assert.Equal(0, dropped);
+	}
+
+	[Fact]
 	public void ATaskOfAnotherShapeIsNone()
 	{
 		Assert.Null(TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","title":"t"}""")!.AsObject()));
