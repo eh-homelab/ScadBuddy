@@ -54,7 +54,7 @@ flowchart LR
   `runOnAvailable` and `runOnUnavailable` hooks call the relay's hook server, and the relay
   reports the feed state (`pulling`, `retrying`) to the API.
 - **Three relays, one leader (#8717).** Three relay pods run, and each printer still has one
-  camera client. Every 2 s each relay asks core's `POST
+  camera client. Every `LEASE_TICK` (`backend/scadbuddy/camera/relay.py`) each relay asks core's `POST
   /api/v1/internal/crud/camera-relay/lease` (`tools/go/core/internal/camerarelay`, table
   `camera_relay_leases`, 20 s from the database's clock) with its pod name and pod IP
   (`Leadership`). Only the relay that holds it does everything above. Each other relay is a
@@ -343,7 +343,7 @@ The hooks need `curl`, so the camera images take the release binary on
   fails enough times to restart it (3 failures, 10 s apart, in the README's probe numbers).
 - No retention: nothing is deleted until phase 5.
 - A restart of the relay that leads moves the lease (#8717): a short gap in every printer's
-  recording, the standby's next lease call (2 s) plus the printer's RTSPS reconnect, not
+  recording, the standby's next lease call (within `relay.py` `LEASE_TICK`) plus the printer's RTSPS reconnect, not
   measured on prod. A leader that crashes keeps the lease for its 20 s. Readers on the
   stopped pod reconnect through the Service. The relay's image is still not rolled with
   ScadBuddy's releases: its pin
