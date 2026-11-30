@@ -415,6 +415,64 @@ def test_a_spool_with_prints_is_not_deleted(client: TestClient, pg_conninfo: str
     assert client.get(fresh).status_code == 404
 
 
+def _bought_spool(client: TestClient, pg_conninfo: str) -> str:
+    """A typed spool whose unit an invoice line bought (#9006, K3 layer 2)."""
+    made = _spool(client, type_id=_type(client)["id"])
+    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+        supplier = conn.execute(
+            "INSERT INTO suppliers (name) VALUES ('Shop') RETURNING id"
+        ).fetchone()
+        assert supplier is not None
+        invoice = conn.execute(
+            "INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total)"
+            " VALUES (%s, '2026-11-02', 'USD', 20, 20) RETURNING id",
+            (supplier[0],),
+        ).fetchone()
+        assert invoice is not None
+        line = conn.execute(
+            "INSERT INTO invoice_lines (invoice_id, position, description, quantity, unit_price,"
+            " line_subtotal, line_tax, line_total, allocated_cost)"
+            " VALUES (%s, 1, 'Red PLA', 1, 20, 20, 0, 20, 20) RETURNING id",
+            (invoice[0],),
+        ).fetchone()
+        assert line is not None
+        conn.execute(
+            "UPDATE stock_units SET invoice_line_id = %s, origin = 'invoice_line'"
+            " WHERE id = (SELECT unit_id FROM filament_spools WHERE id = %s)",
+            (line[0], made["id"]),
+        )
+    return str(made["id"])
+
+
+def test_clearing_a_bought_spools_type_is_a_409(client: TestClient, pg_conninfo: str) -> None:
+    spool = _bought_spool(client, pg_conninfo)
+    one = f"{SPOOLS}/{spool}"
+    clear = {"type_id": None, "material_id": _material_id(client)}
+    refused = client.patch(one, json=clear)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "spool_unit_locked"
+    assert client.get(one).json()["type_id"] is not None
+    bulk = client.post(f"{SPOOLS}/bulk-update", json={"spool_ids": [spool], "patch": clear})
+    assert bulk.status_code == 409, bulk.text
+    assert bulk.json()["code"] == "spool_unit_locked"
+
+
+def test_deleting_a_used_spool_is_a_409(client: TestClient, pg_conninfo: str) -> None:
+    made = _spool(client, type_id=_type(client)["id"])
+    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO stock_moves (item_id, unit_id, kind, qty, unit_cost_minor,"
+            " amount_minor, actor) SELECT u.item_id, u.id, 'use', -1, 0, 0, '{}'"
+            " FROM stock_units u JOIN filament_spools s ON s.unit_id = u.id WHERE s.id = %s",
+            (made["id"],),
+        )
+    one = f"{SPOOLS}/{made['id']}"
+    refused = client.delete(one)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "spool_unit_locked"
+    assert client.get(one).status_code == 200
+
+
 def test_a_tag_is_bound_moved_and_unbound(client: TestClient) -> None:
     a, b = _spool(client), _spool(client)
     tag = {"tag_uid": "AABBCCDD", "kind": "bambu_mifare"}

@@ -837,14 +837,180 @@ def test_an_untyped_spool_has_no_unit(pg_conninfo: str) -> None:
             == []
         )
         # A unit bought on an invoice line keeps its type.
-        with pytest.raises(psycopg.errors.RaiseException, match="invoice line"):
+        with pytest.raises(psycopg.Error, match="invoice line") as locked:
             conn.execute(
                 "UPDATE filament_spools SET type_id = NULL, material_id = %s WHERE id = %s",
                 (pla, seed.costed),
             )
+        assert locked.value.sqlstate == "SB409"
         # A deleted spool takes its unit with it.
         archived_unit = _one(
             conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (seed.archived_spool,)
         )
         conn.execute("DELETE FROM filament_spools WHERE id = %s", (seed.archived_spool,))
         assert _one(conn, "SELECT count(*) FROM stock_units WHERE id = %s", (archived_unit,)) == 0
+
+
+def test_archiving_a_spool_retires_its_unit(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        conn.execute(
+            "UPDATE filament_spools SET archived_at = '2026-11-20T08:00:00Z' WHERE id = %s",
+            (seed.uncosted,),
+        )
+        unit = _unit(conn, seed.uncosted)
+        assert unit is not None
+        assert unit["status"] == "retired"
+        assert unit["retired_at"].isoformat() == "2026-11-20T08:00:00+00:00"
+
+
+def test_restoring_a_spool_puts_its_unit_in_stock(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        conn.execute(
+            "UPDATE filament_spools SET archived_at = NULL WHERE id = %s", (seed.archived_spool,)
+        )
+        unit = _unit(conn, seed.archived_spool)
+        assert unit is not None
+        assert unit["status"] == "in_stock"
+        assert unit["retired_at"] is None
+
+
+def test_costing_an_uncosted_spool_costs_its_unit(pg_conninfo: str) -> None:
+    """A unit with no invoice line whose cost is unknown, or came from the label weight
+    rule, follows the spool's `cost_per_kg` and `label_weight_g`, and so does its receive
+    move (R-K3-11 amended, #9006)."""
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        conn.execute("UPDATE filament_spools SET cost_per_kg = 25 WHERE id = %s", (seed.uncosted,))
+        unit = _unit(conn, seed.uncosted)
+        assert unit is not None
+        # 25 a kg for the type's 1000 g, in cents.
+        assert (unit["cost_minor"], unit["cost_unknown"]) == (Decimal("2500"), False)
+        assert [
+            (m["unit_cost_minor"], m["amount_minor"], m["cost_unknown"])
+            for m in _moves(conn, unit["id"])
+        ] == [(Decimal("2500"), Decimal("2500"), False)]
+        conn.execute(
+            "UPDATE filament_spools SET label_weight_g = 500 WHERE id = %s", (seed.uncosted,)
+        )
+        unit = _unit(conn, seed.uncosted)
+        assert unit is not None
+        assert unit["cost_minor"] == Decimal("1250")
+        assert [m["amount_minor"] for m in _moves(conn, unit["id"])] == [Decimal("1250")]
+        # A cost that another writer set is not the rule's, so the spool's edit keeps it.
+        conn.execute("UPDATE stock_units SET cost_minor = 999 WHERE id = %s", (unit["id"],))
+        conn.execute("UPDATE filament_spools SET cost_per_kg = 40 WHERE id = %s", (seed.uncosted,))
+        unit = _unit(conn, seed.uncosted)
+        assert unit is not None
+        assert unit["cost_minor"] == Decimal("999")
+
+
+def test_a_bought_units_cost_never_changes(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        conn.execute(
+            "UPDATE filament_spools SET cost_per_kg = 30, label_weight_g = 500 WHERE id = %s",
+            (seed.costed,),
+        )
+        unit = _unit(conn, seed.costed)
+        assert unit is not None
+        assert (unit["cost_minor"], unit["cost_unknown"]) == (Decimal("2000"), False)
+        assert [(m["unit_cost_minor"], m["amount_minor"]) for m in _moves(conn, unit["id"])] == [
+            (Decimal("2000"), Decimal("2000"))
+        ]
+
+
+def test_a_brand_rename_renames_the_manufacturer(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        conn.execute("UPDATE filament_brands SET name = 'K3 Renamed' WHERE name = 'K3 Brand'")
+        assert _one(conn, "SELECT manufacturer FROM items WHERE id = %s", (seed.red,)) == (
+            "K3 Renamed"
+        )
+        blue = _one(conn, "SELECT manufacturer FROM items WHERE id = %s", (seed.blue_archived,))
+        assert blue == ""
+
+
+def test_a_type_with_another_item_id_is_no_clash(pg_conninfo: str) -> None:
+    """A writer may give a type an item of another id (Go's `filament.receive`): the
+    type's own item is never its name's clash."""
+    conn, _ = _migrated(pg_conninfo)
+    with conn:
+        pla: UUID = _one(conn, "SELECT id FROM filament_materials WHERE name = 'PLA'")
+        item = uuid4()
+        conn.execute(
+            "INSERT INTO items (id, kind_id, name) VALUES (%s, 'filament', 'PLA-GO Go')", (item,)
+        )
+        made: UUID = _one(
+            conn,
+            "INSERT INTO filament_spool_types (item_id, code, colour_name, material_id, rgba,"
+            " label_weight_g) VALUES (%s, 'PLA-GO', 'Go', %s, '#00FF00FF', 1000) RETURNING id",
+            (item, pla),
+        )
+        assert made != item
+        conn.execute("UPDATE filament_spool_types SET rgba = '#00FF11FF' WHERE id = %s", (made,))
+        assert _one(conn, "SELECT name FROM items WHERE id = %s", (item,)) == "PLA-GO Go"
+
+
+def test_a_type_change_recosts_a_label_costed_unit(pg_conninfo: str) -> None:
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        spool: UUID = _one(
+            conn,
+            "INSERT INTO filament_spools (type_id, cost_per_kg) VALUES (%s, 20) RETURNING id",
+            (seed.red,),
+        )
+        unit = _unit(conn, spool)
+        assert unit is not None
+        assert unit["cost_minor"] == Decimal("2000")
+        conn.execute(
+            "UPDATE filament_spools SET type_id = %s WHERE id = %s", (seed.blue_archived, spool)
+        )
+        after = _unit(conn, spool)
+        assert after is not None
+        # 20 a kg for the new type's 750 g.
+        assert (after["id"], after["item_id"], after["cost_minor"]) == (
+            unit["id"],
+            seed.blue_archived,
+            Decimal("1500"),
+        )
+        assert [(m["item_id"], m["amount_minor"]) for m in _moves(conn, after["id"])] == [
+            (seed.blue_archived, Decimal("1500"))
+        ]
+
+
+def test_the_old_shopping_view_names_only_spool_types(pg_conninfo: str) -> None:
+    """An old pod reads `type_id` as a spool type's id: a row for an item of another kind
+    is not in the view, and a free text row still is."""
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        nozzle = uuid4()
+        conn.execute(
+            "INSERT INTO items (id, kind_id, name) VALUES (%s, 'nozzle', 'Nozzle 0.4')", (nozzle,)
+        )
+        other: UUID = _one(
+            conn,
+            "INSERT INTO shopping_items (item_id, material) VALUES (%s, '') RETURNING id",
+            (nozzle,),
+        )
+        free: UUID = _one(
+            conn, "INSERT INTO shopping_items (material) VALUES ('PETG') RETURNING id"
+        )
+        rows = {
+            r["id"]: r["type_id"]
+            for r in conn.execute("SELECT id, type_id FROM filament_shopping_items").fetchall()
+        }
+        assert rows == {seed.shopping: seed.red, free: None}
+        assert other not in rows
+        # An old pod's add still writes through the view.
+        added: UUID = _one(
+            conn,
+            "INSERT INTO filament_shopping_items (type_id, material) VALUES (%s, 'PLA')"
+            " RETURNING id",
+            (seed.red,),
+        )
+        assert _one(conn, "SELECT item_id FROM shopping_items WHERE id = %s", (added,)) == seed.red
+        # An old pod's clear leaves the other kinds' rows.
+        conn.execute("DELETE FROM filament_shopping_items")
+        assert _one(conn, "SELECT count(*) FROM shopping_items") == 1
