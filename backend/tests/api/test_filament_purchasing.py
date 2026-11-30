@@ -1296,7 +1296,10 @@ def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
 
     assert amended.status_code == 200, amended.text
     assert amended.json() == made
-    assert go.start.arg["body"] == _AMEND | {"lines": [line]}
+    sent = go.start.arg["body"]
+    assert {key: sent[key] for key in _AMEND} == _AMEND
+    assert sent["respread"] is False
+    assert [{key: one[key] for key in line} for one in sent["lines"]] == [line]
 
 
 @pytest.mark.parametrize("prefix", [URL, INVENTORY])
@@ -1350,3 +1353,22 @@ def test_the_link_reads_are_gos(client: TestClient, go: Go) -> None:
     assert (links.status_code, links.json()) == (200, linked)
     assert (lines.status_code, lines.json()) == (200, {"lines": []})
     assert go.temporal.starts == []
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_without_tax_or_shipping_sends_their_defaults(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    made = answer("InvoiceAmend")
+    go.temporal.answers.append(done(200, made))
+
+    amended = client.post(
+        f"{prefix}/invoices/{made['id']}/amend",
+        json={"subtotal": "10", "lines": []},
+        headers=press(),
+    )
+
+    assert amended.status_code == 200, amended.text
+    sent = go.start.arg["body"]
+    assert (sent["tax"], sent["shipping"]) == ("0", "0")
+    assert "total" not in sent

@@ -111,7 +111,9 @@ async def record_purchase(
     description=(
         "The cost entry and the `purchase` charge change together: each field given "
         "replaces its value, and the amount is both. The handling fee and the auto tax are "
-        "recomputed. 409 `purchase_not_recorded` for a link not recorded, "
+        "recomputed. A purchase recorded from an invoice line has the line link's cost "
+        "entry: only its amount (the charge) changes, and `cost_kind` and `note` are ignored. "
+        "409 `purchase_not_recorded` for a link not recorded, "
         "`purchase_locked` once the order is past `quoted` (change what it charges with "
         "`PUT …/charges/after-acceptance`)."
     ),
