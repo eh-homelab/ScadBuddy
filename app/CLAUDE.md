@@ -23,8 +23,7 @@ build on `ubuntu-latest` with JDK 17. It pins the .NET SDK (`10.0.301`, in `app/
 SDK, which `dotnet` would otherwise pick, and whose manifests conflict with this workload set) and the workload set
 (`dotnet workload install maui-android --version 10.0.303.1`), the pair measured working here on
 2026-11-27 (`dotnet --version`, `dotnet workload --version`); move them together. The tests (`app/ScadBuddy.Tests`, xunit on `net10.0`, no
-Android) compile the app's pure files by link, today `DeepLink.Links.cs`, `DeviceProtocol.cs` and
-`TaskForm.cs` (with the task fixtures in `ScadBuddy.Tests/fixtures/tasks/`):
+Android) compile the app's pure files by link (the `Compile` items in `ScadBuddy.Tests.csproj`), with the task fixtures in `ScadBuddy.Tests/fixtures/tasks/`:
 
 ```bash
 cd app/ScadBuddy.Tests && dotnet test
@@ -170,7 +169,12 @@ That stays until a release key signs every build (the #8376 follow-up).
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).
   A running device call takes every tap (`StartCall`), and a read tells it its progress
-  (`ITagProgress`).
+  (`ITagProgress`). Within one tap, a MIFARE sector that throws, or whose key is refused, is
+  tried again after a reconnect, within the tap's budget (`MifareRead.cs`, pure and tested:
+  the budget, when a read is complete, the toast and the span's error kind; #9096). A read with
+  a refused sector or an error stays partial (`Partials`), and the next tap of that UID reads
+  only the missing sectors. The `nfc.read` span has `nfc.mifare.retries`, and its status is
+  Error when the read is not complete.
   A page write reads the tag back on the write's own connection (Android dispatches a tag only
   when it finds it, and a new connection just after the write failed on prod, #8362); with no
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a

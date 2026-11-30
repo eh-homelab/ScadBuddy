@@ -348,6 +348,7 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		var started = System.Diagnostics.Stopwatch.GetTimestamp();
 		ndefFailed = false;
 		var resumed = false;
+		var retries = 0;
 		int? maxSize = null;
 		bool? writable = null;
 		var uid = tag.GetId() ?? [];
@@ -378,11 +379,11 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		// and before a write or the next read connects again.
 		finally { Close(ndef); }
 		if (!isClassic && !ndefFailed) progress?.Found(Convert.ToHexString(uid), TechOf(tag), 0, 0);
-		if (isClassic) mifare = ReadClassic(tag, uid, out resumed, progress);
+		if (isClassic) mifare = ReadClassic(tag, uid, out resumed, out retries, progress);
 		Android.Util.Log.Info("ScadBuddyNfc",
 			$"read {Convert.ToHexString(uid)} techs={string.Join(',', techs.Select(t => t.Split('.').Last()))} records={records.Count} " +
-			(mifare is null ? "mifare=none" : $"blocks={mifare["blocks"]!.AsArray().Count} refused={mifare["refusedSectors"]!.ToJsonString()} error={mifare["error"]?.ToString() ?? "none"}"));
-		Record(span, started, techs, records.Count, isClassic, ndefFailed, resumed, mifare);
+			(mifare is null ? "mifare=none" : $"blocks={mifare["blocks"]!.AsArray().Count} refused={mifare["refusedSectors"]!.ToJsonString()} retries={retries} error={mifare["error"]?.ToString() ?? "none"}"));
+		Record(span, started, techs, records.Count, isClassic, ndefFailed, resumed, retries, mifare);
 		// A device call's read shows its progress on the call's screen instead.
 		if (mifare is not null && progress is null)
 		{
@@ -390,11 +391,8 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			// Sectors 0-4 (blocks 1-18) hold every field that names the filament; the rest is
 			// the signature, so a read that has them already identifies the spool.
 			var identified = Enumerable.Range(0, 5).All(s => mifare["blocks"]!.AsArray().Any(b => b!["index"]!.GetValue<int>() == s * 4));
-			Toast(mifare["error"] is null
-				? $"Tag read: {count} blocks."
-				: identified
-					? $"Spool identified ({count} of 48 blocks). Tap again to finish the full read."
-					: $"Read {count} blocks. Hold the tag still and tap again to finish.");
+			var complete = MifareRead.Complete(mifare["refusedSectors"]!.AsArray().Count, mifare["error"]?.ToString());
+			Toast(MifareRead.ToastOf(count, complete, identified));
 		}
 		var reading = new JsonObject { ["type"] = "reading", ["serialNumber"] = serial, ["records"] = records };
 		if (mifare is not null) reading["mifare"] = mifare;
@@ -403,15 +401,16 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	}
 
 	/// <summary>The read's span attributes, metrics and OTLP log: counts and names only, never the UID or block data.</summary>
-	static void Record(System.Diagnostics.Activity? span, long started, IList<string> techs, int records, bool isClassic, bool ndefFailed, bool resumed, JsonObject? mifare)
+	static void Record(System.Diagnostics.Activity? span, long started, IList<string> techs, int records, bool isClassic, bool ndefFailed, bool resumed, int retries, JsonObject? mifare)
 	{
 		var kind = isClassic ? "mifare_classic" : "ndef";
 		var blocks = mifare?["blocks"]!.AsArray().Count ?? 0;
-		var refused = mifare?["refusedSectors"]!.AsArray().Count ?? 0;
-		// The error's kind (its sector and exception type), never Android's message.
-		var error = mifare?["error"]?.ToString() is { } failure ? string.Join(": ", failure.Split(": ").Take(2)) : null;
+		var refusedSectors = mifare?["refusedSectors"]!.AsArray().Select(s => s!.GetValue<int>()).ToList() ?? [];
+		var refused = refusedSectors.Count;
+		// The error's kind (its sector and exception type, or the first refused sector), never Android's message.
+		var error = MifareRead.KindOf(mifare?["error"]?.ToString(), refusedSectors);
 		var outcome = isClassic
-			? mifare is null ? "error" : error is not null || refused > 0 ? "partial" : "complete"
+			? mifare is null ? "error" : error is not null ? "partial" : "complete"
 			: ndefFailed ? "error" : "complete";
 		var shortTechs = string.Join(',', techs.Select(t => t.Split('.').Last()));
 		span?.SetTag("nfc.techs", shortTechs);
@@ -423,21 +422,23 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			span?.SetTag("nfc.mifare.blocks", blocks);
 			span?.SetTag("nfc.mifare.refused_sectors", refused);
 			span?.SetTag("nfc.mifare.resumed", resumed);
+			span?.SetTag("nfc.mifare.retries", retries);
 		}
-		if (outcome == "error" || error is not null)
+		if (outcome != "complete")
 			span?.SetStatus(System.Diagnostics.ActivityStatusCode.Error, error ?? "read failed");
 		var tags = new System.Diagnostics.TagList { { "kind", kind }, { "outcome", outcome } };
 		Reads.Add(1, tags);
 		ReadDuration.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds, tags);
 		if (resumed) ResumedReads.Add(1);
 		Telemetry.Nfc.LogInformation(
-			"nfc read {Kind} {Outcome} techs={Techs} records={Records} blocks={Blocks} refused={Refused} resumed={Resumed} error={Error}",
-			kind, outcome, shortTechs, records, blocks, refused, resumed, error ?? "none");
+			"nfc read {Kind} {Outcome} techs={Techs} records={Records} blocks={Blocks} refused={Refused} resumed={Resumed} retries={Retries} error={Error}",
+			kind, outcome, shortTechs, records, blocks, refused, resumed, retries, error ?? "none");
 	}
 
-	static JsonObject? ReadClassic(Tag tag, byte[] uid, out bool resumed, ITagProgress? progress)
+	static JsonObject? ReadClassic(Tag tag, byte[] uid, out bool resumed, out int retries, ITagProgress? progress)
 	{
 		resumed = false;
+		retries = 0;
 		MifareClassic? classic;
 		try { classic = MifareClassic.Get(tag); } catch (Exception) { return null; }
 		if (classic is null) return null;
@@ -466,16 +467,35 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 				classic.Timeout = 1000;
 				classic.Connect();
 				progress?.Found(hex, "mifare_classic", of, Have());
-				for (var sector = 0; sector < classic.SectorCount; sector++)
+				var retriedRefused = new HashSet<int>();
+				var sector = 0;
+				while (sector < classic.SectorCount)
 				{
 					at = sector;
-					if (sectors.ContainsKey(sector)) continue;
+					if (sectors.ContainsKey(sector)) { sector++; continue; }
 					// The call's deadline is near: stop with what was read, which the dump keeps.
 					if (progress?.Stopped == true) throw new OperationCanceledException("the call stopped the read");
 					var key = sector < 16 ? keys.AsSpan(sector * 6, 6).ToArray() : null;
-					var read = key is null ? null : ReadSector(classic, sector, key);
+					JsonArray? read;
+					try { read = key is null ? null : ReadSector(classic, sector, key); }
+					// A dropped transfer halts the card: reconnect and try the sector again, within the tap's budget.
+					catch (Exception) when (MifareRead.RetriesAfterThrow(retries, progress?.Stopped == true))
+					{
+						retries++;
+						Reconnect(classic);
+						continue;
+					}
+					// A refused key also halts the card; one more try after a reconnect.
+					if (read is null && key is not null && MifareRead.RetriesRefused(retries, retriedRefused.Contains(sector), progress?.Stopped == true))
+					{
+						retriedRefused.Add(sector);
+						retries++;
+						Reconnect(classic);
+						continue;
+					}
 					if (read is null) refused.Add(sector); else sectors[sector] = read;
 					progress?.Read(Have(), of);
+					sector++;
 				}
 			}
 			catch (Exception error)
@@ -485,8 +505,9 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			}
 			finally { Close(classic); }
 		}
+		// A read with a refused sector stays partial too: the next tap reads only the missing sectors.
 		lock (PartialGate)
-			if (failure is null) Partials.Remove(hex); else Partials[hex] = (sectors, DateTime.UtcNow);
+			if (MifareRead.Complete(refused.Count, failure)) Partials.Remove(hex); else Partials[hex] = (sectors, DateTime.UtcNow);
 		var blocks = new JsonArray();
 		foreach (var sector in sectors.Keys.Order())
 			foreach (var block in sectors[sector]) blocks.Add(block!.DeepClone());
@@ -504,6 +525,13 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		if (tech is null) return;
 		try { tech.Close(); } catch (Java.IO.IOException) { }
 		(tech as IDisposable)?.Dispose();
+	}
+
+	/// <summary>Closes and connects the MIFARE connection again; a halted card answers only after that.</summary>
+	static void Reconnect(MifareClassic classic)
+	{
+		try { classic.Close(); } catch (Java.IO.IOException) { }
+		classic.Connect();
 	}
 
 	static readonly object PartialGate = new();
