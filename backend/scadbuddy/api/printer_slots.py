@@ -325,6 +325,7 @@ async def configure_printer_slot(
             ams_id,
             tray_id,
             printer=UUID(row.id),
+            printer_model=sc.preset_model(row),
             spool=spool,
             presets=presets,
             k_values=k_values,

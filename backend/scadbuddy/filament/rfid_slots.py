@@ -22,7 +22,6 @@ from uuid import UUID
 from fastapi import status as http
 
 from scadbuddy.bambuddy.catalogue import Catalogue
-from scadbuddy.bambuddy.resolver import PRINTER_MODEL
 from scadbuddy.bambuddy.trays import seen_trays, tray_at
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
@@ -394,7 +393,8 @@ async def reconcile_slots(
             if tray is None or nozzle is None:
                 report.no_nozzle += 1
                 continue
-            preset = preset_for(presets, PRINTER_MODEL, nozzle)
+            model = sc.preset_model(row)
+            preset = None if model is None else preset_for(presets, model, nozzle)
             catalogue_now = None if preset is None else await native()
             if (
                 preset is None
@@ -411,6 +411,7 @@ async def reconcile_slots(
                     ams_id,
                     tray_id,
                     printer=printer,
+                    printer_model=model,
                     spool=spool,
                     presets=presets,
                     k_values=k_values,

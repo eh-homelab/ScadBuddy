@@ -25,8 +25,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
 from scadbuddy.bambuddy.extruders import extruder_of, two_nozzles
+from scadbuddy.bambuddy.filaments3mf import model_key
 from scadbuddy.bambuddy.models import AmsTray, PresetRef, PrinterStatus
-from scadbuddy.bambuddy.resolver import PRINTER_MODEL
 from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
@@ -44,6 +44,7 @@ from scadbuddy.printers.lan_commands import (
     wire_slot,
 )
 from scadbuddy.printers.lan_models import BUSY_STATES
+from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import extruder_entries
 from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.workflows.print_models import LAN_REPLY_WAIT_AMS
@@ -468,6 +469,12 @@ def k_made_for(k: m.EffectiveKValue, slot_setting_id: str | None) -> bool:
     return bool(k.setting_id) and k.setting_id == slot_setting_id
 
 
+def preset_model(row: PrinterRow) -> str | None:
+    """The model key a spool's presets are read by, from the printer's row: "H2C" for
+    "Bambu Lab H2C", "H2C" or "O1C"; ``None`` when the row has no model."""
+    return model_key(row.model)
+
+
 def configure_values(
     body: SlotConfigureBody,
     status: PrinterStatus,
@@ -476,15 +483,18 @@ def configure_values(
     tray_id: int,
     *,
     printer: UUID,
+    printer_model: str | None,
     spool: m.Spool | None = None,
     presets: Sequence[m.EffectivePreset] = (),
     k_values: Sequence[m.EffectiveKValue] = (),
     catalogue: Catalogue | None = None,
 ) -> tuple[SlotParams, SlotConfigured]:
     """What a configure sends: the body's values over the spool's, the tray's
-    temperatures where neither has one. The spool's preset for the nozzle gives the slot's
-    ids through `slot_ids` on ``catalogue`` (409 ``no_preset`` when it has no filament id;
-    503 with no catalogue); with no preset at all the material's generic is sent (P3).
+    temperatures where neither has one. The spool's preset for the printer's model
+    (``printer_model``, from `preset_model`; ``None`` takes no spool preset) and the nozzle
+    gives the slot's ids through `slot_ids` on ``catalogue`` (409 ``no_preset`` when it
+    has no filament id; 503 with no catalogue); with no preset at all the material's
+    generic is sent (P3).
     409 ``no_nozzle`` when the nozzle is not known; 422 naming what is still missing, or
     ``invalid_temps`` (`INVALID_TEMPS`) when the minimum temperature is above the maximum."""
     nozzle = body.nozzle_diameter or nozzle_of(status, ams_id, tray_id)
@@ -504,7 +514,7 @@ def configure_values(
     preset_setting_id: str | None = None
     k: m.EffectiveKValue | None = None
     if spool is not None:
-        preset = preset_for(presets, PRINTER_MODEL, nozzle)
+        preset = None if printer_model is None else preset_for(presets, printer_model, nozzle)
         material = material or spool.names.material
         colour = colour or spool.effective.rgba
         if preset is not None and preset_id is None:

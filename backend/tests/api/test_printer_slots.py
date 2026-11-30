@@ -99,11 +99,15 @@ def filament(client: TestClient) -> Filament:
 
 
 def lan_printer(
-    client: TestClient, report: dict[str, Any] | None = None, *, age: timedelta | None = None
+    client: TestClient,
+    report: dict[str, Any] | None = None,
+    *,
+    age: timedelta | None = None,
+    model: str | None = "H2C",
 ) -> str:
     printers = printers_of(client)
     printers.store.kek = KEK
-    row = printers.store.create(PrinterCreate(serial=SERIAL, name="H2C"))
+    row = printers.store.create(PrinterCreate(serial=SERIAL, name="H2C", model=model))
     printers.store.link_lan(
         row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
     )
@@ -406,6 +410,16 @@ def test_configure_from_a_spool_uses_the_presets_filament_id(
         assert (setting["tray_info_idx"], setting["setting_id"]) == (filament_id, setting_id)
         assert (setting["tray_type"], setting["tray_color"]) == ("PLA", "112233FF")
         assert setting["tray_sub_brands"] == "My PLA"
+
+
+def test_configure_takes_the_spool_preset_of_the_rows_model(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, model="P1S")
+    spool = preset_spool(client, BASIC)  # a preset for the H2C's 0.4 nozzle only
+    response = client.post(f"{slot(pid)}/configure", json={"spool_id": str(spool)})
+    assert response.status_code == 200, response.text
+    assert scripted.sent("ams_filament_setting")[-1]["tray_info_idx"] == "GFL99"
 
 
 def test_a_spool_preset_with_no_filament_id_is_no_preset(

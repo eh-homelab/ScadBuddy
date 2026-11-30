@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 import pytest
 
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
-from scadbuddy.bambuddy.models import AmsTray, AmsUnit, PresetRef, PrinterStatus
+from scadbuddy.bambuddy.models import AmsTray, AmsUnit, NozzleInfo, PresetRef, PrinterStatus
 from scadbuddy.core.problems import ApiError
+from scadbuddy.filament import models as m
 from scadbuddy.printers import ams_slots as s
 from scadbuddy.printers.lan_command_models import (
     LanCommandOutcome,
@@ -14,8 +17,10 @@ from scadbuddy.printers.lan_command_models import (
     LanCommandRun,
 )
 from scadbuddy.printers.lan_commands import SlotParams, UnsupportedUnitError
+from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.native import command_view
 from scadbuddy.workflows.print_models import LAN_REPLY_WAIT_AMS
+from tests.support.sb_rows import NOW, sb_spool
 
 BASIC = "Bambu PLA Basic @BBL H2C"
 OWN = "sb-12"
@@ -254,3 +259,101 @@ def test_a_slot_run_answers_its_routes_model() -> None:
     assert command_view(run, unsure) == configured.model_copy(
         update={"message": "sent; the printer did not acknowledge it in time"}
     )
+
+
+PRINTER = UUID("00000000-0000-4000-8000-000000000001")
+
+
+def row(**fields: object) -> PrinterRow:
+    base: dict[str, object] = {
+        "id": str(PRINTER),
+        "serial": "SN1",
+        "name": "Printer",
+        "created_at": NOW,
+        "updated_at": NOW,
+    }
+    return PrinterRow.model_validate(base | fields)
+
+
+def status_04() -> PrinterStatus:
+    return status(nozzles=[NozzleInfo(nozzle_type="HS01", nozzle_diameter="0.4")])
+
+
+def tray() -> AmsTray:
+    return AmsTray(id=0, tray_type="PLA", state=11)
+
+
+def pla_spool() -> m.Spool:
+    spool = sb_spool(1, rgba="#112233FF")
+    return spool.model_copy(
+        update={
+            "effective": spool.effective.model_copy(
+                update={"nozzle_temp_min": 190, "nozzle_temp_max": 220}
+            )
+        }
+    )
+
+
+def h2c_04_basic() -> m.EffectivePreset:
+    return m.EffectivePreset(
+        printer_model="H2C",
+        nozzle_diameter="0.4",
+        slicer_filament=BASIC,
+        slicer_filament_name="Basic",
+        overridden=True,
+    )
+
+
+def test_preset_model_reads_the_row() -> None:
+    assert s.preset_model(row(model="Bambu Lab H2C")) == "H2C"
+    assert s.preset_model(row(model="O1C")) == "H2C"
+    assert s.preset_model(row(model=None)) is None
+
+
+def test_a_spool_preset_of_the_rows_model_is_taken() -> None:
+    _, sent = s.configure_values(
+        s.SlotConfigureBody(),
+        status_04(),
+        tray(),
+        0,
+        0,
+        printer=PRINTER,
+        printer_model="H2C",
+        spool=pla_spool(),
+        presets=[h2c_04_basic()],
+        catalogue=catalogue(),
+    )
+    assert sent.preset_id == "GFA00"
+
+
+def test_a_spool_preset_of_another_model_is_not_taken() -> None:
+    # The spool has a preset for "H2C" 0.4 only; the printer is a "P1S".
+    _, sent = s.configure_values(
+        s.SlotConfigureBody(),
+        status_04(),
+        tray(),
+        0,
+        0,
+        printer=PRINTER,
+        printer_model="P1S",
+        spool=pla_spool(),
+        presets=[h2c_04_basic()],
+        catalogue=catalogue(),
+    )
+    assert sent.preset_id == "GFL99"  # the material's generic, not GFA00
+
+
+def test_no_model_takes_no_spool_preset() -> None:
+    _, sent = s.configure_values(
+        s.SlotConfigureBody(),
+        status_04(),
+        tray(),
+        0,
+        0,
+        printer=PRINTER,
+        printer_model=None,
+        spool=pla_spool(),
+        presets=[h2c_04_basic()],
+        catalogue=catalogue(),
+    )
+    assert sent.preset_id == "GFL99"
