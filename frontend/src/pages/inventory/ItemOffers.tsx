@@ -123,7 +123,7 @@ export function ItemOffers({ item, offers, money, named, onChanged }: { item: It
           {error}
         </p>
       )}
-      {offers.length > 0 && <PricePanel key={offers.map((offer) => offer.latest_price?.id ?? offer.id).join()} itemId={item.id} filament={item.tracking === 'filament'} currency={money.currency} exponent={money.exponent} canAddOffer={false} />}
+      {offers.length > 0 && <PricePanel key={offers.map((offer) => offer.latest_price?.id ?? offer.id).join()} itemId={item.id} filament={item.tracking === 'filament'} currency={money.currency} exponent={money.exponent} canAddOffer={false} onPriceAdded={onChanged} />}
     </section>
   )
 }

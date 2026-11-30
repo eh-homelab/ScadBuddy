@@ -443,7 +443,7 @@ same way, `vite.config.ts`).
   buttons, a double-click or a pinch, and panned by a drag, #6889): the header saves on blur, the lines through `putInvoiceLines` as they are left
   (debounced, `invoiceLines.ts` checks them first). A line names an item of any kind (`ItemPicker`, or
   "New item"), its offer, packs and pack size (billed units), and the units received, with the free or
-  short gap. Confirm waits for an item on every stock line, the shop's currency and `reconciles`.
+  short gap. Confirm waits for an item, named or proposed, on every line but an expense, the shop's currency and `reconciles`.
   A confirmed invoice keeps only its note, its file and each line's links; "Amend" (`AmendDialog`)
   changes its amounts and adds lines. A unit test
   that uploads a file answers the `/file` part itself (jsdom's `FormData` does not reach msw;
