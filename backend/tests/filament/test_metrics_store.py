@@ -1,5 +1,5 @@
 """The metrics store (#6269): a spool's history, the forecast, the inventory metrics,
-purchasing and the gauges' snapshot, read from the database into `filament/metrics.py`."""
+and the gauges' snapshot, read from the database into `filament/metrics.py`."""
 
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ from scadbuddy.filament.models import LocationKind, Material, SpoolCreate, Spool
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from tests.conftest import PgPool
-from tests.support.inventory_rows import insert_item
 from tests.support.purchasing import Shop
 
 pytestmark = pytest.mark.requires_postgres
@@ -307,75 +306,6 @@ def test_waste_by_printer(pg_pool: PgPool) -> None:
     assert (row.used_g, row.wasted_g) == (48.0, 12.0)
     assert row.rate == 0.25
     assert {w.dimension for w in found.waste} == {"material", "type", "printer"}
-
-
-# -- purchasing -------------------------------------------------------------------------
-
-
-def test_spend_keeps_each_currency(pg_pool: PgPool) -> None:
-    shop = Shop(pg_pool)
-    type_id = shop.type_id()
-    line = {"description": "A00", "quantity": 1, "unit_price": "40", "type_id": type_id}
-    shop.invoice([line], number="R-1", confirmed=True)
-    fifty = line | {"unit_price": "50"}
-    shop.invoice(
-        [fifty], number="R-2", currency="CAD", total="50.00", subtotal="50", tax="0",
-        confirmed=True,
-    )  # fmt: skip
-    shop.invoice([line], number="R-3")
-    found = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31))
-    assert sorted((r.currency, r.total, r.invoices, r.month) for r in found.spend) == [
-        ("CAD", Decimal("50.0000"), 1, date(2026, 11, 1)),
-        ("USD", Decimal("42.8000"), 1, date(2026, 11, 1)),
-    ]
-    assert {r.supplier_name for r in found.spend} == {"Acme"}
-
-
-def _product(pool: PgPool, pack_size: int = 1) -> tuple[Shop, UUID]:
-    shop = Shop(pool)
-    return shop, shop.offer(shop.type_id(), "S1", pack_size=pack_size)
-
-
-def test_price_per_kg_series(pg_pool: PgPool) -> None:
-    shop, product = _product(pg_pool, pack_size=2)
-    shop.price(product, "40.0000", on_date=date(2026, 11, 2))
-    found = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31))
-    [series] = found.prices
-    assert series.type_label == "PLA-WHT"
-    assert series.supplier_name == "Acme"
-    assert series.currency == "USD"
-    assert [(p.on_date, p.price_per_kg) for p in series.points] == [
-        (date(2026, 11, 2), Decimal("20.0000"))
-    ]
-    outside = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 11, 1))
-    assert outside.prices == []
-
-
-def test_price_series_split_by_currency(pg_pool: PgPool) -> None:
-    shop, product = _product(pg_pool)
-    for currency in ("USD", "CAD"):
-        shop.price(product, "20", currency=currency, on_date=date(2026, 11, 2))
-    found = _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31))
-    assert sorted(s.currency for s in found.prices) == ["CAD", "USD"]
-    assert all(len(s.points) == 1 for s in found.prices)
-
-
-def test_a_hardware_offers_prices_are_not_a_filament_series(pg_pool: PgPool) -> None:
-    """D16: the filament metrics read the offers of spool types only."""
-    shop = Shop(pg_pool)
-    bolt = insert_item(pg_pool, "hardware", name="M3 bolt")
-    with pg_pool.connection() as conn:
-        row = conn.execute(
-            "INSERT INTO supplier_offers (supplier_id, item_id, sku) VALUES (%s, %s, 'M3')"
-            " RETURNING id",
-            (shop.supplier_id, bolt),
-        ).fetchone()
-    assert row is not None
-    shop.price(row["id"], "3")
-    assert _store(pg_pool).purchasing(date(2026, 1, 1), date(2026, 12, 31)).prices == []
-
-
-# -- the summary's consumed grams -------------------------------------------------------
 
 
 def test_summary_consumed_includes_archived(pg_pool: PgPool) -> None:

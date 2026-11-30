@@ -1,0 +1,61 @@
+{
+  "prices": [
+    {
+      "currency": "USD",
+      "item_id": "00000000-0000-4000-8000-000000000001",
+      "item_name": "M3 bolt",
+      "kind_id": "hardware",
+      "pack_uom": "each",
+      "points": [
+        {
+          "on_date": "2026-11-03",
+          "price_per_kg": null,
+          "price_per_unit": "0.0500"
+        }
+      ],
+      "supplier_id": "00000000-0000-4000-8000-000000000002",
+      "supplier_name": "McMaster",
+      "type_id": null,
+      "type_label": null
+    }
+  ],
+  "spend": [
+    {
+      "currency": "USD",
+      "invoices": 1,
+      "month": "2026-11-01",
+      "supplier_id": "00000000-0000-4000-8000-000000000002",
+      "supplier_name": "McMaster",
+      "total": "100.0000"
+    }
+  ],
+  "spend_by_kind": [
+    {
+      "currency": "USD",
+      "kind_id": "filament",
+      "lines": 1,
+      "month": "2026-11-01",
+      "supplier_id": "00000000-0000-4000-8000-000000000002",
+      "supplier_name": "McMaster",
+      "total": "50.0000"
+    },
+    {
+      "currency": "USD",
+      "kind_id": "hardware",
+      "lines": 2,
+      "month": "2026-11-01",
+      "supplier_id": "00000000-0000-4000-8000-000000000002",
+      "supplier_name": "McMaster",
+      "total": "40.0000"
+    },
+    {
+      "currency": "USD",
+      "kind_id": null,
+      "lines": 1,
+      "month": "2026-11-01",
+      "supplier_id": "00000000-0000-4000-8000-000000000002",
+      "supplier_name": "McMaster",
+      "total": "10.0000"
+    }
+  ]
+}

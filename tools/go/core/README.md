@@ -704,8 +704,12 @@ rows and that kind's), over `store/shopping.go`, and its read is `GET /shopping-
 (`?status=`). A use, a retire or a count (`flow.Flow` `Consume`, `Count`, `Retire`) that
 leaves an item with `shopping_auto_add` at or under its `low_stock` adds one pending row in
 the same transaction, under a transaction lock of the item, unless a pending row of the item
-is there (`store.ShoppingAutoAdd`). Their recorded answers are in
-`activities/testdata/answers/purchasing/`.
+is there (`store.ShoppingAutoAdd`). The purchasing metrics are `GET /metrics/purchasing`
+(`?since=&until=`: each item's price per unit per supplier, currency and pack unit, the
+confirmed invoices' spend per supplier and month, and their lines' allocated cost per item
+kind), and `GET /cost-per-unit` (`?price=&tax=&shipping=&quantity=&pack_size=&uom=&currency=`,
+per kg for `uom=g`, 422 `cost_too_high` at 10^8), both in `store/purchasing_metrics.go`.
+Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.

@@ -447,3 +447,98 @@ class ShoppingList(BaseModel):
 
 class ShoppingCleared(BaseModel):
     removed: int
+
+
+# -- purchasing metrics and the cost per unit (#9006, K3 layer 7) --------------------------
+
+
+class InventoryPricePoint(BaseModel):
+    """A price point's price per unit of its offer's ``pack_uom``, and per kg for a filament
+    item (its spool type's label weight)."""
+
+    on_date: date
+    price_per_unit: Decimal
+    price_per_kg: Decimal | None
+
+
+class InventoryPriceSeries(BaseModel):
+    """One item's price at one supplier, in one currency and one unit: no series mixes
+    currencies or units. ``type_id`` and ``type_label`` are a filament item's spool type."""
+
+    item_id: UUID
+    item_name: str
+    kind_id: str
+    type_id: UUID | None
+    type_label: str | None
+    supplier_id: UUID
+    supplier_name: str
+    currency: str
+    pack_uom: str
+    points: list[InventoryPricePoint]
+
+
+class InventorySpendRow(BaseModel):
+    """The confirmed invoices of one supplier, month and currency, never converted."""
+
+    supplier_id: UUID
+    supplier_name: str
+    month: date
+    currency: str
+    total: Decimal
+    invoices: int
+
+
+class KindSpendRow(BaseModel):
+    """The allocated cost of the confirmed invoices' lines of one supplier, month, currency
+    and item kind. ``kind_id`` is ``None`` for a line that names no item."""
+
+    supplier_id: UUID
+    supplier_name: str
+    month: date
+    currency: str
+    kind_id: str | None
+    total: Decimal
+    lines: int
+
+
+class InventoryPurchasingMetrics(BaseModel):
+    prices: list[InventoryPriceSeries]
+    spend: list[InventorySpendRow]
+    spend_by_kind: list[KindSpendRow]
+
+
+CostPackSize = Annotated[Decimal, Field(gt=0, lt=10**14, decimal_places=6)]
+Uom = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+
+
+class CostPerUnitQuery(BaseModel):
+    """What was paid for ``quantity`` packs of ``pack_size`` units of ``uom`` each."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    price: pm.Money
+    tax: pm.Money = Decimal(0)
+    shipping: pm.Money = Decimal(0)
+    quantity: pm.Quantity = 1
+    pack_size: CostPackSize
+    uom: Uom = "each"
+
+
+class CostPerUnit(BaseModel):
+    """The sums, in ``currency`` (the shop's ``orders_currency``). ``per`` is ``kg`` when
+    ``uom`` is ``g``, else ``uom``."""
+
+    currency: str
+    price: Decimal
+    tax: Decimal
+    shipping: Decimal
+    quantity: int
+    pack_size: Decimal
+    uom: str
+    per: str
+    #: Price, tax and shipping.
+    total: Decimal
+    #: ``total`` per ``per``: what an invoice line gives its stock.
+    cost_per_unit: Decimal
+    #: Price and tax per ``per``, shipping out: a price point's basis.
+    price_per_unit: Decimal

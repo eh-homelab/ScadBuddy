@@ -7,6 +7,7 @@ tables are Python's, so the spools and types here are real rows."""
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
@@ -878,6 +879,153 @@ def test_the_inventory_list_is_every_items(client: TestClient, go: Go) -> None:
     add, clear = go.temporal.starts
     assert add.arg["body"] == {"text": "M3 bolt"}
     assert clear.arg["body"] == {"purchased_only": False}
+
+
+# -- purchasing metrics and the cost per kg (Go's, K3 layer 7) -----------------------------
+
+
+def _series(type_id: str | None, uom: str, *points: tuple[str, str | None]) -> dict[str, Any]:
+    return {
+        "item_id": type_id or str(uuid4()),
+        "item_name": "PLA-WHT" if type_id else "M3 bolt",
+        "kind_id": "filament" if type_id else "hardware",
+        "type_id": type_id,
+        "type_label": "PLA-WHT" if type_id else None,
+        "supplier_id": MISSING,
+        "supplier_name": "Acme",
+        "currency": "USD",
+        "pack_uom": uom,
+        "points": [
+            {"on_date": on, "price_per_unit": "1.0000", "price_per_kg": kg} for on, kg in points
+        ],
+    }
+
+
+def test_the_filament_metrics_keep_their_contract(client: TestClient, go: Go) -> None:
+    type_id = str(uuid4())
+    spend = answer("PurchasingMetrics")["spend"]
+    go.reads["/metrics/purchasing"] = (
+        200,
+        {
+            "prices": [
+                _series(None, "each", ("2026-11-01", None)),
+                _series(type_id, "each", ("2026-11-03", "21.0000")),
+                _series(type_id, "spool", ("2026-11-02", "20.0000")),
+            ],
+            "spend": spend,
+            "spend_by_kind": [],
+        },
+    )
+
+    found = client.get(f"{URL}/metrics/purchasing", params={"since": "2026-11-01"})
+
+    assert found.status_code == 200, found.text
+    assert dict(go.seen[0].url.params) == {
+        "since": "2026-11-01",
+        "until": datetime.now(UTC).date().isoformat(),
+    }
+    # The hardware series is not a filament one; the type's two units are one series.
+    assert found.json() == {
+        "prices": [
+            {
+                "type_id": type_id,
+                "type_label": "PLA-WHT",
+                "supplier_id": MISSING,
+                "supplier_name": "Acme",
+                "currency": "USD",
+                "points": [
+                    {"on_date": "2026-11-02", "price_per_kg": "20.0000"},
+                    {"on_date": "2026-11-03", "price_per_kg": "21.0000"},
+                ],
+            }
+        ],
+        "spend": spend,
+    }
+
+
+def test_the_inventory_metrics_are_gos(client: TestClient, go: Go) -> None:
+    go.reads["/metrics/purchasing"] = (200, answer("PurchasingMetrics"))
+    found = client.get(
+        "/api/v1/inventory/metrics/purchasing",
+        params={"since": "2026-01-01", "until": "2026-12-31"},
+    )
+    assert (found.status_code, found.json()) == (200, answer("PurchasingMetrics"))
+    reversed_ = client.get(
+        "/api/v1/inventory/metrics/purchasing",
+        params={"since": "2026-11-02", "until": "2026-11-01"},
+    )
+    assert reversed_.status_code == 422, reversed_.text
+    assert len(go.seen) == 1
+
+
+def test_cost_per_kg_is_gos_cost_per_gram_pack(client: TestClient, go: Go) -> None:
+    go.reads["/cost-per-unit"] = (200, answer("CostPerUnit"))
+    found = client.get(
+        f"{URL}/cost-per-kg",
+        params={"price": "40", "tax": "3.20", "shipping": "5", "quantity": 2, "net_weight_g": 750},
+    )
+    assert found.status_code == 200, found.text
+    assert found.json() == {
+        "currency": "USD",
+        "price": "40",
+        "tax": "3.20",
+        "shipping": "5",
+        "quantity": 2,
+        "net_weight_g": 750,
+        "total": "48.20",
+        "cost_per_kg": "32.1333",
+        "price_per_kg": "28.8000",
+    }
+    assert dict(go.seen[0].url.params) == {
+        "price": "40",
+        "tax": "3.20",
+        "shipping": "5",
+        "quantity": "2",
+        "pack_size": "750",
+        "uom": "g",
+        "currency": "USD",
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"price": "1"},
+        {"price": "-1", "net_weight_g": 1000},
+        {"price": "1", "net_weight_g": 1000, "currency": "EUR"},
+    ],
+)
+def test_a_bad_cost_query_is_refused_before_go(
+    client: TestClient, go: Go, params: dict[str, object]
+) -> None:
+    found = client.get(f"{URL}/cost-per-kg", params=params)
+    assert found.status_code == 422, found.text
+    assert go.seen == []
+
+
+def test_a_cost_too_high_is_gos_refusal(client: TestClient, go: Go) -> None:
+    go.reads["/cost-per-unit"] = (422, refusal(422, "cost_too_high")["body"])
+    found = client.get(f"{URL}/cost-per-kg", params={"price": "99999999.9999", "net_weight_g": 1})
+    assert (found.status_code, found.json()["code"]) == (422, "cost_too_high")
+
+
+def test_the_cost_is_in_the_shops_currency(client: TestClient, go: Go) -> None:
+    assert client.put("/api/v1/settings", json={"orders_currency": "EUR"}).status_code == 200
+    go.reads["/cost-per-unit"] = (200, answer("CostPerUnit") | {"currency": "EUR"})
+    found = client.get(
+        "/api/v1/inventory/cost-per-unit", params={"price": "12", "pack_size": "100"}
+    )
+    assert found.status_code == 200, found.text
+    assert found.json()["currency"] == "EUR"
+    assert dict(go.seen[0].url.params) == {
+        "price": "12",
+        "tax": "0",
+        "shipping": "0",
+        "quantity": "1",
+        "pack_size": "100",
+        "uom": "each",
+        "currency": "EUR",
+    }
 
 
 # -- Bambu's colour codes -------------------------------------------------------------------

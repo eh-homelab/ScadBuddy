@@ -33,7 +33,9 @@ from scadbuddy.inventory.models import (
 from scadbuddy.inventory.problems import PROBLEMS as INVENTORY_PROBLEMS
 from scadbuddy.inventory.purchasing_models import (
     CandidateList,
+    CostPerUnit,
     InventoryInvoice,
+    InventoryPurchasingMetrics,
     InventoryShoppingItem,
     InvoiceAmended,
     InvoiceConfirmed,
@@ -94,6 +96,7 @@ MODELS: dict[str, type[BaseModel]] = {
 
 #: The purchasing answers of K3 (#9006), in their own folder: each one's public model.
 PURCHASING: dict[str, type[BaseModel]] = {
+    "CostPerUnit": CostPerUnit,
     "Candidates": CandidateList,
     "Invoice": InventoryInvoice,
     "InvoiceConfirm": InvoiceConfirmed,
@@ -117,6 +120,7 @@ PURCHASING: dict[str, type[BaseModel]] = {
     "PriceDelete": OfferPricePoint,
     "PriceList": PriceList,
     "PriceSheet": PriceSheet,
+    "PurchasingMetrics": InventoryPurchasingMetrics,
     "ShoppingAdd": InventoryShoppingItem,
     "ShoppingClear": ShoppingCleared,
     "ShoppingList": ShoppingList,

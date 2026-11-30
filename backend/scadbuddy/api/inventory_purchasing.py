@@ -1,7 +1,8 @@
 """`/api/v1/inventory` purchasing for every item (#9006, K3 layer 5, design §6.1): the
 suppliers and their stats and price sheets, an item's price history, a price point's
 delete, invoices in the one line model, with their candidates, confirm, amend and file,
-invoice line links to any entity, and the shopping list. The offers are in
+invoice line links to any entity, the shopping list, the purchasing metrics and the cost
+per unit. The offers are in
 `api/inventory.py`.
 
 scadbuddy-core owns the tables: each route parses its request, then reads Go's CRUD route
@@ -16,14 +17,17 @@ No ``from __future__ import annotations``: FastAPI reads the dependency annotati
 runtime (``api/components.py``).
 """
 
+from datetime import date
+from typing import Annotated
 from urllib.parse import quote
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse, JSONResponse
 
-from scadbuddy.api.deps import PathsDep, StateDep
-from scadbuddy.api.filament import nudge_after_write
+from scadbuddy.api.deps import PathsDep, SettingsStoreDep, StateDep
+from scadbuddy.api.filament import _range as metrics_range
+from scadbuddy.api.filament import nudge_after_write, shop_currency
 from scadbuddy.api.filament_purchasing import (
     AMEND_DESCRIPTION,
     AMEND_REFUSALS,
@@ -40,8 +44,11 @@ from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.inventory.models import OfferPricePoint
 from scadbuddy.inventory.purchasing_models import (
     CandidateList,
+    CostPerUnit,
+    CostPerUnitQuery,
     EntityLineList,
     InventoryInvoice,
+    InventoryPurchasingMetrics,
     InventoryShoppingItem,
     InvoiceAmend,
     InvoiceAmended,
@@ -722,3 +729,56 @@ async def remove_inventory_shopping(
         params={"shopping_id": str(shopping_id)},
     )
     return _deleted(answer)
+
+
+# -- purchasing metrics and the cost per unit (K3 layer 7) --------------------------------
+
+
+@router.get(
+    "/metrics/purchasing",
+    response_model=InventoryPurchasingMetrics,
+    summary="Price per unit and supplier spend",
+    description=(
+        "Each item's price per unit (and per kg for a filament item) at each supplier over "
+        "time, one series per currency and pack unit, from its price points; the confirmed "
+        "invoices' totals per supplier, month and currency; and their lines' allocated cost "
+        "per supplier, month, currency and item kind (`kind_id` null for a line with no "
+        "item), never converted. From `since` to `until`, both included (default the 365 days "
+        "before today). 422 when `since` is after `until` or the range is longer than three "
+        "years."
+    ),
+    responses=codes(_UNAVAILABLE),
+)
+async def get_inventory_purchasing_metrics(
+    inventory: InventoryDep, since: date | None = None, until: date | None = None
+) -> InventoryPurchasingMetrics:
+    start, end = metrics_range(since, until, 365)
+    found = await inventory.core.read(
+        "/metrics/purchasing", params={"since": start.isoformat(), "until": end.isoformat()}
+    )
+    return InventoryPurchasingMetrics.model_validate(found)
+
+
+@router.get(
+    "/cost-per-unit",
+    response_model=CostPerUnit,
+    summary="Work out a cost per unit",
+    description=(
+        "What `price` (paid for `quantity` packs, default 1), `tax` and `shipping` (default 0) "
+        "come to per unit when each pack holds `pack_size` units of `uom` (default `each`): "
+        "`cost_per_unit` with all three in (what an invoice line gives its stock), and "
+        "`price_per_unit` with shipping out (a price point's basis). With `uom` `g` it is per "
+        "kg (`per`). Money is a decimal string of at most four places, the results rounded "
+        "half up to four, in `currency`, the shop's (`orders_currency`). It writes nothing. "
+        "422 for an unknown parameter, an amount out of bounds or a cost of 10^8 or more "
+        "(`cost_too_high`)."
+    ),
+    responses=codes((422, "`cost_too_high`"), _UNAVAILABLE),
+)
+async def get_inventory_cost_per_unit(
+    store: SettingsStoreDep, inventory: InventoryDep, query: Annotated[CostPerUnitQuery, Query()]
+) -> CostPerUnit:
+    currency = await shop_currency(store)
+    sent = {k: str(v) for k, v in query.model_dump().items()}
+    found = await inventory.core.read("/cost-per-unit", params={**sent, "currency": currency})
+    return CostPerUnit.model_validate(found)

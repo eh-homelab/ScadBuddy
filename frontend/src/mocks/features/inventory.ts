@@ -40,6 +40,7 @@ type MockItem = {
   life_hours: string | null
   life_months: number | null
   saleable: boolean | null
+  shopping_auto_add: boolean
   source: string
   source_ref: string | null
   edited_fields: string[]
@@ -201,6 +202,7 @@ export function seedItem(fields: Partial<MockItem> & { name: string; kind_id: st
     life_hours: null,
     life_months: null,
     saleable: null,
+    shopping_auto_add: false,
     source: 'manual',
     source_ref: null,
     edited_fields: [],
@@ -374,6 +376,7 @@ function answerItem(item: MockItem): S['Item'] {
     life_months: item.life_months,
     saleable: item.saleable,
     effective_saleable: item.saleable ?? k.saleable,
+    shopping_auto_add: item.shopping_auto_add,
     source: item.source,
     source_ref: item.source_ref,
     edited_fields: item.edited_fields,
@@ -978,6 +981,7 @@ export const handlers = [
           manufacturer: input.manufacturer ?? '',
           low_stock: dec(input.low_stock ?? '0'),
           saleable: input.saleable ?? null,
+          shopping_auto_add: input.shopping_auto_add ?? false,
           note: input.note ?? '',
         })
         // R-K1-33: the item and its properties in one write, or nothing.
@@ -1008,6 +1012,7 @@ export const handlers = [
       if (input.note != null) item.note = input.note
       if (input.low_stock != null) item.low_stock = dec(input.low_stock)
       if ('saleable' in input) item.saleable = input.saleable ?? null
+      if (input.shopping_auto_add != null) item.shopping_auto_add = input.shopping_auto_add
       if ('life_hours' in input) item.life_hours = input.life_hours == null ? null : dec(input.life_hours)
       if ('life_months' in input) item.life_months = input.life_months ?? null
       return answerItem(item)

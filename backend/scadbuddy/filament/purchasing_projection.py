@@ -24,6 +24,7 @@ from psycopg import Connection
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
+from scadbuddy.filament import metrics_models as mm
 from scadbuddy.filament import models as m
 from scadbuddy.filament import purchasing_models as pm
 
@@ -336,6 +337,69 @@ def shopping_patch(body: pm.ShoppingItemPatch) -> dict[str, Any]:
     if "quantity_spools" in sent:
         sent["quantity_packs"] = sent.pop("quantity_spools")
     return sent
+
+
+def purchasing_metrics(body: Mapping[str, Any]) -> mm.PurchasingMetrics:
+    """Go's `PurchasingMetrics` as the filament one: the series of filament items only, one
+    per spool type, supplier and currency (an offer's ``pack_uom`` does not split it), with
+    each point's price per kg, by type code, supplier name and currency; and the spend."""
+    series: dict[tuple[str, str, str], mm.PriceSeries] = {}
+    for found in body["prices"]:
+        if found["type_id"] is None:
+            continue
+        kept = series.setdefault(
+            (found["type_id"], found["supplier_id"], found["currency"]),
+            mm.PriceSeries(
+                type_id=found["type_id"],
+                type_label=found["type_label"],
+                supplier_id=found["supplier_id"],
+                supplier_name=found["supplier_name"],
+                currency=found["currency"],
+                points=[],
+            ),
+        )
+        kept.points += [
+            mm.PricePerKg(on_date=p["on_date"], price_per_kg=p["price_per_kg"])
+            for p in found["points"]
+        ]
+    for kept in series.values():
+        kept.points.sort(key=lambda p: p.on_date)
+    return mm.PurchasingMetrics(
+        prices=sorted(
+            series.values(),
+            key=lambda s: (s.type_label.upper(), s.supplier_name.upper(), s.currency),
+        ),
+        spend=[mm.SpendRow.model_validate(row) for row in body["spend"]],
+    )
+
+
+def cost_query(query: pm.CostQuery, currency: str) -> dict[str, str]:
+    """A filament cost query as Go's `/cost-per-unit` query: a spool is a pack of
+    ``net_weight_g`` grams, so the cost is per kg."""
+    return {
+        "price": str(query.price),
+        "tax": str(query.tax),
+        "shipping": str(query.shipping),
+        "quantity": str(query.quantity),
+        "pack_size": str(query.net_weight_g),
+        "uom": "g",
+        "currency": currency,
+    }
+
+
+def cost_calculation(body: Mapping[str, Any]) -> pm.CostCalculation:
+    """Go's `CostPerUnit` for ``uom=g`` as the filament `CostCalculation`."""
+    return pm.CostCalculation(
+        currency=body["currency"],
+        price=body["price"],
+        tax=body["tax"],
+        shipping=body["shipping"],
+        quantity=body["quantity"],
+        net_weight_g=int(Decimal(body["pack_size"])),
+        total=body["total"],
+        cost_per_kg=body["cost_per_unit"],
+        price_per_kg=body["price_per_unit"],
+    )
 
 
 def offer_patch(body: pm.ProductPatch) -> dict[str, Any]:
