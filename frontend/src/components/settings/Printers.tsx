@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
 import { USER_ONLY } from '../../agent/dom'
 import { api, ApiError, settled } from '../../api/client'
 import type { DiscoveredPrinter, PrinterRow, PrinterSyncEntry, PrinterSyncResult, PrintPath } from '../../api/types'
@@ -10,8 +11,8 @@ import { Card, CardContent } from '@/components/ui/card'
 import { ChoiceSelect, LabeledInput, LoadingLines } from './form'
 import { Spinner } from '../ui/spinner'
 import { VirtualPrintersPanel } from './VirtualPrinters'
-import { PrinterAmsSlots } from './PrinterAmsSlots'
 import { PrinterKProfiles } from './PrinterKProfiles'
+import { printerCardPath } from '../printers/printerCardPath'
 import { StillWorking } from '../../pages/inventory/StillWorking'
 
 /**
@@ -241,10 +242,17 @@ function PrinterItem({
 
           {!row.lan_host && !virtual && <LanForm row={row} onLinked={onChanged} />}
 
-          {/* #7154, #7153, #7276: the K-profiles and AMS slots over ScadBuddy's LAN link, on the
-              backend's own rule (`lan_linked`, P14), whatever the Bambuddy link is. */}
+          {/* #7154, #7276: the K-profiles over ScadBuddy's LAN link, on the backend's own rule
+              (`lan_linked`, P14), whatever the Bambuddy link is. The AMS slots are on the
+              printer's card on the Printers page (#8948). */}
           {row.lan_linked && <PrinterKProfiles row={row} />}
-          {row.lan_linked && <PrinterAmsSlots row={row} />}
+          {row.lan_linked && (
+            <p className="text-xs">
+              <Link to={printerCardPath(row.id)} className="font-medium text-primary underline-offset-4 hover:underline">
+                AMS slots are on the Printers page
+              </Link>
+            </p>
+          )}
 
           <div className="flex items-center gap-2">
             <Button

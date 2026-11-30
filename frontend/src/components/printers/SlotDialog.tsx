@@ -42,8 +42,7 @@ import { cn } from '@/lib/utils'
  * A named spool's suggested preset comes first. Another row sends its preset id and name with
  * the spool, and "Remember for this spool" (on each time) stores that row as the spool's own
  * preset for the printer's model and nozzle once the configure has answered (`presetMemory.ts`).
- * After an answer, the slot's saved preset follows what was sent, as Settings → Printers did,
- * and `onWrote` gets the view with the slot's sent values.
+ * After an answer, the slot's saved preset follows what was sent, and `onWrote` gets the view with the slot's sent values.
  *
  * A slot with an RFID tag (`rfid`) shows the tag's values and offers no way to set it. A slot
  * whose preset is not its linked spool's (`preset_mismatch`) says so and offers "Use the spool's

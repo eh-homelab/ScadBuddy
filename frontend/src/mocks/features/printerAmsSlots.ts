@@ -32,7 +32,9 @@ import { printersState } from './printers'
  * seed has a tagged first slot, and a second slot whose linked spool S-3 wants another preset
  * than the slot holds (`preset_mismatch`). The preset choices of a slot
  * (`GET /printers/{id}/trays/{ams}/{tray}/preset-choices`) come from a fixed list, kept by the
- * printer's model and the slot's nozzle as the backend keeps them.
+ * printer's model and the slot's nozzle as the backend keeps them. `setMockPresetChoices`
+ * replaces that list, `setMockSuggested` names the preset it suggests for a spool, and
+ * `setMockPresetsUnavailable(true)` makes it answer as an image with no slicer profiles.
  */
 
 export const H2C = '00000000-0000-4000-8000-000000000001'
