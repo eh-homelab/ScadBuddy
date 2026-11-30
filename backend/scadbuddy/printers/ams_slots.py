@@ -214,7 +214,7 @@ class SlotView(BaseModel):
     #: The tray id of the linked spool's preset for the printer's model and the slot's
     #: nozzle, read on the catalogue.
     spool_preset_id: str | None = None
-    #: The spool's preset is set and is not the slot's `preset_id`.
+    #: The spool's preset is set and is not the slot's `preset_id`; never on a tagged slot.
     preset_mismatch: bool = False
 
 
@@ -433,9 +433,10 @@ def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
     return views
 
 
-def slot_mismatch(slot_preset: str | None, spool_preset: str | None) -> bool:
-    """The spool has a preset and the slot is not set to it."""
-    return spool_preset is not None and spool_preset != slot_preset
+def slot_mismatch(slot_preset: str | None, spool_preset: str | None, *, rfid: bool = False) -> bool:
+    """The spool has a preset and the slot is not set to it. A tagged slot never
+    mismatches: the tag sets the slot's preset."""
+    return not rfid and spool_preset is not None and spool_preset != slot_preset
 
 
 @dataclass(frozen=True)

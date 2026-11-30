@@ -240,6 +240,23 @@ def test_the_view_names_the_linked_spool_and_a_mismatch(
     )
 
 
+def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[PresetChoice]) -> None:
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
+    report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert (first["rfid"], first["spool_preset_id"], first["preset_mismatch"]) == (
+        True,
+        "GFA00",
+        False,
+    )
+
+
 def test_a_printer_with_no_report_is_offline_with_no_units(
     client: TestClient, scripted: Scripted
 ) -> None:

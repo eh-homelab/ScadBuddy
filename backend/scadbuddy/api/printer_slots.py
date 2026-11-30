@@ -245,6 +245,9 @@ async def get_printer_ams(
         nozzle = nozzles[ams_id, tray.id]
         spool = linked.get((ams_id, tray.id))
         seen_tray = tags.get((ams_id, tray.id))
+        tagged = seen_tray is not None and (
+            seen_tray.tray_uuid is not None or seen_tray.tag_uid is not None
+        )
         slot_preset = (tray.tray_info_idx or "").strip() or None
         spool_preset = (
             None
@@ -268,14 +271,13 @@ async def get_printer_ams(
                 refreshable=ams_id != EXTERNAL,
                 extruder=sc.slot_extruder(status, ams_id, tray.id),
                 nozzle_diameter=nozzle,
-                rfid=seen_tray is not None
-                and (seen_tray.tray_uuid is not None or seen_tray.tag_uid is not None),
+                rfid=tagged,
                 remain=None if seen_tray is None else seen_tray.remain,
                 spool_id=None if spool is None else spool.id,
                 spool_number=None if spool is None else spool.number,
                 spool_grams_left=None if spool is None else spool.grams_left,
                 spool_preset_id=spool_preset,
-                preset_mismatch=sc.slot_mismatch(slot_preset, spool_preset),
+                preset_mismatch=sc.slot_mismatch(slot_preset, spool_preset, rfid=tagged),
             )
         )
 

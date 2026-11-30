@@ -586,3 +586,8 @@ def test_a_bare_filament_id_has_no_row_to_suggest() -> None:
     )
     assert suggested is None
     assert s.spool_preset_id([_preset("GFA00")], "H2C", "0.4", CHOICES) == "GFA00"
+
+
+def test_a_tagged_slot_never_mismatches() -> None:
+    assert s.slot_mismatch("GFA00", "GFG00", rfid=True) is False
+    assert s.slot_mismatch(None, "GFA00", rfid=True) is False
