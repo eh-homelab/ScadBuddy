@@ -281,6 +281,19 @@ describe('NfcSession spans (#9097)', () => {
     ])
   })
 
+  it('records one error span for a MIFARE Classic tap with no usable block (#9136)', async () => {
+    const session = new NfcSession()
+    await session.start()
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '9CC69CE3', blocks: [{ index: 99, dataHex: '00'.repeat(16) }] } }
+    stub.tap({ serialNumber: '9C:C6:9C:E3', records: [] })
+    session.stop()
+    const spans = exporter.getFinishedSpans()
+    expect(spans.map((span) => span.attributes)).toEqual([
+      { 'nfc.kind': 'mifare_classic', 'nfc.outcome': 'error', 'nfc.mifare.blocks': 0, 'nfc.error.kind': 'no_usable_blocks' },
+    ])
+    expect(spans.map((span) => span.status.code)).toEqual([SpanStatusCode.ERROR])
+  })
+
   it('records one span for a MIFARE Classic tap that a listener takes (#9109)', async () => {
     const session = new NfcSession()
     const taken: (MifareRead | null)[] = []
