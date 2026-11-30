@@ -6,6 +6,7 @@ import { api } from '../api/client'
 import { addTask, setTask } from '../mocks/features/tasks'
 import { upsertLocation } from '../api/filament'
 import { installCamera } from '../test/cameraStub'
+import { installNdefStub } from '../test/ndefStub'
 import { renderPage } from '../test/utils'
 import { StationPage } from './StationPage'
 
@@ -161,6 +162,44 @@ describe('the station page', () => {
       expect(screen.getByRole('textbox', { name: 'Scan a code' })).toHaveValue('')
     } finally {
       camera.restore()
+    }
+  })
+
+  it('routes the spool a tag is on to the task that waits for it (#9030)', async () => {
+    addTask({ id: 'tag', title: 'Load spool three', place: 'L-2', schema: scanSchema({ codes: ['S-3'] }) })
+    const nfc = installNdefStub()
+    try {
+      const { user } = station()
+      await screen.findByRole('region', { name: 'Load spool three' })
+      const box = screen.getByRole('textbox', { name: 'Scan a code' }).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      const field = within(screen.getByRole('region', { name: 'Load spool three' })).getByRole('textbox', { name: /Spool/ })
+      await waitFor(() => expect(field).toHaveValue('S-3'))
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it('offers a new spool for an unknown tag, then routes it (#9030)', async () => {
+    addTask({ id: 'new', title: 'Load a spool', place: 'L-2', schema: scanSchema({ kinds: ['spool'] }, { 'x-sb-autosubmit': false }) })
+    const nfc = installNdefStub()
+    const openspool = new TextEncoder().encode('{"protocol":"openspool","version":"1.0","type":"PLA","color_hex":"FFAABB","brand":"Generic","min_temp":"220","max_temp":"240"}')
+    try {
+      const { user } = station()
+      await screen.findByRole('region', { name: 'Load a spool' })
+      const box = screen.getByRole('textbox', { name: 'Scan a code' }).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:77:66:55:44:33:34', records: [{ recordType: 'mime', mediaType: 'application/json', data: openspool }] })
+      expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Make a spool from this tag' }))
+      const field = within(screen.getByRole('region', { name: 'Load a spool' })).getByRole('textbox', { name: /Spool/ })
+      await waitFor(() => expect((field as HTMLInputElement).value).toMatch(/^S-\d+$/))
+      expect(field).not.toHaveValue('S-3')
+    } finally {
+      nfc.restore()
     }
   })
 

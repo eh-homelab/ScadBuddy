@@ -4,7 +4,7 @@ import { CameraReader } from '../../filament/identify/CameraReader'
 import { detectorClass, QR_FORMATS, type BarcodeDetectorClass } from '../../filament/identify/camera'
 import { isEmbedded } from '../../../lib/embed'
 import { parseRead, readTexts } from '../../../lib/scanRead'
-import { NfcSession, nfcRefusal, nfcSupport } from '../../../lib/webNfc'
+import { NfcSession, nfcRefusal, nfcSupport, type Reading } from '../../../lib/webNfc'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
@@ -15,8 +15,24 @@ import { cn } from '@/lib/utils'
  * web view gives the page too). Both listen at once; the first read closes the scanner and
  * goes to `onRead` as its text. With neither, the field shows alone, and a scanner that types
  * (a keyboard wedge) still works in it.
+ *
+ * #9030 — with `onTag`, a tag whose records name no code goes to `onTag` whole (its serial number
+ * and records), so the caller can look the tag up and offer a new spool for an unknown one.
+ * Without it, such a tag says it holds no code, as before. `small` fits a compact search box.
  */
-export function ScanButton({ onRead, large, children }: { onRead: (text: string) => void; large?: boolean; children: ReactNode }) {
+export function ScanButton({
+  onRead,
+  onTag,
+  large,
+  small,
+  children,
+}: {
+  onRead: (text: string) => void
+  onTag?: (reading: Reading) => void
+  large?: boolean
+  small?: boolean
+  children: ReactNode
+}) {
   const [Detector] = useState(() => (isEmbedded() ? null : detectorClass()))
   const [nfc] = useState(() => nfcSupport() === 'ok')
   const [open, setOpen] = useState(false)
@@ -29,7 +45,8 @@ export function ScanButton({ onRead, large, children }: { onRead: (text: string)
           type="button"
           variant={open ? 'secondary' : 'outline'}
           aria-expanded={open}
-          className={cn('shrink-0', large ? 'h-16 px-5 text-base' : 'h-11')}
+          size={small ? 'sm' : 'default'}
+          className={cn('shrink-0', large ? 'h-16 px-5 text-base' : !small && 'h-11')}
           onClick={() => setOpen((was) => !was)}
         >
           <ScanQrCodeIcon /> Scan
@@ -43,6 +60,13 @@ export function ScanButton({ onRead, large, children }: { onRead: (text: string)
             setOpen(false)
             onRead(text)
           }}
+          onTag={
+            onTag &&
+            ((reading) => {
+              setOpen(false)
+              onTag(reading)
+            })
+          }
           onClose={() => setOpen(false)}
         />
       )}
@@ -50,21 +74,37 @@ export function ScanButton({ onRead, large, children }: { onRead: (text: string)
   )
 }
 
-function Scanner({ Detector, nfc, onRead, onClose }: { Detector: BarcodeDetectorClass | null; nfc: boolean; onRead: (text: string) => void; onClose: () => void }) {
+function Scanner({
+  Detector,
+  nfc,
+  onRead,
+  onTag,
+  onClose,
+}: {
+  Detector: BarcodeDetectorClass | null
+  nfc: boolean
+  onRead: (text: string) => void
+  onTag?: (reading: Reading) => void
+  onClose: () => void
+}) {
   const [camera, setCamera] = useState(Detector !== null)
   const [cameraSaid, setCameraSaid] = useState<string | null>(null)
   const [nfcSaid, setNfcSaid] = useState<string | null>(null)
   const read = useRef(onRead)
+  const tag = useRef(onTag)
   useEffect(() => {
     read.current = onRead
-  }, [onRead])
+    tag.current = onTag
+  }, [onRead, onTag])
 
   useEffect(() => {
     if (!nfc) return
     const session = new NfcSession()
     const off = session.onReading((reading) => {
       const texts = readTexts(reading.records)
-      const text = texts.find((one) => parseRead(one) !== null) ?? texts[0]
+      const code = texts.find((one) => parseRead(one) !== null)
+      if (code === undefined && tag.current) return tag.current(reading)
+      const text = code ?? texts[0]
       if (text === undefined) setNfcSaid('This tag holds no code. Hold a label’s tag to the phone, or type the code.')
       else read.current(text)
     })
