@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
@@ -64,7 +66,7 @@ func lockLine(ctx context.Context, tx pgx.Tx, lineID string) (lineHead, error) {
 // the new links are written, and for a confirmed expense line their consumer rows
 // (writeNew). invoice_line_not_found, bad_input (a share on some links only, an
 // entity named twice, a share that is not above 0), the entity reference codes, and
-// link_consumer_twice and link_currency of an expense line.
+// link_consumer_twice, link_currency and link_order_not_submitted of an expense line.
 func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineLinkInput, by Actor) (wire.LineLinkList, error) {
 	h, err := lockLine(ctx, tx, lineID)
 	if err != nil {
@@ -100,6 +102,9 @@ func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineL
 	}
 	if shared != 0 && shared != len(in) {
 		return wire.LineLinkList{}, badInput("give every link a share, or none for equal shares")
+	}
+	if err := lockOrders(ctx, tx, lineID, entities); err != nil {
+		return wire.LineLinkList{}, err
 	}
 	before, err := dropConsumers(ctx, tx, lineID)
 	if err != nil {
@@ -138,6 +143,9 @@ func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineL
 // expense line, and the amend for an expense line whose allocation changed. A line of
 // another kind writes none.
 func WriteConsumers(ctx context.Context, tx pgx.Tx, line wire.InvoiceLine, by Actor) error {
+	if err := lockOrders(ctx, tx, line.ID, nil); err != nil {
+		return err
+	}
 	before, err := dropConsumers(ctx, tx, line.ID)
 	if err != nil {
 		return err
@@ -149,6 +157,28 @@ func WriteConsumers(ctx context.Context, tx pgx.Tx, line wire.InvoiceLine, by Ac
 		}
 	}
 	return settleOrders(ctx, tx, line.ID, before, after, by)
+}
+
+// lockOrders locks, in id order, each order the line touches: the orders of the cost entries
+// its links wrote, and the orders its links, and the entities it is about to link, reach. It
+// runs before any of the line's consumer rows change. Python's order writes
+// (orders/lifecycle.py record_purchase and _line_entry) lock the order before they read or
+// write its cost entries and purchase sources, so both sides take orders first, and a
+// purchase recorded at the same time waits for this write instead of naming an entry it
+// deletes.
+func lockOrders(ctx context.Context, tx pgx.Tx, lineID string, entities []string) error {
+	_, err := tx.Exec(ctx, `WITH linked AS (
+			SELECT entity_id AS id FROM invoice_line_links WHERE line_id = $1::uuid
+			UNION SELECT unnest($2::uuid[])
+		)
+		SELECT 1 FROM orders WHERE id IN (
+			SELECT c.order_id FROM invoice_line_links k JOIN order_cost_entries c ON c.id = k.cost_entry_id
+				WHERE k.line_id = $1::uuid
+			UNION SELECT e.ref FROM entities e JOIN linked l ON l.id = e.id WHERE e.kind = 'order'
+			UNION SELECT i.order_id FROM entities e JOIN linked l ON l.id = e.id
+				JOIN order_items i ON i.id = e.ref WHERE e.kind = 'order_item'
+		) ORDER BY id FOR UPDATE`, lineID, entities)
+	return err
 }
 
 // orderEntry is the cost entry a line wrote on one order.
@@ -195,7 +225,9 @@ type target struct {
 
 // consumerTargets is each link's consumer target, in the links' order, with no target for
 // an entity that has no consumer. Two links that reach one printer or one order are 422
-// link_consumer_twice; an order in another currency than the invoice is 409 link_currency.
+// link_consumer_twice; an order in another currency than the invoice is 409 link_currency,
+// and a storefront cart not yet submitted is 409 link_order_not_submitted (Python's
+// orders/lifecycle.py check_submitted).
 func consumerTargets(ctx context.Context, tx pgx.Tx, lineID, currency string) ([]target, error) {
 	type link struct{ id, kind, ref string }
 	links, err := collect(ctx, tx, func(r pgx.Row) (link, error) {
@@ -239,7 +271,9 @@ func consumerTargets(ctx context.Context, tx pgx.Tx, lineID, currency string) ([
 			key = "printer:" + t.printer
 		case t.order != "":
 			var orderCurrency string
-			err := tx.QueryRow(ctx, `SELECT currency FROM orders WHERE id = $1`, t.order).Scan(&orderCurrency)
+			var cart bool
+			err := tx.QueryRow(ctx, `SELECT currency, source = 'storefront' AND submitted_at IS NULL FROM orders WHERE id = $1`,
+				t.order).Scan(&orderCurrency, &cart)
 			if errors.Is(err, pgx.ErrNoRows) {
 				// A deleted order is no target, as a deleted unit or order item is.
 				t.order, t.item = "", ""
@@ -247,6 +281,10 @@ func consumerTargets(ctx context.Context, tx pgx.Tx, lineID, currency string) ([
 			}
 			if err != nil {
 				return nil, err
+			}
+			if cart {
+				return nil, &Refused{Status: 409, Code: "link_order_not_submitted",
+					Detail: fmt.Sprintf("order %s is a storefront cart, not yet submitted: its costs cannot take the line's cost", t.order)}
 			}
 			key = "order:" + t.order
 			if orderCurrency != currency {
@@ -347,7 +385,7 @@ func writeNew(ctx context.Context, tx pgx.Tx, lineID string, by Actor) (map[stri
 }
 
 // settleOrders finishes a change of the line's cost entries on each order it touched: the
-// order's updated_at, the purchase sources that name the line (their cost_entry_id is the
+// order's updated_at and an order.changed event (as Python's cost.added tells the order), the purchase sources that name the line (their cost_entry_id is the
 // line's entry on that order, or none), and on a closed order an order_events row with the
 // entry before and after.
 func settleOrders(ctx context.Context, tx pgx.Tx, lineID string, before, after map[string]orderEntry, by Actor) error {
@@ -371,7 +409,14 @@ func settleOrders(ctx context.Context, tx pgx.Tx, lineID string, before, after m
 			return err
 		}
 		var status string
-		if err := tx.QueryRow(ctx, `UPDATE orders SET updated_at = now() WHERE id = $1 RETURNING status`, o).Scan(&status); err != nil {
+		var cart bool
+		if err := tx.QueryRow(ctx, `UPDATE orders SET updated_at = now() WHERE id = $1
+			RETURNING status, source = 'storefront' AND submitted_at IS NULL`, o).Scan(&status, &cart); err != nil {
+			return err
+		}
+		if _, err := bus.PublishIn(ctx, tx, "order.changed",
+			httpx.Field{Key: "order_id", Value: o}, httpx.Field{Key: "status", Value: status},
+			httpx.Field{Key: "cart", Value: cart}, httpx.Field{Key: "deleted", Value: false}); err != nil {
 			return err
 		}
 		if status != closedOrder || hadBefore && hasAfter && b.minor == a.minor && b.item == a.item {

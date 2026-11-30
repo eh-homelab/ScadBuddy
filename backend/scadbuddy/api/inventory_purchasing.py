@@ -301,7 +301,7 @@ async def create_inventory_invoice(
 
 _LINK_REFUSALS = (
     (404, "`invoice_line_not_found` or `entity_not_found`"),
-    (409, "`link_currency`"),
+    (409, "`link_currency` or `link_order_not_submitted`"),
     (422, "`bad_input`, `bad_entity_ref`, `unknown_entity_kind` or `link_consumer_twice`"),
 )
 
