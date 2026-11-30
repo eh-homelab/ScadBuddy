@@ -418,7 +418,11 @@ async def get_inventory_invoice(invoice_id: UUID, inventory: InventoryDep) -> In
     ),
     responses=write_codes(
         (404, "`invoice_not_found`"),
-        (409, "`invoice_exists`, `invoice_confirmed` or `import_run_changed`"),
+        (
+            409,
+            "`invoice_exists`, `invoice_confirmed`, `import_run_changed` or "
+            "`invoice_line_over_adopted` (with `line_id`)",
+        ),
         _INVOICE_REFUSALS,
     ),
 )

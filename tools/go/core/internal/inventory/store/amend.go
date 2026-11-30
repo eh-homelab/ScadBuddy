@@ -218,7 +218,7 @@ func spreadNew(ctx context.Context, tx pgx.Tx, old []wire.InvoiceLine, ids []str
 		if _, err := tx.Exec(ctx, `UPDATE invoice_lines SET line_tax = $1::numeric, line_total = $2::numeric,
 			allocated_cost = $3::numeric, tax_basis = $4, updated_at = now() WHERE id = $5::uuid`,
 			money.String(taxes[i]), money.String(totals[i]), money.String(costs[i]), basis, id); err != nil {
-			return rangeErr(err)
+			return lineRangeErr(err, id)
 		}
 	}
 	return nil
