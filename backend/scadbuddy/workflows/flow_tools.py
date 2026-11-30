@@ -1585,7 +1585,8 @@ async def _wait_turn(fn: str, call_id: str, session_id: str, turn_id: str) -> st
 #: Keywords that hold a pattern: jsonschema compiles and runs each with `re`, with no length
 #: rule and no deadline. No flow needs one in `result_schema`, so it is refused (#9049).
 _PATTERN_KEYWORDS = ("pattern", "patternProperties", "propertyNames")
-#: Keywords whose value maps names to schemas: the names are not keywords. Data values
+#: Keywords whose value maps names to schemas (or, for `dependentRequired` and `dependencies`,
+#: to lists of names): the names are not keywords. Data values
 #: (`const`, `enum`, `default`, `examples`) are walked too: a `$ref` can point into one, and
 #: jsonschema then reads it as a schema.
 _SCHEMA_MAPS = frozenset(
