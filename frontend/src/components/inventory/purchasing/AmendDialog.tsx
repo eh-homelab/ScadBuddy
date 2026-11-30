@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import type { Spool } from '../../../api/filament'
 import { amendInvoice, type CostChange, type InvoiceDetail, type InvoiceAmended } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
@@ -57,6 +57,9 @@ export function AmendDialog({
   const id = useId()
   const [header, setHeader] = useState({ subtotal: invoice.subtotal, tax: invoice.tax, shipping: invoice.shipping, total: invoice.total })
   const [rows, setRows] = useState<LineDraft[]>([])
+  // The table calls onChange then onCommit in one tick, so the check reads the rows it was just
+  // given. onChange is the only writer of `rows`.
+  const latestRows = useRef(rows)
   const [errors, setErrors] = useState<LineErrors>({})
   const [respread, setRespread] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -161,8 +164,11 @@ export function AmendDialog({
               candidates={new Map()}
               spools={spools}
               money={money}
-              onChange={setRows}
-              onCommit={() => setErrors(lineErrors(rows))}
+              onChange={(next) => {
+                latestRows.current = next
+                setRows(next)
+              }}
+              onCommit={() => setErrors(lineErrors(latestRows.current))}
             />
             <RadioGroup value={respread ? 'respread' : 'keep'} onValueChange={(value) => setRespread(value === 'respread')} aria-label="How the cost is spread">
               <div className="flex items-start gap-2">

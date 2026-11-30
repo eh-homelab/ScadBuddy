@@ -102,6 +102,14 @@ func TestALinkMoveReplacesTheConsumerRow(t *testing.T) {
 	if len(read) != 1 || read[0]["entity"] != "printer:"+b {
 		t.Fatalf("%v", read)
 	}
+	// The line's invoice, in one read, holds the line.
+	held := f.read("/invoice-lines/"+line+"/invoice", 200)
+	if lines := listOf(held, "lines"); len(lines) != 1 || lines[0]["id"] != line {
+		t.Fatalf("%v", held)
+	}
+	if missing := f.read("/invoice-lines/00000000-0000-4000-8000-0000000000ff/invoice", 404); missing["code"] != "invoice_line_not_found" {
+		t.Fatalf("%v", missing)
+	}
 	bought := listOf(f.read("/entities/"+url.PathEscape("printer:"+b)+"/invoice-lines", 200), "lines")
 	if len(bought) != 1 || bought[0]["line_id"] != line || bought[0]["description"] != "Hotend repair" {
 		t.Fatalf("%v", bought)

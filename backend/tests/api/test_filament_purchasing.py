@@ -1388,12 +1388,17 @@ def test_the_link_reads_are_gos(client: TestClient, go: Go) -> None:
     go.reads[f"/invoice-lines/{MISSING}/links"] = (200, linked)
     # httpx gives the decoded path; Go reads the escaped one as one segment.
     go.reads["/entities/printer:p/1/invoice-lines"] = (200, {"lines": []})
+    invoice = answer("Invoice")
+    go.reads[f"/invoice-lines/{MISSING}/invoice"] = (200, invoice)
 
     links = client.get(f"{INVENTORY}/invoice-lines/{MISSING}/links")
     lines = client.get(f"{INVENTORY}/entities/printer:p%2F1/invoice-lines")
+    held = client.get(f"{INVENTORY}/invoice-lines/{MISSING}/invoice")
 
     assert (links.status_code, links.json()) == (200, linked)
     assert (lines.status_code, lines.json()) == (200, {"lines": []})
+    assert held.status_code == 200, held.text
+    assert held.json()["id"] == invoice["id"]
     assert go.temporal.starts == []
 
 

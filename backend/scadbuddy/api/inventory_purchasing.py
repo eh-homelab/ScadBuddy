@@ -350,6 +350,22 @@ async def get_invoice_line_links(line_id: UUID, inventory: InventoryDep) -> Line
 
 
 @router.get(
+    "/invoice-lines/{line_id}/invoice",
+    response_model=InventoryInvoice,
+    summary="The invoice that holds a line",
+    description=(
+        "The invoice with its lines, as `GET /invoices/{invoice_id}` answers it, found by one "
+        "of its lines."
+    ),
+    responses=codes((404, "`invoice_line_not_found`"), _UNAVAILABLE),
+)
+async def get_invoice_line_invoice(line_id: UUID, inventory: InventoryDep) -> InventoryInvoice:
+    return InventoryInvoice.model_validate(
+        await inventory.core.read(f"/invoice-lines/{line_id}/invoice")
+    )
+
+
+@router.get(
     "/entities/{ref:path}/invoice-lines",
     response_model=EntityLineList,
     summary="The invoice lines an entity is linked to",

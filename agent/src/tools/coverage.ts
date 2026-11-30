@@ -166,6 +166,7 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   ...(
     [
       'GET /api/v1/inventory/invoice-lines/{line_id}/links',
+      'GET /api/v1/inventory/invoice-lines/{line_id}/invoice',
       'GET /api/v1/inventory/entities/{ref}/invoice-lines',
     ] as const
   ).map((operation) => ({

@@ -474,6 +474,22 @@ func LineLinks(ctx context.Context, q Querier, lineID string) (wire.LineLinkList
 	return wire.LineLinkList{Links: links}, err
 }
 
+// LineInvoice is GET /invoice-lines/{id}/invoice: the invoice that holds the line, with its
+// lines, so a page that knows only a line id reads one invoice. invoice_line_not_found.
+func LineInvoice(ctx context.Context, q Querier, lineID string) (wire.InvoiceDetail, error) {
+	if !uuidText.MatchString(lineID) {
+		return wire.InvoiceDetail{}, lineNotFound(lineID)
+	}
+	var invoiceID string
+	if err := q.QueryRow(ctx, `SELECT invoice_id::text FROM invoice_lines WHERE id = $1::uuid`, lineID).Scan(&invoiceID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return wire.InvoiceDetail{}, lineNotFound(lineID)
+		}
+		return wire.InvoiceDetail{}, err
+	}
+	return InvoiceGet(ctx, q, invoiceID)
+}
+
 // EntityInvoiceLines is GET /entities/{ref}/invoice-lines: the lines linked to the entity
 // kind:ref (the "bought on" read of any entity page), newest invoice first; none for an
 // entity no line names. bad_entity_ref for a ref that is not kind:ref.

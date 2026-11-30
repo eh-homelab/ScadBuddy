@@ -100,6 +100,8 @@ export const listInvoices = (options: { supplierId?: string; status?: InvoiceSta
   request<{ invoices: Invoice[] }>(`${BASE}/invoices${query({ supplier_id: options.supplierId, status: options.status })}`).then((body) => body.invoices)
 
 export const getInvoice = (id: string) => request<InvoiceDetail>(`${BASE}/invoices/${seg(id)}`)
+/** The invoice that holds an invoice line, with its lines. */
+export const getLineInvoice = (lineId: string) => request<InvoiceDetail>(`${BASE}/invoice-lines/${seg(lineId)}/invoice`)
 
 /** 409 with `existing_invoice_id` when the supplier has an invoice with the number (`invoiceConflictId`). */
 export const createInvoice = (body: InvoiceCreate) => write<InvoiceDetail>(`${BASE}/invoices`, json('POST', body))
