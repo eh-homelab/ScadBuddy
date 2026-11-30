@@ -404,11 +404,11 @@ stops the migration (R-P2-24).
 
 ## The agent tools
 
-`agent/src/tools/inventory.ts` has the `inventory_*` tools below, and
-`agent/src/tools/purchasing.ts` the purchasing tools. Each answer but `inventory_operation_get`'s has a `ui_path` beside an id
+`agent/src/tools/inventory.ts` has the `inventory_*` tools below. Each of their answers but `inventory_operation_get`'s has a `ui_path` beside an id
 (`agent/src/tools/inventoryLinks.ts`; the vectors are shared with the frontend in
-`test-fixtures/inventory/ui-paths.json`). Reads are `read`; every write is `write`,
+`test-fixtures/inventory/ui-paths.json`). Their reads are `read`; each of their writes is `write`,
 including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
+`agent/src/tools/purchasing.ts` has the purchasing tools: their reads are `read` and their writes `write`, except `invoice_confirm` and `invoice_amend` (below); the answers of the tools in its `LINKS` carry a `ui_path`.
 
 | Family | Tools |
 |---|---|
