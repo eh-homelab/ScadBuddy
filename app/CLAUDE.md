@@ -177,7 +177,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   A running device call takes every tap (`StartCall`), and a read tells it its progress
   (`ITagProgress`). Within one tap, a MIFARE sector that throws, or whose key is refused, is
   tried again after a reconnect, within the tap's budget (`MifareRead.cs`, pure and tested:
-  the budget, when a read is complete, the toast and the span's error kind; #9096). A read with
+  the budget, the step after each try of a sector (`MifareRead.Step`: retry, advance or give
+  up), when a read is complete, the toast and the span's error kind; #9096). A `Reconnect` that
+  throws ends the read like any other error; that path is Android-only. A read with
   a refused sector or an error stays partial (`Partials`), and the next tap of that UID reads
   only the missing sectors. The `nfc.read` span has `nfc.mifare.retries`, and its status is
   Error when the read is not complete.
@@ -192,9 +194,10 @@ That stays until a release key signs every build (the #8376 follow-up).
   template (`DeviceProtocol.RouteOf`: no query, a call's id as `{call}`), with its status or
   error type, and sends `traceparent`, so core's server span joins its trace (#9077).
   `TaskInbox.Reload` is a `tasks.reload` span (`tasks.trigger`, `tasks.outcome`, the status,
-  `error.type`, `tasks.open`, `tasks.gate_wait_ms`) and one logcat line under the tag
+  `error.type`, `tasks.open`, `tasks.dropped`, `tasks.gate_wait_ms`) and one logcat line under the tag
   `ScadBuddyTasks` with the same fields and the trace id. A list core did not send (a 200 that is
   no JSON list) is `parse_failed`, with `TaskForm.ListShape`, the content type and the length.
+  `tasks.dropped` counts the items `TaskForm.ListOf` left out of a list it took.
   Find them with `adb -P 5039 logcat -d -s ScadBuddyTasks`, and in Tempo with
   `{ resource.service.name = "scadbuddy-app" && name = "tasks.reload" }`.
 
