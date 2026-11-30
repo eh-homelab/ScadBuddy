@@ -1,4 +1,6 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { HttpResponse, http } from 'msw'
+import { server } from '../mocks/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeRealtime } from '../lib/realtime.fake'
 import { L } from '../mocks/features/filament/seed'
@@ -201,6 +203,45 @@ describe('the station page', () => {
     } finally {
       nfc.restore()
     }
+  })
+
+  it("sends a tag's text that is no ScadBuddy code to the scan box, as before (#9030)", async () => {
+    seed()
+    const nfc = installNdefStub()
+    try {
+      const { user } = station()
+      const box = (await screen.findByRole('textbox', { name: 'Scan a code' })).closest('form')!
+      await user.click(within(box).getByRole('button', { name: 'Scan' }))
+      await waitFor(() => expect(nfc.scanning).toBe(true))
+      nfc.tap({ serialNumber: '04:cc', records: [{ recordType: 'url', data: new TextEncoder().encode('https://sb.example.com/datasheet') }] })
+      expect(await screen.findByText('This label names no spool or place.')).toBeInTheDocument()
+    } finally {
+      nfc.restore()
+    }
+  })
+
+  it('keeps the scan field, and its focus, when the Scan button goes (#9030)', async () => {
+    seed()
+    // The devices check is held while the person goes back to the scan field.
+    let release = () => {}
+    let held = false
+    server.use(
+      http.get('/api/v1/devices', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        return HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })
+      }),
+    )
+    const { user } = station()
+    const scan = await screen.findByRole('textbox', { name: 'Scan a code' })
+    await user.click(within(scan.closest('form')!).getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(held).toBe(true))
+    await user.click(scan)
+    expect(scan).toHaveFocus()
+    release()
+    await waitFor(() => expect(within(scan.closest('form')!).queryByRole('button', { name: 'Scan' })).toBeNull())
+    expect(screen.getByRole('textbox', { name: 'Scan a code' })).toBe(scan)
+    expect(scan).toHaveFocus()
   })
 
   it('never offers a scan to an entity field', async () => {

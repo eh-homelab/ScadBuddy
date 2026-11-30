@@ -1,7 +1,5 @@
 import { XIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ApiError } from '../../api/client'
-import { listDevices } from '../../api/devices'
 import type { NdefRecord, Spool, TagReadResult } from '../../api/filament'
 import type { CodeScan } from '../../api/scan'
 import { parseRead } from '../../lib/scanRead'
@@ -25,11 +23,13 @@ import { cn } from '@/lib/utils'
  * on a spool goes to `onSpool`. A tag no spool holds offers a new spool (`UnknownTag`), as
  * `IdentifySpool` does. The paired phone's ways come first (`PhoneRow`, as `SpoolScanWay` has
  * them): its tag read takes the tag path, and its label scan the path of a read. The newest
- * read wins.
+ * read wins. A read's answer is dropped once the box left the page, or once `generation` (the
+ * box's own count of keystrokes) changed after the read began: what the person typed wins.
  */
 export function SpoolScanButton({
   onRead,
   onSpool,
+  generation,
   large,
   small,
   className,
@@ -37,6 +37,7 @@ export function SpoolScanButton({
 }: {
   onRead: (text: string) => void
   onSpool: (spool: Spool) => void
+  generation?: number
   large?: boolean
   small?: boolean
   className?: string
@@ -45,10 +46,23 @@ export function SpoolScanButton({
   const [unknown, setUnknown] = useState<{ key: number; uid: string; records: NdefRecord[]; result: TagReadResult } | null>(null)
   const [said, setSaid] = useState<string | null>(null)
   const reads = useRef(0)
+  /** The box's `generation` now, and as the newest read began. */
+  const generationNow = useRef(generation)
+  const generationAtRead = useRef(generation)
+  useEffect(() => {
+    generationNow.current = generation
+  }, [generation])
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   /**
-   * Whether core serves the devices routes, learnt as the scanner opens (not on every box's
-   * mount). A 404 takes the phone's ways out; then the button shows only where the browser reads
-   * codes or tags itself (`ScanButton` offers no photo).
+   * Whether core serves the devices routes, as `PhoneRow` learns it when the scanner opens (not
+   * on every box's mount). A 404 takes the phone's ways out; then the button shows only where the
+   * browser reads codes or tags itself (`ScanButton` offers no photo).
    */
   const [phones, setPhones] = useState(true)
   /** Whether the browser reads codes or tags itself, as `ScanButton` decides it. */
@@ -57,12 +71,16 @@ export function SpoolScanButton({
   function newRead(): number {
     setUnknown(null)
     setSaid(null)
+    generationAtRead.current = generationNow.current
     return (reads.current += 1)
   }
 
+  /** Whether read `mine` still names something: the newest read, on the page, with nothing typed since. */
+  const live = (mine: number) => mounted.current && mine === reads.current && generationAtRead.current === generationNow.current
+
   /** What a tag read names, for read `mine`; `blocks` when the whole tag was read (the app's blocks, or the phone). */
   function take(uid: string, records: NdefRecord[], result: TagReadResult, blocks: boolean, mine: number) {
-    if (mine !== reads.current) return
+    if (!live(mine)) return
     if (result.next === 'open_spool' && result.spool) {
       const found = usable(result.spool)
       return typeof found === 'string' ? setSaid(found) : onSpool(found)
@@ -80,7 +98,7 @@ export function SpoolScanButton({
     try {
       tapped = await postTap(uid, records)
     } catch (cause) {
-      if (mine === reads.current) setSaid(`ScadBuddy could not look up the tag: ${reasonOf(cause, 'try the tag again')}.`)
+      if (live(mine)) setSaid(`ScadBuddy could not look up the tag: ${reasonOf(cause, 'try the tag again')}.`)
       return
     }
     take(uid, records, tapped.result, tapped.blocks, mine)
@@ -88,40 +106,36 @@ export function SpoolScanButton({
 
   /** The phone's label scan: the first code that names a thing, or the first code's text. */
   function phoneCodes(scan: CodeScan, mine: number) {
-    if (mine !== reads.current) return
+    if (!live(mine)) return
     const code = scan.codes.find((one) => one.resolved)?.resolved?.code ?? scan.codes.find((one) => parseRead(one.text) !== null)?.text ?? scan.codes[0]?.text
     if (code === undefined) return setSaid(scan.error ? 'The phone could not read the label. Scan it again, closer.' : 'The phone found no code on the label. Scan it again, or type the code.')
     onRead(code)
   }
 
   function phoneSaid(message: string, mine: number) {
-    if (mine === reads.current) setSaid(message)
+    if (live(mine)) setSaid(message)
   }
 
-  /** The paired phone's ways, first in the scanner, and the one check of the devices routes. */
+  /** The paired phone's ways, first in the scanner. A 404 on the devices routes takes them out. */
   const phoneWays = (close: () => void) => (
-    <>
-      <DevicesCheck
-        onMissing={() => {
-          setPhones(false)
-          // With no reader of its own, the button goes: say why once.
-          if (!readsItself) setSaid('This device reads no codes or tags, and this server pairs no phones. Type the code.')
-        }}
-      />
-      <PhoneRow
-        onStart={newRead}
-        // The phone read the whole tag (core loads it): there is no unseen side.
-        onTag={(result, mine) => {
-          close()
-          take(result.tag?.tag_uid ?? '', [], result, true, mine)
-        }}
-        onCodes={(scan, mine) => {
-          close()
-          phoneCodes(scan, mine)
-        }}
-        onFail={phoneSaid}
-      />
-    </>
+    <PhoneRow
+      onStart={newRead}
+      // The phone read the whole tag (core loads it): there is no unseen side.
+      onTag={(result, mine) => {
+        close()
+        take(result.tag?.tag_uid ?? '', [], result, true, mine)
+      }}
+      onCodes={(scan, mine) => {
+        close()
+        phoneCodes(scan, mine)
+      }}
+      onFail={phoneSaid}
+      onMissing={() => {
+        setPhones(false)
+        // With no reader of its own, the button goes: say why once.
+        if (!readsItself) setSaid('This device reads no codes or tags, and this server pairs no phones. Type the code.')
+      }}
+    />
   )
 
   return (
@@ -182,20 +196,3 @@ export function SpoolScanButton({
   )
 }
 
-/** Asks once whether core serves the devices routes; `onMissing` on a 404. */
-function DevicesCheck({ onMissing }: { onMissing: () => void }) {
-  const missing = useRef(onMissing)
-  useEffect(() => {
-    missing.current = onMissing
-  }, [onMissing])
-  useEffect(() => {
-    let live = true
-    listDevices().catch((cause: unknown) => {
-      if (live && cause instanceof ApiError && cause.status === 404) missing.current()
-    })
-    return () => {
-      live = false
-    }
-  }, [])
-  return null
-}

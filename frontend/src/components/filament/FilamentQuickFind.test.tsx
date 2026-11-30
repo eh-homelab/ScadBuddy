@@ -220,6 +220,32 @@ describe('the scan button on the quick find (#9030)', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
+  it('keeps a typed search over a tag read that answers after it', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    nfc = installNdefStub()
+    const { user, dialog } = await openFind()
+    await user.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: SPOOL_3_TAG, records: [] })
+    await waitFor(() => expect(held).toBe(true))
+    await user.type(within(dialog).getByRole('combobox'), 'gold')
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(screen.getByTestId('here').textContent).toBe('/filament/ledger')
+    expect(within(dialog).getByRole('combobox')).toHaveValue('gold')
+  })
+
   it('opens the spool a tag is on', async () => {
     nfc = installNdefStub()
     const { user, dialog } = await openFind()
@@ -344,6 +370,31 @@ describe('the scan button on the search box (#9030)', () => {
       expect(bodies[1]).toEqual({ uid: '1a:2b:3c:4d', tag_type: null, records: [] })
       expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
     })
+  })
+
+  it('keeps a typed search over a tag read that answers after it', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    nfc = installNdefStub()
+    const { user, box } = show()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: SPOOL_3_TAG, records: [] })
+    await waitFor(() => expect(held).toBe(true))
+    await user.type(box(), 'gold')
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(box()).toHaveValue('gold')
   })
 
   it('keeps a newer search when an old label answers late', async () => {

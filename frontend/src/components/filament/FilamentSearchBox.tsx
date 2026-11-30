@@ -52,6 +52,8 @@ export function FilamentSearchBox({
 
   /** Each fill or keystroke: a read that answers after a newer one fills nothing. */
   const scans = useRef(0)
+  /** Keystrokes: a tag read that began before one fills nothing (`SpoolScanButton`'s `generation`). */
+  const [typed, setTyped] = useState(0)
   function fill(next: string) {
     scans.current += 1
     setText(next)
@@ -76,7 +78,7 @@ export function FilamentSearchBox({
   }
 
   return (
-    <SpoolScanButton small className={cn('min-w-48', className)} onRead={(raw) => void scanned(raw)} onSpool={(spool) => fill(`#${spool.number}`)}>
+    <SpoolScanButton small generation={typed} className={cn('min-w-48', className)} onRead={(raw) => void scanned(raw)} onSpool={(spool) => fill(`#${spool.number}`)}>
       <div className="relative">
         <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input
@@ -88,6 +90,7 @@ export function FilamentSearchBox({
           value={text}
           onChange={(event) => {
             scans.current += 1
+            setTyped((count) => count + 1)
             setText(event.target.value)
             onChange(event.target.value.trim())
           }}

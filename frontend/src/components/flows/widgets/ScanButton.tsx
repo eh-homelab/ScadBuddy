@@ -16,9 +16,9 @@ import { cn } from '@/lib/utils'
  * goes to `onRead` as its text. With neither, the field shows alone, and a scanner that types
  * (a keyboard wedge) still works in it.
  *
- * #9030 — with `onTag`, a tag whose records name no code goes to `onTag` whole (its serial number
- * and records), so the caller can look the tag up and offer a new spool for an unknown one.
- * Without it, such a tag says it holds no code. `small` fits a compact search box.
+ * #9030 — with `onTag`, a tag with no text record goes to `onTag` whole (its serial number and
+ * records), so the caller can look the tag up and offer a new spool for an unknown one. Without
+ * it, such a tag says it holds no code. `small` fits a compact search box.
  * `lead` (the paired phone's ways) goes first in the scanner, and with it the button shows on
  * every device; it gets the function that closes the scanner.
  */
@@ -40,23 +40,26 @@ export function ScanButton({
   const [Detector] = useState(() => (isEmbedded() ? null : detectorClass()))
   const [nfc] = useState(() => nfcSupport() === 'ok')
   const [open, setOpen] = useState(false)
-  if (!Detector && !nfc && !lead) return <>{children}</>
+  // With nothing to read with, no button; the field keeps its place in the tree, so it never remounts.
+  const offered = Detector !== null || nfc || lead !== undefined
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">{children}</div>
-        <Button
-          type="button"
-          variant={open ? 'secondary' : 'outline'}
-          aria-expanded={open}
-          size={small ? 'sm' : 'default'}
-          className={cn('shrink-0', large ? 'h-16 px-5 text-base' : !small && 'h-11')}
-          onClick={() => setOpen((was) => !was)}
-        >
-          <ScanQrCodeIcon /> Scan
-        </Button>
+        {offered && (
+          <Button
+            type="button"
+            variant={open ? 'secondary' : 'outline'}
+            aria-expanded={open}
+            size={small ? 'sm' : 'default'}
+            className={cn('shrink-0', large ? 'h-16 px-5 text-base' : !small && 'h-11')}
+            onClick={() => setOpen((was) => !was)}
+          >
+            <ScanQrCodeIcon /> Scan
+          </Button>
+        )}
       </div>
-      {open && (
+      {offered && open && (
         <Scanner
           Detector={Detector}
           nfc={nfc}
@@ -109,9 +112,9 @@ function Scanner({
     const session = new NfcSession()
     const off = session.onReading((reading) => {
       const texts = readTexts(reading.records)
-      const code = texts.find((one) => parseRead(one) !== null)
-      if (code === undefined && tag.current) return tag.current(reading)
-      const text = code ?? texts[0]
+      // A tag with no text at all is the caller's to look up; any text still goes to `onRead`.
+      if (texts.length === 0 && tag.current) return tag.current(reading)
+      const text = texts.find((one) => parseRead(one) !== null) ?? texts[0]
       if (text === undefined) setNfcSaid('This tag holds no code. Hold a label’s tag to the phone, or type the code.')
       else read.current(text)
     })

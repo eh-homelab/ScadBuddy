@@ -117,6 +117,8 @@ function QuickFindList({ onDone }: { onDone: () => void }) {
   const location = useLocation()
   const [state, setState] = useState<State>({ kind: 'loading' })
   const [text, setText] = useState('')
+  /** Keystrokes: a tag read that began before one opens nothing (`SpoolScanButton`'s `generation`). */
+  const [typed, setTyped] = useState(0)
   const [filters, setFilters] = useState<PickerFilters>(readPickerFilters)
   const setFilter = (next: Partial<PickerFilters>) => {
     const merged = { ...filters, ...next }
@@ -192,8 +194,15 @@ function QuickFindList({ onDone }: { onDone: () => void }) {
 
   return (
     <Command shouldFilter={false} label="Find filament" className="rounded-none! p-0">
-      <SpoolScanButton small className="pr-1" onRead={scanned} onSpool={(spool) => go(filamentLinks.spool(spool.id))}>
-        <CommandInput placeholder="Search: #87, brand, colour, hex, SKU, place" value={text} onValueChange={setText} />
+      <SpoolScanButton small generation={typed} className="pr-1" onRead={scanned} onSpool={(spool) => go(filamentLinks.spool(spool.id))}>
+        <CommandInput
+          placeholder="Search: #87, brand, colour, hex, SKU, place"
+          value={text}
+          onValueChange={(value) => {
+            setText(value)
+            setTyped((count) => count + 1)
+          }}
+        />
       </SpoolScanButton>
       {view && (view.materials.length > 1 || view.anyLoaded) && (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-2 py-1.5">

@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
+import { http } from 'msw'
 import { Route, Routes, useLocation, useNavigationType } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
@@ -7,6 +8,7 @@ import { L, spoolId } from '../mocks/features/filament/seed'
 import { installCamera } from '../test/cameraStub'
 import { installNdefStub, type NdefStub } from '../test/ndefStub'
 import { renderPage } from '../test/utils'
+import { server } from '../mocks/server'
 import { CodePage } from './CodePage'
 
 function Where() {
@@ -201,6 +203,33 @@ describe('the scan button on the code box', () => {
     await user.type(await within(card).findByRole('textbox'), 'L-77{Enter}')
     expect(screen.getByRole('heading', { name: 'No such code: Q-9' })).toBeInTheDocument()
     expect(screen.queryByTestId('where')).toBeNull()
+  })
+
+  it('drops a tag answer that lands after another code opened', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    nfc = installNdefStub()
+    const { user } = await shown()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(nfc!.scanning).toBe(true))
+    nfc.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+    await waitFor(() => expect(held).toBe(true))
+    await user.type(screen.getByRole('textbox', { name: 'Code' }), 'L-2')
+    await user.click(screen.getByRole('button', { name: 'Open' }))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.SHELF_A}`))
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(screen.getByTestId('where')).toHaveTextContent(`/filament/locations/${L.SHELF_A}`)
   })
 
   it('opens the spool a tag is on', async () => {
