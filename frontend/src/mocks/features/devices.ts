@@ -104,6 +104,8 @@ function play(call: MockCall, steps: Step[]) {
   if (!step) return
   const timer = setTimeout(() => {
     timers.delete(timer)
+    // A cancelled call plays no more.
+    if (call.row.outcome) return
     const [kind, fields] = step
     const data = { call: call.row.id, device: call.row.device_id, ...fields }
     const event: CallEvent = { id: `device-event-${++seq}`, kind, at: new Date().toISOString(), data }
@@ -182,6 +184,24 @@ export const handlers = [
   http.get(`${BASE}/calls/:id`, ({ params }) => {
     const call = calls.get(String(params.id))
     if (!call) return problem(404, 'No such call')
+    return HttpResponse.json({ call: call.row, events: call.events, result: call.result })
+  }),
+
+  // #9097 — core's `calls.go` `cancel`: an open call ends `cancelled` with `device.call_failed`;
+  // an ended one answers as it is.
+  http.post(`${BASE}/calls/:id/cancel`, ({ params }) => {
+    const call = calls.get(String(params.id))
+    if (!call) return problem(404, 'No such call')
+    if (!call.row.outcome) {
+      const at = new Date().toISOString()
+      call.row.outcome = 'cancelled'
+      call.row.ended_at = at
+      call.result = { error: 'cancelled' }
+      const data = { call: call.row.id, device: call.row.device_id, outcome: 'cancelled', error: 'the caller cancelled the call' }
+      const event: CallEvent = { id: `device-event-${++seq}`, kind: 'device.call_failed', at, data }
+      call.events.push(event)
+      emitRealtime(event.kind, [`device:${call.row.device_id}`, `device:call:${call.row.id}`], data, event.id)
+    }
     return HttpResponse.json({ call: call.row, events: call.events, result: call.result })
   }),
 ]
