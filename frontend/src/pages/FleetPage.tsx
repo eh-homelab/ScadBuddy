@@ -112,7 +112,7 @@ function LanOnly() {
       <p className="text-muted-foreground">This host does not route the fleet server. Open this page on the LAN host to see the sessions, machines and rotations.</p>
       {url && (
         <p>
-          <a href={url} className="font-medium text-accent underline underline-offset-4">
+          <a href={url} className="font-medium text-primary underline underline-offset-4">
             Open Fleet on {new URL(url).host}
           </a>
         </p>
