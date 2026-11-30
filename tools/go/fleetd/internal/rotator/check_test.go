@@ -147,3 +147,39 @@ func TestNoContinueWithoutAPoolLogin(t *testing.T) {
 		t.Fatal("the dir was changed")
 	}
 }
+
+// A continue whose reply is lost after core told the session: the next continue answers it
+// told before (at set, not in told), and fleetd watches it from then and passes it on its
+// answer.
+func TestALostContinueReplyStillWatchesTheToldSession(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	// Core commits the continue, but its reply is lost.
+	e.core.hooks[continueCall] = func() {
+		e.core.mu.Lock()
+		e.core.toldAt[sessionID] = clockStart.Format(time.RFC3339Nano)
+		e.core.mu.Unlock()
+	}
+	e.core.queue(continueCall, answer{503, ""})
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/new/renew", rotationPut, continueCall})
+	delete(e.core.hooks, continueCall)
+	e.core.reset()
+
+	e.clock.add(10 * time.Second)
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{continueCall})
+	e.core.reset()
+	e.clock.add(20 * time.Second)
+	e.appendLine("testdata/assistant.jsonl", answerUUID, e.clock.now())
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{rotationPut})
+	if result, _ := lastResult(t, e); result != "passed" {
+		t.Fatalf("result %s, want passed", result)
+	}
+}

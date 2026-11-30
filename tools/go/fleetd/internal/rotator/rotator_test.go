@@ -90,23 +90,23 @@ type fakeCore struct {
 	// unreachable are the sessions POST /rotations/{id}/continue answers as having no fleet
 	// agent; it tells the rest of the last PUT's pending sessions.
 	unreachable map[string]bool
+	// toldAt are the sessions core has told, with when: a continue skips them, as core does
+	// for a session whose at is set.
+	toldAt map[string]string
+	// named are each rotation's sessions as its last PUT wrote them, kept across reset.
+	named map[string][]any
 }
 
 func newFake(t *testing.T) *fakeCore {
 	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){},
 		shared: map[string]bool{}, stored: map[string]string{}, withheld: map[string]string{},
-		unreachable: map[string]bool{}}
+		unreachable: map[string]bool{}, toldAt: map[string]string{}, named: map[string][]any{}}
 }
 
 // continueAnswer is core's continue: each pending session of the rotation's last PUT is told,
 // or marked unreachable.
 func (f *fakeCore) continueAnswer(w io.Writer, rotation string) {
-	var named []any
-	for _, c := range f.calls {
-		if c.key == "PUT "+rotation {
-			named, _ = c.body["sessions"].([]any)
-		}
-	}
+	named := f.named[rotation]
 	told, sessions := []any{}, []any{}
 	at := "2026-10-24T22:00:00Z"
 	for _, s := range named {
@@ -115,10 +115,14 @@ func (f *fakeCore) continueAnswer(w io.Writer, rotation string) {
 			e[k] = v
 		}
 		sessions = append(sessions, e)
+		if was, ok := f.toldAt[e["session_id"].(string)]; ok {
+			e["at"] = was
+		}
 		if e["result"] != "pending" || e["at"] != nil {
 			continue
 		}
 		e["at"] = at
+		f.toldAt[e["session_id"].(string)] = at
 		if f.unreachable[e["session_id"].(string)] {
 			e["result"] = "unreachable"
 			continue
@@ -139,6 +143,9 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + path
 	f.mu.Lock()
 	f.calls = append(f.calls, call{key, body, string(b)})
+	if r.Method == http.MethodPut && strings.HasPrefix(path, "/rotations/") {
+		f.named[path], _ = body["sessions"].([]any)
+	}
 	if r.Header.Get("Authorization") != "Bearer sbpat_test" {
 		f.t.Errorf("%s: Authorization %q", key, r.Header.Get("Authorization"))
 	}
