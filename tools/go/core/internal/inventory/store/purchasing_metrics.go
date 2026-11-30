@@ -28,7 +28,8 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 	out := wire.PurchasingMetrics{Prices: []wire.PriceSeries{}}
 	type key struct{ item, supplier, currency, uom string }
 	series := map[key]int{}
-	rows, err := q.Query(ctx, `SELECT pp.price::text, pp.currency, to_char(pp.on_date, 'YYYY-MM-DD'), o.pack_size::text,
+	rows, err := q.Query(ctx, `SELECT pp.price::text, pp.currency, to_char(pp.on_date, 'YYYY-MM-DD'),
+		to_char(pp.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), o.pack_size::text,
 		o.pack_uom, i.id::text, i.name, i.kind_id, t.id::text, t.code, t.label_weight_g, o.supplier_id::text, s.name
 		FROM offer_price_points pp
 		JOIN supplier_offers o ON o.id = pp.offer_id
@@ -47,7 +48,7 @@ func PurchasingMetrics(ctx context.Context, q Querier, since, until string) (wir
 		var labelG *int64
 		var s wire.PriceSeries
 		var p wire.PricePerUnit
-		if err := rows.Scan(&price, &s.Currency, &p.OnDate, &pack, &s.PackUOM, &s.ItemID, &s.ItemName, &s.KindID,
+		if err := rows.Scan(&price, &s.Currency, &p.OnDate, &p.CreatedAt, &pack, &s.PackUOM, &s.ItemID, &s.ItemName, &s.KindID,
 			&s.TypeID, &s.TypeLabel, &labelG, &s.SupplierID, &s.SupplierName); err != nil {
 			return out, err
 		}

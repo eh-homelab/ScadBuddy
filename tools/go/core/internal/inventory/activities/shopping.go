@@ -45,18 +45,19 @@ func (a *Activities) ShoppingRemove(ctx context.Context, in Input) (store.Answer
 	})
 }
 
-// ShoppingClear is DELETE /inventory/shopping-list (body {purchased_only, kind_id?}; a kind
-// keeps to the rows its list shows, store.ClearShopping): ShoppingCleared.
+// ShoppingClear is DELETE /inventory/shopping-list (body {purchased_only, kind_id?,
+// spool_types_only?}; store.ClearShopping): ShoppingCleared.
 func (a *Activities) ShoppingClear(ctx context.Context, in Input) (store.Answer, error) {
 	return a.write(ctx, "inventory.ShoppingClear", in, func(tx pgx.Tx, _ store.Actor) (int, any, error) {
 		var body struct {
-			PurchasedOnly bool   `json:"purchased_only"`
-			KindID        string `json:"kind_id"`
+			PurchasedOnly  bool   `json:"purchased_only"`
+			KindID         string `json:"kind_id"`
+			SpoolTypesOnly bool   `json:"spool_types_only"`
 		}
 		if err := decode(in.Body, &body); err != nil {
 			return 0, nil, err
 		}
-		r, err := store.ClearShopping(ctx, tx, body.PurchasedOnly, body.KindID)
+		r, err := store.ClearShopping(ctx, tx, body.PurchasedOnly, body.KindID, body.SpoolTypesOnly)
 		return answer(http.StatusOK, r, err)
 	})
 }

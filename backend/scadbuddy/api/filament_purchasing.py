@@ -1010,9 +1010,19 @@ async def clear_shopping(
         "ShoppingClear",
         key=idempotency_key,
         subject="shopping",
-        body={"purchased_only": purchased_only, "kind_id": "filament"},
+        body={"purchased_only": purchased_only, "spool_types_only": True},
     )
     return _shown(done, ShoppingRemoved.model_validate)
+
+
+async def _listed_shopping(inventory: InventoryComponent, item_id: UUID) -> None:
+    """404 `shopping_item_not_found` for a row this list does not show (`is_filament_row`):
+    the filament list changes only its own rows."""
+    found = await inventory.core.read("/shopping-list")
+    if not any(r["id"] == str(item_id) and proj.is_filament_row(r) for r in found["items"]):
+        raise problem(
+            status.HTTP_404_NOT_FOUND, "shopping_item_not_found", f"no shopping list item {item_id}"
+        )
 
 
 @router.patch(
@@ -1032,6 +1042,7 @@ async def update_shopping(
     body: pm.ShoppingItemPatch,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
+    await _listed_shopping(inventory, item_id)
     done = await _go(
         inventory,
         "ShoppingUpdate",
@@ -1053,6 +1064,7 @@ async def update_shopping(
 async def remove_shopping(
     inventory: InventoryDep, item_id: UUID, idempotency_key: IdempotencyKey = None
 ) -> Response:
+    await _listed_shopping(inventory, item_id)
     done = await _go(
         inventory,
         "ShoppingRemove",

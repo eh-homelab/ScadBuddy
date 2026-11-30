@@ -303,7 +303,7 @@ same way, `vite.config.ts`).
   a QR code and a tap link, moved onto `window.location`'s host by `onThisHost`; `USER_ONLY`, as the code is a
   credential), `DeviceCall` (starts one call, follows `device:call:<id>` with `useSubscription`, reads
   `GET /devices/calls/{id}` on each `'resync'` for the events in log order, polls while the socket is down and past the deadline,
-  and gives the parent the result's `read_id`) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
+  and gives the parent the result's `read_id`; unmounted with its call open, it cancels it, `POST /devices/calls/{id}/cancel`, #9097) and `UseMyPhone`, the Scan page's one mount: `nfc.read` or
   `code.scan` on a phone core says is `callable` (core's call rule, #8772; not `online` or `in_front`), then the read to `POST /filament/tags/reads {read_id}` or
   `POST /scan/codes {read_id}`; the pairing button when no phone is callable; nothing on a 404. Mocks
   `src/mocks/features/devices.ts` (`PHONE` online and in front, `OLD_PHONE` offline; a call goes only to a `callable` device and plays its events 400 ms apart

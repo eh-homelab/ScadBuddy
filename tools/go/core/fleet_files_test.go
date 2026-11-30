@@ -366,8 +366,14 @@ func TestSessionFileUploadsAreOffUntilTheSettingIsOn(t *testing.T) {
 	expect(t, got.body["reason"], "uploads-off")
 	got = f.rotator("GET", "/settings", "")
 	expect(t, got.status, 200)
-	expect(t, len(got.body), 1)
+	expect(t, len(got.body), 2)
 	expect(t, got.body["session_files_upload"], false)
+	// #9063: the same answer names whether fleetd captures logins; off until its row is true.
+	expect(t, got.body["capture_logins"], false)
+	f.sql(`INSERT INTO settings (name, value) VALUES ('fleet_capture_logins', 'true'::jsonb)`)
+	expect(t, f.rotator("GET", "/settings", "").body["capture_logins"], true)
+	f.sql(`UPDATE settings SET value = '"yes"'::jsonb WHERE name = 'fleet_capture_logins'`)
+	expect(t, f.rotator("GET", "/settings", "").body["capture_logins"], false)
 
 	// On: accepted at once, with no restart.
 	f.uploads(true)

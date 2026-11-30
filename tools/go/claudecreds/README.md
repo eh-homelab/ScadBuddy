@@ -64,6 +64,11 @@ it sees in the file's first 4 KiB. A partial line longer than `MaxLineBytes` (4 
 dropped up to its newline, with one log line. `Close()` closes the file. Callers drop
 `transient` events (design §6.4).
 
+`ParseAnswer(line)` reads an answer: an entry of `type` `assistant` that is not an API error
+(kind `answer`; only `UUID`, `SessionID` and `Timestamp` are set). A `Tail` with `Answers` set
+also returns each answer, in file order with the events. fleetd sets it only while a told
+session's post-rotation check waits for one (#7990).
+
 The fixtures in `testdata/` are real transcript lines from one machine, redacted: they
 keep only the keys `ParseEntry` reads plus `type`, `message.content[0].text`,
 `timestamp`, `uuid`, `sessionId` and `cwd`, with fake ids and cwd `/home/user/repo`. The

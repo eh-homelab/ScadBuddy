@@ -87,11 +87,52 @@ type fakeCore struct {
 	// must be the stored login's (else 409 older-login), and the login it takes is then the row's
 	// stored login.
 	strict bool
+	// unreachable are the sessions POST /rotations/{id}/continue answers as having no fleet
+	// agent; it tells the rest of the last PUT's pending sessions.
+	unreachable map[string]bool
+	// toldAt are the sessions core has told, with when: a continue skips them, as core does
+	// for a session whose at is set.
+	toldAt map[string]string
+	// named are each rotation's sessions as its last PUT wrote them, kept across reset.
+	named map[string][]any
+	// captureKept: a capture answers "kept" and stores nothing, as core does when the row of the
+	// account holds a newer login than the dir's.
+	captureKept bool
 }
 
 func newFake(t *testing.T) *fakeCore {
 	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){},
-		shared: map[string]bool{}, stored: map[string]string{}, withheld: map[string]string{}}
+		shared: map[string]bool{}, stored: map[string]string{}, withheld: map[string]string{},
+		unreachable: map[string]bool{}, toldAt: map[string]string{}, named: map[string][]any{}}
+}
+
+// continueAnswer is core's continue: each pending session of the rotation's last PUT is told,
+// or marked unreachable.
+func (f *fakeCore) continueAnswer(w io.Writer, rotation string) {
+	named := f.named[rotation]
+	told, sessions := []any{}, []any{}
+	at := "2026-10-24T22:00:00Z"
+	for _, s := range named {
+		e := map[string]any{}
+		for k, v := range s.(map[string]any) {
+			e[k] = v
+		}
+		sessions = append(sessions, e)
+		if was, ok := f.toldAt[e["session_id"].(string)]; ok {
+			e["at"] = was
+		}
+		if e["result"] != "pending" || e["at"] != nil {
+			continue
+		}
+		e["at"] = at
+		f.toldAt[e["session_id"].(string)] = at
+		if f.unreachable[e["session_id"].(string)] {
+			e["result"] = "unreachable"
+			continue
+		}
+		told = append(told, map[string]any{"session_id": e["session_id"], "seq": 1})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"rotation": map[string]any{"sessions": sessions}, "told": told})
 }
 
 var logins = map[string]string{"old": oldLogin, "new": newLogin, "third": thirdLogin}
@@ -105,6 +146,9 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + path
 	f.mu.Lock()
 	f.calls = append(f.calls, call{key, body, string(b)})
+	if r.Method == http.MethodPut && strings.HasPrefix(path, "/rotations/") {
+		f.named[path], _ = body["sessions"].([]any)
+	}
 	if r.Header.Get("Authorization") != "Bearer sbpat_test" {
 		f.t.Errorf("%s: Authorization %q", key, r.Header.Get("Authorization"))
 	}
@@ -134,7 +178,7 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case key == "POST /leases" && body["holds_sha256"] != nil:
 		// An adoption: the row whose stored refresh token has that hash, answered with no login.
-		for _, id := range []string{"old", "new", "third"} {
+		for _, id := range []string{"old", "new", "third", "captured"} {
 			if refreshSHA([]byte(f.loginOf(id))) == body["holds_sha256"] {
 				f.answer(w, id, "null")
 				return
@@ -186,6 +230,19 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &raw)
 		f.stored[id] = string(raw["login"])
 		_, _ = fmt.Fprintf(w, `{"credential":{"id":%q,"epoch":3}}`, id)
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/continue"):
+		f.continueAnswer(w, strings.TrimSuffix(path, "/continue"))
+	case key == "POST /machines/"+machineID+"/logins":
+		// A capture (#9063): the login is stored as the row "captured", which an adoption by
+		// its hash then finds.
+		if f.captureKept {
+			_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"kept"}`))
+			return
+		}
+		var raw map[string]json.RawMessage
+		_ = json.Unmarshal(b, &raw)
+		f.stored["captured"] = string(raw["login"])
+		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
 	case key == "POST /rotations":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))
@@ -941,7 +998,8 @@ func TestRateLimitWithNoFreeLoginMovesToASharedOne(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	e.setLogin(newRefreshed)
 	r.Step(context.Background(), e.rows())
-	equalKeys(t, e.core.keys(), []string{"PUT /leases/new"})
+	// The session that stopped on the limit is told to continue (#7990).
+	equalKeys(t, e.core.keys(), []string{"PUT /leases/new", rotationPut, continueCall})
 	wb := e.core.bodies("PUT /leases/new")[0].body
 	if wb["previous_sha256"] != refreshSHA([]byte(newLogin)) || wb["config_dir"] != e.cfg {
 		t.Errorf("write-back %v", wb)

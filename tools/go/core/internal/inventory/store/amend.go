@@ -334,8 +334,12 @@ func recostLine(ctx context.Context, tx pgx.Tx, h confirmHead, key string, befor
 			return nil, err
 		}
 		billed := new(big.Rat).Mul(big.NewRat(int64(after.Quantity), 1), numeric(after.PackSize))
+		price, err := money.PricePerPack(numeric(after.LineTotal), billed, numeric(pack))
+		if err != nil {
+			return nil, moneyRefusal(err)
+		}
 		if _, err := tx.Exec(ctx, `UPDATE offer_price_points SET price = $2::numeric WHERE invoice_line_id = $1::uuid`,
-			after.ID, money.String(money.PricePerPack(numeric(after.LineTotal), billed, numeric(pack)))); err != nil {
+			after.ID, money.String(price)); err != nil {
 			return nil, err
 		}
 	}
