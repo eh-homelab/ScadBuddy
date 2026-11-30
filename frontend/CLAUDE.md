@@ -311,7 +311,7 @@ same way, `vite.config.ts`).
   resubscribes the `device:call:<id>` topics in frames of at most `MAX_CALL_TOPICS` (8, core's `MaxCallTopics`; a frame with more is refused whole), apart from the other topics.
 - Fleet (#7994, epic #7972): `pages/FleetPage.tsx` at `/fleet` (nav "Fleet"). It reads the
   fleet server's own API, never core's tables: `api/fleet.ts` (types by hand from `tools/go/fleetchat`
-  `registry.go` and `rotations.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
+  `registry.go`, `rotations.go` and `continue.go`), same-origin `/fleet/api/sessions` (paged by `limit` only; the route
   has no cursor) and `/fleet/api/rotations` (paged by `after`; a refresh lays the first page over the
   pages read, `components/fleet/fleetView.ts` `mergeRotations`). Only the LAN host routes `/fleet/api/`
   (eh-homelab/clusters#4657): a 404, a redirect or a 2xx non-JSON answer is `FleetAbsentError`, which shows
