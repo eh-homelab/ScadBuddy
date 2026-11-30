@@ -65,7 +65,7 @@ Source   resolve(name) -> Key            # git ref -> commit, URL -> sha256 (top
          fetch(key, into dir) -> files   # fills the top tier
 Store    has(key) -> bool
          open(key) -> reader             # lock-free
-         write(key, from tier) -> done   # only inside the key's fill workflow
+         write(key, from tier) -> done   # inside the key's fill workflow; on nfs-git, through the mirror's MirrorWriter (§4.3)
          sweep(policy)                   # LRU or holds, never a key a hold names
 ```
 
