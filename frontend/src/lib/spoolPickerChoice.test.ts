@@ -257,13 +257,144 @@ describe('a failed read (#9051)', () => {
     )
     const first = renderHook(() => useSpoolPickerChoice())
     await waitFor(() => expect(first.result.current.loaded).toBe(true))
-    act(() => first.result.current.setStyle('palette'))
-    expect(puts).toEqual([])
     first.unmount()
     const second = renderHook(() => useSpoolPickerChoice())
     await waitFor(() => expect(reads).toBe(2))
     await waitFor(() => expect(second.result.current.way).toBeNull())
     act(() => second.result.current.setStyle('tiles'))
     await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'tiles', way: null, remember: true } }]))
+  })
+
+  /** Fails the first `GET /settings` (after `first`, when given), then answers each later one with `stored` (after `later`). */
+  function failFirstRead(stored: Settings['spool_picker'], { first, later }: { first?: Promise<void>; later?: Promise<void> } = {}) {
+    const state = { reads: 0, puts: [] as unknown[] }
+    server.use(
+      http.get(URL, async () => {
+        state.reads += 1
+        if (state.reads === 1) {
+          await first
+          return HttpResponse.json({ title: 'down' }, { status: 500 })
+        }
+        await later
+        return HttpResponse.json({ ...mockSettings(), spool_picker: stored })
+      }),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as object
+        state.puts.push(body)
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    return state
+  }
+
+  it('saves a change made while a retry read is pending, once the retry answers', async () => {
+    const retry = gate()
+    const state = failFirstRead({ style: 'tiles', way: 'scan', remember: true }, { later: retry.opened })
+    const first = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(first.result.current.loaded).toBe(true))
+    const second = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(state.reads).toBe(2))
+    act(() => second.result.current.setStyle('palette'))
+    expect(state.puts).toEqual([])
+    retry.open()
+    await waitFor(() => expect(state.puts).toEqual([{ spool_picker: { style: 'palette', way: 'scan', remember: true } }]))
+  })
+
+  it('saves a change made while the read failed, once a later read succeeds', async () => {
+    const first = gate()
+    const state = failFirstRead({ style: 'tiles', way: 'scan', remember: true }, { first: first.opened })
+    const a = renderHook(() => useSpoolPickerChoice())
+    act(() => a.result.current.setStyle('palette'))
+    first.open()
+    await waitFor(() => expect(a.result.current.loaded).toBe(true))
+    expect(state.puts).toEqual([])
+    renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(state.puts).toEqual([{ spool_picker: { style: 'palette', way: 'scan', remember: true } }]))
+    expect(a.result.current).toMatchObject({ style: 'palette', way: 'scan' })
+  })
+
+  it('reads again on the next change, and saves that change', async () => {
+    const state = failFirstRead({ style: 'tiles', way: null, remember: true })
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    expect(state.reads).toBe(1)
+    act(() => result.current.setWay('pick'))
+    await waitFor(() => expect(state.reads).toBe(2))
+    await waitFor(() => expect(state.puts).toEqual([{ spool_picker: { style: 'tiles', way: 'pick', remember: true } }]))
+  })
+})
+
+describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
+  it('keeps a change made while the delete is in flight, and saves it after the delete', async () => {
+    const remove = gate()
+    const sent: unknown[] = []
+    server.use(
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: { style: 'tiles', way: 'scan', remember: true } })),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as { spool_picker: unknown }
+        sent.push(body.spool_picker)
+        if (body.spool_picker === null) await remove.opened
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.style).toBe('tiles'))
+    let forgot!: Promise<void>
+    act(() => {
+      forgot = forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null }))
+    })
+    await waitFor(() => expect(sent).toEqual([null]))
+    act(() => result.current.setStyle('palette'))
+    expect(result.current.style).toBe('palette')
+    remove.open()
+    await act(() => forgot)
+    // The way was not changed after the forget, so it goes back to its default.
+    expect(result.current).toMatchObject({ style: 'palette', way: null, remember: true })
+    await waitFor(() => expect(sent).toEqual([null, { style: 'palette', way: null, remember: true }]))
+  })
+
+  it('changes nothing when the delete fails: a slow read still publishes, and a change keeps the stored way', async () => {
+    const read = gate()
+    const puts = serve({ style: 'tiles', way: 'scan', remember: true }, read.opened)
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await expect(
+      forgetSpoolPickerChoice(async () => {
+        throw new Error('down')
+      }),
+    ).rejects.toThrow('down')
+    read.open()
+    await waitFor(() => expect(result.current.style).toBe('tiles'))
+    expect(result.current.way).toBe('scan')
+    act(() => result.current.setStyle('palette'))
+    await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'palette', way: 'scan', remember: true } }]))
+  })
+
+  it('sends the delete when its wait ends, though a PUT ahead of it never answers', async () => {
+    const hung = gate()
+    const order: string[] = []
+    server.use(
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: null })),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as { spool_picker: unknown }
+        order.push(body.spool_picker === null ? 'delete' : 'put')
+        if (body.spool_picker !== null) await hung.opened
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    act(() => result.current.setStyle('tiles'))
+    await waitFor(() => expect(order).toEqual(['put']))
+    const wait = new AbortController()
+    let forgot!: Promise<void>
+    act(() => {
+      forgot = forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null }), wait.signal)
+    })
+    expect(order).toEqual(['put'])
+    wait.abort()
+    await act(() => forgot)
+    expect(order).toEqual(['put', 'delete'])
+    expect(result.current.style).toBe('list')
+    hung.open()
   })
 })
