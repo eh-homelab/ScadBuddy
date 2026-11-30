@@ -265,6 +265,10 @@ def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[Pre
     report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)
     pid = lan_printer(client, report)
     spool = preset_spool(client, BASIC)
+    # The tag is the spool's own, as for a scanned spool; a tag on another spool refuses the link.
+    filament(client).spools.bind_tag(
+        spool, tray_uuid="A" * 32, tag_uid="B" * 16, kind="bambu_mifare", actor="ann"
+    )
     linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
     assert linked.status_code == 200, linked.text
 

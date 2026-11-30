@@ -6,6 +6,9 @@ import { LAN_PRINTER } from '../../../mocks/features/printWatch'
 import { region, renderSettingsSection } from '../testing'
 import { Component as PrintWatcher } from './print-watcher'
 
+// The Bambuddy printers' own list; the registry's LAN-only printers are a second list.
+const bambuddyList = () => within(document.getElementById('print-auto-import-skip') as HTMLElement)
+
 const save = () => within(region('Print watcher')).getByRole('button', { name: 'Save Print watcher' })
 
 // #4699 phase 2 — the print watcher's three settings.
@@ -22,7 +25,7 @@ describe('Print watcher', () => {
     expect(screen.getByRole('checkbox', { name: 'A library file with the same hash' })).toBeChecked()
     expect(screen.getByRole('checkbox', { name: "The printer's storage" })).not.toBeChecked()
     expect(await screen.findByRole('checkbox', { name: 'Skip 3DP-31B-598' })).not.toBeChecked()
-    expect(screen.getByRole('checkbox', { name: 'Skip 3DP-77A-114' })).not.toBeChecked()
+    expect(bambuddyList().getByRole('checkbox', { name: 'Skip 3DP-77A-114' })).not.toBeChecked()
   })
 
   it('saves the switch, the sources and the printers to skip', async () => {
@@ -31,7 +34,7 @@ describe('Print watcher', () => {
     await user.click(await screen.findByRole('switch', { name: /Import the prints ScadBuddy did not start/ }))
     await user.click(screen.getByRole('checkbox', { name: "The printer's storage" }))
     await user.click(screen.getByRole('checkbox', { name: "The archive's slicer project" }))
-    await user.click(await screen.findByRole('checkbox', { name: 'Skip 3DP-77A-114' }))
+    await user.click(await bambuddyList().findByRole('checkbox', { name: 'Skip 3DP-77A-114' }))
     await user.click(save())
     await waitFor(() => expect(put).toHaveBeenCalled())
     expect(put.mock.calls[0]?.[0]).toMatchObject({
