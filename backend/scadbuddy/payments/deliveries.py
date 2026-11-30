@@ -85,6 +85,12 @@ _ROW = (
     "id::text AS id, provider, received_at, body_bytes, signature, answer_status, answer,"
     " event_id, payment_event_id, payload_key IS NOT NULL AS payload_kept, payload_missing"
 )
+#: `_ROW` with each column on the delivery's side of a join (`d`), so none is ambiguous.
+_ROW_D = (
+    "d.id::text AS id, d.provider, d.received_at, d.body_bytes, d.signature,"
+    " d.answer_status, d.answer, d.event_id, d.payment_event_id,"
+    " d.payload_key IS NOT NULL AS payload_kept, d.payload_missing"
+)
 
 
 def delivery_aad(delivery_id: str, provider: str) -> str:
@@ -464,7 +470,7 @@ class WebhookDeliveries:
                 {"request": request_id},
             ).fetchall()
             deliveries = conn.execute(
-                f"SELECT {_ROW.replace('id::text AS id', 'd.id::text AS id')}"
+                f"SELECT {_ROW_D}"
                 " FROM payment_webhook_deliveries d JOIN payment_events e"
                 " ON e.id = d.payment_event_id WHERE e.payment_id = %(payment)s"
                 " OR (%(request)s::text IS NOT NULL AND e.payment_request_id = %(request)s)"
