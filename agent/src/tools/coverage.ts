@@ -132,110 +132,51 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation: 'DELETE /api/v1/storefront/listings/{listing_id}',
     reason: "The shop edits listings on the Storefront page (#5282, spec 2026-11-02 §5.3); the assistant drafts and publishes through storefront_listing_draft and storefront_listing_publish (#6131).",
   },
-  {
-    operation: 'GET /api/v1/inventory/suppliers',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'POST /api/v1/inventory/suppliers',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/suppliers/stats',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/suppliers/{supplier_id}',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'PATCH /api/v1/inventory/suppliers/{supplier_id}',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/suppliers/{supplier_id}/price-sheet',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/items/{item_id}/prices',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'DELETE /api/v1/inventory/prices/{price_id}',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/invoices',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'POST /api/v1/inventory/invoices',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/invoices/{invoice_id}',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'PATCH /api/v1/inventory/invoices/{invoice_id}',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'DELETE /api/v1/inventory/invoices/{invoice_id}',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'PUT /api/v1/inventory/invoices/{invoice_id}/lines',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'GET /api/v1/inventory/invoices/{invoice_id}/candidates',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
-  {
-    operation: 'POST /api/v1/inventory/invoices/{invoice_id}/confirm',
-    reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
-  },
   ...(
     [
-      'POST /api/v1/inventory/invoices/{invoice_id}/amend',
-      'GET /api/v1/inventory/invoices/review',
+      'POST /api/v1/filament/suppliers',
+      'GET /api/v1/filament/suppliers/stats',
+      'GET /api/v1/filament/suppliers/{supplier_id}',
+      'PATCH /api/v1/filament/suppliers/{supplier_id}',
+      'POST /api/v1/filament/suppliers/{supplier_id}/products',
+      'PATCH /api/v1/filament/products/{product_id}',
+      'GET /api/v1/filament/products/{product_id}/prices',
+      'POST /api/v1/filament/products/{product_id}/prices',
+      'GET /api/v1/filament/types/{type_id}/prices',
+      'DELETE /api/v1/filament/prices/{price_id}',
+      'GET /api/v1/filament/suppliers/{supplier_id}/price-sheet',
+      'GET /api/v1/filament/invoices',
+      'POST /api/v1/filament/invoices',
+      'GET /api/v1/filament/invoices/{invoice_id}',
+      'PATCH /api/v1/filament/invoices/{invoice_id}',
+      'DELETE /api/v1/filament/invoices/{invoice_id}',
+      'PUT /api/v1/filament/invoices/{invoice_id}/lines',
+      'GET /api/v1/filament/invoices/{invoice_id}/candidates',
+      'POST /api/v1/filament/invoices/{invoice_id}/confirm',
       'POST /api/v1/filament/invoices/{invoice_id}/amend',
       'GET /api/v1/filament/invoices/review',
+      'GET /api/v1/filament/shopping-list',
+      'POST /api/v1/filament/shopping-list',
+      'DELETE /api/v1/filament/shopping-list',
+      'PATCH /api/v1/filament/shopping-list/{item_id}',
+      'DELETE /api/v1/filament/shopping-list/{item_id}',
+      'GET /api/v1/filament/metrics/purchasing',
+      'GET /api/v1/filament/cost-per-kg',
     ] as const
   ).map((operation) => ({
     operation,
     reason:
-      "The amend of a confirmed invoice and the back-fill's review (#9006, K3 plan Task 10, spec §6.7): the back-fill is a flow (#8774) that proposes each amend to a person, and the generic invoice_* tools of K3 layer 9 bring the assistant's tool.",
+      "The filament contract of a purchasing route, kept for one release (#9006, K3, R-K3-8; #9011 removes it). It reaches the same Go write or read as its /api/v1/inventory route, which the purchasing tools call (tools/purchasing.ts); the filament tool names are aliases of those tools.",
   })),
   ...(
     [
-      'PUT /api/v1/inventory/invoice-lines/{line_id}/links',
       'GET /api/v1/inventory/invoice-lines/{line_id}/links',
       'GET /api/v1/inventory/entities/{ref}/invoice-lines',
     ] as const
   ).map((operation) => ({
     operation,
     reason:
-      "An invoice line's links to any entity and an entity's \"bought on\" list (#9006, K3 plan Task 11, spec §6.7): the generic invoice_* tools of K3 layer 9 bring the assistant's tool.",
-  })),
-  ...(
-    [
-      'GET /api/v1/inventory/shopping-list',
-      'POST /api/v1/inventory/shopping-list',
-      'DELETE /api/v1/inventory/shopping-list',
-      'PATCH /api/v1/inventory/shopping-list/{shopping_id}',
-      'DELETE /api/v1/inventory/shopping-list/{shopping_id}',
-    ] as const
-  ).map((operation) => ({
-    operation,
-    reason:
-      "The shopping list for every item (#9006, K3 plan Task 12, spec §6.5): the filament_shopping_* tools reach its filament rows, and the generic shopping_* tools of K3 layer 9 bring the assistant's tool.",
-  })),
-  ...(['GET /api/v1/inventory/metrics/purchasing', 'GET /api/v1/inventory/cost-per-unit'] as const).map((operation) => ({
-    operation,
-    reason:
-      "The purchasing metrics and the cost per unit for every item (#9006, K3 plan Task 13): filament_purchasing_metrics and filament_cost_per_kg reach their filament form, and the generic tools of K3 layer 9 bring the assistant's tool.",
+      "An invoice line's links and an entity's \"Bought on\" list are the invoice and entity pages' reads (#9006, K3 plan Task 11). The assistant reads each line's links with invoice_get and sets them with invoice_line_links_set.",
   })),
   {
     operation: 'GET /api/v1/inventory/invoices/{invoice_id}/file',
@@ -247,11 +188,11 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
   },
   {
     operation: 'GET /api/v1/inventory/offers/{offer_id}',
-    reason: "An offer by id, and restoring an archived one, are the Inventory page's (#9006, K3); the assistant lists offers with inventory_offer_list and edits them with inventory_offer_upsert.",
+    reason: "An offer by id, and restoring an archived one, are the Inventory page's (#9006, K3); the assistant lists offers with offer_list and edits them with offer_upsert.",
   },
   {
     operation: 'POST /api/v1/inventory/offers/{offer_id}/restore',
-    reason: "An offer by id, and restoring an archived one, are the Inventory page's (#9006, K3); the assistant lists offers with inventory_offer_list and edits them with inventory_offer_upsert.",
+    reason: "An offer by id, and restoring an archived one, are the Inventory page's (#9006, K3); the assistant lists offers with offer_list and edits them with offer_upsert.",
   },
   {
     operation: 'GET /api/v1/inventory/kinds/{kind_id}/schema/history',

@@ -854,6 +854,21 @@ export const TOUCHES_NOTHING: ReadonlySet<string> = new Set([
   'filament_shopping_add',
   'filament_shopping_update',
   'filament_shopping_remove',
+  // #9006 K3: the purchasing tools for every item, and the aliases above, are no recorded
+  // resource kind either; what a confirm or an amend makes is in each lot's, unit's and spool's
+  // own record, and a line link's consumer rows in the printer's or order's.
+  'supplier_upsert',
+  'offer_upsert',
+  'price_add',
+  'price_delete',
+  'invoice_upsert',
+  'invoice_delete',
+  'invoice_confirm',
+  'invoice_amend',
+  'invoice_line_links_set',
+  'shopping_add',
+  'shopping_update',
+  'shopping_remove',
   // A re-pin's dry run (#1914): the pin and the history stay as they were. The candidate's
   // checkout is a cache on the volume, swept at boot when nothing pins it.
   'check_library_candidate',

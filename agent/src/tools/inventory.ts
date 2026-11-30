@@ -11,36 +11,36 @@ import { defineTool, idempotencyKey, json, ToolError } from './registry.js'
 // nothing here reaches Bambuddy (spec D16). "Re-cost past uses" is `write` too (the
 // owner's Ruling 8 on #7067), though it changes the parts cost of orders already fulfilled.
 
-const SOURCE = "ScadBuddy's own inventory"
+export const SOURCE = "ScadBuddy's own inventory"
 
 const id = (what: string) => z.guid().describe(what)
-const itemId = id("An inventory item's id, as inventory_item_list gives it")
+export const itemId = id("An inventory item's id, as inventory_item_list gives it")
 const lotId = id("A lot's id, as inventory_item_get gives it")
 const unitId = id("A unit's id, as inventory_item_get gives it")
-const offerId = id("A supplier offer's id, as inventory_offer_list gives it")
-const supplierId = id("A supplier's id, as filament_supplier_list gives it")
+export const offerId = id("A supplier offer's id, as offer_list gives it")
+export const supplierId = id("A supplier's id, as supplier_list gives it")
 const locationId = id("A place's id, as filament_location_list gives it")
 const kindId = z.string().regex(/^[a-z][a-z0-9_]{0,39}$/).describe('A kind id, `^[a-z][a-z0-9_]{0,39}$`: `part`, `hardware`, `tool`, `spool_part`, ...')
-const noNul = (s: string) => !s.includes('\u0000')
-const text = (max: number) => z.string().max(max).refine(noNul, 'no U+0000')
+export const noNul = (s: string) => !s.includes('\u0000')
+export const text = (max: number) => z.string().max(max).refine(noNul, 'no U+0000')
 /**
  * A decimal the backend reads exactly: a number, or a string such as `"2.5"`, with at most
  * `whole` digits before the point and `places` after it (the column's `max_digits` and
  * `decimal_places`). A number is read as JavaScript writes it, so one with more places (or in
  * exponent form) is refused, never rounded.
  */
-const decimalOf = (whole: number, places: number) => {
+export const decimalOf = (whole: number, places: number) => {
   const form = new RegExp(`^[0-9]{1,${whole}}(\\.[0-9]{1,${places}})?$`)
   const message = `a decimal of up to ${whole} digits and ${places} decimal places, such as "2.5"`
   return z
     .union([z.number().finite().min(0).refine((v) => form.test(String(v)), message), z.string().regex(form, message)])
     .describe(`A decimal with up to ${places} decimal places: a number, or a string such as "2.5"`)
 }
-const decimal = decimalOf(14, 6)
+export const decimal = decimalOf(14, 6)
 const above0 = (v: number | string) => Number(v) > 0
-const positive = decimal.refine(above0, 'above 0')
+export const positive = decimal.refine(above0, 'above 0')
 const entityRef = z.string().min(3).max(200).refine(noNul, 'no U+0000').describe('What it was for, `kind:ref`: `printer:<id>`, `unit:<id>`, `order:<id>`, ...')
-const note = text(4000)
+export const note = text(4000)
 
 /**
  * #6949 K1 (R-K1-24): a kind, item or stock write that runs past 15 s answers 202 with the
@@ -50,7 +50,7 @@ const note = text(4000)
 type StillRunning = { still_running: true; operation_id: string; note: string }
 type FetchResult<T> = { data?: T; error?: unknown; response: Response }
 
-async function wrote<T>(pending: Promise<FetchResult<T>>, what: string): Promise<T | StillRunning> {
+export async function wrote<T>(pending: Promise<FetchResult<T>>, what: string): Promise<T | StillRunning> {
   const result = await pending
   if (result.response.status !== 202) return ok(Promise.resolve(result), what)
   const id = String((result.data as { id?: unknown } | undefined)?.id ?? '')
@@ -67,17 +67,17 @@ async function wrote<T>(pending: Promise<FetchResult<T>>, what: string): Promise
  * API answers with the first write's result and does not write again; two writes of one
  * call never share a key.
  */
-const keyed = (callKey: string | undefined, step: string) => ({ headers: { 'Idempotency-Key': `${idempotencyKey({ callKey })}:${step}` } })
+export const keyed = (callKey: string | undefined, step: string) => ({ headers: { 'Idempotency-Key': `${idempotencyKey({ callKey })}:${step}` } })
 
 const isRunning = (row: unknown): row is StillRunning => typeof row === 'object' && row !== null && (row as StillRunning).still_running === true
 
 /** The tool's answer, with the page of each entity in it. */
-const answer = (data: unknown, kind?: InventoryKind) => json(withInventoryPaths(data, kind))
-const changes = <T extends Record<string, unknown>>(fields: T) =>
+export const answer = (data: unknown, kind?: InventoryKind) => json(withInventoryPaths(data, kind))
+export const changes = <T extends Record<string, unknown>>(fields: T) =>
   Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) as Partial<T>
-const empty = (fields: Record<string, unknown>) => Object.keys(changes(fields)).length === 0
+export const empty = (fields: Record<string, unknown>) => Object.keys(changes(fields)).length === 0
 /** Exactly one of `given` is set, else a ToolError naming them. */
-function oneOf<T extends Record<string, unknown>>(given: T): keyof T {
+export function oneOf<T extends Record<string, unknown>>(given: T): keyof T {
   const set = Object.keys(given).filter((k) => given[k] !== undefined)
   if (set.length !== 1) throw new ToolError(`give one of ${Object.keys(given).map((k) => `\`${k}\``).join(', ')}`)
   return set[0] as keyof T
@@ -110,7 +110,7 @@ const itemFields = z.object({
   note: note.optional(),
 })
 
-const offerFields = z.object({
+export const offerFields = z.object({
   item_id: itemId.optional().describe('The item offered, only when the offer is added'),
   supplier_id: supplierId.optional().describe('The supplier, only when the offer is added'),
   sku: z.string().min(1).max(100).refine(noNul, 'no U+0000').optional().describe("The supplier's SKU"),
@@ -384,117 +384,6 @@ export const inventoryTools = [
         : await wrote(backend.POST('/api/v1/inventory/items/{item_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive inventory item ${item_id}`)
       return answer(row, 'item')
     },
-  }),
-  defineTool({
-    name: 'inventory_offer_list',
-    label: 'List supplier offers of items',
-    description:
-      "Supplier offers of inventory items, by SKU, each with its pack (`pack_size` units of `pack_uom`), its purchase " +
-      "`url` and its newest pack price (`latest_price`, in major units of its `currency`). Give `item_id` for an item's " +
-      "offers or `supplier_id` for a supplier's (one SKU may cover several items, a bundle); with `archived`, archived " +
-      "offers too. Give `offer_id` for that offer's pack prices instead, newest first. Filament offers are " +
-      'filament_product_list\'s.' +
-      INVENTORY_UI_PATH_NOTE,
-    input: z.object({
-      item_id: itemId.optional(),
-      supplier_id: supplierId.optional(),
-      offer_id: offerId.optional(),
-      archived: z.boolean().default(false),
-    }),
-    risk: 'read',
-    source: SOURCE,
-    routes: [
-      'GET /api/v1/inventory/items/{item_id}/offers',
-      'GET /api/v1/inventory/suppliers/{supplier_id}/offers',
-      'GET /api/v1/inventory/offers/{offer_id}/prices',
-    ],
-    handler: async ({ item_id, supplier_id, offer_id, archived }, { backend }) => {
-      const by = oneOf({ item_id, supplier_id, offer_id })
-      if (by === 'offer_id') {
-        return answer(await ok(backend.GET('/api/v1/inventory/offers/{offer_id}/prices', { params: { path: { offer_id: offer_id! } } }), `list the prices of offer ${offer_id}`))
-      }
-      if (by === 'supplier_id') {
-        return answer(
-          await ok(
-            backend.GET('/api/v1/inventory/suppliers/{supplier_id}/offers', { params: { path: { supplier_id: supplier_id! }, query: { archived } } }),
-            `list the offers of supplier ${supplier_id}`,
-          ),
-        )
-      }
-      return answer(
-        await ok(backend.GET('/api/v1/inventory/items/{item_id}/offers', { params: { path: { item_id: item_id! }, query: { archived } } }), `list the offers of item ${item_id}`),
-      )
-    },
-  }),
-  defineTool({
-    name: 'inventory_offer_upsert',
-    label: 'Add or edit a supplier offer of an item',
-    description:
-      'Add an offer of an item at a supplier (no `offer_id`; `fields` needs `item_id`, `supplier_id` and `sku`), or edit ' +
-      'one: only the `fields` given change, and `null` clears `url` or `note`. A SKU is unique per supplier and item ' +
-      'among the unarchived, in any case (409 `offer_exists`); the same SKU for two items is a bundle and is allowed. ' +
-      '`archived: true` archives it, which frees its SKU; its prices stay. Offers of filament items wait for the filament ' +
-      'phase (409 `filament_item_refused`). Add its pack price with inventory_offer_price_add. Writes ScadBuddy only; ' +
-      'nothing here reaches Bambuddy.' +
-      INVENTORY_UI_PATH_NOTE,
-    input: z.object({
-      offer_id: offerId.optional().describe("An offer's id; omit to add"),
-      fields: offerFields.default({}),
-      archived: z.literal(true).optional(),
-    }),
-    risk: 'write',
-    source: SOURCE,
-    routes: ['POST /api/v1/inventory/offers', 'PATCH /api/v1/inventory/offers/{offer_id}', 'POST /api/v1/inventory/offers/{offer_id}/archive'],
-    summarize: ({ offer_id, fields, archived }) =>
-      (offer_id ? `Edit supplier offer ${offer_id}` : `Add supplier offer ${fields.sku ?? ''}`.trim()) + (archived ? ' and archive it' : ''),
-    handler: async ({ offer_id, fields, archived }, { backend, callKey }) => {
-      let row
-      if (offer_id === undefined) {
-        const { item_id, supplier_id, sku } = fields
-        if (item_id === undefined || supplier_id === undefined || sku === undefined) {
-          throw new ToolError('a new offer needs `item_id`, `supplier_id` and `sku` in `fields`')
-        }
-        if (archived) throw new ToolError('archived needs an offer_id')
-        row = await ok(
-          backend.POST('/api/v1/inventory/offers', { body: { ...changes(fields), item_id, supplier_id, sku }, ...keyed(callKey, 'add') }),
-          'add a supplier offer',
-        )
-        return answer(row, 'offer')
-      }
-      if (fields.item_id !== undefined || fields.supplier_id !== undefined) {
-        throw new ToolError("an offer's item and supplier do not change: archive it and add another")
-      }
-      const path = { params: { path: { offer_id } } }
-      if (!empty(fields)) {
-        row = await ok(backend.PATCH('/api/v1/inventory/offers/{offer_id}', { ...path, body: changes(fields), ...keyed(callKey, 'edit') }), `edit offer ${offer_id}`)
-      } else if (!archived) throw new ToolError('nothing to change: give `fields` or `archived`')
-      if (archived) row = await ok(backend.POST('/api/v1/inventory/offers/{offer_id}/archive', { ...path, ...keyed(callKey, 'archive') }), `archive offer ${offer_id}`)
-      return answer(row, 'offer')
-    },
-  }),
-  defineTool({
-    name: 'inventory_offer_price_add',
-    label: 'Add a pack price to an offer',
-    description:
-      "A pack price of a supplier offer (`manual`): `price` is one pack's, in major units of `currency` (`4.99`; up to " +
-      "4 decimals), in any ISO currency, the shop's `orders_currency` when absent; `on_date` is today when absent. The " +
-      'newest by date is the offer\'s `latest_price`, which a receive of the item prefills its cost from. Writes ScadBuddy only.' +
-      INVENTORY_UI_PATH_NOTE,
-    input: z.object({
-      offer_id: offerId,
-      price: decimalOf(8, 4),
-      currency: z.string().regex(/^[A-Z]{3}$/).optional().describe('An ISO 4217 code: `USD`, `EUR`, ...'),
-      on_date: z.iso.date().optional(),
-    }),
-    risk: 'write',
-    source: SOURCE,
-    routes: ['POST /api/v1/inventory/offers/{offer_id}/prices'],
-    summarize: ({ offer_id, price, currency }) => `Add the pack price ${price}${currency ? ` ${currency}` : ''} to offer ${offer_id}`,
-    handler: async ({ offer_id, ...body }, { backend, callKey }) =>
-      answer(
-        await ok(backend.POST('/api/v1/inventory/offers/{offer_id}/prices', { params: { path: { offer_id } }, body, ...keyed(callKey, 'price') }), `add a price to offer ${offer_id}`),
-        'price',
-      ),
   }),
   defineTool({
     name: 'inventory_lot_receive',

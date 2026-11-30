@@ -52,11 +52,11 @@ describe('invoiceImportPrompt', () => {
   })
 
   // The skill says the same, in the same order (read through the agent's copy of the plugin).
-  it('is the filament skill\'s order too', () => {
-    const skill = readFileSync(fileURLToPath(new URL('../plugins/scadbuddy/skills/filament/SKILL.md', import.meta.url)), 'utf8')
+  it('is the purchasing skill\'s order too', () => {
+    const skill = readFileSync(fileURLToPath(new URL('../plugins/scadbuddy/skills/purchasing/SKILL.md', import.meta.url)), 'utf8')
     const tools = skill.slice(skill.indexOf('Tools, in the order you use them'))
     expect(tools.indexOf('`filament_catalog_list`')).toBeGreaterThan(tools.indexOf('`filament_bambu_colour`'))
-    expect(tools.indexOf('`filament_catalog_list`')).toBeLessThan(tools.indexOf('`filament_invoice_candidates`'))
+    expect(tools.indexOf('`filament_catalog_list`')).toBeLessThan(tools.indexOf('`invoice_candidates`'))
     expect(skill).toMatch(/kind `colours`/)
   })
 })

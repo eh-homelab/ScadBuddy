@@ -79,11 +79,11 @@ describe('filament ui paths (#6869)', () => {
 
   it("gives an invoice's lines their anchors and their spools' pages", async () => {
     server.use(
-      http.get(`${FILAMENT}/invoices/${INVOICE}`, () =>
+      http.get(`${BACKEND}/api/v1/inventory/invoices/${INVOICE}`, () =>
         HttpResponse.json({ id: INVOICE, supplier_id: SUPPLIER, lines: [{ id: LINE, invoice_id: INVOICE, spool_ids: [SPOOL] }] }),
       ),
     )
-    const invoice = firstText(await runTool(tool('filament_invoice_get'), { invoice_id: INVOICE }, ctx())) as {
+    const invoice = firstText(await runTool(tool('invoice_get'), { invoice_id: INVOICE }, ctx())) as {
       ui_path: string
       lines: Record<string, unknown>[]
     }
@@ -149,7 +149,8 @@ describe('filament ui paths (#6869)', () => {
   })
 
   it('tells the model to link names with the paths, on every filament tool', () => {
-    const filament = ALL_TOOLS.filter((one) => one.name.startsWith('filament_'))
+    // An alias (#9006 K3, R-K3-8) has its tool's description, which says what that tool's answer links.
+    const filament = ALL_TOOLS.filter((one) => one.name.startsWith('filament_') && !one.description.startsWith('Alias of '))
     expect(filament.length).toBeGreaterThan(40)
     for (const one of filament) expect(one.description.endsWith(UI_PATH_NOTE)).toBe(true)
     expect(UI_PATH_NOTE).toMatch(/link the name/)
