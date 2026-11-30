@@ -228,16 +228,19 @@ func TestTheSettingsReadDoesNotHoldUpTheStart(t *testing.T) {
 
 // captureCore is core's rotator routes for a config dir whose login is not in the pool: each
 // adoption answers 409 not-held, and each capture stores the login. It counts both calls. Every
-// other route answers errOtherRoute and records the call, so the test fails, not the binary.
+// other route answers errOtherRoute and records its name, so the test fails, not the binary.
 type captureCore struct {
 	adopts, captures atomic.Int32
-	other            atomic.Value // string: the last other route called
+	mu               sync.Mutex
+	other            []string // every other route called, in order
 }
 
 var errOtherRoute = errors.New("captureCore: a route the test does not expect")
 
 func (c *captureCore) otherRoute(name string) error {
-	c.other.Store(name)
+	c.mu.Lock()
+	c.other = append(c.other, name)
+	c.mu.Unlock()
 	return errOtherRoute
 }
 
@@ -371,7 +374,12 @@ func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
 	if core.captures.Load() == 0 {
 		t.Fatal("no capture after core's setting turned capture on")
 	}
-	if name, _ := core.other.Load().(string); name != "" {
-		t.Fatalf("the rotator called core's %s route, which this test does not expect", name)
+	// Stop the loop first, so every call it made is recorded before the check.
+	cancel()
+	rotating.Wait()
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	if len(core.other) > 0 {
+		t.Fatalf("the rotator called core routes this test does not expect: %v", core.other)
 	}
 }
