@@ -231,12 +231,13 @@ async def get_printer_ams(
     )
     linked = {(h.ams_id, h.tray_id): h.spool for h in holders.trays if h.spool is not None}
     presets = await asyncio.to_thread(_presets_of, filament, [s.id for s in linked.values()])
+    nozzles = {(a, t.id): sc.nozzle_of(status, a, t.id) for a, t in every_tray(status)}
     catalogue = None
     if any(
         model is not None
-        and (nozzle := sc.nozzle_of(status, ams_id, tray_id)) is not None
+        and (nozzle := nozzles.get(slot)) is not None
         and preset_for(presets[spool.id], model, nozzle) is not None
-        for (ams_id, tray_id), spool in linked.items()
+        for slot, spool in linked.items()
     ):
         catalogue = await _catalogue(slicing)
     held = {(t.ams_id, t.tray_id) for t in seen}
@@ -244,7 +245,7 @@ async def get_printer_ams(
     units: dict[int, list[sc.SlotView]] = {}
     for ams_id, tray in every_tray(status):
         global_id = sc.global_tray(ams_id, tray.id)
-        nozzle = sc.nozzle_of(status, ams_id, tray.id)
+        nozzle = nozzles[ams_id, tray.id]
         spool = linked.get((ams_id, tray.id))
         seen_tray = tags.get((ams_id, tray.id))
         slot_preset = (tray.tray_info_idx or "").strip() or None

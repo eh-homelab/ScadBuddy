@@ -204,8 +204,9 @@ def test_the_view_takes_each_printers_model(
     report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
     h2c = lan_printer(client, report)
     p1s = lan_printer(client, report, model="P1S", serial="01P00A000000072")
-    spool = preset_spool(client, BASIC)  # a preset for the H2C's 0.4 nozzle only
     for pid in (h2c, p1s):
+        # One spool each (a link moves the spool): a preset for the H2C's 0.4 nozzle only.
+        spool = preset_spool(client, BASIC)
         linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
         assert linked.status_code == 200, linked.text
 

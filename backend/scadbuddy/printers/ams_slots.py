@@ -212,7 +212,7 @@ class SlotView(BaseModel):
     spool_number: int | None = None
     spool_grams_left: float | None = None
     #: The tray id of the linked spool's preset for the printer's model and the slot's
-    #: nozzle (`spool_preset_id`).
+    #: nozzle, read on the catalogue.
     spool_preset_id: str | None = None
     #: The spool's preset is set and is not the slot's `preset_id`.
     preset_mismatch: bool = False
