@@ -562,6 +562,42 @@ def test_the_migration_never_stops(pg_conninfo: str) -> None:
         assert untyped["detail"] == [{"spool": str(seed.untyped)}]
 
 
+def test_two_long_skus_that_cut_alike_both_become_offers(pg_conninfo: str) -> None:
+    """Two unarchived products of one supplier and type whose SKUs have the same first 100
+    characters: the first by id keeps the cut SKU, and the other gets ` (P-<id start>)`
+    inside the 100 characters. `skus_changed` names both."""
+    with psycopg.connect(pg_conninfo, row_factory=dict_row, autocommit=True) as conn:
+        _before(conn)
+        seed = _seed(conn)
+        skus = ["A" * 100 + "1", "a" * 100 + "2"]
+        ids = [
+            _one(
+                conn,
+                "INSERT INTO filament_supplier_products (supplier_id, type_id, sku)"
+                " VALUES (%s, %s, %s) RETURNING id",
+                (seed.supplier, seed.red, sku),
+            )
+            for sku in skus
+        ]
+        _apply(conn)
+        new_skus = {
+            r["id"]: r["sku"]
+            for r in conn.execute(
+                "SELECT id, sku FROM supplier_offers WHERE id = ANY(%s)", (ids,)
+            ).fetchall()
+        }
+        first, second = sorted(ids)
+        old = dict(zip(ids, skus, strict=True))
+        assert new_skus[first] == old[first][:100]
+        assert new_skus[second] == old[second][:87] + f" (P-{str(second)[:8]})"
+        assert len(new_skus[second]) == 100
+        changed = _report(conn, "skus_changed")
+        assert changed["count"] == 2
+        assert changed["detail"] == [
+            {"offer": str(i), "sku": old[i], "new_sku": new_skus[i]} for i in (first, second)
+        ]
+
+
 # R-K3-11: after the migration, triggers keep every spool type an item and every typed spool
 # a unit, in the writer's own transaction, by the back-fill's rules.
 
@@ -874,6 +910,24 @@ def test_restoring_a_spool_puts_its_unit_in_stock(pg_conninfo: str) -> None:
         assert unit is not None
         assert unit["status"] == "in_stock"
         assert unit["retired_at"] is None
+
+
+def test_restoring_a_spool_keeps_a_sold_unit_sold(pg_conninfo: str) -> None:
+    """A restore puts back in stock only a unit the archive retired; a unit Go wrote as
+    `sold` (or `scrapped`) keeps its status."""
+    conn, seed = _migrated(pg_conninfo)
+    with conn:
+        unit_id = _one(
+            conn, "SELECT unit_id FROM filament_spools WHERE id = %s", (seed.archived_spool,)
+        )
+        conn.execute("UPDATE stock_units SET status = 'sold' WHERE id = %s", (unit_id,))
+        conn.execute(
+            "UPDATE filament_spools SET archived_at = NULL WHERE id = %s", (seed.archived_spool,)
+        )
+        unit = _unit(conn, seed.archived_spool)
+        assert unit is not None
+        assert unit["status"] == "sold"
+        assert unit["retired_at"] is not None
 
 
 def test_costing_an_uncosted_spool_costs_its_unit(pg_conninfo: str) -> None:
