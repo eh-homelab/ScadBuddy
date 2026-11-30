@@ -43,6 +43,12 @@ func (c *HTTPCore) Capture(ctx context.Context, b CaptureBody) (string, string, 
 	return out.Credential.ID, out.Outcome, err
 }
 
+// callerRefused tells whether core refused the caller's credential (401 or 403), not the body.
+func callerRefused(err error) bool {
+	var pe *registry.ProblemError
+	return errors.As(err, &pe) && (pe.Status == http.StatusUnauthorized || pe.Status == http.StatusForbidden)
+}
+
 // oauthAccount is the part of a .claude.json's oauthAccount a capture names the login by.
 type oauthAccount struct {
 	AccountUUID  string `json:"accountUuid"`
@@ -109,7 +115,8 @@ func captureName(display, email, host string) string {
 // the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
 // is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
 // refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
-// transient failure is sent again at the next due adoption.
+// transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
+// next due adoption.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
 	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
@@ -146,6 +153,11 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		return false
 	case err != nil && transient(err):
 		r.failed(d, "capturing the config dir's login", err)
+		return false
+	case callerRefused(err):
+		// The 401 or 403 is about fleetd's token, not the dir's login: send it again later.
+		slog.Warn("fleetd: core refuses fleetd's token on the capture call (401 or 403); fleetd sends the config dir's login again at the next due adoption",
+			"config_dir", d.path, "err", err)
 		return false
 	case reasonOf(err) == "expires-too-late":
 		d.captured = true
