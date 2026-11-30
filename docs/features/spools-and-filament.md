@@ -6,7 +6,8 @@ The **Filament** section is ScadBuddy's own filament inventory. It covers:
 
 - spools and spool types, with tags, presets and K values;
 - catalogs (brands, materials, colours and more);
-- suppliers, price sheets, invoices and a shopping list;
+- suppliers, price sheets, invoices and a shopping list: since #9006 (K3) one purchasing model
+  serves every kind of good, described in [inventory.md](inventory.md#purchasing);
 - locations with humidity and temperature sensors;
 - RFID tags, NTAG labels, and printed QR labels for spools, places, printers, AMS units and slots;
 - a printer's K-profiles (pressure advance) over ScadBuddy's own LAN link: list, set, batch set,
@@ -97,15 +98,17 @@ Tray changes and print ends are recorded when a printer report is written
 A type's cost per kg can be worked out on its page (#7152, plan
 [`2026-11-23-catalog-cost-stats.md`](../superpowers/plans/2026-11-23-catalog-cost-stats.md)).
 The cost calculator sends a purchase's price, tax, shipping, spool count and net weight to
-`GET /filament/cost-per-kg` (`backend/scadbuddy/filament/cost_calc.py`). The server does the
-sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
+`GET /filament/cost-per-kg`, which forwards to Go's `/inventory/cost-per-unit` with `uom` `g`
+(#9006 K3; [inventory.md](inventory.md#purchasing-metrics-and-the-cost-per-unit)). The server
+does the sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
 the result in the type's cost field, and Save writes it. The Metrics tab's "By material
 number" section reads `GET /filament/metrics/material-numbers`
 (`MetricsStore.material_numbers`). A material number is a type's code, case folded, which
 Bambuddy calls `material_number`; archived types of the same code count under it. Each row
 gives the types, the spools in stock, their grams and value at cost, and the grams the
-range's prints used, counted as the Consumption chart counts them. The agent reads both
-with `filament_cost_per_kg` and `filament_material_number_stats`.
+range's prints used, counted as the Consumption chart counts them. The agent reads them
+with `cost_per_unit` (`filament_cost_per_kg` is its alias for one release, #9011) and
+`filament_material_number_stats`.
 
 Filament presets are ScadBuddy's own (#7176, plan
 [2026-11-23](../superpowers/plans/2026-11-23-scadbuddy-filament-presets.md)): the table
@@ -865,7 +868,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);
-  - `capture.py`, `ledger.py`, `catalog.py`, `types.py`, `locations.py`, `sensors.py`, `invoices.py`, `labels.py`;
+  - `capture.py`, `ledger.py`, `catalog.py`, `types.py`, `locations.py`, `sensors.py`, `labels.py`; the purchasing forwarders' filament projection, `purchasing_projection.py` (Go owns purchasing since #9006 K3);
   - a LAN print's grams and metres: `print_uses.py`, `prints.py`, read from the sliced plate by `backend/scadbuddy/slicing/slice_info.py` `plate_uses`;
   - the history and its metrics: `metrics.py` (`implied_density`), `metrics_store.py`; the drift's likely cause: `frontend/src/components/filament/driftCause.ts`;
   - `backend/scadbuddy/codes/` (code parsing and resolving);
@@ -882,18 +885,20 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - Workflows:
   - `backend/scadbuddy/workflows/spool_refresh.py:104`;
   - `filament_sync.py:68`, `filament_pull.py:43`, `sensor_notify.py:58`.
-- Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts`, `traySpools.ts`, `printerSlots.ts`,
+- Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts` (the colour table, and the purchasing aliases of `purchasing.ts`), `traySpools.ts`, `printerSlots.ts`,
   `printerKProfiles.ts`, `printerCommand.ts` (a printer command's 202, followed or read with `printer_command_get`).
 
 ## Data
 
 - Tables: `filament_*` (`backend/scadbuddy/migrations/20261114T1300Z_filament_catalogs.sql`,
   `20261114T1301Z…` and later). These cover the catalogs, spool types, spools,
-  `filament_spool_events`, tags and bindings, locations and sensors, suppliers and
-  invoices, the Bambuddy sync state and links, `filament_profile_fetches`, and the
+  `filament_spool_events`, tags and bindings, locations and sensors, the Bambuddy sync
+  state and links, `filament_profile_fetches`, and the
   presets `filament_presets` and `filament_preset_versions`
   (`20261123T0711Z_filament_presets.sql`; blobs held by `filament_preset`). The price
-  book is `filaments`.
+  book is `filaments`. The suppliers, invoices, invoice lines and shopping list have generic
+  names since #9006 K3 (`suppliers`, `invoices`, `invoice_lines`, `shopping_items`; see
+  [data.md](../architecture/data.md)).
 - `filament_unknown_trays` (#7143, `20261126T1936Z_filament_unknown_trays.sql`): one row for each
   `(printer_id, ams_id, tray_id)` while the tray is loaded and no spool holds it. It has the
   reported tag keys, material, colour and remain percent, `first_seen_at` and `seen_at`. The row

@@ -344,7 +344,8 @@ opens every one and seals it again byte for byte).
   prompt, claims the invoice's `import_run_id` through the backend's conditional PATCH, then sends the
   import prompt, `src/filament/invoiceImportPrompt.ts`, with the invoice file attached as an image or a
   PDF document block, built in `src/sessions/images.ts` `userPrompt`; the tools
-  `filament_bambu_colour` and `filament_invoice_candidates` are in `src/tools/filamentPurchasing.ts`). A
+  it names are the purchasing tools of `src/tools/purchasing.ts`, with `filament_bambu_colour` in
+  `src/tools/filamentPurchasing.ts`). A
   dependency only that group needs is declared in its own file, by augmenting `AppDeps`
   (#508); one several groups share (`sessions`, `upgradeWebSocket`) stays in `app.ts`.
   A route module imports only types from `app.ts` (`routes/index.ts` loads them while
@@ -626,12 +627,18 @@ opens every one and seals it again byte for byte).
     throws a `ToolError` that names the area `filament-presets`. Tests: `test/filament.test.ts`
     and the wire fixture `test-fixtures/filament/preset-wire.json`.
   - The inventory (#7067, `docs/features/inventory.md`): `tools/inventory.ts`, the `inventory_*` tools
-    (kinds, items, offers and price points, lots, units, moves, and `inventory_operation_get`, which reads a write that answered 202), `read` for the lists and gets and
+    (kinds, items, lots, units, moves, and `inventory_operation_get`, which reads a write that answered 202), `read` for the lists and gets and
     `write` for the rest, `inventory_lot_recost` included (Ruling 8); each answer but that one's carries `ui_path`
     from `tools/inventoryLinks.ts`, whose vectors `test-fixtures/inventory/ui-paths.json` the frontend's
     `lib/inventoryLinks.ts` shares. `part_list` (`tools/orders.ts`) lists an order's parts only; the old stock tool is gone
     (#6949, K1 5/7): `inventory_lot_receive` receives the stock, and `inventory_item_list` with `kind=hardware` or `kind=ams_part` lists every part. Tests:
     `test/inventory.test.ts`, `test/inventoryLinks.test.ts`.
+    The purchasing tools for every item (#9006 K3) are `tools/purchasing.ts` (suppliers, offers,
+    prices, invoices, line links, the shopping list, the purchasing reads); the old
+    `filament_*` and `inventory_offer_*` names are aliases for one release (`aliasOf`, #9011),
+    and Settings' tool access treats an alias and its tool as one tool (`access/resolver.ts`
+    `withAliases`). The list is in `docs/features/inventory.md`, "The agent tools". Tests:
+    `test/purchasing.test.ts`.
   - The storefront (#6131, design 2026-11-13 §6): `tools/storefront.ts`
     `storefront_listing_draft` (`write`: a listing from an output or a model, unpublished,
     with the Storefront page's smart defaults in `tools/storefrontDraft.ts`, a copy of the
