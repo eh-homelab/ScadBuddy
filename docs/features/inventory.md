@@ -27,8 +27,8 @@ Since K1, scadbuddy-core (Go) writes the kinds, items, lots, units and moves
 (`tools/go/core/internal/inventory`, area `inventory`). The Python API is a forwarder. It reads
 over core's CRUD routes (`SCADBUDDY_CORE_CRUD_URL`; unset, a read is 503
 `inventory_unavailable`) and writes by starting a Temporal standalone activity on the queue
-`inventory`. Python keeps the offers and price points (`OfferStore`, until K3) and the
-reads that job cost needs (`stock.py`). The routes are `backend/scadbuddy/api/inventory.py`
+`inventory`. Since K3 (#9006) Go also owns the suppliers, offers, price points and invoices;
+Python keeps the reads that job cost needs (`stock.py`). The routes are `backend/scadbuddy/api/inventory.py`
 and `inventory_stock.py`. The code is `backend/scadbuddy/inventory/`, registered as
 `InventoryComponent` (`backend/scadbuddy/inventory/component.py:26`).
 
@@ -49,6 +49,125 @@ An offer write is an activity too (#9006 K3): `inventory.OfferCreate`, `OfferUpd
 `OfferArchive`, `OfferRestore` and `PriceAdd`, keyed by the sender's `Idempotency-Key` as every
 inventory write is (#8437). The agent's `inventory_offer_upsert` and `inventory_offer_price_add`
 send one key per write of a call, the same on each retry of that call.
+
+Go writes one `inventory_operations` row for each activity in its own transaction. It then
+sends `inventory_operation.changed` on `scadbuddy_events`. This is a typed event kind with
+no log row (NOTIFY only; `tools/go/core/internal/bus/event.go`,
+`backend/scadbuddy/agent_changes/hub.py`). Python's `ActivityIndex.ingest_inventory_operation`
+turns it into an `activity` row (R-K1-22). An attempt that fails with an error stays
+`running` while Temporal retries it. An error that Temporal does not retry (a bad actor, a
+type the retry policy names as non-retryable, or any error on the policy's last attempt)
+ends the row `failed` with `inventory_activity_failed`, since no attempt follows to end it
+(`tools/go/core/internal/inventory/activities/record.go` `final`, #8256, #8497).
+
+A finished row (`succeeded` or `failed`) stays 8 days after its end. Then the next start of
+an activity deletes it (`tools/go/core/internal/inventory/store/operations.go`
+`pruneOperations`, #8438). A `running` row is never deleted. The 8 days are longer than the
+7 days that `crud_requests` keeps an `inventory` key, so a replay of the key and a read of
+its operation still find the row. The `activity` row stays after its source row is gone.
+
+### The class and the steps
+
+A kind answers a **class** with four keys (`tools/go/core/internal/inventory/model/class.go`,
+design §3): `nature` (`physical` or `service`), `role` (`consumable` or `durable`), `counting`
+(`lot` or `unit`) and `billing` (`term`, `hourly` or `flat`). A child kind may answer a key
+its parent left open. It may not change a key its parent set (`class_changed`). A durable
+thing is counted by unit (`class_invalid`). An item of a kind whose class is open is refused
+(`class_open`). A kind also names at most one special type. The Go catalog has two: `filament_spool` and
+`printer`. The handlers of `printer` are `handler_not_built` in K1, so the seeded `printer`
+kind keeps `special_type` NULL until K6 (R-K1-7).
+
+A kind, an item and a unit can set `steps`: which handler runs each step (receive, count,
+consume, and so on). The registry resolves the steps from the class defaults down to the
+unit (`internal/inventory/handlers`, `handlers.yaml`). Go ported each default from phase 2
+(R-K1-1). A step whose handler K1 does not build is 409 `handler_not_built`; a step with a
+missing required parameter marks the kind or item incomplete (`incomplete_steps`), and
+calling it is 409 `step_incomplete` (R-K1-8). The parameter history starts in K1: Go
+publishes `handler_config.changed` and a subscriber writes `handler_config_history`
+(R-K1-13).
+
+A term service (a warranty, a service plan) has instances (#9006, K3). `POST
+/inventory/items/{item_id}/terms` (agent tool `inventory_term_receive`) runs the item's
+receive step, `receive.service_term`: it writes one unit in stock from `starts_at` to the
+item's `term_months` later, with a `receive` move, and one `covers` relation from the unit to
+each `unit:<id>` or `item:<id>` of `covers`. A target of another kind is 422
+`relation_target_refused`, and nothing is written. A lots or units call on a term item, and a
+terms call on another item, is 409 `wrong_counting`. The term's end and its notices are K2.
+
+The new problem codes replace phase 2's (R-K1-23): `item_not_counted` became
+`step_not_applicable`, `wrong_tracking` became `wrong_counting`, and a consume of a durable
+is `handler_not_built`. `unit_installed` stays. Since K3 (#9006) Go makes filament items and
+their offers, so it answers no `filament_item_refused`; Python answers it only from its stock
+reads (`inventory/stock.py` `_item`). A filament item's receive step is `filament.receive`
+(`handlers/filament_receive.go`): `receive.units`, then one spool per unit in the same
+transaction, of the item's spool type, at its label grams, with `cost_per_kg` the unit's cost
+over those grams (`store/spools.go` `CreateSpool`, a port of `filament/spools.py`
+`create_on` and its `created` event). `store/spools.go` `AdoptSpool` and
+`store/spool_types.go` `CreateSpoolType` are the other spool writes an invoice confirm
+makes; `TestTheGoSpoolMatchesThePythonSpool` holds them to the rows Python's confirm wrote
+(`store/testdata/confirm_spools.json`).
+
+The public contract only grew (R-K1-6). Kinds and items gain the class keys, `special_type`,
+`steps` and `incomplete_steps`. `tracking`, `life_basis`, `life_hours`, `life_months` and
+`compatible_with` stay, and Go derives `tracking` and `life_basis` from the class. The model
+kinds are found by name under the parent `printer` (R-K1-11).
+
+### Kinds and tracking
+
+An item kind is a row in `item_kinds` (`backend/scadbuddy/migrations/20261124T0323Z_inventory_core.sql:13`).
+A kind has a parent, a unit of measure (`uom`), a service-life basis (`none`, `hours` or
+`months`), a `saleable` flag and an `attribute_schema`. The schema documents and types the
+properties of its items. It never restricts them (spec §6.3a). A child kind inherits its
+parent's keys; its own subschema for a key wins (`inventory/kinds.py:1-5`).
+
+Each kind has a `number` from the sequence `item_kinds_number_seq`
+(`20261126T0218Z_inventory_class.sql`, step 1a). Its code is `K-<number>`, which
+`GET /api/v1/codes/{code}` resolves (`codes/resolve.py` `PREFIXES`). An item has its own
+code, `I-<number>` (#7169), which the same route resolves. A kind's number is never
+reused. The kinds that existed before that migration keep their text ids and got numbers
+in `created_at`, then `id` order. A kind made without an id, and a model kind that Go makes
+for a new `compatible_with` code, get the id `k<number>`. The seeded kinds keep their text
+ids. An id of `k` and digits must be `'k' || number` (`item_kinds_made_id_check`), so a person
+cannot choose one (`KindInput`, 422; owner, 2026-11-27).
+
+`tracking` says how a kind's items are counted:
+
+| Tracking | Meaning | Stock |
+|---|---|---|
+| `lot` | counted stock | lots and moves |
+| `unit` | one by one | units and moves |
+| `filament` | spools with a gram ledger | units, each with its spool (`filament.receive`, #9006 K3); Python's stock reads refuse it (Ruling 9, `FilamentItemRefused`, `inventory/stock.py`) |
+| `none` | not counted | none; a receive or a count is 409 `step_not_applicable`, and a use is 409 `handler_not_built` (a service's consume step is `consume.service`, which K1 does not build; phase 2 answered `item_not_counted` to all three) (Ruling 1, spec §6.4) |
+
+The migration seeds the built-in kinds (`20261124T0323Z_inventory_core.sql:189`): filament,
+printer, part (with nozzle, hotend, belt, build plate, AMS part and hardware under it),
+consumable (with desiccant, packaging and lubricant), equipment (with dry bin and tool),
+printed part, assembly, service and spool part. A built-in kind cannot change its tracking, its class or its special type, and neither can a
+kind with items (409 `kind_in_use`, Go `store/kinds.go`). A kind with items keeps its
+`uom` too (#7536). Kinds are rows, never a list in code (spec §4). A kind archives and
+restores; it never deletes. It archives only once its items and child kinds are archived
+(409 `kind_in_use`), and it restores only under a live parent (409 `kind_archived`), so no
+live kind sits under an archived one (#7464).
+
+An item's property schema is its kind's `attribute_schema`. So `GET` and `PUT
+/entity-kinds/item/property-schema` answer 409 `schema_owned_by_item_kind` (R-P2-5, R-P2-6;
+`backend/scadbuddy/entities/problems.py:124`).
+
+### Items and properties
+
+An item (`items`) has a kind, a name, a maker, a `compatible_with` list, a low-stock level,
+a service life, a `saleable` override (null takes the kind's), a note and an archive time.
+The name is unique per kind among unarchived items (index `items_kind_name`). A person's
+edit is recorded in `edited_fields`, so an import skips it. The list takes `limit` (1 to
+5000, default 1000; R-P2-17) and filters by kind (a kind and its descendants), search text
+and low stock.
+
+An item's attributes are entity properties, files and links (`entities/`): the item, lot and
+unit are entity kinds (`entities/registry.py`). `part` is not (R-P2-18).
+`saleable` is stored and shown only. Refusing to sell is phase 6 (#7071).
+
+### Offers and price points
+
 An offer (`supplier_offers`) is one item at one supplier, with a SKU, a link and a pack size.
 A SKU is unique per supplier and item, not per supplier, so one SKU may cover several items,
 such as a bundle (D13). The supplier is a `suppliers` row.
@@ -56,9 +175,10 @@ Since K3 (#9006) a spool type is an item, and its offers are the filament produc
 `/filament/suppliers/{id}/products`. Only filament offers reach Bambuddy (D16).
 
 A price point (`offer_price_points`) is a pack price in any ISO currency (R-7067-11, Ruling 11).
-It has a date and a source (`invoice` with its invoice line, or `manual`). Phase 2 writes
-`manual` points only. The newest by date is the offer's price. The table already has the
-final shape that the filament price points move into in phase 3 (Ruling 4).
+It has a date and a source (`invoice` with its invoice line, or `manual`). A manual point
+comes from `inventory.PriceAdd`; an invoice confirm writes an `invoice` point for each line
+with an offer (`tools/go/core/internal/inventory/store/confirm.go`). The newest by date, then
+by when it was written, is the offer's price.
 
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
