@@ -545,3 +545,44 @@ def test_a_row_with_no_temperatures_takes_the_materials() -> None:
     )
     own = next(r for r in rows if r.source == "scadbuddy")
     assert (own.nozzle_temp_min, own.nozzle_temp_max) == (190, 230)
+
+
+def test_a_spool_preset_the_tray_id_resolves_is_suggested_with_that_id() -> None:
+    for ref in ("Bambu PLA Basic @BBL H2C", "sb-12"):
+        preset = _preset(ref)
+        tray_id = s.spool_preset_id([preset], "H2C", "0.4", CHOICES)
+        suggested, _ = s.preset_choices(
+            CHOICES,
+            model="H2C",
+            nozzle="0.4",
+            material=None,
+            spool_preset=preset,
+            material_temps={},
+        )
+        assert tray_id is not None
+        assert suggested is not None and suggested.preset_id == tray_id
+
+
+def test_the_suggestion_is_offered_though_it_does_not_fit_the_printer() -> None:
+    suggested, rows = s.preset_choices(
+        CHOICES,
+        model="H2C",
+        nozzle="0.4",
+        material=None,
+        spool_preset=_preset("Bambu PLA Basic @BBL P1S"),
+        material_temps={},
+    )
+    assert suggested is not None and rows[0] == suggested
+
+
+def test_a_bare_filament_id_has_no_row_to_suggest() -> None:
+    suggested, _ = s.preset_choices(
+        CHOICES,
+        model="H2C",
+        nozzle="0.4",
+        material=None,
+        spool_preset=_preset("GFA00"),
+        material_temps={},
+    )
+    assert suggested is None
+    assert s.spool_preset_id([_preset("GFA00")], "H2C", "0.4", CHOICES) == "GFA00"

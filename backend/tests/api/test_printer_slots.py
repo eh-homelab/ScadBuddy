@@ -1243,9 +1243,14 @@ def test_preset_choices_read_the_slots_nozzle_and_the_rows_model(
                 filament_id="GFA00",
                 compatible_printers=["Bambu Lab P1S 0.6 nozzle"],
             ),
+            PresetChoice(
+                ref=PresetRef(source="standard", id="Bambu PETG Basic @BBL H2C"),
+                name="Bambu PETG Basic @BBL H2C",
+                filament_id="GFG00",
+                compatible_printers=["Bambu Lab H2C 0.4 nozzle"],
+            ),
         ]
     )
-    catalogue[0].compatible_printers = ["Bambu Lab H2C 0.4 nozzle"]
     pid = lan_printer(client)
 
     response = client.get(f"{slot(pid, 1, 0)}/preset-choices")
@@ -1253,7 +1258,8 @@ def test_preset_choices_read_the_slots_nozzle_and_the_rows_model(
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["nozzle_diameter"], body["extruder"], body["printer_model"]) == ("0.6", 0, "H2C")
-    assert [c["name"] for c in body["choices"]] == ["Bambu PLA Basic @BBL H2C 0.6 nozzle"]
+    # `BASIC` names no printer; the 0.4 and P1S rows do not fit this slot.
+    assert [c["name"] for c in body["choices"]] == [BASIC, "Bambu PLA Basic @BBL H2C 0.6 nozzle"]
     assert scripted.published == []
 
 
@@ -1291,6 +1297,11 @@ def test_preset_choices_refuse_a_printer_with_no_lan_link(
 
     assert refused.status_code == 409
     assert refused.json()["code"] == "not_lan_linked"
+
+
+def test_preset_choices_refuse_an_unknown_spool(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
     pid = lan_printer(client)
     unknown = client.get(f"{slot(pid, 0, 0)}/preset-choices", params={"spool_id": str(uuid4())})
     assert unknown.status_code == 404

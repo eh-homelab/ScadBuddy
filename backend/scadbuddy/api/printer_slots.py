@@ -48,7 +48,6 @@ from scadbuddy.filament.presets import (
     effective_k_values,
     effective_presets,
     effective_presets_of,
-    preset_for,
 )
 from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.component import LanCommandsDep, PrintersDep
@@ -234,9 +233,7 @@ async def get_printer_ams(
     nozzles = {(a, t.id): sc.nozzle_of(status, a, t.id) for a, t in every_tray(status)}
     catalogue = None
     if any(
-        model is not None
-        and (nozzle := nozzles.get(slot)) is not None
-        and preset_for(presets[spool.id], model, nozzle) is not None
+        sc.spool_preset_for(presets[spool.id], model, nozzles.get(slot)) is not None
         for slot, spool in linked.items()
     ):
         catalogue = await _catalogue(slicing)
@@ -355,9 +352,8 @@ async def get_printer_slot_preset_choices(
     if spool_id is not None:
         if await asyncio.to_thread(filament.spools.get, spool_id) is None:
             raise ApiError(http.HTTP_404_NOT_FOUND, f"no spool {spool_id}")
-        if model is not None and nozzle is not None:
-            presets, _ = await asyncio.to_thread(_spool_presets, filament, spool_id)
-            spool_preset = preset_for(presets, model, nozzle)
+        presets, _ = await asyncio.to_thread(_spool_presets, filament, spool_id)
+        spool_preset = sc.spool_preset_for(presets, model, nozzle)
     catalogue = await _catalogue(slicing)
     if catalogue is None:
         return sc.SlotPresetChoices(
@@ -367,16 +363,29 @@ async def get_printer_slot_preset_choices(
             available=False,
             choices=[],
         )
-    kinds = {(r.filament_type or "").upper() for r in catalogue.filament if r.filament_type}
-    temps = await asyncio.to_thread(_material_temps, filament, kinds)
     suggested, choices = sc.preset_choices(
         catalogue,
         model=model,
         nozzle=nozzle,
         material=material,
         spool_preset=spool_preset,
-        material_temps=temps,
+        material_temps={},
     )
+    kinds = {
+        (c.material or "").upper()
+        for c in choices
+        if c.material and c.nozzle_temp_min is None and c.nozzle_temp_max is None
+    }
+    if kinds:
+        temps = await asyncio.to_thread(_material_temps, filament, kinds)
+        suggested, choices = sc.preset_choices(
+            catalogue,
+            model=model,
+            nozzle=nozzle,
+            material=material,
+            spool_preset=spool_preset,
+            material_temps=temps,
+        )
     return sc.SlotPresetChoices(
         printer_model=model,
         nozzle_diameter=nozzle,

@@ -447,32 +447,55 @@ class SlotIds:
     setting_id: str | None
 
 
-def slot_ids(catalogue: Catalogue, slicer_filament: str) -> SlotIds | None:
-    """The slot ids of a spool's preset ``slicer_filament`` on the native catalogue
-    (`slicing/catalogue.py` ``catalogue_for(None, native=...)``, R-7276-15): a standard
-    preset's name, a Bambu setting id (``native_setting_ids``), a BBL filament id (as a
-    tray reports it), or a ScadBuddy preset's ``sb-<id>`` (offered by ``with_own``).
-    ``None`` when the catalogue has no ``filament_id`` for it: a Bambuddy local id, a
-    preset not offered, or one whose document names none."""
+def spool_preset_row(
+    catalogue: Catalogue, slicer_filament: str
+) -> tuple[PresetChoice | None, str | None]:
+    """The catalogue row of a spool's preset ``slicer_filament`` and its Bambu setting id,
+    on the native catalogue (`slicing/catalogue.py` ``catalogue_for(None, native=...)``,
+    R-7276-15): a standard preset's name, a Bambu setting id (``native_setting_ids``), or a
+    ScadBuddy preset's ``sb-<id>`` (offered by ``with_own``). ``(None, None)`` for a
+    Bambuddy local id, a preset not offered, and a bare BBL filament id: that names no
+    row, so a dialog has nothing to suggest for it."""
     ref = slicer_filament.strip()
     rows = catalogue.filament
     setting_ids = (catalogue.native_setting_ids or {}).get("filament", {})
-    choice: PresetChoice | None
-    setting_id: str | None = None
     if sb_id(ref) is not None:
         native = catalogue.native_ref(PresetRef(source="local", id=ref), "filament")
-        choice = None if native is None else _row(rows, "local", native.id)
-    elif ref in setting_ids:
-        choice, setting_id = _row(rows, "standard", setting_ids[ref]), ref
-    else:
-        choice = _row(rows, "standard", ref)
-        if choice is not None:
-            setting_id = next((sid for sid, name in setting_ids.items() if name == ref), None)
-        elif any(row.filament_id == ref for row in rows):
-            return SlotIds(ref, None)
-    if choice is None or not choice.filament_id:
+        return (None if native is None else _row(rows, "local", native.id)), None
+    if ref in setting_ids:
+        return _row(rows, "standard", setting_ids[ref]), ref
+    choice = _row(rows, "standard", ref)
+    if choice is None:
+        return None, None
+    return choice, next((sid for sid, name in setting_ids.items() if name == ref), None)
+
+
+def slot_ids(catalogue: Catalogue, slicer_filament: str) -> SlotIds | None:
+    """The slot ids of a spool's preset ``slicer_filament`` (`spool_preset_row`), or a BBL
+    filament id as a tray reports it. ``None`` when the catalogue has no ``filament_id``
+    for it: a Bambuddy local id, a preset not offered, or one whose document names none."""
+    ref = slicer_filament.strip()
+    choice, setting_id = spool_preset_row(catalogue, ref)
+    if choice is None:
+        names_filament_id = (
+            sb_id(ref) is None
+            and ref not in (catalogue.native_setting_ids or {}).get("filament", {})
+            and any(row.filament_id == ref for row in catalogue.filament)
+        )
+        return SlotIds(ref, None) if names_filament_id else None
+    if not choice.filament_id:
         return None
     return SlotIds(choice.filament_id, setting_id)
+
+
+def spool_preset_for(
+    presets: Sequence[m.EffectivePreset], printer_model: str | None, nozzle: str | None
+) -> m.EffectivePreset | None:
+    """The spool's preset for the printer's model and the nozzle diameter; ``None`` when
+    either is unknown or the spool has none for the key."""
+    if printer_model is None or nozzle is None:
+        return None
+    return preset_for(presets, printer_model, nozzle)
 
 
 def spool_preset_id(
@@ -484,10 +507,12 @@ def spool_preset_id(
     """The tray id (`SlotIds.tray_info_idx`) of the spool's preset for the printer's model
     and the nozzle diameter, read on ``catalogue``. ``None`` when the model or nozzle is
     unknown, the spool has no preset for the key, there is no catalogue, or the catalogue
-    has no filament id for the preset."""
-    if printer_model is None or nozzle is None or catalogue is None:
+    has no filament id for the preset. A preset that is a bare filament id gives that id
+    (the AMS view compares it with the tray's), though `preset_choices` has no row to
+    suggest for it."""
+    if catalogue is None:
         return None
-    preset = preset_for(presets, printer_model, nozzle)
+    preset = spool_preset_for(presets, printer_model, nozzle)
     ids = None if preset is None else slot_ids(catalogue, preset.slicer_filament)
     return None if ids is None else ids.tray_info_idx
 
@@ -515,18 +540,14 @@ def preset_choices(
 ) -> tuple[SlotPresetChoice | None, list[SlotPresetChoice]]:
     """The filament presets that fit a slot's printer model and nozzle, ScadBuddy's own
     first, then the system's, each by name. A row needs a ``filament_id``. With ``material``,
-    only its type (compared without case). The spool's preset (by ref id or setting id) is
-    the suggestion: it comes first whatever ``material`` says. A row with no temperatures
-    takes its material's from ``material_temps`` (by upper-case type)."""
+    only its type (compared without case). The spool's preset (`spool_preset_row`) is the
+    suggestion: it comes first whatever ``material`` says and whether or not it fits the
+    printer, so a mismatch is fixed in one click. A row with no temperatures takes its
+    material's from ``material_temps`` (by upper-case type)."""
     if model is None or nozzle is None:
         return None, []
-    setting_ids = (catalogue.native_setting_ids or {}).get("filament", {})
-    wanted = None if spool_preset is None else spool_preset.slicer_filament.strip()
-    fitting = [
-        row for row in catalogue.filament if row.filament_id and fits_printer(row, model, nozzle)
-    ]
 
-    def choice(row: PresetChoice, *, suggested: bool = False) -> SlotPresetChoice:
+    def choice(row: PresetChoice, filament_id: str, *, suggested: bool = False) -> SlotPresetChoice:
         low, high = row.nozzle_temp_min, row.nozzle_temp_max
         if low is None and high is None:
             low, high = material_temps.get((row.filament_type or "").upper(), (None, None))
@@ -534,7 +555,7 @@ def preset_choices(
             slicer_filament=row.ref.id,
             name=row.name,
             source="scadbuddy" if sb_id(row.ref.id) is not None else "system",
-            preset_id=row.filament_id or "",
+            preset_id=filament_id,
             material=row.filament_type,
             nozzle_temp_min=low,
             nozzle_temp_max=high,
@@ -542,21 +563,24 @@ def preset_choices(
         )
 
     pick = None
-    if wanted:
-        pick = next((r for r in fitting if r.ref.id == wanted), None) or next(
-            (r for r in fitting if r.ref.id == setting_ids.get(wanted)), None
-        )
-    suggested = None if pick is None else choice(pick, suggested=True)
+    if spool_preset is not None:
+        pick = spool_preset_row(catalogue, spool_preset.slicer_filament)[0]
+    suggested = None
+    if pick is not None and pick.filament_id:
+        suggested = choice(pick, pick.filament_id, suggested=True)
     rows = sorted(
         (
-            r
-            for r in fitting
-            if r is not pick
+            (r, r.filament_id)
+            for r in catalogue.filament
+            if r.filament_id
+            and r is not pick
+            and fits_printer(r, model, nozzle)
             and (material is None or (r.filament_type or "").upper() == material.upper())
         ),
-        key=lambda r: (sb_id(r.ref.id) is None, r.name),
+        key=lambda pair: (sb_id(pair[0].ref.id) is None, pair[0].name),
     )
-    return suggested, ([] if suggested is None else [suggested]) + [choice(r) for r in rows]
+    choices = [choice(r, filament_id) for r, filament_id in rows]
+    return suggested, ([] if suggested is None else [suggested]) + choices
 
 
 def _row(rows: Sequence[PresetChoice], source: str, ref_id: str) -> PresetChoice | None:
