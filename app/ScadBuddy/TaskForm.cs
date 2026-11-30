@@ -606,8 +606,8 @@ public sealed record PairsBlock(List<(string Name, string Value)> Pairs) : Conte
 /// <c>task.changed</c> and an answer's removal run one at a time, so a reload read before a
 /// change never undoes it. Each turn's work is bounded by <c>limit</c>, whether or not its
 /// requests honour their token: on Android a request parked in a Java read (a network lost
-/// mid-answer) ignores cancellation, and with the lock held every later reload waited behind
-/// it, so the app never read its list again. A turn past its limit frees the lock, and its
+/// mid-answer) can ignore cancellation, and with the lock held every later reload would wait
+/// behind it. A turn past its limit frees the lock, and its
 /// late result is dropped (<see cref="Turn.Commit"/>).
 /// </summary>
 public sealed class TaskReadGate(TimeSpan limit)

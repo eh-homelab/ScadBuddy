@@ -130,8 +130,8 @@ That stays until a release key signs every build (the #8376 follow-up).
     `TaskReadGate` (in `TaskForm.cs`, tested), each turn bounded to 60 s with `WaitAsync`; a
     turn past it changes nothing (`Turn.Commit`). The bound does not trust the request's token:
     `AndroidMessageHandler`'s read and connect timeouts are 24 h
-    ([source](https://github.com/dotnet/android/blob/main/src/Mono.Android/Xamarin.Android.Net/AndroidMessageHandler.cs)), and a read parked after the
-    network went away held the old semaphore, so no later reload ran (#9077).
+    ([source](https://github.com/dotnet/android/blob/main/src/Mono.Android/Xamarin.Android.Net/AndroidMessageHandler.cs)), so a read parked after the
+    network went away would otherwise hold the gate and stop every later reload (#9077).
   - `Platforms/Android/TaskService.cs`: the `dataSync` foreground service that keeps the socket
     with the app behind, from pairing (or the next resume) until the app is swiped away or the
     pairing ends. Android 15 stops it after 6 hours a day (`OnTimeout`); the next resume starts
