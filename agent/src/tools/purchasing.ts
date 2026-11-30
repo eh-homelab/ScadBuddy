@@ -662,17 +662,20 @@ const byName = new Map(purchasingTools.map((t) => [t.name, t]))
 
 /**
  * The purchasing tool `target` under its old `name` for one release (R-K3-8): the same input,
- * handler, tier and routes; the description says which tool it stands for. #9011 removes it.
+ * handler, tier and routes; the description says which tool it stands for, and `aliasOf` names
+ * it, so Settings' access overrides treat the two as one tool (access/resolver.ts `withAliases`).
+ * #9011 removes it.
  */
 export function aliasOf(target: string, name: string): Tool {
   const tool = byName.get(target)
   if (!tool) throw new Error(`no purchasing tool ${target}`)
-  const label = `Old name: ${name.replaceAll("_", " ")}`
+  const label = `Old name: ${name.replaceAll('_', ' ')}`
   return {
     ...tool,
     name,
     label,
     annotations: { ...tool.annotations, title: label },
+    aliasOf: target,
     description: `Alias of \`${target}\` for one release; call \`${target}\`. ${tool.description}`,
   }
 }

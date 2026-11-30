@@ -1,11 +1,15 @@
 import { http, HttpResponse } from 'msw'
 import { setupServer } from 'msw/node'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { AccessResolver } from '../src/access/resolver.js'
 import { tiersUpTo } from '../src/auth/principal.js'
 import { invoiceImportPrompt } from '../src/filament/invoiceImportPrompt.js'
+import { BuiltInTools, builtInPolicy, builtInToolSets } from '../src/plugins/builtInTools.js'
+import { flowToolTiers } from '../src/temporal/flowTools.js'
 import { ALL_TOOLS } from '../src/tools/index.js'
-import { type Tool, type ToolContext } from '../src/tools/registry.js'
+import { effectiveTool, type Tool, type ToolContext } from '../src/tools/registry.js'
 import { BACKEND, firstText, services } from './helpers/mcp.js'
+import { memoryAccess, rowsFromOverrides } from './support/memoryAccess.js'
 
 // The purchasing tools for every item (#9006, K3 plan Task 15): each on its
 // `/api/v1/inventory/*` route (backend/scadbuddy/api/inventory_purchasing.py, api/inventory.py),
@@ -354,5 +358,55 @@ describe('purchasing tool behaviour', () => {
     )
     await run(tool('cost_per_unit'), { price: '19.99', tax: '1.40', pack_size: '1000', uom: 'g' }, ctx())
     expect([query.get('price'), query.get('tax'), query.get('pack_size'), query.get('uom')]).toEqual(['19.99', '1.40', '1000', 'g'])
+  })
+})
+
+// An alias and its tool are one tool to Settings' access overrides (#9006 K3, R-K3-8): an
+// override on either name reaches the other, and where both hold one the stricter applies. So an
+// alias never weakens a switch or a tier that a person set (#2171).
+describe('purchasing aliases and tool access', () => {
+  const S = 'builtin:scadbuddy'
+  const resolver = (tiers: Record<string, string>, off: string[]) => new AccessResolver(memoryAccess(rowsFromOverrides(S, tiers, off)).access)
+  const own = builtInToolSets().find((set) => set.name === 'scadbuddy')!
+
+  it('names its tool in `aliasOf`', () => {
+    expect(tool('filament_invoice_confirm').aliasOf).toBe('invoice_confirm')
+    expect(tool('inventory_offer_list').aliasOf).toBe('offer_list')
+    expect(tool('invoice_confirm').aliasOf).toBeUndefined()
+  })
+
+  it('disabling the target disables its alias', async () => {
+    const r = resolver({}, ['invoice_confirm'])
+    const overrides = r.registryOverrides()
+    expect(await overrides.of('filament_invoice_confirm')).toEqual({ disabled: true })
+    expect(await overrides.disabled()).toEqual(new Set(['invoice_confirm', 'filament_invoice_confirm']))
+    expect(await (await overrides.snapshot!()).of('filament_invoice_confirm')).toEqual({ disabled: true })
+    expect(await effectiveTool(tool('filament_invoice_confirm'), { toolOverrides: overrides })).toMatchObject({ disabled: true })
+    const flows = await flowToolTiers([tool('filament_invoice_confirm')], { toolOverrides: overrides })
+    expect(flows).toEqual([{ name: 'filament_invoice_confirm', tier: 'outward', disabled: true }])
+    const policy = builtInPolicy([{ set: own, overrides: (await r.registry()) }])
+    expect(policy.disallowed).toContain('mcp__scadbuddy__filament_invoice_confirm')
+  })
+
+  it('an override on the old filament name applies to the new tool', async () => {
+    const overrides = resolver({ filament_product_list: 'outward' }, ['filament_shopping_remove']).registryOverrides()
+    expect(await overrides.of('offer_list')).toEqual({ tier: 'outward', disabled: false })
+    // One tool, three names: offer_list's other alias takes it too.
+    expect(await overrides.of('inventory_offer_list')).toEqual({ tier: 'outward', disabled: false })
+    expect(await overrides.of('shopping_remove')).toEqual({ disabled: true })
+    expect(await effectiveTool(tool('offer_list'), { toolOverrides: overrides })).toEqual({ risk: 'outward', gated: true, disabled: false })
+  })
+
+  it('an alias takes the stricter tier', async () => {
+    const r = resolver({ invoice_get: 'write', filament_invoice_get: 'outward', price_add: 'outward', inventory_offer_price_add: 'read' }, [])
+    const overrides = r.registryOverrides()
+    for (const name of ['invoice_get', 'filament_invoice_get']) expect(await overrides.of(name)).toEqual({ tier: 'outward', disabled: false })
+    for (const name of ['price_add', 'filament_price_add', 'inventory_offer_price_add']) expect(await overrides.of(name)).toEqual({ tier: 'outward', disabled: false })
+    const policy = await new BuiltInTools(memoryAccess(rowsFromOverrides(S, { invoice_get: 'write', filament_invoice_get: 'outward' }, [])).access).policy()
+    expect(policy.tierOf('mcp__scadbuddy__invoice_get', 'read')).toBe('outward')
+  })
+
+  it('takes a lowered tier on one name when the other holds none', async () => {
+    expect(await resolver({ invoice_confirm: 'write' }, []).registryOverrides().of('filament_invoice_confirm')).toEqual({ tier: 'write', disabled: false })
   })
 })

@@ -431,6 +431,11 @@ export type Tool = {
   readonly annotations: ToolAnnotations
   /** Where its content comes from (ToolSpec.source). */
   readonly source: string
+  /**
+   * The tool this one is an old name of (purchasing.ts `aliasOf`, #9006 K3, R-K3-8). Settings'
+   * access overrides treat the two as one tool (access/resolver.ts `withAliases`).
+   */
+  readonly aliasOf?: string
   summarize(args: unknown): string
   /**
    * What a gated call parks (ToolSpec.prepareApproval, else its parsed arguments and `summarize`).

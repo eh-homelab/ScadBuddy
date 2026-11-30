@@ -14,24 +14,83 @@ export type PackageAccess = {
 
 const OFF_SET = { skill: 'skills', subagent: 'subagents', hook: 'hooks' } as const
 
+type AliasedTool = Pick<Tool, 'name' | 'risk'> & { readonly aliasOf?: string | undefined }
+
+/** Each tool that has aliases (Tool.aliasOf), with every name of it: the tool first, then its aliases. */
+function aliasGroups(tools: readonly AliasedTool[]): Map<string, string[]> {
+  const names = new Set(tools.map((t) => t.name))
+  const groups = new Map<string, string[]>()
+  for (const t of tools) {
+    if (t.aliasOf === undefined || !names.has(t.aliasOf)) continue
+    groups.set(t.aliasOf, [...(groups.get(t.aliasOf) ?? [t.aliasOf]), t.name])
+  }
+  const byName = new Map<string, string[]>()
+  for (const group of groups.values()) for (const name of group) byName.set(name, group)
+  return byName
+}
+
+/**
+ * The access of one tool of a group whose names are one tool (#9006 K3, R-K3-8): the strictest
+ * override any of its names holds (`off` above every tier), so an alias never weakens a switch
+ * or a tier a person set on either name. `undefined` when no name holds an override.
+ */
+function groupAccess(group: readonly string[], overrideOf: (name: string) => ToolOverride): ToolAccess | undefined {
+  return strictest(
+    group.flatMap((name): ToolAccess[] => {
+      const override = overrideOf(name)
+      if (override.disabled) return ['off']
+      return override.tier === undefined ? [] : [override.tier]
+    }),
+  )
+}
+
+/**
+ * `overrides` with each alias and its tool resolved as one tool (`groupAccess`): what the gates
+ * apply. A tool with no alias keeps its own override. `tools` names each alias's tool
+ * (`aliasOf`); a name outside it is left as it is.
+ */
+export function withAliases(overrides: StoredOverrides, tools: readonly AliasedTool[] = ALL_TOOLS): StoredOverrides {
+  const groups = aliasGroups(tools)
+  if (groups.size === 0) return overrides
+  const risk = new Map(tools.map((t) => [t.name, t.risk]))
+  const disabled = new Set(overrides.disabled_tools)
+  const tool_tiers = Object.assign(Object.create(null) as Record<string, RiskTier>, overrides.tool_tiers)
+  const before = (name: string): ToolOverride =>
+    disabled.has(name) ? { disabled: true } : { ...(overrides.tool_tiers[name] === undefined ? {} : { tier: overrides.tool_tiers[name] }), disabled: false }
+  for (const group of new Set(groups.values())) {
+    const access = groupAccess(group, before)
+    if (access === undefined) continue
+    for (const name of group) {
+      if (access === 'off') {
+        disabled.add(name)
+        delete tool_tiers[name]
+      } else if (access === risk.get(name)) delete tool_tiers[name]
+      else tool_tiers[name] = access
+    }
+  }
+  return { tool_tiers, disabled_tools: [...disabled].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) }
+}
+
 /**
  * Every item's effective access (#2171, spec §4.4), read from `ai_access` at each call.
  * Without a reader everything is at its default. A read that fails rejects: the gates fail closed.
  */
 export class AccessResolver {
   private readonly reader: AccessReader | undefined
-  private readonly tools: readonly Pick<Tool, 'name' | 'risk'>[]
+  private readonly tools: readonly AliasedTool[]
   private readonly risk: ReadonlyMap<string, RiskTier>
-  constructor(reader: AccessReader | undefined, tools: readonly Pick<Tool, 'name' | 'risk'>[] = ALL_TOOLS) {
+  private readonly groups: ReadonlyMap<string, readonly string[]>
+  constructor(reader: AccessReader | undefined, tools: readonly AliasedTool[] = ALL_TOOLS) {
     this.reader = reader
     this.tools = tools
     this.risk = new Map(tools.map((t) => [t.name, t.risk]))
+    this.groups = aliasGroups(tools)
   }
 
   /** The registry tools' overrides, in one read of `builtin:scadbuddy` and `builtin:browser`. */
   async registry(): Promise<StoredOverrides> {
     const rows = this.reader ? await this.reader.rows([BUILTIN_SOURCES.scadbuddy, BUILTIN_SOURCES.browser]) : []
-    return registryOverrides(this.tools, rows)
+    return withAliases(registryOverrides(this.tools, rows), this.tools)
   }
 
   /**
@@ -43,16 +102,21 @@ export class AccessResolver {
     return {
       of: async (tool) => {
         if (this.risk.get(tool) === undefined || !this.reader) return { disabled: false }
+        const reader = this.reader
         const source = registrySource(tool)
-        // One read: a browser tool's source rows (its switch with them), else the tool's one row.
-        const rows = source === BUILTIN_SOURCES.browser ? await this.reader.rows([source]) : [await this.rowOf(this.reader, source, tool)].filter((r) => r !== undefined)
+        // One read: a browser tool's source rows (its switch with them), else the row of each of
+        // the tool's names (one name unless it has an alias, #9006 K3).
+        const rows =
+          source === BUILTIN_SOURCES.browser
+            ? await reader.rows([source])
+            : (await Promise.all(this.namesOf(tool).map((name) => this.rowOf(reader, registrySource(name), name)))).filter((r) => r !== undefined)
         return this.overrideFrom(tool, rows)
       },
       disabled: async () => new Set((await this.registry()).disabled_tools),
       snapshot: async () => {
         const rows = this.reader ? await this.reader.rows([BUILTIN_SOURCES.scadbuddy, BUILTIN_SOURCES.browser]) : []
         // Each tool from the one read's rows: no read per tool (#7731).
-        const disabled = new Set(registryOverrides(this.tools, rows).disabled_tools)
+        const disabled = new Set(withAliases(registryOverrides(this.tools, rows), this.tools).disabled_tools)
         return { of: async (tool) => (this.reader ? this.overrideFrom(tool, rows) : { disabled: false }), disabled: async () => disabled }
       },
     }
@@ -65,6 +129,21 @@ export class AccessResolver {
    * a resolver with no reader themselves.
    */
   private overrideFrom(tool: string, rows: readonly AccessRow[]): ToolOverride {
+    const group = this.groups.get(tool)
+    if (group === undefined) return this.ownOverride(tool, rows)
+    const access = groupAccess(group, (name) => this.ownOverride(name, rows))
+    if (access === undefined) return { disabled: false }
+    if (access === 'off') return { disabled: true }
+    return { ...(access === this.risk.get(tool) ? {} : { tier: access }), disabled: false }
+  }
+
+  /** The names a tool's access is read from: itself and, for an alias or a tool with aliases, every other name of it. */
+  private namesOf(tool: string): readonly string[] {
+    return this.groups.get(tool) ?? [tool]
+  }
+
+  /** One name's override from its own row alone (`overrideFrom` folds a group's names together). */
+  private ownOverride(tool: string, rows: readonly AccessRow[]): ToolOverride {
     const own = this.risk.get(tool)
     if (own === undefined) return { disabled: false }
     const source = registrySource(tool)
