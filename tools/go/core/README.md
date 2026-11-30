@@ -456,6 +456,18 @@ person or the proof's machine, never a secret. The fleet chat server's caller `f
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
 
+The area gives caller `fleet` one read, under `/api/v1/internal/crud/fleet` (#8693): `GET
+/rotations?limit=&after=&machine_id=`, what the fleet chat server's `GET /api/rotations` shows.
+It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each rotation's `id`,
+`machine_id`, `machine: {id, hostname}`, `config_dir`, `from_credential_id`, `to_credential_id`,
+`from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
+names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
+`created_at` and `updated_at`. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
+rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
+rotator's token and credentials too), and a person's `read` or `write` token 401
+`no_credential`.
+
 The area also serves a person's route, `POST /api/v1/fleet/logins` (class `person`), that adds a
 fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
 row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
@@ -664,7 +676,7 @@ The worker asks Temporal's `CheckHealth` every 5 s until it answers, then builds
 starts it. The SDK keeps a worker's first `Start` result, so after a failed start the next try
 builds a new worker. At shutdown core stops the worker within the drain's 20 s. Each write of the inventory is one activity,
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
-`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`,
+`…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
 `…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
 
@@ -954,9 +966,10 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `GET /api/v1/devices/tasks` | device | | `{tasks: [DeviceTask]}`: the open tasks the device follows (assignee none or its owner; place none or in its `places`, or any place when `places` is empty), oldest first, each `TaskQuestion` plus `native` and `fallback_url`. 403 `device_tasks_off` when `device_task_answers` or the device's `tasks_enabled` is off |
 | `GET /api/v1/devices/task?id=` | device | | one followed task, plus `context_view` (an entity card per `entity` block, else null). 404 `task_not_found` |
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
-| `POST /api/v1/devices/task-photo?id=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`). 422 `not_a_photo` |
+| `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo`). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
+| `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
 | `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits}`, `fits` against the field's `expects`. 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
-| `GET /api/v1/devices/task-image?id=&attachment=` | device | | the bytes of an attachment an `image` block of that task names (label `device-image`), with `nosniff`. 404 `image_not_found` |
+| `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
 
 A call goes only to a device whose last foreground heartbeat (`front_at`) is under 75 s
 (`OnlineWindow`) old: the call's 409 `offline`, `confirm`'s check before it sends an approved

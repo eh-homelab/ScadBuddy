@@ -16,7 +16,7 @@ from scadbuddy.codes.parse import Code, format_code
 from scadbuddy.codes.resolve import PREFIXES
 from scadbuddy.core.events import TaskChanged
 from scadbuddy.flows.models import TERMINAL
-from scadbuddy.tasks.answer_check import scan_and_file_problems
+from scadbuddy.tasks.answer_check import attach_matches, scan_and_file_problems
 from scadbuddy.tasks.models import AnswerProblem, Task, TaskOpen, TaskQuestion, TaskState
 from scadbuddy.tasks.widgets import expects_entries
 
@@ -145,6 +145,15 @@ class TaskStore:
         """What the answer's scan and photo fields name wrongly (`answer_check.py`)."""
         with self._pool.connection() as conn:
             return scan_and_file_problems(conn, task_id, schema, answer)
+
+    def attaches_here(self, task_id: str, ref: str, code: str | None) -> bool:
+        """#9003 — whether the task is open and a photo or file field of it attaches its
+        upload to ``ref`` (``code``: the code core resolved for a field's `attach_to`)."""
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                "SELECT schema FROM tasks WHERE id = %s AND state = 'open'", (task_id,)
+            ).fetchone()
+            return row is not None and attach_matches(conn, row["schema"], ref, code)
 
     def list(
         self,

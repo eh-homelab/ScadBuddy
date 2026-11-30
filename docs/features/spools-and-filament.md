@@ -454,6 +454,70 @@ type a label code, or pick by hand with search, filters and details.
   the spool is restored but not linked. A natively linked spool goes as `{spool_id: <id>}`, and
   on Bambuddy's path as the spool's number.
 
+### The picker's styles and remembered choice (#8704)
+
+"Pick by hand" (`IdentifySpool.tsx` `HandWay`) draws its spools in one of three styles.
+
+- **List.** One row for each spool, with a radio button, or a checkbox in a tick list.
+- **Tiles.** A grid of swatch tiles (`identify/SpoolTiles.tsx`).
+- **Palette.** One short line for each spool under the search box, as the quick find draws its
+  rows (`identify/SpoolPalette.tsx`). The focus goes to the search box when the style opens.
+
+The style switch (`identify/StyleSwitch.tsx`) is a group of icon buttons at the end of the
+search row. A press on the chosen style keeps it. A style changes the look only: it names no
+spool. A tick list (`multiple`, as on an invoice line) offers List and Tiles only, because
+Palette is for a single pick. A caller's `pinned` suggestions keep their own look in every style.
+
+The picker remembers two things in the `spool_picker` settings row: the style, and the way in
+(`pick` or `scan`). `useSpoolPickerChoice` (`lib/spoolPickerChoice.ts`) reads the row once and
+shares it with every picker on the page. The choice follows the person to other screens and
+devices. A failed read leaves the picker on List and stores nothing until the page loads again. A failed write keeps the choice on this screen. Neither shows a message.
+
+- Each picker takes the remembered way once, when it opens or when the first read answers.
+  After that it follows only its own changes. A way change in one picker does not change
+  another picker.
+- A remembered scan way opens paused. No NFC scan and no camera start until the person presses
+  "Start scan" or the "Scan a label, barcode or tag" button. A
+  screen with several pickers does not listen in all of them.
+- The "Remember my picker choice" switch is on by default. When it is off, the row stores
+  `{style: "list", way: null, remember: false}`, and the picker stops writing. The style still
+  changes on this screen.
+- The switch is under the ways in, in the identify picker (`IdentifySpool`). A picker that shows
+  only the spool list (`HandWay` alone, as on the new-tag page and the Ledger) follows the
+  setting but has no switch. Settings, Remembered choices, forgets the row from any screen.
+
+Settings, Remembered choices, lists the row as "Spool picker" for "Every spool picker", with a
+value such as "Tiles, scan" or "Not remembered" (`pages/settings/RememberedChoicesPanel.tsx`).
+Its own forget and "Forget all" delete the row. The pickers open in this tab then go back to
+List, with no way, and do not write the old row back. With no row, the switch is on again.
+
+### The other spool choosers (#8756)
+
+Three more choosers use the shared "Pick by hand" list (`IdentifySpool.tsx` `HandWay`). Each
+keeps its own rules.
+
+- **Bind an unknown tag** (scan page, `scan/NewTag.tsx`). The ranked `TagCandidates` stay on
+  top with their reasons. "Pick by hand" is under "Bind to a spool" and replaces the old search
+  box. It has no scan or tag way, because the page itself reads the tag. A pick only selects the
+  spool (an arrow key picks too). The "Bind to S-n" button under the list posts `bind_spool_id`.
+  It is disabled while a bind runs. After a failed bind the alert names the spool, and the same
+  button tries again. The "This is spool #N" buttons on the ranked candidates stay as they are.
+- **An invoice line's "Fills existing spools"** (`purchasing/SpoolMatchPicker.tsx`). A dialog
+  holds "Pick by hand" in its tick mode (`multiple`): only the line's candidates show (`narrow`),
+  and at most the line's quantity can be ticked. A used-up spool shows under "Show archived" and
+  is never restored: it takes the line's cost and stays archived. Under the list, each ticked
+  spool says "S-n is used up. It takes the cost and stays archived." or "S-n: the line replaces
+  <cost>/kg." The chooser drops a ticked spool that
+  is no longer a candidate, and its button counts only candidates.
+- **The Ledger's spool filter** (`pages/filament/LedgerTab.tsx`). A Spool button opens "Pick by
+  hand" in a dialog, with "Show archived", because an archived spool has a ledger. A pick only
+  selects the spool. The "Show S-n's events" button puts `spool=<number>` in the URL and closes
+  the dialog. "Clear spool" removes it.
+
+`ScanField.tsx` (a task's spool field) already opens "Pick by hand" when a scan names no spool
+(#8787). The "From a spool" select in Settings, AMS slots is not changed here: the Printers page
+replaces that control (#8948).
+
 ### Weighing breakdown (#7682)
 
 A weighing sent with the scale's reading (`POST /filament/spools/{id}/events`, `kind`
@@ -805,6 +869,15 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   (`frontend/src/components/entities/KindKeysForm.tsx`, #7656); an item's are its item kind's,
   on `/inventory/kinds`. A list value has one field per item. A rename or an add onto a key the entity
   already has asks first, since it replaces that key's value.
+- Scan into a search box (#9030): the Filament tabs' search box, the quick find ("Find
+  filament", Ctrl+K) and the code box of `/x/<code>` each have the shared Scan button
+  (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). The
+  paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
+  reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
+  the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
+  and the quick find and the code box open it. A tag with no text record is looked up with
+  `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
+  the shared spool picker shows it).
 - Search: the Spools and Types tabs' search also matches property values, beside the hex
   match on a spool's tag UID and tray UUID (#7151)
   (`frontend/src/lib/filamentSearch.ts` `propertyTexts`, loaded by

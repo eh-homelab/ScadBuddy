@@ -40,6 +40,15 @@ sealed class TaskPage : ContentPage
 			controls.Add(control);
 			stack.Add(control);
 		}
+		// #9003: a photo that attaches to a scan field follows it.
+		foreach (var photo in controls.OfType<PhotoControl>())
+		{
+			if (controls.FirstOrDefault(c => c.Field.Name == photo.Field.AttachField) is not { } from) continue;
+			photo.Follow(
+				() => TaskForm.ChoiceText(from.Value),
+				() => TaskForm.PhotoWaits(fields, controls.ToDictionary(c => c.Field.Name, c => c.Value), photo.Field));
+			from.Edited += photo.Refresh;
+		}
 		stack.Add(formProblem);
 
 		send = TaskTheme.Primary(TaskForm.SendText(fields));

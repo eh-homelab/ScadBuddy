@@ -24,6 +24,7 @@ import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
+from temporalio.api.enums.v1 import EventType, RetryState
 from temporalio.client import Client, WorkflowFailureError
 from temporalio.exceptions import CancelledError
 
@@ -52,7 +53,7 @@ from scadbuddy.store.content import ContentStore, sweep_content
 from scadbuddy.store.content_models import BlobScope
 from scadbuddy.workflows.commands import SHORT_TASK_TIMEOUT
 from scadbuddy.workflows.slicing import SLICE_RETRY, SliceWorkflow
-from scadbuddy.workflows.slicing_models import SliceWorkflowInput
+from scadbuddy.workflows.slicing_models import SLICE_PLATE, SliceWorkflowInput
 from tests.api.test_send import API, configure
 from tests.slicing.conftest import PROFILES
 from tests.support.fake_slicer import INTERNAL, SLICED, FakeSlicer, fake_slicer_worker
@@ -840,13 +841,16 @@ def test_a_cancel_from_the_worker_alone_is_a_failure(
     asked for, so each attempt ends at the heartbeat timeout: a short one here (#4403),
     where the 60 s default made this test 248 s. Started by hand, not through the route,
     since only `SliceWorkflowInput` names the heartbeat; the route path is covered by the
-    tests that slice through it."""
+    tests that slice through it. The attempts are read from the history, not from the
+    fake's calls: an attempt that the worker starts late (a process stall of about 2 s
+    before the fake runs) ends at the heartbeat timeout with no call to the fake, so the
+    fake can count fewer calls than the attempts that ran (#9025)."""
     slicer.self_cancel = True
     slicing = _slicing(slice_client)
     starter = slicing.starter
     assert starter is not None
 
-    async def outcome() -> tuple[NativeSlice, str]:
+    async def outcome() -> tuple[NativeSlice, str, int, int]:
         row = await slicing.store.start(
             workflow_id="slice-self-cancelled",
             subject=SUBJECT,
@@ -871,14 +875,38 @@ def test_a_cancel_from_the_worker_alone_is_a_failure(
         await handle.result()
         status = (await handle.describe()).status
         assert status is not None
-        return row, status.name
+        # The server writes one started event for the slice, with the last attempt's
+        # number, and one closing event with the retry state.
+        scheduled: set[int] = set()
+        attempt = 0
+        retry_state = RetryState.RETRY_STATE_UNSPECIFIED
+        async for event in handle.fetch_history_events():
+            if event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_SCHEDULED:
+                attributes = event.activity_task_scheduled_event_attributes
+                if attributes.activity_type.name == SLICE_PLATE:
+                    scheduled.add(event.event_id)
+            elif event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_STARTED:
+                started = event.activity_task_started_event_attributes
+                if started.scheduled_event_id in scheduled:
+                    attempt = started.attempt
+            elif event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT:
+                timed_out = event.activity_task_timed_out_event_attributes
+                if timed_out.scheduled_event_id in scheduled:
+                    retry_state = timed_out.retry_state
+            elif event.event_type == EventType.EVENT_TYPE_ACTIVITY_TASK_FAILED:
+                failed = event.activity_task_failed_event_attributes
+                if failed.scheduled_event_id in scheduled:
+                    retry_state = failed.retry_state
+        return row, status.name, attempt, retry_state
 
-    row, status = _call(slice_client, outcome)
+    row, status, attempt, retry_state = _call(slice_client, outcome)
     assert status == "COMPLETED"
     done = _row(slice_client, row)
     assert done.status == "failed"
     assert done.failure is not None and done.failure.startswith("The slicer worker failed")
-    assert slicer.calls == SLICE_RETRY.maximum_attempts
+    assert attempt == SLICE_RETRY.maximum_attempts
+    assert retry_state == RetryState.RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED
+    assert 1 <= slicer.calls <= SLICE_RETRY.maximum_attempts
 
 
 def test_an_execution_whose_row_was_swept_takes_no_hold(slice_client: TestClient) -> None:
