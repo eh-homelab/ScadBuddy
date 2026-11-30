@@ -153,7 +153,8 @@ type OfferInput struct {
 	Note       *string  `json:"note,omitempty"`
 }
 
-// OfferPatch is inventory/models.py OfferPatch: an absent field keeps its value; url or
+// OfferPatch is inventory/models.py OfferPatch plus Archived, which
+// api/filament_purchasing.py patch_product sends: an absent field keeps its value; url or
 // note null or blank clears it; another null keeps the value. Archived true archives the
 // offer and false restores it, in the same write as the fields (R-K3-16).
 type OfferPatch struct {
