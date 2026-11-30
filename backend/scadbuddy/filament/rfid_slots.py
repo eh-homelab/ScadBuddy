@@ -375,6 +375,7 @@ async def reconcile_slots(
         if not status.connected:
             continue
         printer = UUID(row.id)
+        model = sc.preset_model(row)
         seen = {(tray.ams_id, tray.tray_id): tray for tray in seen_trays(status)}
         view = await asyncio.to_thread(store.inventory.trays, printer, list(seen.values()))
         keep: list[tuple[int, int]] = []
@@ -393,7 +394,6 @@ async def reconcile_slots(
             if tray is None or nozzle is None:
                 report.no_nozzle += 1
                 continue
-            model = sc.preset_model(row)
             preset = None if model is None else preset_for(presets, model, nozzle)
             catalogue_now = None if preset is None else await native()
             if (

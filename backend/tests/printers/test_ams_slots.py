@@ -264,7 +264,7 @@ def test_a_slot_run_answers_its_routes_model() -> None:
 PRINTER = UUID("00000000-0000-4000-8000-000000000001")
 
 
-def row(**fields: object) -> PrinterRow:
+def make_row(**fields: object) -> PrinterRow:
     base: dict[str, object] = {
         "id": str(PRINTER),
         "serial": "SN1",
@@ -279,7 +279,7 @@ def status_04() -> PrinterStatus:
     return status(nozzles=[NozzleInfo(nozzle_type="HS01", nozzle_diameter="0.4")])
 
 
-def tray() -> AmsTray:
+def make_tray() -> AmsTray:
     return AmsTray(id=0, tray_type="PLA", state=11)
 
 
@@ -305,16 +305,16 @@ def h2c_04_basic() -> m.EffectivePreset:
 
 
 def test_preset_model_reads_the_row() -> None:
-    assert s.preset_model(row(model="Bambu Lab H2C")) == "H2C"
-    assert s.preset_model(row(model="O1C")) == "H2C"
-    assert s.preset_model(row(model=None)) is None
+    assert s.preset_model(make_row(model="Bambu Lab H2C")) == "H2C"
+    assert s.preset_model(make_row(model="O1C")) == "H2C"
+    assert s.preset_model(make_row(model=None)) is None
 
 
 def test_a_spool_preset_of_the_rows_model_is_taken() -> None:
     _, sent = s.configure_values(
         s.SlotConfigureBody(),
         status_04(),
-        tray(),
+        make_tray(),
         0,
         0,
         printer=PRINTER,
@@ -331,7 +331,7 @@ def test_a_spool_preset_of_another_model_is_not_taken() -> None:
     _, sent = s.configure_values(
         s.SlotConfigureBody(),
         status_04(),
-        tray(),
+        make_tray(),
         0,
         0,
         printer=PRINTER,
@@ -347,7 +347,7 @@ def test_no_model_takes_no_spool_preset() -> None:
     _, sent = s.configure_values(
         s.SlotConfigureBody(),
         status_04(),
-        tray(),
+        make_tray(),
         0,
         0,
         printer=PRINTER,
