@@ -41,9 +41,11 @@ runs as uid 10001 (measured on prod 2026-11-28, pod `scadbuddy-75c5db88f9-2scw8`
 - **D5. Tiers chain.** A storage tier fills a miss from the tier above it, never from
   upstream past it. The usual chain is: local disk, then blob store, then (for git) the NFS
   mirror, then upstream. Only the top tier talks to upstream.
-- **D6. Routing by task queue.** A pod's local disk is reached through its own task queue,
-  `cache-local.<hostname>`, as `agent-sessions.<hostname>` and `agent-tools.<hostname>` do. No
-  long-lived workflow per pod.
+- **D6. Routing by task queue.** A `local` root is reached through a task queue of its own,
+  `cache-local.<location>`, named as its workflow ids are (§4.2): a root on one pod's disk by
+  the hostname, as `agent-sessions.<hostname>` and `agent-tools.<hostname>` do, and a root
+  that several pods share by its name, which every pod that mounts it polls. No long-lived
+  workflow per pod.
 - **D7. No upstream on a hot path.** A render, a turn or a load reads only a cache tier. Only
   a fill of the top tier calls upstream, once per key (owner, 2026-11-26).
 - **D8. Untrusted pods get no shared storage and no new secret.** The render worker runs
@@ -75,7 +77,7 @@ The storages:
 |---|---|---|---|
 | `nfs-git` | `/data/upstream-cache/git/<host>/<owner>/<repo>.git`, a bare mirror on the API's NFS share | every fetched commit of a repository | the mirror's worker in the API pod |
 | `blob` | the content store (S3 on prod) | one archive per key: `cache-git-<commit>`, `cache-http-<sha256>` | the tier's fill activity, through the blob API (#7958) |
-| `local` | a pod's own disk, `<root>/<source>/<id>/`; `<root>` is configurable, by default `<state>/upstream-cache/` on the pod's emptyDir (§8) | the unpacked files of one key | that pod's `cache-local.<hostname>` worker |
+| `local` | a pod's own disk, `<root>/<source>/<id>/`; `<root>` is configurable, by default `<state>/upstream-cache/` on the pod's emptyDir (§8) | the unpacked files of one key | the `cache-local.<location>` worker of each pod that mounts it (D6) |
 
 The sources:
 
@@ -107,8 +109,15 @@ One workflow type for every tier. Its input is `{store, key, from}`. It:
 4. returns where the entry is.
 
 Each step is an activity on the store's own task queue: `cache-nfs` for `nfs-git` (polled
-only in the API pod), `cache-blob` for `blob`, and `cache-local.<hostname>` for one pod's
-`local`.
+only in the API pod), `cache-blob` for `blob`, and `cache-local.<location>` for a `local` root
+(D6). A pod that dies does not leave a run waiting:
+
+- On a shared root, any other pod that mounts it polls the same queue. Each activity
+  heartbeats, so one whose pod died times out and runs again on another pod. Its temporary
+  name is its own, so the retry starts clean.
+- On a pod's own root, nothing else polls the queue. Each activity has a schedule-to-start
+  timeout, so a run whose pod has gone fails instead of waiting forever, and its callers
+  went with that pod.
 
 ### 4.2 Ids and joining
 
