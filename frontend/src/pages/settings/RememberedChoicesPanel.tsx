@@ -26,6 +26,7 @@ import { Card } from '@/components/ui/card'
 import { LoadingLines } from '../../components/settings/form'
 import { Spinner } from '../../components/ui/spinner'
 import { libraryFileOfScope } from '../../lib/printSource'
+import { forgetSpoolPickerChoice } from '../../lib/spoolPickerChoice'
 import { useAsync } from '../../lib/useAsync'
 
 type Row = {
@@ -271,6 +272,8 @@ export function RememberedChoicesPanel({
     setError(null)
     try {
       await action()
+      // #8704: the pickers on this page go back to their defaults, and write nothing back.
+      if (key === 'spool-picker' || key === 'all') forgetSpoolPickerChoice()
       state.refresh()
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.detail : 'Could not forget that choice.')

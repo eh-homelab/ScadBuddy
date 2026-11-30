@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { server } from '../mocks/server'
 import { mockSettings } from '../mocks/handlers'
 import type { Settings } from '../api/types'
-import { resetSpoolPickerChoiceForTests, useSpoolPickerChoice } from './spoolPickerChoice'
+import { forgetSpoolPickerChoice, resetSpoolPickerChoiceForTests, useSpoolPickerChoice } from './spoolPickerChoice'
 
 const URL = '/api/v1/settings'
 
@@ -144,5 +144,16 @@ describe('useSpoolPickerChoice (#8704)', () => {
     act(() => a.result.current.setStyle('palette'))
     expect(b.result.current.style).toBe('palette')
     expect(reads).toBe(1)
+  })
+})
+
+describe('forgetSpoolPickerChoice (#8704)', () => {
+  it('puts a loaded picker back on the defaults and writes nothing', async () => {
+    const puts = serve({ style: 'tiles', way: 'scan', remember: true })
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.style).toBe('tiles'))
+    act(() => forgetSpoolPickerChoice())
+    expect(result.current).toMatchObject({ style: 'list', way: null, remember: true })
+    expect(puts).toEqual([])
   })
 })

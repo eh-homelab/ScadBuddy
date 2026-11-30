@@ -24,11 +24,18 @@ let choice: Choice = DEFAULT
 /** The fields a person changed. A late read does not overwrite them. */
 let touched = new Set<keyof Choice>()
 let read: Promise<void> | undefined
+/** Whether the read has answered (or failed). A picker takes the remembered way once, then. */
+let loaded = false
 let writes: Promise<void> = Promise.resolve()
 const listeners = new Set<() => void>()
 
+let snap: Loaded = { ...DEFAULT, loaded }
+
+type Loaded = Choice & { loaded: boolean }
+
 function publish(next: Choice): void {
   choice = next
+  snap = { ...next, loaded }
   for (const listener of listeners) listener()
 }
 
@@ -52,6 +59,10 @@ function startRead(): void {
     })
     // A failed read keeps what the picker shows, and says nothing.
     .catch(() => {})
+    .then(() => {
+      loaded = true
+      publish(choice)
+    })
 }
 
 /** Saves the value as it is when the turn comes: after the read, in the order made. */
@@ -85,7 +96,7 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
-const snapshot = () => choice
+const snapshot = () => snap
 
 const setStyle = (style: PickerStyle) => change({ style })
 const setWay = (way: PickerWay | null) => change({ way })
@@ -97,9 +108,20 @@ export function useSpoolPickerChoice() {
   return { ...value, setStyle, setWay, setRemember }
 }
 
+/**
+ * A forget in Settings (#8704): the row is gone, so every picker on this page goes back to the
+ * defaults, and none writes the old row back.
+ */
+export function forgetSpoolPickerChoice(): void {
+  touched = new Set()
+  publish(DEFAULT)
+}
+
 /** For tests only: forgets the shared value and the read, as a new page would. */
 export function resetSpoolPickerChoiceForTests(): void {
   choice = DEFAULT
+  loaded = false
+  snap = { ...DEFAULT, loaded }
   touched = new Set()
   read = undefined
   writes = Promise.resolve()

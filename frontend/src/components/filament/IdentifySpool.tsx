@@ -6,7 +6,7 @@ import { spoolCode } from '../../lib/homeReturns'
 import { codeFromScan } from '../../lib/unknownSpools'
 import { matchesSearch, parseSearch, spoolSearchDoc, type PropertyText } from '../../lib/filamentSearch'
 import { scanSearchQuery, searchesSpools } from '../../lib/scanSearch'
-import { useSpoolPickerChoice } from '../../lib/spoolPickerChoice'
+import { useSpoolPickerChoice, type PickerWay } from '../../lib/spoolPickerChoice'
 import { nfcSupport } from '../../lib/webNfc'
 import { loadKindPropertyTexts } from '../entities/api'
 import type { CodeSearch } from './identify/CodeWay'
@@ -136,9 +136,19 @@ export function IdentifySpool({
   // Asked once for the component's life, not on each render (#7168 review 3).
   const [support] = useState(() => nfc ?? nfcSupport())
   const remembered = useSpoolPickerChoice()
-  /** #8704: the way a person chose here; null follows the remembered way. */
-  const [own, setWay] = useState<Way | '' | null>(null)
-  const way: Way | '' = own ?? (remembered.way === 'scan' ? 'scan' : remembered.way === 'pick' ? 'hand' : '')
+  const fromStore = (stored: PickerWay | null): Way | '' => (stored === 'scan' ? 'scan' : stored === 'pick' ? 'hand' : '')
+  /**
+   * #8704: this picker takes the remembered way once, when the read has answered (at mount when
+   * it has), and then follows only its own changes. Null: not taken yet.
+   */
+  const [way, setWay] = useState<Way | '' | null>(() => (remembered.loaded ? fromStore(remembered.way) : null))
+  /** A remembered scan way waits for "Start scan": no reader and no camera starts by itself. */
+  const [paused, setPaused] = useState(() => remembered.loaded && remembered.way === 'scan')
+  if (way === null && remembered.loaded) {
+    const taken = fromStore(remembered.way)
+    setWay(taken)
+    setPaused(taken === 'scan')
+  }
   /** #8372: the search a scanned code gave, which "Pick by hand" opens with. */
   const [scanned, setScanned] = useState<string | null>(null)
   const [pinnedPick, setPinnedPick] = useState<string | null>(null)
@@ -155,6 +165,7 @@ export function IdentifySpool({
   )
   const change = (next: Way | '') => {
     setWay(next)
+    setPaused(false)
     // The private `hand` way is stored as `pick`. A way change never names a spool.
     remembered.setWay(next === 'scan' ? 'scan' : next === 'hand' ? 'pick' : null)
     setScanned(null)
@@ -165,6 +176,7 @@ export function IdentifySpool({
     setPinnedPick(spool.id)
     // The ways start afresh; the caller's `onPick` replaces what they named.
     setWay('')
+    setPaused(false)
     setScanned(null)
     pinned?.onPick(spool)
   }
@@ -174,8 +186,12 @@ export function IdentifySpool({
         type="single"
         variant="outline"
         aria-label="How do you name the spool?"
-        value={way}
-        onValueChange={(next) => change(next as Way | '')}
+        value={way ?? ''}
+        onValueChange={(next) => {
+          // A press on the remembered scan way starts it.
+          if (next === '' && paused) setPaused(false)
+          else change(next as Way | '')
+        }}
         className="flex-wrap"
       >
         <ToggleGroupItem value="scan">
@@ -191,7 +207,12 @@ export function IdentifySpool({
           Remember my picker choice
         </Label>
       </div>
-      {way === 'scan' && (
+      {way === 'scan' && paused && (
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={() => setPaused(false)}>
+          Start scan
+        </Button>
+      )}
+      {way === 'scan' && !paused && (
         <SpoolScanWay
           onIdentified={named}
           onPickByHand={() => change('hand')}

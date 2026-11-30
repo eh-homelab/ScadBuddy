@@ -1342,4 +1342,62 @@ describe('IdentifySpool remembered way (#8704)', () => {
     expect(screen.getByRole('heading', { name: 'Suggested' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: /S-1\b/ })).toBeInTheDocument()
   })
+
+  it('shows no way before a slow read answers, and keeps a way clicked meanwhile', async () => {
+    const read = gate()
+    serveSettings({ style: 'list', way: 'scan', remember: true }, read.opened)
+    const { user } = show()
+    expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'false')
+    await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
+    read.open()
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'false')
+  })
+
+  describe('with a remembered scan way and two pickers', () => {
+    let stub: NdefStub
+    beforeEach(() => {
+      stub = installNdefStub()
+    })
+    afterEach(() => stub.restore())
+
+    it('starts no reader until Start scan, then only in that picker; a way change stays in its picker', async () => {
+      serveSettings({ style: 'list', way: 'scan', remember: true })
+      const camera = installCamera('x')
+      const getUserMedia = vi.spyOn(navigator.mediaDevices, 'getUserMedia')
+      const first = vi.fn()
+      const second = vi.fn()
+      const { user } = renderPage(
+        <>
+          <section aria-label="First">
+            <IdentifySpool onIdentified={first} />
+          </section>
+          <section aria-label="Second">
+            <IdentifySpool onIdentified={second} />
+          </section>
+        </>,
+      )
+      const one = within(screen.getByRole('region', { name: 'First' }))
+      const two = within(screen.getByRole('region', { name: 'Second' }))
+      await waitFor(() => expect(one.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true'))
+      await waitFor(() => expect(two.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true'))
+      expect(one.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
+      expect(two.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
+      expect(stub.scans).toBe(0)
+      expect(getUserMedia).not.toHaveBeenCalled()
+
+      await user.click(one.getByRole('button', { name: 'Start scan' }))
+      await waitFor(() => expect(stub.scans).toBe(1))
+      expect(one.queryByRole('button', { name: 'Start scan' })).toBeNull()
+      expect(two.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
+
+      await user.click(one.getByRole('radio', { name: 'Pick by hand' }))
+      expect(two.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true')
+      expect(two.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
+      expect(first).toHaveBeenLastCalledWith(null)
+      expect(second).not.toHaveBeenCalled()
+      camera.restore()
+    })
+  })
 })
