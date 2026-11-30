@@ -21,11 +21,16 @@ import { cn } from '@/lib/utils'
  * it, such a tag says it holds no code. `small` fits a compact search box.
  * `lead` (the paired phone's ways) goes first in the scanner, and with it the button shows on
  * every device; it gets the function that closes the scanner.
+ *
+ * #9041 — `photo` (the caller's "Attach a photo") goes after the device's own ways. With it the
+ * button also shows on every device, and the scanner's line for a browser with no camera reader
+ * points at the photo.
  */
 export function ScanButton({
   onRead,
   onTag,
   lead,
+  photo,
   large,
   small,
   children,
@@ -33,6 +38,7 @@ export function ScanButton({
   onRead: (text: string) => void
   onTag?: (reading: Reading) => void
   lead?: (close: () => void) => ReactNode
+  photo?: (close: () => void) => ReactNode
   large?: boolean
   small?: boolean
   children: ReactNode
@@ -41,7 +47,7 @@ export function ScanButton({
   const [nfc] = useState(() => nfcSupport() === 'ok')
   const [open, setOpen] = useState(false)
   // With nothing to read with, no button; the field keeps its place in the tree, so it never remounts.
-  const offered = Detector !== null || nfc || lead !== undefined
+  const offered = Detector !== null || nfc || lead !== undefined || photo !== undefined
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start gap-2">
@@ -64,6 +70,7 @@ export function ScanButton({
           Detector={Detector}
           nfc={nfc}
           lead={lead?.(() => setOpen(false))}
+          photo={photo?.(() => setOpen(false))}
           onRead={(text) => {
             setOpen(false)
             onRead(text)
@@ -86,6 +93,7 @@ function Scanner({
   Detector,
   nfc,
   lead,
+  photo,
   onRead,
   onTag,
   onClose,
@@ -93,6 +101,7 @@ function Scanner({
   Detector: BarcodeDetectorClass | null
   nfc: boolean
   lead?: ReactNode
+  photo?: ReactNode
   onRead: (text: string) => void
   onTag?: (reading: Reading) => void
   onClose: () => void
@@ -154,7 +163,7 @@ function Scanner({
       )}
       {!Detector && (
         <p className="text-muted-foreground">
-          {nfc ? 'This browser cannot read codes with the camera. Hold a tag to the phone, or type the code.' : 'This browser reads no codes or tags. Use the ScadBuddy app on a phone, or type the code.'}
+          {noReaderLine(nfc, photo != null)}
         </p>
       )}
       {cameraSaid && <p className="text-warn">{cameraSaid}</p>}
@@ -172,6 +181,13 @@ function Scanner({
           {nfcSaid}
         </p>
       )}
+      {photo}
     </div>
   )
+}
+
+/** The scanner's line where the browser has no camera reader: what is left to read with. */
+function noReaderLine(nfc: boolean, photo: boolean): string {
+  if (nfc) return photo ? 'This browser cannot read codes with the camera. Hold a tag to the phone, attach a photo of the label, or type the code.' : 'This browser cannot read codes with the camera. Hold a tag to the phone, or type the code.'
+  return photo ? 'This browser reads no codes or tags. Attach a photo of the label, or type the code.' : 'This browser reads no codes or tags. Use the ScadBuddy app on a phone, or type the code.'
 }
