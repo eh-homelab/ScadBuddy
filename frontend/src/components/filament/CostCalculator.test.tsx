@@ -122,7 +122,7 @@ describe('the cost calculator (#7152)', () => {
 })
 
 describe("the mock's cost per kg", () => {
-  it('rounds as the backend does (tests/filament/test_cost_calc.py)', () => {
+  it('rounds as the backend does (tools/go/core/internal/inventory/activities/purchasing_metrics_test.go)', () => {
     const url = (query: string) => new URL(`http://x/api/v1/filament/cost-per-kg?${query}`)
     expect(costPerKg(url('price=1&net_weight_g=3000'))).toMatchObject({ cost_per_kg: '0.3333' })
     expect(costPerKg(url('price=2&net_weight_g=3000'))).toMatchObject({ cost_per_kg: '0.6667' })

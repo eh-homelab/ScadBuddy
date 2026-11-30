@@ -97,7 +97,7 @@ Tray changes and print ends are recorded when a printer report is written
 A type's cost per kg can be worked out on its page (#7152, plan
 [`2026-11-23-catalog-cost-stats.md`](../superpowers/plans/2026-11-23-catalog-cost-stats.md)).
 The cost calculator sends a purchase's price, tax, shipping, spool count and net weight to
-`GET /filament/cost-per-kg` (`backend/scadbuddy/filament/cost_calc.py`). The server does the
+`GET /filament/cost-per-kg`, which forwards to Go's `/inventory/cost-per-unit` with `uom=g` (`tools/go/core/internal/inventory/store/purchasing_metrics.go` `CostPerUnit`). The server does the
 sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
 the result in the type's cost field, and Save writes it. The Metrics tab's "By material
 number" section reads `GET /filament/metrics/material-numbers`

@@ -285,10 +285,10 @@ export function materialNumbers(since: string, until: string): S['MaterialNumber
   }
 }
 
-/** `filament/cost_calc.py` `CostQuery`'s money: at least 0, at most eight whole digits and four places. */
+/** `filament/purchasing_models.py` `CostQuery`'s money: at least 0, at most eight whole digits and four places. */
 const MONEY = /^\d{1,8}(?:\.\d{1,4})?$/
 
-/** #7152 — `GET /filament/cost-per-kg`: `cost_calc.calculate` on decimal strings, never a float. */
+/** #7152 — `GET /filament/cost-per-kg`: Go's `CostPerUnit` with `uom=g` (`store/purchasing_metrics.go`) on decimal strings, never a float. */
 export function costPerKg(url: URL): S['CostCalculation'] | Response {
   const known = new Set(['price', 'tax', 'shipping', 'quantity', 'net_weight_g'])
   for (const name of url.searchParams.keys()) if (!known.has(name)) return problem(`${name}: Extra inputs are not permitted`)
