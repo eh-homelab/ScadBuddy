@@ -444,6 +444,9 @@ function RotationRow({ rotation, handles }: { rotation: FleetRotation; handles: 
 
 type Fleet = ReturnType<typeof useFleet>
 
+/** What one read did: gave the page its data, failed, or was replaced by a newer read. */
+type ReadOutcome = 'read' | 'failed' | 'superseded'
+
 /**
  * The page's reads. A failed read keeps what is on screen. Sessions page by `limit` (the
  * route has no cursor); rotations by `after`, and a refresh lays the first page over the
@@ -465,43 +468,48 @@ function useFleet() {
   const sessionsSeq = useRef(0)
   const rotationsSeq = useRef(0)
 
-  const loadSessions = useCallback(async (want: number) => {
+  const loadSessions = useCallback(async (want: number): Promise<ReadOutcome> => {
     const mine = ++sessionsSeq.current
     try {
       const page = await readSessions(want)
-      if (mine !== sessionsSeq.current) return
+      if (mine !== sessionsSeq.current) return 'superseded'
       limitRef.current = want
       setLimit(want)
       setSessions(page)
       setSessionsError(undefined)
       setAbsent(false)
+      return 'read'
     } catch (cause) {
-      if (mine !== sessionsSeq.current) return
+      if (mine !== sessionsSeq.current) return 'superseded'
       if (cause instanceof FleetAbsentError) setAbsent(true)
       else setSessionsError(cause instanceof Error ? cause : new Error(String(cause)))
+      return 'failed'
     }
   }, [])
 
-  const loadRotations = useCallback(async () => {
+  const loadRotations = useCallback(async (): Promise<ReadOutcome> => {
     const mine = ++rotationsSeq.current
     try {
       const first = await readRotations({ limit: ROTATIONS_PAGE })
-      if (mine !== rotationsSeq.current) return
+      if (mine !== rotationsSeq.current) return 'superseded'
       setRotations((shown) =>
         shown && shown.rotations.length > first.rotations.length ? { rotations: mergeRotations(shown.rotations, first.rotations), more: shown.more } : first,
       )
       setRotationsError(undefined)
       setRotationsAbsent(false)
+      return 'read'
     } catch (cause) {
-      if (mine !== rotationsSeq.current) return
+      if (mine !== rotationsSeq.current) return 'superseded'
       if (cause instanceof FleetAbsentError) setRotationsAbsent(true)
       else setRotationsError(cause instanceof Error ? cause : new Error(String(cause)))
+      return 'failed'
     }
   }, [])
 
   const refresh = useCallback(async () => {
-    await Promise.all([loadSessions(limitRef.current), loadRotations()])
-    setReadAt(Date.now())
+    const outcomes = await Promise.all([loadSessions(limitRef.current), loadRotations()])
+    // The read time names a read that gave the page its data, never one that failed.
+    if (outcomes.includes('read')) setReadAt(Date.now())
   }, [loadSessions, loadRotations])
 
   useEffect(() => {
@@ -519,9 +527,16 @@ function useFleet() {
 
   const moreSessions = useCallback(() => {
     setSessionsBusy(true)
-    const want = Math.min(limitRef.current + SESSIONS_PAGE, FLEET_MAX_PAGE)
+    const before = limitRef.current
+    const want = Math.min(before + SESSIONS_PAGE, FLEET_MAX_PAGE)
     limitRef.current = want
-    void loadSessions(want).finally(() => setSessionsBusy(false))
+    void loadSessions(want)
+      .then((outcome) => {
+        // A failed read puts the limit back, so the poll and the next click agree with `limit`.
+        // A newer request that changed the limit keeps its own.
+        if (outcome === 'failed' && limitRef.current === want) limitRef.current = before
+      })
+      .finally(() => setSessionsBusy(false))
   }, [loadSessions])
 
   const olderRotations = useCallback(() => {
