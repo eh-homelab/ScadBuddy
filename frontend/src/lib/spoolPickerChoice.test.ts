@@ -395,7 +395,7 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
     await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'palette', way: 'scan', remember: true } }]))
   })
 
-  it('sends the delete once a hung PUT ahead of it times out, and a later change after the delete', async () => {
+  it('sends the delete after a hung PUT ahead of it times out, sends it once more, then sends a later change', async () => {
     const limits = manualLimits()
     const hung = gate()
     const sent: unknown[] = []
@@ -414,7 +414,7 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
     await waitFor(() => expect(sent).toHaveLength(1))
     let forgot!: Promise<void>
     act(() => {
-      forgot = forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null }))
+      forgot = forgetSpoolPickerChoice((signal) => api.putSettings({ spool_picker: null }, signal))
     })
     act(() => result.current.setStyle('palette'))
     // The PUT ahead hangs, so neither the delete nor the later PUT is sent.
@@ -424,8 +424,10 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
     expect(limits[1]?.controller.signal.aborted).toBe(true)
     await act(() => forgot)
     await idle()
+    // The server may still store the aborted PUT, so the delete goes out twice.
     expect(sent).toEqual([
       { style: 'tiles', way: null, remember: true },
+      null,
       null,
       { style: 'palette', way: null, remember: true },
     ])
@@ -492,11 +494,49 @@ describe('one queue for the read, the saves and the forget (#9051)', () => {
     act(() => result.current.setStyle('palette'))
     await act(() => forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null })))
     await idle()
-    // One for the read and one for the save; the forget's delete is the caller's request.
+    // One each for the read, the save and the forget's delete.
     expect(limits.map((entry) => [entry.cleared, entry.controller.signal.aborted])).toEqual([
       [true, false],
       [true, false],
+      [true, false],
     ])
+  })
+
+  it('marks the choice loaded after a forget made before any read, so a later picker gets its way', async () => {
+    const puts = serve({ style: 'tiles', way: 'scan', remember: true })
+    await act(() => forgetSpoolPickerChoice(async () => undefined))
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    expect(result.current).toMatchObject({ loaded: true, style: 'list', way: null, remember: true })
+    await idle()
+    expect(puts).toEqual([])
+  })
+
+  it('fails a forget whose delete times out, changes nothing, and saves a later change', async () => {
+    const limits = manualLimits()
+    const hung = gate()
+    const sent: unknown[] = []
+    server.use(
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: { style: 'tiles', way: 'scan', remember: true } })),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as { spool_picker: unknown }
+        sent.push(body.spool_picker)
+        if (body.spool_picker === null) await hung.opened
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.style).toBe('tiles'))
+    const forgot = forgetSpoolPickerChoice((signal) => api.putSettings({ spool_picker: null }, signal))
+    await waitFor(() => expect(sent).toEqual([null]))
+    // limits[0] is the read's; limits[1] is the delete's.
+    act(() => limits[1]?.controller.abort())
+    await act(() => expect(forgot).rejects.toBeDefined())
+    expect(limits[1]?.cleared).toBe(true)
+    expect(result.current).toMatchObject({ style: 'tiles', way: 'scan', remember: true })
+    act(() => result.current.setStyle('palette'))
+    await idle()
+    expect(sent).toEqual([null, { style: 'palette', way: 'scan', remember: true }])
+    hung.open()
   })
 })
 

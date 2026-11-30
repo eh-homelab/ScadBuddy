@@ -3658,7 +3658,7 @@ export const api = {
   /** #322 — what the print dialog remembers. Each entry is forgotten by its own route. */
   getRemembered: () => request<RememberedChoices>('/settings/remembered'),
 
-  forgetAllRemembered: () => request<RememberedChoices>('/settings/remembered', { method: 'DELETE' }),
+  forgetAllRemembered: (signal?: AbortSignal) => request<RememberedChoices>('/settings/remembered', { method: 'DELETE', signal }),
 
   /** #599 — forgets the printer and nozzle one Bambuddy project last printed on. */
   forgetRememberedProject: (projectId: number | string) =>

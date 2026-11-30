@@ -36,7 +36,7 @@ type Row = {
   /** Where the subject is opened: a library file's place in the Library (#2349). */
   href?: string
   value: string
-  forget: () => Promise<unknown>
+  forget: (signal?: AbortSignal) => Promise<unknown>
 }
 
 function describeChoices(choices: ModelPrintChoices, printerName: (id: number | string) => string): string {
@@ -233,13 +233,13 @@ export function RememberedChoicesPanel({
     // #8704: the shared spool picker's style and way, kept in the settings row.
     const picker = remembered.spool_picker
     if (picker) {
-      const style = PICKER_STYLE_LABELS[picker.style]
+      const style = PICKER_STYLE_LABELS[picker.style] ?? picker.style
       rows.push({
         key: 'spool-picker',
         kind: 'Spool picker',
         subject: 'Every spool picker',
         value: picker.remember === false ? 'Not remembered' : picker.way ? `${style}, ${spoolPickerWayLabel(picker.way)}` : style,
-        forget: () => api.putSettings({ spool_picker: null }),
+        forget: (signal) => api.putSettings({ spool_picker: null }, signal),
       })
     }
     if (!isEmptyOptions(remembered.print_options)) {
@@ -271,11 +271,11 @@ export function RememberedChoicesPanel({
     }
   }
 
-  async function run(key: string, action: () => Promise<unknown>) {
+  async function run(key: string, action: (signal?: AbortSignal) => Promise<unknown>) {
     setBusy(key)
     setError(null)
     try {
-      // #8704: the delete goes in the pickers' queue, after their saves, and the pickers then go back to their defaults.
+      // #8704: the delete goes in the pickers' queue, after their saves, under their time limit; the pickers then go back to their defaults.
       await (key === 'spool-picker' || key === 'all' ? forgetSpoolPickerChoice(action) : action())
       state.refresh()
     } catch (cause) {
@@ -370,7 +370,7 @@ export function RememberedChoicesPanel({
               <AlertDialogCancel>Keep them</AlertDialogCancel>
               <AlertDialogAction
                 variant="destructive"
-                onClick={() => void run('all', () => api.forgetAllRemembered())}
+                onClick={() => void run('all', (signal) => api.forgetAllRemembered(signal))}
                 {...USER_ONLY}
               >
                 Yes, forget all

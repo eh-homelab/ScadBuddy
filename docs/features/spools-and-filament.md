@@ -475,9 +475,13 @@ devices.
 
 The store sends its read, its saves and a forget's delete in one queue, one at a time, in the
 order they were asked for. A change shows at once. A save sends the choice as it is when the
-save's turn comes, so several changes made while a save waits go out in that one save. Each GET
-and PUT the store sends has a time limit (`REQUEST_MS`). A request that passes it fails, and the
-queue goes on.
+save's turn comes, so several changes made while a save waits go out in that one save. Each GET,
+PUT and delete in the queue has a time limit (`REQUEST_MS`). A request that passes it fails, and
+the queue goes on.
+
+The browser stops waiting for a PUT at its time limit, but the server can still store that PUT
+later. A forget after such a PUT sends its delete once more after the first delete succeeds.
+That makes the time in which the old row can come back short, but it does not remove it.
 
 - A failed read leaves the picker on List. The saves send nothing until a later read succeeds:
   the next change, or the next picker to mount, reads again. When that read succeeds, the
@@ -485,7 +489,8 @@ queue goes on.
 - A forget in Settings (`forgetSpoolPickerChoice`) runs its delete after the read and saves asked
   for before it. When the delete succeeds, each field not changed since the forget goes back to
   its default, and a change made after the forget stays and is saved after the delete. A failed
-  delete changes nothing.
+  or timed-out delete changes nothing, and Settings shows the error. A forget made before any
+  read also counts as the read: the pickers that open later start on the defaults.
 - A failed write keeps the choice on this screen. No failure shows a message.
 
 - Each picker takes the remembered way once, when it opens or when the first read answers.
