@@ -22,8 +22,7 @@ export interface PrinterAms {
 /**
  * #8948 — one printer's AMS, from its stored LAN report (`GET /printers/{id}/ams`). It reads on
  * mount, on a `printer.report` or `printer.changed` of this printer (no sooner than
- * `NOW_SIGNAL_MS` after the last read, as `usePrintersNow` does), on a `resync`, when the tab
- * shows again, and every `NOW_POLL_MS` while shown. Reads are numbered. An answer is dropped when
+ * `NOW_SIGNAL_MS` after the last read, as `usePrintersNow` does), when the tab shows again, and every `NOW_POLL_MS` while shown. Reads are numbered. An answer is dropped when
  * its read is older than the last write or older than the last read that landed, so an older
  * answer never replaces a write's view, and a slow read still lands when no newer one has.
  * It answers `loading` while its state belongs to another printer.
@@ -40,12 +39,14 @@ export function usePrinterAms(printerId: string): PrinterAms {
   const readNow = useRef<() => void>(() => undefined)
   const signalled = useRef<() => void>(() => undefined)
 
-  // A `resync` (the subscription confirmed, or the socket back) counts as news, and waits out
-  // the throttle like a report. Another kind, or another printer's event, is no news here.
+  // A `resync` (the subscription confirmed, or the socket back) is no news here: the poll and
+  // the visibility read cover what a dropped socket missed. Another kind, or another printer's
+  // event, is no news either.
   useSubscription('printers', (signal) => {
     if (
-      signal === 'resync' ||
-      ((signal.kind === 'printer.report' || signal.kind === 'printer.changed') && signal.data.printer_id === printerId)
+      signal !== 'resync' &&
+      (signal.kind === 'printer.report' || signal.kind === 'printer.changed') &&
+      signal.data.printer_id === printerId
     ) {
       signalled.current()
     }

@@ -5,6 +5,7 @@ import { api } from '../../api/client'
 import { emitRealtime } from '../../mocks/realtime'
 import { H2C, amsFor, setMockAms } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked } from '../../mocks/features/printers'
+import { getRealtime } from '../../lib/realtime'
 import { server } from '../../mocks/server'
 import { NOW_SIGNAL_MS } from '../prints/NowPrinting'
 import { usePrinterAms } from './usePrinterAms'
@@ -40,45 +41,55 @@ describe('usePrinterAms (#8948)', () => {
 
   it('reads again on a report of its own printer only, no sooner than the throttle', async () => {
     setLanLinked(H2C)
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    let reads = 0
-    server.events.on('request:start', ({ request }) => {
-      if (new URL(request.url).pathname === AMS_PATH(H2C)) reads += 1
-    })
+    // A read calls the client at once, whatever the faked clock does to the request.
+    const reading = vi.spyOn(api, 'printerAms')
+    const reads = () => reading.mock.calls.length
     const { result } = renderHook(() => usePrinterAms(H2C))
+    // The socket needs real time: wait for the first read and the subscription's confirmation.
+    // The probe joins after the hook, so it hears an event after the hook has.
+    let confirmed = false
+    let heard: (() => void) | undefined
+    const unsubscribe = getRealtime().subscribe('printers', (signal) => {
+      if (signal === 'resync') confirmed = true
+      else heard?.()
+    })
+    /** Pushes an event and waits, in real time, until the socket has delivered it. */
+    const emit = async (kind: string, printer: string) => {
+      const delivered = new Promise<void>((resolve) => (heard = resolve))
+      emitRealtime(kind, ['printers'], { printer_id: printer })
+      await delivered
+    }
     await waitFor(() => expect(result.current.read.state).toBe('ready'))
-    // Subscribed: a report of this printer reads, after the throttle from the first read.
-    await waitFor(async () => {
-      emitRealtime('printer.report', ['printers'], { printer_id: H2C })
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(NOW_SIGNAL_MS)
+    await waitFor(() => expect(confirmed).toBe(true))
+    expect(reads()).toBe(1)
+
+    // From here the clock is faked and stands still.
+    vi.useFakeTimers()
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
       })
-      expect(reads).toBeGreaterThan(1)
-    })
-    // Let the subscription's own `resync` read pass.
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(NOW_SIGNAL_MS * 2)
-    })
+    /** Lets the faked clock's pending promises run, with no time passing. */
+    const settle = async () => {
+      for (let i = 0; i < 20; i++) await advance(0)
+    }
 
-    act(() => emitRealtime('printer.report', ['printers'], { printer_id: GARAGE }))
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(NOW_SIGNAL_MS * 2)
-    })
-    const before = reads
+    // Another printer's report is no news.
+    await emit('printer.report', GARAGE)
+    await advance(NOW_SIGNAL_MS)
+    expect(reads()).toBe(1)
 
-    // A read has just started: a report waits out the throttle. The fake clock also follows
-    // real time, so the checks keep a margin of half the throttle.
+    // The first read started NOW_SIGNAL_MS ago: wait the throttle out from a fresh read.
     act(() => result.current.refresh())
-    await waitFor(() => expect(reads).toBe(before + 1))
-    act(() => emitRealtime('printer.changed', ['printers'], { printer_id: H2C }))
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(NOW_SIGNAL_MS / 2)
-    })
-    expect(reads).toBe(before + 1)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(NOW_SIGNAL_MS)
-    })
-    await waitFor(() => expect(reads).toBe(before + 2))
+    await settle()
+    expect(reads()).toBe(2)
+    await emit('printer.changed', H2C)
+    await advance(NOW_SIGNAL_MS - 1)
+    expect(reads()).toBe(2)
+    await advance(1)
+    expect(reads()).toBe(3)
+    unsubscribe()
+    reading.mockRestore()
   })
 
   it('a read that started before a write answered does not land', async () => {
