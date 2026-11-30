@@ -206,7 +206,7 @@ describe('purchasing tools', () => {
 describe('purchasing tool behaviour', () => {
   it('reads one supplier, with its page', async () => {
     server.use(http.get(`${INV}/suppliers/${SUPPLIER}`, () => HttpResponse.json({ id: SUPPLIER })))
-    expect(firstText(await run(tool('supplier_list'), { supplier_id: SUPPLIER }, ctx()))).toEqual({ id: SUPPLIER, ui_path: `/filament/suppliers/${SUPPLIER}` })
+    expect(firstText(await run(tool('supplier_list'), { supplier_id: SUPPLIER }, ctx()))).toEqual({ id: SUPPLIER, ui_path: `/inventory/suppliers/${SUPPLIER}` })
   })
 
   it('adds a supplier with its fields and edits one with archived; refuses archived without an id', async () => {
@@ -269,7 +269,7 @@ describe('purchasing tool behaviour', () => {
     )
     const line = { description: 'M3 nut', quantity: 2, unit_price: '4.00', kind: 'stock', item_id: ITEM, pack_size: '50' }
     const made = await run(tool('invoice_upsert'), { fields: { supplier_id: SUPPLIER, total: '8.00' }, lines: [line] }, ctx())
-    expect(firstText(made)).toEqual({ id: INVOICE, ui_path: `/filament/invoices/${INVOICE}` })
+    expect(firstText(made)).toEqual({ id: INVOICE, ui_path: `/inventory/invoices/${INVOICE}` })
     await run(tool('invoice_upsert'), { invoice_id: INVOICE, fields: { shipping: '5.00' }, lines: [line] }, ctx())
     expect(seen).toEqual([
       ['POST', { supplier_id: SUPPLIER, total: '8.00', lines: [line] }],
@@ -322,7 +322,7 @@ describe('purchasing tool behaviour', () => {
     )
     await run(tool('shopping_list'), { status: 'pending' }, ctx())
     expect(status).toBe('pending')
-    expect(firstText(await run(tool('shopping_add'), { item_id: ITEM, quantity_packs: 2 }, ctx()))).toEqual({ id: SHOP, ui_path: '/filament/shopping-list' })
+    expect(firstText(await run(tool('shopping_add'), { item_id: ITEM, quantity_packs: 2 }, ctx()))).toEqual({ id: SHOP, ui_path: '/inventory/shopping-list' })
     await run(tool('shopping_update'), { shopping_id: SHOP, status: 'purchased', note: null }, ctx())
     expect(bodies).toEqual([{ item_id: ITEM, quantity_packs: 2 }, { status: 'purchased', note: null }])
   })
