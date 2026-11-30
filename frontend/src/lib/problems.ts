@@ -86,6 +86,8 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_currency: "The invoice is not in the shop's currency. Change the shop's currency or the invoice's currency.",
   invoice_not_reconciled: 'The total is not the lines plus shipping. Correct the amounts before you confirm.',
   invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
+  spool_refused: 'A spool on this invoice cannot be written. Check the spool and its type, then try again.',
+  spool_type_refused: 'A new spool type on this invoice cannot be made. Check its code and names, then try again.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',

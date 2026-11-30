@@ -12,13 +12,15 @@
 -- `capture.py`, `bambuddy_pull.py`, `csv_import.py`) and may not write a stock table, so
 -- triggers keep the back-fill's rules in the writer's transaction (R-K3-11, #9006). A new
 -- spool type gets its item with the properties `rgba` and `diameter_mm` (R-K3-12), and a
--- change of its code, colour name, brand, archive, colour or diameter goes to the item. A
--- writer that sets `item_id` or `unit_id` itself (Go's `filament.receive`) gets no second
--- item or unit. A spool gets its unit when it is made with a type or first gets one; a
--- type change moves the unit and its moves to the new item; a spool whose type is cleared,
--- or that is deleted, loses its unit. A spool type's `item_id` is never null, and a spool
--- has a `unit_id` exactly when it has a type. K4 moves the spool writers to Go and drops
--- these triggers.
+-- change of its code, colour name, brand, archive, colour or diameter goes to the item, as
+-- does a rename of its brand. A writer that sets `item_id` or `unit_id` itself (Go's
+-- `filament.receive`) gets no second item or unit. A spool gets its unit when it is made
+-- with a type or first gets one; a type change moves the unit and its moves to the new
+-- item; an archive retires the unit and a restore puts it back in stock; a cost, label
+-- weight or type change re-costs a unit that no invoice line bought; a spool whose type is
+-- cleared, or that is deleted, loses its unit. A spool type's `item_id` is never null, and
+-- a spool has a `unit_id` exactly when it has a type. K4 moves the spool writers to Go and
+-- drops these triggers.
 
 -- No purchasing, spool or stock write may commit while the rows move. A pod of the
 -- previous build waits here.
@@ -107,13 +109,16 @@ LANGUAGE sql IMMUTABLE AS $$
 $$;
 
 -- The item's name: the display cut to 180 characters, with ` (T-<number>)` after it when
--- the type is unarchived and another unarchived filament item has that name.
+-- the type is unarchived and another unarchived filament item has that name. The type's own
+-- item is `item_id`; a type whose item is not made yet (the back-fill, an insert) gets the
+-- type's id.
 CREATE FUNCTION filament_type_item_name(t filament_spool_types) RETURNS text
 LANGUAGE sql STABLE AS $$
     SELECT CASE
         WHEN t.archived_at IS NULL AND EXISTS (
             SELECT 1 FROM items i
-            WHERE i.kind_id = 'filament' AND i.archived_at IS NULL AND i.id <> t.id
+            WHERE i.kind_id = 'filament' AND i.archived_at IS NULL
+                AND i.id <> coalesce(t.item_id, t.id)
                 AND lower(i.name) = lower(left(filament_type_item_display(t), 180))
         ) THEN left(filament_type_item_display(t), 180) || ' (T-' || t.number || ')'
         ELSE left(filament_type_item_display(t), 180)
@@ -195,19 +200,25 @@ FROM inventory_k3_types WHERE name <> display;
 -- `filament_spools_unit` (below) uses the same function.
 ALTER TABLE filament_spools ADD COLUMN unit_id uuid UNIQUE REFERENCES stock_units (id);
 
+-- A typed spool's cost by the label weight rule: its `cost_per_kg` for its label grams
+-- (the type's when the spool has none), in the shop's minor units. Null with no
+-- `cost_per_kg` or no type.
+CREATE FUNCTION filament_spool_rule_cost(s filament_spools) RETURNS numeric
+LANGUAGE sql STABLE AS $$
+    SELECT round(s.cost_per_kg * coalesce(s.label_weight_g, t.label_weight_g) / 1000
+        * inventory_shop_minor_units(), 6)
+    FROM filament_spool_types t WHERE t.id = s.type_id
+$$;
+
 -- Make a typed spool's unit and its receive move, as `actor`. It returns the unit's id.
 CREATE FUNCTION filament_spool_make_unit(s filament_spools, actor jsonb) RETURNS uuid
 LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     item uuid;
-    cost numeric;
+    cost numeric := filament_spool_rule_cost(s);
     unit uuid := gen_random_uuid();
 BEGIN
-    SELECT t.item_id,
-        round(s.cost_per_kg * coalesce(s.label_weight_g, t.label_weight_g) / 1000
-            * inventory_shop_minor_units(), 6)
-    INTO STRICT item, cost
-    FROM filament_spool_types t WHERE t.id = s.type_id;
+    SELECT t.item_id INTO STRICT item FROM filament_spool_types t WHERE t.id = s.type_id;
     INSERT INTO stock_units (id, item_id, status, cost_minor, cost_unknown, origin,
         invoice_line_id, retired_at, received_at, created_by)
     VALUES (unit, item,
@@ -405,7 +416,9 @@ ALTER TABLE items ADD COLUMN shopping_auto_add boolean NOT NULL DEFAULT false;
 -- 9. The old names, for one release, so a pod of the previous build keeps working during
 -- the roll (R-K3-2). The supplier, invoice and shopping views are automatically
 -- updatable. The shopping view's `type_id` is the item's id, which is its type's id
--- (step 2). The line, product and price views are read only: a write to them fails (the
+-- (step 2). An old pod reads it as a spool type's id, so the view holds the free text rows
+-- and the rows of a spool type's item only; an old pod's list and clear never see another
+-- kind's row. The line, product and price views are read only: a write to them fails (the
 -- K1 rollout note, #8439).
 CREATE VIEW filament_suppliers AS SELECT * FROM suppliers;
 CREATE VIEW filament_invoices AS SELECT * FROM invoices;
@@ -413,7 +426,9 @@ CREATE VIEW filament_shopping_items AS
 SELECT id, item_id AS type_id, material, subtype, brand, colour_name,
     quantity_packs AS quantity_spools, note, status, purchased_at, created_at, updated_at,
     empty_spool_id
-FROM shopping_items;
+FROM shopping_items s
+WHERE s.item_id IS NULL
+    OR EXISTS (SELECT 1 FROM filament_spool_types t WHERE t.item_id = s.item_id);
 
 CREATE VIEW filament_invoice_lines AS
 SELECT l.id, l.invoice_id, l.position, l.description, l.sku, l.quantity, l.unit_price,
@@ -448,7 +463,7 @@ COMMENT ON VIEW filament_suppliers IS
 COMMENT ON VIEW filament_invoices IS
     'Inventory K3 (#9006, R-K3-2): the old name of invoices. Drop after K3''s release (#9011).';
 COMMENT ON VIEW filament_shopping_items IS
-    'Inventory K3 (#9006, R-K3-2): the old shape of shopping_items. Drop after K3''s release (#9011).';
+    'Inventory K3 (#9006, R-K3-2): the old shape of shopping_items, its free text and spool type rows. Drop after K3''s release (#9011).';
 COMMENT ON VIEW filament_invoice_lines IS
     'Inventory K3 (#9006, R-K3-2): the old columns of invoice_lines, read only. Drop after K3''s release (#9011).';
 COMMENT ON VIEW filament_supplier_products IS
@@ -504,21 +519,38 @@ WHEN (OLD.code IS DISTINCT FROM NEW.code OR OLD.colour_name IS DISTINCT FROM NEW
     OR OLD.rgba IS DISTINCT FROM NEW.rgba OR OLD.diameter_mm IS DISTINCT FROM NEW.diameter_mm)
 EXECUTE FUNCTION filament_spool_types_item();
 
+-- A brand's rename goes to the manufacturer of each of its types' items.
+CREATE FUNCTION filament_brands_item_manufacturer() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE items i SET manufacturer = NEW.name, updated_at = now()
+    FROM filament_spool_types t
+    WHERE t.brand_id = NEW.id AND i.id = t.item_id;
+    RETURN NULL;
+END
+$$;
+CREATE TRIGGER filament_brands_item_manufacturer
+AFTER UPDATE OF name ON filament_brands
+FOR EACH ROW WHEN (OLD.name IS DISTINCT FROM NEW.name)
+EXECUTE FUNCTION filament_brands_item_manufacturer();
+
 -- Refuse to drop a spool's unit that holds more than its receive move, or (`keep_bought`)
--- that an invoice line bought. A dropped unit leaves the lines that adopt it.
+-- that an invoice line bought. A dropped unit leaves the lines that adopt it. A refusal
+-- raises SQLSTATE `SB409` (class `SB`, ScadBuddy's own): `filament/spools.py` turns it into
+-- `SpoolUnitLockedError`, and the spool routes answer that as a 409 `spool_unit_locked`.
 CREATE FUNCTION filament_spool_unit_droppable(spool uuid, unit uuid, keep_bought boolean)
 RETURNS void
 LANGUAGE plpgsql AS $$
 BEGIN
     IF EXISTS (SELECT 1 FROM stock_moves WHERE unit_id = unit AND kind <> 'receive') THEN
         RAISE EXCEPTION 'spool % has stock moves besides its receive, so it keeps its unit', spool
-            USING ERRCODE = 'P0001';
+            USING ERRCODE = 'SB409';
     END IF;
     IF keep_bought AND EXISTS (
         SELECT 1 FROM stock_units WHERE id = unit AND invoice_line_id IS NOT NULL
     ) THEN
         RAISE EXCEPTION 'spool % was bought on an invoice line, so its type cannot be cleared',
-            spool USING ERRCODE = 'P0001';
+            spool USING ERRCODE = 'SB409';
     END IF;
 END
 $$;
@@ -580,6 +612,40 @@ CREATE TRIGGER filament_spools_unit_archive
 BEFORE UPDATE OF archived_at ON filament_spools
 FOR EACH ROW WHEN (OLD.archived_at IS DISTINCT FROM NEW.archived_at AND NEW.unit_id IS NOT NULL)
 EXECUTE FUNCTION filament_spools_unit_archive();
+
+-- A spool's `cost_per_kg`, `label_weight_g` or type change re-costs its unit and the unit's
+-- receive move by the label weight rule (`filament_spool_rule_cost`), when the unit has no
+-- invoice line and its cost is unknown or is the rule's cost before the change. A unit
+-- bought on an invoice line keeps the price paid, and a cost another writer set stays.
+-- The trigger's name sorts after `filament_spools_unit_update`, so a type change has moved
+-- the unit to its new item first.
+CREATE FUNCTION filament_spools_unit_cost() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    before numeric := filament_spool_rule_cost(OLD);
+    cost numeric := filament_spool_rule_cost(NEW);
+BEGIN
+    UPDATE stock_units
+    SET cost_minor = coalesce(cost, 0), cost_unknown = cost IS NULL
+    WHERE id = NEW.unit_id AND invoice_line_id IS NULL
+        AND (cost_unknown OR cost_minor = before);
+    IF FOUND THEN
+        UPDATE stock_moves
+        SET unit_cost_minor = coalesce(cost, 0), amount_minor = round(qty * coalesce(cost, 0), 6),
+            cost_unknown = cost IS NULL
+        WHERE unit_id = NEW.unit_id AND kind = 'receive';
+    END IF;
+    RETURN NEW;
+END
+$$;
+CREATE TRIGGER filament_spools_unit_update_cost
+BEFORE UPDATE OF cost_per_kg, label_weight_g, type_id ON filament_spools
+FOR EACH ROW
+WHEN ((OLD.cost_per_kg IS DISTINCT FROM NEW.cost_per_kg
+        OR OLD.label_weight_g IS DISTINCT FROM NEW.label_weight_g
+        OR OLD.type_id IS DISTINCT FROM NEW.type_id)
+    AND NEW.unit_id IS NOT NULL AND OLD.unit_id = NEW.unit_id)
+EXECUTE FUNCTION filament_spools_unit_cost();
 
 -- Drop the unit of a spool whose type was cleared, or that was deleted. A deleted spool's
 -- unit goes even when an invoice line bought it: the line keeps its own record.

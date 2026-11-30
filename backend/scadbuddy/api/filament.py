@@ -200,6 +200,7 @@ from scadbuddy.filament.spools import (
     SpoolInUseError,
     SpoolTrayPlaceError,
     SpoolTypelessError,
+    SpoolUnitLockedError,
     TagKeysClashError,
     TagUnnamedError,
 )
@@ -382,6 +383,10 @@ def _refused(exc: ValueError) -> ApiError:
         return ApiError(
             status.HTTP_409_CONFLICT, str(exc), code="box_full", occupant_id=str(exc.occupant)
         )
+    if isinstance(exc, SpoolUnitLockedError) or (
+        isinstance(exc, SpoolBulkRefusedError) and isinstance(exc.cause, SpoolUnitLockedError)
+    ):
+        return ApiError(status.HTTP_409_CONFLICT, str(exc), code="spool_unit_locked")
     if isinstance(exc, BoxHasManyError):
         return ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc), code="box_has_many")
     if isinstance(exc, homes.NotItsHomeError):
@@ -1234,6 +1239,7 @@ _SPOOL_REFUSED = (
     SpoolTypelessError,
     SpoolInUseError,
     SpoolBambuddyLinkedError,
+    SpoolUnitLockedError,
     TagUnnamedError,
     TagKeysClashError,
     TypeRowsDuplicateError,
@@ -1617,7 +1623,9 @@ async def get_spool(filament: FilamentDep, spool_id: UUID) -> m.SpoolDetail:
         "spool, 422 for a bad field, a patch that leaves neither `type_id` nor "
         "`material_id`, or an effective minimum temperature above its maximum. A restore "
         "(`archived: false`) of a spool whose place is a dry box that another spool holds "
-        "is a 409 with `code` `box_full` and `occupant_id`; nothing is written (#7167)."
+        "is a 409 with `code` `box_full` and `occupant_id`; nothing is written (#7167). "
+        "Clearing the type of a spool whose stock unit an invoice line bought, or that holds "
+        "stock moves besides its receive, is a 409 with `code` `spool_unit_locked`."
     ),
 )
 async def patch_spool(
@@ -1650,7 +1658,8 @@ async def patch_spool(
         "Bambuddy: its ledger and tag bindings go with it. 404 for no such spool, 409 when "
         "its ledger holds a print, Bambuddy links it, or the sync's create of it in "
         "Bambuddy is open (failed or unanswered ones included; the next pull would make "
-        "it again); archive it instead."
+        "it again); archive it instead. 409 with `code` `spool_unit_locked` when its stock "
+        "unit holds moves besides its receive."
     ),
 )
 async def delete_spool(filament: FilamentDep, spool_id: UUID) -> Response:
@@ -2141,7 +2150,8 @@ async def reset_consumed(
         "field, a patch that sets nothing "
         "or sets `archived` (use `bulk-archive` or `bulk-restore`), a row it names that "
         "does not exist, a spool left with neither type nor material, or an effective "
-        "minimum temperature above its maximum."
+        "minimum temperature above its maximum. A spool whose stock unit refuses a cleared "
+        "type is a 409 with `code` `spool_unit_locked`, naming its number."
     ),
 )
 async def bulk_update_spools(

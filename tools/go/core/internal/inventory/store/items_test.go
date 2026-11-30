@@ -572,7 +572,7 @@ func (r *recorder) take() []string {
 }
 
 // tagged is a kind under hardware whose schema requires material, of a test special type
-// (a stand-in for filament_spool, whose items stay refused until K3) that requires
+// (a stand-in for filament_spool) that requires
 // diameter_mm. Its stores resolve through rec.
 func tagged(t *testing.T, pool *pgxpool.Pool) (*Kinds, *Items, *recorder) {
 	t.Helper()
