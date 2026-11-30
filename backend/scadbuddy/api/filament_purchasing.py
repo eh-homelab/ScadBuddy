@@ -805,7 +805,7 @@ async def amend_invoice(
     body: pm.InvoiceAmend,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    sent = body.model_dump(mode="json", exclude_unset=True)
+    sent = body.model_dump(mode="json", exclude_none=True)
     sent["lines"] = [proj.line_input(line) for line in body.lines]
     done = await confirm_with_go(
         state, inventory, caller, invoice_id, idempotency_key, name="InvoiceAmend", body=sent

@@ -43,7 +43,9 @@ func lineNotFound(id string) error {
 	return &Refused{Status: 404, Code: "invoice_line_not_found", Detail: fmt.Sprintf("no invoice line %s", id)}
 }
 
-// lineHead is a line's kind and its invoice's status and currency, FOR UPDATE of the line.
+// lineHead is a line's kind and its invoice's status and currency, FOR NO KEY UPDATE of the line: it
+// serialises two link writes on one line but not a purchase record, whose foreign key to the line
+// takes FOR KEY SHARE (orders/lifecycle.py set_purchase).
 type lineHead struct {
 	kind, status, currency string
 }
@@ -54,7 +56,7 @@ func lockLine(ctx context.Context, tx pgx.Tx, lineID string) (lineHead, error) {
 		return h, lineNotFound(lineID)
 	}
 	err := tx.QueryRow(ctx, `SELECT l.kind, i.status, i.currency FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id
-		WHERE l.id = $1::uuid FOR UPDATE OF l`, lineID).Scan(&h.kind, &h.status, &h.currency)
+		WHERE l.id = $1::uuid FOR NO KEY UPDATE OF l`, lineID).Scan(&h.kind, &h.status, &h.currency)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return h, lineNotFound(lineID)
 	}
@@ -119,7 +121,8 @@ func SetLineLinks(ctx context.Context, tx pgx.Tx, lineID string, in []wire.LineL
 			return wire.LineLinkList{}, rangeErr(err)
 		}
 	}
-	if h.kind == "expense" {
+	if h.kind == "expense" && h.status != "confirmed" {
+		// A draft's links are checked now; a confirmed line's are checked by writeNew below.
 		if _, err := consumerTargets(ctx, tx, lineID, h.currency); err != nil {
 			return wire.LineLinkList{}, err
 		}
