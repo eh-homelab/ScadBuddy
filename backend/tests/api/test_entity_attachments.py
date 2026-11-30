@@ -380,8 +380,10 @@ def test_a_device_photo_for_a_scanned_row_needs_its_code(
     def location() -> tuple[str, str]:
         with _state(client).refs.pool.connection() as conn:
             row = conn.execute(
+                # A top-level place's name is unique (case-insensitive): one per call.
                 "INSERT INTO filament_locations (name, kind_id)"
-                " SELECT 'Bin', id FROM filament_location_kinds LIMIT 1 RETURNING id, number"
+                " SELECT %s, id FROM filament_location_kinds LIMIT 1 RETURNING id, number",
+                (f"Bin {uuid.uuid4()}",),
             ).fetchone()
         assert row is not None
         return f"location:{row['id']}", f"L-{row['number']}"
