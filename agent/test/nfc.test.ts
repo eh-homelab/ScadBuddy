@@ -367,3 +367,342 @@ describe("the NFC tools' waits follow the backend", () => {
     expect(tool('nfc_read').description).toContain(`${armMs / 1000} seconds for the tap`)
   })
 })
+
+// #9076: the paired phone app serves device calls, never NFC jobs, so nfc_read and nfc_write
+// call the person's phone in front first, and queue a job only when there is none.
+describe('NFC tools on the paired phone', () => {
+  const ME = 'user:https://id.test#me'
+  const DEVICE = '0b6f3c1e-0000-4000-8000-000000009076'
+  const CALL = '1c6f3c1e-0000-4000-8000-000000009076'
+  const READ = '2d6f3c1e-0000-4000-8000-000000009076'
+  const PENDING = '3e6f3c1e-0000-4000-8000-000000009076'
+  const DEVICES = `${BACKEND}/api/v1/devices`
+  const TAG_READS = `${BACKEND}/api/v1/filament/tags/reads`
+  const NTAG = { uid: '04A1B2C3D4E5F6', tech: 'NfcA', blocks: [], records: [REC] }
+  const FOUND = { tag: { id: 't1', tag_uid: '04A1B2C3D4E5F6' }, spool: null, decoded: null, draft: null, resolved: null, next: 'bind_or_create' }
+
+  function me(signal: AbortSignal = new AbortController().signal): ToolContext {
+    return { ...ctx(signal), principal: { id: ME, kind: 'browser', tiers: tiersUpTo('outward') } }
+  }
+
+  function phone(extra: Record<string, unknown> = {}) {
+    return {
+      id: DEVICE,
+      name: 'Pixel',
+      model: 'Pixel 8',
+      app_version: '1.0.1',
+      capabilities: ['nfc.read', 'nfc.write', 'code.scan', 'camera.capture'],
+      created_at: '2026-11-30T00:00:00Z',
+      last_seen_at: '2026-11-30T03:46:50Z',
+      online: true,
+      in_front: true,
+      callable: true,
+      expires_at: null,
+      hard_cap_at: null,
+      ...extra,
+    }
+  }
+
+  function view(outcome: string | null, result: Record<string, unknown> | null, extra: Record<string, unknown> = {}, events: unknown[] = []) {
+    return {
+      call: {
+        id: CALL,
+        device_id: DEVICE,
+        method: 'nfc.read',
+        args: {},
+        caller_kind: 'assistant',
+        outcome,
+        created_at: '2026-11-30T03:46:54Z',
+        deadline: new Date(Date.now() + 60_000).toISOString(),
+        sent_at: '2026-11-30T03:46:54Z',
+        ended_at: outcome === null ? null : '2026-11-30T03:47:10Z',
+        pending_action_id: null,
+        ...extra,
+      },
+      events,
+      result,
+    }
+  }
+
+  /** A job route that keeps what it is asked, so a test can say whether a job was queued. */
+  function jobs() {
+    const made: unknown[] = []
+    server.use(
+      http.post(JOBS, async ({ request }) => {
+        made.push(await request.json())
+        return HttpResponse.json(job('pending'), { status: 201 })
+      }),
+      http.get(`${JOBS}/${JOB}`, () => HttpResponse.json(job('done', { result: { next: 'none', uid: null, records: [] } }))),
+    )
+    return made
+  }
+
+  it('reads through the phone in front and answers the read as a job would', async () => {
+    const made = jobs()
+    const asked: Record<string, unknown> = {}
+    let reads = 0
+    server.use(
+      http.get(DEVICES, ({ request }) => {
+        asked.list = new URL(request.url).searchParams.get('on_behalf_of')
+        return HttpResponse.json({ devices: [phone()] })
+      }),
+      http.post(`${DEVICES}/${DEVICE}/calls`, async ({ request }) => {
+        asked.call = await request.json()
+        asked.wait = new URL(request.url).searchParams.get('wait')
+        return HttpResponse.json({ call_id: CALL }, { status: 202 })
+      }),
+      http.get(`${DEVICES}/calls/${CALL}`, ({ request }) => {
+        asked.view = new URL(request.url).searchParams.get('on_behalf_of')
+        reads += 1
+        return HttpResponse.json(reads < 2 ? view(null, null) : view('done', { read_id: READ, uid: NTAG.uid, complete: true }))
+      }),
+      http.get(`${DEVICES}/reads/${READ}/blob`, ({ request }) => {
+        asked.blob = new URL(request.url).searchParams.get('on_behalf_of')
+        return HttpResponse.json(NTAG)
+      }),
+      http.post(TAG_READS, async ({ request }) => {
+        asked.tagRead = await request.json()
+        return HttpResponse.json(FOUND)
+      }),
+    )
+    const got = await runTool(tool('nfc_read'), { timeout_s: 30 }, me())
+    expect(got.isError).toBeFalsy()
+    expect(made).toEqual([])
+    expect(reads).toBe(2)
+    expect(asked).toEqual({
+      list: ME,
+      call: { method: 'nfc.read', timeout_s: 30, on_behalf_of: ME },
+      wait: null,
+      view: ME,
+      blob: ME,
+      tagRead: { uid: NTAG.uid, tag_type: 'NfcA', records: [REC], tap: true },
+    })
+    expect(firstText(got)).toEqual({
+      via: 'device',
+      device_id: DEVICE,
+      call_id: CALL,
+      state: 'done',
+      result: { ...FOUND, uid: NTAG.uid, records: [REC], chip: null, max_ndef_bytes: null, writable: null, read_id: READ },
+    })
+  })
+
+  it("sends a Bambu tag's blocks for core to decode, and caps the call at core's 120 s", async () => {
+    jobs()
+    const blocks = Array.from({ length: 3 }, (_, index) => ({ index, data_hex: '00'.repeat(16) }))
+    const dump = { uid: '9CC69CE3', tech: 'mifare_classic', blocks, records: [] }
+    let call: unknown
+    let tagRead: unknown
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, async ({ request }) => {
+        call = await request.json()
+        return HttpResponse.json({ call_id: CALL }, { status: 202 })
+      }),
+      http.get(`${DEVICES}/calls/${CALL}`, () => HttpResponse.json(view('done', { read_id: READ }))),
+      http.get(`${DEVICES}/reads/${READ}/blob`, () => HttpResponse.json(dump)),
+      http.post(TAG_READS, async ({ request }) => {
+        tagRead = await request.json()
+        return HttpResponse.json({ ...FOUND, tag: { id: 't2', tag_uid: '9CC69CE30400' }, bambu: { complete: true } })
+      }),
+    )
+    const got = firstText(await runTool(tool('nfc_read'), { timeout_s: 600 }, me())) as { result: Record<string, unknown> }
+    expect(call).toMatchObject({ timeout_s: 120 })
+    expect(tagRead).toEqual({ uid: '9CC69CE3', tag_type: 'mifare_classic', mifare_blocks: blocks, tap: true })
+    expect(got.result).toMatchObject({ uid: '9CC69CE30400', bambu: { complete: true }, records: [] })
+  })
+
+  it.each([
+    ['no phone', []],
+    ['a phone behind', [phone({ callable: false, in_front: false })]],
+    ['a phone that does not read NFC', [phone({ capabilities: ['code.scan'] })]],
+  ])('queues the job with %s', async (_name, devices) => {
+    const made = jobs()
+    let calls = 0
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => {
+        calls += 1
+        return HttpResponse.json({ call_id: CALL }, { status: 202 })
+      }),
+    )
+    const got = await runTool(tool('nfc_read'), { timeout_s: 30 }, me())
+    expect(calls).toBe(0)
+    expect(made).toEqual([{ kind: 'read', ttl_s: 30 }])
+    expect(firstText(got)).toMatchObject({ job_id: JOB, state: 'done' })
+  })
+
+  it('queues the job when core serves no devices area, or the phone went behind at the call', async () => {
+    const made = jobs()
+    server.use(http.get(DEVICES, () => HttpResponse.json({ title: 'Not Found', status: 404 }, { status: 404 })))
+    expect(firstText(await runTool(tool('nfc_read'), { timeout_s: 30 }, me()))).toMatchObject({ job_id: JOB })
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () =>
+        HttpResponse.json({ status: 409, detail: 'The device is not online.', reason: 'offline' }, { status: 409 }),
+      ),
+    )
+    expect(firstText(await runTool(tool('nfc_read'), { timeout_s: 30 }, me()))).toMatchObject({ job_id: JOB })
+    expect(made).toHaveLength(2)
+  })
+
+  it('never asks core for a device for a caller that is no person', async () => {
+    const made = jobs()
+    let listed = false
+    server.use(
+      http.get(DEVICES, () => {
+        listed = true
+        return HttpResponse.json({ devices: [phone()] })
+      }),
+    )
+    // ctx()'s principal is `test`, as an /mcp token's would be: it owns no device.
+    expect(firstText(await runTool(tool('nfc_read'), { timeout_s: 30 }, ctx()))).toMatchObject({ job_id: JOB })
+    expect(listed).toBe(false)
+    expect(made).toHaveLength(1)
+  })
+
+  it.each([
+    ['timeout', { error: 'timeout' }, 'expired', 'timeout'],
+    ['error', { outcome: 'error', error: 'cancelled: the person stopped the call on the phone' }, 'cancelled', 'cancelled'],
+    ['error', { outcome: 'error', error: 'tag_lost: the tag moved before its records were read' }, 'failed', 'tag_lost'],
+    ['offline', { error: 'offline' }, 'failed', 'offline'],
+  ])('answers a call that ended %s (%j) as %s', async (outcome, result, state, code) => {
+    const made = jobs()
+    let recorded = false
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => HttpResponse.json({ call_id: CALL }, { status: 202 })),
+      http.get(`${DEVICES}/calls/${CALL}`, () => HttpResponse.json(view(outcome, result))),
+      http.post(TAG_READS, () => {
+        recorded = true
+        return HttpResponse.json(FOUND)
+      }),
+    )
+    const got = await runTool(tool('nfc_read'), { timeout_s: 30 }, me())
+    expect(got.isError).toBeFalsy()
+    expect(made).toEqual([])
+    expect(recorded).toBe(false)
+    expect(firstText(got)).toEqual({ via: 'device', device_id: DEVICE, call_id: CALL, state, result: { error: result.error, code } })
+  })
+
+  it('writes through the phone once a person approved it, with the backup and the read-back', async () => {
+    const made = jobs()
+    const asked: Record<string, unknown> = {}
+    let confirms = 0
+    const backup = { id: 'e1', kind: 'tag_found', at: '2026-11-30T03:47:00Z', data: { call: CALL, uid: NTAG.uid, backup: 'blobs/sha256/bk' } }
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, async ({ request }) => {
+        asked.call = await request.json()
+        return HttpResponse.json({ call_id: CALL, pending_action_id: PENDING }, { status: 202 })
+      }),
+      http.post(`${DEVICES}/calls/${CALL}/confirm`, async ({ request }) => {
+        confirms += 1
+        asked.confirm = await request.json()
+        if (confirms < 3) return HttpResponse.json({ status: 409, reason: 'approval_pending' }, { status: 409 })
+        return HttpResponse.json({ call_id: CALL }, { status: 202 })
+      }),
+      http.get(`${DEVICES}/calls/${CALL}`, () => HttpResponse.json(view('done', { read_id: READ }, { method: 'nfc.write' }, [backup]))),
+      http.get(`${DEVICES}/reads/${READ}/blob`, () => HttpResponse.json(NTAG)),
+      http.post(TAG_READS, async ({ request }) => {
+        asked.tagRead = await request.json()
+        return HttpResponse.json(FOUND)
+      }),
+    )
+    const got = await runTool(tool('nfc_write'), { records: [REC], timeout_s: 30 }, me())
+    expect(got.isError).toBeFalsy()
+    expect(made).toEqual([])
+    expect(confirms).toBe(3)
+    expect(asked).toEqual({
+      call: { method: 'nfc.write', args: { records: [REC] }, timeout_s: 30, on_behalf_of: ME },
+      confirm: { on_behalf_of: ME },
+      // A read-back marks the tag seen and keeps no scan history row, as the job's does.
+      tagRead: { uid: NTAG.uid, tag_type: 'NfcA', records: [REC], tap: false },
+    })
+    expect(firstText(got)).toEqual({
+      via: 'device',
+      device_id: DEVICE,
+      call_id: CALL,
+      state: 'done',
+      result: { uid: NTAG.uid, records: [REC], read_id: READ, backup_key: 'blobs/sha256/bk' },
+    })
+  })
+
+  it.each([
+    ['approval_denied', 'cancelled'],
+    ['approval_expired', 'expired'],
+  ])('ends a write whose approval came back %s as %s, and follows no call', async (reason, state) => {
+    let followed = false
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => HttpResponse.json({ call_id: CALL, pending_action_id: PENDING }, { status: 202 })),
+      http.post(`${DEVICES}/calls/${CALL}/confirm`, () => HttpResponse.json({ status: 409, reason }, { status: 409 })),
+      http.get(`${DEVICES}/calls/${CALL}`, () => {
+        followed = true
+        return HttpResponse.json(view('denied', null))
+      }),
+    )
+    const got = await runTool(tool('nfc_write'), { records: [REC], timeout_s: 30 }, me())
+    expect(followed).toBe(false)
+    expect(firstText(got)).toEqual({ via: 'device', device_id: DEVICE, call_id: CALL, state, result: { error: reason, code: reason } })
+  })
+
+  it('stops waiting for an approval after timeout_s, and sends nothing', async () => {
+    let confirms = 0
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => HttpResponse.json({ call_id: CALL, pending_action_id: PENDING }, { status: 202 })),
+      http.post(`${DEVICES}/calls/${CALL}/confirm`, () => {
+        confirms += 1
+        return HttpResponse.json({ status: 409, reason: 'approval_pending' }, { status: 409 })
+      }),
+    )
+    const got = firstText(await runTool(tool('nfc_write'), { records: [REC], timeout_s: 1 }, { ...me(), pollIntervalMs: 100 })) as Record<string, unknown>
+    expect(confirms).toBeGreaterThan(1)
+    expect(got).toMatchObject({ via: 'device', call_id: CALL, state: 'expired', result: { code: 'not_approved' } })
+    expect(got.note).toMatch(/Nothing was written/)
+  })
+
+  it("answers a write the phone stopped with the device's error and its backup", async () => {
+    const backup = { id: 'e1', kind: 'tag_found', at: '2026-11-30T03:47:00Z', data: { call: CALL, backup: 'blobs/sha256/bk' } }
+    const error = 'read_back_mismatch: the tag holds other records than were written'
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => HttpResponse.json({ call_id: CALL, pending_action_id: PENDING }, { status: 202 })),
+      http.post(`${DEVICES}/calls/${CALL}/confirm`, () => HttpResponse.json({ call_id: CALL }, { status: 202 })),
+      http.get(`${DEVICES}/calls/${CALL}`, () => HttpResponse.json(view('error', { outcome: 'error', error }, { method: 'nfc.write' }, [backup]))),
+    )
+    const got = await runTool(tool('nfc_write'), { records: [REC], timeout_s: 30 }, me())
+    expect(firstText(got)).toEqual({
+      via: 'device',
+      device_id: DEVICE,
+      call_id: CALL,
+      state: 'failed',
+      result: { error, code: 'read_back_mismatch', backup_key: 'blobs/sha256/bk' },
+    })
+  })
+
+  it("refuses a flow run's write before it looks for a phone", async () => {
+    let listed = false
+    server.use(
+      http.get(DEVICES, () => {
+        listed = true
+        return HttpResponse.json({ devices: [phone()] })
+      }),
+    )
+    const got = await runTool(tool('nfc_write'), { records: [REC], timeout_s: 1 }, { ...me(), flowTurn: { run_id: 'r', call_id: 'c' } })
+    expect(got.isError).toBe(true)
+    expect(listed).toBe(false)
+  })
+
+  it("reads through the phone of the person who started a flow run", async () => {
+    const made = jobs()
+    server.use(
+      http.get(DEVICES, () => HttpResponse.json({ devices: [phone()] })),
+      http.post(`${DEVICES}/${DEVICE}/calls`, () => HttpResponse.json({ call_id: CALL }, { status: 202 })),
+      http.get(`${DEVICES}/calls/${CALL}`, () => HttpResponse.json(view('timeout', { error: 'timeout' }))),
+    )
+    const got = await runTool(tool('nfc_read'), { timeout_s: 30 }, { ...me(), flowTurn: { run_id: 'r', call_id: 'c' } })
+    expect(made).toEqual([])
+    expect(firstText(got)).toMatchObject({ via: 'device', state: 'expired' })
+  })
+})
