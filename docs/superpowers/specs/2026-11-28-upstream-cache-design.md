@@ -43,14 +43,21 @@ runs as uid 10001 (measured on prod 2026-11-28, pod `scadbuddy-75c5db88f9-2scw8`
   long-lived workflow per pod.
 - **D7. No upstream on a hot path.** A render, a turn or a load reads only a cache tier. Only
   a fill of the top tier calls upstream, once per key (owner, 2026-11-26).
-- **D8. Untrusted pods get no shared storage.** The render worker runs template Python. It
-  never mounts NFS and never calls upstream. It reads the blob store through the API, as
-  today (#7958).
+- **D8. Untrusted pods get no shared storage and no new secret.** The render worker runs
+  template Python. Its pod never mounts NFS and never calls upstream. That pod holds the
+  store's S3 keys and reads S3 with them (root `CLAUDE.md`, "Database access";
+  `docs/security/trust-boundaries.md`); #5296 tracks taking them out. The cache does not
+  use those keys: the render pod's sidecar reads a `blob` entry through a read URL the API
+  mints for it, with the render worker's CRUD credential (§6).
 
 ## 3. Model
 
 ```
 Key      { source: "git" | "http" | "blob", id: commit | sha256, origin: url }
+         # `source` and `id` name the entry: its workflow id (§4.2) and its path in
+         # `blob` and `local`. `origin` only says where a miss is fetched from, and
+         # names the `nfs-git` mirror. Two repositories that hold one commit (a fork)
+         # share its entry, which §6 checks against the commit's tree.
 Source   resolve(name) -> Key            # git ref -> commit, URL -> sha256 (top tier only)
          fetch(key, into dir) -> files   # fills the top tier
 Store    has(key) -> bool
@@ -97,11 +104,15 @@ only in the API pod), `cache-blob` for `blob`, and `cache-local.<hostname>` for 
 
 ### 4.2 Ids and joining
 
-The workflow id is `cache-<store>-<location>-<source>-<id>`, with `<location>` the hostname for
-`local` and `shared` for the others. A caller starts it with `USE_EXISTING` and
+The workflow id is `cache-<store>-<location>-<source>-<id>`. `<location>` names the storage
+root the run writes: `shared` for `nfs-git` and `blob`, and for `local` the root's own
+name. A root on the pod's own disk is named by the hostname; a root that several pods share
+is named by its setting (§8), the same on each pod. So one path has one writer, whichever
+pod asks. A caller starts it with `USE_EXISTING` and
 `ALLOW_DUPLICATE` and waits for its result. Ten renders on one pod that need one commit
-start one run; the nine others join it. A run that ended is started again only when the
-entry has gone since (a sweep, a new pod). This is the pattern `PackageMirror` uses today
+start one run; the nine others join it. With `ALLOW_DUPLICATE`, a start after a run has
+closed always starts a new run; that run's step 1 (`store.has`) finds the entry and returns
+at once, so only a run whose entry has gone since (a sweep, a new pod) fetches again. This is the pattern `PackageMirror` uses today
 (`agent/src/temporal/packageMirror.ts`).
 
 ### 4.3 `CacheResolve`
@@ -141,8 +152,10 @@ stream can replace that later without a change to the engine.
 ## 6. Security
 
 - Only the API pod's worker writes `nfs-git` and calls upstream for git. The render pod's
-  sidecar holds the render worker's CRUD credential only, reads blobs through the API, and
-  has no route to upstream (D8).
+  sidecar takes no S3 key and no database secret: it holds the render worker's CRUD
+  credential, reads a `blob` entry through a read URL the API mints for it (a CRUD route
+  added in step 3 of §7, as `POST …/print/transfer-urls` mints the print worker's), and has
+  no route to upstream (D8).
 - Every fetch from upstream keeps today's guards: the allowed protocols, the vetted and
   pinned addresses, no redirects, the size cap (`library_max_bytes`, the package caps).
 - An archive is unpacked with the package unpacker's rules (no links, no devices, no paths
@@ -155,8 +168,9 @@ stream can replace that later without a change to the engine.
 1. `tools/go/upstreamcache`: the engine (`CacheFill`, `CacheResolve`), the `Store` and `Source`
    interfaces, `upstreamcache/git`, and tests on a local upstream.
 2. The `nfs-git` and `blob` stores, run by core's worker in the API pod.
-3. The `local` store and the `upstreamcache-local` sidecar for the render pod (an image and
-   its Deployment change in eh-homelab/clusters).
+3. The `local` store, the `upstreamcache-local` sidecar for the render pod (an image and
+   its Deployment change in eh-homelab/clusters), and the API's CRUD route that mints the
+   sidecar's read URL for a `blob` entry (§6).
 4. OpenSCAD libraries move to it: `LibraryStore` and `CheckoutFetcher` call `CacheFill`, and
    `/data/libraries` goes once nothing reads it.
 5. Agent plugin commit pins move their fetch to `CacheFill{blob}`.
@@ -168,5 +182,6 @@ stream can replace that later without a change to the engine.
   never goes back to upstream. Git's own `gc` may still pack it; nothing deletes a commit.
 - **The `local` store is each pod's own disk, at a configurable path.** The default is
   `<state>/upstream-cache/`, on the pod's emptyDir, and a setting of the store's worker can move
-  it (to the NFS share, for one). D4 holds on any path: the workflow id includes the location,
-  so one writer per path.
+  it (to the NFS share, for one). A moved root has a name in the same setting, and that name,
+  not the hostname, is the `<location>` of its workflow ids (§4.2): pods that share a root
+  share its ids, so D4 holds there too. A render pod's root never moves (D8).
