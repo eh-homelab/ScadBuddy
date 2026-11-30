@@ -472,8 +472,11 @@ async def list_invoices(
     response_model=pm.InvoiceDetail,
     status_code=status.HTTP_201_CREATED,
     responses={
-        409: {"model": pm.InvoiceConflict},
-        **write_codes((409, "`invoice_exists`, with `existing_invoice_id`"), _INVOICE_REFUSALS),
+        **write_codes(_INVOICE_REFUSALS),
+        409: {
+            "model": pm.InvoiceConflict,
+            "description": "`invoice_exists`, with `existing_invoice_id`",
+        },
     },
     summary="Add an invoice draft",
     description=(
@@ -567,12 +570,12 @@ async def bambu_colour_code(state: StateDep, code: str) -> ColourCode:
     "/invoices/{invoice_id}",
     response_model=pm.InvoiceDetail,
     responses={
-        409: {"model": pm.InvoiceConflict},
-        **write_codes(
-            (404, "`invoice_not_found`"),
-            (409, "`invoice_exists`, `invoice_confirmed` or `import_run_changed`"),
-            _INVOICE_REFUSALS,
-        ),
+        **write_codes((404, "`invoice_not_found`"), _INVOICE_REFUSALS),
+        409: {
+            "model": pm.InvoiceConflict,
+            "description": "`invoice_exists` (with `existing_invoice_id`), `invoice_confirmed` "
+            "or `import_run_changed`",
+        },
     },
     summary="Change an invoice",
     description=(
