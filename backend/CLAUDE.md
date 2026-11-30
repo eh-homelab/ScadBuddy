@@ -1148,8 +1148,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   line's `type_id` its item, `update_spool_ids` the spools of its `adopt_ids`, `spool_ids` the
   spools of what it `made`; money as 4-place strings), and `api/inventory_purchasing.py` serves
   `/inventory/suppliers`, `/inventory/invoices` and the prices for every item
-  (`inventory/purchasing_models.py`). A write takes an `Idempotency-Key`; one request's second
-  write keys itself apart (`_scoped`). The invoice file stays this process's blob
+  (`inventory/purchasing_models.py`). A write takes an `Idempotency-Key`; a product edit
+  that changes fields and the archive state is one `OfferUpdate` (R-K3-16). The invoice file stays this process's blob
   (`keep_invoice_file`), and Go records its key (`InvoiceSetFile`, read back by `GET
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm

@@ -268,8 +268,10 @@ func lockOffer(ctx context.Context, tx pgx.Tx, id string) (supplierID, itemID st
 	return supplierID, itemID, err
 }
 
-// UpdateOffer changes the fields the patch names: offer_not_found, offer_exists. A patch
-// that changes nothing writes nothing.
+// UpdateOffer changes the fields the patch names, then archives or restores the offer
+// when it names archived, with ArchiveOffer's and RestoreOffer's rules: offer_not_found,
+// offer_exists, supplier_archived, item_not_found. A patch that changes nothing writes
+// nothing.
 func UpdateOffer(ctx context.Context, tx pgx.Tx, id string, p wire.OfferPatch) (wire.Offer, error) {
 	sets, args := []string{}, []any{}
 	set := func(column string, v any) {
@@ -315,8 +317,14 @@ func UpdateOffer(ctx context.Context, tx pgx.Tx, id string, p wire.OfferPatch) (
 		}
 		set("note", note)
 	}
-	if _, _, err := lockOffer(ctx, tx, id); err != nil {
+	supplierID, itemID, err := lockOffer(ctx, tx, id)
+	if err != nil {
 		return wire.Offer{}, err
+	}
+	if p.Archived != nil && !*p.Archived {
+		if err := lockRestore(ctx, tx, supplierID, itemID); err != nil {
+			return wire.Offer{}, err
+		}
 	}
 	if len(sets) > 0 {
 		args = append(args, id)
@@ -329,6 +337,11 @@ func UpdateOffer(ctx context.Context, tx pgx.Tx, id string, p wire.OfferPatch) (
 			return wire.Offer{}, err
 		}
 	}
+	if p.Archived != nil {
+		if err := setArchived(ctx, tx, id, *p.Archived); err != nil {
+			return wire.Offer{}, err
+		}
+	}
 	return OfferGet(ctx, tx, id)
 }
 
@@ -337,8 +350,7 @@ func ArchiveOffer(ctx context.Context, tx pgx.Tx, id string) (wire.Offer, error)
 	if _, _, err := lockOffer(ctx, tx, id); err != nil {
 		return wire.Offer{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE supplier_offers SET archived_at = coalesce(archived_at, now()), updated_at = now()
-		WHERE id = $1::uuid`, id); err != nil {
+	if err := setArchived(ctx, tx, id, true); err != nil {
 		return wire.Offer{}, err
 	}
 	return OfferGet(ctx, tx, id)
@@ -352,18 +364,34 @@ func RestoreOffer(ctx context.Context, tx pgx.Tx, id string) (wire.Offer, error)
 	if err != nil {
 		return wire.Offer{}, err
 	}
-	if err := lockSupplier(ctx, tx, supplierID); err != nil {
+	if err := lockRestore(ctx, tx, supplierID, itemID); err != nil {
 		return wire.Offer{}, err
 	}
-	if err := lockOfferItem(ctx, tx, itemID); err != nil {
-		return wire.Offer{}, err
-	}
-	_, err = tx.Exec(ctx, `UPDATE supplier_offers SET archived_at = NULL, updated_at = now() WHERE id = $1::uuid`, id)
-	if isUnique(err) {
-		return wire.Offer{}, offerExists(id)
-	}
-	if err != nil {
+	if err := setArchived(ctx, tx, id, false); err != nil {
 		return wire.Offer{}, err
 	}
 	return OfferGet(ctx, tx, id)
+}
+
+// lockRestore holds the supplier and the item a restore needs unarchived:
+// supplier_archived, item_not_found.
+func lockRestore(ctx context.Context, tx pgx.Tx, supplierID, itemID string) error {
+	if err := lockSupplier(ctx, tx, supplierID); err != nil {
+		return err
+	}
+	return lockOfferItem(ctx, tx, itemID)
+}
+
+// setArchived archives (which frees the SKU) or restores the locked offer: offer_exists
+// when a restore meets an unarchived offer of the item at the supplier with its SKU.
+func setArchived(ctx context.Context, tx pgx.Tx, id string, archived bool) error {
+	sql := `UPDATE supplier_offers SET archived_at = NULL, updated_at = now() WHERE id = $1::uuid`
+	if archived {
+		sql = `UPDATE supplier_offers SET archived_at = coalesce(archived_at, now()), updated_at = now() WHERE id = $1::uuid`
+	}
+	_, err := tx.Exec(ctx, sql, id)
+	if isUnique(err) {
+		return offerExists(id)
+	}
+	return err
 }

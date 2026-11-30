@@ -202,26 +202,50 @@ def test_a_product_is_an_offer_of_its_types_item(client: TestClient, go: Go) -> 
     }
 
 
-def test_a_product_patch_archives_with_a_key_of_its_own(client: TestClient, go: Go) -> None:
+def test_a_product_patch_archives_in_the_same_write(client: TestClient, go: Go) -> None:
     offer = answer("Offer")
     archived = {**offer, "archived_at": offer["created_at"]}
-    go.temporal.answers += [done(200, offer), done(200, archived), done(200, offer)]
-    key = press()
+    go.temporal.answers += [done(200, archived), done(200, offer)]
 
     patched = client.patch(
         f"{URL}/products/{offer['id']}",
         json={"product_url": None, "archived": True},
-        headers=key,
+        headers=press(),
     )
 
     assert patched.status_code == 200, patched.text
-    update, archive = go.temporal.starts
-    assert (update.name, update.arg["body"]) == ("inventory.OfferUpdate", {"url": None})
-    assert archive.name == "inventory.OfferArchive"
-    assert archive.arg["key"] == update.arg["key"] + ":archive"
+    [update] = go.temporal.starts
+    assert (update.name, update.arg["body"]) == (
+        "inventory.OfferUpdate",
+        {"url": None, "archived": True},
+    )
     restore = client.patch(f"{URL}/products/{offer['id']}", json={"archived": False})
     assert restore.status_code in (200, 202), restore.text
     assert go.temporal.starts[-1].name == "inventory.OfferRestore"
+    assert go.temporal.starts[-1].arg["body"] is None
+
+
+def test_a_product_edit_that_answers_202_still_archives(client: TestClient, go: Go) -> None:
+    """R-K3-16: the edit is one write, so its 202 leaves no archive step unsent."""
+    go.temporal.answers.append(HANG)
+
+    accepted = client.patch(
+        f"{URL}/products/{MISSING}", json={"sku": "S2", "archived": True}, headers=press()
+    )
+
+    assert accepted.status_code == 202, accepted.text
+    [update] = go.temporal.starts
+    assert (update.name, update.arg["body"]) == (
+        "inventory.OfferUpdate",
+        {"sku": "S2", "archived": True},
+    )
+
+
+def test_a_null_type_is_a_bad_field(client: TestClient, go: Go) -> None:
+    cleared = client.patch(f"{URL}/products/{MISSING}", json={"type_id": None})
+    assert cleared.status_code == 422, cleared.text
+    assert cleared.json().get("code") != "offer_item_fixed"
+    assert go.temporal.starts == []
 
 
 def test_a_product_keeps_its_type(client: TestClient, go: Go) -> None:
@@ -536,6 +560,45 @@ def test_a_repeat_confirm_starts_no_fetch(
     again = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
     assert again.status_code == 200, again.text
     assert started == [[]]
+
+
+def test_a_repeated_confirm_starts_no_second_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Go answers a repeat of the key with the stored confirm; the fetch the first answer
+    started is not started again."""
+    started: list[list[Any]] = []
+    pool = _state(client).refs.pool
+
+    async def start(state: Any, type_ids: Any, *, actor: str) -> None:
+        started.append(list(type_ids))
+        with pool.connection() as conn:
+            for type_id in type_ids:
+                conn.execute(
+                    "INSERT INTO filament_profile_fetches (type_id, tdfp_id, started_by)"
+                    " VALUES (%s, 1, %s)",
+                    (type_id, actor),
+                )
+
+    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_profile_fetches", start)
+    new_type = _type(client)
+    made = answer("InvoiceConfirm") | {"new_type_ids": [new_type]}
+    go.temporal.answers += [done(200, made), done(200, made)]
+    key = press()
+
+    first = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=key)
+    assert first.status_code == 200, first.text
+    with pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO inventory_operations (id, kind, subject, status, created_at)"
+            " VALUES (%s, 'inventory.InvoiceConfirm', 'invoice:x', 'succeeded',"
+            " now() - interval '1 minute')",
+            (go.start.arg["key"],),
+        )
+    again = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=key)
+
+    assert again.status_code == 200, again.text
+    assert started == [[UUID(new_type)], []]
 
 
 def _fetches_from_operations(
