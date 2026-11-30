@@ -19,16 +19,20 @@ import { cn } from '@/lib/utils'
  * #9030 — with `onTag`, a tag whose records name no code goes to `onTag` whole (its serial number
  * and records), so the caller can look the tag up and offer a new spool for an unknown one.
  * Without it, such a tag says it holds no code, as before. `small` fits a compact search box.
+ * `lead` (the paired phone's ways) goes first in the scanner, and with it the button shows on
+ * every device; it gets the function that closes the scanner.
  */
 export function ScanButton({
   onRead,
   onTag,
+  lead,
   large,
   small,
   children,
 }: {
   onRead: (text: string) => void
   onTag?: (reading: Reading) => void
+  lead?: (close: () => void) => ReactNode
   large?: boolean
   small?: boolean
   children: ReactNode
@@ -36,7 +40,7 @@ export function ScanButton({
   const [Detector] = useState(() => (isEmbedded() ? null : detectorClass()))
   const [nfc] = useState(() => nfcSupport() === 'ok')
   const [open, setOpen] = useState(false)
-  if (!Detector && !nfc) return <>{children}</>
+  if (!Detector && !nfc && !lead) return <>{children}</>
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-start gap-2">
@@ -56,6 +60,7 @@ export function ScanButton({
         <Scanner
           Detector={Detector}
           nfc={nfc}
+          lead={lead?.(() => setOpen(false))}
           onRead={(text) => {
             setOpen(false)
             onRead(text)
@@ -77,12 +82,14 @@ export function ScanButton({
 function Scanner({
   Detector,
   nfc,
+  lead,
   onRead,
   onTag,
   onClose,
 }: {
   Detector: BarcodeDetectorClass | null
   nfc: boolean
+  lead?: ReactNode
   onRead: (text: string) => void
   onTag?: (reading: Reading) => void
   onClose: () => void
@@ -129,6 +136,7 @@ function Scanner({
       <Button type="button" variant="ghost" size="icon" aria-label="Close the scanner" className="absolute top-1.5 right-1.5" onClick={onClose}>
         <XIcon />
       </Button>
+      {lead}
       {camera && Detector && (
         <CameraReader
           Detector={Detector}
@@ -141,7 +149,11 @@ function Scanner({
           }}
         />
       )}
-      {!Detector && <p className="text-muted-foreground">This browser cannot read codes with the camera. Hold a tag to the phone, or type the code.</p>}
+      {!Detector && (
+        <p className="text-muted-foreground">
+          {nfc ? 'This browser cannot read codes with the camera. Hold a tag to the phone, or type the code.' : 'This browser reads no codes or tags. Use the ScadBuddy app on a phone, or type the code.'}
+        </p>
+      )}
       {cameraSaid && <p className="text-warn">{cameraSaid}</p>}
       {nfc && (
         <p className="flex items-center gap-2">

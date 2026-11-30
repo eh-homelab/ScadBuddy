@@ -4,6 +4,9 @@ import { HttpResponse, http } from 'msw'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
+import { PHONE, setStepMs } from '../../mocks/features/devices'
+import { queueScanCodes } from '../../mocks/features/scan'
+import { resetRealtime } from '../../lib/realtime'
 import { seedEntityProperties } from '../../mocks/features/entities'
 import { spoolId, T } from '../../mocks/features/filament/seed'
 import { PICKER_FILTERS_KEY } from '../../lib/filamentPickerFilters'
@@ -342,5 +345,68 @@ describe('the scan button on the search box (#9030)', () => {
     await waitFor(() => expect((box() as HTMLInputElement).value).toMatch(/^#\d+$/))
     expect(box()).not.toHaveValue('#3')
     expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
+  })
+})
+
+describe('the scan button with a paired phone (#9030)', () => {
+  beforeEach(() => setStepMs(10))
+  afterEach(() => resetRealtime())
+
+  function Box() {
+    const [value, setValue] = useState('')
+    return <FilamentSearchBox value={value} onChange={setValue} label="Search spools" placeholder="Search" />
+  }
+  const box = () => screen.getByRole('searchbox', { name: 'Search spools' })
+
+  it('offers the phone on a device that reads nothing itself, and its label scan fills the search box', async () => {
+    queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText(`On ${PHONE.name}.`)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Scan on my phone' }))
+    await waitFor(() => expect(box()).toHaveValue('#7'))
+    expect(screen.queryByRole('group', { name: 'Scanner' })).toBeNull()
+  })
+
+  it('offers a new spool for a tag the phone taps that no spool holds', async () => {
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.click(await screen.findByRole('button', { name: 'Tap on my phone' }))
+    expect(await screen.findByText('This tag is not on a spool yet.')).toBeInTheDocument()
+    expect(box()).toHaveValue('')
+  })
+
+  it("opens the spool whose label the phone scans, from the quick find", async () => {
+    queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+    const { user } = render('/filament/ledger')
+    await user.click(screen.getByRole('button', { name: /Find filament/ }))
+    const dialog = await screen.findByRole('dialog')
+    await list()
+    await user.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Scan on my phone' }))
+    await waitFor(() => expect(screen.getByTestId('here').textContent).toBe(`/filament/spools/${spoolId(7)}`))
+  })
+
+  it('opens the spool whose tag the phone taps, from the quick find', async () => {
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { read_id?: string }
+        if (!body.read_id) return undefined
+        // Core loads the phone's read: here, spool 3's tag.
+        const read = await fetch(new URL('/api/v1/filament/tags/reads', request.url), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uid: SPOOL_3_TAG, tag_type: null, records: [] }),
+        })
+        return HttpResponse.json(await read.json())
+      }),
+    )
+    const { user } = render('/filament/ledger')
+    await user.click(screen.getByRole('button', { name: /Find filament/ }))
+    const dialog = await screen.findByRole('dialog')
+    await list()
+    await user.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    await user.click(await within(dialog).findByRole('button', { name: 'Tap on my phone' }))
+    await waitFor(() => expect(screen.getByTestId('here').textContent).toBe(`/filament/spools/${spoolId(3)}`))
   })
 })

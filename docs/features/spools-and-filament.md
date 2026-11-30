@@ -834,7 +834,8 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   already has asks first, since it replaces that key's value.
 - Scan into a search box (#9030): the Filament tabs' search box, the quick find ("Find
   filament", Ctrl+K) and the code box of `/x/<code>` each have the shared Scan button
-  (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). It
+  (`frontend/src/components/filament/SpoolScanButton.tsx`, on `ScanButton` from #8550). The
+  paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
   reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
   the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
   and the quick find and the code box open it. A tag that holds no code is looked up with
