@@ -101,11 +101,10 @@ describe('useSpoolPickerChoice (#8704)', () => {
     const puts = serve({ style: 'tiles', way: 'scan', remember: true })
     const { result } = renderHook(() => useSpoolPickerChoice())
     await waitFor(() => expect(result.current.style).toBe('tiles'))
-    // Let any write the read started reach the server.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    expect(puts).toEqual([])
+    // Writes run in order, so a write the read started would land before this deliberate one.
+    act(() => result.current.setStyle('palette'))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toMatchObject({ spool_picker: { style: 'palette' } })
   })
 
   it('keeps List when the read fails, and keeps a choice when the write fails', async () => {

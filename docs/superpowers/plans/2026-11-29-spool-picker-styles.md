@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The shared spool picker has three styles: List, Tiles and Palette. The person switches the style in the picker. ScadBuddy remembers the last style and the last way in (pick, scan or tap) in Settings, so the choice follows the person to every screen and device.
+**Goal:** The shared spool picker has three styles: List, Tiles and Palette. The person switches the style in the picker. ScadBuddy remembers the last style and the last way in (pick or scan) in Settings, so the choice follows the person to every screen and device.
 
 **Architecture:** One settings row, `spool_picker`, holds `{style, way}`. It is a remembered choice (#6219, #322): "Forget all" drops it, and a "Remember" toggle in the picker turns it off. `HandWay` (`frontend/src/components/filament/IdentifySpool.tsx`) draws its rows in the chosen style; `IdentifySpool` opens on the remembered way. Every place that uses the shared picker gets the styles with no change of its own.
 
