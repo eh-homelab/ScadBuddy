@@ -218,6 +218,35 @@ class SlotView(BaseModel):
     preset_mismatch: bool = False
 
 
+PresetSourceKind = Literal["scadbuddy", "system"]
+
+
+class SlotPresetChoice(BaseModel):
+    #: The catalogue ref id: a preset name, or ``sb-<id>``.
+    slicer_filament: str
+    name: str
+    #: An ``sb-<id>`` ref is ScadBuddy's own preset.
+    source: PresetSourceKind
+    #: The row's ``filament_id``: the slot's ``tray_info_idx``.
+    preset_id: str
+    material: str | None
+    #: The preset's, else the material catalogue's.
+    nozzle_temp_min: int | None
+    nozzle_temp_max: int | None
+    suggested: bool = False
+
+
+class SlotPresetChoices(BaseModel):
+    printer_model: str | None
+    nozzle_diameter: str | None
+    extruder: int | None
+    #: False when the image has no slicer profiles: no choices.
+    available: bool
+    #: The chosen spool's preset for this model and nozzle, when the catalogue knows it.
+    suggested: SlotPresetChoice | None = None
+    choices: list[SlotPresetChoice]
+
+
 class AmsUnitView(BaseModel):
     ams_id: int
     #: ``AMS-A``, ``HT-A``, ``External``.
@@ -461,6 +490,73 @@ def spool_preset_id(
     preset = preset_for(presets, printer_model, nozzle)
     ids = None if preset is None else slot_ids(catalogue, preset.slicer_filament)
     return None if ids is None else ids.tray_info_idx
+
+
+def fits_printer(row: PresetChoice, model: str, nozzle: str) -> bool:
+    """The preset names no printer, or names ``model`` with the ``nozzle`` diameter
+    (``Bambu Lab H2C 0.4 nozzle``)."""
+    if not row.compatible_printers:
+        return True
+    suffix = f" {nozzle} nozzle"
+    return any(
+        entry.endswith(suffix) and model_key(entry.removesuffix(suffix)) == model
+        for entry in row.compatible_printers
+    )
+
+
+def preset_choices(
+    catalogue: Catalogue,
+    *,
+    model: str | None,
+    nozzle: str | None,
+    material: str | None,
+    spool_preset: m.EffectivePreset | None,
+    material_temps: Mapping[str, tuple[int | None, int | None]],
+) -> tuple[SlotPresetChoice | None, list[SlotPresetChoice]]:
+    """The filament presets that fit a slot's printer model and nozzle, ScadBuddy's own
+    first, then the system's, each by name. A row needs a ``filament_id``. With ``material``,
+    only its type (compared without case). The spool's preset (by ref id or setting id) is
+    the suggestion: it comes first whatever ``material`` says. A row with no temperatures
+    takes its material's from ``material_temps`` (by upper-case type)."""
+    if model is None or nozzle is None:
+        return None, []
+    setting_ids = (catalogue.native_setting_ids or {}).get("filament", {})
+    wanted = None if spool_preset is None else spool_preset.slicer_filament.strip()
+    fitting = [
+        row for row in catalogue.filament if row.filament_id and fits_printer(row, model, nozzle)
+    ]
+
+    def choice(row: PresetChoice, *, suggested: bool = False) -> SlotPresetChoice:
+        low, high = row.nozzle_temp_min, row.nozzle_temp_max
+        if low is None and high is None:
+            low, high = material_temps.get((row.filament_type or "").upper(), (None, None))
+        return SlotPresetChoice(
+            slicer_filament=row.ref.id,
+            name=row.name,
+            source="scadbuddy" if sb_id(row.ref.id) is not None else "system",
+            preset_id=row.filament_id or "",
+            material=row.filament_type,
+            nozzle_temp_min=low,
+            nozzle_temp_max=high,
+            suggested=suggested,
+        )
+
+    pick = None
+    if wanted:
+        pick = next((r for r in fitting if r.ref.id == wanted), None) or next(
+            (r for r in fitting if r.ref.id == setting_ids.get(wanted)), None
+        )
+    suggested = None if pick is None else choice(pick, suggested=True)
+    rows = sorted(
+        (
+            r
+            for r in fitting
+            if r is not pick
+            and (material is None or (r.filament_type or "").upper() == material.upper())
+        ),
+        key=lambda r: (sb_id(r.ref.id) is None, r.name),
+    )
+    return suggested, ([] if suggested is None else [suggested]) + [choice(r) for r in rows]
 
 
 def _row(rows: Sequence[PresetChoice], source: str, ref_id: str) -> PresetChoice | None:

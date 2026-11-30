@@ -318,6 +318,87 @@ async def _catalogue(slicing: SlicingDep) -> Catalogue | None:
     return None if profiles is None else await catalogue_for(None, native=profiles)
 
 
+@router.get(
+    f"{SLOT}/preset-choices",
+    response_model=sc.SlotPresetChoices,
+    summary="The presets that fit an AMS slot",
+    description=(
+        "The filament presets the slicer offers for the slot: those that fit the printer's"
+        " model and the nozzle the report names for the slot, ScadBuddy's own first, then the"
+        " system's, each by name. Each has the `preset_id` the slot takes, its material and"
+        " nozzle temperatures (the preset's, else the material's). `material` keeps one"
+        " material. With a `spool_id`, `suggested` is that spool's preset for this model and"
+        " nozzle, listed first whatever `material` says. `available` is false, with no"
+        " choices, when the image has no slicer profiles. The choices are empty when the"
+        " printer has no model or the slot no nozzle. Presets with no filament id are left"
+        " out. Nothing is sent to the printer. 404 for an unknown printer or spool; 409"
+        " `not_lan_linked` for a printer not linked over the LAN; 422 for a unit or slot no"
+        " printer has."
+    ),
+)
+async def get_printer_slot_preset_choices(
+    printers: PrintersDep,
+    filament: FilamentDep,
+    slicing: SlicingDep,
+    printer_id: str,
+    ams_id: AmsId,
+    tray_id: TrayId,
+    spool_id: UUID | None = None,
+    material: sc.Material | None = None,
+) -> sc.SlotPresetChoices:
+    sc.known_slot(ams_id, tray_id)
+    row, status = await _reach(printers, printer_id)
+    model = sc.preset_model(row)
+    nozzle = sc.nozzle_of(status, ams_id, tray_id)
+    extruder = sc.slot_extruder(status, ams_id, tray_id)
+    spool_preset: m.EffectivePreset | None = None
+    if spool_id is not None:
+        if await asyncio.to_thread(filament.spools.get, spool_id) is None:
+            raise ApiError(http.HTTP_404_NOT_FOUND, f"no spool {spool_id}")
+        if model is not None and nozzle is not None:
+            presets, _ = await asyncio.to_thread(_spool_presets, filament, spool_id)
+            spool_preset = preset_for(presets, model, nozzle)
+    catalogue = await _catalogue(slicing)
+    if catalogue is None:
+        return sc.SlotPresetChoices(
+            printer_model=model,
+            nozzle_diameter=nozzle,
+            extruder=extruder,
+            available=False,
+            choices=[],
+        )
+    kinds = {(r.filament_type or "").upper() for r in catalogue.filament if r.filament_type}
+    temps = await asyncio.to_thread(_material_temps, filament, kinds)
+    suggested, choices = sc.preset_choices(
+        catalogue,
+        model=model,
+        nozzle=nozzle,
+        material=material,
+        spool_preset=spool_preset,
+        material_temps=temps,
+    )
+    return sc.SlotPresetChoices(
+        printer_model=model,
+        nozzle_diameter=nozzle,
+        extruder=extruder,
+        available=True,
+        suggested=suggested,
+        choices=choices,
+    )
+
+
+def _material_temps(
+    filament: FilamentDep, kinds: set[str]
+) -> dict[str, tuple[int | None, int | None]]:
+    """Each material's nozzle temperatures from the material catalogue."""
+    found: dict[str, tuple[int | None, int | None]] = {}
+    for kind in kinds:
+        row = filament.catalog.resolve("materials", kind)
+        if isinstance(row, m.Material):
+            found[kind] = (row.nozzle_temp_min, row.nozzle_temp_max)
+    return found
+
+
 @router.post(
     f"{SLOT}/configure",
     response_model=sc.SlotConfigured,

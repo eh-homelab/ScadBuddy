@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -1224,3 +1224,73 @@ def test_a_printer_linked_both_ways_never_calls_bambuddy(
     printers_of(client).reports.put(pid, tray_now_reset, datetime.now(UTC))
     with forbid_bambuddy(spans, BASE):
         assert client.post(f"{slot(pid)}/refresh").status_code == 200
+
+
+def test_preset_choices_read_the_slots_nozzle_and_the_rows_model(
+    client: TestClient, scripted: Scripted, catalogue: list[PresetChoice]
+) -> None:
+    catalogue.extend(
+        [
+            PresetChoice(
+                ref=PresetRef(source="standard", id="Bambu PLA Basic @BBL H2C 0.6 nozzle"),
+                name="Bambu PLA Basic @BBL H2C 0.6 nozzle",
+                filament_id="GFA00",
+                compatible_printers=["Bambu Lab H2C 0.6 nozzle"],
+            ),
+            PresetChoice(
+                ref=PresetRef(source="standard", id="Bambu PLA Basic @BBL P1S 0.6 nozzle"),
+                name="Bambu PLA Basic @BBL P1S 0.6 nozzle",
+                filament_id="GFA00",
+                compatible_printers=["Bambu Lab P1S 0.6 nozzle"],
+            ),
+        ]
+    )
+    catalogue[0].compatible_printers = ["Bambu Lab H2C 0.4 nozzle"]
+    pid = lan_printer(client)
+
+    response = client.get(f"{slot(pid, 1, 0)}/preset-choices")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["nozzle_diameter"], body["extruder"], body["printer_model"]) == ("0.6", 0, "H2C")
+    assert [c["name"] for c in body["choices"]] == ["Bambu PLA Basic @BBL H2C 0.6 nozzle"]
+    assert scripted.published == []
+
+
+def test_preset_choices_suggest_the_spools_preset(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    pid = lan_printer(client)
+    spool = preset_spool(client, BASIC)
+
+    body = client.get(f"{slot(pid, 0, 0)}/preset-choices", params={"spool_id": str(spool)}).json()
+
+    assert body["suggested"]["slicer_filament"] == BASIC
+    assert body["choices"][0]["suggested"] is True
+
+
+def test_preset_choices_with_no_slicer_profiles_are_unavailable(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def none(slicing: Slicing) -> None:
+        return None
+
+    monkeypatch.setattr(slot_routes, "_catalogue", none)
+    pid = lan_printer(client)
+
+    response = client.get(f"{slot(pid, 0, 0)}/preset-choices")
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["available"], response.json()["choices"]) == (False, [])
+
+
+def test_preset_choices_refuse_a_printer_with_no_lan_link(
+    client: TestClient, catalogue: list[PresetChoice], bb_only: str
+) -> None:
+    refused = client.get(f"{slot(bb_only, 0, 0)}/preset-choices")
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "not_lan_linked"
+    pid = lan_printer(client)
+    unknown = client.get(f"{slot(pid, 0, 0)}/preset-choices", params={"spool_id": str(uuid4())})
+    assert unknown.status_code == 404
