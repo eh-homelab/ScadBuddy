@@ -838,7 +838,7 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   paired phone comes first ("Tap on my phone", "Scan on my phone", `PhoneRow`). Then the button
   reads with the camera (`BarcodeDetector`) or Web NFC where the device has them. A read fills
   the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
-  and the quick find and the code box open it. A tag that holds no code is looked up with
+  and the quick find and the code box open it. A tag with no text record is looked up with
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
   the shared spool picker shows it).
 - Search: the Spools and Types tabs' search also matches property values, beside the hex
