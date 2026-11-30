@@ -321,7 +321,7 @@ class EntityLineList(BaseModel):
     lines: list[EntityLine]
 
 
-class InvoiceAmend(BaseModel):
+class InventoryInvoiceAmend(BaseModel):
     """An amend of a confirmed invoice (spec §6.7): the header's full subtotal, tax and
     shipping, the ``total`` (their sum when absent), and the lines to add. Without
     ``respread`` the confirmed lines keep their allocated cost, and only the tax and
@@ -338,7 +338,7 @@ class InvoiceAmend(BaseModel):
     respread: bool = False
 
 
-class InvoiceAmended(InvoiceConfirmed):
+class InventoryInvoiceAmended(InvoiceConfirmed):
     """The amended invoice, with the spool types its new lines made, each lot, unit and
     spool whose cost a re-spread changed, and each line's allocation before and after."""
 
