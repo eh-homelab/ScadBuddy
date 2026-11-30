@@ -110,9 +110,10 @@ def test_an_archived_item_still_resolves(pg_pool: PgPool) -> None:
     assert got is not None and got.archived is True
 
 
-def test_a_type_code_never_names_an_item(pg_pool: PgPool) -> None:
+def test_a_type_number_names_its_own_item(pg_pool: PgPool) -> None:
     with pg_pool.connection() as conn:
-        _, type_number = _type(conn, None)
+        type_id, type_number = _type(conn, None)
         _, item_number = _item(conn)
         assert resolve(conn, Code("T", item_number)) is None
-        assert resolve(conn, Code("I", type_number)) is None
+        item = resolve(conn, Code("I", type_number))
+        assert item is not None and item.kind == "item" and item.id == type_id

@@ -10,7 +10,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.api.test_filament import SPOOLS, TYPES, _material_id
-from tests.api.test_filament_purchasing import URL, _confirmable
 from tests.support.operations import press
 
 pytestmark = pytest.mark.requires_postgres
@@ -179,16 +178,6 @@ def test_the_cost_route_answers_404_for_no_type(client: TestClient) -> None:
     assert client.put(f"{TYPES}/{gone}/cost-per-kg", json={"cost_per_kg": "1"}).status_code == 404
 
 
-def test_an_invoice_confirm_is_not_checked(client: TestClient) -> None:
-    invoice_id = _confirmable(client)
-    _require(client, "spool", "lot_number")
-    _require(client, "spool_type", "mpn")
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
-    assert done.status_code == 200, done.text
-    spool_id = done.json()["lines"][0]["spool_ids"][0]
-    assert client.get(f"{SPOOLS}/{spool_id}").json()["missing_properties"] == ["lot_number"]
-
-
 CATALOG = "/api/v1/filament/catalog"
 
 
@@ -222,7 +211,8 @@ def test_a_catalog_save_is_checked_but_a_re_order_and_an_archive_are_not(
 
 
 def test_an_invoice_line_proposed_type_takes_no_properties(client: TestClient) -> None:
-    supplier = client.post(f"{URL}/suppliers", json={"name": "Acme"}).json()["id"]
+    """Refused before Go is asked: the line's model takes no `properties`."""
+    supplier = "00000000-0000-4000-8000-000000000001"
     proposed = {
         "code": "PLA-WHT",
         "material_id": _material_id(client),
@@ -241,6 +231,6 @@ def test_an_invoice_line_proposed_type_takes_no_properties(client: TestClient) -
         "total": "40.00",
         "lines": [line],
     }
-    refused = client.post(f"{URL}/invoices", json=body)
+    refused = client.post("/api/v1/filament/invoices", json=body, headers=press())
     assert refused.status_code == 422, refused.text
     assert "properties" in refused.text

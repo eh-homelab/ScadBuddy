@@ -184,6 +184,17 @@ func loadKinds(ctx context.Context, q Querier) (kindSet, error) {
 	return set, rows.Err()
 }
 
+// special is the special type of the kind's chain: the nearest kind's that names one, or "".
+func (s kindSet) special(id string) string {
+	special := ""
+	for _, k := range s.chain(id) {
+		if k.Special != "" {
+			special = k.Special
+		}
+	}
+	return special
+}
+
 // chain is the kind and its ancestors, root first (at most 100 deep, as phase 2's
 // _ANCESTORS). An unknown id is an empty chain.
 func (s kindSet) chain(id string) model.Chain {

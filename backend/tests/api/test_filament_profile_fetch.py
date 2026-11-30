@@ -22,6 +22,10 @@ from scadbuddy.printers.component import PRINTERS
 from scadbuddy.profile_fetch.wire import FETCH_WORKFLOW, FetchAsk
 from scadbuddy.profile_fetch.workflow import EXECUTION_TIMEOUT, LONGEST_RUN
 from tests.api.test_crud_profile_fetch import _state
+from tests.api.test_filament_purchasing import MISSING
+from tests.api.test_filament_purchasing import answer as go_answer_of
+from tests.support.inventory_core import install_go
+from tests.support.operations import press
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -302,62 +306,35 @@ def test_status_lists_the_gaps(client: TestClient) -> None:
 
 
 # -- the invoice confirm ------------------------------------------------------------------
+# Go makes the confirm's spool types (#9006 K3): these types are made first, and the fake
+# Go answers the confirm with them as its `new_type_ids`.
 
 
-def _supplier(client: TestClient) -> str:
-    made = client.post(f"{URL}/suppliers", json={"name": "Acme"})
-    assert made.status_code == 201, made.text
-    return str(made.json()["id"])
-
-
-def _invoice(client: TestClient, lines: list[dict[str, Any]]) -> str:
-    total = f"{20 * len(lines)}.00"
-    made = client.post(
-        f"{URL}/invoices",
-        json={
-            "supplier_id": _supplier(client),
-            "number": "INV-1",
-            "invoice_date": "2026-11-18",
-            "currency": "USD",
-            "subtotal": total,
-            "shipping": "0",
-            "tax": "0",
-            "total": total,
-            "lines": lines,
-        },
+def _confirm(client: TestClient, new_type_ids: list[str]) -> Any:
+    """A confirm whose Go answer names `new_type_ids`."""
+    go = install_go(client)
+    go.temporal.answers.append(
+        {"status": 200, "body": go_answer_of("InvoiceConfirm") | {"new_type_ids": new_type_ids}}
     )
-    assert made.status_code == 201, made.text
-    return str(made.json()["id"])
-
-
-def _line(**over: Any) -> dict[str, Any]:
-    return {"description": "x", "quantity": 1, "unit_price": "20.00", **over}
+    return client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
 
 
 def test_confirm_starts_a_fetch_for_each_new_type_with_a_tdfp_id(
     client: TestClient, starter: FakeTemporal
 ) -> None:
     _printer(client)
-    existing = _type(client, "OLD", tdfp_id=111)
-    invoice_id = _invoice(
-        client,
-        [
-            _line(description="a", proposed_type=_type_body(client, "NEW-1", 30173)),
-            _line(description="b", proposed_type=_type_body(client, "NEW-2", None)),
-            _line(description="c", type_id=existing),
-        ],
-    )
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
+    fetched = _type(client, "NEW-1", tdfp_id=30173)
+    unfetched = _type(client, "NEW-2", tdfp_id=None)
+    done = _confirm(client, [fetched, unfetched])
     assert done.status_code == 200, done.text
-    types = {t["code"]: t["id"] for t in client.get(f"{URL}/types").json()}
     [(_, workflow_id, _, ask)] = starter.started
     assert ask.tdfp_id == 30173
-    run = client.get(f"{URL}/types/{types['NEW-1']}/profile-fetch").json()["run"]
+    run = client.get(f"{URL}/types/{fetched}/profile-fetch").json()["run"]
     assert run["id"] == ask.run_id
     assert workflow_id == f"profile-fetch:{run['id']}"
-    for code in ("NEW-2", "OLD"):
-        assert client.get(f"{URL}/types/{types[code]}/profile-fetch").json()["run"] is None
-    again = client.post(f"{URL}/invoices/{invoice_id}/confirm")
+    assert client.get(f"{URL}/types/{unfetched}/profile-fetch").json()["run"] is None
+    # Go answers a repeat confirm with no new types.
+    again = _confirm(client, [])
     assert again.status_code == 200
     assert len(starter.started) == 1
 
@@ -367,8 +344,7 @@ def test_a_start_failure_never_fails_the_confirm(
 ) -> None:
     _printer(client)
     starter.fail = True
-    invoice_id = _invoice(client, [_line(proposed_type=_type_body(client, "NEW-1", 30173))])
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
+    done = _confirm(client, [_type(client, "NEW-1", 30173)])
     assert done.status_code == 200, done.text
     assert done.json()["status"] == "confirmed"
     assert "could not start the profile fetch" in caplog.text
@@ -380,21 +356,14 @@ def test_a_hung_start_never_holds_the_confirm(
     monkeypatch.setattr(profile_fetch, "START_TIMEOUT_SECONDS", 0.5)
     _printer(client)
     starter.hang = True
-    invoice_id = _invoice(
-        client,
-        [
-            _line(description="a", proposed_type=_type_body(client, "NEW-1", 30173)),
-            _line(description="b", proposed_type=_type_body(client, "NEW-2", 30174)),
-        ],
-    )
+    made = [_type(client, "NEW-1", 30173), _type(client, "NEW-2", 30174)]
     began = time.monotonic()
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
+    done = _confirm(client, made)
     assert done.status_code == 200, done.text
     assert time.monotonic() - began < 5
     assert starter.most_in_flight == 2
-    types = {t["code"]: t["id"] for t in client.get(f"{URL}/types").json()}
-    for code in ("NEW-1", "NEW-2"):
-        run = client.get(f"{URL}/types/{types[code]}/profile-fetch").json()["run"]
+    for type_id in made:
+        run = client.get(f"{URL}/types/{type_id}/profile-fetch").json()["run"]
         assert run["status"] == "failed"
         assert run["error"] == "the fetch could not be started"
 
@@ -409,8 +378,7 @@ def test_no_printer_model_is_not_logged_without_a_fetchable_type(
 ) -> None:
     caplog.set_level(logging.WARNING, logger=profile_fetch.__name__)
     _printer(client, model=None)
-    invoice_id = _invoice(client, [_line(proposed_type=_type_body(client, "NEW-1", None))])
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
+    done = _confirm(client, [_type(client, "NEW-1", None)])
     assert done.status_code == 200, done.text
     assert _fetch_records(caplog) == []
 
@@ -420,14 +388,7 @@ def test_no_printer_model_is_logged_once_per_confirm(
 ) -> None:
     caplog.set_level(logging.WARNING, logger=profile_fetch.__name__)
     _printer(client, model=None)
-    invoice_id = _invoice(
-        client,
-        [
-            _line(description="a", proposed_type=_type_body(client, "NEW-1", 30173)),
-            _line(description="b", proposed_type=_type_body(client, "NEW-2", 30174)),
-        ],
-    )
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
+    done = _confirm(client, [_type(client, "NEW-1", 30173), _type(client, "NEW-2", 30174)])
     assert done.status_code == 200, done.text
     [warning] = _fetch_records(caplog)
     assert "no printer has a model" in warning.getMessage()

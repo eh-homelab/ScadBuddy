@@ -291,6 +291,18 @@ class ProfileFetches:
                 (NOT_STARTED, run_id),
             )
 
+    def started_since(self, type_ids: Sequence[UUID], since: datetime) -> set[UUID]:
+        """The types among ``type_ids`` with a run that started at or after ``since``."""
+        if not type_ids:
+            return set()
+        with self._pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT type_id FROM filament_profile_fetches"
+                " WHERE type_id = ANY(%s) AND started_at >= %s",
+                (list(type_ids), since),
+            ).fetchall()
+        return {row["type_id"] for row in rows}
+
     def running_age(self, run_id: UUID) -> timedelta | None:
         """How long ago the run started, by the database's clock; None once it ended."""
         with self._pool.connection() as conn:

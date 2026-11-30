@@ -678,7 +678,17 @@ builds a new worker. At shutdown core stops the worker within the drain's 20 s. 
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
 `…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
-`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
+`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
+the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
+restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,
+`…OfferUpdate` (with `archived`, an archive or a restore in the same write, R-K3-16), `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
+are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
+`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
+`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9) and `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+`/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -1202,6 +1212,79 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   run. Where a list's string does not fit, the keyword is that string's keyword, as
   `best_match` names it, not `items`. A patch with more than one bad key names the first key
   in key order; Python names the first in the order sent.
+- Inventory purchasing (#9006, K3 layer 3): an item of the special type `filament_spool` is an
+  item like any other. Its special type's `requires_properties` (`rgba`, `diameter_mm`) are the
+  check, and `filament_item_refused` is gone from Go. An offer is for an item of any kind.
+- Inventory purchasing: an offer for an archived supplier, or the restore of its offer, is 409
+  `supplier_archived`; `inventory/offers.py` answered 404 `supplier_not_found`. A supplier's
+  `product_count` counts its unarchived offers of every item.
+- Inventory purchasing: a price is written plain (`"18"`), as `OfferPricePoint` writes it;
+  `purchasing_models.py` `PricePoint` wrote the column's four places (`"18.0000"`). A point
+  also has `offer_id`, `created_at`, `price_per_unit` and, for a filament offer, `price_per_kg`.
+  Points of one day and one write time are ordered by id, newest first.
+- Inventory purchasing: the price sheet has a row for each unarchived offer of every item,
+  ordered by the spool type's code, else the item's name. A row that is not filament has
+  `type_code` null, `type_label` the item's name, and its `change_pct` compares the prices
+  per unit.
+- Inventory purchasing: the stats also answer `received`, each kind's units (or the lots'
+  quantity) that the confirmed lines made. `spend` is `"0"` for a supplier with no line.
+- Inventory purchasing: a list is an object (`{suppliers}`, `{stats}`, `{offers}`, `{prices}`,
+  `{rows}`), and `archived=true` takes the archived rows too (Python's filament routes named it
+  `include_archived`). `PriceDelete` answers 200 with the point deleted; the public route
+  answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
+  `None`.
+- Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
+  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
+  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
+  `quantity`; the two are the same for a line of packs of 1 received as billed.
+- Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
+  `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
+  another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
+  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
+  `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
+- Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
+  the line's item when it names one; with no `item_id` the offer's item is the line's, and
+  with no `pack_size` the offer's pack. Python checked only that the product existed.
+- Inventory invoices: a `proposed_item` names its kind as `kind` (as the K3 migration wrote
+  the filament ones). A filament one carries its `spool_type` (Go checks only `code`, `rgba`,
+  `label_weight_g` and no `properties`; the confirm checks the rest), any other its `name` and
+  its kinds' required property keys. Its `offer` takes no supplier or item.
+- Inventory invoices: `InvoiceDelete` answers 200 with the draft as it was; the public route
+  answers 204. `InvoiceSetFile` takes the key the API stored; Go has no `file_key` read, and
+  a list is `{invoices}`.
+- Inventory invoice candidates: an answer is `{candidates: [{position, items, adopt}]}`, not
+  `uncosted` and `costed` spool lists. `items` are the items the line could be, by the
+  supplier's offer SKU, then the item's `mpn` property, then the item's name as whole words of
+  the description, then the line's `colour_code` against the item's `colour_code` property.
+  Bambu Studio's colour code table is a file in the API's image, not a table, so Go matches the
+  code itself and not its colour. `adopt` is one list, uncosted first, with `costed` on each
+  entry: every lot and unit of the line's item or a matched item that no invoice line
+  received, and what the matcher of the item's special type finds (`store/candidates.go`
+  `adoptMatchers`). For `filament_spool` that is Python's spool match: every spool, archived
+  ones too, whose effective material and RGBA are the line's spool type's or its proposed
+  type's, untyped spools and spools of other types included; a spool on an invoice line is
+  costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
+  only `spool_id`.
+- Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
+  proposed spool type whose names are too long for the price book (over 100 characters) is
+  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+  adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
+  the shopping list (`ledger.py` `_check_empty`, R-K3-7).
+- Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
+  409 `invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency` (with `currency`
+  and `shop`), `invoice_not_reconciled` (with `difference`) and `invoice_line_refused`. A
+  refusal of a line's step (a spool, a spool type, a receive) keeps its own code, and each
+  refusal of a line names its `position`. The answer is the invoice with `new_type_ids`; a
+  confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
+  that another item's offer has gets an offer of the line's item, where Python refused the
+  line. A SKU from a line's description has at most 100 characters (the offers' bound), not
+  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  that over its label kilograms. A line's price point is `line_total` over the units billed,
+  times the offer's pack size: the price of one pack. A line of units receives at most 100
+  units (the units' bound).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

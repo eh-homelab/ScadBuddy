@@ -39,7 +39,7 @@ def _insert(client: TestClient, sql: str) -> str:
 
 def _supplier(client: TestClient) -> str:
     return "supplier:" + _insert(
-        client, f"INSERT INTO filament_suppliers (name) VALUES ('S {uuid.uuid4()}') RETURNING id"
+        client, f"INSERT INTO suppliers (name) VALUES ('S {uuid.uuid4()}') RETURNING id"
     )
 
 

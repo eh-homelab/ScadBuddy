@@ -54,7 +54,7 @@ func TestAnAmountPastTheColumnIsBadQuantity(t *testing.T) {
 func TestUseAndStatusNameAnEntity(t *testing.T) {
 	f := newFixture(t)
 	var supplier string
-	if err := f.pool.QueryRow(context.Background(), `INSERT INTO filament_suppliers (name) VALUES ('Bolt Depot')
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO suppliers (name) VALUES ('Bolt Depot')
 		RETURNING id::text`).Scan(&supplier); err != nil {
 		t.Fatal(err)
 	}

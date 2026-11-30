@@ -25,13 +25,6 @@ import (
 // other writes (an archive, a restore, a stock step) are not checked, and a read marks
 // what an item lacks.
 
-// refusedSpecial is the special types whose items are refused until their phase builds
-// their handlers (phase 2 Ruling 9; filament items wait for K3).
-var refusedSpecial = map[string]*Refused{
-	"filament_spool": {Status: 409, Code: "filament_item_refused",
-		Detail: "filament items and their offers wait for the filament phase (#7068)"},
-}
-
 // editable is phase 2's _EDITABLE: the fields an import owns until a person changes them.
 var editable = []string{"name", "manufacturer", "compatible_with", "low_stock", "life_hours", "life_months", "saleable", "note"}
 
@@ -308,17 +301,11 @@ func (s *Items) Schema(ctx context.Context, q Querier, itemID string) (json.RawM
 }
 
 // resolve is an item save's resolution (Resolve: the class must be complete, C3), refused
-// as class_open, class_changed or class_invalid, as a refused special type's problem, or as
-// steps_invalid.
+// as class_open, class_changed or class_invalid, or as steps_invalid.
 func (s *Items) resolve(chain model.Chain, steps model.Steps) (handlers.Resolution, error) {
 	res, problems, err := s.Cat.Resolve(chain, steps, nil)
 	if err != nil {
 		return res, classRefusal(err)
-	}
-	if r, ok := refusedSpecial[res.Special]; ok {
-		refused := *r
-		refused.Detail += ": " + chain[len(chain)-1].ID
-		return res, &refused
 	}
 	return res, stepsRefusal(problems)
 }
@@ -422,7 +409,7 @@ func firstErr(errs ...error) error {
 }
 
 // Create makes an item: kind_not_found, kind_archived, class_open, steps_invalid,
-// filament_item_refused (Ruling 9), item_exists, bad_property_value or
+// item_exists, bad_property_value or
 // missing_required_properties (R-K1-33). A blank source_ref is stored as null. Each
 // compatible_with code becomes a relation to its model kind. It publishes one
 // handler_config.changed per step it resolves, and the property triggers one

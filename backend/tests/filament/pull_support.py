@@ -19,7 +19,14 @@ from scadbuddy.filament.bb_pull_apply import (
 )
 from scadbuddy.filament.bb_sync_nudge import instance_for
 from scadbuddy.filament.component import Filament
+from scadbuddy.inventory.core_client import InventoryCore
 from scadbuddy.library.settings_store import StoredSettings
+from tests.support.purchasing import SqlLinkCore
+
+
+def linker(store: Filament) -> InventoryCore:
+    """Go's supplier link as SQL on the store's pool (`tests/support/purchasing.py`)."""
+    return SqlLinkCore(store.spools.pool).core()
 
 
 async def read_and_pull(
@@ -31,7 +38,7 @@ async def read_and_pull(
     if actor != ACTOR:
         remember_actor(store, pull_id, actor)
     return await bb_pull_run.read_and_pull(
-        LocalBbPull(store, lambda: settings),
+        LocalBbPull(store, lambda: settings, inventory=linker(store)),
         settings,
         instance=instance_for(settings.bambuddy_url or ""),
         pull_id=pull_id,
@@ -51,7 +58,8 @@ async def scheduled_pull(
     async def loaded() -> StoredSettings:
         return load()
 
-    return (await bb_pull_run.run_pull(LocalBbPull(store, load), loaded, start)).outcome
+    pull = LocalBbPull(store, load, inventory=linker(store))
+    return (await bb_pull_run.run_pull(pull, loaded, start)).outcome
 
 
 async def read_ha_sensors(store: Filament, settings: StoredSettings, now: datetime) -> None:

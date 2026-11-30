@@ -17,7 +17,7 @@ PROBLEMS = "https://scadbuddy.dev/problems/entities/"
 def _supplier(client: TestClient) -> str:
     with _state(client).refs.pool.connection() as conn:
         row = conn.execute(
-            b"INSERT INTO filament_suppliers (name) VALUES (%s) RETURNING id",
+            b"INSERT INTO suppliers (name) VALUES (%s) RETURNING id",
             (f"S {uuid.uuid4()}",),
         ).fetchone()
     assert row is not None

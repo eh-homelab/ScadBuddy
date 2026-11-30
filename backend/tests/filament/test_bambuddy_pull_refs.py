@@ -19,7 +19,6 @@ from scadbuddy.filament.bambuddy_pull import Pulls, pull
 from scadbuddy.filament.bb_sync_plan import UNSEEN_KEY, field_hash
 from scadbuddy.filament.component import Filament
 from scadbuddy.filament.models import SpoolKValueCreate
-from scadbuddy.filament.purchasing_models import SupplierCreate
 from scadbuddy.library.settings_store import StoredSettings
 from tests.conftest import PgPool
 from tests.filament.pull_support import read_and_pull
@@ -32,6 +31,7 @@ from tests.filament.test_bambuddy_pull import (
     bb,
 )
 from tests.filament.test_bb_sync_plan import _kind, _place, _plan, _printer, _put, _snap
+from tests.support import purchasing as seed
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -120,14 +120,17 @@ def test_a_persons_k_value_is_kept(pg_pool: PgPool) -> None:
 
 def test_a_bb_supplier_links_by_name(pg_pool: PgPool) -> None:
     f = _filament(pg_pool)
-    amazon = f.suppliers.create(SupplierCreate(name="Amazon", website="https://amazon.com"))
+    amazon = seed.supplier(pg_pool, "Amazon", website="https://amazon.com")
+    link = seed.sql_linker(pg_pool)
     suppliers = [
         {"id": 3, "name": "AMAZON", "website": None, "updated_at": "2026-01-01T00:00:00"},
         {"id": 4, "name": "Micro Center", "customer_number": "C-1", "updated_at": None},
     ]
     spool = bb(suppliers=[{"supplier_id": 4, "quoted_price_per_kg": 19.99}])
-    report = pull(f, [spool], now=NOW, pulls=ROWS, suppliers=_suppliers(suppliers))
-    linked = _row(pg_pool, "filament_suppliers", "id", amazon.id)
+    report = pull(
+        f, [spool], now=NOW, pulls=ROWS, suppliers=_suppliers(suppliers), link_supplier=link
+    )
+    linked = _row(pg_pool, "suppliers", "id", amazon)
     assert linked is not None
     # Linked by its upper case name; SB's later values stay.
     assert (linked["bb_supplier_id"], linked["name"], linked["website"]) == (
@@ -135,7 +138,7 @@ def test_a_bb_supplier_links_by_name(pg_pool: PgPool) -> None:
         "Amazon",
         "https://amazon.com",
     )
-    made = _row(pg_pool, "filament_suppliers", "bb_supplier_id", 4)
+    made = _row(pg_pool, "suppliers", "bb_supplier_id", 4)
     assert made is not None
     assert (made["name"], made["customer_number"]) == ("Micro Center", "C-1")
     assert made["bb_seen"] == {
@@ -147,12 +150,12 @@ def test_a_bb_supplier_links_by_name(pg_pool: PgPool) -> None:
     assert report.suppliers == 2
     # A spool's supplier links and prices are never pulled (Decision 15).
     with pg_pool.connection() as conn:
-        products = conn.execute("SELECT count(*) AS n FROM filament_supplier_products").fetchone()
+        products = conn.execute("SELECT count(*) AS n FROM supplier_offers").fetchone()
     assert products == {"n": 0}
     # A linked supplier takes Bambuddy's later change.
     later = [suppliers[0] | {"note": "prime", "updated_at": _bb_time(1)}, suppliers[1]]
-    pull(f, [spool], now=NOW, pulls=ROWS, suppliers=_suppliers(later))
-    again = _row(pg_pool, "filament_suppliers", "id", amazon.id)
+    pull(f, [spool], now=NOW, pulls=ROWS, suppliers=_suppliers(later), link_supplier=link)
+    again = _row(pg_pool, "suppliers", "id", amazon)
     assert again is not None
     assert (again["note"], again["name"]) == ("prime", "Amazon")
 
@@ -472,7 +475,7 @@ async def test_suppliers_and_locations_pull_while_spools_is_off(pg_pool: PgPool)
         report = await read_and_pull(f, settings, pulls=only_rows)
     assert (report.created, report.suppliers, report.locations) == (0, 1, 1)
     assert f.spools.list() == []
-    assert _row(pg_pool, "filament_suppliers", "bb_supplier_id", 4) is not None
+    assert _row(pg_pool, "suppliers", "bb_supplier_id", 4) is not None
     assert _row(pg_pool, "filament_locations", "bb_location_id", 5) is not None
 
 
