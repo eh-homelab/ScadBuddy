@@ -505,7 +505,7 @@ to a working one. a lease should be optional"):
     hostname and the to-credential's fleet name, else "another login"). The body takes no text
     and no session list. `POST /virtual-messages`, which takes free text to any agent, stays
     service-only. So a machine's token can never message another machine's session, a session
-    its rotation does not name, or anything but the fixed text.
+    its rotation does not name, or anything but the fixed text, whose hostname is the one the machine itself reported (up to 253 printable characters).
   - **Which sessions.** Those whose transcript had a rate limit of the dir's current login since
     the last rotation. fleetd names them (`PUT /rotations/{id}`, `pending`) before the continue.
   - **Unreachable** is a session with no fleet agent (no live registry row, so no fleet chat);
