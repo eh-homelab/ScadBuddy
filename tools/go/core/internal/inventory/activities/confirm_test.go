@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 
@@ -865,7 +866,8 @@ func TestAnOfferWithAPackSizePricesAPack(t *testing.T) {
 	}
 }
 
-func TestALineMayNotFillMoreSpoolsThanItBills(t *testing.T) {
+// The line has no received_units, so it receives what it bills, and it may adopt no more.
+func TestALineMayNotFillMoreSpoolsThanItReceives(t *testing.T) {
 	f := newFixture(t)
 	typeID := spoolType(f, "PLA-WHT", "White", 1000)
 	var spools []string
@@ -881,6 +883,22 @@ func TestALineMayNotFillMoreSpoolsThanItBills(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 	nothingWasMade(f, id(invoice), 3)
+}
+
+// #9175: a line that adopts more rows than it received passes no write, so a row written
+// under the CHECK is refused by the confirm itself. The line bills two and receives one.
+func TestTheConfirmRefusesALineThatAdoptsMoreThanItReceives(t *testing.T) {
+	f := newFixture(t)
+	typeID := spoolType(f, "PLA-WHT", "White", 1000)
+	spools := []string{looseSpool(f, pla(f), "#FFFFFFFF"), looseSpool(f, pla(f), "#FFFFFFFF")}
+	invoice := oneLine(f, supplier(f, "Acme"), "item_id", typeID, "received_units", "1", "adopt_ids", spools[:1])
+	exec(f, `ALTER TABLE invoice_lines DROP CONSTRAINT invoice_lines_adopt_ids`)
+	exec(f, `UPDATE invoice_lines SET adopt_ids = $1::uuid[]`, spools)
+	got := confirmRefused(f, id(invoice), 409, "invoice_line_refused")
+	if got["position"] != float64(1) || !strings.Contains(str(got["detail"]), "it adopts 2 rows but receives 1") {
+		t.Fatalf("%v", got)
+	}
+	nothingWasMade(f, id(invoice), 2)
 }
 
 func TestALineMayNotNameASpoolTwice(t *testing.T) {
