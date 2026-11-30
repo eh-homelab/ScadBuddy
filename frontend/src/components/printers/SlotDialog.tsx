@@ -70,6 +70,15 @@ const PRESET_SOURCES: { value: PresetSource; label: string }[] = [
 /** A hex colour as the configure takes it: six digits, with or without the alpha pair. */
 const HEX = /^#?[0-9a-f]{6}([0-9a-f]{2})?$/i
 
+/** The material a Bambuddy spool with none is pulled as (`backend/scadbuddy/filament/bambuddy_pull.py`). */
+const UNKNOWN_MATERIAL = 'unknown'
+
+/** `material` trimmed; `null` when it is missing, blank or the unknown material. */
+function knownMaterial(material: string | null | undefined): string | null {
+  const text = material?.trim()
+  return text && text.toLowerCase() !== UNKNOWN_MATERIAL ? text : null
+}
+
 function problem(cause: unknown, fallback: string): string {
   return cause instanceof ApiError ? cause.detail : fallback
 }
@@ -220,8 +229,9 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   /** Counts the remembered presets: each one reads the spool's choices again, so its suggestion moves. */
   const [remembered, setRemembered] = useState(0)
   const listed = useChoices(target, everyMaterial || !material ? {} : { material })
-  // The spool's material limits its list; its suggestion comes first all the same.
-  const spoolMaterial = spool?.names?.material
+  // The spool's material limits its list; its suggestion comes first all the same. A spool with
+  // no known material lists every fitting preset.
+  const spoolMaterial = knownMaterial(spool?.names?.material)
   const forSpool = useChoices(target, spool ? { spool_id: spool.id, ...(spoolMaterial ? { material: spoolMaterial } : {}) } : null, remembered)
   const reason = listed.choices ? listReason(listed.choices) : null
   const advancedOpen = advanced ?? reason !== null

@@ -470,11 +470,24 @@ it('lists only the spool material’s presets, with the suggestion first', async
   const { user, dialog } = await open('AMS-A slot 3')
   await pickS3(user, dialog)
 
-  const rows = within(await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })).getAllByRole('radio')
-  expect(rows[0]).toHaveAccessibleName(expect.stringContaining('Suggested'))
-  expect(rows.some((row) => /PETG/.test(row.textContent ?? ''))).toBe(false)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  expect(within(group).getAllByRole('radio')[0]).toHaveAccessibleName(expect.stringContaining('Suggested'))
+  expect(within(group).getByRole('radio', { name: /Bambu PLA Matte @BBL H2C/ })).toBeInTheDocument()
+  expect(within(group).queryByRole('radio', { name: /PETG/ })).toBeNull()
   const spoolReads = sent.filter((one) => one.method === 'GET' && one.path.endsWith('/trays/0/2/preset-choices') && one.search.has('spool_id'))
   expect(spoolReads.map((one) => one.search.get('material'))).toContain('PLA')
+})
+
+it('lists every fitting preset for a spool of unknown material', async () => {
+  const { user, dialog } = await open('AMS-A slot 4')
+  await user.click(await within(dialog).findByRole('radio', { name: /^S-7 / }))
+
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-7' })
+  expect(within(group).getByRole('radio', { name: /Bambu PETG Basic @BBL H2C/ })).toBeInTheDocument()
+  expect(within(group).getByRole('radio', { name: /Bambu PLA Basic @BBL H2C/ })).toBeInTheDocument()
+  const spoolReads = sent.filter((one) => one.method === 'GET' && one.path.endsWith('/trays/0/3/preset-choices') && one.search.has('spool_id'))
+  expect(spoolReads.length).toBeGreaterThan(0)
+  expect(spoolReads.some((one) => one.search.has('material'))).toBe(false)
 })
 
 it('builds the written view on a read that landed while the configure ran', async () => {
