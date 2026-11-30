@@ -1,6 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { afterEach, expect, it, vi } from 'vitest'
+import { api } from '../api/client'
 import type { AmsUnitView } from '../api/types'
+import type { NowCard } from '../components/prints/nowCards'
+import type * as NowPrinting from '../components/prints/NowPrinting'
+import { server } from '../mocks/server'
 import { H2C, ONE_NOZZLE_UNITS, amsFor, setMockAms } from '../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
@@ -12,10 +17,28 @@ const GARAGE = '00000000-0000-4000-8000-0000000000aa'
 /** The H2C row's card, as `printersNow.ts` names it. */
 const H2C_NAME = '3DP-31B-598'
 
+/**
+ * The strip's read keeps a printer it no longer lists as a stale card (`nowCards.ts`
+ * `mergeCards`), so a test that takes a printer off the list sets the hook's answer here.
+ * Undefined: the real read.
+ */
+const strip = vi.hoisted(() => ({ now: undefined as { cards: NowCard[] | null; error: string | null } | undefined }))
+vi.mock('../components/prints/NowPrinting', async (importOriginal) => {
+  const real = await importOriginal<typeof NowPrinting>()
+  return {
+    ...real,
+    usePrintersNow: () => {
+      const read = real.usePrintersNow()
+      return strip.now ?? read
+    },
+  }
+})
+
 const card = (name: string) => screen.findByRole('region', { name })
 const swatches = (within_: HTMLElement) => within(within_).findAllByRole('button', { name: /^AMS-A slot \d/ })
 
 afterEach(() => {
+  strip.now = undefined
   vi.restoreAllMocks()
   // jsdom has no scrollIntoView; a test that adds one takes it away again here.
   delete (Element.prototype as Partial<Element>).scrollIntoView
@@ -160,4 +183,43 @@ it('says when there are no printers, and where to add one', async () => {
     'href',
     '/settings/printing#printers',
   )
+})
+
+it('closes the slot dialog when its printer leaves the list, and shows no old view when it comes back', async () => {
+  setLanLinked(H2C)
+  const h2cCard: NowCard = { printer: PRINTERS_NOW[0]!, seenAt: 0, stale: null }
+  strip.now = { cards: [h2cCard], error: null }
+  const { user, rerender } = renderPage(<PrintersPage />)
+  await user.click((await swatches(await card(H2C_NAME)))[2]!)
+  expect(await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })).toBeInTheDocument()
+
+  strip.now = { cards: [], error: null }
+  rerender(<PrintersPage />)
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(screen.queryByRole('region', { name: H2C_NAME })).toBeNull()
+
+  // The printer comes back: its first read is held, so the card has only that read to show.
+  const before = await api.printerAms(H2C)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get(
+      '/api/v1/printers/:id/ams',
+      async () => {
+        await held
+        return HttpResponse.json(before)
+      },
+      { once: true },
+    ),
+  )
+  strip.now = { cards: [h2cCard], error: null }
+  rerender(<PrintersPage />)
+  const back = await card(H2C_NAME)
+  expect(within(back).getByText('Reading the slots')).toBeInTheDocument()
+  expect(within(back).queryAllByRole('button', { name: /^AMS-A slot \d/ })).toHaveLength(0)
+  expect(screen.queryByRole('dialog')).toBeNull()
+
+  release()
+  expect(await swatches(back)).toHaveLength(4)
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

@@ -8,6 +8,7 @@ import { spoolId } from '../../mocks/features/filament/seed'
 import { H2C, setAmsBusy, setAmsPrinting, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
+import { mockSettings } from '../../mocks/handlers'
 import { server } from '../../mocks/server'
 import { PrintersPage } from '../../pages/PrintersPage'
 import { renderPage } from '../../test/utils'
@@ -264,4 +265,12 @@ it('sends no preset with no material for an empty slot', async () => {
   await user.type(within(dialog).getByRole('textbox', { name: 'Colour' }), '#00AE42')
   await user.click(await within(dialog).findByRole('radio', { name: /^Odd/ }))
   expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled()
+})
+
+it('opens a remembered scan way paused, not the hand way', async () => {
+  server.use(http.get('/api/v1/settings', () => HttpResponse.json({ ...mockSettings(), spool_picker: { style: 'list', way: 'scan', remember: true } })))
+  const { dialog } = await open('AMS-A slot 3')
+  await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'Scan a label, barcode or tag' })).toHaveAttribute('aria-checked', 'true'))
+  expect(within(dialog).getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
+  expect(within(dialog).queryByRole('searchbox', { name: 'Find a spool' })).toBeNull()
 })

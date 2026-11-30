@@ -58,7 +58,16 @@ export function PrintersPage() {
   const [opened, setOpened] = useState<SlotTarget | null>(null)
   const [views, setViews] = useState<Record<string, AmsView>>({})
   const viewed = useCallback((printerId: string, view: AmsView) => setViews((was) => ({ ...was, [printerId]: view })), [])
-  const slot = opened && liveTarget(opened, views[opened.printerId])
+  // A printer that leaves the list takes its view and its open dialog with it, while this
+  // render runs, so neither comes back with the printer. No cards yet: nothing has left.
+  const listed = cards === null ? null : new Set(cards.map((card) => card.printer.id))
+  if (listed !== null) {
+    if (opened !== null && !listed.has(opened.printerId)) setOpened(null)
+    const gone = Object.keys(views).filter((id) => !listed.has(id))
+    if (gone.length > 0) setViews((was) => Object.fromEntries(Object.entries(was).filter(([id]) => listed.has(id))))
+  }
+  const shown = opened !== null && (listed === null || listed.has(opened.printerId)) ? opened : null
+  const slot = shown && liveTarget(shown, views[shown.printerId])
   const closeSlot = useCallback(() => setOpened(null), [])
   const wroteSlot = useCallback((view: AmsView) => opened?.ams.wrote(view), [opened])
 
