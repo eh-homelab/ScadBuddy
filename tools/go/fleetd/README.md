@@ -394,7 +394,8 @@ limit is `failed` (its event cools the login and asks for the next rotation, as 
 limit does, and that rotation tells the session again), and no answer in 10 minutes is
 `no-answer`. Each result is written with `PUT /rotations/{id}`, with `verified_at` at the
 first pass. A call core refuses ends the check; one that may succeed is tried at the next
-step. The check lives in memory: a restart ends it, and the rotation keeps the results core
+step. Each rotation's check runs out its own window: a later rotation of the dir starts a check
+of its own and ends none. The checks live in memory: a restart ends it, and the rotation keeps the results core
 last stored. A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
 never told anything.
 

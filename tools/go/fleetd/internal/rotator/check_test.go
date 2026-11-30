@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
 )
 
 // The continue message and the post-rotation check (#7990, spec §6.7), with a fake core and a
@@ -121,7 +123,7 @@ func TestASessionNotInTheFleetIsUnreachable(t *testing.T) {
 	e.appendLine("testdata/assistant.jsonl", answerUUID, e.clock.now())
 	r.Step(context.Background(), e.rows())
 	equalKeys(t, e.core.keys(), nil)
-	if r.dirs[0].check != nil {
+	if len(r.dirs[0].checks) != 0 {
 		t.Fatal("the check still runs")
 	}
 }
@@ -143,7 +145,7 @@ func TestNoContinueWithoutAPoolLogin(t *testing.T) {
 			t.Fatalf("a dir with no pool login made %s: %v", k, e.core.keys())
 		}
 	}
-	if e.login() != oldLogin || r.dirs[0].check != nil {
+	if e.login() != oldLogin || len(r.dirs[0].checks) != 0 {
 		t.Fatal("the dir was changed")
 	}
 }
@@ -181,5 +183,41 @@ func TestALostContinueReplyStillWatchesTheToldSession(t *testing.T) {
 	equalKeys(t, e.core.keys(), []string{rotationPut})
 	if result, _ := lastResult(t, e); result != "passed" {
 		t.Fatalf("result %s, want passed", result)
+	}
+}
+
+// A second rotation does not end the first one's check: a session the first rotation told
+// that never answered still ends as no-answer in that rotation, not pending.
+func TestASecondRotationLetsTheFirstCheckRunOut(t *testing.T) {
+	e := newEnv(t, true)
+	r := e.rotator()
+	e.start(r)
+	d := r.dirs[0]
+	const (
+		first  = "00000000-0000-4000-8000-0000000000b1"
+		second = "00000000-0000-4000-8000-0000000000b2"
+		a      = "22222222-2222-4222-8222-222222222222"
+		b      = "33333333-3333-4333-8333-333333333333"
+	)
+	r.startCheck(d, first, []string{a, b})
+	r.Step(context.Background(), e.rows())
+	// a hits the limit again: failed in the first rotation, and told again by the second.
+	e.clock.add(30 * time.Second)
+	r.observe(d, a, claudecreds.Event{Kind: claudecreds.KindRateLimit, Timestamp: e.clock.now()})
+	r.startCheck(d, second, []string{a})
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoAnswerAfter)
+	r.Step(context.Background(), e.rows())
+
+	results := map[string]any{}
+	puts := e.core.bodies("PUT /rotations/" + first)
+	for _, s := range puts[len(puts)-1].body["sessions"].([]any) {
+		results[s.(map[string]any)["session_id"].(string)] = s.(map[string]any)["result"]
+	}
+	if results[a] != "failed" || results[b] != "no-answer" {
+		t.Fatalf("the first rotation's results %v, want %s failed and %s no-answer", results, a, b)
+	}
+	if len(d.checks) != 0 {
+		t.Fatalf("%d checks still run", len(d.checks))
 	}
 }

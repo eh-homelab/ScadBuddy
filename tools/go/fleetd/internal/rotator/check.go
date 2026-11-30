@@ -86,7 +86,22 @@ func (c *check) set(session, result string, t time.Time) {
 // observe applies one transcript event of session to the dir's check: an answer after the
 // message passes it, a rate limit after it fails it.
 func (r *Rotator) observe(d *dir, session string, ev claudecreds.Event) {
-	c := d.check
+	for _, c := range d.checks {
+		r.observeOne(d, c, session, ev)
+	}
+}
+
+// watching tells whether any of the dir's checks reads session's transcript for answers.
+func (d *dir) watching(session string) bool {
+	for _, c := range d.checks {
+		if c.watches(session) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Rotator) observeOne(d *dir, c *check, session string, ev claudecreds.Event) {
 	if !c.watches(session) {
 		return
 	}
@@ -107,25 +122,28 @@ func (r *Rotator) observe(d *dir, session string, ev claudecreds.Event) {
 	}
 }
 
-// startCheck begins the check of rotation id for sessions. A check still running is written
-// once more as it stands and then replaced.
-func (r *Rotator) startCheck(ctx context.Context, d *dir, id string, sessions []string) {
-	if old := d.check; old != nil && old.phase == watching && old.dirty {
-		if err := r.o.Core.PutRotation(ctx, old.id, old.sessions, old.verified); err != nil {
-			slog.Warn("fleetd: writing the last check of a rotation failed", "rotation", old.id, "err", err)
-		}
-	}
-	d.check = newCheck(id, sessions)
+// startCheck begins the check of rotation id for sessions. A check still running keeps
+// running: each rotation's told sessions get their own window and their own results.
+func (r *Rotator) startCheck(d *dir, id string, sessions []string) {
+	d.checks = append(d.checks, newCheck(id, sessions))
 }
 
 // driveCheck moves the dir's check on: names the sessions, tells them, then writes each
 // result as it comes, and no-answer for a session silent for NoAnswerAfter. A call core
 // refuses ends the check; one that may succeed again is tried at the next step.
 func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
-	c := d.check
-	if c == nil {
-		return
+	kept := d.checks[:0]
+	for _, c := range d.checks {
+		if r.driveOne(ctx, d, c) {
+			kept = append(kept, c)
+		}
 	}
+	d.checks = kept
+}
+
+// driveOne moves one check on and tells whether it still runs.
+func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool) {
+	running = true
 	stop := func(what string, err error) bool {
 		if err == nil {
 			r.ok()
@@ -135,7 +153,7 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 			slog.Warn("fleetd: "+what+" failed; it is tried again", "rotation", c.id, "err", err)
 		} else {
 			slog.Warn("fleetd: "+what+" failed; core refused it, so the check ends", "rotation", c.id, "err", err)
-			d.check = nil
+			running = false
 		}
 		return true
 	}
@@ -205,7 +223,5 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 		}
 		c.dirty = false
 	}
-	if !open {
-		d.check = nil
-	}
+	return open
 }

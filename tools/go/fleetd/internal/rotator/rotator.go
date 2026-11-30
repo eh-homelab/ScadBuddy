@@ -123,8 +123,8 @@ type dir struct {
 	// limited are the sessions that stopped on the current login's rate limit: the next
 	// rotation tells them to continue (#7990).
 	limited map[string]bool
-	// check is the last rotation's check, or nil.
-	check *check
+	// checks are the rotations' checks still running, oldest first.
+	checks []*check
 	// captured: the dir's login was sent to core's capture route this run; it is never sent
 	// again (#9063).
 	captured bool
@@ -705,7 +705,7 @@ func (r *Rotator) readTails(d *dir, rows []discover.Row) {
 			d.tails[row.SessionID] = t
 		}
 		// Answers are read only while the session's check waits for one.
-		t.t.Answers = d.check.watches(row.SessionID)
+		t.t.Answers = d.watching(row.SessionID)
 		events, err := t.t.Poll()
 		for _, ev := range events {
 			r.observe(d, row.SessionID, ev)
@@ -1225,7 +1225,7 @@ func (r *Rotator) record(d *dir, from *string, to, why string, told []string) {
 	r.enqueue("recording a rotation", func(ctx context.Context) error {
 		id, err := r.o.Core.Rotation(ctx, body)
 		if err == nil && len(told) > 0 && id != "" {
-			r.startCheck(ctx, d, id, told)
+			r.startCheck(d, id, told)
 		}
 		return err
 	})
