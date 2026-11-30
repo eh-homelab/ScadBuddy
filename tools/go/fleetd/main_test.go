@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -226,11 +227,48 @@ func TestTheSettingsReadDoesNotHoldUpTheStart(t *testing.T) {
 }
 
 // captureCore is core's rotator routes for a config dir whose login is not in the pool: each
-// adoption answers 409 not-held, and each capture stores the login. It counts both calls. Any
-// other call panics.
+// adoption answers 409 not-held, and each capture stores the login. It counts both calls. Every
+// other route answers errOtherRoute and records the call, so the test fails, not the binary.
 type captureCore struct {
-	rotator.Core
 	adopts, captures atomic.Int32
+	other            atomic.Value // string: the last other route called
+}
+
+var errOtherRoute = errors.New("captureCore: a route the test does not expect")
+
+func (c *captureCore) otherRoute(name string) error {
+	c.other.Store(name)
+	return errOtherRoute
+}
+
+func (c *captureCore) Lease(context.Context, string, *rotator.Held) (rotator.LeaseAnswer, error) {
+	return rotator.LeaseAnswer{}, c.otherRoute("Lease")
+}
+
+func (c *captureCore) WriteBack(context.Context, rotator.Held, json.RawMessage, string) (int, error) {
+	return 0, c.otherRoute("WriteBack")
+}
+
+func (c *captureCore) Renew(context.Context, rotator.Held) (int, error) {
+	return 0, c.otherRoute("Renew")
+}
+
+func (c *captureCore) Release(context.Context, rotator.Held) error { return c.otherRoute("Release") }
+
+func (c *captureCore) Event(context.Context, rotator.EventBody) (bool, error) {
+	return false, c.otherRoute("Event")
+}
+
+func (c *captureCore) Rotation(context.Context, rotator.RotationBody) (string, error) {
+	return "", c.otherRoute("Rotation")
+}
+
+func (c *captureCore) PutRotation(context.Context, string, []rotator.Told, *time.Time) error {
+	return c.otherRoute("PutRotation")
+}
+
+func (c *captureCore) Continue(context.Context, string) (rotator.ContinueAnswer, error) {
+	return rotator.ContinueAnswer{}, c.otherRoute("Continue")
 }
 
 func (c *captureCore) Adopt(context.Context, string, string) (rotator.LeaseAnswer, error) {
@@ -332,5 +370,8 @@ func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
 	}
 	if core.captures.Load() == 0 {
 		t.Fatal("no capture after core's setting turned capture on")
+	}
+	if name, _ := core.other.Load().(string); name != "" {
+		t.Fatalf("the rotator called core's %s route, which this test does not expect", name)
 	}
 }
