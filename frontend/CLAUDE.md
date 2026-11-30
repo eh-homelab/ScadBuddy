@@ -318,9 +318,9 @@ same way, `vite.config.ts`).
   "The fleet is reachable on the LAN host only" with a link to the host's `internal` sibling
   (`lanFleetUrl`); a 404 on rotations alone says the server lists none yet. Machines are derived from
   the sessions' hosts; live is a host's `stale` false. It reads again on Refresh and every
-  `FLEET_POLL_MS` while the tab is shown. Its one write is "Continue" (`api/fleet.ts` `continueFleet`,
+  `FLEET_POLL_MS` while the tab is shown. Its write is "Continue" (`api/fleet.ts` `continueFleet`,
   `POST /fleet/api/continue` with the target only): on the header for all live sessions, under each
-  machine and on each session row, always through `components/fleet/ContinueDialog.tsx`, which asks,
+  machine and on each session row, through `components/fleet/ContinueDialog.tsx`, which asks,
   sends, then says how many sessions were told or why not (429 `continue-too-soon` gives the time it
   can be sent again). No continue shows where the fleet is absent. Mocks `src/mocks/features/fleet.ts`
   (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within

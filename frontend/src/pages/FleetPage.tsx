@@ -42,13 +42,17 @@ export const FLEET_POLL_MS = 30_000
  * #7994 — the Fleet page: the fleet server's sessions, the machines they run on, and the
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
- * tab is shown. Its one write is the continue (all live sessions, one machine's or one
+ * tab is shown. It sends the continue (all live sessions, one machine's or one
  * session), which `ContinueDialog` confirms first. Every text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
   const [machineId, setMachineId] = useState<string | null>(null)
   const [ask, setAsk] = useState<ContinueAsk | null>(null)
+
+  useEffect(() => {
+    if (fleet.absent) setAsk(null)
+  }, [fleet.absent])
 
   return (
     <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
