@@ -1334,8 +1334,15 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
   A line that adopts more stock rows than it received breaks the CHECK
   `invoice_lines_adopt_ids`, so every update of it is refused: 409
-  `invoice_line_over_adopted`, with `line_id` when the write can name the line (#9175). The
-  migration `20261130T2258Z_invoice_lines_adopt_names.sql` logs a warning for each such line.
+  `invoice_line_over_adopted`, with `line_id` when the write can name the line (#9175). When
+  it cannot, the detail says only that the API's start-up log names each such line; it holds
+  no SQL, since the browser shows it (#9182). The migration
+  `20261130T2258Z_invoice_lines_adopt_names.sql` logs a warning for each such line once.
+  While such a line exists the CHECK stays NOT VALID. The API tries to validate it at each
+  start, after the migrations, and logs each line that still breaks it with its invoice
+  (`backend/scadbuddy/render/pg_store.py` `validate_adopt_check`, #9182). So the CHECK
+  becomes valid at the first start after those lines are fixed; the 2258Z file's header
+  does not say that.
 - Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
   the line's item when it names one; with no `item_id` the offer's item is the line's, and
   with no `pack_size` the offer's pack. Python checked only that the product existed.

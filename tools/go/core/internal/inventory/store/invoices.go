@@ -77,13 +77,16 @@ func isAdoptCheck(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "23514" && pg.ConstraintName == adoptCheck
 }
 
+// unnamedOverAdopted is the detail of overAdopted when the caller cannot name the line.
+// A person reads it, so it holds no SQL. The API logs each such line at start
+// (backend render/pg_store.py validate_pending).
+const unnamedOverAdopted = "The API's start-up log names each such line."
+
 // overAdopted is a line that adopts more stock rows than it received, so no update of it
 // can pass adoptCheck. lineID is empty when the caller cannot name the line.
 func overAdopted(lineID string) error {
 	if lineID == "" {
-		return &Refused{Status: 409, Code: "invoice_line_over_adopted",
-			Detail: "a line adopts more stock rows than it received, so it cannot change; find it in invoice_lines where " +
-				overAdoptedSQL}
+		return &Refused{Status: 409, Code: "invoice_line_over_adopted", Detail: unnamedOverAdopted}
 	}
 	return &Refused{Status: 409, Code: "invoice_line_over_adopted",
 		Detail: fmt.Sprintf("line %s adopts more stock rows than it received, so it cannot change", lineID),
