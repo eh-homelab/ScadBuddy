@@ -38,6 +38,9 @@ UNCHECKED_DEFAULTS = {"defaults": False}
 #: schema, and the context's blocks are not checked. A workflow replays an older
 #: `prompt` call with these (`flow_tools.PROMPT_WIDGETS_PATCH`).
 BEFORE_WIDGETS = {"defaults": False, "widgets": False}
+#: As `UNCHECKED_DEFAULTS`, with the widget rules from before #9003: no `attach_to` or `role`
+#: (`flow_tools.PROMPT_ATTACH_PATCH`).
+BEFORE_ATTACH = {"defaults": False, "attach": False}
 #: The task of a `wait_for_human` under `flow_tools.HUMAN_PROMPT_PATCH` (#8062).
 #: `validate.validate_answer` also refuses an answer with no character but spaces, as the
 #: text answer's route does (#2379): a schema's `pattern` would need a `maxLength` of at
@@ -141,8 +144,9 @@ class TaskOpen(TaskFields):
         # is, not as a refusal: the caller tries again (#7437, #7688).
         # It drops the other fields' errors pydantic collected; the workflow refuses those
         # before the task reaches the activity (`_prompt_task`).
+        attach = bool((info.context or {}).get("attach", True))
         problems = prompt_schema_problems(
-            value, defaults=defaults, widgets=widgets, retry_timeouts=True
+            value, defaults=defaults, widgets=widgets, attach=attach, retry_timeouts=True
         )
         if problems:
             raise ValueError("; ".join(problems))

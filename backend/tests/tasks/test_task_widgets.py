@@ -7,9 +7,14 @@ import pytest
 from pydantic import ValidationError
 
 from scadbuddy.core.input_schema import schema_problems
-from scadbuddy.tasks.models import BEFORE_WIDGETS, UNCHECKED_DEFAULTS, TaskOpen
+from scadbuddy.tasks.models import BEFORE_ATTACH, BEFORE_WIDGETS, UNCHECKED_DEFAULTS, TaskOpen
 from scadbuddy.tasks.schema import prompt_schema_problems
-from scadbuddy.tasks.widgets import WIDGETS, context_problems, expects_entries, scan_fields
+from scadbuddy.tasks.widgets import (
+    WIDGETS,
+    context_problems,
+    expects_entries,
+    scan_fields,
+)
 
 
 def _asks(prop: dict[str, Any]) -> dict[str, Any]:
@@ -206,3 +211,59 @@ def test_an_assignee_with_a_control_character_is_refused(control: str) -> None:
     with pytest.raises(ValidationError, match="assignee"):
         _opened(UNCHECKED_DEFAULTS, schema=_asks({"type": "string"}), assignee=f"user{control}")
     assert _opened(UNCHECKED_DEFAULTS, schema=_asks({"type": "string"}), assignee="user:é").assignee
+
+
+SPOOL_REF = "spool:0f2c1a7e-0000-4000-8000-000000000001"
+
+
+def _photo_of(**more: Any) -> dict[str, Any]:
+    return {"type": "string", "x-sb-widget": "photo", **more}
+
+
+def test_attach_to_a_fixed_entity_or_a_scan_field() -> None:
+    """#9003: `attach_to` is a fixed entity, or a scan or spool/place entity field."""
+    assert prompt_schema_problems(_asks(_photo_of(attach_to=SPOOL_REF, role="label"))) == []
+    file = {"type": "string", "x-sb-widget": "file", "attach_to": "location:abc"}
+    assert prompt_schema_problems(_asks(file)) == []
+    for source in (
+        {"type": "string", "x-sb-widget": "scan", "expects": {"kinds": ["spool"]}},
+        {"type": "string", "x-sb-widget": "entity", "kind": "location"},
+    ):
+        schema = {
+            "type": "object",
+            "properties": {"s": source, "p": _photo_of(attach_to={"field": "s"})},
+        }
+        assert prompt_schema_problems(schema) == []
+
+
+def test_attach_to_refusals() -> None:
+    assert prompt_schema_problems(_asks({"type": "string", "attach_to": SPOOL_REF})) == [
+        "x: 'attach_to' needs 'x-sb-widget' photo or file"
+    ]
+    for target in ("order:1", "task:t1", "nokind:1", "spool", 3, {"field": 1}, {"x": "s"}):
+        assert prompt_schema_problems(_asks(_photo_of(attach_to=target))), target
+    assert prompt_schema_problems(_asks(_photo_of(role="label"))) == ["x: 'role' needs 'attach_to'"]
+    assert prompt_schema_problems(_asks(_photo_of(attach_to=SPOOL_REF, role="Label!")))
+    library = {"type": "string", "x-sb-widget": "entity", "kind": "library_file"}
+    for source in ({"type": "string"}, library, None):
+        properties: dict[str, Any] = {"p": _photo_of(attach_to={"field": "s"})}
+        if source is not None:
+            properties["s"] = source
+        problems = prompt_schema_problems({"type": "object", "properties": properties})
+        assert problems == [
+            "p: 'attach_to' field must name a scan field, or an entity field of kind spool"
+            " or location, of this schema"
+        ]
+    assert prompt_schema_problems(_asks(_photo_of(attach_to={"field": "x"})))
+
+
+def test_before_attach_refuses_attach_to() -> None:
+    """A `prompt` call from before #9003 replays refused (`PROMPT_ATTACH_PATCH`)."""
+    schema = _asks(_photo_of(attach_to=SPOOL_REF))
+    assert _opened(UNCHECKED_DEFAULTS, schema=schema).schema_ == schema
+    with pytest.raises(ValidationError, match="'attach_to' is not supported"):
+        _opened(BEFORE_ATTACH, schema=schema)
+
+
+def test_flow_inputs_refuse_attach_to() -> None:
+    assert schema_problems(_asks(_photo_of(attach_to=SPOOL_REF)), formats=True)
