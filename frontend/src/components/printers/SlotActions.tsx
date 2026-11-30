@@ -118,9 +118,17 @@ export function SlotActions({
   const confirm = useRef<HTMLButtonElement | null>(null)
   /** The action whose button takes the focus back once its question has closed and no command runs. */
   const [returnTo, setReturnTo] = useState<Action | null>(null)
+  /** The action whose button got the focus back last, so its removal can pass the focus on. */
+  const focused = useRef<Action | null>(null)
 
   const off = lockReason(view) !== null || busy || disabled
   const shown = actionsOf(slot, view, off)
+  const shownKey = shown.map(({ action, enabled }) => `${action}:${enabled}`).join(' ')
+
+  /** The first action button that takes a press now, by the order the slot shows them. */
+  function firstEnabled(): Action | null {
+    return shown.find(({ action }) => opener.current[action] && !opener.current[action]!.disabled)?.action ?? null
+  }
 
   useEffect(() => {
     if (asking) confirm.current?.focus()
@@ -129,10 +137,26 @@ export function SlotActions({
     if (returnTo === null || busy) return
     const own = opener.current[returnTo]
     // The opener can be gone (the slot changed) or off: the first action that takes a press has it.
-    const next = own && !own.disabled ? own : Object.values(opener.current).find((button) => button && !button.disabled)
-    next?.focus()
+    const next = own && !own.disabled ? returnTo : firstEnabled()
+    if (next) opener.current[next]?.focus()
+    focused.current = next
     setReturnTo(null)
+    // firstEnabled reads the buttons the render left; it needs no dependency of its own.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [returnTo, busy])
+  useEffect(() => {
+    // A read after the write can take away the button that has the focus (Clear saved preset
+    // after a clear): the focus then goes to the first action that takes a press, not the body.
+    const had = focused.current
+    if (had === null || shown.some(({ action }) => action === had)) return
+    focused.current = null
+    const active = document.activeElement
+    if (active !== null && active !== document.body) return
+    const next = firstEnabled()
+    if (next) opener.current[next]?.focus()
+    focused.current = next
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey])
   useEffect(() => {
     if (asking === null) {
       onAsking?.(null)

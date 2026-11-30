@@ -390,6 +390,9 @@ it('clears the saved preset after one confirm', async () => {
   expect(await within(dialog).findByText('Cleared the saved preset of AMS-A slot 2.')).toBeInTheDocument()
   expect(bodies('DELETE', '/trays/0/1/preset')).toHaveLength(1)
   await waitFor(() => expect(within(dialog).queryByRole('button', { name: 'Clear saved preset' })).toBeNull())
+  // The Clear button is gone: the focus goes to the first action that takes a press, not the body.
+  const commands = within(dialog).getByRole('region', { name: 'Commands for AMS-A slot 2' })
+  await waitFor(() => expect(within(commands).getAllByRole('button').find((button) => !button.hasAttribute('disabled'))).toHaveFocus())
 })
 
 it('turns the commands off while a configure runs', async () => {
