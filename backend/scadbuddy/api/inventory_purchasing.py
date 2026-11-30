@@ -541,7 +541,7 @@ async def amend_inventory_invoice(
         invoice_id,
         idempotency_key,
         name="InvoiceAmend",
-        body=body.model_dump(mode="json", exclude_unset=True),
+        body=body.model_dump(mode="json", exclude_none=True),
     )
     if isinstance(done, JSONResponse):
         return done
