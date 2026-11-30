@@ -33,7 +33,6 @@ from scadbuddy.filament.bambuddy_pull import pull
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.component import Filament
 from scadbuddy.filament.inventory import FilamentInventory
-from scadbuddy.filament.invoices import InvoiceStore
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
 from scadbuddy.filament.models import (
@@ -52,7 +51,6 @@ from scadbuddy.filament.sb_presets import create_on
 from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.printers import ams_slots
@@ -184,8 +182,6 @@ def _filament(pool: PgPool) -> Filament:
         presets=PoolSpoolPresets(pool),
         sensors=SensorStore(pool),
         rfid=RfidModeStore(pool),
-        suppliers=SuppliersStore(pool, lambda: "USD"),
-        invoices=InvoiceStore(pool, lambda: "USD", spools, types),
         shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, MetricsSettings),
     )

@@ -97,6 +97,9 @@ PROMPT_WIDGETS_PATCH = "flow-prompt-widgets-8062"
 #: as `PROMPT_WIDGETS_PATCH`: a call from before replays with the rules it was checked by
 #: (`tasks/models.BEFORE_ATTACH`).
 PROMPT_ATTACH_PATCH = "flow-prompt-attach-9003"
+#: `agent()` refuses a `result_schema` that holds a pattern (#9049). One id per run: a run
+#: from before replays every call by the old rule.
+RESULT_PATTERNS_PATCH = "flow-result-patterns-9049"
 #: One try of a prompt's task write, past the CRUD client's own budget
 #: (`crud/client.UNAVAILABLE_BUDGET`). Tried again without limit: the task and the run
 #: must agree.
@@ -1579,7 +1582,68 @@ async def _wait_turn(fn: str, call_id: str, session_id: str, turn_id: str) -> st
     return str(answer["text"])
 
 
+#: Keywords that hold a pattern: jsonschema compiles and runs each with `re`, with no length
+#: rule and no deadline. No flow needs one in `result_schema`, so it is refused (#9049).
+_PATTERN_KEYWORDS = ("pattern", "patternProperties", "propertyNames")
+#: Keywords whose value maps names to schemas: the names are not keywords. Data values
+#: (`const`, `enum`, `default`, `examples`) are walked too: a `$ref` can point into one, and
+#: jsonschema then reads it as a schema.
+_SCHEMA_MAPS = frozenset(
+    {"properties", "$defs", "definitions", "dependentSchemas", "dependencies", "dependentRequired"}
+)
+#: The only `$ref` a result_schema may use: the root, or one entry of `$defs` or
+#: `definitions`. A ref to any other place (a name map, a data value, another document) makes
+#: jsonschema read what it finds there as a schema, which the walk did not check as one. No
+#: `%`: `referencing` decodes it before it splits the pointer, so `%2F` would add a step.
+_LOCAL_REF = re.compile(r"#(/(\$defs|definitions)/[^/%]+)?")
+#: Keywords that resolve a reference at validation time, and cannot be bound to a local place.
+_DYNAMIC_REFS = ("$dynamicRef", "$recursiveRef")
+
+
+def _pattern_keyword(schema: Any) -> str | None:
+    """The first keyword in ``schema`` that holds a pattern, or that can make jsonschema read
+    an unchecked place as a schema; None when there is none. It walks with a stack, not with
+    recursion, so a deeply nested schema cannot reach the recursion limit."""
+    stack = [schema]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, list):
+            stack.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        for key, value in node.items():
+            if key in _PATTERN_KEYWORDS:
+                return str(key)
+            if key == "format" and value == "regex":
+                return "format: regex"
+            if key in _DYNAMIC_REFS:
+                return str(key)
+            if key == "$ref" and not (isinstance(value, str) and _LOCAL_REF.fullmatch(value)):
+                return "a $ref other than #, #/$defs/<name> or #/definitions/<name>"
+            if key in _SCHEMA_MAPS and isinstance(value, dict):
+                stack.extend(value.values())
+            else:
+                stack.append(value)
+    return None
+
+
 def _check_schema(schema: dict[str, Any]) -> None:
+    # Behind a patch: a run from before replays its calls by the old rule.
+    if workflow.patched(RESULT_PATTERNS_PATCH):
+        # Before the metaschema check, whose `regex` format compiles each pattern with `re`.
+        if (keyword := _pattern_keyword(schema)) is not None:
+            raise ValueError(
+                f"result_schema cannot use {keyword}: a session's answer is never checked "
+                "against a pattern"
+            )
+        try:
+            jsonschema.validators.validator_for(schema).check_schema(schema)
+        except jsonschema.SchemaError as err:
+            raise ValueError(f"result_schema is not a JSON Schema: {err.message}") from None
+        except RecursionError:
+            raise ValueError("result_schema is nested too deeply") from None
+        return
     try:
         jsonschema.validators.validator_for(schema).check_schema(schema)
     except jsonschema.SchemaError as err:
@@ -1677,10 +1741,13 @@ async def _agent_session(
     """Start a durable agent session with `prompt`, as the person who started this run,
     and wait for its answer. `skills` names ScadBuddy skills for it to use (may be
     empty). With `result_schema` (a JSON Schema, or None) the answer is the JSON value
-    it answered with, checked against the schema; without, its text. `images` (this
-    run's, from `tool_result`) are sent with the prompt: the session sees them as images
-    its user sent, never as text. The session's own outward calls wait for approval in
-    its chat, unless the run's grant extends to its sessions and admits them. `grant`
+    it answered with, checked against the schema; without, its text. The schema cannot
+    use `pattern`, `patternProperties`, `propertyNames`, `format: regex`, `$dynamicRef`,
+    `$recursiveRef`, or a `$ref` other than `#`, `#/$defs/<name>` or `#/definitions/<name>`
+    (ValueError).
+    `images` (this run's, from `tool_result`) are sent with the prompt: the session sees
+    them as images its user sent, never as text. The session's own outward calls wait for
+    approval in its chat, unless the run's grant extends to its sessions and admits them. `grant`
     ({"rules": [...]}, the run grant's rule shape) narrows that for this session: a
     call must be admitted by both, so it can never widen it; None is the run grant as
     it is. `on_outside` ("escalate" or "deny") says what a call outside it does.

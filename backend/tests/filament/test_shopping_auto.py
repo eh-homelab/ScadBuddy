@@ -220,8 +220,6 @@ def test_a_rolled_back_write_adds_nothing(pg_pool: PgPool) -> None:
 
     with pytest.raises(RolledBackError), pg_pool.connection() as conn, conn.transaction():
         ledger.record(conn, spool, "weighed", source="person", absolute_g=0)
-        assert conn.execute("SELECT count(*) AS n FROM filament_shopping_items").fetchone() == {
-            "n": 1
-        }
+        assert conn.execute("SELECT count(*) AS n FROM shopping_items").fetchone() == {"n": 1}
         raise RolledBackError()
     assert _items(pg_pool) == []

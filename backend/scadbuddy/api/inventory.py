@@ -8,14 +8,15 @@ parses its request, then reads Go's CRUD route or starts Go's activity on the qu
 when the write takes longer than 15 s. Go's problems pass through with their codes. Kinds
 are rows, never an allowlist in code (spec §4); a kind's `attribute_schema` types its
 items' properties and never refuses a key (§6.3a). An item's properties are set on
-`/entities/item:<id>/properties`. Offers stay this process's SQL until K3 (R-K1-17).
+`/entities/item:<id>/properties`. Since K3 (#9006) Go owns the offers and their prices too;
+the suppliers, price sheets and invoices are `api/inventory_purchasing.py`.
 
 No ``from __future__ import annotations``: FastAPI reads the dependency annotations at
 runtime (``api/components.py``).
 """
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -41,8 +42,7 @@ from scadbuddy.inventory.models import (
     OfferPricePoint,
     PriceInput,
 )
-from scadbuddy.inventory.offers import offer_key
-from scadbuddy.inventory.problems import offer_not_found, refused, supplier_not_found
+from scadbuddy.inventory.purchasing_models import OfferList, PriceList
 from scadbuddy.operations.store import OperationAccepted
 from scadbuddy.orders.actor import current_actor
 
@@ -64,17 +64,6 @@ _ACCEPTED = (
 )
 #: What any inventory write may answer besides its own codes.
 _UNAVAILABLE = (503, "`inventory_unavailable`: scadbuddy-core or Temporal did not answer")
-
-
-async def run[T](call: Callable[..., T], *args: Any) -> T:
-    """`call(*args)` off the event loop; a store error becomes its inventory problem."""
-    try:
-        return await asyncio.to_thread(call, *args)
-    except Exception as error:
-        problem = refused(error)
-        if problem is None:
-            raise
-        raise problem from None
 
 
 def codes(*by_status: tuple[int, str]) -> dict[int | str, dict[str, Any]]:
@@ -513,29 +502,6 @@ async def restore_item(
 # -- offers ------------------------------------------------------------------------------
 
 
-class OfferList(BaseModel):
-    offers: list[Offer]
-
-
-class PriceList(BaseModel):
-    prices: list[OfferPricePoint]
-
-
-#: What an offer write says of its `Idempotency-Key` (#8437).
-_OFFER_KEY = (
-    " With an `Idempotency-Key`, a retry with the same key answers the first result and"
-    " writes nothing; the key with another body, offer or route is a 422."
-    " A write that was refused keeps no result."
-    " Without a key, each request is a write of its own."
-)
-_KEY_REUSED = (422, "`Idempotency-Key` used for another request")
-
-
-def _offer_key(key: str | None) -> str | None:
-    """The ledger key of an offer write's `Idempotency-Key`, scoped to who sent it."""
-    return None if key is None else offer_key(current_actor(), key)
-
-
 @router.get(
     "/inventory/items/{item_id}/offers",
     response_model=OfferList,
@@ -549,9 +515,9 @@ def _offer_key(key: str | None) -> str | None:
 async def list_item_offers(
     item_id: UUID, inventory: InventoryDep, archived: bool = False
 ) -> OfferList:
-    # The item's existence is Go's to tell (404 `item_not_found` passes through).
-    await inventory.core.read(f"/items/{item_id}")
-    return OfferList(offers=await run(inventory.offers.for_item, item_id, archived))
+    return OfferList.model_validate(
+        await inventory.core.read(f"/items/{item_id}/offers", params={"archived": archived})
+    )
 
 
 @router.get(
@@ -562,14 +528,25 @@ async def list_item_offers(
         "Every item the supplier offers, by SKU, with its newest pack price. One SKU may "
         "cover several items (a bundle). With `archived`, archived offers too."
     ),
-    responses=codes((404, "`supplier_not_found`")),
+    responses=codes((404, "`supplier_not_found`"), _UNAVAILABLE),
 )
 async def list_supplier_offers(
     supplier_id: UUID, inventory: InventoryDep, archived: bool = False
 ) -> OfferList:
-    if not await run(inventory.offers.supplier_exists, supplier_id):
-        raise supplier_not_found(supplier_id)
-    return OfferList(offers=await run(inventory.offers.for_supplier, supplier_id, archived))
+    return OfferList.model_validate(
+        await inventory.core.read(f"/suppliers/{supplier_id}/offers", params={"archived": archived})
+    )
+
+
+@router.get(
+    "/inventory/offers/{offer_id}",
+    response_model=Offer,
+    summary="A supplier offer",
+    description="The offer with its newest pack price, archived or not.",
+    responses=codes((404, "`offer_not_found`"), _UNAVAILABLE),
+)
+async def get_offer(offer_id: UUID, inventory: InventoryDep) -> Offer:
+    return Offer.model_validate(await inventory.core.read(f"/offers/{offer_id}"))
 
 
 @router.post(
@@ -578,53 +555,96 @@ async def list_supplier_offers(
     status_code=status.HTTP_201_CREATED,
     summary="Add a supplier offer",
     description=(
-        "One item at one supplier, under the supplier's SKU and pack. A SKU is unique per "
-        "supplier and item among the unarchived, in any case: the same SKU for two items "
-        "(a bundle) is allowed, twice for one item is 409 `offer_exists`. Offers are for "
-        "items that are not filament until the filament phase. Nothing here reaches "
-        "Bambuddy." + _OFFER_KEY
+        "One item of any kind at one supplier, under the supplier's SKU and pack. A SKU is "
+        "unique per supplier and item among the unarchived, in any case: the same SKU for "
+        "two items (a bundle) is allowed, twice for one item is 409 `offer_exists`. Only "
+        "an offer of a filament item reaches Bambuddy."
     ),
-    responses=codes(
-        (404, "`supplier_not_found` or `item_not_found` (unknown or archived)"),
-        (409, "`offer_exists` or `filament_item_refused`"),
-        _KEY_REUSED,
+    responses=write_codes(
+        (404, "`supplier_not_found` or `item_not_found`"),
+        (409, "`offer_exists` or `supplier_archived`"),
     ),
 )
 async def create_offer(
     body: OfferInput, inventory: InventoryDep, idempotency_key: IdempotencyKey = None
-) -> Offer:
-    return await run(inventory.offers.create, body, _offer_key(idempotency_key))
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "OfferCreate",
+        Offer,
+        key=idempotency_key,
+        subject=f"supplier:{body.supplier_id}",
+        body=body,
+    )
 
 
 @router.patch(
     "/inventory/offers/{offer_id}",
     response_model=Offer,
     summary="Edit a supplier offer",
-    description="Only what is sent changes; `url` or `note` null clears it." + _OFFER_KEY,
-    responses=codes((404, "`offer_not_found`"), (409, "`offer_exists`"), _KEY_REUSED),
+    description="Only what is sent changes; `url` or `note` null clears it.",
+    responses=write_codes((404, "`offer_not_found`"), (409, "`offer_exists`")),
 )
 async def patch_offer(
     offer_id: UUID,
     body: OfferPatch,
     inventory: InventoryDep,
     idempotency_key: IdempotencyKey = None,
-) -> Offer:
-    return await run(inventory.offers.update, offer_id, body, _offer_key(idempotency_key))
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "OfferUpdate",
+        Offer,
+        key=idempotency_key,
+        subject=f"offer:{offer_id}",
+        params={"offer_id": str(offer_id)},
+        body=body,
+    )
 
 
 @router.post(
     "/inventory/offers/{offer_id}/archive",
     response_model=Offer,
     summary="Archive a supplier offer",
-    description=(
-        "Its SKU is free again for the item at the supplier; its prices stay." + _OFFER_KEY
-    ),
-    responses=codes((404, "`offer_not_found`"), _KEY_REUSED),
+    description="Its SKU is free again for the item at the supplier; its prices stay.",
+    responses=write_codes((404, "`offer_not_found`")),
 )
 async def archive_offer(
     offer_id: UUID, inventory: InventoryDep, idempotency_key: IdempotencyKey = None
-) -> Offer:
-    return await run(inventory.offers.archive, offer_id, _offer_key(idempotency_key))
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "OfferArchive",
+        Offer,
+        key=idempotency_key,
+        subject=f"offer:{offer_id}",
+        params={"offer_id": str(offer_id)},
+    )
+
+
+@router.post(
+    "/inventory/offers/{offer_id}/restore",
+    response_model=Offer,
+    summary="Restore an archived supplier offer",
+    description=(
+        "It is listed again. 409 `offer_exists` when an unarchived offer of the item at the "
+        "supplier took its SKU meanwhile, `supplier_archived` while its supplier is archived."
+    ),
+    responses=write_codes(
+        (404, "`offer_not_found`"), (409, "`offer_exists` or `supplier_archived`")
+    ),
+)
+async def restore_offer(
+    offer_id: UUID, inventory: InventoryDep, idempotency_key: IdempotencyKey = None
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "OfferRestore",
+        Offer,
+        key=idempotency_key,
+        subject=f"offer:{offer_id}",
+        params={"offer_id": str(offer_id)},
+    )
 
 
 @router.get(
@@ -632,12 +652,10 @@ async def archive_offer(
     response_model=PriceList,
     summary="A supplier offer's pack prices",
     description="Newest first: by date, then by when each was written.",
-    responses=codes((404, "`offer_not_found`")),
+    responses=codes((404, "`offer_not_found`"), _UNAVAILABLE),
 )
 async def list_offer_prices(offer_id: UUID, inventory: InventoryDep) -> PriceList:
-    if await run(inventory.offers.get, offer_id) is None:
-        raise offer_not_found(offer_id)
-    return PriceList(prices=await run(inventory.offers.prices, offer_id))
+    return PriceList.model_validate(await inventory.core.read(f"/offers/{offer_id}/prices"))
 
 
 @router.post(
@@ -647,14 +665,22 @@ async def list_offer_prices(offer_id: UUID, inventory: InventoryDep) -> PriceLis
     summary="Add a pack price to a supplier offer",
     description=(
         "A person's price of one pack (`manual`), in any ISO currency: the shop's "
-        "`orders_currency` when `currency` is absent; today when `on_date` is absent." + _OFFER_KEY
+        "`orders_currency` when `currency` is absent; today when `on_date` is absent."
     ),
-    responses=codes((404, "`offer_not_found`"), _KEY_REUSED),
+    responses=write_codes((404, "`offer_not_found`")),
 )
 async def add_offer_price(
     offer_id: UUID,
     body: PriceInput,
     inventory: InventoryDep,
     idempotency_key: IdempotencyKey = None,
-) -> OfferPricePoint:
-    return await run(inventory.offers.add_price, offer_id, body, _offer_key(idempotency_key))
+) -> JSONResponse:
+    return await forward(
+        inventory,
+        "PriceAdd",
+        OfferPricePoint,
+        key=idempotency_key,
+        subject=f"offer:{offer_id}",
+        params={"offer_id": str(offer_id)},
+        body=body,
+    )

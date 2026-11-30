@@ -466,11 +466,36 @@ machine leases, writes back, records and rotates only for its own machines:
   `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
   rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
   text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+  a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
+  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
+  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  capture. A machine's token may name any account, so captures are capped: at most
+  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
+  package, counting only bindings whose credential exists), so captures never fill the
+  credential cap every other credential shares; a capture that would make a row past either is
+  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
+  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
+  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
+  one per (machine, account). A second capture of the account on that machine seals its login
+  over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
+  24 hours on), answered `outcome: "updated"`; otherwise it changes nothing and is answered the
+  stored row, `outcome: "kept"`. A first capture is `outcome: "created"`, and so is one after a
+  person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
+  secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
-Each lease, reveal, write-back, release, rotation and check writes an `ai_audit` row of kind
-`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
-`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`; a lease with no
-login is `refused`), naming the token's
+A bound row is its machine's only. Every other machine's lease pick, shared pick, adoption and
+`recovers_at` skip it, and its write-back, renew, release and event on the row are 403
+`machine-bound`. A login a person adds (`POST /api/v1/fleet/logins`) is bound to no machine, so
+every machine may use it (owner, 2026-11-28: "login is shared across machines"). A person deletes
+a captured login in Settings as any fleet login.
+
+Each lease, reveal, write-back, release, rotation, check and capture writes an `ai_audit` row of
+kind `credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
+`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`, `fleet.capture`; a
+lease with no login is `refused`), naming the token's
 person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
@@ -563,9 +588,11 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
 `session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
-caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
-`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
-credential). A 404 (area `fleet-files` not served) means off.
+caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
+and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
+`fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
+signed-in person gets 401 (no service credential). A 404 (area `fleet-files` not served) means
+both are off.
 
 A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
 next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
@@ -697,7 +724,17 @@ builds a new worker. At shutdown core stops the worker within the drain's 20 s. 
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
 `…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
-`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
+`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
+the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
+restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,
+`…OfferUpdate` (with `archived`, an archive or a restore in the same write, R-K3-16), `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
+are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
+`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
+`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9) and `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+`/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -985,7 +1022,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `GET /api/v1/devices/tasks` | device | | `{tasks: [DeviceTask]}`: the open tasks the device follows (assignee none or its owner; place none or in its `places`, or any place when `places` is empty), oldest first, each `TaskQuestion` plus `native` and `fallback_url`. 403 `device_tasks_off` when `device_task_answers` or the device's `tasks_enabled` is off |
 | `GET /api/v1/devices/task?id=` | device | | one followed task, plus `context_view` (an entity card per `entity` block, else null). 404 `task_not_found` |
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
-| `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo`). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
+| `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
 | `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
 | `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits}`, `fits` against the field's `expects`. 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
 | `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
@@ -1221,6 +1258,79 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   run. Where a list's string does not fit, the keyword is that string's keyword, as
   `best_match` names it, not `items`. A patch with more than one bad key names the first key
   in key order; Python names the first in the order sent.
+- Inventory purchasing (#9006, K3 layer 3): an item of the special type `filament_spool` is an
+  item like any other. Its special type's `requires_properties` (`rgba`, `diameter_mm`) are the
+  check, and `filament_item_refused` is gone from Go. An offer is for an item of any kind.
+- Inventory purchasing: an offer for an archived supplier, or the restore of its offer, is 409
+  `supplier_archived`; `inventory/offers.py` answered 404 `supplier_not_found`. A supplier's
+  `product_count` counts its unarchived offers of every item.
+- Inventory purchasing: a price is written plain (`"18"`), as `OfferPricePoint` writes it;
+  `purchasing_models.py` `PricePoint` wrote the column's four places (`"18.0000"`). A point
+  also has `offer_id`, `created_at`, `price_per_unit` and, for a filament offer, `price_per_kg`.
+  Points of one day and one write time are ordered by id, newest first.
+- Inventory purchasing: the price sheet has a row for each unarchived offer of every item,
+  ordered by the spool type's code, else the item's name. A row that is not filament has
+  `type_code` null, `type_label` the item's name, and its `change_pct` compares the prices
+  per unit.
+- Inventory purchasing: the stats also answer `received`, each kind's units (or the lots'
+  quantity) that the confirmed lines made. `spend` is `"0"` for a supplier with no line.
+- Inventory purchasing: a list is an object (`{suppliers}`, `{stats}`, `{offers}`, `{prices}`,
+  `{rows}`), and `archived=true` takes the archived rows too (Python's filament routes named it
+  `include_archived`). `PriceDelete` answers 200 with the point deleted; the public route
+  answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
+  `None`.
+- Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
+  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
+  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
+  `quantity`; the two are the same for a line of packs of 1 received as billed.
+- Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
+  `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
+  another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
+  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
+  `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
+- Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
+  the line's item when it names one; with no `item_id` the offer's item is the line's, and
+  with no `pack_size` the offer's pack. Python checked only that the product existed.
+- Inventory invoices: a `proposed_item` names its kind as `kind` (as the K3 migration wrote
+  the filament ones). A filament one carries its `spool_type` (Go checks only `code`, `rgba`,
+  `label_weight_g` and no `properties`; the confirm checks the rest), any other its `name` and
+  its kinds' required property keys. Its `offer` takes no supplier or item.
+- Inventory invoices: `InvoiceDelete` answers 200 with the draft as it was; the public route
+  answers 204. `InvoiceSetFile` takes the key the API stored; Go has no `file_key` read, and
+  a list is `{invoices}`.
+- Inventory invoice candidates: an answer is `{candidates: [{position, items, adopt}]}`, not
+  `uncosted` and `costed` spool lists. `items` are the items the line could be, by the
+  supplier's offer SKU, then the item's `mpn` property, then the item's name as whole words of
+  the description, then the line's `colour_code` against the item's `colour_code` property.
+  Bambu Studio's colour code table is a file in the API's image, not a table, so Go matches the
+  code itself and not its colour. `adopt` is one list, uncosted first, with `costed` on each
+  entry: every lot and unit of the line's item or a matched item that no invoice line
+  received, and what the matcher of the item's special type finds (`store/candidates.go`
+  `adoptMatchers`). For `filament_spool` that is Python's spool match: every spool, archived
+  ones too, whose effective material and RGBA are the line's spool type's or its proposed
+  type's, untyped spools and spools of other types included; a spool on an invoice line is
+  costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
+  only `spool_id`.
+- Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
+  proposed spool type whose names are too long for the price book (over 100 characters) is
+  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+  adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
+  the shopping list (`ledger.py` `_check_empty`, R-K3-7).
+- Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
+  409 `invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency` (with `currency`
+  and `shop`), `invoice_not_reconciled` (with `difference`) and `invoice_line_refused`. A
+  refusal of a line's step (a spool, a spool type, a receive) keeps its own code, and each
+  refusal of a line names its `position`. The answer is the invoice with `new_type_ids`; a
+  confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
+  that another item's offer has gets an offer of the line's item, where Python refused the
+  line. A SKU from a line's description has at most 100 characters (the offers' bound), not
+  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  that over its label kilograms. A line's price point is `line_total` over the units billed,
+  times the offer's pack size: the price of one pack. A line of units receives at most 100
+  units (the units' bound).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

@@ -159,7 +159,6 @@ from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.presets import drop_migrated, effective_k_values, own_k_values, own_presets
 from scadbuddy.filament.sb_presets import by_bb_id_on, links_elsewhere_on
 from scadbuddy.filament.spools import FilamentSpoolStore, TagKeysClashError
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.operations.kinds import waiting_on_bambuddy
 from scadbuddy.slicing.own_presets import sb_ref
@@ -175,6 +174,13 @@ Conn = Connection[DictRow]
 
 #: Who the pull's events name.
 ACTOR = "bambuddy"
+
+#: The SB supplier a Bambuddy supplier is (K3, #9006): from its Bambuddy id, its name and
+#: its other values, the supplier it is linked to, the unlinked one of its name, which takes
+#: the link, or a new one; ``None`` when another unarchived supplier holds the name. Go
+#: writes suppliers, so this is its activity `inventory.SupplierLinkBambuddy`
+#: (`bb_pull_apply.go_supplier_linker`). It runs outside the caller's transaction.
+SupplierLinker = Callable[[int, str, Mapping[str, Any]], "tuple[UUID, BbLinked] | None"]
 #: The ``ref_kind`` of the pull's events; the ``ref_id`` is the BB spool id, with BB's
 #: ``updated_at`` on a ``synced_from_bb`` event, so a retried pull books nothing twice.
 REF_KIND = ledger.BB_SPOOL
@@ -358,7 +364,7 @@ def _column_value(field: str, value: Any) -> Any:
 #: Some SB row, spool or preset is linked to a Bambuddy row (Decision 12).
 ANY_LINK = (
     "EXISTS (SELECT 1 FROM filament_bb_links)"
-    " OR EXISTS (SELECT 1 FROM filament_suppliers WHERE bb_supplier_id IS NOT NULL)"
+    " OR EXISTS (SELECT 1 FROM suppliers WHERE bb_supplier_id IS NOT NULL)"
     " OR EXISTS (SELECT 1 FROM filament_locations WHERE bb_location_id IS NOT NULL)"
     " OR EXISTS (SELECT 1 FROM filament_insert_types WHERE bb_catalog_id IS NOT NULL)"
     " OR EXISTS (SELECT 1 FROM filament_spool_types WHERE bb_filament_id IS NOT NULL)"
@@ -403,6 +409,7 @@ def pull(
     locations: Sequence[BbLocation] | None = None,
     instance: str | None = None,
     cancel: CancelToken | None = None,
+    link_supplier: SupplierLinker | None = None,
 ) -> PullReport:
     """Pull ``spools`` (BB's ``GET /inventory/spools``) into ``store``, as the module
     says, after ``catalog`` (BB's spool catalog) is mapped to insert types, and BB's
@@ -429,7 +436,10 @@ def pull(
     the pull between BB spools and cancels the running statement, so the spool in flight
     rolls back (unless its transaction had already reached its commit, after its last
     check) and `CancelledError` or ``QueryCanceled`` is raised; the spools pulled before it
-    stay, each a whole transaction that the next pull leaves as it is."""
+    stay, each a whole transaction that the next pull leaves as it is.
+
+    ``link_supplier`` links each of BB's ``suppliers`` (`SupplierLinker`); without one, BB's
+    suppliers are not pulled."""
     report = PullReport()
     newest: dict[int, datetime] = {}
     for row in usage:
@@ -445,10 +455,12 @@ def pull(
         ("location", locations, pulls.locations),
     )
     for kind, rows, wanted in row_kinds:
-        if rows is None or not wanted:
+        if rows is None or not wanted or (kind == "supplier" and link_supplier is None):
             continue
         try:
-            changed, conflicts, claimed = _pull_rows(store, kind, rows, now, instance)
+            changed, conflicts, claimed = _pull_rows(
+                store, kind, rows, now, instance, link_supplier
+            )
         except Exception:
             logger.warning("could not pull Bambuddy's %ss", kind, exc_info=True)
             continue
@@ -2197,9 +2209,11 @@ def _pull_rows(
     rows: Sequence[BbSupplier] | Sequence[BbLocation],
     now: datetime,
     instance: str | None = None,
+    link_supplier: SupplierLinker | None = None,
 ) -> tuple[int, int, int]:
     """BB's suppliers or locations into SB's rows, in one transaction under its own
-    advisory lock: each is the SB row `link_bb_on` finds, links or makes. A row it made
+    advisory lock: each is the SB row `link_bb_on` (a supplier's: ``link_supplier``, Go's
+    write, committed apart) finds, links or makes. A row it made
     sees all of BB's values. A linked one takes each field `_row_field` says, unless
     another SB row holds the new name, and a nested place takes a new name only when it
     keeps its parents' path (`` / ``, Decision 14). A field kept by the time rule gets its
@@ -2239,8 +2253,9 @@ def _pull_rows(
                 continue
             bb_now = plan.row_seen(row, spec.readable)
             if isinstance(row, BbSupplier):
+                assert link_supplier is not None, "pull skips suppliers without a linker"
                 values = {k: v for k, v in bb_now.items() if k != "name"}
-                hit = SuppliersStore.link_bb_on(conn, row.id, name, values)
+                hit = link_supplier(row.id, name, values)
             else:
                 hit = LocationStore.link_bb_on(conn, row.id, name, _text(row.identifier))
             if hit is None:

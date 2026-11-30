@@ -17,7 +17,6 @@ from scadbuddy.filament.csv_import import (
     import_rows,
 )
 from scadbuddy.filament.inventory import FilamentInventory
-from scadbuddy.filament.invoices import InvoiceStore
 from scadbuddy.filament.locations import LocationStore, MoveTargetError
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
 from scadbuddy.filament.models import (
@@ -35,7 +34,6 @@ from scadbuddy.filament.rfid_mode import RfidModeStore
 from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentSpoolStore
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.filament.types import SpoolTypeStore
 from tests.conftest import PgPool
 
@@ -54,8 +52,6 @@ def _filament(pool: PgPool) -> Filament:
         inventory=FilamentInventory(pool),
         presets=PoolSpoolPresets(pool),
         rfid=RfidModeStore(pool),
-        suppliers=SuppliersStore(pool, lambda: "USD"),
-        invoices=InvoiceStore(pool, lambda: "USD", spools, types),
         shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, MetricsSettings),
     )

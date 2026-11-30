@@ -104,6 +104,9 @@ type Core interface {
 	// fixed text from the virtual sender rotator, and marks a session with no fleet agent
 	// unreachable. It answers the rotation's sessions and the ones told.
 	Continue(ctx context.Context, id string) (ContinueAnswer, error)
+	// Capture stores a dir's login that is not in the pool, bound to this machine (#9063): the
+	// row's id and what core did. Core answers 409 capture-off while its setting is off.
+	Capture(ctx context.Context, b CaptureBody) (string, string, error)
 }
 
 // Told is one session of a rotation's check: its result (pending, passed, failed, no-answer

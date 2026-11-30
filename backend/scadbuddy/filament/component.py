@@ -14,7 +14,6 @@ from scadbuddy.filament.bb_sync_passes import SyncPassStore
 from scadbuddy.filament.catalog import CatalogStore
 from scadbuddy.filament.insert_weights import InsertWeightStore
 from scadbuddy.filament.inventory import FilamentInventory, PoolSbSpoolReads
-from scadbuddy.filament.invoices import InvoiceStore
 from scadbuddy.filament.label_sheets import LabelSheetStore
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.metrics_store import MetricsSettings, MetricsStore
@@ -26,7 +25,6 @@ from scadbuddy.filament.sb_presets import FilamentPresetStore
 from scadbuddy.filament.sensors import SensorStore
 from scadbuddy.filament.shopping import ShoppingStore
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
-from scadbuddy.filament.suppliers import SuppliersStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.orders.density import DensityTable, density_table
 
@@ -43,10 +41,6 @@ class Filament:
     presets: PoolSpoolPresets
     #: The RFID override mode's row (#6264).
     rfid: RfidModeStore
-    #: Suppliers, their products and price points (#6266).
-    suppliers: SuppliersStore
-    #: Invoice drafts and their confirmation into spools and costs (#6266).
-    invoices: InvoiceStore
     #: The spools a person means to buy (#6266).
     shopping: ShoppingStore
     #: A spool's history, the forecast and the inventory metrics (#6269).
@@ -114,10 +108,6 @@ def _build(core: Core, components: Components) -> Filament:
             finished_left_g=int(read["filament_weighing_finished_left_g"]),
         )
 
-    def shop_currency() -> str:
-        # A settings read on a connection of its own, on each use (`defaults`' rule).
-        return core.settings_store.snapshot().runtime.orders_currency
-
     def metrics_settings() -> MetricsSettings:
         # One query, on a connection of its own, on each use (`defaults`' rule).
         read = core.settings_store.read(
@@ -151,8 +141,6 @@ def _build(core: Core, components: Components) -> Filament:
         sensors=SensorStore(pool),
         presets=PoolSpoolPresets(pool),
         rfid=RfidModeStore(pool),
-        suppliers=SuppliersStore(pool, shop_currency),
-        invoices=InvoiceStore(pool, shop_currency, spools, types),
         shopping=ShoppingStore(pool),
         metrics=MetricsStore(pool, spools, metrics_settings),
         profile_table=lambda: density_table(core.settings.slicer_profiles_dir),

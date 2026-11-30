@@ -68,7 +68,7 @@ const HINTS: Record<string, string> = {
  * `anonymous`. Any other principal (an /mcp token or OIDC client) owns no device, so it is
  * refused here rather than answered an empty list.
  */
-function onBehalfOf(ctx: ToolContext): string {
+export function onBehalfOf(ctx: ToolContext): string {
   const { id } = ctx.principal
   if (id === 'browser') return 'anonymous'
   if (id.startsWith('user:')) return id
@@ -84,7 +84,7 @@ type Answer<T> = { data?: T; error?: unknown; response: Response }
  * `ROUTE_CODES`; the detail stays untrusted). Args too large is 422 `args_too_large`. A 404
  * with no reason is a core that does not serve the area `devices`.
  */
-async function deviceOk<T>(pending: Promise<Answer<T>>, what: string): Promise<{ data: T; status: number }> {
+export async function deviceOk<T>(pending: Promise<Answer<T>>, what: string): Promise<{ data: T; status: number }> {
   const { data, error, response } = await pending
   const status = response.status
   if (response.ok) return { data: data as T, status }
@@ -148,7 +148,7 @@ async function readCall(callId: string, ctx: ToolContext): Promise<DeviceCallVie
 }
 
 /** Reads the call until it ends or its deadline (plus a margin) passes, or the call is aborted. */
-async function follow(callId: string, ctx: ToolContext): Promise<DeviceCallView> {
+export async function follow(callId: string, ctx: ToolContext): Promise<DeviceCallView> {
   const read = () => readCall(callId, ctx)
   let view = await read()
   while (view.call.outcome === null && Date.now() < Date.parse(view.call.deadline) + MARGIN_MS && !ctx.signal.aborted) {

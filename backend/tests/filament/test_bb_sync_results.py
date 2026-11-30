@@ -34,7 +34,6 @@ from scadbuddy.filament.models import (
     SpoolPatch,
     SpoolTypePatch,
 )
-from scadbuddy.filament.purchasing_models import ProductCreate, SupplierCreate, SupplierPatch
 from scadbuddy.filament.rfid_push import error_label
 from scadbuddy.filament.spools import SpoolBambuddyCreatingError, SpoolBambuddyLinkedError
 from tests.conftest import PgPool
@@ -56,6 +55,7 @@ from tests.filament.test_bb_sync_plan import (
     _spool,
     _type,
 )
+from tests.support import purchasing as seed
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -286,7 +286,7 @@ def test_a_probe_that_finds_the_spool_keeps_the_link(pg_pool: PgPool) -> None:
 
 #: Each row kind's link column and a Bambuddy answer for its row 40 (#6688).
 _ROW_LINKS: dict[str, tuple[str, str, dict[str, Any]]] = {
-    "supplier": ("filament_suppliers", "bb_supplier_id", {"id": 40, "name": "Shop"}),
+    "supplier": ("suppliers", "bb_supplier_id", {"id": 40, "name": "Shop"}),
     "location": ("filament_locations", "bb_location_id", {"id": 40, "name": "Shelf A"}),
     "insert_type": (
         "filament_insert_types",
@@ -532,17 +532,16 @@ def test_a_spool_deletes_once_its_create_intent_is_closed(pg_pool: PgPool) -> No
 def test_archiving_an_item_clears_its_sync_errors(pg_pool: PgPool) -> None:
     """R-T3-5: an archived row's error leaves the status. The intent of a supplier,
     location, insert type or spool type goes too (the plan closes it anyway, R-T4-20);
-    a spool's intent stays, so a restore adopts the row its lost create made."""
+    a spool's intent stays, so a restore adopts the row its lost create made. A supplier's
+    archive is Go's `inventory.SupplierUpdate`, whose own test holds it (#9006)."""
     f = _filament(pg_pool)
     kind = _type(f)
     spool = _spool(f, kind)
-    supplier = f.suppliers.create(SupplierCreate(name="Shop")).id
     place = f.locations.create(LocationCreate(name="Shelf", kind_id=_kind(f, "Shelf"))).id
     made = f.catalog.create("insert-types", InsertTypeCreate(name="Core", empty_weight_g=200))
     insert: UUID = getattr(made, "id")  # noqa: B009
     items: list[tuple[Kind, UUID]] = [
         ("spool", spool),
-        ("supplier", supplier),
         ("location", place),
         ("insert_type", insert),
         ("filament", kind),
@@ -555,7 +554,6 @@ def test_archiving_an_item_clears_its_sync_errors(pg_pool: PgPool) -> None:
                 item,
             )
     f.spools.update(spool, SpoolPatch(archived=True), actor="person")
-    f.suppliers.update(supplier, SupplierPatch(archived=True))
     f.locations.update(place, LocationPatch(archived=True))
     f.catalog.update("insert-types", insert, InsertTypePatch(archived=True))
     f.types.update(kind, SpoolTypePatch(archived=True), actor="person")
@@ -966,9 +964,9 @@ def test_a_pull_between_creates_and_results_leaves_the_rows_to_the_push(
     shelf = _kind(f, "Shelf")
     root = f.locations.create(LocationCreate(name="Shelf A", kind_id=shelf)).id
     f.locations.create(LocationCreate(name="Bin 1", kind_id=shelf, parent_id=root))
-    shop = f.suppliers.create(SupplierCreate(name="Micro Center"))
+    shop = seed.supplier(pg_pool, "Micro Center")
     # Under D16 only a supplier that sells filament is synced (#7067).
-    assert f.suppliers.add_product(shop.id, ProductCreate(type_id=_type(f), sku="MC-1"))
+    assert seed.offer(pg_pool, shop, _type(f), "MC-1")
     writes = _plan(f, _snap([], locations=[], suppliers=[]), TWO_WAY_ROWS).writes
     creates = [w for w in writes if w.op == "create"]
     names = sorted(_body(w)["name"] for w in creates)
@@ -983,6 +981,7 @@ def test_a_pull_between_creates_and_results_leaves_the_rows_to_the_push(
         pulls=_PULL_ROWS,
         locations=[BbLocation.model_validate(a) for a in answers.values() if a["id"] != 9],
         suppliers=[BbSupplier.model_validate(a) for a in answers.values() if a["id"] == 9],
+        link_supplier=seed.sql_linker(pg_pool),
     )
     assert (report.locations, report.suppliers, report.claimed) == (0, 0, 3)
 
@@ -1059,7 +1058,7 @@ def test_boot_records_the_instance_of_existing_links(pg_pool: PgPool) -> None:
 @pytest.mark.parametrize(
     ("table", "column"),
     [
-        ("filament_suppliers", "bb_supplier_id"),
+        ("suppliers", "bb_supplier_id"),
         ("filament_locations", "bb_location_id"),
         ("filament_insert_types", "bb_catalog_id"),
         ("filament_spool_types", "bb_filament_id"),
@@ -1070,7 +1069,7 @@ def test_boot_records_the_instance_of_existing_row_links(
 ) -> None:
     """Review I2: a row link the pull made counts as a link too."""
     f = _filament(pg_pool)
-    f.suppliers.create(SupplierCreate(name="Micro Center"))
+    seed.supplier(pg_pool, "Micro Center")
     f.locations.create(LocationCreate(name="Shelf A", kind_id=_kind(f, "Shelf")))
     f.catalog.create("insert-types", InsertTypeCreate(name="Cardboard", empty_weight_g=200))
     _type(f)

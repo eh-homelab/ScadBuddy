@@ -18,9 +18,12 @@ from scadbuddy.core.settings import Settings
 from scadbuddy.filament.models import SpoolCreate
 from scadbuddy.filament.profile_fill import TypeFiller
 from scadbuddy.filament.spools import FilamentSpoolStore
-from tests.api.test_filament_purchasing import _invoice_body
+from tests.api.test_filament_purchasing import MISSING
+from tests.api.test_filament_purchasing import answer as go_answer_of
 from tests.api.test_send import API, configure
 from tests.filament.test_profile_fill import TREE
+from tests.support.inventory_core import install_go
+from tests.support.operations import press
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -314,28 +317,15 @@ def test_a_type_made_or_an_invoice_confirmed_is_not_filled(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A type made has no preset, so it is filled when its presets arrive (R-6714-a),
-    not by the route that makes it."""
+    not by the route that makes it. Go's confirm (#9006 K3) makes its new types, so the
+    fake Go answers with a type made here as its `new_type_ids`."""
     asked = _spy_fill(monkeypatch)
-    supplier = client.post("/api/v1/filament/suppliers", json={"name": "Acme"}).json()["id"]
-    kept = _type(client, code="KEPT")
-    proposed = {
-        "code": "NEW",
-        "material_id": _material(client),
-        "rgba": "#000000",
-        "label_weight_g": 1000,
-    }
-    lines = [
-        {"description": "new", "quantity": 1, "unit_price": "20.00", "proposed_type": proposed},
-        {"description": "kept", "quantity": 1, "unit_price": "20.00", "type_id": kept["id"]},
-    ]
-    invoice = client.post(
-        "/api/v1/filament/invoices",
-        json=_invoice_body(
-            supplier, subtotal="40.00", shipping="0", tax="0", total="40.00", lines=lines
-        ),
+    made = _type(client, code="NEW")
+    go = install_go(client)
+    go.temporal.answers.append(
+        {"status": 200, "body": go_answer_of("InvoiceConfirm") | {"new_type_ids": [made["id"]]}}
     )
-    assert invoice.status_code == 201, invoice.text
-    done = client.post(f"/api/v1/filament/invoices/{invoice.json()['id']}/confirm")
+    done = client.post(f"/api/v1/filament/invoices/{MISSING}/confirm", headers=press())
     assert done.status_code == 200, done.text
     assert asked == []
 

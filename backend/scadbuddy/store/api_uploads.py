@@ -172,16 +172,11 @@ class UploadActivities:
         return [self.begin, self.put, self.commit, self.release]
 
     def spooled(self, name: str) -> Path:
-        """The spool's file of ``name``. A name that is not one `_spool` gives (empty, with a
-        separator or ``..``, or another pattern), or that resolves outside the spool, is a
-        non-retryable refusal: the input is never a path."""
-        if (
-            not name
-            or "/" in name
-            or "\\" in name
-            or ".." in name
-            or SPOOL_NAME.fullmatch(name) is None
-        ):
+        """The spool's file of ``name``. A name that is not one `_spool` gives, or that
+        resolves outside the spool, is a non-retryable refusal: the input is never a path.
+        `SPOOL_NAME` holds no ``/``, ``\\`` or ``.``, so it refuses an empty name, a path and
+        ``..`` too."""
+        if SPOOL_NAME.fullmatch(name) is None:
             raise ApplicationError(
                 "not a spooled file's name", type="bad_spool_name", non_retryable=True
             )
@@ -408,7 +403,7 @@ class ApiUploads:
         """This process's own folder of the spool, once `prepare` ran."""
         return self._spool
 
-    def prepare(self, process: str, *, now: float | None = None) -> Path:
+    async def prepare(self, process: str, *, now: float | None = None) -> Path:
         """Make ``<spool>/<process>``, this process's own folder: its uploads are spooled
         there and its activities read only there. Another process's folder is left alone,
         but for what is older than `STALE_AFTER` (`_sweep`), since the replicas may share
@@ -416,19 +411,20 @@ class ApiUploads:
         if PROCESS_ID.fullmatch(process) is None or ".." in process:
             raise ValueError(f"not a process id: {process!r}")
         own = self._root / process
-        own.mkdir(parents=True, exist_ok=True)
-        _sweep(self._root, own, time.time() if now is None else now)
+        # Off the loop: the root may be on the shared data volume (NFS).
+        await asyncio.to_thread(own.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(_sweep, self._root, own, time.time() if now is None else now)
         self._spool = own
         self.activities.spool = own
         return own
 
-    def bind(self, client: Client, *, workflow_queue: str, process: str) -> Worker:
+    async def bind(self, client: Client, *, workflow_queue: str, process: str) -> Worker:
         """The worker of this process's own activity queue,
         ``<workflow_queue>-blob-uploads-<process>``, which runs the activities of every run
         this process starts, over its folder ``<spool>/<process>`` (`prepare`). The runs
         themselves go on ``workflow_queue`` (the render queue, whose worker registers
         `BlobUpload`)."""
-        self.prepare(process)
+        await self.prepare(process)
         self._client = client
         self._workflow_queue = workflow_queue
         self._activity_queue = f"{workflow_queue}-blob-uploads-{process}"
