@@ -2,11 +2,13 @@ package activities
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/flow"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
@@ -263,6 +265,45 @@ func TestReceivedApartFromBilled(t *testing.T) {
 	spools := spoolRows(f, id(invoice))
 	if len(spools) != 3 || spools[0]["cost_per_kg"] != "13.3333" {
 		t.Fatalf("%v", spools)
+	}
+}
+
+// #9009: a line adopts at most what it received, not what it bills. One billed and two
+// received adopts two units, which take the line's cost over two and are not received again;
+// the CHECK refuses a third. Two billed and one received cannot adopt two.
+func TestALineAdoptsWhatItReceived(t *testing.T) {
+	f := newFixture(t)
+	sid := supplier(f, "Acme")
+	scraper := item(f, "tool", "Scraper")
+	f.call("inventory.ReceiveUnits", 201, p("item_id", scraper), map[string]any{"count": 2})
+	units := []string{}
+	for _, u := range jsonRows(f, `SELECT jsonb_build_object('id', id::text) FROM stock_units WHERE item_id = $1::uuid
+		ORDER BY id`, scraper) {
+		units = append(units, str(u["id"]))
+	}
+	if len(units) != 2 {
+		t.Fatalf("%v", units)
+	}
+	short := untaxed(f, sid, map[string]any{"description": "Scraper", "quantity": 2, "unit_price": "1", "item_id": scraper})
+	f.refused("inventory.InvoiceLinesReplace", 422, "bad_input", p("invoice_id", id(short)), map[string]any{"lines": []any{
+		map[string]any{"description": "Scraper", "quantity": 2, "unit_price": "1", "item_id": scraper, "received_units": "1",
+			"adopt_ids": units}}})
+	invoice := untaxed(f, sid, map[string]any{"description": "Scraper", "quantity": 1, "unit_price": "1", "item_id": scraper,
+		"received_units": "2", "adopt_ids": units})
+	lineID := id(linesOf(invoice)[0])
+	_, err := f.pool.Exec(context.Background(), `UPDATE invoice_lines SET adopt_ids = adopt_ids || gen_random_uuid()
+		WHERE id = $1::uuid`, lineID)
+	if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.ConstraintName != "invoice_lines_adopt_ids" {
+		t.Fatalf("%v", err)
+	}
+	l := linesOf(confirmInvoice(f, id(invoice)))[0]
+	if made := madeOf(l); len(made) != 2 || count(f, "stock_units") != 2 {
+		t.Fatalf("%v", l)
+	}
+	for _, u := range units {
+		if got := unitOf(f, u); got["cost_minor"] != "50" || got["invoice_line_id"] != lineID {
+			t.Fatalf("%v", got)
+		}
 	}
 }
 
