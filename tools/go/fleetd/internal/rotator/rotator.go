@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
@@ -114,6 +115,12 @@ type dir struct {
 	// fetched the pool's login again: another machine's refresh may have rotated the refresh
 	// token, and then the login has not failed (spec §6.6).
 
+	// limited are the sessions that stopped on the current login's rate limit: the next
+	// rotation tells them to continue (#7990).
+	limited map[string]bool
+	// check is the last rotation's check, or nil.
+	check *check
+
 	tails  map[string]*tailOf
 	logged map[string]bool
 }
@@ -137,7 +144,8 @@ func New(o Options) (*Rotator, error) {
 	r := &Rotator{o: o}
 	for _, p := range o.ConfigDirs {
 		d := &dir{path: p, statePath: statePath(o.StateDir, p), pendingPath: pendingPath(o.StateDir, p),
-			homeJSON: filepath.Join(p, ".claude.json"), tails: map[string]*tailOf{}, logged: map[string]bool{}}
+			homeJSON: filepath.Join(p, ".claude.json"), tails: map[string]*tailOf{}, logged: map[string]bool{},
+			limited: map[string]bool{}}
 		if o.Home != "" && filepath.Clean(p) == filepath.Join(o.Home, ".claude") {
 			d.homeJSON = filepath.Join(o.Home, ".claude.json")
 		}
@@ -197,6 +205,7 @@ func (r *Rotator) Step(ctx context.Context, rows []discover.Row) {
 		r.upkeep(ctx, d)
 		r.readTails(d, byDir[d.path])
 		r.checkAuth(ctx, d)
+		r.driveCheck(ctx, d)
 	}
 	r.flush(ctx)
 	if r.o.NoRotate {
@@ -684,8 +693,11 @@ func (r *Rotator) readTails(d *dir, rows []discover.Row) {
 			t = &tailOf{path: row.TranscriptPath, t: claudecreds.NewTail(row.TranscriptPath)}
 			d.tails[row.SessionID] = t
 		}
+		// Answers are read only while the session's check waits for one.
+		t.t.Answers = d.check.watches(row.SessionID)
 		events, err := t.t.Poll()
 		for _, ev := range events {
+			r.observe(d, row.SessionID, ev)
 			r.event(d, row.SessionID, ev)
 		}
 		if err != nil {
@@ -727,7 +739,7 @@ func (d *dir) epochOf(id string, fallback int) int {
 // event queues one transcript event for POST /events. A transient one is dropped (spec
 // §6.4). A rate limit of the dir's current login asks for a rotation.
 func (r *Rotator) event(d *dir, sessionID string, ev claudecreds.Event) {
-	if ev.Kind == claudecreds.KindTransient || !uuidPattern.MatchString(ev.UUID) {
+	if ev.Kind == claudecreds.KindTransient || ev.Kind == claudecreds.KindAnswer || !uuidPattern.MatchString(ev.UUID) {
 		return
 	}
 	cred := d.credAt(ev.Timestamp)
@@ -751,6 +763,9 @@ func (r *Rotator) event(d *dir, sessionID string, ev claudecreds.Event) {
 	}
 	if ev.Kind == claudecreds.KindRateLimit && d.st.Lease != nil && id == d.st.Lease.CredentialID {
 		d.wantRotate = true
+		if session != "" {
+			d.limited[session] = true
+		}
 		if until.After(d.coolUntil) {
 			d.coolUntil = until
 		}
@@ -885,6 +900,7 @@ func (r *Rotator) maybeRotate(ctx context.Context, d *dir) {
 	if !d.coolUntil.IsZero() && !r.now().Before(d.coolUntil) {
 		// The limit has passed: the dir's own login is usable again.
 		d.wantRotate, d.coolUntil, d.waitUntil = false, time.Time{}, time.Time{}
+		d.limited = map[string]bool{}
 		return
 	}
 	if !r.due(d) {
@@ -962,7 +978,7 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 	slog.Info("fleetd: installed a login from the pool", "config_dir", d.path, "credential", n.CredentialID,
 		"shared", n.Shared)
 	r.oauthAccount(d, n)
-	r.record(d, nil, n.CredentialID, "a config dir with no login")
+	r.record(d, nil, n.CredentialID, "a config dir with no login", nil)
 }
 
 // adoptBy asks core to adopt the dir's row. holds is the SHA-256 of the file's refresh token,
@@ -1033,9 +1049,10 @@ func (r *Rotator) adopt(ctx context.Context, d *dir) {
 		"credential", ans.Lease.CredentialID, "shared", ans.Lease.Shared)
 }
 
-// rotate is spec §6.6 steps 1 to 7 (the continue message, #7990, is not here): lease the
-// next login (replacing the current one), then under Claude Code's locks write the live
-// login back to the old row and install the new one, then release the old lease.
+// rotate is spec §6.6 steps 1 to 7: lease the next login (replacing the current one), then
+// under Claude Code's locks write the live login back to the old row and install the new one,
+// then release the old lease, record the rotation, and (check.go) tell the sessions that
+// stopped on the limit to continue.
 func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	d.lastAttempt = r.now()
 	old := *d.st.Lease
@@ -1109,7 +1126,15 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	r.release(ctx, d, old.Held)
 	r.oauthAccount(d, n)
 	from := old.CredentialID
-	r.record(d, &from, n.CredentialID, "rate limit")
+	// Step 7: the sessions that stopped on the limit are told to continue once the rotation is
+	// recorded (#7990, check.go).
+	var told []string
+	for s := range d.limited {
+		told = append(told, s)
+	}
+	sort.Strings(told)
+	d.limited = map[string]bool{}
+	r.record(d, &from, n.CredentialID, "rate limit", told)
 }
 
 // wait records that no login is usable, until core's recovers_at.
@@ -1176,9 +1201,16 @@ func (r *Rotator) oauthAccount(d *dir, l *Lease) {
 	}
 }
 
-// record queues POST /rotations.
-func (r *Rotator) record(d *dir, from *string, to, why string) {
+// record queues POST /rotations. Once it is recorded, the check of told (the sessions that
+// stopped on the limit) starts at the next step.
+func (r *Rotator) record(d *dir, from *string, to, why string, told []string) {
 	body := RotationBody{ConfigDir: d.path, FromCredentialID: from, ToCredentialID: to, Reason: why,
 		RotatedAt: r.now().UTC().Format(time.RFC3339Nano)}
-	r.enqueue("recording a rotation", func(ctx context.Context) error { return r.o.Core.Rotation(ctx, body) })
+	r.enqueue("recording a rotation", func(ctx context.Context) error {
+		id, err := r.o.Core.Rotation(ctx, body)
+		if err == nil && len(told) > 0 && id != "" {
+			r.startCheck(ctx, d, id, told)
+		}
+		return err
+	})
 }

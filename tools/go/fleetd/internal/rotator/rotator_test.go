@@ -87,11 +87,45 @@ type fakeCore struct {
 	// must be the stored login's (else 409 older-login), and the login it takes is then the row's
 	// stored login.
 	strict bool
+	// unreachable are the sessions POST /rotations/{id}/continue answers as having no fleet
+	// agent; it tells the rest of the last PUT's pending sessions.
+	unreachable map[string]bool
 }
 
 func newFake(t *testing.T) *fakeCore {
 	return &fakeCore{t: t, fail: map[string][]answer{}, events: map[string]bool{}, hooks: map[string]func(){},
-		shared: map[string]bool{}, stored: map[string]string{}, withheld: map[string]string{}}
+		shared: map[string]bool{}, stored: map[string]string{}, withheld: map[string]string{},
+		unreachable: map[string]bool{}}
+}
+
+// continueAnswer is core's continue: each pending session of the rotation's last PUT is told,
+// or marked unreachable.
+func (f *fakeCore) continueAnswer(w io.Writer, rotation string) {
+	var named []any
+	for _, c := range f.calls {
+		if c.key == "PUT "+rotation {
+			named, _ = c.body["sessions"].([]any)
+		}
+	}
+	told, sessions := []any{}, []any{}
+	at := "2026-10-24T22:00:00Z"
+	for _, s := range named {
+		e := map[string]any{}
+		for k, v := range s.(map[string]any) {
+			e[k] = v
+		}
+		sessions = append(sessions, e)
+		if e["result"] != "pending" || e["at"] != nil {
+			continue
+		}
+		e["at"] = at
+		if f.unreachable[e["session_id"].(string)] {
+			e["result"] = "unreachable"
+			continue
+		}
+		told = append(told, map[string]any{"session_id": e["session_id"], "seq": 1})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"rotation": map[string]any{"sessions": sessions}, "told": told})
 }
 
 var logins = map[string]string{"old": oldLogin, "new": newLogin, "third": thirdLogin}
@@ -186,6 +220,8 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &raw)
 		f.stored[id] = string(raw["login"])
 		_, _ = fmt.Fprintf(w, `{"credential":{"id":%q,"epoch":3}}`, id)
+	case r.Method == http.MethodPost && strings.HasSuffix(path, "/continue"):
+		f.continueAnswer(w, strings.TrimSuffix(path, "/continue"))
 	case key == "POST /rotations":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))
@@ -941,7 +977,8 @@ func TestRateLimitWithNoFreeLoginMovesToASharedOne(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	e.setLogin(newRefreshed)
 	r.Step(context.Background(), e.rows())
-	equalKeys(t, e.core.keys(), []string{"PUT /leases/new"})
+	// The session that stopped on the limit is told to continue (#7990).
+	equalKeys(t, e.core.keys(), []string{"PUT /leases/new", rotationPut, continueCall})
 	wb := e.core.bodies("PUT /leases/new")[0].body
 	if wb["previous_sha256"] != refreshSHA([]byte(newLogin)) || wb["config_dir"] != e.cfg {
 		t.Errorf("write-back %v", wb)

@@ -1,0 +1,197 @@
+package rotator
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
+)
+
+// The continue message and the post-rotation check (#7990, spec §6.7). After a rotation of a
+// dir that sessions stopped on, fleetd names those sessions in the rotation (pending), asks
+// core to tell them to continue (core posts its fixed text from the virtual sender rotator,
+// and marks a session with no fleet agent unreachable), then watches each told session's
+// transcript: its first answer after the message passes, a new rate limit fails (the event
+// cools the login and starts the next rotation, as any rate limit does), and no answer in
+// NoAnswerAfter is no-answer. verified_at is the first pass. Only a dir whose login fleetd
+// rotated gets a check, so a dir with no pool login is never told anything.
+
+// NoAnswerAfter is how long a told session has to answer (spec §6.7's call).
+const NoAnswerAfter = 10 * time.Minute
+
+type checkPhase int
+
+const (
+	// naming: PUT the rotation's sessions, each pending.
+	naming checkPhase = iota
+	// telling: POST the continue.
+	telling
+	// watching: read the told sessions' transcripts and write each result.
+	watching
+)
+
+// check is one rotation's check. It lives in memory only: a restart ends it, and its
+// sessions keep the results core last stored.
+type check struct {
+	id       string
+	phase    checkPhase
+	sessions []Told
+	told     map[string]time.Time // when each told session got the message (fleetd's clock)
+	verified *time.Time
+	dirty    bool // a result changed since core last stored them
+}
+
+func newCheck(id string, sessions []string) *check {
+	c := &check{id: id, told: map[string]time.Time{}}
+	for _, s := range sessions {
+		c.sessions = append(c.sessions, Told{SessionID: s, Result: "pending"})
+	}
+	return c
+}
+
+// watches tells whether session's transcript is read for answers.
+func (c *check) watches(session string) bool {
+	if c == nil || c.phase != watching {
+		return false
+	}
+	_, ok := c.told[session]
+	return ok && c.entry(session).Result == "pending"
+}
+
+func (c *check) entry(session string) *Told {
+	for i := range c.sessions {
+		if c.sessions[i].SessionID == session {
+			return &c.sessions[i]
+		}
+	}
+	return nil
+}
+
+func stamp(t time.Time) *string {
+	s := t.UTC().Format(time.RFC3339Nano)
+	return &s
+}
+
+// set gives a session its result at t.
+func (c *check) set(session, result string, t time.Time) {
+	e := c.entry(session)
+	e.Result, e.At = result, stamp(t)
+	if result == "passed" && c.verified == nil {
+		c.verified = &t
+	}
+	c.dirty = true
+}
+
+// observe applies one transcript event of session to the dir's check: an answer after the
+// message passes it, a rate limit after it fails it.
+func (r *Rotator) observe(d *dir, session string, ev claudecreds.Event) {
+	c := d.check
+	if !c.watches(session) {
+		return
+	}
+	at := ev.Timestamp
+	if !at.IsZero() && !at.After(c.told[session]) {
+		return
+	}
+	if at.IsZero() {
+		at = r.now()
+	}
+	switch ev.Kind {
+	case claudecreds.KindAnswer:
+		c.set(session, "passed", at)
+		slog.Info("fleetd: a told session answered after the rotation", "config_dir", d.path, "session", session, "rotation", c.id)
+	case claudecreds.KindRateLimit:
+		c.set(session, "failed", at)
+		slog.Info("fleetd: a told session hit a rate limit again after the rotation", "config_dir", d.path, "session", session, "rotation", c.id)
+	}
+}
+
+// startCheck begins the check of rotation id for sessions. A check still running is written
+// once more as it stands and then replaced.
+func (r *Rotator) startCheck(ctx context.Context, d *dir, id string, sessions []string) {
+	if old := d.check; old != nil && old.phase == watching && old.dirty {
+		if err := r.o.Core.PutRotation(ctx, old.id, old.sessions, old.verified); err != nil {
+			slog.Warn("fleetd: writing the last check of a rotation failed", "rotation", old.id, "err", err)
+		}
+	}
+	d.check = newCheck(id, sessions)
+}
+
+// driveCheck moves the dir's check on: names the sessions, tells them, then writes each
+// result as it comes, and no-answer for a session silent for NoAnswerAfter. A call core
+// refuses ends the check; one that may succeed again is tried at the next step.
+func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
+	c := d.check
+	if c == nil {
+		return
+	}
+	stop := func(what string, err error) bool {
+		if err == nil {
+			r.ok()
+			return false
+		}
+		if transient(err) {
+			slog.Warn("fleetd: "+what+" failed; it is tried again", "rotation", c.id, "err", err)
+		} else {
+			slog.Warn("fleetd: "+what+" failed; core refused it, so the check ends", "rotation", c.id, "err", err)
+			d.check = nil
+		}
+		return true
+	}
+	if c.phase == naming {
+		if stop("naming a rotation's sessions", r.o.Core.PutRotation(ctx, c.id, c.sessions, nil)) {
+			return
+		}
+		c.phase = telling
+	}
+	if c.phase == telling {
+		ans, err := r.o.Core.Continue(ctx, c.id)
+		if stop("sending the continue message", err) {
+			return
+		}
+		now := r.now()
+		for _, s := range ans.Sessions {
+			if e := c.entry(s.SessionID); e != nil && s.Result == "unreachable" {
+				e.Result, e.At = s.Result, s.At
+				slog.Info("fleetd: a session that stopped on the limit is not in the fleet; it is unreachable",
+					"config_dir", d.path, "session", s.SessionID, "rotation", c.id)
+			}
+		}
+		for _, s := range ans.Told {
+			if c.entry(s) != nil {
+				c.told[s] = now
+			}
+		}
+		c.phase = watching
+	}
+	now := r.now()
+	open := false
+	for _, s := range c.sessions {
+		if s.Result != "pending" {
+			continue
+		}
+		told, ok := c.told[s.SessionID]
+		if !ok {
+			// Core told it nothing (it was told before): there is no answer to wait for.
+			c.set(s.SessionID, "no-answer", now)
+			continue
+		}
+		if now.Sub(told) >= NoAnswerAfter {
+			c.set(s.SessionID, "no-answer", now)
+			slog.Info("fleetd: a told session did not answer after the rotation", "config_dir", d.path,
+				"session", s.SessionID, "rotation", c.id)
+			continue
+		}
+		open = true
+	}
+	if c.dirty {
+		if stop("writing a rotation's check", r.o.Core.PutRotation(ctx, c.id, c.sessions, c.verified)) {
+			return
+		}
+		c.dirty = false
+	}
+	if !open {
+		d.check = nil
+	}
+}

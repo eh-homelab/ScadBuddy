@@ -1,0 +1,187 @@
+package fleet
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+)
+
+// The continue message after a rotation (#7990; spec
+// 2026-11-26-fleet-session-registry-and-rotator-design §6.7). A machine's fleet token never
+// posts as a virtual sender (POST /virtual-messages is service-only). Instead it asks core to
+// continue one of its own rotations: core tells only the sessions that rotation names and that
+// run on that machine, with a text it builds from the rotation's row, never the caller's.
+
+// continueSender is the virtual sender a continue message comes from.
+const continueSender = "rotator"
+
+// continueMaxAge is how long after a rotation its sessions may be told: the check waits 10
+// minutes for an answer (§6.7), so an hour bounds a machine that asks again and again.
+const continueMaxAge = time.Hour
+
+// ContinueRoutes are the machine's continue route, under /api/v1/internal/crud/fleet-rotator.
+// main mounts them for the service credential and for a fleet access token.
+func ContinueRoutes(pool *pgxpool.Pool) []crud.Route {
+	f := &Fleet{Pool: pool}
+	return []crud.Route{
+		{Method: "POST", Path: "/rotations/{id}/continue", Handle: f.continueRotation, MaxBody: smallBodyMax},
+	}
+}
+
+// ContinueText is the fixed continue message (§6.7). credential is the login's fleet name, or
+// "" when it has none that the fleet may show.
+func ContinueText(hostname, credential string) string {
+	if credential == "" {
+		credential = "another login"
+	}
+	return fmt.Sprintf("The Claude login on %s moved to %s. Continue the task you were doing.", hostname, credential)
+}
+
+// toldSession is one entry of a rotation's sessions: the check's result for one session.
+type toldSession struct {
+	SessionID string  `json:"session_id"`
+	Result    string  `json:"result"`
+	At        *string `json:"at"`
+}
+
+type toldMessage struct {
+	SessionID string `json:"session_id"`
+	Seq       int64  `json:"seq"`
+}
+
+// continueRotation tells each session the rotation names with result pending and no `at` yet:
+// a DM from `rotator`, and `at` set to now. A session with no fleet agent (no live row, so no
+// fleet chat) is marked unreachable. Every named session must have a row on the rotation's
+// machine, else nothing is sent (403 session-of-another-machine).
+func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
+	id, err := p.UUID("id")
+	if err != nil {
+		return nil, err
+	}
+	b, err := crud.ReadBody(r, "machine_id")
+	if err != nil {
+		return nil, err
+	}
+	machine := b.Match("machine_id", 64, 64, machinePattern)
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var (
+		rotation map[string]any
+		told     = []toldMessage{}
+		sent     []recipient
+	)
+	err = pgx.BeginFunc(ctx, f.Pool, func(tx pgx.Tx) error {
+		if err := OwnMachine(ctx, tx, r, machine); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, sendLock); err != nil {
+			return err
+		}
+		var (
+			owner, hostname string
+			credential      *string
+			rotatedAt       time.Time
+			raw             []byte
+		)
+		// Only a fleet row's name is shown, as the rotations read shows it.
+		err := tx.QueryRow(ctx, `SELECT r.machine_id, m.hostname, c.name, r.rotated_at, r.sessions
+			FROM fleet_rotations r JOIN fleet_machines m ON m.id = r.machine_id
+			LEFT JOIN ai_credentials c ON c.id = r.to_credential_id AND c.scope IN ('fleet', 'both')
+			WHERE r.id = $1 FOR UPDATE OF r`, id).Scan(&owner, &hostname, &credential, &rotatedAt, &raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return httpx.WithReason(http.StatusNotFound, "no rotation has that id", "unknown-rotation")
+		}
+		if err != nil {
+			return err
+		}
+		if owner != machine {
+			return httpx.WithReason(http.StatusForbidden, "the rotation is another machine's", "rotation-of-another-machine")
+		}
+		if time.Since(rotatedAt) > continueMaxAge {
+			return httpx.WithReason(http.StatusConflict, "the rotation is over an hour old", "rotation-too-old")
+		}
+		var sessions []toldSession
+		if err := json.Unmarshal(raw, &sessions); err != nil {
+			return err
+		}
+		name := ""
+		if credential != nil {
+			name = *credential
+		}
+		text := ContinueText(hostname, name)
+		now := time.Now().UTC().Format(time.RFC3339Nano)
+		for i := range sessions {
+			s := &sessions[i]
+			if s.Result != "pending" || s.At != nil {
+				continue
+			}
+			var mine, agent bool
+			if err := tx.QueryRow(ctx, `SELECT
+					EXISTS (SELECT 1 FROM fleet_session_hosts WHERE session_id = $1 AND machine_id = $2),
+					EXISTS (SELECT 1 FROM fleet_agents WHERE session_id = $1)`,
+				s.SessionID, machine).Scan(&mine, &agent); err != nil {
+				return err
+			}
+			if !mine {
+				return httpx.WithReason(http.StatusForbidden,
+					fmt.Sprintf("session %s does not run on the rotation's machine", s.SessionID), "session-of-another-machine")
+			}
+			at := now
+			s.At = &at
+			if !agent {
+				s.Result = "unreachable"
+				continue
+			}
+			var seq int64
+			var handle string
+			if err := tx.QueryRow(ctx, `WITH m AS (INSERT INTO fleet_messages (from_sender, to_session, text)
+					VALUES ($1, $2, $3) RETURNING seq)
+				SELECT m.seq, a.handle FROM m, fleet_agents a WHERE a.session_id = $2`,
+				continueSender, s.SessionID, text).Scan(&seq, &handle); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO fleet_deliveries (session_id, seq) VALUES ($1, $2)`,
+				s.SessionID, seq); err != nil {
+				return err
+			}
+			told = append(told, toldMessage{SessionID: s.SessionID, Seq: seq})
+			sent = append(sent, recipient{Session: s.SessionID, Handle: handle})
+		}
+		encoded, err := json.Marshal(sessions)
+		if err != nil {
+			return err
+		}
+		var out []byte
+		if err := tx.QueryRow(ctx, `UPDATE fleet_rotations SET sessions = $2::jsonb, updated_at = now()
+			WHERE id = $1 RETURNING jsonb_build_object('id', id::text, 'machine_id', machine_id, 'sessions', sessions,
+			'verified_at', verified_at)`, id, string(encoded)).Scan(&out); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(out, &rotation); err != nil {
+			return err
+		}
+		kind, pid, label := Principal(r)
+		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
+			principal_label, outcome, detail, started_at, finished_at)
+			VALUES ('credential', 'fleet.continue', 'http', $1, $2, $3, 'ok', $4, now(), now())`,
+			kind, pid, label, fmt.Sprintf("rotation %s on machine %s: %d session(s) told", id, machine[:12], len(told)))
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for i, rc := range sent {
+		f.announce(r, told[i].Seq, []recipient{rc}, "")
+	}
+	return map[string]any{"rotation": rotation, "told": told}, nil
+}
