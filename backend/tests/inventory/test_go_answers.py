@@ -34,7 +34,7 @@ from scadbuddy.inventory.problems import PROBLEMS as INVENTORY_PROBLEMS
 from scadbuddy.inventory.purchasing_models import (
     CandidateList,
     InventoryInvoice,
-    InvoiceAmended,
+    InventoryInvoiceAmended,
     InvoiceConfirmed,
     InvoiceList,
     ItemPriceList,
@@ -94,7 +94,7 @@ PURCHASING: dict[str, type[BaseModel]] = {
     "Candidates": CandidateList,
     "Invoice": InventoryInvoice,
     "InvoiceConfirm": InvoiceConfirmed,
-    "InvoiceAmend": InvoiceAmended,
+    "InvoiceAmend": InventoryInvoiceAmended,
     "LineLinkSet": LineLinkList,
     "InvoiceCreate": InventoryInvoice,
     "InvoiceDelete": InventoryInvoice,
