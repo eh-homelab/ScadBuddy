@@ -1265,6 +1265,136 @@ func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 	return out, nil
 }
 
+// RotationReads is caller fleet's read of the rotations and their checks, under
+// /api/v1/internal/crud/fleet (#8693): what the fleet chat server's GET /api/rotations shows.
+// It names each credential by id, name, kind and last 4 characters, never a secret.
+func RotationReads(pool *pgxpool.Pool) []crud.Route {
+	s := &Store{Pool: pool}
+	return []crud.Route{{Method: "GET", Path: "/rotations", Handle: s.rotations}}
+}
+
+const (
+	rotationsPageDefault = 50
+	rotationsPageMax     = 200
+)
+
+// credentialName is a credential's non-secret columns: what a fleet reader may see.
+type credentialName struct {
+	ID    string  `json:"id"`
+	Name  *string `json:"name"`
+	Kind  string  `json:"kind"`
+	Last4 string  `json:"last4"`
+}
+
+// rotationMachine names a rotation's machine.
+type rotationMachine struct {
+	ID       string `json:"id"`
+	Hostname string `json:"hostname"`
+}
+
+// rotationView is a rotation as caller fleet reads it. FromCredential and ToCredential are
+// null when the id is null or names a credential that is gone.
+type rotationView struct {
+	rotation
+	Machine        rotationMachine `json:"machine"`
+	FromCredential *credentialName `json:"from_credential"`
+	ToCredential   *credentialName `json:"to_credential"`
+}
+
+// rotations is up to limit rotations, the newest first (rotated_at, then id), after the
+// rotation `after` names, and whether more wait; machine_id narrows it to one machine.
+func (s *Store) rotations(r *http.Request, _ crud.Params) (any, error) {
+	limit, given, err := crud.QueryInt(r, "limit", 1, rotationsPageMax)
+	if err != nil {
+		return nil, err
+	}
+	if !given {
+		limit = rotationsPageDefault
+	}
+	after, err := crud.QueryUUID(r, "after", true)
+	if err != nil {
+		return nil, err
+	}
+	var machine *string
+	if v := r.URL.Query()["machine_id"]; len(v) > 0 {
+		m := v[len(v)-1]
+		if !fleet.MachinePattern.MatchString(m) {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "machine_id"},
+				Msg: fmt.Sprintf("String should match pattern '%s'", fleet.MachinePattern)})
+		}
+		machine = &m
+	}
+	ctx := r.Context()
+	if after != nil {
+		var found bool
+		if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM fleet_rotations WHERE id = $1)`, *after).Scan(&found); err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, httpx.WithReason(http.StatusNotFound, "no rotation has that id", "unknown-rotation")
+		}
+	}
+	// ai_credentials is joined by id, and only its non-secret columns are read. Only a fleet
+	// row is named: a machine writes the ids, and an agent-only credential's name is not the
+	// fleet's to show.
+	rows, err := s.Pool.Query(ctx, `SELECT r.id::text, r.machine_id, r.config_dir, r.from_credential_id,
+			r.to_credential_id, r.reason, r.rotated_at, r.sessions, r.verified_at, r.created_at, r.updated_at,
+			m.hostname, f.id, f.name, f.kind, f.last4, t.id, t.name, t.kind, t.last4
+		FROM fleet_rotations r
+		JOIN fleet_machines m ON m.id = r.machine_id
+		LEFT JOIN ai_credentials f ON f.id = r.from_credential_id AND f.scope IN ('fleet', 'both')
+		LEFT JOIN ai_credentials t ON t.id = r.to_credential_id AND t.scope IN ('fleet', 'both')
+		WHERE ($1::text IS NULL OR r.machine_id = $1)
+			AND ($2::uuid IS NULL OR (r.rotated_at, r.id) <
+				(SELECT a.rotated_at, a.id FROM fleet_rotations a WHERE a.id = $2::uuid))
+		ORDER BY r.rotated_at DESC, r.id DESC LIMIT $3`, machine, after, limit+1)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rotationView, error) {
+		var (
+			o                  rotationView
+			verified           *time.Time
+			sessions           []byte
+			fID, fKind, fLast4 *string
+			tID, tKind, tLast4 *string
+			fName, tName       *string
+		)
+		err := row.Scan(&o.ID, &o.MachineID, &o.ConfigDir, &o.FromCredentialID, &o.ToCredentialID, &o.Reason,
+			&o.RotatedAt, &sessions, &verified, &o.CreatedAt, &o.UpdatedAt, &o.Machine.Hostname,
+			&fID, &fName, &fKind, &fLast4, &tID, &tName, &tKind, &tLast4)
+		o.Sessions, o.VerifiedAt, o.Machine.ID = sessions, crud.TimeOf(verified), o.MachineID
+		o.FromCredential = nameOf(fID, fName, fKind, fLast4)
+		o.ToCredential = nameOf(tID, tName, tKind, tLast4)
+		return o, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	more := int64(len(list)) > limit
+	if more {
+		list = list[:limit]
+	}
+	if list == nil {
+		list = []rotationView{}
+	}
+	return map[string]any{"rotations": list, "more": more}, nil
+}
+
+func nameOf(id, name, kind, last4 *string) *credentialName {
+	if id == nil {
+		return nil
+	}
+	c := &credentialName{ID: *id, Name: name}
+	if kind != nil {
+		c.Kind = *kind
+	}
+	if last4 != nil {
+		c.Last4 = *last4
+	}
+	return c
+}
+
 // addFleetLogin is a person's create of a fleet credential (the issue's agent=False path): a
 // claude_login (scope fleet), or another kind whose scope is fleet or both. Only a person signed
 // in themselves may call it, in every SCADBUDDY_AUTH_MODE: a token, a service or no one is

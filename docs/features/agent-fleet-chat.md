@@ -19,8 +19,12 @@ back office.
 runs where (machine, paths, git branch, Claude Code version, status), the credential each
 session uses (id, name, kind and last 4 characters, never a secret), its last rate limit and
 reset, and when each machine last reported it (`stale` after 10 minutes). They read core's
-`GET …/fleet/sessions` with the `crud.fleet` credential. `GET /api/rotations` and
-`POST /api/continue` are not built yet (#8693).
+`GET …/fleet/sessions` with the `crud.fleet` credential. The fleet server's
+`GET /api/rotations` (#8693) shows the login rotations, the newest first: the machine, the
+config dir, the credentials it moved from and to (id, name, kind and last 4 characters), the
+reason, when, and the check of each told session (`verified_at` once one passed). It reads
+core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
+`limit`, `after` and `machine_id`. `POST /api/continue` is not built yet (#8693, waits on #7990).
 
 ## How it works
 
@@ -183,9 +187,12 @@ token that registered it, and each row names exactly one of the two) and `servic
 - `tools/go/fleet/sbfleet/*_test.go`, `tools/go/fleet/main_test.go`: the store, the bus,
   the exchange and the binary, against fakes.
 - `tools/go/fleetchat/*_test.go`: the service and the MCP server.
-- `tools/go/fleet/api_test.go`, `tools/go/fleetchat/registry_test.go`: `/api/sessions` and
+- `tools/go/fleet/api_test.go`, `tools/go/fleetchat/registry_test.go`,
+  `tools/go/fleetchat/rotations_test.go`: `/api/sessions`, `/api/rotations` and
   `fleet_sessions`, with a check that no response holds a field named like a secret or a
   token-shaped value, even when core sends one.
+- `tools/go/core/fleet_rotations_test.go`: core's rotations read: caller `fleet` only, no
+  secret, pages.
 - `backend/tests/api/test_crud_fleet_changes.py`: the change stream.
 
 ## Limits and known issues
