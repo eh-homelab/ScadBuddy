@@ -17,6 +17,7 @@ import (
 func invoiceRoutes(r *reads) []crud.Route {
 	return []crud.Route{
 		{Method: "GET", Path: "/invoices", Handle: wrap(r.invoiceList)},
+		{Method: "GET", Path: "/invoices/review", Handle: wrap(r.invoiceReview)},
 		{Method: "GET", Path: "/invoices/{invoice_id}", Handle: wrap(r.invoice)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/candidates", Handle: wrap(r.candidates)},
 		{Method: "GET", Path: "/invoices/{invoice_id}/file", Handle: wrap(r.invoiceFile)},
@@ -61,6 +62,21 @@ func (s *reads) invoiceList(r *http.Request, _ crud.Params) (any, error) {
 		out, err = store.Invoices(r.Context(), tx, supplier, status)
 		return err
 	})
+	return invoiceList{out}, err
+}
+
+// invoiceReview is the back-fill's review (plan Task 10): the confirmed invoices that miss
+// lines (store.InvoicesReview).
+func (s *reads) invoiceReview(r *http.Request, _ crud.Params) (any, error) {
+	var out []wire.Invoice
+	err := s.within(r, func(tx pgx.Tx) error {
+		var err error
+		out, err = store.InvoicesReview(r.Context(), tx)
+		return err
+	})
+	if out == nil {
+		out = []wire.Invoice{}
+	}
 	return invoiceList{out}, err
 }
 

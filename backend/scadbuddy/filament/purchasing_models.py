@@ -310,6 +310,48 @@ class InvoiceDetail(Invoice):
     lines: list[InvoiceLine] = Field(default_factory=list)
 
 
+class InvoiceAmend(_In):
+    """An amend of a confirmed invoice (#9006 K3, spec §6.7): the header's full subtotal,
+    tax and shipping, the ``total`` (their sum when absent), and the lines to add. Without
+    ``respread`` the confirmed lines keep their allocated cost; with it every line is
+    allocated again."""
+
+    subtotal: Money
+    tax: Money = Decimal(0)
+    shipping: Money = Decimal(0)
+    total: Money | None = None
+    lines: list[InvoiceLineIn] = Field(default_factory=list)
+    respread: bool = False
+
+
+class CostChange(BaseModel):
+    """A lot, a unit or a spool whose cost a re-spread changed, for "Re-cost past uses": a
+    lot's or a unit's cost in minor units, a spool's cost per kg."""
+
+    kind: Literal["lot", "unit", "spool"]
+    id: UUID
+    line_id: UUID
+    old_unit_cost: Decimal
+    new_unit_cost: Decimal
+
+
+class Allocation(BaseModel):
+    """One line's allocated cost before and after an amend; ``old`` is null for a line the
+    amend added."""
+
+    line_id: UUID
+    position: int
+    old: Decimal | None
+    new: Decimal
+
+
+class InvoiceAmended(InvoiceDetail):
+    """The amended invoice, what a re-spread changed, and each line's allocation."""
+
+    changed: list[CostChange] = Field(default_factory=list)
+    allocations: list[Allocation] = Field(default_factory=list)
+
+
 # -- the shopping list ------------------------------------------------------------------
 
 

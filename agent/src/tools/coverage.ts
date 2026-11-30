@@ -196,6 +196,18 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
     operation: 'POST /api/v1/inventory/invoices/{invoice_id}/confirm',
     reason: "The generic purchasing routes of every item (#9006, K3): the assistant buys and confirms filament through the filament_supplier_*, filament_price_*, filament_invoice_* tools, which reach the same Go writes; a generic tool comes with the purchasing UI.",
   },
+  ...(
+    [
+      'POST /api/v1/inventory/invoices/{invoice_id}/amend',
+      'GET /api/v1/inventory/invoices/review',
+      'POST /api/v1/filament/invoices/{invoice_id}/amend',
+      'GET /api/v1/filament/invoices/review',
+    ] as const
+  ).map((operation) => ({
+    operation,
+    reason:
+      "The amend of a confirmed invoice and the back-fill's review (#9006, K3 plan Task 10, spec §6.7): the back-fill is a flow (#8774) that proposes each amend to a person, and the generic invoice_* tools of K3 layer 9 bring the assistant's tool.",
+  })),
   {
     operation: 'GET /api/v1/inventory/invoices/{invoice_id}/file',
     reason: "An invoice's file is a PDF or photo for people, uploaded and viewed on the invoice's page (#9006, K3); the assistant's invoice tools read the invoice without its bytes.",

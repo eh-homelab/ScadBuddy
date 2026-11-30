@@ -503,6 +503,26 @@ async def create_invoice(
     return await _shown_detail(filament, done)
 
 
+#: The back-fill review's text, which both contracts share.
+REVIEW_DESCRIPTION = (
+    "The confirmed invoices that miss lines, for the back-fill (spec §6.7): the header "
+    "`subtotal` or `tax` differs from the sum of the lines by more than 0.05, or the `note` "
+    "starts `Not filament:`. Newest `invoice_date` first. Each one is amended with `POST "
+    "…/invoices/{invoice_id}/amend`."
+)
+
+
+@router.get(
+    "/invoices/review",
+    response_model=list[pm.Invoice],
+    summary="Invoices to back-fill",
+    description=REVIEW_DESCRIPTION,
+)
+async def review_invoices(inventory: InventoryDep) -> list[pm.Invoice]:
+    found = await inventory.core.read("/invoices/review")
+    return [pm.Invoice.model_validate(i) for i in found["invoices"]]
+
+
 @router.get(
     "/invoices/{invoice_id}",
     response_model=pm.InvoiceDetail,
@@ -674,17 +694,22 @@ async def confirm_with_go(
     caller: Caller,
     invoice_id: UUID,
     idempotency_key: str | None,
+    *,
+    name: str = "InvoiceConfirm",
+    body: Mapping[str, Any] | None = None,
 ) -> Done | JSONResponse:
-    """Go's `inventory.InvoiceConfirm`, then a profile fetch for each spool type it made,
-    after Go's commit (a fetch that cannot start never fails the confirm, Decision 12). A
-    refusal of one line's step is a 409, as every confirm refusal is, keeping Go's code."""
+    """Go's `inventory.InvoiceConfirm` (or, by ``name``, `inventory.InvoiceAmend` with its
+    ``body``, which confirms the lines it adds), then a profile fetch for each spool type it
+    made, after Go's commit (a fetch that cannot start never fails the confirm, Decision 12).
+    A refusal of one line's step is a 409, as every confirm refusal is, keeping Go's code."""
     try:
         done = await _go(
             inventory,
-            "InvoiceConfirm",
+            name,
             key=idempotency_key,
             subject=f"invoice:{invoice_id}",
             params={"invoice_id": str(invoice_id)},
+            body=body,
         )
     except ApiError as refused:
         if refused.status == status.HTTP_422_UNPROCESSABLE_CONTENT and "position" in (
@@ -732,6 +757,60 @@ async def confirm_invoice(
 ) -> Response:
     done = await confirm_with_go(state, inventory, caller, invoice_id, idempotency_key)
     return await _shown_detail(filament, done)
+
+
+#: The amend's refusals: the confirm's for the lines it adds, and its own.
+AMEND_REFUSALS = (
+    409,
+    "`invoice_not_confirmed` (a draft is edited, then confirmed), `invoice_not_reconciled` "
+    "(with `difference`), `invoice_supplier_archived`, `invoice_currency` or "
+    "`invoice_line_refused`; a refusal of one new line's step keeps its own code, and its "
+    "message names the line",
+)
+
+AMEND_DESCRIPTION = (
+    "Adds lines to a confirmed invoice and sets its header to the full receipt (spec §6.7): "
+    "`subtotal`, `tax`, `shipping` and `total` (their sum when absent). The confirmed lines "
+    "keep their `allocated_cost`, so their stock keeps its cost: only the tax and shipping "
+    "that no line holds yet are spread, over the new lines, which then confirm as a confirm "
+    "does. With `respread` every line is allocated again, each lot, unit and spool whose "
+    "cost changes takes its new cost (a spool's own cost per kg that a person set stays), "
+    'and `changed` lists them for "Re-cost past uses". `allocations` is each line\'s '
+    "allocated cost before and after. Nothing is written unless the total is within 0.05 of "
+    "the lines plus shipping and of the lines' allocations. A 3DFP preset fetch starts for "
+    "each spool type a new line made, as after a confirm."
+)
+
+
+@router.post(
+    "/invoices/{invoice_id}/amend",
+    response_model=pm.InvoiceAmended,
+    summary="Amend a confirmed invoice",
+    description=AMEND_DESCRIPTION,
+    responses=write_codes((404, "`invoice_not_found`"), AMEND_REFUSALS, _INVOICE_REFUSALS),
+)
+async def amend_invoice(
+    state: StateDep,
+    filament: FilamentDep,
+    inventory: InventoryDep,
+    caller: CallerDep,
+    invoice_id: UUID,
+    body: pm.InvoiceAmend,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    sent = body.model_dump(mode="json", exclude_unset=True)
+    sent["lines"] = [proj.line_input(line) for line in body.lines]
+    done = await confirm_with_go(
+        state, inventory, caller, invoice_id, idempotency_key, name="InvoiceAmend", body=sent
+    )
+    if isinstance(done, JSONResponse):
+        return done
+    detail = await _detail(filament, done.body)
+    shown = pm.InvoiceAmended.model_validate(
+        detail.model_dump()
+        | {"changed": done.body["changed"], "allocations": done.body["allocations"]}
+    )
+    return JSONResponse(shown.model_dump(mode="json"), status_code=done.status)
 
 
 # -- an invoice's file ------------------------------------------------------------------

@@ -686,8 +686,12 @@ are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/of
 `/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
 `/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
 `…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
-R-K3-9) and `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
-`store/confirm.go`), and their reads `GET /invoices` (`?supplier_id=&status=`), `/invoices/{id}` and
+R-K3-9), `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`) and `…InvoiceAmend` (a confirmed invoice's new lines and full header,
+`store/amend.go`: the confirmed lines keep their allocated cost unless `respread` is set; the
+answer lists each line's allocation before and after, and with `respread` each lot, unit and
+spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&status=`),
+`/invoices/review` (the confirmed invoices that miss lines, spec §6.7), `/invoices/{id}` and
 `/invoices/{id}/candidates`. Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public

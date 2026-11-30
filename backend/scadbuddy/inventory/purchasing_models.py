@@ -271,6 +271,31 @@ class InvoiceLines(BaseModel):
     lines: list[InvoiceLineInput]
 
 
+class InvoiceAmend(BaseModel):
+    """An amend of a confirmed invoice (spec §6.7): the header's full subtotal, tax and
+    shipping, the ``total`` (their sum when absent), and the lines to add. Without
+    ``respread`` the confirmed lines keep their allocated cost, and only the tax and
+    shipping that no line holds are spread, over the new lines; with it every line is
+    allocated again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subtotal: pm.Money
+    tax: pm.Money = Decimal(0)
+    shipping: pm.Money = Decimal(0)
+    total: pm.Money | None = None
+    lines: list[InvoiceLineInput] = Field(default_factory=list)
+    respread: bool = False
+
+
+class InvoiceAmended(InvoiceConfirmed):
+    """The amended invoice, with the spool types its new lines made, each lot, unit and
+    spool whose cost a re-spread changed, and each line's allocation before and after."""
+
+    changed: list[pm.CostChange] = Field(default_factory=list)
+    allocations: list[pm.Allocation] = Field(default_factory=list)
+
+
 class ItemMatch(BaseModel):
     """An item a line could be. ``by`` says how it matched; ``offer_id`` is the
     invoice's supplier's offer of it, when it has one."""

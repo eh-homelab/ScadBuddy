@@ -23,7 +23,10 @@ from fastapi.responses import FileResponse, JSONResponse
 from scadbuddy.api.deps import PathsDep, StateDep
 from scadbuddy.api.filament import nudge_after_write
 from scadbuddy.api.filament_purchasing import (
+    AMEND_DESCRIPTION,
+    AMEND_REFUSALS,
     CONFIRM_REFUSALS,
+    REVIEW_DESCRIPTION,
     confirm_with_go,
     keep_invoice_file,
     serve_invoice_file,
@@ -36,6 +39,8 @@ from scadbuddy.inventory.models import OfferPricePoint
 from scadbuddy.inventory.purchasing_models import (
     CandidateList,
     InventoryInvoice,
+    InvoiceAmend,
+    InvoiceAmended,
     InvoiceConfirmed,
     InvoiceInput,
     InvoiceLines,
@@ -275,6 +280,17 @@ async def create_inventory_invoice(
 
 
 @router.get(
+    "/invoices/review",
+    response_model=InvoiceList,
+    summary="Invoices to back-fill",
+    description=REVIEW_DESCRIPTION,
+    responses=codes(_UNAVAILABLE),
+)
+async def review_inventory_invoices(inventory: InventoryDep) -> InvoiceList:
+    return InvoiceList.model_validate(await inventory.core.read("/invoices/review"))
+
+
+@router.get(
     "/invoices/{invoice_id}",
     response_model=InventoryInvoice,
     summary="An invoice",
@@ -414,6 +430,36 @@ async def confirm_inventory_invoice(
     if isinstance(done, JSONResponse):
         return done
     shown = InvoiceConfirmed.model_validate(done.body).model_dump(mode="json")
+    return JSONResponse(shown, status_code=done.status)
+
+
+@router.post(
+    "/invoices/{invoice_id}/amend",
+    response_model=InvoiceAmended,
+    summary="Amend a confirmed invoice",
+    description=AMEND_DESCRIPTION + " `new_type_ids` are the spool types the new lines made.",
+    responses=write_codes((404, "`invoice_not_found`"), AMEND_REFUSALS, _INVOICE_REFUSALS),
+)
+async def amend_inventory_invoice(
+    invoice_id: UUID,
+    body: InvoiceAmend,
+    state: StateDep,
+    inventory: InventoryDep,
+    caller: CallerDep,
+    idempotency_key: IdempotencyKey = None,
+) -> Response:
+    done = await confirm_with_go(
+        state,
+        inventory,
+        caller,
+        invoice_id,
+        idempotency_key,
+        name="InvoiceAmend",
+        body=body.model_dump(mode="json", exclude_unset=True),
+    )
+    if isinstance(done, JSONResponse):
+        return done
+    shown = InvoiceAmended.model_validate(done.body).model_dump(mode="json")
     return JSONResponse(shown, status_code=done.status)
 
 

@@ -246,3 +246,45 @@ type LineCandidates struct {
 	Items    []ItemMatch `json:"items"`
 	Adopt    []Adoptable `json:"adopt"`
 }
+
+// InvoiceAmend is the body of InvoiceAmend (spec §6.7 "Amending a confirmed invoice"): the
+// header's full subtotal, tax and shipping, the total (subtotal + tax + shipping when
+// absent), the lines to add, and Respread, which re-allocates every line instead of only
+// the new ones.
+type InvoiceAmend struct {
+	Subtotal Decimal            `json:"subtotal"`
+	Tax      Decimal            `json:"tax"`
+	Shipping Decimal            `json:"shipping"`
+	Total    *Decimal           `json:"total"`
+	Lines    []InvoiceLineInput `json:"lines"`
+	Respread bool               `json:"respread"`
+}
+
+// CostChange is a lot, a unit or a spool whose cost a re-spread changed, for "Re-cost past
+// uses": a lot's or a unit's cost in minor units, a spool's cost per kg.
+type CostChange struct {
+	Kind        string `json:"kind"`
+	ID          string `json:"id"`
+	LineID      string `json:"line_id"`
+	OldUnitCost string `json:"old_unit_cost"`
+	NewUnitCost string `json:"new_unit_cost"`
+}
+
+// Allocation is one line's allocated cost before and after an amend; Old is null for a line
+// the amend added.
+type Allocation struct {
+	LineID   string  `json:"line_id"`
+	Position int     `json:"position"`
+	Old      *string `json:"old"`
+	New      string  `json:"new"`
+}
+
+// InvoiceAmended is the amend's answer: the invoice, the spool types its new lines made,
+// what a re-spread changed (empty without one), and every line's allocation before and
+// after, which the operation's record keeps.
+type InvoiceAmended struct {
+	InvoiceDetail
+	NewTypeIDs  []string     `json:"new_type_ids"`
+	Changed     []CostChange `json:"changed"`
+	Allocations []Allocation `json:"allocations"`
+}

@@ -319,6 +319,16 @@ func writeLines(ctx context.Context, tx pgx.Tx, invoiceID string, lines []lineRo
 	if _, err := tx.Exec(ctx, `DELETE FROM invoice_lines WHERE invoice_id = $1::uuid`, invoiceID); err != nil {
 		return err
 	}
+	if _, err := insertLines(ctx, tx, invoiceID, 1, lines); err != nil {
+		return err
+	}
+	return recompute(ctx, tx, invoiceID)
+}
+
+// insertLines inserts the lines at positions from first on, with placeholder money that a
+// recompute (or the amend's spread) settles, and gives their ids in order.
+func insertLines(ctx context.Context, tx pgx.Tx, invoiceID string, first int, lines []lineRow) ([]string, error) {
+	ids := make([]string, 0, len(lines))
 	for i, l := range lines {
 		tax, basis := new(big.Rat), "none"
 		if l.tax != nil {
@@ -333,17 +343,19 @@ func writeLines(ctx context.Context, tx pgx.Tx, invoiceID string, lines []lineRo
 		if l.proposed != nil {
 			proposed = string(l.proposed)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO invoice_lines (invoice_id, position, description, sku, quantity, unit_price,
+		var id string
+		if err := tx.QueryRow(ctx, `INSERT INTO invoice_lines (invoice_id, position, description, sku, quantity, unit_price,
 			line_subtotal, line_tax, line_total, allocated_cost, tax_basis, colour_code, kind, item_id, offer_id, pack_size,
 			received_units, proposed_item, adopt_ids, received_at)
 			VALUES ($1::uuid, $2, $3, $4, $5, $6::numeric, $7::numeric, $8::numeric, 0, 0, $9, $10, $11, $12::uuid, $13::uuid,
-			$14::numeric, $15::numeric, $16::jsonb, $17::uuid[], $18::date)`,
-			invoiceID, i+1, l.description, l.sku, l.quantity, money4(l.price), money4(l.subtotal), money4(tax), basis,
-			l.colour, l.kind, l.itemID, l.offerID, arg(l.pack), received, proposed, l.adopt, l.receivedAt); err != nil {
-			return rangeErr(err)
+			$14::numeric, $15::numeric, $16::jsonb, $17::uuid[], $18::date) RETURNING id::text`,
+			invoiceID, first+i, l.description, l.sku, l.quantity, money4(l.price), money4(l.subtotal), money4(tax), basis,
+			l.colour, l.kind, l.itemID, l.offerID, arg(l.pack), received, proposed, l.adopt, l.receivedAt).Scan(&id); err != nil {
+			return nil, rangeErr(err)
 		}
+		ids = append(ids, id)
 	}
-	return recompute(ctx, tx, invoiceID)
+	return ids, nil
 }
 
 // recompute is invoices.py _recompute: the tax, line total and allocated cost of every
