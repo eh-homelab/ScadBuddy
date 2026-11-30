@@ -203,7 +203,9 @@ shows the open tasks at that location's code, oldest first, over
 answered elsewhere appears or goes at once. A scan field at the top keeps the focus. A code
 scanned there goes to the one task that waits for it (`GET /api/v1/tasks?code=`); when more
 than one waits, the person chooses. A read of the scan box's Scan button (camera or NFC) goes
-the same way; a label's address or an old spool label gives its code first. Only a scan field with `expects` makes its task wait for
+the same way; a label's address or an old spool label gives its code first. A tag on a spool
+gives that spool's code, and a tag on no spool offers a new spool (`UnknownTag`), whose code
+then goes the same way (#9030). Only a scan field with `expects` makes its task wait for
 a code, so a station or `/x/<code>` offers only those fields. The page is an
 ordinary signed-in session, so each answer is the signed-in person's own.
 

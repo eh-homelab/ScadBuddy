@@ -8,10 +8,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskPanel } from '../components/flows/TaskPanel'
-import { ScanButton } from '../components/flows/widgets/ScanButton'
+import { SpoolScanButton } from '../components/filament/SpoolScanButton'
 import type { ScanOffer } from '../components/flows/widgets/ScanField'
 import { inputFields } from '../lib/flowInputs'
 import { misfit } from '../lib/scanMisfit'
+import { spoolCode } from '../lib/homeReturns'
 import { parseRead } from '../lib/scanRead'
 import { useAsync } from '../lib/useAsync'
 
@@ -166,12 +167,18 @@ function Station({ name, place }: { name: string; place: string }) {
         }}
         className="flex flex-col gap-2"
       >
-        <ScanButton
+        <SpoolScanButton
           large
           onRead={(text) => {
             setCode(text)
             scan.current?.focus()
             void scanned(text)
+          }}
+          // #9030: a tag on a spool, or the spool made for an unknown tag, is that spool's code.
+          onSpool={(spool) => {
+            setCode(spoolCode(spool))
+            scan.current?.focus()
+            void scanned(spoolCode(spool))
           }}
         >
           <Input
@@ -194,7 +201,7 @@ function Station({ name, place }: { name: string; place: string }) {
               if (!event.relatedTarget) setTimeout(() => scan.current?.focus())
             }}
           />
-        </ScanButton>
+        </SpoolScanButton>
         <p role="alert" className="min-h-5 text-sm text-destructive">
           {said}
         </p>
