@@ -1389,6 +1389,7 @@ describe('IdentifySpool remembered way (#8704)', () => {
 
       await user.click(one.getByRole('button', { name: 'Start scan' }))
       await waitFor(() => expect(stub.scans).toBe(1))
+      await waitFor(() => expect(getUserMedia).toHaveBeenCalledTimes(1))
       expect(one.queryByRole('button', { name: 'Start scan' })).toBeNull()
       expect(two.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
 

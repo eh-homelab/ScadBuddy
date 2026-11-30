@@ -27,6 +27,8 @@ let read: Promise<void> | undefined
 /** Whether the read has answered (or failed). A picker takes the remembered way once, then. */
 let loaded = false
 let writes: Promise<void> = Promise.resolve()
+/** Counts forgets: a save queued before one is dropped when its turn comes. */
+let generation = 0
 const listeners = new Set<() => void>()
 
 let snap: Loaded = { ...DEFAULT, loaded }
@@ -67,8 +69,10 @@ function startRead(): void {
 
 /** Saves the value as it is when the turn comes: after the read, in the order made. */
 function save(): void {
+  const queued = generation
   writes = writes.then(async () => {
     await read
+    if (queued !== generation) return
     const now = choice
     const row = now.remember
       ? { style: now.style, way: now.way, remember: true }
@@ -113,6 +117,7 @@ export function useSpoolPickerChoice() {
  * defaults, and none writes the old row back.
  */
 export function forgetSpoolPickerChoice(): void {
+  generation += 1
   touched = new Set()
   publish(DEFAULT)
 }
@@ -125,5 +130,6 @@ export function resetSpoolPickerChoiceForTests(): void {
   touched = new Set()
   read = undefined
   writes = Promise.resolve()
+  generation = 0
   listeners.clear()
 }

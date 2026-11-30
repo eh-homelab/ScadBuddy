@@ -156,4 +156,17 @@ describe('forgetSpoolPickerChoice (#8704)', () => {
     expect(result.current).toMatchObject({ style: 'list', way: null, remember: true })
     expect(puts).toEqual([])
   })
+
+  it('drops a write still queued when the forget runs', async () => {
+    const read = gate()
+    const puts = serve(null, read.opened)
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    act(() => result.current.setStyle('tiles'))
+    act(() => forgetSpoolPickerChoice())
+    read.open()
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    // A later write is sent: the queue still works, and the dropped one is not in it.
+    act(() => result.current.setStyle('palette'))
+    await waitFor(() => expect(puts).toEqual([{ spool_picker: { style: 'palette', way: null, remember: true } }]))
+  })
 })
