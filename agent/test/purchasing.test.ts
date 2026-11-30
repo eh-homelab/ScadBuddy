@@ -408,5 +408,8 @@ describe('purchasing aliases and tool access', () => {
 
   it('takes a lowered tier on one name when the other holds none', async () => {
     expect(await resolver({ invoice_confirm: 'write' }, []).registryOverrides().of('filament_invoice_confirm')).toEqual({ tier: 'write', disabled: false })
+    // A tier lowered on the old name before K3 lowers the new tool too: the group is one tool.
+    const old = resolver({ filament_invoice_confirm: 'write' }, []).registryOverrides()
+    for (const name of ['invoice_confirm', 'filament_invoice_confirm']) expect(await old.of(name)).toEqual({ tier: 'write', disabled: false })
   })
 })

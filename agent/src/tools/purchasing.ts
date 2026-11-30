@@ -664,7 +664,8 @@ const byName = new Map(purchasingTools.map((t) => [t.name, t]))
  * The purchasing tool `target` under its old `name` for one release (R-K3-8): the same input,
  * handler, tier and routes; the description says which tool it stands for, and `aliasOf` names
  * it, so Settings' access overrides treat the two as one tool (access/resolver.ts `withAliases`).
- * #9011 removes it.
+ * #9011 removes it. It reads `byName` when its caller's module loads, so `filament*.ts` call it at
+ * load and this module must never import from them: that cycle would leave `byName` unset here.
  */
 export function aliasOf(target: string, name: string): Tool {
   const tool = byName.get(target)
