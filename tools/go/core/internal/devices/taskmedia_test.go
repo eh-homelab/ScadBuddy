@@ -161,3 +161,101 @@ func TestTaskImageOnlyForItsContext(t *testing.T) {
 		t.Fatalf("%d requests to Python", len(py.requests))
 	}
 }
+
+// attachedTask is a task whose photo field p attaches to what its scan field s names (#9003),
+// and the spool S-1.
+func (h *harness) attachedTask() string {
+	h.t.Helper()
+	h.task("t1", "", "", "open", 10, `{"type":"object","properties":{
+		"s":{"type":"string","x-sb-widget":"scan","expects":{"kinds":["spool"]}},
+		"p":{"type":"string","x-sb-widget":"photo","attach_to":{"field":"s"},"role":"label"}}}`)
+	var spool string
+	if err := h.pool.QueryRow(context.Background(), `INSERT INTO filament_spools (material_id)
+		SELECT id FROM filament_materials LIMIT 1 RETURNING id::text`).Scan(&spool); err != nil {
+		h.t.Fatal(err)
+	}
+	return spool
+}
+
+func TestTaskPhotoAttachesToTheScannedSpool(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	spool := h.attachedTask()
+	py := h.python(200, `{"id":"a-1","entity":"spool:`+spool+`"}`)
+	// Until the scan field holds a code the field takes, nothing goes to Python.
+	for _, source := range []string{"", "S-999", "L-1"} {
+		got := h.send("POST", "/api/v1/devices/task-photo?id=t1&field=p&source="+source, d.token, "image/png", pngBytes)
+		expectStatus(t, got, 422)
+		expect(t, got.body["reason"], any("attach_source_unresolved"))
+	}
+	if len(py.requests) != 0 {
+		t.Fatal("a photo with no entity went to Python")
+	}
+	got := h.send("POST", "/api/v1/devices/task-photo?id=t1&field=p&source=s1", d.token, "image/png", pngBytes)
+	expectStatus(t, got, 200)
+	expect(t, got.body["attachment_id"], any("a-1"))
+	req := py.requests[0]
+	expect(t, req.URL.Path, "/api/v1/entities/spool:"+spool+"/attachments")
+	expect(t, req.URL.RawQuery, "task=t1&source=S-1")
+	// The assertion still names the task: Python checks that it attaches here.
+	key := h.store.Keys.Derive(AssertionKeyInfo)
+	expect(t, req.Header.Get(AssertionHeader), Assertion(key, RoutePhoto, d.id, "t1", owner,
+		h.clock.now().Add(AssertionTTL)))
+	_, params, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	form, err := multipart.NewReader(strings.NewReader(py.bodies[0]), params["boundary"]).ReadForm(1 << 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect(t, form.Value["role"][0], "label")
+}
+
+func TestTaskPhotoWithOneFieldNeedsNoFieldName(t *testing.T) {
+	// An app from before #9003 names no field: the task's one photo field is taken.
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.task("t1", "", "", "open", 10, `{"type":"object","properties":{
+		"p":{"type":"string","x-sb-widget":"photo","attach_to":"location:abc"}}}`)
+	py := h.python(200, `{"id":"a-1"}`)
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-photo?id=t1", d.token, "image/png", pngBytes), 200)
+	expect(t, py.requests[0].URL.Path, "/api/v1/entities/location:abc/attachments")
+	expect(t, h.send("POST", "/api/v1/devices/task-photo?id=t1&field=nope", d.token, "image/png", pngBytes).
+		body["reason"], any("field_not_upload"))
+}
+
+func TestTaskPhotoWithNoFieldOfSeveralRefusesAnAttachedOne(t *testing.T) {
+	// An app from before #9003 names no field: with two photo fields, one attached, its task
+	// photo would fail the answer check, so core says why first.
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.task("t1", "", "", "open", 10, `{"type":"object","properties":{
+		"p":{"type":"string","x-sb-widget":"photo","attach_to":"location:abc"},
+		"q":{"type":"string","x-sb-widget":"photo"}}}`)
+	py := h.python(200, `{"id":"a-1"}`)
+	got := h.send("POST", "/api/v1/devices/task-photo?id=t1", d.token, "image/png", pngBytes)
+	expectStatus(t, got, 422)
+	expect(t, got.body["reason"], any("field_not_upload"))
+	if len(py.requests) != 0 {
+		t.Fatal("a photo went to Python")
+	}
+	// Named, the field that keeps its photo on the task still takes one.
+	expectStatus(t, h.send("POST", "/api/v1/devices/task-photo?id=t1&field=q", d.token, "image/png", pngBytes), 200)
+	expect(t, py.requests[0].URL.Path, "/api/v1/entities/task:t1/attachments")
+}
+
+func TestTaskPhotosListsTheEntitysImages(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	spool := h.attachedTask()
+	got := h.do("GET", "/api/v1/devices/task-photos?id=t1&field=p&source=S-1", d.token, "")
+	expectStatus(t, got, 200)
+	expect(t, got.body["entity"], any("spool:"+spool))
+	if photos, _ := got.body["photos"].([]any); photos == nil || len(photos) != 0 {
+		t.Fatalf("photos %v", got.body["photos"])
+	}
+	expectStatus(t, h.do("GET", "/api/v1/devices/task-photos?id=t1&field=s&source=S-1", d.token, ""), 422)
+	py := h.python(200, string(pngBytes))
+	py.mediaType = "image/png"
+	image := h.do("GET", "/api/v1/devices/task-image?id=t1&attachment=a-9&field=p&source=S-1", d.token, "")
+	expectStatus(t, image, 200)
+	expect(t, py.requests[0].URL.Path, "/api/v1/entities/spool:"+spool+"/attachments/a-9/content")
+}

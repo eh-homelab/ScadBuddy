@@ -118,7 +118,8 @@ func TestDeviceTaskOfAnotherPersonIs404(t *testing.T) {
 // taskRoutes are every device task route, with a query that names a task.
 var taskRoutes = [][2]string{{"GET", "/api/v1/devices/tasks"}, {"GET", "/api/v1/devices/task?id=t1"},
 	{"POST", "/api/v1/devices/task-answer?id=t1"}, {"POST", "/api/v1/devices/task-photo?id=t1"},
-	{"POST", "/api/v1/devices/task-scan?id=t1&field=f"}, {"GET", "/api/v1/devices/task-image?id=t1&attachment=a"}}
+	{"POST", "/api/v1/devices/task-scan?id=t1&field=f"}, {"GET", "/api/v1/devices/task-image?id=t1&attachment=a"},
+	{"GET", "/api/v1/devices/task-photos?id=t1&field=p"}}
 
 func TestARevokedDeviceGets401(t *testing.T) {
 	h := newHarness(t, auth.Observe)

@@ -23,7 +23,7 @@ server. The owner asked "Don't we use cups?" (2026-11-27). The ruling: print thr
   `deploy/cups/start.sh`.
 - The `zebra` backend holds a job, "processing", until the printer's calibrated label length
   matches the queue. Meanwhile the queue's state reason is `media-needed` (or `cover-open`,
-  `media-empty`, `paused`), with a message such as "1.02 in labels are loaded; this queue
+  `media-empty`, or `other` for a paused printer, #9035), with a message such as "1.02 in labels are loaded; this queue
   prints 6.00 in labels. Load them and calibrate (hold Feed). Waiting." A send that fails part
   way exits RETRY, and `cupsd.conf` retries it every 30 s for a week. Source:
   `deploy/cups/zebra`, `deploy/cups/README.md` "Label sizes".

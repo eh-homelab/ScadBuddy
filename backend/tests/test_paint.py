@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from scadbuddy.render.paint import (
+    QUOTED_DIGITS,
     DistinctCodes,
     PaintCodeError,
     PaintDigitsSpentError,
@@ -132,7 +133,21 @@ def test_a_long_malformed_code_is_quoted_short_with_its_length() -> None:
         message = str(error.value)
         assert len(message) < 200
         assert f"({len(code):,} digits)" in message
-        assert repr(code[:64]) + "…" in message
+        assert repr(code[:QUOTED_DIGITS]) + "…" in message
+
+
+def test_a_long_code_not_hex_past_its_quote_names_its_length_only() -> None:
+    # The bad digit comes after the quoted digits, so the message cannot show it: it
+    # shows the quoted digits and the code's length (#9014).
+    code = "0" * (QUOTED_DIGITS * 2) + "G"
+
+    for read in (states, lambda c: pieces(c, CORNERS)):
+        with pytest.raises(PaintCodeError, match="is not hex") as error:
+            read(code)
+        message = str(error.value)
+        assert "G" not in message
+        assert f"({len(code):,} digits)" in message
+        assert repr(code[:QUOTED_DIGITS]) + "…" in message
 
 
 # A real split code from Bambuddy library file 688: leaves of extruder 0 and 1.

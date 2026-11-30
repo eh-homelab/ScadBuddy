@@ -74,7 +74,9 @@ func (s *Store) python(r *http.Request, d Device, task, route, method, path, con
 	}
 	out := r.Clone(r.Context())
 	out.Method = method
-	out.URL = &url.URL{Path: path, RawPath: ""}
+	// A query (the photo route's ?task=, #9003) goes on as the caller wrote it.
+	p, query, _ := strings.Cut(path, "?")
+	out.URL = &url.URL{Path: p, RawPath: "", RawQuery: query}
 	out.RequestURI = ""
 	out.Header = http.Header{}
 	for _, h := range forwarded {

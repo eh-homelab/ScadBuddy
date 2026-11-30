@@ -1,45 +1,20 @@
 import { NfcIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { ApiError } from '../../../api/client'
-import { postTagRead, type NdefRecord, type Spool, type TagReadResult } from '../../../api/filament'
-import { takeMifare } from '../../../lib/nativeMifare'
+import type { NdefRecord, Spool, TagReadResult } from '../../../api/filament'
 import type { nfcSupport, Reading } from '../../../lib/webNfc'
-import { DefinedFields } from '../../entities/DefinedFields'
-import { useSpoolFromTag } from '../scan/useSpoolFromTag'
 import { SPOOL_FORMATS } from './camera'
 import { CodeWay, Said, type CodeCopy, type CodeSearch, type CodeTools } from './CodeWay'
 import { PhoneRow } from './PhoneRow'
 import { reasonOf } from './reason'
+import { bambuSide, postTap } from './tapRead'
 import { usable } from './usable'
+import { UnknownTag } from './UnknownTag'
 import { useTagReads } from './useTagReads'
 import { Button } from '@/components/ui/button'
 
 type OnIdentified = (spool: Spool | null) => void
 
 const SPOOL_COPY: CodeCopy = { label: 'Spool code', placeholder: 'S-142', noLabel: 'No spool label or barcode was found in the photo. Take it again, or type the code.' }
-
-/** A 4-byte UID with no NDEF records, as a Bambu tag's side gives: a browser reads no more of it (Web NFC is NDEF only). */
-const bambuSide = (uid: string, records: NdefRecord[]) => records.length === 0 && uid.replace(/[^0-9a-f]/gi, '').length === 8
-
-/**
- * One tap's read. In the ScadBuddy app a Bambu tag's MIFARE blocks come with the tap, and core
- * finds the spool by its tray UUID, so either side names it (#8148). A server that does not
- * decode them (503 `mifare_needs_core`, 422 `mifare_unreadable` or `mifare_invalid`, refused
- * before anything is recorded) gets the plain read, as the scan page does it. `blocks` says
- * whether the answer came from the blocks.
- */
-async function postTap(uid: string, records: NdefRecord[]): Promise<{ result: TagReadResult; blocks: boolean }> {
-  const plain = { uid: uid || null, tag_type: null, records }
-  const mifare = takeMifare(uid)
-  if (!mifare) return { result: await postTagRead(plain), blocks: false }
-  try {
-    return { result: await postTagRead({ ...mifare, records: [] }), blocks: true }
-  } catch (cause) {
-    const undecoded = cause instanceof ApiError && ((cause.status === 422 && (cause.problem.code === 'mifare_unreadable' || cause.problem.code === 'mifare_invalid')) || (cause.status === 503 && cause.problem.code === 'mifare_needs_core'))
-    if (!undecoded) throw cause
-    return { result: await postTagRead(plain), blocks: false }
-  }
-}
 
 /** One tag read's answer: the spool or the sentence why none (`found`, null when the read names nothing), and the read. */
 interface TapAnswer {
@@ -225,50 +200,5 @@ function NfcListen({ read, onTap, onAnswer }: { read: (reading: Reading) => Prom
       </p>
       {error && <Said>{error}</Said>}
     </>
-  )
-}
-
-/**
- * A tag no spool holds: make a spool from its draft (with the spool's required properties) and
- * bind the tag, as the scan page does (`useSpoolFromTag`). A failed bind keeps the made spool,
- * and "Bind to spool #N" binds that one: a retry makes no second spool. A phone read binds by
- * its UID alone: core keeps what the phone read.
- */
-function UnknownTag({ uid, records, result, onMade, onPickByHand }: { uid: string; records: NdefRecord[]; result: TagReadResult; onMade: (spool: Spool) => void; onPickByHand: () => void }) {
-  const { schema, defined, setDefined, fieldErrors, made, busy, error, create } = useSpoolFromTag(uid, records, result.draft)
-  /** Whether the card is still on the page: a spool made after the person moved on (another way, a suggestion) names nothing. */
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-
-  async function make() {
-    const bound = await create()
-    if (bound?.spool && mounted.current) onMade(bound.spool)
-  }
-
-  return (
-    <div className="flex flex-col gap-2">
-      <p className="text-[13px] font-medium">This tag is not on a spool yet.</p>
-      {!made && result.draft && <DefinedFields schema={schema} values={defined} onChange={setDefined} errors={fieldErrors} />}
-      <div className="flex flex-wrap items-center gap-2">
-        {(made || result.draft) && (
-          <Button type="button" size="sm" disabled={busy} onClick={() => void make()}>
-            {made ? `Bind to spool #${made.number}` : 'Make a spool from this tag'}
-          </Button>
-        )}
-        <Button type="button" size="sm" variant="link" className="px-0" onClick={onPickByHand}>
-          Pick it by hand
-        </Button>
-      </div>
-      {error && (
-        <p role="alert" className="text-[13px] text-warn">
-          {error}
-        </p>
-      )}
-    </div>
   )
 }

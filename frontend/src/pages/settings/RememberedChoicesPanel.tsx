@@ -26,6 +26,7 @@ import { Card } from '@/components/ui/card'
 import { LoadingLines } from '../../components/settings/form'
 import { Spinner } from '../../components/ui/spinner'
 import { libraryFileOfScope } from '../../lib/printSource'
+import { forgetSpoolPickerChoice } from '../../lib/spoolPickerChoice'
 import { useAsync } from '../../lib/useAsync'
 
 type Row = {
@@ -55,6 +56,10 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   // #6218 — on is the default, so only "off" is worth naming.
   if (choices.force_colour_match === false) parts.push('any colour')
   return parts.join(' · ') || 'Choices remembered'
+}
+
+function spoolPickerWayLabel(way: 'pick' | 'scan'): string {
+  return way === 'pick' ? 'pick by hand' : 'scan'
 }
 
 function describeOptions(options: PrintOptions): string {
@@ -225,6 +230,18 @@ export function RememberedChoicesPanel({
         forget: () => api.putModelProject(modelId, { preset_id: presetId, project_id: null }),
       })
     }
+    // #8704: the shared spool picker's style and way, kept in the settings row.
+    const picker = remembered.spool_picker
+    if (picker) {
+      const style = picker.style[0]!.toUpperCase() + picker.style.slice(1)
+      rows.push({
+        key: 'spool-picker',
+        kind: 'Spool picker',
+        subject: 'Every spool picker',
+        value: picker.remember === false ? 'Not remembered' : picker.way ? `${style}, ${spoolPickerWayLabel(picker.way)}` : style,
+        forget: () => api.putSettings({ spool_picker: null }),
+      })
+    }
     if (!isEmptyOptions(remembered.print_options)) {
       rows.push({
         key: 'options:global',
@@ -259,6 +276,8 @@ export function RememberedChoicesPanel({
     setError(null)
     try {
       await action()
+      // #8704: the pickers on this page go back to their defaults, and write nothing back.
+      if (key === 'spool-picker' || key === 'all') forgetSpoolPickerChoice()
       state.refresh()
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.detail : 'Could not forget that choice.')

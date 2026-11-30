@@ -497,7 +497,10 @@ def test_a_queued_runs_follow_answers_its_place_read_now(
     stored = workflow_reaper.run(state.print_runs.store.get(run_id))
     assert stored is not None
 
+    asked: list[tuple[Any, ...]] = []
+
     async def answered(*args: Any, **kwargs: Any) -> AcceptAnswer:
+        asked.append(args)
         return AcceptAnswer(run=stored)
 
     monkeypatch.setattr(printing_api, "follow_update", answered)
@@ -506,6 +509,10 @@ def test_a_queued_runs_follow_answers_its_place_read_now(
         printing_api.follow_run(state.print_runs, f"print-{run_id}", "u")
     )
 
+    # The followed Update is the one asked for: the run's workflow and update id.
+    assert [(workflow_id, update_id) for _, workflow_id, update_id in asked] == [
+        (f"print-{run_id}", "u")
+    ]
     assert followed.id == run_id
     assert followed.result is not None and followed.result.lan_queued is not None
     assert followed.result.lan_queued.place == 1

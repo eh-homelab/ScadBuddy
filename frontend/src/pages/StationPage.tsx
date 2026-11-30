@@ -8,10 +8,11 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TaskPanel } from '../components/flows/TaskPanel'
-import { ScanButton } from '../components/flows/widgets/ScanButton'
+import { SpoolScanButton } from '../components/filament/SpoolScanButton'
 import type { ScanOffer } from '../components/flows/widgets/ScanField'
 import { inputFields } from '../lib/flowInputs'
 import { misfit } from '../lib/scanMisfit'
+import { spoolCode } from '../lib/homeReturns'
 import { parseRead } from '../lib/scanRead'
 import { useAsync } from '../lib/useAsync'
 
@@ -96,6 +97,8 @@ function Station({ name, place }: { name: string; place: string }) {
   const scan = useRef<HTMLInputElement>(null)
   const [code, setCode] = useState('')
   const [said, setSaid] = useState('')
+  /** Keystrokes: a tag read that began before one lands nothing (`SpoolScanButton`'s `generation`). */
+  const [keys, setKeys] = useState(0)
   const [offer, setOffer] = useState<Offer | null>(null)
   /** Tasks that wait for one scan: the person picks. */
   const [choices, setChoices] = useState<{ code: string; fits: { task: TaskQuestion; field: string }[] } | null>(null)
@@ -166,12 +169,19 @@ function Station({ name, place }: { name: string; place: string }) {
         }}
         className="flex flex-col gap-2"
       >
-        <ScanButton
+        <SpoolScanButton
           large
+          generation={keys}
           onRead={(text) => {
             setCode(text)
             scan.current?.focus()
             void scanned(text)
+          }}
+          // #9030: a tag on a spool, or the spool made for an unknown tag, is that spool's code.
+          onSpool={(spool) => {
+            setCode(spoolCode(spool))
+            scan.current?.focus()
+            void scanned(spoolCode(spool))
           }}
         >
           <Input
@@ -187,6 +197,7 @@ function Station({ name, place }: { name: string; place: string }) {
             className="h-16 font-mono text-xl md:text-xl"
             onChange={(event) => {
               setSaid('')
+              setKeys((count) => count + 1)
               setCode(event.target.value)
             }}
             // A click on bare page takes the focus to nothing: it comes back. Another field has it for a reason.
@@ -194,7 +205,7 @@ function Station({ name, place }: { name: string; place: string }) {
               if (!event.relatedTarget) setTimeout(() => scan.current?.focus())
             }}
           />
-        </ScanButton>
+        </SpoolScanButton>
         <p role="alert" className="min-h-5 text-sm text-destructive">
           {said}
         </p>

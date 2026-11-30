@@ -8,7 +8,7 @@ import { LibraryField } from './widgets/LibraryField'
 import { ScanField, type ScanOffer } from './widgets/ScanField'
 import { Segmented } from './widgets/Segmented'
 import { Stepper } from './widgets/Stepper'
-import { UploadField } from './widgets/UploadField'
+import { UploadField, type AttachSource } from './widgets/UploadField'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -108,6 +108,7 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
       taskId={taskId}
       expect={expect}
       offer={offer?.field === field.name ? offer : undefined}
+      source={attachSource(fields, field, values)}
       onMatch={(next, note) => matched(field, next, note)}
       onPending={(on) => (on ? pending.current.add(field.name) : pending.current.delete(field.name))}
       onChange={(next) => {
@@ -117,6 +118,15 @@ export function useInputs(fields: InputField[], { answer = false, problems = [],
     />
   ))
   return { parse, rendered, errors, rest, auto }
+}
+
+/** #9003 — the scan or entity field whose code names the entity `field`'s upload attaches to. */
+function attachSource(fields: InputField[], field: InputField, values: InputValues): AttachSource | undefined {
+  const name = field.attachTo && 'field' in field.attachTo ? field.attachTo.field : undefined
+  const from = name === undefined ? undefined : fields.find((one) => one.name === name)
+  if (!from) return undefined
+  const kinds = from.widget === 'entity' && (from.kind === 'spool' || from.kind === 'location') ? [from.kind] : undefined
+  return { label: from.label, value: String(values[from.name] ?? ''), expects: kinds ? { kinds } : from.expects }
 }
 
 /** How an input of each string format is drawn. */
@@ -139,11 +149,14 @@ function Field({
   taskId,
   expect,
   offer,
+  source,
   onChange,
   onMatch,
   onPending,
 }: {
   offer?: ScanOffer
+  /** #9003 — the field an upload's `attach_to` names. */
+  source?: AttachSource
   /** #8787 — a scan or a photo filled the field with `next`; `note` says so. */
   onMatch?: (next: string, note: string) => void
   onPending?: (pending: boolean) => void
@@ -260,6 +273,9 @@ function Field({
         taskId={taskId}
         accept={field.widget === 'photo' ? 'image/*' : undefined}
         capture={field.widget === 'photo'}
+        attachTo={field.attachTo}
+        role={field.role}
+        source={source}
         onChange={onChange}
         onUploaded={field.widget === 'photo' ? (attachment) => onMatch?.(attachment, 'Sent the photo') : undefined}
       />
