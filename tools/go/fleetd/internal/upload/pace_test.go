@@ -279,3 +279,75 @@ func TestTheBackfillWaitsOnlyBeforeAWrite(t *testing.T) {
 		t.Fatalf("slept %v, want one wait of %v before c", *slept, slowFactor*core.slow)
 	}
 }
+
+// An ended transcript waits for core only before a chunk it sends: an unended last line
+// costs no wait (#9240).
+func TestAnEndedTranscriptWaitsOnlyBeforeAChunk(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	core.slow = 2 * time.Second
+	u.o.BackfillTurn = time.Hour
+	u.o.Idle = 24 * 365 * time.Hour // the unended last line is not sent as an idle tail
+	dir := t.TempDir()
+	f := file(t, dir, "transcript.jsonl", "{\"a\":1}\n", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+		t.Fatal(err)
+	}
+	*slept = nil
+	f = file(t, dir, "transcript.jsonl", "{\"a\":1}\n{\"b\"", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the backfill waited %v before an unended line it does not send", *slept)
+	}
+	if got := core.transcript("transcript.jsonl", 0); string(got) != "{\"a\":1}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+	f = file(t, dir, "transcript.jsonl", "{\"a\":1}\n{\"b\":2}\n", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*slept, []time.Duration{slowFactor * core.slow}) {
+		t.Fatalf("slept %v, want one wait of %v before the new chunk", *slept, slowFactor*core.slow)
+	}
+	if got := core.transcript("transcript.jsonl", 0); string(got) != "{\"a\":1}\n{\"b\":2}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+}
+
+// When core is slow past the pass's backfill turn, the pass opens no ended file: one whose
+// bytes are in core, and which it marks done once it reads it, stays unread. The live files
+// still go up (#9240).
+func TestAnOverTurnOpensNoEndedFile(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	u.o.BackfillTurn = time.Minute
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	k := key(session, "a.txt")
+	if _, ok := u.done[k]; !ok {
+		t.Fatal("a is not done after its upload")
+	}
+	delete(u.done, k)
+	u.calm = u.now().Add(2 * time.Minute)
+	*slept = nil
+	live := file(t, dir, "live.txt", "l", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{a, live}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := u.done[k]; ok {
+		t.Fatal("an ended file was opened and read after the turn was over")
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the pass waited %v", *slept)
+	}
+	if _, ok := core.states["live.txt"]; !ok {
+		t.Fatal("the live file was not sent")
+	}
+}
