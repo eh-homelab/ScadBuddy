@@ -129,3 +129,21 @@ def test_many_pairs_that_are_not_secret_are_read_without_recursion() -> None:
     line = "a: " * 2000 + "token: abc"
     assert masked_text(line) == "a: " * 2000 + f"token: {MASK}"
     assert masked_text("a:b, password: p1 q") == f"a:b, password: {MASK}"
+
+
+def test_a_long_body_of_plain_pairs_is_read_once() -> None:
+    """#9327: a value is read only when its name is secret, so a body of plain pairs at the
+    shown bound is read in one pass."""
+    import time
+
+    for body in ("a: " * 21845, "".join(f"  k{i}: v\n" for i in range(9000))):
+        started = time.monotonic()
+        assert masked_text(body + "token: abc").endswith(f"token: {MASK}")
+        assert time.monotonic() - started < 1
+
+
+def test_a_closing_tag_inside_cdata_does_not_end_a_secret_element() -> None:
+    """#9327: a tag inside CDATA is text, so it never ends the secret element's mask."""
+    body = "<r><token><![CDATA[x</token>s]]></token><id>1</id></r>"
+    assert masked_text(body) == f"<r><token>{MASK}</token><id>1</id></r>"
+    assert masked_text("<r><token><![CDATA[x</token>s") == f"<r><token>{MASK}"

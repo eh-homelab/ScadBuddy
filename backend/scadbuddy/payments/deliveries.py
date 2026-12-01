@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import bisect
 import re
 import uuid
 from collections.abc import Callable, Sequence
@@ -168,15 +169,15 @@ _QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)
 _FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]+)')
 #: An unquoted ``name: value``, as YAML or a header line holds it: the value runs to the end
 #: of its line and takes the indented lines after it (a block scalar, a folded header).
-_COLON_PAIR = re.compile(
-    r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)", re.M
-)
-#: The same pair where a value starts: a value is read for pairs as if it were its own text.
-_COLON_PAIR_AT_VALUE = re.compile(
-    r"()([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)"
-)
+_COLON_NAME = re.compile(r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)", re.M)
+#: The same name where a value starts: a value is read for pairs as if it were its own text.
+_COLON_NAME_AT_VALUE = re.compile(r"()([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)")
+#: A colon pair's value: to the end of its line, and the indented lines after it.
+_COLON_VALUE = re.compile(r"[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*")
 #: An XML attribute: ``name="value"`` or ``name='value'``.
 _XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*(?:"|$)|'[^']*(?:'|$))""")
+#: An XML CDATA section. One the text cuts off runs to the end of the text.
+_XML_CDATA = re.compile(r"<!\[CDATA\[.*?(?:\]\]>|$)", re.S)
 #: An XML opening or closing tag.
 _XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
 
@@ -187,6 +188,14 @@ def _masked_xml(text: str) -> str:
     masks the rest of the text. One pass: each tag is read once."""
     parts: list[str] = []
     copied = 0
+    # A tag inside CDATA is text, so it never ends a secret element.
+    cdata = [(m.start(), m.end()) for m in _XML_CDATA.finditer(text)]
+    starts = [start for start, _ in cdata]
+
+    def in_cdata(at: int) -> bool:
+        i = bisect.bisect_right(starts, at) - 1
+        return i >= 0 and at < cdata[i][1]
+
     tags = _XML_TAG.finditer(text)
     for tag in tags:
         if tag[1] or tag[3] or not SECRET_NAME.search(tag[2]):
@@ -195,7 +204,7 @@ def _masked_xml(text: str) -> str:
         parts.append(MASK)
         depth = 1
         for inner in tags:
-            if inner[2] != tag[2] or inner[3]:
+            if inner[2] != tag[2] or inner[3] or in_cdata(inner.start()):
                 continue
             depth += -1 if inner[1] else 1
             if depth == 0:
@@ -224,17 +233,20 @@ def masked_text(text: str) -> str:
         return f"{match[1]}{match[2]}={MASK}"
 
     def colon(text: str) -> str:
-        # A loop, not a recursive sub: the value of a pair that is not secret is read again
-        # from its start, so a pair inside that value is found too.
+        # One pass: only a name is matched, and a value is read only when its name is secret.
+        # The value of a pair that is not secret is read for pairs from its start, so a pair
+        # inside that value is found too.
         out: list[str] = []
         pos = 0
         at_value = False
-        while match := (at_value and _COLON_PAIR_AT_VALUE.match(text, pos)) or _COLON_PAIR.search(
+        while match := (at_value and _COLON_NAME_AT_VALUE.match(text, pos)) or _COLON_NAME.search(
             text, pos
         ):
             if SECRET_NAME.search(match[2]):
-                out += [text[pos : match.start(4)], MASK]
-                pos = match.end()
+                value = _COLON_VALUE.match(text, match.end(3))
+                assert value is not None
+                out += [text[pos : match.end(3)], MASK]
+                pos = value.end()
                 at_value = False
             else:
                 out.append(text[pos : match.end(3)])
