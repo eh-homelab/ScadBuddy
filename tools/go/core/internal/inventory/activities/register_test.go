@@ -65,4 +65,8 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("registered %v\nwant %v", got, want)
 	}
+	// The operations read asks Temporal for an activity of each of Names (#9259).
+	if names := Names(); !slices.Equal(names, want) {
+		t.Fatalf("Names %v\nwant %v", names, want)
+	}
 }

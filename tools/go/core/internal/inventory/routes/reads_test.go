@@ -39,6 +39,10 @@ func (closed) Closed(context.Context, string, string) (store.Closure, error) {
 	return store.Closure{State: store.Failed, Detail: "activity timed out"}, nil
 }
 
+func (closed) Find(context.Context, string) (store.Closure, bool, error) {
+	return store.Closure{}, false, nil
+}
+
 func get(t *testing.T, pool *pgxpool.Pool, path string) (int, map[string]any) {
 	t.Helper()
 	router := &crud.Router{Resolver: anyone{}, Next: http.NotFoundHandler()}

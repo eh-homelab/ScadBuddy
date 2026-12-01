@@ -219,7 +219,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}
 		defer temporalClient.Close()
 		callers = maps.Clone(callerPackages)
-		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient})
+		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient, Kinds: activities.Names()})
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
