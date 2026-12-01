@@ -1,5 +1,5 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react'
-import { HttpResponse, delay, http } from 'msw'
+import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '../api/client'
 import type { OrderItemPrintRequest, Output, PrintRunRequest } from '../api/types'
@@ -100,14 +100,22 @@ describe('PrintPicker · remembered filament settings in Simple (#9230)', () => 
 
   it('sends them as before while the settings read is still open', async () => {
     let read = false
+    let release: () => void = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
     server.use(
       http.get('/api/v1/settings', async () => {
         read = true
-        await delay('infinite')
+        await held
         return HttpResponse.json(fixtures.settings)
       }),
     )
-    await expectSentAsBefore(() => read)
+    try {
+      await expectSentAsBefore(() => read)
+    } finally {
+      // `api.getSettings` shares a read in flight: one left open would hold the next tests'.
+      release()
+      await api.getSettings()
+    }
   })
 })
 

@@ -718,12 +718,10 @@ export function PrintPicker({
       ? null
       : sentFilamentSettings(itemPrint?.seed ? itemPrint.seed.filament_settings : filamentSettings)
   // #9230 — Bambuddy's slicer refuses filament settings, so Simple leaves them out there.
-  // The slicer is read only while Simple has settings to send. An item's print knows that
-  // from its quote, so its read does not follow the dialog's own state as it loads.
-  const wantsSlicer = itemPrint?.seed ? sentFilamentSettings(itemPrint.seed.filament_settings) !== null : simpleFilament !== null
+  // The slicer is read only while Simple has settings to send.
   const slicerRead = useAsync(
-    async () => (open && wantsSlicer ? (await api.getSettings()).slicer_backend : null),
-    [open, wantsSlicer],
+    async () => (open && simpleFilament !== null ? (await api.getSettings()).slicer_backend : null),
+    [open, simpleFilament !== null],
   )
   /** The settings Simple leaves out because the slicer is Bambuddy's. */
   const leftOutFilament = slicerRead.data === 'bambuddy' ? simpleFilament : null
