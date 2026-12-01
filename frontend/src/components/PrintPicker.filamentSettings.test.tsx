@@ -156,8 +156,15 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
   })
 
   it("sends none on Bambuddy's slicer, which takes no filament settings", async () => {
-    onSlicer('bambuddy')
+    let reads = 0
+    server.use(
+      http.get('/api/v1/settings', () => {
+        reads += 1
+        return HttpResponse.json({ ...fixtures.settings, slicer_backend: 'bambuddy' })
+      }),
+    )
     const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
+    await waitFor(() => expect(reads).toBeGreaterThan(0))
     const sent = await printItem(start)
     expect(sent.filament_settings).toBeNull()
   })
