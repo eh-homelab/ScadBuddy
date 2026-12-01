@@ -243,12 +243,11 @@ async def listing_price(
         )
     )
     # Its own slots' book rows and today's book and rate price it (#9301).
-    filaments = (
-        None
-        if last is None
-        else await asyncio.to_thread(row_filaments, orders, last, planned.variant.slots)
-    )
-    now = None if last is None or filaments is None else priced(last, filaments, planned.pricing)
+    now = None
+    if last is not None:
+        filaments = await asyncio.to_thread(row_filaments, orders, last, planned.variant.slots)
+        if filaments is not None:
+            now = priced(last, filaments, planned.pricing)
     if now is not None:
         wait = answer.retry_after if over is None else over.retry_after
         return last_answer(now).model_copy(update={"retry_after": wait})
