@@ -1,5 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import { newId } from '../newId'
+import { LINE_INVOICES_MAX } from '../../api/purchasing'
 import type { components } from '../../api/schema'
 import { addDecimals, cmpDecimals, divDecimal, fromScaled, mulDecimal, mulDecimals, roundDecimal, subDecimals, toScaled } from '../../lib/decimal'
 // Cycles (`filament/index.ts` and `inventory.ts` import from here): use them only inside functions.
@@ -1032,7 +1033,7 @@ export const handlers = [
   // -- line links (#9006 Task 11)
   http.get(`${BASE}/invoice-lines/invoices`, ({ request }) => {
     const asked = new URL(request.url).searchParams.getAll('ids')
-    if (asked.length === 0 || asked.length > 200) return problem(422, 'bad_input', 'ids takes 1 to 200 line ids')
+    if (asked.length === 0 || asked.length > LINE_INVOICES_MAX) return problem(422, 'bad_input', `ids takes 1 to ${LINE_INVOICES_MAX} line ids`)
     const lines = [...new Set(asked)].map((lineId) => {
       const row = state.invoices.find((invoice) => invoice.lines.some((line) => line.id === lineId))
       return { line_id: lineId, invoice: row ? detailView(row) : null }

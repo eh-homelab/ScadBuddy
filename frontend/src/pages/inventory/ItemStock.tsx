@@ -114,6 +114,7 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
   useRefreshOn(version, lots.refresh)
   // One read for the "Bought on" of every lot.
   const bought = useLineInvoices(lots.data?.flatMap((lot) => (lot.invoice_line_id ? [lot.invoice_line_id] : [])) ?? [])
+  useRefreshOn(version, bought.refresh)
   const named = lotAnchored(useHashTarget(!!lots.data))
   const places = usePlaces()
   const [placing, setPlacing] = useState<string | null>(null)

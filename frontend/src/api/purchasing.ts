@@ -102,7 +102,7 @@ export const listInvoices = (options: { supplierId?: string; status?: InvoiceSta
 export const getInvoice = (id: string) => request<InvoiceDetail>(`${BASE}/invoices/${seg(id)}`)
 /** The most line ids one batch read takes: the API's `LINE_INVOICES_MAX`. */
 export const LINE_INVOICES_MAX = 200
-/** The line ids one read sends: well under `LINE_INVOICES_MAX`, so the query stays far below the ingress's 8 KB request-line buffer. */
+/** The most line ids one read sends. It stays under the route's id bound, `LINE_INVOICES_MAX`, and it keeps the URL short. */
 export const LINE_INVOICES_PER_READ = 100
 
 /** Each line's invoice, by line id: the invoice with its lines, or `null` for a line that no invoice holds. */
