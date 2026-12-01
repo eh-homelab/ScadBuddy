@@ -99,7 +99,7 @@ func TestAMachineBackfilledSessionIsNobodysToTake(t *testing.T) {
 	expect(t, got.body["reason"], "session-of-another-person")
 	expect(t, owner(session), "machine:"+machineID)
 
-	// A machine id registered again (its old row deleted by an admin), by alice's new token and
+	// A machine id registered again (its old row forgotten with DELETE /api/v1/fleet/machines/{machine_id}), by alice's new token and
 	// by bob's: neither takes the sessions of that id.
 	other := "9" + machineID[1:]
 	kept := backfilled(other)
