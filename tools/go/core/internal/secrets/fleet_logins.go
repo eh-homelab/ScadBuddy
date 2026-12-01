@@ -1608,6 +1608,9 @@ type captured struct {
 // email: one account can sign in to more than one organization (a Team seat and a personal Max
 // plan), and each is a login of its own. A login that names no organization binds to the
 // machine's row of the account that names none, never to one that names one (fail closed). A
+// login that names one binds to the machine's row of that organization, else to its row of the
+// account that names none (sameLogin): an update records the organization on that row and its
+// binding, so the capture makes no second row. A
 // later capture of the same login on the machine seals it over the row only when it is newer (laterLogin, the
 // shared write-back's rule), and is otherwise answered the stored row (kept); a login that ends
 // more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
@@ -1682,7 +1685,9 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 				WHERE c.id = b.credential_id AND `+fleetLogin+`), EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
 			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2
-				AND b.organization_uuid IS NOT DISTINCT FROM $3 FOR UPDATE`,
+				AND (b.organization_uuid IS NOT DISTINCT FROM $3
+					OR ($3::text IS NOT NULL AND b.organization_uuid IS NULL))
+			ORDER BY b.organization_uuid IS NULL LIMIT 1 FOR UPDATE`,
 			machine, account, org).Scan(&id, &present, &disabled)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -1715,6 +1720,14 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 					id, envelope.SecretSealed, envelope.DEKSealed, envelope.KEKID, tail,
 					acct.OrganizationUUID, acct.SubscriptionType, acct.RateLimitTier); err != nil {
 					return err
+				}
+				// A binding with no organization takes the login's organization with it, as
+				// the row does. A kept login leaves the binding as it is.
+				if org != nil {
+					if _, err := tx.Exec(ctx, `UPDATE fleet_login_machines SET organization_uuid = $2
+						WHERE credential_id = $1 AND organization_uuid IS NULL`, id, *org); err != nil {
+						return err
+					}
 				}
 				if err := evict(ctx, tx); err != nil {
 					return err

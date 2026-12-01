@@ -524,7 +524,9 @@ machine leases, writes back, records and rotates only for its own machines:
   `20261201T0725Z_fleet_login_machines_organization.sql`), one per (machine, account,
   organization), the organization being the login's own `organizationUuid`, never the email. A
   login that names no organization binds to the machine's row of the account that names none,
-  never to one that names one. A second capture of the same login on that machine seals it
+  never to one that names one. A login that names one binds to the machine's row of that
+  organization, else to its row of the account that names none: an `updated` capture records the
+  organization on that row and its binding, so no second row is made. A second capture of the same login on that machine seals it
   over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
   24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
   the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A

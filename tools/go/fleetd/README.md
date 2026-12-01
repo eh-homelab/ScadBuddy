@@ -501,7 +501,7 @@ within 24 hours. Before any write-back fleetd checks the dir's login against the
 organization it holds (the state file's `account_uuid` and `organization_uuid`, as core
 answered them): a login of another account or organization, or one that names no organization
 for a row that names one, is never sent. fleetd releases the lease or use as for 409
-`another-account` below, and the next step captures that login as its own row.
+`another-account` below, and the next step adopts that login, or, with captures on, captures it as its own row.
 
 **Core's answers.**
 
