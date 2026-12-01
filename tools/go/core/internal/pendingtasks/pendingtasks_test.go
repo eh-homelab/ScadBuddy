@@ -263,6 +263,39 @@ func TestARefusedAnswersTaskOpensAgainWhileItsEntryWaits(t *testing.T) {
 	}
 }
 
+// An answer given on the phone while the panel answered the entry: the agent's respond is a
+// 409, so it sends ended. The entry can still be in the next list (its row has not gone yet),
+// and that list must not open the task again, or the phone is notified once more.
+func TestAnAnswerToAnEndedEntryNeverOpensItsTaskAgain(t *testing.T) {
+	a := newAPI(t)
+	id := TaskID(approval["request_id"].(string))
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
+	a.exec(`UPDATE tasks SET state = 'answered', answer = '{"decision":"approve"}', answered_by = 'browser',
+		responder = 'browser' WHERE id = $1`, id)
+	got := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": false, "ended": true})
+	if got.status != 200 || got.body["state"] != "cancelled" {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+	if a.one(`SELECT (answer IS NULL AND relayed_at IS NULL)::text FROM tasks WHERE id = $1`, id) != "true" {
+		t.Fatal("an ended entry's answer stays on the task")
+	}
+	if got := a.call("GET", "/pending-tasks/answers", nil); len(got.body["answers"].([]any)) != 0 {
+		t.Fatal("an ended entry's answer is handed over again")
+	}
+	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
+	if len(got.body["opened"].([]any)) != 0 || a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
+		t.Fatalf("a list that still names an ended entry opened its task again: %v", got.body)
+	}
+	// Sent again: the state as it stands.
+	if got := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": false, "ended": true}); got.body["state"] != "cancelled" {
+		t.Fatalf("%v", got.body)
+	}
+	// Taken and ended at once is no outcome.
+	if got := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": true, "ended": true}); got.status != 422 {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+}
+
 func TestABadSyncIsRefused(t *testing.T) {
 	a := newAPI(t)
 	bad := map[string]any{}

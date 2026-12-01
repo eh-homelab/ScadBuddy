@@ -7,10 +7,13 @@ import {
   type PendingTaskRoutes,
   PendingTasks,
   type PendingTaskSources,
+  CrudPendingTasks,
+  type Relayed,
   respondOf,
   type RespondShape,
   type TaskForm,
   taskOf,
+  wakesPass,
 } from '../src/gate/pendingTasks.js'
 import type { PendingInputEntry } from '../src/gate/projection.js'
 import type { Owner } from '../src/sessions/protocol.js'
@@ -101,7 +104,7 @@ describe('an entry as a task', () => {
 
   it('assigns it to the person who owns the session, and an MCP approval to nobody', () => {
     expect(taskOf(entry({}), null, { kind: 'bearer', id: 'tok', label: 'MCP' })?.assignee).toBeNull()
-    expect(taskOf(entry({ id: 'approval:7c1f', session_id: null }), null, undefined)?.assignee).toBeNull()
+    expect(taskOf(entry({ id: 'approval:7c1f0000-0000-4000-8000-000000000001', session_id: null }), null, undefined)?.assignee).toBeNull()
   })
 })
 
@@ -132,7 +135,7 @@ class FakeRoutes implements PendingTaskRoutes {
   synced: { tasks: readonly TaskForm[]; complete: boolean; readAfter: string }[] = []
   readAt = '2026-12-01T10:00:00.000001Z'
   held: HeldAnswer[] = []
-  relayedCalls: [string, boolean][] = []
+  relayedCalls: [string, Relayed][] = []
   fail: Error | undefined
   async sync(tasks: readonly TaskForm[], complete: boolean, readAfter: string): Promise<void> {
     if (this.fail) throw this.fail
@@ -142,8 +145,8 @@ class FakeRoutes implements PendingTaskRoutes {
     if (this.fail) throw this.fail
     return { answers: this.held.splice(0), readAt: this.readAt }
   }
-  async relayed(taskId: string, taken: boolean): Promise<void> {
-    this.relayedCalls.push([taskId, taken])
+  async relayed(taskId: string, outcome: Relayed): Promise<void> {
+    this.relayedCalls.push([taskId, outcome])
   }
 }
 
@@ -152,7 +155,7 @@ function sources(over: Partial<PendingTaskSources> = {}): PendingTaskSources & {
   return {
     responded,
     entries: async () => ({ rows: [{ entry: entry({}), record: null }, { entry: question, record: questions }], whole: true }),
-    approvals: async () => ({ entries: [entry({ id: 'approval:7c1f', session_id: null })], whole: true }),
+    approvals: async () => ({ entries: [entry({ id: 'approval:7c1f0000-0000-4000-8000-000000000001', session_id: null })], whole: true }),
     session: async () => ({ owner: PERSON, creator: { kind: 'browser', id: 'user:i#me' } }),
     respond: async (who, id, body) => {
       responded.push([who, id, body])
@@ -170,7 +173,7 @@ describe('a pass', () => {
     expect(routes.synced[0]?.complete).toBe(true)
     // The fence is core's time from the answers read, taken before the entries were read.
     expect(routes.synced[0]?.readAfter).toBe(routes.readAt)
-    expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f'])
+    expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f0000-0000-4000-8000-000000000001'])
   })
 
   it('closes nothing when a list was cut', async () => {
@@ -181,19 +184,27 @@ describe('a pass', () => {
 
   it('hands each answer to the respond path as the person who gave it, and says whether it was taken', async () => {
     const routes = new FakeRoutes()
-    routes.held = [held({ decision: 'approve' }), { ...held({ decision: 'deny' }), task_id: 'refused' }, { ...held({ decision: 'deny' }), task_id: 'later' }]
+    routes.held = [
+      held({ decision: 'approve' }),
+      { ...held({ decision: 'deny' }), task_id: 'refused' },
+      { ...held({ decision: 'deny' }), task_id: 'ended' },
+      { ...held({ decision: 'deny' }), task_id: 'later' },
+    ]
+    const outcomes = ['taken', 'refused', 'ended', 'retry'] as const
     const src = sources({
       respond: async (who, id, body) => {
         src.responded.push([who, id, body])
-        return src.responded.length === 1 ? 'taken' : src.responded.length === 2 ? 'refused' : 'retry'
+        return outcomes[src.responded.length - 1] ?? 'retry'
       },
     })
     await new PendingTasks(routes, src).pass()
     expect(src.responded[0]).toEqual([{ kind: 'browser', id: 'user:i#me', label: 'You' }, `durable:${SID}:run-1:toolu_1`, { kind: 'approval', decision: 'approve', input_hash: HASH }])
-    // A 503 is tried again on the next pass: nothing is said of it.
+    // A 503 is tried again on the next pass: nothing is said of it. An entry that had already
+    // ended (answered in the panel at the same time) is said as such, so its task stays closed.
     expect(routes.relayedCalls).toEqual([
-      ['22222222-2222-8222-8222-222222222222', true],
-      ['refused', false],
+      ['22222222-2222-8222-8222-222222222222', 'taken'],
+      ['refused', 'refused'],
+      ['ended', 'ended'],
     ])
   })
 
@@ -203,7 +214,18 @@ describe('a pass', () => {
     const src = sources()
     await new PendingTasks(routes, src).pass()
     expect(src.responded).toEqual([])
-    expect(routes.relayedCalls).toEqual([['22222222-2222-8222-8222-222222222222', false]])
+    expect(routes.relayedCalls).toEqual([['22222222-2222-8222-8222-222222222222', 'refused']])
+  })
+
+  it('starts at once on a refused answer, so its task opens again without waiting for the interval', async () => {
+    // A refusal cancels the task (core's relayed), and its task.changed starts the pass whose sync
+    // opens the task again while the entry waits.
+    expect(wakesPass({ id: '1', kind: 'task.changed', task_id: 't', run_id: null, state: 'cancelled' })).toBe(true)
+    expect(wakesPass({ id: '2', kind: 'task.changed', task_id: 't', run_id: null, state: 'answered' })).toBe(true)
+    // A flow run's task, an open task, and other kinds start nothing.
+    expect(wakesPass({ id: '3', kind: 'task.changed', task_id: 't', run_id: 'r', state: 'cancelled' })).toBe(false)
+    expect(wakesPass({ id: '4', kind: 'task.changed', task_id: 't', run_id: null, state: 'open' })).toBe(false)
+    expect(wakesPass({ id: '5', kind: 'job.changed', run_id: null, state: 'cancelled' })).toBe(false)
   })
 
   it('logs once while core does not serve the area', async () => {
@@ -248,5 +270,39 @@ describe('respondFromTask', () => {
       durable: undefined,
     } as unknown as SessionManager
     expect(await respondFromTask(sessions, person, `durable:${SID}:run-1:toolu_1`, body)).toBe('retry')
+  })
+
+  const approvals = (decision: 'approved' | null) =>
+    ({
+      approvals: {
+        get: async () => ({ decision, inputHash: HASH, requestedBy: { kind: 'session', id: SID, label: 'A session' }, revokedAt: null, reason: null }),
+      },
+    }) as unknown as SessionManager
+
+  it('is ended for a 409 of an entry already answered: in the panel at the same time', async () => {
+    expect(await respondFromTask(approvals('approved'), person, 'approval:7c1f0000-0000-4000-8000-000000000001', body)).toBe('ended')
+  })
+
+  it('is refused for the 409 of an approval decided on another input: the entry still waits', async () => {
+    expect(await respondFromTask(approvals(null), person, 'approval:7c1f0000-0000-4000-8000-000000000001', { ...body, input_hash: 'b'.repeat(64) })).toBe('refused')
+  })
+})
+
+describe('the hand-over route', () => {
+  it('says ended only for an entry that had already ended', async () => {
+    const seen: unknown[] = []
+    const fetch: typeof globalThis.fetch = (_input, init) => {
+      seen.push(JSON.parse(String(init?.body)))
+      return Promise.resolve(new Response(JSON.stringify({ task_id: 't', state: 'cancelled' }), { status: 200, headers: { 'content-type': 'application/json', 'x-scadbuddy-crud': '1' } }))
+    }
+    const routes = new CrudPendingTasks({ baseUrl: 'http://api:8080', fetch })
+    await routes.relayed('t1', 'taken')
+    await routes.relayed('t2', 'refused')
+    await routes.relayed('t3', 'ended')
+    expect(seen).toEqual([
+      { task_id: 't1', taken: true },
+      { task_id: 't2', taken: false },
+      { task_id: 't3', taken: false, ended: true },
+    ])
   })
 })

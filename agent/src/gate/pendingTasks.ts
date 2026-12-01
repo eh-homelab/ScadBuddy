@@ -1,5 +1,6 @@
 import { CrudReadError, wellFormed } from '../api/crudRead.js'
 import { type CrudTarget, crudOf } from '../api/crudStores.js'
+import type { BusEvent } from '../events/bus.js'
 import type { Owner } from '../sessions/protocol.js'
 import { ANSWER_MAX, cut } from './limits.js'
 import type { GateSession, PendingInputEntry } from './projection.js'
@@ -8,15 +9,18 @@ import type { GateSession, PendingInputEntry } from './projection.js'
 // request) is also a row of the backend's `tasks`, so the Tasks page and the phone list it, and
 // the phone's notifications announce it. This process has no SQL client (#5299): it sends the open
 // entries' task forms to core's area `pending-tasks` (tools/go/core/internal/pendingtasks), which
-// opens each entry's task once and closes the task of an entry that is no longer open (answered in
-// the panel or over MCP, expired, denied, cancelled). A person's answer to such a task is kept on
+// opens each entry's task once (and again after the entry refused its answer, while the entry still
+// waits) and closes the task of an entry that is no longer open (answered in the panel or over MCP,
+// expired, denied, cancelled). A person's answer to such a task is kept on
 // it by the backend's answer route (backend api/tasks.py `_answer_pending`); this process takes it
 // from the same area and gives it to the entry through the one respond path
 // (routes/pendingInput.ts `respond`, whose validator is gate/validate.ts), then says whether the
-// entry took it.
+// entry took it. An entry that had already ended (a 409: answered in the panel at the same time)
+// closes its task for good, so the phone is not notified again.
 //
 // A pass runs on each pending-input change (gate/changes.ts), on each `task.changed` of a task with
-// no run (an answer to hand over), and every `PASS_INTERVAL_MS`, which also covers what another
+// no run that is answered (an answer to hand over) or cancelled (a refused answer's task opens
+// again at once; `wakesPass`), and every `PASS_INTERVAL_MS`, which also covers what another
 // replica's stale list opened. Passes on one replica run one at a time.
 
 /** How often a pass runs with no change heard. */
@@ -160,7 +164,7 @@ export interface PendingTaskRoutes {
   sync(tasks: readonly TaskForm[], complete: boolean, readAfter: string): Promise<void>
   /** The answers to hand over, and `readAt`, core's database time before it read them. */
   answers(): Promise<{ answers: HeldAnswer[]; readAt: string }>
-  relayed(taskId: string, taken: boolean): Promise<void>
+  relayed(taskId: string, outcome: Relayed): Promise<void>
 }
 
 export class CrudPendingTasks implements PendingTaskRoutes {
@@ -184,13 +188,30 @@ export class CrudPendingTasks implements PendingTaskRoutes {
     return { answers, readAt: read_at }
   }
 
-  async relayed(taskId: string, taken: boolean): Promise<void> {
-    await this.#call("a task answer's hand-over", '/pending-tasks/relayed', { body: { task_id: taskId, taken } })
+  async relayed(taskId: string, outcome: Relayed): Promise<void> {
+    const body = { task_id: taskId, taken: outcome === 'taken', ...(outcome === 'ended' ? { ended: true } : {}) }
+    await this.#call("a task answer's hand-over", '/pending-tasks/relayed', { body })
   }
 }
 
-/** A refused respond: `retry` when the entry may still take it later (routes/pendingInput.ts `RespondError` 503). */
-export type RespondOutcome = 'taken' | 'refused' | 'retry'
+/**
+ * A respond's outcome. `retry`: the entry may still take it later (routes/pendingInput.ts
+ * `RespondError` 503). `ended`: the entry had already ended (409), so its task must not open again.
+ * `refused`: any other refusal.
+ */
+export type RespondOutcome = 'taken' | 'refused' | 'ended' | 'retry'
+
+/** What the agent tells core of an answer it handed over. */
+export type Relayed = Exclude<RespondOutcome, 'retry'>
+
+/**
+ * Whether a bus event starts a pass: a `task.changed` of a task with no run (an entry's) that is
+ * answered (an answer to hand over) or cancelled (a refused answer, whose task the next sync opens
+ * again while its entry waits).
+ */
+export function wakesPass(event: BusEvent): boolean {
+  return event.kind === 'task.changed' && event.run_id == null && (event.state === 'answered' || event.state === 'cancelled')
+}
 
 /** What a pass reads and does, outside core's area. */
 export type PendingTaskSources = {
@@ -258,7 +279,7 @@ export class PendingTasks {
         this.#log(`pending-input tasks: an answer could not be handed over (${(err as Error).name})`)
         outcome = 'retry'
       }
-      if (outcome !== 'retry') await this.#routes.relayed(held.task_id, outcome === 'taken')
+      if (outcome !== 'retry') await this.#routes.relayed(held.task_id, outcome)
     }
     const [{ rows, whole: sessionsWhole }, { entries: approvals, whole: approvalsWhole }] = await Promise.all([
       this.#sources.entries(),

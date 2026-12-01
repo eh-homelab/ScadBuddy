@@ -104,7 +104,7 @@ func (t *Tasks) announce(ctx context.Context, rows []moved) {
 // sync is POST /pending-tasks/sync: {tasks: [{request_id, title, schema, context, assignee,
 // expires_at, input_hash}], complete, read_after}. Each entry's task is opened once: an entry
 // whose task is there is left as it is, so a sync never opens again what was answered or
-// closed, with one exception: a task whose answer the entry refused before the list was read
+// closed, with one exception: a task whose answer the entry refused (not ended) before the list was read
 // opens again while the list still names its entry. With complete, every open task of an entry not named is closed (expired
 // when its expires_at has passed, else cancelled), but only a task opened before read_after:
 // the database time `answers` gave before the agent read its list, so a list never closes a
@@ -275,28 +275,35 @@ func (t *Tasks) answers(r *http.Request, _ crud.Params) (any, error) {
 	}{out, readAt.UTC().Format(time.RFC3339Nano)}, nil
 }
 
-// relayed is POST /pending-tasks/relayed: {task_id, taken}. The agent gave the task's answer
-// to its entry: taken, the task stays answered; refused (the entry had ended, or did not take
-// the answer), the task is cancelled with no answer. Sent again, it answers the task's state
-// as it stands; a task that is no entry's is 404.
+// relayed is POST /pending-tasks/relayed: {task_id, taken, ended}. The agent gave the task's
+// answer to its entry: taken, the task stays answered; refused, the task is cancelled with no
+// answer, and a later sync opens it again while the list still names the entry. With ended
+// (the entry had already ended, such as when it was answered in the panel at the same time),
+// the task is cancelled with no answer and relayed_at stays NULL, as a sync closes the task of
+// an entry that is no longer open, so no sync opens it again. Sent again, it answers the task's
+// state as it stands; a task that is no entry's is 404.
 func (t *Tasks) relayed(r *http.Request, _ crud.Params) (any, error) {
-	b, err := crud.ReadBody(r, "task_id", "taken")
+	b, err := crud.ReadBody(r, "task_id", "taken", "ended")
 	if err != nil {
 		return nil, err
 	}
 	id := b.UUID("task_id")
 	taken := b.RequiredBool("taken")
+	ended := b.Bool("ended", false)
+	if taken && ended {
+		b.Fail([]string{"ended"}, "taken and ended cannot both be true")
+	}
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
 	var m moved
-	err = t.Pool.QueryRow(ctx, `UPDATE tasks SET relayed_at = now(), updated_at = now(),
-		state = CASE WHEN $2 THEN state ELSE 'cancelled' END,
+	err = t.Pool.QueryRow(ctx, `UPDATE tasks SET relayed_at = CASE WHEN $3 THEN NULL ELSE now() END,
+		updated_at = now(), state = CASE WHEN $2 THEN state ELSE 'cancelled' END,
 		answer = CASE WHEN $2 THEN answer END,
 		answered_by = CASE WHEN $2 THEN answered_by END
 		WHERE id = $1 AND source = 'pending_input' AND state = 'answered' AND relayed_at IS NULL
-		RETURNING id, state, place`, id, taken).Scan(&m.id, &m.state, &m.place)
+		RETURNING id, state, place`, id, taken, ended).Scan(&m.id, &m.state, &m.place)
 	if err == pgx.ErrNoRows {
 		var state string
 		err = t.Pool.QueryRow(ctx, `SELECT state FROM tasks WHERE id = $1 AND source = 'pending_input'`,
