@@ -187,6 +187,9 @@ def test_the_sweep_deletes_ended_credentials_by_the_setting(client: TestClient) 
     """#8539: 0 keeps every one, a number of days keeps them that long, empty is a day."""
     state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     credentials = state.components.get(AUTH).credentials
+    # The app's housekeeping sweep can rotate at any time. Set 0 before the issue, so no
+    # pass sees the empty default (a day) while the credential must stay.
+    assert client.put("/api/v1/settings", json={RETENTION: 0}).status_code == 200
     two_days_ago = datetime.now(UTC) - timedelta(days=2)
     issued = credentials.issue(
         "render", "k8s", pod_name="p", pod_uid="u", rate_limited=False, now=two_days_ago
