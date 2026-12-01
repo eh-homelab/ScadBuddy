@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from psycopg.types.json import Jsonb
 
+from scadbuddy.bambuddy.choices import PrinterOpening
 from scadbuddy.library.output_rows import output_blob_key
 from scadbuddy.library.settings_store import ModelPrintChoices
 from scadbuddy.orders.component import ORDERS
@@ -264,6 +265,32 @@ def test_the_instant_price_follows_the_live_rate(
     before = started_work(crud, sliced)
     answer = instant_price(crud, listing, {"width": 49})
     assert answer["source"] == "slice" and answer["price_minor"] > est["price_minor"]
+    assert started_work(crud, sliced) == before
+
+
+def test_with_the_printer_unread_the_instant_price_is_the_last_one_at_the_book(
+    crud: CrudCaller,
+    listing: dict[str, Any],
+    sliced: type[FakeSlicer],
+    dense_red: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9301: a variant that cannot be planned now (the printer's status unread) answers
+    its newest done row as ``last``, priced with the book as it stands."""
+    job = render_until_done(crud, TOKEN_A, listing, {"width": 51})
+    est = priced(crud, job["id"])
+
+    async def unread(*_args: Any) -> PrinterOpening:
+        return PrinterOpening(status=None)
+
+    monkeypatch.setattr(slice_price, "live_opening", unread)
+    before = started_work(crud, sliced)
+    answer = instant_price(crud, listing, {"width": 51})
+    assert (answer["source"], answer["price_minor"]) == ("last", est["price_minor"])
+    dearer = crud.api.patch(f"{BOOK}/filaments/{dense_red}", json={"cost_per_kg": "95"})
+    assert dearer.status_code == 200, dearer.text
+    moved = instant_price(crud, listing, {"width": 51})
+    assert moved["source"] == "last" and moved["price_minor"] > est["price_minor"]
     assert started_work(crud, sliced) == before
 
 

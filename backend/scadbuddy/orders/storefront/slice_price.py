@@ -1489,8 +1489,11 @@ async def instant_price(
     estimate: the profile, the printer's opening and the type presets) they give today's
     price key. When that key has a ``done`` row, it is the firm price (``slice``). Else the
     row's slice is the last price (``last``). Either is priced with the book and the live
-    rate now (:func:`priced`). With no row, or when today's variant cannot be planned or
-    the row priced, ``none``.
+    rate now (:func:`priced`). When today's variant cannot be planned (the printer's status
+    unread, no printer, a slot's material with no type or preset), the row is the last
+    price, priced with :func:`read_pricing` and the book rows of its own slot filaments.
+    With no ``done`` row with plates, no shop slice profile, or a row that cannot be
+    priced (a slot's filament gone or archived), ``none``.
 
     The cost per read with a row (#6921 review): `planned_variant` loads the settings, the price
     book and the type presets from the database, then one more row read by key. The live
@@ -1500,7 +1503,7 @@ async def instant_price(
     and a stale key would show the slice of another setup as firm."""
     orders = _orders(state)
     prices = orders.slice_prices
-    if newest is None or newest.currency is None or newest.total_minor is None:
+    if newest is None or newest.status != "done" or newest.plates is None:
         return NO_PRICE
     filaments = (
         None
@@ -1511,7 +1514,11 @@ async def instant_price(
         state, reference=reference, model_sha256=newest.model_sha256, filaments=filaments
     )
     if planned is None:
-        return NO_PRICE
+        pricing = await read_pricing(state)
+        if pricing is None or filaments is None:
+            return NO_PRICE
+        unplanned = priced(newest, dict(enumerate(filaments)), pricing)
+        return NO_PRICE if unplanned is None else last_answer(unplanned)
     if planned.key == newest.price_key:
         return answer_now(planned, newest)
     row = await asyncio.to_thread(prices.get, planned.key)
@@ -1519,6 +1526,20 @@ async def instant_price(
         return answer_now(planned, row)
     last = priced(newest, planned.filaments, planned.pricing)
     return NO_PRICE if last is None else last_answer(last)
+
+
+async def read_pricing(state: AppState) -> Pricing | None:
+    """What a read prices a stored row with when its variant cannot be planned: the book's
+    currency and policy and the live rate of the shop slice profile's printer
+    (:func:`live_rate`), with no read of the printer's status or of the presets. None with
+    no shop slice profile."""
+    snapshot = await asyncio.to_thread(state.settings_store.snapshot)
+    profile = snapshot.stored.storefront_slice_profile
+    if profile is None:
+        return None
+    currency, policy, _ = policy_of(snapshot.runtime)
+    rate = await live_rate(_orders(state).machine_rates, profile.printer)
+    return Pricing(currency, policy, rate)
 
 
 def book_filaments(orders: OrdersComponent, ids: Sequence[str]) -> list[Filament] | None:
