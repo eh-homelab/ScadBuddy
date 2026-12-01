@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import shutil
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -703,16 +704,24 @@ def test_a_slow_fetch_answers_pending_at_once(
     monkeypatch.setattr(renders_module, "READY_WAIT", 0.1)
     monkeypatch.setattr(renders_module, "_ready", OrderedDict())
     real = materialize_result
+    # The fetch ends only after the test has the answer. A route that waits for the
+    # fetch answers only after the wait's bound, with the fetch done, and the first
+    # assert names that.
+    release = threading.Event()
+    fetched = threading.Event()
 
-    async def slow(blobs: Any, result: Any) -> None:
-        await asyncio.sleep(0.6)
+    async def held(blobs: Any, result: Any) -> None:
+        await asyncio.to_thread(release.wait, 60)
         await real(blobs, result)
+        fetched.set()
 
-    monkeypatch.setattr(renders_module, "materialize_result", slow)
-    started = time.monotonic()
-    r = crud.get(f"/renders/{job['id']}/estimate")
-    assert time.monotonic() - started < 0.5
-    assert r.status_code == 200 and r.json()["source"] == "pending", r.text
+    monkeypatch.setattr(renders_module, "materialize_result", held)
+    try:
+        r = crud.get(f"/renders/{job['id']}/estimate")
+        assert not fetched.is_set(), "the estimate waited for the fetch"
+        assert r.status_code == 200 and r.json()["source"] == "pending", r.text
+    finally:
+        release.set()
 
 
 @pytest.mark.parametrize(
