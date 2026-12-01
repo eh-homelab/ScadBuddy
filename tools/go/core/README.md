@@ -578,9 +578,9 @@ answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
   machine still holds, and a commit of bytes core holds at that key writes nothing new.
 - A lease the machine holds (`ai_credentials.leased_to`) is released as a release does: its
   `lease_epoch` moves on, so the login is free to every machine.
-- A login captured on the machine stays bound to its id (`fleet_login_machines` has no foreign
-  key, on purpose) and is disabled. A machine id is not a secret, so a token that registers the
-  id again uses that login only once a person enables it in Settings; a person may delete it.
+- A login captured on the machine is deleted with its `fleet_login_machines` row. A machine id is
+  not a secret, so a token that registers the id again gets no login of the forgotten machine;
+  fleetd captures the config dir's own login again.
 - `fleet_session_owners`, `fleet_agents` and `fleet_continue_limits` stay: they are a session's
   or a target's, not the machine's.
 

@@ -51,10 +51,11 @@ func TestAPersonForgetsTheirMachine(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE machine_id = $1`, machineID), 0)
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND leased_to IS NULL
 		AND lease_epoch > $2`, leased, int64(epoch)), 1)
-	// A captured login stays bound to the forgotten id, and is disabled until a person enables it.
-	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE credential_id = $1 AND machine_id = $2`,
-		bound, machineID), 1)
-	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND status = 'disabled'`, bound), 1)
+	// A login captured on it is deleted with its binding: a machine that registers the id again
+	// captures its own login anew.
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE machine_id = $1`, machineID), 0)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1`, bound), 0)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE priority >= (SELECT count(*) FROM ai_credentials)`), 0)
 	expect(t, l.audits("fleet.forget-machine"), 1)
 	expect(t, l.count(`SELECT count(*) FROM ai_audit WHERE action = 'fleet.forget-machine'
 		AND principal_kind = 'person' AND principal_id = $1 AND outcome = 'ok'`, alice), 1)
@@ -62,7 +63,7 @@ func TestAPersonForgetsTheirMachine(t *testing.T) {
 	again := l.forget(machineID, l.cookie)
 	expect(t, []any{again.status, again.body["reason"]}, []any{404, "unknown-machine"})
 
-	// Another machine never gets the bound login: it is disabled, and still bound.
+	// Another machine never gets the deleted login.
 	_, laptopToken := l.laptop()
 	other := l.do("POST", rotatorBase+"/leases", object("machine_id", strings.Repeat("1", 64), "config_dir", homeDir),
 		bearer(laptopToken))

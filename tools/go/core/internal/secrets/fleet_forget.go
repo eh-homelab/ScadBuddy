@@ -34,8 +34,8 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 //
 // The row's sessions, files' index, credential events, rotations and shared uses go with it
 // (ON DELETE CASCADE); a lease it holds is released here, as a release does. A login captured
-// on the machine stays bound to its id (fleet_login_machines has no foreign key) and is
-// disabled, so no machine that registers that id again uses it until a person enables it.
+// on the machine is deleted with its fleet_login_machines row, so no machine that registers
+// that id again uses it; that machine captures its own login anew.
 // It answers 204 and audits fleet.forget-machine.
 func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	c := auth.CallerOf(r.Context())
@@ -83,13 +83,18 @@ func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
 		if err != nil {
 			return err
 		}
-		disabled, err := tx.Exec(ctx, `UPDATE ai_credentials SET status = 'disabled', cooldown_until = NULL,
-			updated_at = now() WHERE `+fleetLogin+` AND status <> 'disabled'
+		deleted, err := tx.Exec(ctx, `DELETE FROM ai_credentials WHERE `+fleetLogin+`
 			AND id IN (SELECT credential_id FROM fleet_login_machines WHERE machine_id = $1)`, machine)
 		if err != nil {
 			return err
 		}
-		if disabled.RowsAffected() > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM fleet_login_machines WHERE machine_id = $1`, machine); err != nil {
+			return err
+		}
+		if deleted.RowsAffected() > 0 {
+			if err := renumber(ctx, tx); err != nil {
+				return err
+			}
 			if err := evict(ctx, tx); err != nil {
 				return err
 			}
@@ -98,7 +103,7 @@ func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
 			return err
 		}
 		return forgetAudit(ctx, tx, c.Principal, fmt.Sprintf("machine %s (%s) forgotten: %d lease(s) released, "+
-			"%d bound login(s) disabled", short(machine), hostname, released.RowsAffected(), disabled.RowsAffected()))
+			"%d bound login(s) deleted", short(machine), hostname, released.RowsAffected(), deleted.RowsAffected()))
 	})
 	if err != nil {
 		return nil, err
