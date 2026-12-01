@@ -443,8 +443,8 @@ WALLED = TemplateSettings(part_settings={"letter_color": PartSettings(wall_loops
 
 def test_a_templates_settings_are_in_its_key_only_when_it_has_some() -> None:
     """#7633: the slice takes the template's print settings and settings per part, so the
-    key holds them. A template with none keeps the key it had (`KEY_VERSION` stays 4), so
-    its prices stand: the pinned digest of `PINNED` does not move."""
+    key holds them. A template with none keeps the key it would have without #7633 at the
+    same `KEY_VERSION`, so its prices stand: the pinned digest of `PINNED` does not move."""
     request = SliceQuoteRequest(
         printer="p-1", filament_plan=FilamentPlan(ids="sb"), choices=CHOICES
     )

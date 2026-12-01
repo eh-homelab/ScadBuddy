@@ -2929,19 +2929,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   takes what the dialog seeds (#6710 §7.2): `print_sequence`, `process_overrides` and
   `part_settings`. A status that
   cannot be read gives no price (`STATUS_UNREAD`), never a standard-flow guess. One row
-  per variant in `storefront_slice_prices`, keyed by `price_key` (`KEY_VERSION` 4, #6710
-  §7.4): a sha256 of the file the slice reads (the render's 3MF content, or a file
-  listing's pinned sha256), the subject's kind (`key_subject`), the price-book filament per
-  slot (its slot, id, material, cost, colour, and its type's preset it is sliced with), the
-  profile, the choices, the remembered setup (`key_setup`; for a render also the template's
+  per variant in `storefront_slice_prices`, keyed by `price_key` (`KEY_VERSION` 5, #9301):
+  a sha256 of the file the slice reads (the render's 3MF content, or a file
+  listing's pinned sha256), the subject's kind (`key_subject`), each slot's material,
+  colour and the type's preset it is sliced with, the
+  profile, the choices and the remembered setup (`key_setup`; for a render also the template's
   own `print_settings` and `part_print_settings`, each only when not empty, or a mark that
   the model.json refused them; read once in `planned_variant`, kept `TEMPLATE_TTL` (5 s) per
   process by `live_template_settings`, and carried to the run as
-  `SliceVariant.template_settings`, which the slice takes in place of a live read, #7633), and the
-  book's policy and the live machine rate that prices it (`for_quote` through `live_rate`,
-  read again at most once a minute per process, `RATE_TTL`, and carried to the run,
-  `SliceVariant.machine_rate`). Any change is a new
-  key, so an old price is never read again; the row holds no job id and no bytes, so it
+  `SliceVariant.template_settings`, which the slice takes in place of a live read, #7633).
+  The key holds no filament row, cost, policy, currency or machine rate: each read prices
+  the row's plates with the price book and the live machine rate as they stand then
+  (`slice_price.py` `priced`; the rate from `for_quote` through `live_rate`, read again at
+  most once a minute per process, `RATE_TTL`). A change to what the slicer gets is a new
+  key; the row holds no job id and no bytes, so it
   outlives the render prune. `GET …/renders/{job}/estimate` (`renders.py`
   `render_estimate`, `slice_estimate`) answers `StoreEstimate`: `source` `slice` with the
   price of one, `pending` (with `retry_after`) while the slice runs or waits, or `none`
