@@ -186,7 +186,8 @@ func anotherPerson() error {
 func proofOwner() error {
 	return httpx.WithReason(http.StatusForbidden,
 		"a bootstrap proof registered that machine, and no token takes over a proof's machine: "+
-			"ask an admin to delete the machine's row", "machine-of-a-proof")
+			"a person forgets the machine with DELETE /api/v1/fleet/machines/{machine_id} (the setting "+
+			"fleet_forget_any_machine must be on), and fleetd registers it again", "machine-of-a-proof")
 }
 
 // unknownOwner is the 403 for a machine whose token row is gone: its person is unknown, so
@@ -194,7 +195,8 @@ func proofOwner() error {
 func unknownOwner() error {
 	return httpx.WithReason(http.StatusForbidden,
 		"the token that registered that machine is gone, so its owner is unknown and no token "+
-			"can take it over: ask an admin to delete the machine's row", "machine-of-unknown-owner")
+			"can take it over: a person forgets the machine with DELETE /api/v1/fleet/machines/{machine_id} "+
+			"(the setting fleet_forget_any_machine must be on), and fleetd registers it again", "machine-of-unknown-owner")
 }
 
 // MachinePattern is a machine id's form, for the rotator's routes in other packages.
@@ -288,7 +290,7 @@ type registryWriter struct {
 // owner is dead: a token's machine moves to a new token of the same person once the old
 // token is revoked or expired. A proof never takes another proof's machine, dead or not
 // (403 machine-of-another-proof): nothing links two proofs, so a machine provisioned again
-// under a new proof name needs an admin to delete its old row first. A token never takes a
+// under a new proof name is forgotten first (DELETE /api/v1/fleet/machines/{machine_id}). A token never takes a
 // proof's machine (403 machine-of-a-proof), and a proof never takes a token's machine. The
 // row is locked while this decides.
 func (f *registryWriter) putMachine(r *http.Request, p crud.Params) (any, error) {

@@ -259,6 +259,8 @@ class SettingsView(BaseModel):
     fleet_session_files_upload: bool = False
     #: #9063: whether fleetd captures a machine's Claude login into the pool; off by default.
     fleet_capture_logins: bool = False
+    #: #8450: whether every person may forget any fleet machine; off by default.
+    fleet_forget_any_machine: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -574,6 +576,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         service_credential_retention_days=stored.service_credential_retention_days,
         fleet_session_files_upload=stored.fleet_session_files_upload,
         fleet_capture_logins=stored.fleet_capture_logins,
+        fleet_forget_any_machine=stored.fleet_forget_any_machine,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
