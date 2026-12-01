@@ -408,8 +408,10 @@ limit does, and that rotation tells the session again), and no answer in 10 minu
 first pass. A call core refuses ends the check; one that may succeed is tried at the next
 step. When core refuses the continue (such as 409 `rotation-too-old`), fleetd writes each
 named session that is still `pending` as `unreachable` before the check ends. When an earlier
-continue failed in a way that is sent again, core may have told sessions, so fleetd writes no
-result and leaves each session as core holds it. While a continue is tried again (its reply may have been lost after core told the
+continue failed after core may have got it (a 5xx, 408 or 429, or no reply), core may have told
+sessions, so fleetd writes no result and leaves each session as core holds it. A continue that
+failed before it was sent (such as a token file that does not read), or that core answered
+`unknown-machine`, told no session and does not count. While a continue is tried again (its reply may have been lost after core told the
 session), fleetd still reads the named sessions' answers and holds them, and counts each one
 after core's told time once the continue answers. Each rotation's check runs out its own window: a later rotation of the dir starts a check
 of its own and ends none. The checks live in memory: a restart ends it, and the rotation keeps the results core
