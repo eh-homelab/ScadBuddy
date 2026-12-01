@@ -36,6 +36,13 @@ item, markup, optional rounding, × quantity. The machine rate formula is in
 `backend/scadbuddy/orders/machine_rate.py:1-21`. A built-in `order-fulfilment` flow can
 print, wait and notify the customer (`backend/scadbuddy/orders/builtin_flow.py:46`).
 
+The cost per kg comes from the price book. ScadBuddy updates the price book when a
+spool, a spool type or a setting changes. Each spool gives its own cost when it is above
+0, else its type's default price, else the global default. `price_book_spool_cost`
+selects `average` or `newest`, and a cost set by hand stays until you hand it back. The
+details are in
+[spools-and-filament.md](spools-and-filament.md#the-price-book-follows-the-spools).
+
 Attempt media: with Bambuddy linked, an attempt that names an archive gets the archive's
 latest finish photo and its timelapse as attachments with no click. The `AttemptMedia`
 workflow imports them (`backend/scadbuddy/workflows/attempt_media.py`, `orders/archives.py`

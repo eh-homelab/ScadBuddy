@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"go.temporal.io/sdk/temporal"
+	"go.temporal.io/sdk/testsuite"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 )
@@ -47,6 +48,22 @@ func TestCostAnswersEachQuery(t *testing.T) {
 	if len(out.Answers) != 2 || out.Answers[0].CostPerKg == nil || *out.Answers[0].CostPerKg != "20.0000" ||
 		out.Answers[1].CostPerKg == nil || *out.Answers[1].CostPerKg != "30.0000" || out.Answers[0].Currency != "USD" {
 		t.Fatalf("answers %+v", out.Answers)
+	}
+}
+
+func TestCostTakesTheEnvironmentsMethod(t *testing.T) {
+	f := newFixture(t)
+	acts := New(f.pool, "USD")
+	acts.SpoolCostMethod = "newest"
+	f.env = (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	Register(f.env, acts)
+	older, newer := f.costSpool("20"), f.costSpool("30")
+	out, err := f.runCost(CostInput{Queries: []costing.Query{{SpoolIDs: []string{older, newer}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := out.Answers[0]; a.Method != costing.Newest || a.CostPerKg == nil || *a.CostPerKg != "30.0000" {
+		t.Fatalf("answer %+v", a)
 	}
 }
 

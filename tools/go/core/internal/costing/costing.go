@@ -5,8 +5,10 @@
 // the default cost when above 0, else none. The default cost is the setting
 // filament_default_cost_per_kg; with no row, the environment's value the caller passes in
 // Defaults. A row holding JSON null is a cleared default, which the environment's value
-// does not override (library/settings_store.py SettingsStore.read). A row that is no decimal,
-// or a method that is unknown, is ignored with a logged warning. Archived spools are left
+// does not override (library/settings_store.py SettingsStore.read). The method is the
+// setting price_book_spool_cost; with no row, the environment's method in Defaults, else
+// average. A default cost row that is no decimal, or a method row that is not a known
+// method, is ignored with a logged warning, and the environment's value stands. Archived spools are left
 // out. A group's cost is the average weighted by grams_left (the plain mean when every
 // weight is 0), or the cost of its highest-numbered priced spool, rounded once to 4 places,
 // half to even.
@@ -59,6 +61,9 @@ type Defaults struct {
 	// DefaultCostPerKg is SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG, a decimal; empty is none.
 	// A settings row for filament_default_cost_per_kg beats it.
 	DefaultCostPerKg string
+	// Method is SCADBUDDY_PRICE_BOOK_SPOOL_COST, average or newest; empty is none. A
+	// settings row for price_book_spool_cost beats it.
+	Method string
 }
 
 // Query names the spools of one group, or one spool.
@@ -109,6 +114,13 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 	if err != nil {
 		return nil, err
 	}
+	if err := ValidateMethod(d.Method); err != nil {
+		return nil, err
+	}
+	envMethod := Average
+	if d.Method != "" {
+		envMethod = Method(d.Method)
+	}
 	ids := []string{}
 	seen := map[string]bool{}
 	named := make([][]string, len(qs))
@@ -131,7 +143,7 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 			}
 		}
 	}
-	method, fallback, err := readSettings(ctx, db, envDefault)
+	method, fallback, err := readSettings(ctx, db, envMethod, envDefault)
 	if err != nil {
 		return nil, err
 	}
@@ -159,6 +171,16 @@ func ValidateDefaultCost(text string) error {
 	return err
 }
 
+// ValidateMethod reports whether text is an acceptable SCADBUDDY_PRICE_BOOK_SPOOL_COST:
+// empty, average or newest, spelled exactly, as pydantic reads the setting's Literal. Core
+// checks it at its start so that Costs never meets a bad one.
+func ValidateMethod(text string) error {
+	if text != "" && !valid(Method(text)) {
+		return fmt.Errorf("%w %q: want average or newest", ErrMethod, truncate(text))
+	}
+	return nil
+}
+
 // envCost is the environment's default cost, nil when it is empty or not above 0.
 func envCost(text string) (*big.Rat, error) {
 	text = strings.TrimSpace(text)
@@ -175,11 +197,10 @@ func envCost(text string) (*big.Rat, error) {
 	return r, nil
 }
 
-// readSettings gives the method a Query with none uses, and the default cost: the row's
-// value, else envDefault when there is no row. A row that cannot be decoded is logged and
-// ignored, as SettingsStore.read ignores one: the method is then average and the default
-// cost is envDefault.
-func readSettings(ctx context.Context, db Querier, envDefault *big.Rat) (Method, *big.Rat, error) {
+// readSettings gives the method a Query with none uses, and the default cost: each row's
+// value, else envMethod or envDefault when there is no row. A row that cannot be decoded is
+// logged and ignored, as SettingsStore.read ignores one: the environment's value stands.
+func readSettings(ctx context.Context, db Querier, envMethod Method, envDefault *big.Rat) (Method, *big.Rat, error) {
 	rows, err := db.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
 		[]string{SettingMethod, SettingDefaultCost})
 	if err != nil {
@@ -198,17 +219,21 @@ func readSettings(ctx context.Context, db Querier, envDefault *big.Rat) (Method,
 	if err := rows.Err(); err != nil {
 		return "", nil, err
 	}
-	method := Average
+	method := envMethod
 	if raw, ok := values[SettingMethod]; ok {
 		var stored *string
 		switch err := json.Unmarshal(raw, &stored); {
 		case err != nil:
 			slog.WarnContext(ctx, "ignoring a stored setting this version refuses",
 				"setting", SettingMethod, "error", err)
-		case stored != nil && !valid(Method(*stored)):
+		case stored == nil || !valid(Method(*stored)):
+			value := "null"
+			if stored != nil {
+				value = truncate(*stored)
+			}
 			slog.WarnContext(ctx, "ignoring a stored setting this version refuses",
-				"setting", SettingMethod, "error", ErrMethod, "value", truncate(*stored))
-		case stored != nil:
+				"setting", SettingMethod, "error", ErrMethod, "value", value)
+		default:
 			method = Method(*stored)
 		}
 	}

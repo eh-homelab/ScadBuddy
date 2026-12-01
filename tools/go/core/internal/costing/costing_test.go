@@ -406,3 +406,61 @@ func TestValidateDefaultCost(t *testing.T) {
 		}
 	}
 }
+
+func TestNoMethodRowTakesTheEnvironmentsMethod(t *testing.T) {
+	f := newFixture(t)
+	typ := f.spoolType(nil)
+	a := f.costWith(Defaults{Shop: "USD", Method: "newest"},
+		Query{SpoolIDs: []string{f.spool(typ, "20", 1000), f.spool(typ, "10", 10)}})
+	if a.Method != Newest {
+		t.Errorf("Method = %q, want newest", a.Method)
+	}
+	want(t, a, "10.0000", "spools", 2)
+}
+
+func TestAMethodRowBeatsTheEnvironmentsMethod(t *testing.T) {
+	f := newFixture(t)
+	f.setting(SettingMethod, `"average"`)
+	typ := f.spoolType(nil)
+	a := f.costWith(Defaults{Shop: "USD", Method: "newest"},
+		Query{SpoolIDs: []string{f.spool(typ, "20", 500), f.spool(typ, "10", 500)}})
+	if a.Method != Average {
+		t.Errorf("Method = %q, want average", a.Method)
+	}
+}
+
+func TestABadMethodRowTakesTheEnvironmentsMethod(t *testing.T) {
+	for _, row := range []string{`"median"`, `5`, `null`} {
+		f := newFixture(t)
+		f.setting(SettingMethod, row)
+		typ := f.spoolType(nil)
+		a := f.costWith(Defaults{Shop: "USD", Method: "newest"},
+			Query{SpoolIDs: []string{f.spool(typ, "20", 1000), f.spool(typ, "10", 10)}})
+		if a.Method != Newest {
+			t.Errorf("row %s: Method = %q, want newest", row, a.Method)
+		}
+	}
+}
+
+func TestABadEnvironmentMethodIsAnError(t *testing.T) {
+	f := newFixture(t)
+	id := f.spool(f.spoolType(nil), "11", 1000)
+	if _, err := Costs(context.Background(), f.pool, Defaults{Shop: "USD", Method: "median"},
+		[]Query{{SpoolIDs: []string{id}}}); err == nil {
+		t.Fatal("no error for an environment method that is neither average nor newest")
+	}
+}
+
+func TestValidateMethod(t *testing.T) {
+	for _, ok := range []string{"", "average", "newest"} {
+		if err := ValidateMethod(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	// Pydantic reads a Literal by its exact spelling.
+	for _, bad := range []string{"Average", " newest", "median"} {
+		if err := ValidateMethod(bad); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}

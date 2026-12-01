@@ -1041,7 +1041,12 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   route `GET /filament/events` takes `since` (included) and `until` (excluded), so two ranges
   tile, with `spool_id`, `kind`, `source` and a cursor. The price book (the `filaments` rows
   that `orders/pricebook.py` prices) is edited on Filament → Types (`components/orders/FilamentsEditor.tsx`),
-  not in Settings.
+  not in Settings. Core's `price_book` subscriber (`tools/go/core/internal/pricebook`, #9301)
+  keeps it current: a `spool.changed`, `spool_type.changed` or `settings.changed` event
+  past its cursor runs the `library` activity `price_book_import` once per batch, while
+  the setting `price_book_auto_update` is on. Go's `inventory.Cost` (`internal/costing`)
+  gives each group's cost by `price_book_spool_cost`. A row whose `cost_source` is
+  `manual` keeps its cost (the import under `orders/` below).
   The pull, widened (#6265 Task 9, plan `docs/superpowers/plans/2026-11-18-filament-bb-sync.md`
   Decisions 138-152): the pull reads `spool_rows(include_archived=True)` (on the print worker since #6772). A linked
   spool takes BB's archive and restore, K values (under `pulls(presets)`, a person's rows

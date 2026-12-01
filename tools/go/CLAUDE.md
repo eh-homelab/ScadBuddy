@@ -39,7 +39,10 @@ CI sets `SCADBUDDY_TEST_POSTGRES_REQUIRED`). The Go toolchain is pinned in these
   units and moves, written by Temporal standalone activities, and the proof test of
   `docs/inventory-model/`), `internal/temporalx` (core's Temporal client and worker settings)
   and `internal/history` (the subscriber that writes the property and parameter history from
-  the event stream). The Temporal SDK (`go.temporal.io/sdk`, `go.temporal.io/api`) is vendored
+  the event stream). `internal/costing` answers a filament's cost per kg from its spools
+  (the activity `inventory.Cost`), and `internal/pricebook` is the `price_book` subscriber
+  that runs Python's price book import through `internal/libraryrun` when spools, spool
+  types or settings change (#9301). The Temporal SDK (`go.temporal.io/sdk`, `go.temporal.io/api`) is vendored
   in the root `vendor/` like every Go dependency, so `go work vendor` follows a bump.
   `fleetchat/` is the agent fleet chat library (MCP tools over a host's `Store` and `Bus`,
   imports nothing else from this repo; README there). `fleet/` is ScadBuddy's host of it,

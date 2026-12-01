@@ -47,6 +47,9 @@ type Activities struct {
 	// DefaultCostPerKg is SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG, which Cost passes to
 	// costing as the default when the setting has no row. Empty is none.
 	DefaultCostPerKg string
+	// SpoolCostMethod is SCADBUDDY_PRICE_BOOK_SPOOL_COST, which Cost passes to costing as
+	// the method when the setting has no row. Empty is none.
+	SpoolCostMethod string
 }
 
 // New is the activities over pool with K1's handlers.

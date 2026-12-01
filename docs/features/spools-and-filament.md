@@ -26,6 +26,29 @@ settings for a filament. The design is the
 [filament-management spec](../superpowers/specs/2026-11-14-filament-management-design.md).
 The repo skill `.claude/skills/filament-intake` covers adding purchased spools.
 
+### The price book follows the spools
+
+The price book holds one cost per kg for each filament (Filament → Types). Quotes and job
+costs use it ([orders-and-quotes.md](orders-and-quotes.md)). You do not need to update it.
+When a spool, a spool type or a setting changes, ScadBuddy imports the price book again
+from the spools (#9301).
+
+- **Each spool's cost:** its own cost per kg when it is above 0. Else its type's default
+  price. Else the setting `filament_default_cost_per_kg`. So a free spool (cost 0) does not
+  make a colour free.
+- **One filament's cost** comes from all its unarchived spools. The setting
+  `price_book_spool_cost` selects the rule:
+  - `average` (the default): the average of the spool costs, weighted by the grams left on
+    each spool. When no spool has grams left, the plain average.
+  - `newest`: the cost of the spool with the highest number.
+- **A cost you set by hand stays.** The import does not change it. To give the row back to
+  the import, send `cost_source: "import"` in an edit of the row (`FilamentPatch` in
+  `backend/scadbuddy/orders/models.py`).
+- **To stop the updates,** turn off the setting `price_book_auto_update`. Turn it on again
+  and ScadBuddy imports once.
+
+The design is [the costing design](../superpowers/specs/2026-12-01-costing-plumbing-design.md).
+
 ## How it works
 
 The spools and the ledger live in the `filament_*` tables, written by the API. The print

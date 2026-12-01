@@ -26,7 +26,8 @@ func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error)
 	if len(in.Queries) == 0 {
 		return CostOutput{}, temporal.NewNonRetryableApplicationError("no queries", "invalid_input", nil)
 	}
-	answers, err := costing.Costs(ctx, a.Flow.Pool, costing.Defaults{Shop: a.Shop, DefaultCostPerKg: a.DefaultCostPerKg}, in.Queries)
+	answers, err := costing.Costs(ctx, a.Flow.Pool, costing.Defaults{Shop: a.Shop, DefaultCostPerKg: a.DefaultCostPerKg,
+		Method: a.SpoolCostMethod}, in.Queries)
 	if errors.Is(err, costing.ErrNoSpools) || errors.Is(err, costing.ErrBadSpoolID) || errors.Is(err, costing.ErrMethod) {
 		return CostOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "invalid_input", err)
 	}

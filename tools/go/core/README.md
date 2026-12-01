@@ -220,6 +220,24 @@ Core runs the one `LibraryRun` worker when `SCADBUDDY_TEMPORAL_ADDRESS` is set a
 `SCADBUDDY_CORE_AREAS` names `filament-presets` or `unknown-trays`. Its queue is still
 `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` (default `filament-presets`).
 
+## The price book subscriber
+
+`internal/pricebook` (#9301, design
+`docs/superpowers/specs/2026-12-01-costing-plumbing-design.md` §4) runs where that worker
+runs. It reads the event log from its cursor, the `event_subscribers` row `price_book`.
+When a batch holds a `spool.changed`, `spool_type.changed` or `settings.changed` event, it
+runs Python's activity `price_book_import` as one `LibraryRun`, with the id
+`price-book-import:<the batch's last seq>`, and moves its cursor only after the import
+succeeded. A failed import is logged once per batch and runs again at the next poll. The
+cursor's row lock lets one replica apply at a time.
+
+- `price_book_auto_update` off moves the cursor and runs nothing. With no settings row,
+  `SCADBUDDY_PRICE_BOOK_AUTO_UPDATE` decides (a bool, spelled as pydantic reads one), else
+  the import is on.
+- `inventory.Cost` (`internal/costing`) prices each group. With no `price_book_spool_cost`
+  row, `SCADBUDDY_PRICE_BOOK_SPOOL_COST` (`average` or `newest`) decides, else `average`.
+- A bad value in either variable refuses core's start.
+
 Area `fleet` (`internal/fleet`) is caller `fleet`'s (scope `crud.fleet`), under
 `/api/v1/internal/crud/fleet`: `POST /agents/{session_id}/touch`, `GET /agents`, `PUT` and
 `DELETE /channels/{name}/members/{session_id}` (`{name}` is a plain name, or `~` and the
