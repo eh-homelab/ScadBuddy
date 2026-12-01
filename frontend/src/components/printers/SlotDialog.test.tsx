@@ -575,6 +575,16 @@ it('starts Advanced from the chosen spool and its preset, and sends the spool wi
   expect(bodies('POST', '/trays/0/2/configure')[0]).toMatchObject({ spool_id: S3, preset_id: 'GFA00', preset_name: BASIC, nozzle_temp_max: 235 })
 })
 
+it('sends nothing when Enter is pressed in Find a preset', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const form = await advanced(user, dialog)
+  await user.type(within(form).getByRole('searchbox', { name: 'Find a preset' }), 'shop{Enter}')
+
+  expect(await within(form).findByRole('radiogroup', { name: 'Presets found' })).toBeInTheDocument()
+  expect(bodies('POST', '/trays/0/2/configure')).toEqual([])
+  expect(dialog).toBeInTheDocument()
+})
+
 it('fills the values from a preset found in Advanced, and undoes the change', async () => {
   const { user, dialog } = await open('AMS-A slot 3')
   const form = await advanced(user, dialog)
