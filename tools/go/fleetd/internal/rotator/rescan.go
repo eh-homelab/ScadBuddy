@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/claudecreds"
@@ -82,8 +83,14 @@ func (r *Rotator) forget() {
 		} else if d.verified {
 			d.stamp = claudecreds.LoginStamp{}
 		}
-		for _, key := range []string{"not-held", "no-account-capturing", "no-account-writing back", "no-refresh-token", "no-login"} {
+		for _, key := range []string{"not-held", "no-refresh-token", "no-login"} {
 			delete(d.logged, key)
+		}
+		// The no-account logs are keyed by what and the access token's hash (capture.go noAccount).
+		for key := range d.logged {
+			if strings.HasPrefix(key, noAccountKey) {
+				delete(d.logged, key)
+			}
 		}
 	}
 	slog.Info("fleetd: rescanning the config dirs' logins, as a person asked", "config_dirs", len(r.dirs))
