@@ -2,7 +2,7 @@ import { HttpResponse, http } from 'msw'
 import { newId } from '../../newId'
 import type { components } from '../../../api/schema'
 import type { FilamentInventorySpool, FilamentInventoryView, FilamentSpool } from '../../../api/types'
-import { divDecimal, mulDecimal } from '../../../lib/decimal'
+import { cmpDecimals, divDecimal, fromScaled, mulDecimal, toScaled } from '../../../lib/decimal'
 import { parseRgba } from '../../../lib/rgba'
 import { cleanTagUid } from '../../../lib/tagUid'
 // Also a cycle (`handlers.ts` loads every feature): only inside functions.
@@ -1858,6 +1858,23 @@ export function adoptableSpools(typeId: string): { id: string; costed: boolean; 
 
 /** The spool's own label weight in grams, if it has one (Go's `store/confirm.go` `Confirmer.adoptSpool`: the cost uses it before the type's). */
 export const spoolLabelWeight = (id: string) => state.spools.find((one) => one.id === id)?.label_weight_g ?? null
+
+/**
+ * A $0 invoice line's type takes the cost per kg the person gave, with its price book row, and each
+ * unarchived spool of the type with no cost of its own gets one `edited` event by the person
+ * (Go's `store/zero_cost.go` `setTypeCost`, #9301). A cost the type has already writes nothing.
+ */
+export function setInvoicedTypeCost(id: string, costPerKg: string): void {
+  const at = state.types.findIndex((one) => one.id === id)
+  if (at < 0) return
+  const before = state.types[at]!.cost_per_kg ?? null
+  if (before !== null && cmpDecimals(before, costPerKg) === 0) return
+  state.types[at] = linkPriceBook({ ...state.types[at]!, cost_per_kg: costPerKg })
+  for (const spool of state.spools) {
+    if (spool.type_id !== id || spool.archived_at || spool.cost_per_kg != null) continue
+    addEvent(spool.id, 'edited', { actor: 'mock@example.com', data: { changes: { cost_per_kg: [before, fromScaled(toScaled(costPerKg, 4), 4)] }, type_id: id } })
+  }
+}
 
 /**
  * Fills an existing spool in from an invoice line: its type and cost, and the line it was bought on (Go's `store/confirm.go` `Confirmer.adoptSpool`).

@@ -383,6 +383,39 @@ describe('purchasing tool behaviour', () => {
     expect(tool('invoice_line_links_set').risk).toBe('write')
   })
 
+  it('confirms with the values of the lines that cost 0, and with no body when there are none (#9301)', async () => {
+    const bodies: string[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/confirm`, async ({ request }) => {
+        bodies.push(await request.text())
+        return HttpResponse.json({ id: INVOICE })
+      }),
+    )
+    const zero_cost = [
+      { position: 2, offer_value_minor: 1250, type_cost_per_kg: '25.5' },
+      { position: 3, offer_value_minor: 499 },
+    ]
+    await run(tool('invoice_confirm'), { invoice_id: INVOICE, zero_cost }, ctx())
+    await run(tool('invoice_confirm'), { invoice_id: INVOICE }, ctx())
+    expect(JSON.parse(bodies[0]!)).toEqual({ zero_cost })
+    expect(bodies[1]).toBe('')
+    expect(tool('invoice_confirm').description).toContain('zero_cost_line_needs_value')
+  })
+
+  it('amends with the values of the $0 lines it adds (#9301)', async () => {
+    const seen: unknown[] = []
+    server.use(
+      http.post(`${INV}/invoices/${INVOICE}/amend`, async ({ request }) => {
+        seen.push(await request.json())
+        return HttpResponse.json({ id: INVOICE, lines: [], changed: [] })
+      }),
+    )
+    const zero_cost = [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '25.5' }]
+    await run(tool('invoice_amend'), { invoice_id: INVOICE, subtotal: '171.12', zero_cost }, ctx())
+    expect(seen).toEqual([{ subtotal: '171.12', zero_cost }])
+    expect(tool('invoice_amend').description).toContain('zero_cost_line_needs_value')
+  })
+
   it('adds and changes shopping rows by item, and reads the list by status', async () => {
     let status: string | null = null
     const bodies: unknown[] = []

@@ -15,7 +15,14 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from scadbuddy.core.problems import Problem
 from scadbuddy.filament.colour import Rgba
@@ -319,11 +326,26 @@ class InvoiceDetail(Invoice):
     lines: list[InvoiceLine] = Field(default_factory=list)
 
 
+class ZeroCostValue(BaseModel):
+    """A person's values for one line that costs 0 (#9301), which Go's confirm checks
+    (`tools/go/core/internal/inventory/store/zero_cost.go`): ``offer_value_minor``, what one
+    pack of the line's offer is worth in minor units of the invoice's currency, becomes the
+    line's price point; ``type_cost_per_kg`` (major units, at most 4 places), for a line of
+    a spool type, becomes the type's cost per kg. The line's stock keeps cost 0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: int
+    offer_value_minor: int
+    type_cost_per_kg: Decimal | None = None
+
+
 class InvoiceAmend(_In):
     """An amend of a confirmed invoice (#9006 K3, spec §6.7): the header's full subtotal,
     tax and shipping, the ``total`` (their sum when absent), and the lines to add. Without
     ``respread`` the confirmed lines keep their allocated cost; with it every line is
-    allocated again."""
+    allocated again. ``zero_cost`` is the values of each $0 line it adds or changes, as the
+    confirm's."""
 
     subtotal: Money
     tax: Money = Decimal(0)
@@ -331,6 +353,7 @@ class InvoiceAmend(_In):
     total: Money | None = None
     lines: list[InvoiceLineIn] = Field(default_factory=list)
     respread: bool = False
+    zero_cost: list[ZeroCostValue] = Field(default_factory=list)
 
 
 class CostChange(BaseModel):

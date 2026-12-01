@@ -89,6 +89,7 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   invoice_currency: "The invoice is not in the shop's currency. Change the shop's currency or the invoice's currency.",
   invoice_not_reconciled: 'The total is not the lines plus shipping. Correct the amounts before you confirm.',
   invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
+  zero_cost_line_needs_value: 'A line costs nothing. Say what each such line is worth and the price per kg of its type, then confirm again.',
   invoice_line_over_adopted: 'A line takes in more stock than it received, so it cannot change until that line is corrected.',
   invoice_not_confirmed: 'Only a confirmed invoice can be amended. Confirm it first.',
   link_currency: 'That order is in another currency than the invoice. Link the line to an order in the same currency.',

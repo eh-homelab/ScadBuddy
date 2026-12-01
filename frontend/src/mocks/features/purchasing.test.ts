@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
-import { createSpool, getSpool, listSpoolEvents, listSpools } from '../../api/filament'
+import { createSpool, getSpool, getType, listSpoolEvents, listSpools } from '../../api/filament'
 import {
   amendInvoice,
   clearShopping,
@@ -30,6 +30,7 @@ import {
   startInvoiceImport,
   uploadInvoiceFile,
   addShopping,
+  zeroCostRefusal,
   type InvoiceLine,
 } from '../../api/purchasing'
 import { inventoryApi } from '../../pages/inventory/api'
@@ -130,6 +131,123 @@ describe('the purchasing mocks (#9006 K3)', () => {
     const none = await refusal(confirmInvoice(bare.id))
     expect([none.status, none.detail]).toEqual([409, 'line 1: it names no item and proposes none'])
     expect((await getInvoice(off.id)).status).toBe('draft')
+  })
+
+  it('asks for a $0 line\'s values with 409, refuses a misfit with 422, then prices the offer and the type from them (#9301)', async () => {
+    resetMockState()
+    const gift = await createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '10',
+      total: '10',
+      lines: [
+        { description: 'Jade', quantity: 1, unit_price: '10', item_id: T.JADE },
+        { description: 'Free black', quantity: 1, unit_price: '0', item_id: T.BLACK },
+      ],
+    })
+    expect(zeroCostRefusal(await refusal(confirmInvoice(gift.id)))).toEqual({ positions: [2], typeCost: [2] })
+    const misfit = await refusal(confirmInvoice(gift.id, [{ position: 1, offer_value_minor: 100, type_cost_per_kg: '10' }]))
+    expect([misfit.status, misfit.problem.positions]).toEqual([422, [1]])
+    expect((await getInvoice(gift.id)).status).toBe('draft')
+    const done = await confirmInvoice(gift.id, [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '24.5' }])
+    expect(done.status).toBe('confirmed')
+    const points = await listItemPrices(T.BLACK)
+    expect(points.find((point) => point.invoice_line_id === done.lines[1]!.id)?.price).toBe('12.5')
+    expect((await getType(T.BLACK)).cost_per_kg).toBe('24.5')
+  })
+
+  /** A Bambu draft whose `free` lines cost 0, each of type `T.MISTLETOE`, after one paid Jade line. */
+  const freeDraft = (free: number) =>
+    createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '10',
+      total: '10',
+      lines: [
+        { description: 'Jade', quantity: 1, unit_price: '10', item_id: T.JADE },
+        ...Array.from({ length: free }, () => ({ description: 'Free mistletoe', quantity: 1, unit_price: '0', item_id: T.MISTLETOE })),
+      ],
+    })
+
+  it("gives the $0 line's type cost an edited event on each spool that takes its cost from the type, and bounds it (#9301)", async () => {
+    resetMockState()
+    const inherits = await createSpool({ type_id: T.MISTLETOE })
+    const gift = await freeDraft(1)
+    const high = await refusal(confirmInvoice(gift.id, [{ position: 2, offer_value_minor: 100, type_cost_per_kg: '100000000' }]))
+    expect([high.status, high.problem.positions]).toEqual([422, [2]])
+    await confirmInvoice(gift.id, [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '25' }])
+    const edited = (await listSpoolEvents(inherits.id)).filter((event) => event.kind === 'edited')
+    expect(edited.map((event) => [event.actor, event.data])).toEqual([['mock@example.com', { changes: { cost_per_kg: [null, '25.0000'] }, type_id: T.MISTLETOE }]])
+  })
+
+  it('refuses two $0 lines of one type with different type costs, and takes the same cost twice (#9301)', async () => {
+    resetMockState()
+    const gift = await freeDraft(2)
+    const split = await refusal(
+      confirmInvoice(gift.id, [
+        { position: 2, offer_value_minor: 100, type_cost_per_kg: '25' },
+        { position: 3, offer_value_minor: 100, type_cost_per_kg: '26' },
+      ]),
+    )
+    expect([split.status, split.problem.positions]).toEqual([422, [2, 3]])
+    const done = await confirmInvoice(gift.id, [
+      { position: 2, offer_value_minor: 100, type_cost_per_kg: '25' },
+      { position: 3, offer_value_minor: 100, type_cost_per_kg: '25.0' },
+    ])
+    expect(done.status).toBe('confirmed')
+    expect((await getType(T.MISTLETOE)).cost_per_kg).toBe('25')
+  })
+
+  it('refuses two $0 lines that propose one new type with different type costs, and takes the same cost twice (#9301)', async () => {
+    resetMockState()
+    const proposing = (code: string) => ({
+      description: 'Free sample',
+      quantity: 1,
+      unit_price: '0',
+      proposed_item: { kind: 'filament', spool_type: { code, rgba: '#FFFFFFFF', label_weight_g: 1000, material_name: 'PLA' } },
+    })
+    const gift = await createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '0',
+      total: '0',
+      lines: [proposing('NEWGIFT'), proposing('newgift')],
+    })
+    const split = await refusal(
+      confirmInvoice(gift.id, [
+        { position: 1, offer_value_minor: 100, type_cost_per_kg: '25' },
+        { position: 2, offer_value_minor: 100, type_cost_per_kg: '26' },
+      ]),
+    )
+    expect([split.status, split.problem.positions]).toEqual([422, [1, 2]])
+    const done = await confirmInvoice(gift.id, [
+      { position: 1, offer_value_minor: 100, type_cost_per_kg: '25' },
+      { position: 2, offer_value_minor: 100, type_cost_per_kg: '25.0' },
+    ])
+    expect(done.status).toBe('confirmed')
+    expect(done.lines[0]!.item_id).toBe(done.lines[1]!.item_id)
+  })
+
+  it('asks an amend for the values of a $0 line it adds, then prices the offer and the type from them (#9301)', async () => {
+    resetMockState()
+    const confirmed = await getInvoice(INVOICE.CONFIRMED_A)
+    const body = {
+      subtotal: confirmed.subtotal,
+      tax: confirmed.tax,
+      shipping: confirmed.shipping,
+      total: confirmed.total,
+      lines: [{ description: 'Free mistletoe', quantity: 1, unit_price: '0', item_id: T.MISTLETOE }],
+    }
+    const position = confirmed.lines.length + 1
+    expect(zeroCostRefusal(await refusal(amendInvoice(INVOICE.CONFIRMED_A, body)))).toEqual({ positions: [position], typeCost: [position] })
+    expect((await getInvoice(INVOICE.CONFIRMED_A)).lines).toHaveLength(confirmed.lines.length)
+    const done = await amendInvoice(INVOICE.CONFIRMED_A, { ...body, zero_cost: [{ position, offer_value_minor: 1250, type_cost_per_kg: '20' }] })
+    const points = await listItemPrices(T.MISTLETOE)
+    expect(points.find((point) => point.invoice_line_id === done.lines[position - 1]!.id)?.price).toBe('12.5')
+    expect((await getType(T.MISTLETOE)).cost_per_kg).toBe('20')
   })
 
   it('confirms a filament line: spools at the cost per kg, a price point, and the spool page shows both', async () => {

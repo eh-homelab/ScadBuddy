@@ -54,6 +54,21 @@ type InvoiceDetail struct {
 	Lines []InvoiceLine `json:"lines"`
 }
 
+// InvoiceConfirm is purchasing_models.py InvoiceConfirm, the confirm's body: the values a
+// person gives for each line that costs 0 (#9301).
+type InvoiceConfirm struct {
+	ZeroCost []ZeroCostValue `json:"zero_cost"`
+}
+
+// ZeroCostValue is purchasing_models.py ZeroCostValue: for the $0 line at Position, what
+// one pack of its offer is worth, in minor units of the invoice's currency (the line's price
+// point), and, for a line of a spool type, the type's cost per kg.
+type ZeroCostValue struct {
+	Position        int      `json:"position"`
+	OfferValueMinor int64    `json:"offer_value_minor"`
+	TypeCostPerKg   *Decimal `json:"type_cost_per_kg"`
+}
+
 // InvoiceConfirmed is the confirm's answer: the invoice, and the ids of the spool types
 // that its lines' proposed items made (the API starts their profile fetches). The ids are
 // empty when the invoice was confirmed before.
@@ -304,8 +319,8 @@ type EntityLines struct {
 
 // InvoiceAmend is the body of InvoiceAmend (spec §6.7 "Amending a confirmed invoice"): the
 // header's full subtotal, tax and shipping, the total (subtotal + tax + shipping when
-// absent), the lines to add, and Respread, which re-allocates every line instead of only
-// the new ones.
+// absent), the lines to add, Respread, which re-allocates every line instead of only the
+// new ones, and the values of each $0 line it adds or changes (InvoiceConfirm's ZeroCost).
 type InvoiceAmend struct {
 	Subtotal Decimal            `json:"subtotal"`
 	Tax      Decimal            `json:"tax"`
@@ -313,6 +328,7 @@ type InvoiceAmend struct {
 	Total    *Decimal           `json:"total"`
 	Lines    []InvoiceLineInput `json:"lines"`
 	Respread bool               `json:"respread"`
+	ZeroCost []ZeroCostValue    `json:"zero_cost"`
 }
 
 // CostChange is a lot, a unit or a spool whose cost a re-spread changed, for "Re-cost past

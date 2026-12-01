@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { newRequestId } from '../../../api/client'
 import type { Spool } from '../../../api/filament'
-import { amendInvoice, type CostChange, type InvoiceDetail, type InvoiceAmended } from '../../../api/purchasing'
+import { amendInvoice, type CostChange, type InvoiceDetail, type InvoiceAmended, zeroCostRefusal } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -13,6 +13,8 @@ import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { inventoryApi, type ItemKind, type Offer } from '../../../pages/inventory/api'
 import { EntityLink } from '../../filament/EntityLink'
 import { bodyOfLines, lineErrors, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
+import { askedLines, useTypeFacts, zeroCostBody, zeroCostHints, type ZeroCostAsked, type ZeroCostText, type ZeroSource } from './zeroCost'
+import { ZeroCostFields } from './ZeroCostFields'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { message } from './priceFormat'
 
@@ -40,7 +42,8 @@ function ChangedRow({ change, exponent, money }: { change: CostChange; exponent:
  * #9006 K3 — amend a confirmed invoice: add lines, re-enter the header's money, and choose
  * "Keep confirmed lines" (the new lines take what the confirmed ones do not hold) or
  * "Re-spread over all lines" (every line's cost is worked out again, and its stock re-costed).
- * The result lists what changed, with "Re-cost past uses" for each lot whose cost moved.
+ * The result lists what changed, with "Re-cost past uses" for each lot whose cost moved. A
+ * 409 `zero_cost_line_needs_value` asks what each $0 line it names is worth (#9301).
  */
 export function AmendDialog({
   invoice,
@@ -73,12 +76,36 @@ export function AmendDialog({
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<InvoiceAmended | null>(null)
   const [recost, setRecost] = useState<'idle' | 'running' | 'done' | string>('idle')
+  // The $0 lines a refused amend named, and the person's values for them (#9301).
+  const [zeroAsked, setZeroAsked] = useState<ZeroCostAsked | null>(null)
+  const [zeroTexts, setZeroTexts] = useState<Record<number, ZeroCostText>>({})
   // The last attempt's body and key: "Try again" with the same body sends the same key.
   const attempt = useRef<{ body: string; key: string } | null>(null)
   // The lots already re-costed: a retry after a failure goes on from the lot that failed.
   const recosted = useRef(new Set<string>())
 
+  // The lines the amend sends, by position: the confirmed ones, then the new rows.
+  const sentLines: ZeroSource[] = [
+    ...invoice.lines,
+    ...rows.map((row, at) => ({
+      position: invoice.lines.length + at + 1,
+      description: row.description,
+      line_total: '0',
+      item_id: row.itemId || null,
+      proposed_item: row.itemId ? null : row.proposedItem,
+      offer_id: row.offerId || null,
+      pack_size: row.packSize.trim() || '1',
+    })),
+  ]
+  const free = zeroAsked ? askedLines(sentLines, [...items], offers, zeroAsked, invoice.minor_exponent) : []
+  const typeFacts = useTypeFacts(free)
+  const zeroHints = zeroCostHints(free, zeroTexts, typeFacts, invoice.minor_exponent)
+  const zeroCost = zeroCostBody(free, zeroTexts, typeFacts, invoice.minor_exponent)
+  /** A change to what the amend sends asks about its $0 lines afresh. */
+  const unask = () => setZeroAsked(null)
+
   async function submit() {
+    if (!zeroCost) return
     const found = lineErrors(rows)
     setErrors(found)
     if (Object.keys(found).length) return setError('Fix the lines first.')
@@ -87,14 +114,16 @@ export function AmendDialog({
     setBusy(true)
     setError(null)
     try {
-      const body = { subtotal: money.subtotal!, tax: money.tax!, shipping: money.shipping!, total: money.total!, lines: bodyOfLines(rows), respread }
+      const body = { subtotal: money.subtotal!, tax: money.tax!, shipping: money.shipping!, total: money.total!, lines: bodyOfLines(rows), respread, ...(zeroCost.length ? { zero_cost: zeroCost } : {}) }
       const text = JSON.stringify(body)
       if (attempt.current?.body !== text) attempt.current = { body: text, key: newRequestId() }
       const amended = await amendInvoice(invoice.id, body, attempt.current.key)
       setResult(amended)
       onAmended(amended)
     } catch (cause) {
-      setError(message(cause, 'The invoice was not amended. Try again.'))
+      const asked = zeroCostRefusal(cause)
+      if (asked) setZeroAsked(asked)
+      setError(asked ? 'Some lines cost nothing: say what each is worth below.' : message(cause, 'The invoice was not amended. Try again.'))
     } finally {
       setBusy(false)
     }
@@ -166,7 +195,11 @@ export function AmendDialog({
                   <Label htmlFor={`${id}-${field}`} className="capitalize">
                     {field}
                   </Label>
-                  <Input id={`${id}-${field}`} inputMode="decimal" value={header[field]} onChange={(e) => setHeader({ ...header, [field]: e.target.value })} />
+                  <Input id={`${id}-${field}`} inputMode="decimal" value={header[field]} onChange={(e) => {
+                      unask()
+                      setHeader({ ...header, [field]: e.target.value })
+                    }}
+                  />
                 </div>
               ))}
             </div>
@@ -183,11 +216,15 @@ export function AmendDialog({
               money={money}
               onChange={(next) => {
                 latestRows.current = next
+                unask()
                 setRows(next)
               }}
               onCommit={() => setErrors(lineErrors(latestRows.current))}
             />
-            <RadioGroup value={respread ? 'respread' : 'keep'} onValueChange={(value) => setRespread(value === 'respread')} aria-label="How the cost is spread">
+            <RadioGroup value={respread ? 'respread' : 'keep'} onValueChange={(value) => {
+                unask()
+                setRespread(value === 'respread')
+              }} aria-label="How the cost is spread">
               <div className="flex items-start gap-2">
                 <RadioGroupItem value="keep" id={`${id}-keep`} />
                 <Label htmlFor={`${id}-keep`} className="flex flex-col items-start gap-0.5 font-normal">
@@ -203,6 +240,7 @@ export function AmendDialog({
                 </Label>
               </div>
             </RadioGroup>
+            {free.length > 0 && <ZeroCostFields lines={free} texts={zeroTexts} facts={typeFacts} hints={zeroHints} currency={invoice.currency} disabled={busy} onChange={setZeroTexts} />}
             {error && (
               <p role="alert" className="text-warn">
                 {error}
@@ -220,7 +258,7 @@ export function AmendDialog({
               <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
                 Cancel
               </Button>
-              <Button type="button" disabled={busy} onClick={() => void submit()}>
+              <Button type="button" disabled={busy || zeroCost === null} onClick={() => void submit()}>
                 Amend invoice
               </Button>
             </>
