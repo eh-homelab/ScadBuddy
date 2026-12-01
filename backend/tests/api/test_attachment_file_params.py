@@ -50,7 +50,7 @@ def test_a_render_takes_an_attachment_id_as_an_asset_id(client: TestClient) -> N
     # the same bytes answers.
     asset = _upload(client, HEART_SVG)
     assert job["params"] == {"width": 10, "label": asset["id"]}
-    assert job["state"] == "done", job
+    assert job["status"] == "done", job
 
 
 def test_an_unknown_attachment_id_is_refused_as_an_unknown_upload(client: TestClient) -> None:
