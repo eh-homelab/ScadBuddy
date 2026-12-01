@@ -1,7 +1,7 @@
 package rotator
 
 // A machine's login capture (#9063): while core's setting fleet_capture_logins is on (read at
-// start), a config dir whose Claude login is not in the pool (409 not-held) sends that login to
+// start and at each rescan, rescan.go), a config dir whose Claude login is not in the pool (409 not-held) sends that login to
 // core's POST …/machines/{machine_id}/logins. Core stores it as a fleet claude_login bound to
 // this machine, and fleetd then adopts it by hash. fleetd reads the dir's .credentials.json and
 // .claude.json and writes neither. It never logs the login.

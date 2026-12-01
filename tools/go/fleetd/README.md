@@ -402,7 +402,30 @@ fleetd writes neither file. Core's 409 `capture-off` (the setting went off
 since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
 404 (a core with no such route) stops captures for the run, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
-turned on, restart fleetd.
+turned on, ask the machine for a rescan (below), or restart fleetd.
+
+**Rescan** (#9297). A person asks one machine to look at its logins again with "Check logins"
+on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; core's README,
+"Area `fleet-logins`"). fleetd reads the machine's request every `--interval` (`GET
+…/machines/{machine_id}/rescan`, a read that writes nothing). For a pending request it:
+
+1. Reads core's settings again (`GET …/settings`) and takes `capture_logins` from that read.
+   A failed read leaves the request pending, and fleetd tries it again at the next interval.
+2. Forgets, for each config dir, what the run learned about its login: that its login was
+   sent to the capture route, that core refused fleetd's token on it, core's `capture-off` or
+   `capture-cap` for the run, the wait after a 409 `not-held` or a no-lease answer (only for
+   a dir that holds nothing), and the logs it writes once a run. A dir that holds a lease or
+   a shared use writes its login back at the next step, so a `/login` to another account is
+   seen at once (409 `another-account`). It keeps every lease, shared use, pending release and
+   rotation as they are, and so keeps the locks and leases as above.
+3. Steps the rotator at once: a dir with no holding asks core to adopt its login, and captures
+   it while `capture_logins` is on.
+4. Tells core it ran the request (`POST …/machines/{machine_id}/rescan {seq}`). Core takes
+   each `seq` once. When that call fails, fleetd sends it again at the next interval and does
+   not run the rescan again.
+
+A request made while one is pending joins it. A core with no such route answers 404, which
+fleetd logs once and asks again at each interval.
 
 **A login that names no account** (#9293). An older Claude Code writes a login with no
 `claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose

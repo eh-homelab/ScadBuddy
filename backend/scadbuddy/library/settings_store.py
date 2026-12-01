@@ -553,13 +553,18 @@ class StoredSettings(BambuddyIds):
     #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
     #: bound to its machine. Off by default. Stored only: core reads the row on every capture
     #: (`tools/go/core/internal/secrets/fleet_logins.go` `capture`, 409 `capture-off` while
-    #: off), and fleetd reads it at start.
+    #: off), and fleetd reads it at start and at each rescan (#9297).
     fleet_capture_logins: bool = False
     #: #8450: whether every person may forget any fleet machine. Off by default: only the
     #: person whose token registered a machine forgets it. Stored only: core reads the row on
     #: every forget (`tools/go/core/internal/secrets/fleet_forget.go` `forgetMachine`, 403
     #: `forget-not-allowed` while off).
     fleet_forget_any_machine: bool = False
+    #: #9297: whether every person may ask any fleet machine for a rescan of its logins. Off by
+    #: default: only the person whose token registered a machine asks it. Stored only: core
+    #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
+    #: `rescan-not-allowed` while off).
+    fleet_rescan_any_machine: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -943,6 +948,8 @@ class SettingsPatch(BaseModel):
     fleet_capture_logins: bool | None = None
     #: #8450: whether every person may forget any fleet machine; ``null`` puts back the default.
     fleet_forget_any_machine: bool | None = None
+    #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
+    fleet_rescan_any_machine: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
