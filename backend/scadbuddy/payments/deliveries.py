@@ -180,24 +180,27 @@ _XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
 def _masked_xml(text: str) -> str:
     """`text` with all that a secret-named XML element holds (text, CDATA, child elements)
     masked. An element of that name inside it counts toward its own end tag. One left open
-    masks the rest of the text."""
-    at = 0
-    while (tag := _XML_TAG.search(text, at)) is not None:
-        at = tag.end()
+    masks the rest of the text. One pass: each tag is read once."""
+    parts: list[str] = []
+    copied = 0
+    tags = _XML_TAG.finditer(text)
+    for tag in tags:
         if tag[1] or tag[3] or not SECRET_NAME.search(tag[2]):
             continue
+        parts.append(text[copied : tag.end()])
+        parts.append(MASK)
         depth = 1
-        for inner in _XML_TAG.finditer(text, tag.end()):
+        for inner in tags:
             if inner[2] != tag[2] or inner[3]:
                 continue
             depth += -1 if inner[1] else 1
             if depth == 0:
-                text = text[: tag.end()] + MASK + text[inner.start() :]
+                copied = inner.start()
                 break
         else:
-            return text[: tag.end()] + MASK
-        at = tag.end() + len(MASK)
-    return text
+            return "".join(parts)
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def masked_text(text: str) -> str:
