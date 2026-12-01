@@ -239,8 +239,9 @@ continue of every live session, one machine's or one session, from `rotator`; #8
 then ends those still open (MCP `subscriptions/listen` streams) and stops within 10 s. Apart from the
 webhook's signature check, the server has no auth of its own. Anything on the LAN may call it, directly or through ScadBuddy's `/mcp`
 (the owner's decision of 2026-11-26): its NetworkPolicy admits ScadBuddy's pods and the LAN's Gateway. The
-internet reaches only `/github/webhook`, through the SSO host's one public Exact route
-(eh-homelab/clusters#4432). `/api/sessions`, `/api/rotations` and `/api/continue` have `/mcp`'s auth, so they show only what is
+internet reaches it directly only at `/github/webhook`, through the SSO host's one public Exact route
+(eh-homelab/clusters#4432); with core's `SCADBUDDY_CORE_FLEET_URL` set, a signed-in person also
+reaches `/api/sessions`, `/api/rotations` and `/api/continue` through core ("Deploying"). `/api/sessions`, `/api/rotations` and `/api/continue` have `/mcp`'s auth, so they show only what is
 safe on the LAN. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
 `/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
@@ -310,6 +311,10 @@ build that published a fleet image, and keeps it otherwise. Before a deploy, the
   rewritten to the server's `/mcp`, so anything on the LAN can call it (the owner's decision of 2026-11-26).
   The hostname's DNS record is DNS-only, so `/mcp` is never on the internet.
   `/api/sessions`, `/api/rotations` and `/api/continue` have no route on that hostname yet (#8693).
+  On any other host, core forwards the Fleet page's `/fleet/api/sessions`, `/fleet/api/rotations`
+  and `/fleet/api/continue` here for a person signed in themselves when its
+  `SCADBUDDY_CORE_FLEET_URL` names this server (core's README); the NetworkPolicy already admits
+  ScadBuddy's pods.
 - A NetworkPolicy that admits, on 8080, ScadBuddy's pods and that Gateway's proxy pods (apart
   from the webhook's signature check, the server has no auth of its own), and lets the pod reach only DNS and core (and
   api.github.com once the secret writer is on). The SSO host's Pomerium proxy reaches it

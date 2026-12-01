@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -243,7 +244,13 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		slog.Warn("SCADBUDDY_SERVICE_BOOTSTRAP_DIR is unset: core refuses, and revokes, every " +
 			"fleet-rotator credential that names a machine")
 	}
-	router, err := newRouter(pool, upstream, keys, areas, env("SCADBUDDY_AUTH_MODE"), callers, tel.Meter(), lookupEnv, tel, options...)
+	fleetRoutes, err := fleetProxy(env(fleetProxyVariable), tel)
+	if err != nil {
+		return err
+	}
+	// The CRUD port serves no page, so only the main router forwards the Fleet page's routes.
+	router, err := newRouter(pool, upstream, keys, areas, env("SCADBUDDY_AUTH_MODE"), callers, tel.Meter(), lookupEnv, tel,
+		append(slices.Clip(options), withFleetProxy(fleetRoutes))...)
 	if err != nil {
 		return err
 	}
@@ -609,12 +616,13 @@ type streams struct {
 	used bool
 }
 
-// routerOptions are newRouter's optional parts: the event stream's areas' hub, and the
+// routerOptions are newRouter's optional parts: the event stream's areas' hub, the
 // Temporal that the filament presets' writes and an unknown tray's resolve start on (none:
-// they answer 503).
+// they answer 503), and the Fleet page's forwarded routes (fleet_proxy.go).
 type routerOptions struct {
 	stream      *streams
 	libraryRuns libraryrun.Starter
+	fleetProxy  []auth.Public
 }
 
 type routerOption func(*routerOptions)
@@ -623,6 +631,10 @@ func withStreams(s *streams) routerOption { return func(o *routerOptions) { o.st
 
 func withLibraryRuns(s libraryrun.Starter) routerOption {
 	return func(o *routerOptions) { o.libraryRuns = s }
+}
+
+func withFleetProxy(routes []auth.Public) routerOption {
+	return func(o *routerOptions) { o.fleetProxy = routes }
 }
 
 // newRouter answers the named areas: <area> for all its routes here, <area>:read for its GETs.
@@ -892,6 +904,10 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.Add(callerOf[name], routes...)
 			mountPublic(name)
 		}
+	}
+	for _, p := range opts.fleetProxy {
+		public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+		served = true
 	}
 	var handler http.Handler = router
 	if served {

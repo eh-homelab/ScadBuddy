@@ -3,14 +3,18 @@
  * `NewSessionsHandler` and `rotations.go` `NewRotationsHandler`) and its continue
  * (`continue.go` `NewContinueHandler`). The fleet server is not
  * the API, so `schema.d.ts` has no types for them: the types below follow its JSON. The
- * browser reaches them on its own origin under `/fleet/api/`, which only the LAN host
- * routes to the fleet server (eh-homelab/clusters#4657). On any other host the path is
+ * browser reaches them on its own origin under `/fleet/api/`. The LAN host routes that path
+ * to the fleet server (eh-homelab/clusters#4657); any other host serves it only when core has
+ * `SCADBUDDY_CORE_FLEET_URL` set (`tools/go/core/fleet_proxy.go`), which forwards it for a
+ * person signed in themselves. Elsewhere the path is
  * absent: a 404 that is not JSON, the page's own HTML, or a redirect to a sign-in page.
  * That is {@link FleetAbsentError}, not a failure. A JSON 404 is the fleet server's own.
  *
  * Every text in these answers (paths, branches, names) is reported by each machine's
  * service: render it as text, never as HTML.
  */
+
+import { REQUEST_HEADER } from '../lib/requestHeader'
 
 /** The most sessions or rotations one read gives (`MaxSessionsPage`, `MaxRotationsPage`). */
 export const FLEET_MAX_PAGE = 200
@@ -148,7 +152,7 @@ const field = (body: unknown, name: string): string | undefined =>
 async function readFleet<T>(path: string, signal?: AbortSignal): Promise<T> {
   // `manual`: a front door that sends the browser to a sign-in page answers a redirect,
   // which is the path being absent here, not a page to follow.
-  const response = await fetch(`/fleet/api/${path}`, { headers: { Accept: 'application/json' }, redirect: 'manual', signal })
+  const response = await fetch(`/fleet/api/${path}`, { headers: { Accept: 'application/json', [REQUEST_HEADER]: '1' }, redirect: 'manual', signal })
   // The fleet server's own 404 is JSON (an `after` that names no rotation): a failure with its detail.
   if (response.type === 'opaqueredirect' || ((response.ok || response.status === 404) && !isJson(response))) throw new FleetAbsentError()
   if (!isJson(response)) throw new FleetReadError(response.status, `HTTP ${response.status}`)
@@ -189,7 +193,7 @@ export interface ContinueTold {
 export async function continueFleet(target: ContinueTarget, signal?: AbortSignal): Promise<ContinueTold[]> {
   const response = await fetch('/fleet/api/continue', {
     method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json', [REQUEST_HEADER]: '1' },
     body: JSON.stringify(target),
     redirect: 'manual',
     signal,
