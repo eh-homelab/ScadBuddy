@@ -74,8 +74,8 @@ LOCK: Final = "scadbuddy:filament:presets"
 #: The binding tables, each with the column of its owner.
 BINDINGS: Final = ("filament_spool_type_presets", "filament_spool_presets")
 #: How many preset documents `FilamentPresetStore.documents` reads from the blob store at
-#: once. Each cold read pays its own round trips (the index row, the object, the download
-#: cache's fill), so the native catalogue's first build (`slicing/catalogue.py`
+#: once. Each cold read pays its own round trips (the index row, then the object), so
+#: the native catalogue's first build (`slicing/catalogue.py`
 #: `_own_choices`) asks for every preset at once.
 DOCUMENT_READS: Final = 8
 
