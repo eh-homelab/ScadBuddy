@@ -39,6 +39,10 @@ type File struct {
 	Size       int64
 	ModTime    time.Time
 	Ino        uint64
+	// Sessions is set for a paste only: each session with a row that used it, in the
+	// history's order. SessionID is the first of them; the uploader sends the paste under
+	// the one core holds it under, if core holds it.
+	Sessions []string
 }
 
 // Result is a scan: the registry's rows and the files of their sessions.
@@ -195,13 +199,19 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		}
 	}
 	for _, dir := range s.o.ConfigDirs {
-		// A paste several sessions used goes up once, under the first of them that has a row.
+		// A paste several sessions used is listed once, under the first of them that has a row,
+		// with each of them that has a row in Sessions.
 		for hash, ids := range s.pastes(dir) {
-			i := slices.IndexFunc(ids, func(id string) bool { _, ok := rows[id]; return ok })
-			if i < 0 {
+			var with []string
+			for _, id := range ids {
+				if _, ok := rows[id]; ok {
+					with = append(with, id)
+				}
+			}
+			if len(with) == 0 {
 				continue
 			}
-			id, r := ids[i], rows[ids[i]]
+			id, r := with[0], rows[with[0]]
 			path := filepath.Join(dir, "paste-cache", hash+".txt")
 			st, err := os.Lstat(path)
 			if err != nil || !st.Mode().IsRegular() {
@@ -212,7 +222,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 				continue
 			}
 			files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: r.Live,
-				MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+				MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st)), Sessions: with})
 		}
 	}
 	out := Result{Files: files}

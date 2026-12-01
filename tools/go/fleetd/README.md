@@ -133,9 +133,9 @@ fleetd version
    for at most a minute a pass, checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
    is charged only for bytes that are PUT, after core began the upload, and the ended ones'
-   commits are capped at `--backfill-commits`. The backfill gives way to core (#9108): after
+   commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
    an answer of core's that took 500 ms or more, the next backfill write waits four times that
-   answer's time; after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   answer's time (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
    long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
    is longer (up to 10 minutes), and that write is not tried again in place. A wait that
    ends past the pass's minute of backfill ends the backfill for that pass. A live file's
@@ -212,7 +212,7 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `transcript.jsonl` | `<config dir>/projects/<slug>/<session>.jsonl` |
 | `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
 | `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
-| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once, under the first of them the history names that fleetd has a row of |
+| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once: under the one of them core already holds it under, else under the first of them the history names that fleetd has a row of |
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and

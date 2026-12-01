@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,8 +76,16 @@ func TestAPasteSeveralSessionsUsedIsListedOnce(t *testing.T) {
 		t.Fatalf("first scan: %v", got)
 	}
 	write(t, filepath.Join(cfg, "history.jsonl"), entry(sessionNext)+entry(sessionEnded)+entry(sessionLive))
-	if got := pastes(s.Scan(context.Background())); got != "cccccccc:paste-cache/6819649f3304dcea.txt" {
-		t.Fatalf("after a later session used it: %v", got)
+	got := s.Scan(context.Background())
+	if p := pastes(got); p != "cccccccc:paste-cache/6819649f3304dcea.txt" {
+		t.Fatalf("after a later session used it: %v", p)
+	}
+	// Each session with a row that used it is named, so the uploader keeps the paste under
+	// the one core holds it under.
+	for _, f := range got.Files {
+		if strings.Contains(f.Path, "paste-cache") && !slices.Equal(f.Sessions, []string{sessionEnded, sessionLive}) {
+			t.Fatalf("the paste's sessions are %v", f.Sessions)
+		}
 	}
 }
 

@@ -994,3 +994,34 @@ func TestAFileSwappedForASymlinkIsNotSent(t *testing.T) {
 		t.Fatalf("sent %v, %d puts", core.states, core.puts)
 	}
 }
+
+// A paste core holds under one of the sessions that used it stays there: it is not sent
+// again under the first of them (#9236).
+func TestAPasteStaysUnderTheSessionCoreHoldsItUnder(t *testing.T) {
+	core := newCore()
+	dir := t.TempDir()
+	p := file(t, dir, "paste-cache/6819649f3304dcea.txt", "pasted", false, time.Hour)
+	held := core.state(p.Path, "file")
+	digest := sum([]byte("pasted"))
+	held.SessionID, held.FileSHA256, held.UploadedBytes = sessionB, &digest, p.Size
+	p.Sessions = []string{session, sessionB}
+	u := newUploader(core)
+	if err := u.Pass(context.Background(), []discover.File{p}); err != nil {
+		t.Fatal(err)
+	}
+	if core.begins != 0 {
+		t.Fatalf("a paste core holds was sent again: %v", core.begun)
+	}
+	if _, ok := u.done[key(sessionB, p.Path)]; !ok {
+		t.Fatalf("the paste is not done under the session core holds it under: %v", u.done)
+	}
+	// Core holds it under none of them: it goes up under the first.
+	core = newCore()
+	u = newUploader(core)
+	if err := u.Pass(context.Background(), []discover.File{p}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := u.done[key(session, p.Path)]; !ok || core.begins != 1 {
+		t.Fatalf("begins %d, done %v", core.begins, u.done)
+	}
+}
