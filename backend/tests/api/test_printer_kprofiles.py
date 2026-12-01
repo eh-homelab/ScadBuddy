@@ -151,6 +151,16 @@ def test_the_list_says_how_many_extruders_the_printer_has(
     assert client.get(base(two.id)).json()["extruders"] == 2
 
 
+def test_a_list_the_printer_found_nothing_for_is_empty(
+    client: TestClient, scripted: Scripted, pid: str
+) -> None:
+    """An H2C with no saved profile answers ``result: fail``, "Cann't find." (2026-12-01)."""
+    scripted.refuse("extrusion_cali_get", "Cann't find.")
+    response = client.get(base(pid), params={"nozzle_diameter": "0.4"})
+    assert response.status_code == 200, response.text
+    assert response.json()["profiles"] == []
+
+
 def test_a_list_with_no_answer_is_502(client: TestClient, scripted: Scripted, pid: str) -> None:
     scripted.silent("extrusion_cali_get")
     response = client.get(base(pid))
