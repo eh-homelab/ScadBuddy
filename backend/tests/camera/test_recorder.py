@@ -24,6 +24,7 @@ from scadbuddy.camera.recorder import (
     LEADER,
     STALL_SECONDS,
     STALLED_LEAD_TICKS,
+    TICK_SECONDS,
     Recorder,
     serve_hooks,
 )
@@ -696,30 +697,48 @@ async def test_renew_failure_past_the_lease_drops_leadership(
 async def test_renewal_cadence_holds_while_a_put_is_slow(
     tmp_path: Path, api: FakeCamera, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    every = 0.05
-    rig = Rig(tmp_path, api, tick_seconds=every, real_clock=True)
+    # The fake clock drives each tick: the result does not depend on runner speed.
+    rig = Rig(tmp_path, api)
+    entered = asyncio.Event()
     slow = asyncio.Event()
 
     async def put(seg: LocalSegment) -> str:
+        entered.set()
         await slow.wait()
         return object_key("rec", seg.printer_id, seg.started_at)
 
     monkeypatch.setattr(rig.recorder._uploader, "put", put)
+    # Only the release of `slow` ends the put, never the put timeout on the real clock.
+    monkeypatch.setattr(rig.recorder, "_put_timeout", 3600.0)
+    await rig.recorder.reconcile_all()
+    await rig.recorder.tick(P1)
+    assert api.leases[P1][0] == "rec-a"
+    await rig.segment(0)
+    # The upload pass holds the feed's lock while its put hangs.
+    upload = asyncio.create_task(rig.recorder.upload(P1))
     try:
-        await rig.recorder.reconcile_all()
-        await until(lambda: P1 in api.leases)
-        await rig.segment(0)
+        async with asyncio.timeout(10):
+            await entered.wait()
         renewals = api.events.count
         before = renewals("lease renew rec-a")
-        started = time.monotonic()
-        await asyncio.sleep(every * 10)
-        elapsed = time.monotonic() - started
-        made = renewals("lease renew rec-a") - before
-        # The put is still hanging; the renewals keep their rate.
+        # More ticks than one lease period holds: without each renewal the lease runs out.
+        ticks = int(3 * LEASE.total_seconds() / TICK_SECONDS)
+        for n in range(1, ticks + 1):
+            rig.clock.now += TICK_SECONDS
+            api.now += timedelta(seconds=TICK_SECONDS)
+            # A renewal that waits for the hanging put never ends: the bound only names
+            # that failure.
+            async with asyncio.timeout(10):
+                await rig.recorder.renew(P1)
+            assert renewals("lease renew rec-a") - before == n
+            assert api.leases[P1] == ("rec-a", api.now + LEASE)
+            assert LEADER.labels(P1, "rec-a")._value.get() == 1
+        # The put still hangs.
+        assert not upload.done()
         assert not slow.is_set()
-        assert made >= int(elapsed / every) - 2
     finally:
         slow.set()
+        await upload
         await rig.recorder.shutdown()
         await rig.recorder.aclose()
 
