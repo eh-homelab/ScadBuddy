@@ -31,6 +31,11 @@ const ProfileURL = "https://api.anthropic.com/api/oauth/profile"
 const (
 	// profileTimeout bounds one call to the profile endpoint.
 	profileTimeout = 5 * time.Second
+	// lockedProfileTimeout bounds the profile call inside a rotation's locks. A rotation asks
+	// before it takes a lease, and the answer is kept for the token, so inside the locks fleetd
+	// calls the endpoint only when Claude Code refreshed the login in between. This bound plus
+	// WriteBackTimeout stays under the 15 s stale time of Claude Code's .storage-write.lock.
+	lockedProfileTimeout = 3 * time.Second
 	// profileMax bounds the answer fleetd reads.
 	profileMax = 1 << 20
 	// ProfileRetry is the wait before fleetd asks again for an access token whose call failed
@@ -169,8 +174,7 @@ func (r *Rotator) withAccount(ctx context.Context, login json.RawMessage) (json.
 	if r.o.Profiles == nil {
 		return nil, Profile{}, errNoProfiles
 	}
-	sum := sha256.Sum256([]byte(access))
-	key := hex.EncodeToString(sum[:])
+	key := tokenSHA(access)
 	memo, ok := r.profiles[key]
 	if !ok || (memo.err != nil && !memo.retryAt.IsZero() && !r.now().Before(memo.retryAt)) {
 		p, err := r.o.Profiles.Profile(ctx, access)
@@ -199,4 +203,21 @@ func (r *Rotator) withAccount(ctx context.Context, login json.RawMessage) (json.
 		return nil, Profile{}, err
 	}
 	return out, p, nil
+}
+
+// tokenSHA is the hex SHA-256 of an access token.
+func tokenSHA(access string) string {
+	sum := sha256.Sum256([]byte(access))
+	return hex.EncodeToString(sum[:])
+}
+
+// accessSHA is the hex SHA-256 of the login's access token, or "" when it has none.
+func accessSHA(login json.RawMessage) string {
+	var l struct {
+		AccessToken string `json:"accessToken"`
+	}
+	if json.Unmarshal(login, &l) != nil || l.AccessToken == "" {
+		return ""
+	}
+	return tokenSHA(l.AccessToken)
 }

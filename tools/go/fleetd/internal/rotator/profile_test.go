@@ -161,6 +161,60 @@ func TestARefusedAccessTokenIsNotCapturedUntilARefresh(t *testing.T) {
 	}
 }
 
+// Each access token's final failure is logged once: a second token that also fails for good
+// (Claude Code refreshed the login) is logged too.
+func TestEachAccessTokensFinalProfileFailureIsLogged(t *testing.T) {
+	e := newEnv(t, false)
+	p := e.anonDir()
+	r := e.rotator()
+	p.errs["anon-access-tok"] = []error{&ProfileError{Status: 401}}
+	r.Step(context.Background(), e.rows())
+	// anon-access-tok3 has no answer, so the fake refuses it with a 401.
+	e.setLogin(strings.Replace(anonLogin, "anon-access-tok", "anon-access-tok3", 1))
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	if p.calls["anon-access-tok"] != 1 || p.calls["anon-access-tok3"] != 1 {
+		t.Errorf("profile calls %v", p.calls)
+	}
+	if n := strings.Count(e.logs.String(), "names no account, and Anthropic's OAuth profile endpoint"); n != 2 {
+		t.Fatalf("logged %d times:\n%s", n, e.logs.String())
+	}
+}
+
+// A rotation whose live login names no account, and whose token's account fleetd cannot learn,
+// takes no lease: the write-back inside the locks could not be sent.
+func TestARotationTakesNoLeaseWhenTheLiveLoginsAccountIsUnknown(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	p := e.anonDir()
+	p.errs["anon-access-tok"] = []error{&ProfileError{Status: 401}}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.clock.add(RotateEvery)
+	r.Step(context.Background(), e.rows())
+	for _, c := range e.core.bodies("POST /leases") {
+		if c.body["replacing"] != nil {
+			t.Fatalf("a lease was taken: %v (calls %v)", c.body, e.core.keys())
+		}
+	}
+	if n := len(e.core.bodies("DELETE /leases/new")); n != 0 {
+		t.Fatalf("calls %v", e.core.keys())
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" {
+		t.Fatalf("state %+v", st.Lease)
+	}
+	if e.login() != anonLogin {
+		t.Fatalf("file %s", e.login())
+	}
+	if p.calls["anon-access-tok"] != 1 {
+		t.Errorf("profile calls %v", p.calls)
+	}
+}
+
 // A transient failure (no answer, a 5xx) is asked again after ProfileRetry, at the next due
 // adoption, and then captured.
 func TestATransientProfileFailureIsAskedAgain(t *testing.T) {

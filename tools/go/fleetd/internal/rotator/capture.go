@@ -123,15 +123,16 @@ func captureName(display, email, sub, host string) string {
 }
 
 // noAccount logs that fleetd did not learn the account of the dir's login, which names none,
-// before what (capturing, or writing it back). A transient failure is logged each time, as
-// failed does. A final one (the profile endpoint refused the access token, or no client of it)
-// is logged once a run: fleetd asks again when Claude Code refreshes the login.
-func (r *Rotator) noAccount(d *dir, what string, err error) {
+// before what (capturing, writing it back, or rotating). A transient failure is logged each
+// time, as failed does. A final one (the profile endpoint refused the access token, or no client
+// of it) is logged once for each access token: Claude Code's next refresh brings a new token,
+// which fleetd asks about, and its final failure is logged too.
+func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err error) {
 	if profileTransient(err) {
 		r.failed(d, "learning the account of the config dir's login (it names none) before "+what+" it", err)
 		return
 	}
-	d.once("no-account-"+what, func() {
+	d.once("no-account-"+what+"-"+accessSHA(login), func() {
 		slog.Warn("fleetd: the config dir's Claude login names no account, and Anthropic's OAuth profile endpoint did not name its access token's account; fleetd tries again with the next access token Claude Code refreshes",
 			"config_dir", d.path, "while", what, "err", err)
 	})
@@ -151,11 +152,12 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		return false
 	}
 	// A login that names no account gets the account its access token is of (profile.go).
-	login, learned, err := r.withAccount(ctx, login)
+	sent, learned, err := r.withAccount(ctx, login)
 	if err != nil {
-		r.noAccount(d, "capturing", err)
+		r.noAccount(d, "capturing", login, err)
 		return false
 	}
+	login = sent
 	var own loginAccount
 	_ = json.Unmarshal(login, &own)
 	acct := readOAuthAccount(d.homeJSON)

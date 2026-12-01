@@ -262,8 +262,10 @@ once. An empty file is not uploaded.
   `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation"). To
   adopt a dir's login, fleetd sends only the SHA-256 of its refresh token, never the token.
   With capture on (#9063), a dir's login that is not in the pool is read the same way and sent
-  once to core's capture route, with the dir's `.claude.json` `oauthAccount` `displayName`
-  and `emailAddress` for its name (see "Login rotation", "Capture").
+  once to core's capture route. Its name is the profile endpoint's `display_name` or `email`
+  when fleetd learned the login's account there (next item). Otherwise its name is the dir's
+  `.claude.json` `oauthAccount` `displayName` or `emailAddress`, only when that file names the
+  login's own account (see "Login rotation", "Capture").
 - **The account of a login that names none (#9293):** when a login fleetd sends to core has no
   `claudeAiOauth.accountUuid`, fleetd sends its access token to Anthropic's OAuth profile
   endpoint and reads the account's `uuid`, `email` and `display_name` and the organization's
@@ -419,7 +421,11 @@ each access token, so fleetd asks once per token. A transient failure (no answer
 token, or an answer with no account uuid) is not asked again for that token, and is logged
 once: Claude Code's next refresh brings a new token, which fleetd asks about. Until fleetd
 knows the account, it sends no capture and no write-back of that login: a write-back is tried
-again at the next step, and a rotation keeps the old login. The dir's `.credentials.json` is not
+again at the next step, and a rotation keeps the old login. A rotation asks before it takes a
+lease (with `profileTimeout`), so a rotation that cannot write the live login back takes no
+lease. Inside the locks the kept answer is used; only a token that Claude Code refreshed in
+between is asked again, bounded by `lockedProfileTimeout`, which with the write-back's own 10 s
+stays under the 15 s stale time of `.storage-write.lock`. The dir's `.credentials.json` is not
 changed.
 
 **On a rate limit** of the dir's current login (spec §6.6, in the order of #8016):
