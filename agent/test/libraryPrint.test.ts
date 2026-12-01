@@ -186,6 +186,7 @@ describe('the library routes', () => {
       part_settings: null,
       force_colour_match: null,
       process_overrides: null,
+      filament_settings: null,
     })
   })
 
@@ -210,6 +211,7 @@ describe('the library routes', () => {
       part_settings: null,
       force_colour_match: null,
       process_overrides: null,
+      filament_settings: null,
     })
     // And the listing says so, rather than sending the user to Settings.
     const listing = tool('get_remembered_choices').description

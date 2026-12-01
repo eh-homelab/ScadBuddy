@@ -76,6 +76,7 @@ from scadbuddy.bambuddy.print_links import (
     PrintImport,
     PrintLinkStore,
 )
+from scadbuddy.bambuddy.print_run import PrintRunResult
 from scadbuddy.bambuddy.print_source import is_sliced, printable
 from scadbuddy.bambuddy.runs import LanPending, PrintRun, PrintRunStore
 from scadbuddy.bambuddy.subject import PrintSubject
@@ -511,6 +512,10 @@ class PrintDetail(PrintSummary):
     #: ``process_overrides``; the template's ``print_settings`` apply again on their own.
     #: None as ``part_settings`` is.
     process_overrides: dict[str, ProcessValue] | None = None
+    #: The filament settings per slot that run's request set (#9179,
+    #: ``PrintRunResult.filament_settings``), which a reprint sends again as
+    #: ``filament_settings``. None as ``part_settings`` is.
+    filament_settings: dict[int, dict[str, ProcessValue]] | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))
@@ -531,9 +536,10 @@ async def _part_settings(
     links: PrintLinkStore,
     runs: PrintRunStore,
     link: LinkedPrint,
-) -> tuple[ArchiveDetail | None, PartSettingsMap | None, dict[str, ProcessValue] | None]:
-    """The archive, and ``link``'s print's settings per slot (#5627) and process
-    settings (#2998): the run that queued or started it recorded them in its result. A
+) -> tuple[ArchiveDetail | None, PrintRunResult | None]:
+    """The archive, and the result of the run that queued or started ``link``'s print,
+    which records its settings per slot (#5627), process settings (#2998) and filament
+    settings (#9179): the run that queued or started it recorded them in its result. A
     print on Bambuddy's queue names that run through its queue item's send. A LAN print
     names it through the start it became (#5661): a recorded start, else the archive's
     file name (`_run_by_file`). The send
@@ -557,10 +563,7 @@ async def _part_settings(
         if isinstance(named, _ByFile)
         else named
     )
-    result = run.result if run is not None else None
-    if result is None:
-        return archive, None, None
-    return archive, result.part_settings, result.process_overrides
+    return archive, run.result if run is not None else None
 
 
 async def _guarded[T](read: Awaitable[T], link: LinkedPrint) -> T | None:
@@ -1411,8 +1414,9 @@ def _outcome(
         "parameters; none for a library file's print), every file (ScadBuddy's 3MF and "
         "preview mesh, the sliced file and slicer project Bambuddy kept), its photos, "
         "timelapse and plate image, its outcome and runs, and the slicer settings per "
-        "filament slot (`part_settings`) and the process settings (`process_overrides`) the "
-        "ScadBuddy run that queued or started it set. "
+        "filament slot (`part_settings`), the process settings (`process_overrides`) and "
+        "the filament settings per slot (`filament_settings`) the ScadBuddy run that "
+        "queued or started it set. "
         "`printer_media=1` also lists what the printer holds for it, which asks the printer."
     ),
 )
@@ -1445,9 +1449,7 @@ async def get_print(
     imported = await links.import_of(archive_id) if link.matched_by == "import" else None
 
     async with client_for(store.load()) as client:
-        archive, part_settings, process_overrides = await _part_settings(
-            cache, client, links, print_runs.store, link
-        )
+        archive, result = await _part_settings(cache, client, links, print_runs.store, link)
         diff = await defaults.diff(output) if output is not None else None
         native = await library.serving_native()
         file = await _LibraryFiles(cache, client, native).file(link.library_file_id)
@@ -1496,8 +1498,9 @@ async def get_print(
         printer_media=on_printer,
         slicing=_slicing(archive) if archive is not None else None,
         record=_record(archive) if archive is not None else None,
-        part_settings=part_settings,
-        process_overrides=process_overrides,
+        part_settings=result.part_settings if result is not None else None,
+        process_overrides=result.process_overrides if result is not None else None,
+        filament_settings=result.filament_settings if result is not None else None,
         imported=imported,
         links=PrintLinks(
             bambuddy_url=bambuddy_url,

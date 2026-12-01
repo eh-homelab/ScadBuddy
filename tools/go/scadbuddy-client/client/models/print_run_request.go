@@ -23,6 +23,8 @@ type PrintRunRequest struct {
 	filament_plan FilamentPlanable
 	// The filament_profiles property
 	filament_profiles []string
+	// Any Bambu Studio filament settings for this print, by filament slot id, as {"<slot_id>": {key: value}}: every key is accepted, and the slicer judges it. Written into that slot's filament file, over its preset and over the filament profiles' settings. A list sets each extruder variant. Only the native slicer takes them; on Bambuddy's slicer the print is refused. Host-side keys are dropped, with a host-setting-dropped warning.
+	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The folder_id property
 	folder_id PrintRunRequest_PrintRunRequest_folder_idable
 	// A sparse overlay on “PrintQueueItemCreate“'s option fields. “extra="forbid"“ on purpose: a misspelled option must 422 rather than be remembered under a name nothing will ever read.
@@ -1220,6 +1222,16 @@ func (m *PrintRunRequest) GetFieldDeserializers() map[string]func(i878a80d2330e8
 		}
 		return nil
 	}
+	res["filament_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentSettings(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
 	res["folder_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintRunRequest_PrintRunRequest_folder_idFromDiscriminatorValue)
 		if err != nil {
@@ -1395,6 +1407,12 @@ func (m *PrintRunRequest) GetFilamentProfiles() []string {
 	return m.filament_profiles
 }
 
+// GetFilamentSettings gets the filament_settings property value. Any Bambu Studio filament settings for this print, by filament slot id, as {"<slot_id>": {key: value}}: every key is accepted, and the slicer judges it. Written into that slot's filament file, over its preset and over the filament profiles' settings. A list sets each extruder variant. Only the native slicer takes them; on Bambuddy's slicer the print is refused. Host-side keys are dropped, with a host-setting-dropped warning.
+// returns a UntypedNodeable when successful
+func (m *PrintRunRequest) GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
+	return m.filament_settings
+}
+
 // GetFolderId gets the folder_id property value. The folder_id property
 // returns a PrintRunRequest_PrintRunRequest_folder_idable when successful
 func (m *PrintRunRequest) GetFolderId() PrintRunRequest_PrintRunRequest_folder_idable {
@@ -1525,6 +1543,12 @@ func (m *PrintRunRequest) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0
 	}
 	if m.GetFilamentProfiles() != nil {
 		err := writer.WriteCollectionOfStringValues("filament_profiles", m.GetFilamentProfiles())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("filament_settings", m.GetFilamentSettings())
 		if err != nil {
 			return err
 		}
@@ -1669,6 +1693,11 @@ func (m *PrintRunRequest) SetFilamentProfiles(value []string) {
 	m.filament_profiles = value
 }
 
+// SetFilamentSettings sets the filament_settings property value. Any Bambu Studio filament settings for this print, by filament slot id, as {"<slot_id>": {key: value}}: every key is accepted, and the slicer judges it. Written into that slot's filament file, over its preset and over the filament profiles' settings. A list sets each extruder variant. Only the native slicer takes them; on Bambuddy's slicer the print is refused. Host-side keys are dropped, with a host-setting-dropped warning.
+func (m *PrintRunRequest) SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
+	m.filament_settings = value
+}
+
 // SetFolderId sets the folder_id property value. The folder_id property
 func (m *PrintRunRequest) SetFolderId(value PrintRunRequest_PrintRunRequest_folder_idable) {
 	m.folder_id = value
@@ -1758,6 +1787,7 @@ type PrintRunRequestable interface {
 	GetCopies() PrintRunRequest_PrintRunRequest_copiesable
 	GetFilamentPlan() FilamentPlanable
 	GetFilamentProfiles() []string
+	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFolderId() PrintRunRequest_PrintRunRequest_folder_idable
 	GetOptions() PrintOptionsable
 	GetPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
@@ -1780,6 +1810,7 @@ type PrintRunRequestable interface {
 	SetCopies(value PrintRunRequest_PrintRunRequest_copiesable)
 	SetFilamentPlan(value FilamentPlanable)
 	SetFilamentProfiles(value []string)
+	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFolderId(value PrintRunRequest_PrintRunRequest_folder_idable)
 	SetOptions(value PrintOptionsable)
 	SetPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)

@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
-import { changedCount, settingText, withText } from '../../lib/processOverrides'
+import type { FilamentSettings, SlotNeed } from '../../api/types'
+import { changedCount, filamentChangedCount, settingText, withText } from '../../lib/processOverrides'
+import { Swatch } from './Swatch'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -30,6 +32,8 @@ type Props<T extends Record<string, unknown>> = {
   disabled?: boolean
   /** The disclosure opened: the dialog then reads the process's values. */
   onOpen?: () => void
+  /** The new key field's example. */
+  example?: string
   onChange: (next: T) => void
 }
 
@@ -51,6 +55,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
   loading = false,
   disabled = false,
   onOpen,
+  example = 'skirt_loops',
   onChange,
 }: Props<T>) {
   const [open, setOpen] = useState(false)
@@ -201,7 +206,7 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               </Label>
               <Input
                 id={`${id}-new-key`}
-                placeholder="e.g. skirt_loops"
+                placeholder={`e.g. ${example}`}
                 value={newKey}
                 disabled={disabled}
                 onChange={(event) => setNewKey(event.target.value)}
@@ -239,6 +244,68 @@ export function SlicerSettingsEditor<T extends Record<string, unknown>>({
               Set
             </Button>
           </div>
+        </div>
+      </CollapsibleContent>
+    </Collapsible>
+  )
+}
+
+/**
+ * #9179 — any Bambu Studio filament setting, by key, for one filament slot of this print:
+ * written into that slot's filament file, over its preset and over a filament profile's
+ * settings. One `SlicerSettingsEditor` per slot, each with the slot's colour. The filament
+ * preset's own values are not read, so each list holds only what is set; a key is added by
+ * name, and the slicer judges it.
+ */
+export function FilamentSettingsEditor({
+  slots,
+  value,
+  disabled = false,
+  onChange,
+}: {
+  slots: readonly SlotNeed[]
+  value: FilamentSettings
+  disabled?: boolean
+  onChange: (next: FilamentSettings) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const changed = filamentChangedCount(value)
+  function setSlot(slot: number, settings: Record<string, unknown>) {
+    const next: Record<string, Record<string, unknown>> = { ...value }
+    if (changedCount(settings) === 0) delete next[String(slot)]
+    else next[String(slot)] = settings
+    onChange(next as FilamentSettings)
+  }
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <CollapsibleTrigger asChild>
+        <Button type="button" variant="link" size="sm" className="h-auto w-fit px-0 text-xs" data-testid="filament-settings-toggle">
+          Filament settings, by key
+          {changed > 0 && <span className="text-muted-foreground">{` (${changed} changed)`}</span>}
+        </Button>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="mt-2 grid gap-2 border-l-2 pl-3" data-testid="filament-settings">
+          <p className="text-xs text-muted-foreground">
+            Set any filament key for one slot, such as cooling_slowdown_logic. It goes into that slot&apos;s filament
+            file and wins over the preset and a filament profile. Only ScadBuddy&apos;s own slicer takes these.
+          </p>
+          {slots.map((slot) => (
+            <div key={slot.slot_id} className="flex items-start gap-2">
+              <span className="mt-0.5">
+                <Swatch colour={slot.colour} size="sm" />
+              </span>
+              <SlicerSettingsEditor
+                id={`filament-settings-${slot.slot_id}`}
+                title={`Slot ${slot.slot_id}${slot.material ? ` (${slot.material})` : ''}`}
+                value={value[String(slot.slot_id)] as Record<string, unknown> | undefined}
+                baseline={null}
+                disabled={disabled}
+                example="cooling_slowdown_logic"
+                onChange={(next) => setSlot(slot.slot_id, next)}
+              />
+            </div>
+          ))}
         </div>
       </CollapsibleContent>
     </Collapsible>
