@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 )
@@ -391,5 +392,41 @@ func TestALinkChangeDoesNotWaitForTheLinesKeyShare(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the link change waited for the line's key share")
+	}
+}
+
+// The batch read (#9222) answers each line's invoice in the order asked, a null invoice for
+// a line that no invoice holds, and one entry for an id asked twice. Each invoice is the one
+// the single read answers.
+func TestTheBatchReadAnswersEachLinesInvoice(t *testing.T) {
+	f := newFixture(t)
+	first := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "Nozzle", "quantity": 1, "unit_price": "10", "kind": "expense"},
+		map[string]any{"description": "Plate", "quantity": 1, "unit_price": "20", "kind": "expense"})
+	second := untaxed(f, supplier(f, "Bolt"),
+		map[string]any{"description": "Belt", "quantity": 1, "unit_price": "5", "kind": "expense"})
+	a, b := id(linesOf(first)[0]), id(linesOf(first)[1])
+	c := id(linesOf(second)[0])
+	gone := "00000000-0000-4000-8000-0000000000ff"
+	got := listOf(f.read("/invoice-lines/invoices?ids="+c+"&ids="+gone+"&ids="+a+"&ids="+strings.ToUpper(b)+"&ids="+c, 200), "lines")
+	want := []struct{ line, invoice string }{{c, id(second)}, {gone, ""}, {a, id(first)}, {b, id(first)}}
+	if len(got) != len(want) {
+		t.Fatalf("%v", got)
+	}
+	for i, w := range want {
+		if got[i]["line_id"] != w.line {
+			t.Fatalf("entry %d: %v, want line %s", i, got[i], w.line)
+		}
+		if w.invoice == "" {
+			if got[i]["invoice"] != nil {
+				t.Fatalf("entry %d: %v, want no invoice", i, got[i])
+			}
+			continue
+		}
+		invoice, _ := got[i]["invoice"].(map[string]any)
+		single := f.read("/invoice-lines/"+w.line+"/invoice", 200)
+		if id(invoice) != w.invoice || fmt.Sprint(invoice) != fmt.Sprint(single) {
+			t.Fatalf("entry %d: %v, want the single read's %v", i, invoice, single)
+		}
 	}
 }

@@ -100,39 +100,29 @@ export const listInvoices = (options: { supplierId?: string; status?: InvoiceSta
   request<{ invoices: Invoice[] }>(`${BASE}/invoices${query({ supplier_id: options.supplierId, status: options.status })}`).then((body) => body.invoices)
 
 export const getInvoice = (id: string) => request<InvoiceDetail>(`${BASE}/invoices/${seg(id)}`)
-/** The invoice that holds an invoice line, with its lines. */
-export const getLineInvoice = (lineId: string) => request<InvoiceDetail>(`${BASE}/invoice-lines/${seg(lineId)}/invoice`)
+/** The most line ids one batch read takes: the API's `LINE_INVOICES_MAX`. */
+export const LINE_INVOICES_MAX = 200
+/** The line ids one read sends: well under `LINE_INVOICES_MAX`, so the query stays far below the ingress's 8 KB request-line buffer. */
+export const LINE_INVOICES_PER_READ = 100
 
-/** How long a read invoice serves `readLineInvoice` for every line of it. */
-const LINE_INVOICE_KEPT_MS = 30_000
-
-/** Each line's invoice read, by line id; one read fills every line of its invoice. */
-const lineInvoices = new Map<string, { at: number; invoice: Promise<InvoiceDetail | null> }>()
-
-/** Drops every kept `readLineInvoice` answer: an amend changes the lines' costs. */
-export const forgetLineInvoices = () => lineInvoices.clear()
+/** Each line's invoice, by line id: the invoice with its lines, or `null` for a line that no invoice holds. */
+export type LineInvoices = ReadonlyMap<string, InvoiceDetail | null>
 
 /**
- * `getLineInvoice`, kept for `LINE_INVOICE_KEPT_MS`, or `null` for no such line (404). Only this tab's
- * `amendInvoice` clears it: an amend in another tab or by the agent shows here once the read expires.
+ * The invoices that hold the lines, in one `GET /inventory/invoice-lines/invoices` for each
+ * `LINE_INVOICES_PER_READ` distinct ids. No ids reads nothing.
  */
-export function readLineInvoice(lineId: string): Promise<InvoiceDetail | null> {
-  const kept = lineInvoices.get(lineId)
-  if (kept && Date.now() - kept.at <= LINE_INVOICE_KEPT_MS) return kept.invoice
-  const at = Date.now()
-  const invoice = getLineInvoice(lineId).then(
-    (found) => {
-      for (const line of found.lines) if (!lineInvoices.has(line.id) || lineInvoices.get(line.id)!.at < at) lineInvoices.set(line.id, { at, invoice: Promise.resolve(found) })
-      return found
-    },
-    (error: unknown) => {
-      lineInvoices.delete(lineId)
-      if (error instanceof ApiError && error.status === 404) return null
-      throw error
-    },
+export async function readLineInvoices(lineIds: readonly string[]): Promise<LineInvoices> {
+  const ids = [...new Set(lineIds)]
+  const chunks: string[][] = []
+  for (let at = 0; at < ids.length; at += LINE_INVOICES_PER_READ) chunks.push(ids.slice(at, at + LINE_INVOICES_PER_READ))
+  const answers = await Promise.all(
+    chunks.map((chunk) => {
+      const search = new URLSearchParams(chunk.map((id) => ['ids', id]))
+      return request<{ lines: { line_id: string; invoice: InvoiceDetail | null }[] }>(`${BASE}/invoice-lines/invoices?${search}`)
+    }),
   )
-  lineInvoices.set(lineId, { at, invoice })
-  return invoice
+  return new Map(answers.flatMap((answer) => answer.lines.map((line) => [line.line_id, line.invoice] as const)))
 }
 
 /** 409 with `existing_invoice_id` when the supplier has an invoice with the number (`invoiceConflictId`). */
@@ -173,10 +163,7 @@ export const confirmInvoice = (id: string) => write<InvoiceDetail>(`${BASE}/invo
 /** Adds lines to a confirmed invoice and sets its header; `respread` allocates every line again. */
 /** `key`: a retry after a failure passes the failed attempt's, so a lost answer is not amended twice. */
 export const amendInvoice = (id: string, body: InvoiceAmend, key?: string) =>
-  write<InvoiceAmended>(`${BASE}/invoices/${seg(id)}/amend`, json('POST', body), key).then((amended) => {
-    forgetLineInvoices()
-    return amended
-  })
+  write<InvoiceAmended>(`${BASE}/invoices/${seg(id)}/amend`, json('POST', body), key)
 
 /** The entities a line is linked to. */
 export const getLineLinks = (lineId: string) => request<{ links: LineLink[] }>(`${BASE}/invoice-lines/${seg(lineId)}/links`).then((body) => body.links)

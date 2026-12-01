@@ -1030,6 +1030,15 @@ export const handlers = [
     })
   }),
   // -- line links (#9006 Task 11)
+  http.get(`${BASE}/invoice-lines/invoices`, ({ request }) => {
+    const asked = new URL(request.url).searchParams.getAll('ids')
+    if (asked.length === 0 || asked.length > 200) return problem(422, 'bad_input', 'ids takes 1 to 200 line ids')
+    const lines = [...new Set(asked)].map((lineId) => {
+      const row = state.invoices.find((invoice) => invoice.lines.some((line) => line.id === lineId))
+      return { line_id: lineId, invoice: row ? detailView(row) : null }
+    })
+    return HttpResponse.json({ lines })
+  }),
   http.get(`${BASE}/invoice-lines/:id/invoice`, ({ params }) => {
     const row = state.invoices.find((invoice) => invoice.lines.some((line) => line.id === String(params.id)))
     return row ? HttpResponse.json(detailView(row)) : problem(404, 'invoice_line_not_found', `no invoice line ${String(params.id)}`)

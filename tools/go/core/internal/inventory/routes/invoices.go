@@ -1,7 +1,9 @@
 package routes
 
 import (
+	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -9,6 +11,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/store"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
+	corewire "github.com/eh-homelab/ScadBuddy/tools/go/core/internal/wire"
 )
 
 // The invoice reads of K3 (#9006, plan Tasks 5 and 6): invoices, one invoice with its
@@ -23,6 +26,7 @@ func invoiceRoutes(r *reads) []crud.Route {
 		{Method: "GET", Path: "/invoices/{invoice_id}/file", Handle: wrap(r.invoiceFile)},
 		{Method: "GET", Path: "/invoice-lines/{line_id}/links", Handle: wrap(r.lineLinks)},
 		{Method: "GET", Path: "/invoice-lines/{line_id}/invoice", Handle: wrap(r.lineInvoice)},
+		{Method: "GET", Path: "/invoice-lines/invoices", Handle: wrap(r.lineInvoices)},
 		{Method: "GET", Path: "/entities/{ref}/invoice-lines", Handle: wrap(r.entityLines)},
 	}
 }
@@ -50,6 +54,44 @@ func (s *reads) lineInvoice(r *http.Request, p crud.Params) (any, error) {
 	var out wire.InvoiceDetail
 	err = s.within(r, func(tx pgx.Tx) error {
 		out, err = store.LineInvoice(r.Context(), tx, id)
+		return err
+	})
+	return out, err
+}
+
+// LineInvoicesMax bounds the ids of one lineInvoices read. Python's forward
+// (api/inventory_purchasing.py LINE_INVOICES_MAX) has the same bound.
+const LineInvoicesMax = 200
+
+// lineInvoices is each line's invoice in one read (the "Bought on" column of an item's
+// lots). ids is a repeated query parameter of 1 to LineInvoicesMax UUIDs. The answer has
+// one entry for each distinct id.
+func (s *reads) lineInvoices(r *http.Request, _ crud.Params) (any, error) {
+	values := r.URL.Query()["ids"]
+	if len(values) == 0 {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "ids"}, Msg: "Field required"})
+	}
+	if len(values) > LineInvoicesMax {
+		return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "ids"},
+			Msg: fmt.Sprintf("List should have at most %d items after validation, not %d", LineInvoicesMax, len(values))})
+	}
+	ids := make([]string, 0, len(values))
+	seen := make(map[string]bool, len(values))
+	for i, v := range values {
+		id, ok := corewire.PyUUID(v)
+		if !ok {
+			return nil, httpx.Invalid(httpx.Issue{Loc: []string{"query", "ids", strconv.Itoa(i)},
+				Msg: "Input should be a valid UUID, invalid character: expected an optional prefix of `urn:uuid:` followed by [0-9a-fA-F-]"})
+		}
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	var out wire.LineInvoices
+	err := s.within(r, func(tx pgx.Tx) error {
+		var err error
+		out, err = store.LineInvoices(r.Context(), tx, ids)
 		return err
 	})
 	return out, err
