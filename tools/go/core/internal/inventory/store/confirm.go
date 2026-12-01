@@ -83,7 +83,7 @@ type confirmRun struct {
 	by       Actor
 	made     map[string]string
 	newTypes []string
-	// zero is each $0 line's values, by position (zeroCostValues); the amend gives none.
+	// zero is each $0 line's values, by position (zeroCostValues).
 	zero map[int]wire.ZeroCostValue
 }
 
@@ -248,11 +248,8 @@ func (c Confirmer) line(ctx context.Context, tx pgx.Tx, run *confirmRun, l wire.
 		return err
 	}
 	if v, ok := run.zero[l.Position]; ok {
-		price = money.String(new(big.Rat).SetFrac(big.NewInt(v.OfferValueMinor), scale))
-		if v.TypeCostPerKg != nil {
-			if err := setTypeCost(ctx, tx, run, itemID, string(*v.TypeCostPerKg)); err != nil {
-				return err
-			}
+		if price, err = zeroPrice(ctx, tx, run.by, run.head.currency, itemID, v); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO offer_price_points (offer_id, price, currency, on_date, source, invoice_line_id)

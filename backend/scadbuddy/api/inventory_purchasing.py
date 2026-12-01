@@ -35,6 +35,7 @@ from scadbuddy.api.filament_purchasing import (
     CONFIRM_BODY,
     CONFIRM_REFUSALS,
     REVIEW_DESCRIPTION,
+    amend_body,
     confirm_body,
     confirm_with_go,
     keep_invoice_file,
@@ -594,7 +595,7 @@ async def amend_inventory_invoice(
         invoice_id,
         idempotency_key,
         name="InvoiceAmend",
-        body=body.model_dump(mode="json", exclude_none=True),
+        body=amend_body(body.model_dump(mode="json", exclude_none=True)),
     )
     if isinstance(done, JSONResponse):
         return done

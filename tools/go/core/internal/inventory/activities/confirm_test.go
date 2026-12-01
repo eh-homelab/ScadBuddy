@@ -1178,7 +1178,7 @@ func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
 }
 
 // A spool of the $0 line's type that takes its cost from the type gets one edited event
-// for the type's new cost; a spool with its own cost gets none.
+// for the type's new cost, by the person who confirmed; a spool with its own cost gets none.
 func TestAZeroCostLineTypeCostReachesInheritingSpools(t *testing.T) {
 	f := newFixture(t)
 	gift := spoolType(f, "PLA-GLD", "Gold", 500)
@@ -1196,7 +1196,7 @@ func TestAZeroCostLineTypeCostReachesInheritingSpools(t *testing.T) {
 		map[string]any{"description": "PLA gold sample", "quantity": 1, "unit_price": "0", "item_id": gift})
 	f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)), zeroBody(zeroCost(1, 1250, "25")))
 	got := events(f, inherits, "edited")
-	if len(got) != 1 || got[0]["actor"] != "invoice:"+id(invoice) ||
+	if len(got) != 1 || got[0]["actor"] != "p1" ||
 		fmt.Sprint(got[0]["data"]) != "map[changes:map[cost_per_kg:[<nil> 25.0000]] type_id:"+gift+"]" {
 		t.Fatalf("%v", got)
 	}
@@ -1253,5 +1253,35 @@ func TestAZeroCostConfirmReplays(t *testing.T) {
 	}
 	if got := confirmInvoice(f, id(invoice)); got["status"] != "confirmed" || stockCounts(f) != after {
 		t.Fatalf("%v\n%s\n%s", got, after, stockCounts(f))
+	}
+}
+
+// Two $0 lines of one type that give it different costs per kg are 422 bad_input naming
+// both; the same cost twice is one write, with one edited event per inheriting spool.
+func TestZeroCostLinesOfOneTypeAgreeOnItsCost(t *testing.T) {
+	f := newFixture(t)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	var inherits string
+	if err := f.pool.QueryRow(context.Background(), `INSERT INTO filament_spools (type_id) VALUES ($1::uuid) RETURNING id::text`,
+		gift).Scan(&inherits); err != nil {
+		t.Fatal(err)
+	}
+	invoice := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "PLA white", "quantity": 1, "unit_price": "20", "item_id": spoolType(f, "PLA-WHT", "White", 1000)},
+		map[string]any{"description": "PLA gold sample", "quantity": 1, "unit_price": "0", "item_id": gift},
+		map[string]any{"description": "PLA gold sample again", "quantity": 1, "unit_price": "0", "item_id": gift})
+	got := f.refused("inventory.InvoiceConfirm", 422, "bad_input", p("invoice_id", id(invoice)),
+		zeroBody(zeroCost(2, 1250, "25"), zeroCost(3, 1250, "26")))
+	if fmt.Sprint(got["positions"]) != "[2 3]" {
+		t.Fatalf("%v", got)
+	}
+	nothingWasMade(f, id(invoice), 1)
+	f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)),
+		zeroBody(zeroCost(2, 1250, "25"), zeroCost(3, 1000, "25.0")))
+	if cost, _ := typeCost(f, gift); cost != "25.0000" {
+		t.Fatalf("type %s", cost)
+	}
+	if got := events(f, inherits, "edited"); len(got) != 1 {
+		t.Fatalf("%v", got)
 	}
 }

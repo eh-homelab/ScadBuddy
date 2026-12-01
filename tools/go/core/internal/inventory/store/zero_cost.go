@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/assistantcost"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/money"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
@@ -26,13 +28,16 @@ const typeCostMax = 100_000_000
 // neither writes no price point). Each such line needs an entry with offer_value_minor, and
 // a line whose item is a spool type (or that proposes one) needs type_cost_per_kg too. An
 // entry for a line that is not $0, a second entry for a line, an offer value of 0 or less, a
-// type cost that is not above 0 and below 10^8 with at most 4 places, or a type cost for a
-// line that is not a spool type's is 422 bad_input. A $0 line without its values is 409
+// type cost that is not above 0 and below 10^8 with at most 4 places, a type cost for a
+// line that is not a spool type's, or two $0 lines of one type with different type costs
+// is 422 bad_input. A $0 line without its values is 409
 // zero_cost_line_needs_value. Both name the lines in positions; the 409 also names in
 // type_cost_positions the ones that need a type cost.
 func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, given []wire.ZeroCostValue) (map[int]wire.ZeroCostValue, error) {
-	// zero is each $0 line's position, and whether it is a spool type's.
+	// zero is each $0 line's position, and whether it is a spool type's; typeOf is the
+	// spool type a $0 line names by its item.
 	zero := map[int]bool{}
+	typeOf := map[int]string{}
 	var set kindSet
 	for _, l := range lines {
 		if numeric(l.LineTotal).Sign() != 0 || l.ItemID == nil && l.ProposedItem == nil {
@@ -40,9 +45,13 @@ func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, gi
 		}
 		var filament bool
 		if l.ItemID != nil {
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM filament_spool_types WHERE item_id = $1::uuid)`,
-				*l.ItemID).Scan(&filament); err != nil {
+			var typeID *string
+			if err := tx.QueryRow(ctx, `SELECT (SELECT id::text FROM filament_spool_types WHERE item_id = $1::uuid)`,
+				*l.ItemID).Scan(&typeID); err != nil {
 				return nil, err
+			}
+			if filament = typeID != nil; filament {
+				typeOf[l.Position] = *typeID
 			}
 		} else {
 			if set == nil {
@@ -66,12 +75,14 @@ func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, gi
 		}
 		out[v.Position] = v
 	}
+	bad = append(bad, disagree(out, typeOf)...)
 	if len(bad) > 0 {
 		slices.Sort(bad)
 		bad = slices.Compact(bad)
 		return nil, &Refused{Status: 422, Code: "bad_input",
 			Detail: fmt.Sprintf("the values for %s do not fit: each is for a $0 line, once, with an offer value above 0, "+
-				"and a type cost per kg above 0 with at most 4 places only for a spool type's line", linesText(bad)),
+				"and a type cost per kg above 0 with at most 4 places only for a spool type's line, the same for "+
+				"each line of one type", linesText(bad)),
 			Fields: map[string]any{"positions": bad}}
 	}
 	var missing, typeCost []int
@@ -95,6 +106,40 @@ func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, gi
 			Fields: map[string]any{"positions": missing, "type_cost_positions": nonNil(typeCost)}}
 	}
 	return out, nil
+}
+
+// disagree is the positions of the $0 lines whose spool type (typeOf) another line gives a
+// different type cost.
+func disagree(values map[int]wire.ZeroCostValue, typeOf map[int]string) []int {
+	byType := map[string][]int{}
+	for pos, v := range values {
+		if t, ok := typeOf[pos]; ok && v.TypeCostPerKg != nil {
+			byType[t] = append(byType[t], pos)
+		}
+	}
+	var out []int
+	for _, positions := range byType {
+		first := numeric(string(*values[positions[0]].TypeCostPerKg))
+		for _, pos := range positions[1:] {
+			if numeric(string(*values[pos].TypeCostPerKg)).Cmp(first) != 0 {
+				out = append(out, positions...)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// zeroPrice is the price point of the $0 line of itemID: the offer value v gives, in the
+// currency's major units, after the line's spool type takes v's cost per kg (setTypeCost).
+func zeroPrice(ctx context.Context, tx pgx.Tx, by Actor, currency, itemID string, v wire.ZeroCostValue) (string, error) {
+	if v.TypeCostPerKg != nil {
+		if err := setTypeCost(ctx, tx, by, itemID, string(*v.TypeCostPerKg)); err != nil {
+			return "", err
+		}
+	}
+	scale := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(assistantcost.MinorExponent(currency))), nil)
+	return money.String(new(big.Rat).SetFrac(big.NewInt(v.OfferValueMinor), scale)), nil
 }
 
 // typeCostIn is a type cost per kg the confirm takes: above 0 and below 10^8, with at most
@@ -128,9 +173,9 @@ func nonNil(v []int) []int {
 // setTypeCost gives the spool type of itemID the cost per kg a person chose for a $0 line,
 // as types.py update does for a cost_per_kg patch: the type's price book row takes it
 // (linkPriceBook), and each unarchived spool of the type with no cost of its own gets one
-// edited event (types.py _fan_out), as invoice:<id>. A cost the type has already writes
-// nothing more.
-func setTypeCost(ctx context.Context, tx pgx.Tx, run *confirmRun, itemID, cost string) error {
+// edited event (types.py _fan_out) by the person (by). A cost the type has already writes
+// nothing.
+func setTypeCost(ctx context.Context, tx pgx.Tx, by Actor, itemID, cost string) error {
 	typeID, _, err := Stock{}.SpoolTypeOf(ctx, tx, itemID)
 	if err != nil {
 		return err
@@ -140,13 +185,13 @@ func setTypeCost(ctx context.Context, tx pgx.Tx, run *confirmRun, itemID, cost s
 		Scan(&before); err != nil {
 		return err
 	}
+	if before != nil && numeric(*before).Cmp(numeric(cost)) == 0 {
+		return nil
+	}
 	var after string
 	if err := tx.QueryRow(ctx, `UPDATE filament_spool_types SET cost_per_kg = $2::numeric, updated_at = now()
 		WHERE id = $1::uuid RETURNING cost_per_kg::text`, typeID, cost).Scan(&after); err != nil {
 		return err
-	}
-	if before != nil && numeric(*before).Cmp(numeric(after)) == 0 {
-		return nil
 	}
 	if err := linkPriceBook(ctx, tx, typeID); err != nil {
 		return err
@@ -159,10 +204,10 @@ func setTypeCost(ctx context.Context, tx pgx.Tx, run *confirmRun, itemID, cost s
 	if err != nil {
 		return err
 	}
-	ref := wire.SpoolRef{Actor: "invoice:" + run.head.id}
+	ref := wire.SpoolRef{Actor: wire.ActorText(by)}
 	for _, id := range spools {
 		if err := record(ctx, tx, id, spoolEvent{kind: "edited", ref: ref, data: map[string]any{
-			"changes": map[string]any{"cost_per_kg": []any{before, after}}, "type_id": typeID}}, run.by); err != nil {
+			"changes": map[string]any{"cost_per_kg": []any{before, after}}, "type_id": typeID}}, by); err != nil {
 			return err
 		}
 	}

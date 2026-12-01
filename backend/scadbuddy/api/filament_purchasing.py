@@ -785,7 +785,8 @@ AMEND_REFUSALS = (
     "(with `difference`), `invoice_supplier_archived`, `invoice_currency` or "
     "`invoice_line_refused`; a refusal of one new line's step keeps its own code, and its "
     "message names the line; `invoice_line_over_adopted` (with `line_id`) for a line that "
-    "adopts more stock than it received",
+    "adopts more stock than it received; `zero_cost_line_needs_value` (with `positions` and "
+    "`type_cost_positions`) for a $0 line it adds or changes with no values in `zero_cost`",
 )
 
 AMEND_DESCRIPTION = (
@@ -798,8 +799,18 @@ AMEND_DESCRIPTION = (
     'and `changed` lists them for "Re-cost past uses". `allocations` is each line\'s '
     "allocated cost before and after. Nothing is written unless the total is within 0.05 of "
     "the lines plus shipping and of the lines' allocations. A 3DFP preset fetch starts for "
-    "each spool type a new line made, as after a confirm."
+    "each spool type a new line made, as after a confirm. A line the amend adds, or whose "
+    "`line_total` a re-spread changes, that costs 0 takes its values in `zero_cost`, as the "
+    "confirm's do."
 )
+
+
+def amend_body(sent: dict[str, Any]) -> dict[str, Any]:
+    """The amend's body for Go: no `zero_cost` when it has no values, so the body is the one
+    an amend sent before #9301."""
+    if not sent.get("zero_cost"):
+        sent.pop("zero_cost", None)
+    return sent
 
 
 @router.post(
@@ -821,7 +832,13 @@ async def amend_invoice(
     sent = body.model_dump(mode="json", exclude_none=True)
     sent["lines"] = [proj.line_input(line) for line in body.lines]
     done = await confirm_with_go(
-        state, inventory, caller, invoice_id, idempotency_key, name="InvoiceAmend", body=sent
+        state,
+        inventory,
+        caller,
+        invoice_id,
+        idempotency_key,
+        name="InvoiceAmend",
+        body=amend_body(sent),
     )
     if isinstance(done, JSONResponse):
         return done

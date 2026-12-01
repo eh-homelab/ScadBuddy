@@ -1478,8 +1478,9 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   `type_cost_per_kg`, with its price book row and an `edited` event on each unarchived spool
   of the type with no cost of its own; the line's stock keeps cost 0. Without the entry the
   confirm is 409 `zero_cost_line_needs_value` (with `positions` and `type_cost_positions`);
-  an entry that fits no $0 line is 422 `bad_input` (with `positions`). The amend writes a
-  new $0 line's price point as 0.
+  an entry that fits no $0 line, or two $0 lines of one type with different type costs, is
+  422 `bad_input` (with `positions`). The amend takes the same `zero_cost` for each $0 line it
+  adds or whose `line_total` its respread changes, with the same refusals.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

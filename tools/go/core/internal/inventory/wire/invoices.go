@@ -319,8 +319,8 @@ type EntityLines struct {
 
 // InvoiceAmend is the body of InvoiceAmend (spec §6.7 "Amending a confirmed invoice"): the
 // header's full subtotal, tax and shipping, the total (subtotal + tax + shipping when
-// absent), the lines to add, and Respread, which re-allocates every line instead of only
-// the new ones.
+// absent), the lines to add, Respread, which re-allocates every line instead of only the
+// new ones, and the values of each $0 line it adds or changes (InvoiceConfirm's ZeroCost).
 type InvoiceAmend struct {
 	Subtotal Decimal            `json:"subtotal"`
 	Tax      Decimal            `json:"tax"`
@@ -328,6 +328,7 @@ type InvoiceAmend struct {
 	Total    *Decimal           `json:"total"`
 	Lines    []InvoiceLineInput `json:"lines"`
 	Respread bool               `json:"respread"`
+	ZeroCost []ZeroCostValue    `json:"zero_cost"`
 }
 
 // CostChange is a lot, a unit or a spool whose cost a re-spread changed, for "Re-cost past

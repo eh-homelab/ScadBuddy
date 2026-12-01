@@ -785,6 +785,22 @@ def test_a_zero_cost_line_without_values_is_gos_409(
     assert (refused.json()["positions"], refused.json()["type_cost_positions"]) == ([2, 3], [2])
 
 
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_zero_cost_entry_that_fits_no_line_stays_gos_422(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    """#9301: Go's 422 for a bad `zero_cost` entry names the lines in `positions`, not
+    `position`, so the confirm's rewrite of a line's 422 to a 409 leaves it a 422."""
+    go.temporal.answers.append(refusal(422, "bad_input", positions=[1, 3]))
+    refused = client.post(
+        f"{prefix}/invoices/{MISSING}/confirm",
+        json={"zero_cost": [{"position": 1, "offer_value_minor": 100}]},
+        headers=press(),
+    )
+    assert refused.status_code == 422, refused.text
+    assert (refused.json()["code"], refused.json()["positions"]) == ("bad_input", [1, 3])
+
+
 # -- the generic /inventory purchasing routes ---------------------------------------------
 
 INVENTORY = "/api/v1/inventory"
@@ -1397,6 +1413,42 @@ def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
     assert {key: sent[key] for key in _AMEND} == _AMEND
     assert sent["respread"] is False
     assert [{key: one[key] for key in line} for one in sent["lines"]] == [line]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_forwards_the_zero_cost_values(client: TestClient, go: Go, prefix: str) -> None:
+    """#9301: both amend routes pass the $0 lines' values to Go; an amend with none sends no
+    `zero_cost`, as before."""
+    made = answer("InvoiceAmend")
+    go.temporal.answers += [done(200, made), done(200, made)]
+    zero = [{"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"}]
+
+    sent = client.post(
+        f"{prefix}/invoices/{made['id']}/amend",
+        json=_AMEND | {"zero_cost": zero},
+        headers=press(),
+    )
+    bare = client.post(f"{prefix}/invoices/{made['id']}/amend", json=_AMEND, headers=press())
+
+    assert (sent.status_code, bare.status_code) == (200, 200), sent.text
+    first, second = go.temporal.starts
+    assert first.arg["body"]["zero_cost"] == zero
+    assert "zero_cost" not in second.arg["body"]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amended_zero_cost_line_without_values_is_gos_409(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    go.temporal.answers.append(
+        refusal(409, "zero_cost_line_needs_value", positions=[2], type_cost_positions=[2])
+    )
+    refused = client.post(f"{prefix}/invoices/{MISSING}/amend", json=_AMEND, headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["positions"]) == (
+        "zero_cost_line_needs_value",
+        [2],
+    )
 
 
 @pytest.mark.parametrize("prefix", [URL, INVENTORY])
