@@ -932,7 +932,7 @@ function ConfigureForm({
       </p>
 
       <div className="flex flex-col gap-1.5 sm:col-span-2">
-        <LabeledInput label="Find a preset" type="search" placeholder="Name, id or material" value={query} onChange={(event) => setQuery(event.target.value)} />
+        <LabeledInput label="Find a preset" type="search" placeholder="Name, id or material" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }} />
         {choicesError && (
           <p role="alert" className="text-[13px] text-warn">
             {choicesError}
