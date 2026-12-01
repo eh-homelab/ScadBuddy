@@ -54,6 +54,7 @@ export const MOCK_PAYMENT_DETAILS: PaymentDetails = {
   updated_at: '2026-11-28T19:57:02Z',
   invoice_id: 'ORD-2026-26-req-1',
   custom_id: 'req-1',
+  receipt_url: 'https://pay.stripe.com/receipts/payment/mock-receipt',
 }
 /** Whether the payloads route refuses the caller, as it refuses an agent (`person_only`). */
 let payloadsRefused = false

@@ -138,15 +138,29 @@ def masked_headers(headers: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     return [(name, MASK if SECRET_NAME.search(name) else value) for name, value in headers]
 
 
-def masked_json(value: JsonValue) -> JsonValue:
-    """A JSON document with every value under a secret-named key masked, at any depth."""
+#: The deepest nesting of objects and arrays that a payload is shown with as JSON. A
+#: deeper body is shown as text, so the walk and the answer's encoding stay well inside
+#: Python's recursion limit.
+JSON_DEPTH_MAX = 64
+
+
+class JsonTooDeepError(ValueError):
+    """A JSON document nests objects and arrays deeper than `JSON_DEPTH_MAX`."""
+
+
+def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
+    """A JSON document with every value under a secret-named key masked, at any depth up
+    to `JSON_DEPTH_MAX`; `JsonTooDeepError` past it. ``depth`` is the nesting of
+    ``value`` itself."""
+    if isinstance(value, dict | list) and depth > JSON_DEPTH_MAX:
+        raise JsonTooDeepError(f"the JSON nests deeper than {JSON_DEPTH_MAX} levels")
     if isinstance(value, dict):
         return {
-            key: MASK if SECRET_NAME.search(key) else masked_json(item)
+            key: MASK if SECRET_NAME.search(key) else masked_json(item, depth=depth + 1)
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [masked_json(item) for item in value]
+        return [masked_json(item, depth=depth + 1) for item in value]
     return value
 
 

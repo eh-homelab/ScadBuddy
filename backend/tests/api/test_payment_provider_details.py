@@ -20,7 +20,7 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.orders.models import PaymentDetails
 from scadbuddy.payments.component import PAYMENTS
-from scadbuddy.payments.deliveries import MASK
+from scadbuddy.payments.deliveries import JSON_DEPTH_MAX, MASK
 from scadbuddy.payments.fake import FAKE, signed_event
 from scadbuddy.payments.models import ProviderAnswer
 from tests.api.test_order_payments import payable_order, request_payment, with_payments
@@ -191,8 +191,12 @@ def test_a_payload_not_kept_says_why(client: TestClient) -> None:
 def test_the_retention_prunes_old_capture_answers_and_their_holds(
     s3_client: TestClient, monkeypatch: pytest.MonkeyPatch, pg_conninfo: str
 ) -> None:
-    """The retention prune deletes a capture answer past `payment_webhook_retention_days`
-    and its hold, and keeps one inside it."""
+    """The retention prune deletes a capture answer past its retention and its hold, keeps
+    one inside it, and counts what it deleted.
+
+    The app's housekeeping prune runs with `payment_webhook_retention_days` and can run at
+    any time (#9110). The old answer is 10 days old and this call keeps 5 days, so only
+    this call deletes it, and its count is exact."""
     monkeypatch.setattr(FAKE, "capture_answer", answered(PAYER))
     monkeypatch.setattr(FAKE, "captured", [])
     _, old_req = linked_request(s3_client)
@@ -207,15 +211,13 @@ def test_the_retention_prunes_old_capture_answers_and_their_holds(
         )
         assert set(ids) == {old_req["id"], new_req["id"]}
         conn.execute(
-            "UPDATE payment_provider_answers SET answered_at = now() - interval '40 days'"
+            "UPDATE payment_provider_answers SET answered_at = now() - interval '10 days'"
             " WHERE id = %s",
             (ids[old_req["id"]],),
         )
     state = getattr(s3_client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
     deliveries = state.components.get(PAYMENTS).deliveries
-    # The app's housekeeping prune can run first (#9110), so this call's count is 0 or 1;
-    # the rows and holds left are fixed.
-    assert deliveries.prune(None) in (0, 1)
+    assert deliveries.prune(5) == 1
     with psycopg.connect(pg_conninfo) as conn:
         left = conn.execute("SELECT id::text FROM payment_provider_answers").fetchall()
         holds = conn.execute(
@@ -223,3 +225,75 @@ def test_the_retention_prunes_old_capture_answers_and_their_holds(
         ).fetchall()
     assert [r[0] for r in left] == [ids[new_req["id"]]]
     assert [h[0] for h in holds] == [ids[new_req["id"]]]
+
+
+def deliver_capture_answer(client: TestClient, request_id: str, details: dict[str, Any]) -> None:
+    state = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    service = state.components.get(PAYMENTS).service
+    assert client.portal is not None
+    client.portal.call(service._answered, "fake", request_id, [answered(details)], "captured")
+
+
+def test_a_capture_answer_never_writes_over_a_payment_by_hand(client: TestClient) -> None:
+    """#9223: a payment by hand that closed the request is the request's ``payment_id``.
+    A capture answer for that request keeps its details on the request only."""
+    order_id, req = linked_request(client)
+    added = client.post(
+        f"/api/v1/orders/{order_id}/payments", json={"amount_minor": req["amount_minor"]}
+    )
+    assert added.status_code in (200, 201), added.text
+    detail = client.get(f"/api/v1/orders/{order_id}").json()
+    assert [r["status"] for r in detail["payment_requests"]] == ["paid"]
+    deliver_capture_answer(client, req["id"], PAYER)
+    assert [p["provider_details"] for p in payments_of(client, order_id)] == [None]
+
+
+def test_a_capture_answer_reaches_the_provider_payment_of_a_request_paid_by_hand(
+    client: TestClient,
+) -> None:
+    """#9223: the request was paid by hand first, so its ``payment_id`` stays on the cash
+    payment. A capture answer after the provider's own payment still fills that payment,
+    and the payment by hand keeps no details."""
+    order_id, req = linked_request(client)
+    added = client.post(
+        f"/api/v1/orders/{order_id}/payments", json={"amount_minor": req["amount_minor"]}
+    )
+    assert added.status_code in (200, 201), added.text
+    post(client, paid(req, details=DETAILS))
+    deliver_capture_answer(client, req["id"], PAYER)
+    by_hand = [p for p in payments_of(client, order_id) if p["provider"] is None]
+    by_provider = [p for p in payments_of(client, order_id) if p["provider"] == "fake"]
+    assert [p["provider_details"] for p in by_hand] == [None]
+    [payment] = by_provider
+    shown = {k: v for k, v in payment["provider_details"].items() if v is not None}
+    assert shown == DETAILS | PAYER
+
+
+def test_a_deeply_nested_payload_is_shown_as_text(
+    s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9223: a body nested past what the parser takes (its `RecursionError`), or past
+    `JSON_DEPTH_MAX`, is shown as text. The payloads route still answers 200."""
+    deep = b'{"id": "deep", "nested": ' + b"[" * 5000 + b"]" * 5000 + b"}"
+    monkeypatch.setattr(FAKE, "capture_answer", answered(PAYER).model_copy(update={"body": deep}))
+    monkeypatch.setattr(FAKE, "captured", [])
+    order_id, req = linked_request(s3_client)
+    approve(s3_client, req)
+    nested: Any = "x"
+    for _ in range(JSON_DEPTH_MAX + 1):
+        nested = [nested]
+    post(s3_client, paid(req, "cap1", details=DETAILS, nested=nested))
+    [payment] = payments_of(s3_client, order_id)
+    payloads = s3_client.get(f"/api/v1/payments/order-payments/{payment['id']}/payloads")
+    assert payloads.status_code == 200, payloads.text
+    rows = payloads.json()
+    assert [(r["source"], r["answer"]) for r in rows] == [
+        ("webhook", "recorded"),
+        ("capture", "captured"),
+        ("webhook", "recorded"),
+    ]
+    capture, webhook = rows[1], rows[2]
+    assert capture["body"] is None
+    assert capture["body_text"] == deep.decode()
+    assert webhook["body"] is None
+    assert '"cap1"' in webhook["body_text"]

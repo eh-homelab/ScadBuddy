@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 
 /**
  * #8685 — what a provider says about one payment, under its line on the order page: its ids,
- * the payer, the status, gross, fee and net, and the times. The labels are the provider's
+ * the payer, the status, gross, fee and net, the times, and a link to its receipt. The labels are the provider's
  * own words for its ids; a field it never told is left out.
  */
 
@@ -19,6 +19,16 @@ const ID_LABELS: Record<string, { transaction: string; order: string }> = {
 
 function when(iso: string | null | undefined): string | null {
   return iso ? new Date(iso).toLocaleString() : null
+}
+
+/** The provider's receipt page as a link, only when it is an https URL. */
+function receiptLink(url: string | null | undefined): string | null {
+  if (!url) return null
+  try {
+    return new URL(url).protocol === 'https:' ? url : null
+  } catch {
+    return null
+  }
 }
 
 /** The rows of a payment's details, in reading order: who paid, what moved, then the ids. */
@@ -52,11 +62,12 @@ export function ProviderPaymentDetails({ payment, exponent, advanced }: { paymen
   const details = payment.provider_details
   if (!payment.provider || (!details && !advanced)) return null
   const rows = details ? detailRows(payment.provider, details, exponent) : []
+  const receipt = receiptLink(details?.receipt_url)
   const label = `payment ${payment.reference ?? payment.id}`
   return (
     <div className="flex flex-col gap-1 pl-3">
       <div className="flex flex-wrap gap-x-3">
-        {rows.length > 0 && (
+        {(rows.length > 0 || receipt) && (
           <button type="button" className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the provider's details of ${label}`} onClick={() => setOpen(!open)}>
             {open ? 'Hide details' : 'Details'}
           </button>
@@ -75,6 +86,16 @@ export function ProviderPaymentDetails({ payment, exponent, advanced }: { paymen
               <dd className="min-w-0 break-all font-mono">{value}</dd>
             </div>
           ))}
+          {receipt && (
+            <div className="contents">
+              <dt className="text-muted-foreground">Receipt</dt>
+              <dd className="min-w-0">
+                <a href={receipt} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
+                  Open the provider's receipt
+                </a>
+              </dd>
+            </div>
+          )}
         </dl>
       )}
       {raw && <RawPayloads payment={payment} onClose={() => setRaw(false)} />}

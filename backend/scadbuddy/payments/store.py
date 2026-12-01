@@ -226,16 +226,22 @@ def closes_due(conn: Conn, limit: int = CLOSE_RETRY_BATCH) -> list[PaymentReques
 
 def add_request_details(conn: Conn, request_id: str, details: str) -> str | None:
     """#8685: a capture answer's details (``details``, the JSON of a `PaymentDetails` with
-    only its known fields) over the request's own; the payment that paid it, if any, so
-    it takes them too. The caller holds the order's lock, as the lifecycle's write of the
-    payment does, so the two never miss each other."""
+    only its known fields) over the request's own; the request's own provider payment, if
+    any, so it takes them too. The caller holds the order's lock, as the lifecycle's write
+    of the payment does, so the two never miss each other.
+
+    The payment is found as `Lifecycle._provider_payment` finds it: the request's provider,
+    request and reference, money in. It is not read from ``payment_id``: a request paid by
+    hand first points at the cash payment, which never takes a provider's details."""
     row = conn.execute(
         "UPDATE payment_requests SET provider_details ="
         " coalesce(provider_details, '{}'::jsonb) || %s::jsonb WHERE id = %s"
         " RETURNING (SELECT p.id FROM order_payments p"
-        " WHERE p.id = payment_requests.payment_id"
-        " AND p.payment_request_id = payment_requests.id"
-        " AND p.provider IS NOT NULL) AS payment_id",
+        " WHERE p.payment_request_id = payment_requests.id"
+        " AND p.provider = payment_requests.provider"
+        " AND p.reference = payment_requests.provider_ref"
+        " AND p.amount_minor > 0"
+        " ORDER BY p.created_at, p.id LIMIT 1) AS payment_id",
         (details, request_id),
     ).fetchone()
     return None if row is None else row["payment_id"]
