@@ -102,18 +102,20 @@ export const listInvoices = (options: { supplierId?: string; status?: InvoiceSta
 export const getInvoice = (id: string) => request<InvoiceDetail>(`${BASE}/invoices/${seg(id)}`)
 /** The most line ids one batch read takes: the API's `LINE_INVOICES_MAX`. */
 export const LINE_INVOICES_MAX = 200
+/** The line ids one read sends: well under `LINE_INVOICES_MAX`, so the query stays far below the ingress's 8 KB request-line buffer. */
+export const LINE_INVOICES_PER_READ = 100
 
 /** Each line's invoice, by line id: the invoice with its lines, or `null` for a line that no invoice holds. */
 export type LineInvoices = ReadonlyMap<string, InvoiceDetail | null>
 
 /**
  * The invoices that hold the lines, in one `GET /inventory/invoice-lines/invoices` for each
- * `LINE_INVOICES_MAX` distinct ids. No ids reads nothing.
+ * `LINE_INVOICES_PER_READ` distinct ids. No ids reads nothing.
  */
 export async function readLineInvoices(lineIds: readonly string[]): Promise<LineInvoices> {
   const ids = [...new Set(lineIds)]
   const chunks: string[][] = []
-  for (let at = 0; at < ids.length; at += LINE_INVOICES_MAX) chunks.push(ids.slice(at, at + LINE_INVOICES_MAX))
+  for (let at = 0; at < ids.length; at += LINE_INVOICES_PER_READ) chunks.push(ids.slice(at, at + LINE_INVOICES_PER_READ))
   const answers = await Promise.all(
     chunks.map((chunk) => {
       const search = new URLSearchParams(chunk.map((id) => ['ids', id]))
