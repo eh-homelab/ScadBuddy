@@ -512,7 +512,7 @@ draft for you. Check its lines before you confirm.
      (its kind, name and manufacturer). A new item is made only when you confirm.
    - **Expense** is money with no stock, for example a protection plan or a cable for
      another use.
-   - **Asset** is a thing you keep but do not track as stock.
+   - **Asset** is a thing you keep but do not track as stock. Pick its item, or make a new one, as for stock.
 4. Set **Packs** (how many the receipt bills) and the pack size (how many units one
    pack holds). When fewer or more units came than the receipt bills, type the units
    received. The line shows the gap as short or free.
@@ -525,7 +525,7 @@ draft for you. Check its lines before you confirm.
    spools the same way.
 
 The box under the lines compares the lines and shipping with the total you typed.
-**Confirm** stays off until every stock line has an item, the currency is the shop's,
+**Confirm** stays off until every line but an expense has an item (picked, or a new one), the currency is the shop's,
 and the lines and shipping match the total. Confirm makes the stock, the new items, an offer for each
 SKU at this supplier, and a price point for each offer. **Delete draft** removes a
 draft and its lines. It never removes stock.
@@ -582,7 +582,7 @@ The **Shopping list** tab holds what to buy next. Pick an item, or type what to 
 when it has no item yet, set the packs and a note, and click **Add to list**. Mark a row
 purchased when you buy it; purchased rows sort below the rest. **Clear purchased** and
 **Clear all** ask before they remove rows. When a spool runs out, its spool type goes on
-the list by itself, unless the type is already there. Turn that off in Settings →
+the list by itself, unless the type is already on it and not yet purchased. Turn that off in Settings →
 Filament.
 
 ### Metrics
