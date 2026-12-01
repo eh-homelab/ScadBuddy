@@ -10,7 +10,7 @@ import { nfcSupport, type Reading } from '../../lib/webNfc'
 import { ScanButton } from '../flows/widgets/ScanButton'
 import { detectorClass, jpegOf } from './identify/camera'
 import { PhoneRow } from './identify/PhoneRow'
-import { reasonOf, withDetail } from './identify/reason'
+import { noPhotoRoute, reasonOf, withDetail } from './identify/reason'
 import { bambuSide, postTap } from './identify/tapRead'
 import { UnknownTag } from './identify/UnknownTag'
 import { usable } from './identify/usable'
@@ -21,14 +21,6 @@ import { cn } from '@/lib/utils'
 const NOTHING_READS = 'This device reads no codes or tags, and this server pairs no phones and reads no photos. Type the code.'
 /** The photo route answered 404. `NOTHING_READS` says this too, so this line hides while that one shows. */
 const NO_PHOTOS = 'This server reads no photos. Type the code from the label.'
-
-/**
- * Whether a photo's failure says that this server has no photo route: a 404 on the store, or a
- * 404 with no reason or code on the decode. A decode's 404 with a reason (`image_not_found`) is
- * one photo that went missing, and the route is there.
- */
-const noPhotoRoute = (cause: unknown, stored: boolean) =>
-  cause instanceof ApiError && cause.status === 404 && (!stored || (cause.problem.reason === undefined && cause.problem.code === undefined))
 
 /** The code a scan names: the first that names a thing, else the first ScadBuddy code, else the first code's text. */
 const codeOf = (scan: CodeScan) => scan.codes.find((one) => one.resolved)?.resolved?.code ?? scan.codes.find((one) => parseRead(one.text) !== null)?.text ?? scan.codes[0]?.text
