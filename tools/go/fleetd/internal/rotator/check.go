@@ -44,7 +44,8 @@ type check struct {
 	// held are the answers and rate limits read while the continue is retried (its reply was
 	// lost, so core may have told the session already): replayed once core says when it told it.
 	held map[string][]claudecreds.Event
-	// mayHaveTold: a continue failed in a way that is sent again, so core may have told sessions.
+	// mayHaveTold: a continue failed after core may have got it (mayHaveReached), so core may
+	// have told sessions.
 	mayHaveTold bool
 }
 
@@ -164,9 +165,10 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 
 // endRefused ends a check whose continue core refused (such as 409 rotation-too-old). When
 // no continue went out before, core told none of the sessions, so each still pending is
-// written unreachable, once. When a continue failed in a way that is sent again (its reply may
-// be lost), core may have told some sessions, and fleetd does not know which. Then fleetd writes nothing: a write of unreachable
-// would replace what core holds for a told session. A write that fails is logged. Core's read
+// written unreachable, once. When an earlier continue failed after core may have got it (a
+// 5xx, 408 or 429, or no reply), core may have told some sessions, and fleetd does not know
+// which. Then fleetd writes nothing: a write of unreachable would replace what core holds for a
+// told session. A write that fails is logged. Core's read
 // shows a session still pending as no-answer once its rotation is over.
 func (r *Rotator) endRefused(ctx context.Context, d *dir, c *check) {
 	if c.mayHaveTold {
@@ -218,7 +220,7 @@ func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool)
 	}
 	if c.phase == telling {
 		ans, err := r.o.Core.Continue(ctx, c.id)
-		if transient(err) {
+		if mayHaveReached(err) {
 			c.mayHaveTold = true
 		}
 		if stop("sending the continue message", err) {

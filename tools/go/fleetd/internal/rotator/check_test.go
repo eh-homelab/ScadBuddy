@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -280,7 +281,8 @@ func TestARefusedContinueEndsTheCheckWithAFinalResult(t *testing.T) {
 
 // A continue whose reply is lost after core told the session, and whose retry core refuses
 // (409 rotation-too-old): fleetd does not know which sessions core told, so it writes no
-// result. The told session keeps what core holds; it is not written unreachable.
+// result. The told session keeps what core holds; it is not written unreachable. The answer
+// held while the continue was retried is dropped with the check, never sent in a later PUT.
 func TestARefusedContinueAfterALostReplyKeepsWhatCoreHolds(t *testing.T) {
 	e := newEnv(t, true)
 	e.core.leases = []string{"new", "third"}
@@ -289,15 +291,25 @@ func TestARefusedContinueAfterALostReplyKeepsWhatCoreHolds(t *testing.T) {
 	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
 	r.Step(context.Background(), e.rows())
 	e.core.reset()
-	// Core commits the continue, but its reply is lost.
+	// Core commits the continue, but its reply is lost, twice.
 	e.core.hooks[continueCall] = func() {
 		e.core.mu.Lock()
 		e.core.toldAt[sessionID] = clockStart.Format(time.RFC3339Nano)
 		e.core.mu.Unlock()
 	}
-	e.core.queue(continueCall, answer{503, ""}, answer{status: 409, reason: "rotation-too-old"})
+	e.core.queue(continueCall, answer{503, ""}, answer{503, ""}, answer{status: 409, reason: "rotation-too-old"})
 	r.Step(context.Background(), e.rows())
 	equalKeys(t, e.core.keys(), []string{"POST /leases/new/renew", rotationPut, continueCall})
+	e.core.reset()
+
+	// The session answers while the continue is retried: the answer is held.
+	e.clock.add(5 * time.Second)
+	e.appendLine("testdata/assistant.jsonl", answerUUID, e.clock.now())
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{continueCall})
+	if checks := r.dirs[0].checks; len(checks) != 1 || len(checks[0].held[sessionID]) == 0 {
+		t.Fatalf("the answer is not held: %+v", checks)
+	}
 	delete(e.core.hooks, continueCall)
 	e.core.reset()
 
@@ -310,10 +322,53 @@ func TestARefusedContinueAfterALostReplyKeepsWhatCoreHolds(t *testing.T) {
 	if n := strings.Count(e.logs.String(), "fleetd leaves their results to core"); n != 1 {
 		t.Fatalf("logged the refusal %d times:\n%s", n, e.logs.String())
 	}
+	// Later steps, and a later answer, write nothing for the rotation.
+	e.clock.add(30 * time.Second)
+	e.appendLine("testdata/assistant.jsonl", "00000000-0000-4000-8000-000000000022", e.clock.now())
+	r.Step(context.Background(), e.rows())
 	e.clock.add(NoAnswerAfter)
 	r.Step(context.Background(), e.rows())
 	if puts := e.core.bodies(rotationPut); len(puts) != 0 {
 		t.Fatalf("wrote the told session after the refusal: %v", puts)
+	}
+}
+
+// A continue that fails before it is sent (the token file does not read) did not reach core,
+// so core told no session. When core then refuses the retry (409 rotation-too-old), the named
+// session is written unreachable, as when core refuses the first continue.
+func TestARefusedContinueAfterAnUnsentOneWritesUnreachable(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	// The token file goes away once the rotation is named, so the continue is not sent.
+	token := filepath.Join(filepath.Dir(e.cfg), "token")
+	e.core.hooks[rotationPut] = func() {
+		if err := os.Remove(token); err != nil {
+			t.Error(err)
+		}
+	}
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/new/renew", rotationPut})
+	if checks := r.dirs[0].checks; len(checks) != 1 || checks[0].mayHaveTold {
+		t.Fatalf("checks after an unsent continue: %+v", checks)
+	}
+	delete(e.core.hooks, rotationPut)
+	writeFile(t, token, "sbpat_test\n", 0o600)
+	e.core.reset()
+
+	e.core.queue(continueCall, answer{status: 409, reason: "rotation-too-old"})
+	e.clock.add(10 * time.Second)
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{continueCall, rotationPut})
+	if result, verified := lastResult(t, e); result != "unreachable" || verified != nil {
+		t.Fatalf("result %s, verified_at %v", result, verified)
+	}
+	if len(r.dirs[0].checks) != 0 {
+		t.Fatal("the check still runs")
 	}
 }
 
