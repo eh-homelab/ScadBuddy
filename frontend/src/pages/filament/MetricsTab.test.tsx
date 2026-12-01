@@ -1,8 +1,7 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { T } from '../../mocks/features/filament/seed'
-import { SUPPLIER } from '../../mocks/features/filamentPurchasingSeed'
 import { server } from '../../mocks/server'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -35,7 +34,7 @@ function metricsRequests(): URLSearchParams[] {
 afterEach(() => server.events.removeAllListeners())
 
 describe('the Metrics tab (#6269)', () => {
-  it('shows the stock, consumption, waste, prices, spend and days of stock from the mock', async () => {
+  it('shows the stock, consumption, waste and days of stock from the mock, and links the purchasing metrics', async () => {
     render()
     expect(await within(region('Stock')).findByRole('list', { name: 'Stock by material' })).toBeInTheDocument()
     const stock = within(region('Stock')).getByRole('list', { name: 'Stock by material' })
@@ -46,9 +45,7 @@ describe('the Metrics tab (#6269)', () => {
     const waste = within(region('Waste')).getByRole('list', { name: 'Waste by printer' })
     expect(within(waste).getByText('3DP-31B-598')).toBeInTheDocument()
     expect(within(waste).getByText('25% of 120 g')).toBeInTheDocument()
-    expect(await within(region('Prices')).findByRole('list', { name: 'Price per kg' })).toBeInTheDocument()
-    expect(within(region('Prices')).getByRole('img', { name: /^BL-PLA-BASIC-JADE-WHITE at Bambu Lab, price per kg/ })).toBeInTheDocument()
-    expect(within(region('Spend')).getByRole('table', { name: 'Spend by supplier and month' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'purchasing metrics' })).toHaveAttribute('href', '/inventory/metrics/purchasing')
     expect(within(region('Days of stock')).getByRole('table', { name: 'Days of stock by type' })).toBeInTheDocument()
   })
 
@@ -136,28 +133,6 @@ describe('the Metrics tab (#6269)', () => {
     expect(seen.at(-1)?.get('until')).toBe('2026-11-18')
   })
 
-  it('shows each currency of the spend apart, with a total for each', async () => {
-    server.use(
-      http.get('*/api/v1/filament/metrics/purchasing', () =>
-        HttpResponse.json({
-          prices: [],
-          spend: [
-            { supplier_id: SUPPLIER.BAMBU, supplier_name: 'Bambu Lab', month: '2026-10-01', currency: 'EUR', total: '12.0000', invoices: 1 },
-            { supplier_id: SUPPLIER.BAMBU, supplier_name: 'Bambu Lab', month: '2026-10-01', currency: 'USD', total: '34.6100', invoices: 2 },
-          ],
-        }),
-      ),
-    )
-    render()
-    const table = await within(region('Spend')).findByRole('table', { name: 'Spend by supplier and month' })
-    const rows = within(table).getAllByRole('row').filter((row) => row.dataset.currency)
-    expect(rows.map((row) => row.dataset.currency)).toEqual(['EUR', 'USD'])
-    expect(within(rows[0]!).getByText('€12.00')).toBeInTheDocument()
-    expect(within(rows[1]!).getByText('$34.61')).toBeInTheDocument()
-    expect(within(table).getByText('Total in EUR')).toBeInTheDocument()
-    expect(within(table).getByText('Total in USD')).toBeInTheDocument()
-  })
-
   it('says "Reorder now" for the type whose reorder day is past', async () => {
     render()
     const table = await within(region('Days of stock')).findByRole('table', { name: 'Days of stock by type' })
@@ -231,71 +206,6 @@ describe('the Metrics tab (#6269)', () => {
     render()
     expect(await within(region('Consumption')).findByRole('img', { name: /100 g in all/ })).toBeInTheDocument()
     release()
-  })
-
-  describe('a price line', () => {
-    const zone = process.env.TZ
-    beforeEach(() => {
-      server.use(
-        http.get('*/api/v1/filament/metrics/purchasing', () =>
-          HttpResponse.json({
-            prices: [
-              {
-                type_id: T.PINK,
-                type_label: 'BL-PLA-BASIC-HOT-PINK',
-                supplier_id: SUPPLIER.BAMBU,
-                supplier_name: 'Bambu Lab',
-                currency: 'USD',
-                points: [
-                  { on_date: '2026-10-07', price_per_kg: '15.91' },
-                  { on_date: '2026-11-10', price_per_kg: '17.305' },
-                ],
-              },
-            ],
-            spend: [],
-          }),
-        ),
-      )
-    })
-    afterEach(() => {
-      if (zone === undefined) delete process.env.TZ
-      else process.env.TZ = zone
-    })
-
-    const chart = () => within(region('Prices')).findByRole('img', { name: /^BL-PLA-BASIC-HOT-PINK at Bambu Lab/ })
-    /** The Hot Pink chart, with the pointer at `clientX` of its 320-wide box. */
-    async function hover(clientX: number) {
-      const svg = await chart()
-      svg.getBoundingClientRect = () => ({ left: 0, top: 0, width: 320, height: 90, right: 320, bottom: 90, x: 0, y: 0, toJSON: () => ({}) })
-      fireEvent.pointerMove(svg, { clientX, clientY: 40 })
-      return svg
-    }
-    /** The hover tooltip: the chart's one `aria-hidden` box outside its SVG. */
-    const tip = () => [...region('Prices').querySelectorAll('div[aria-hidden="true"]')].find((one) => one.closest('svg') === null)
-
-    it('shows the decimal price in the tooltip, as the headline does (R-T8-2)', async () => {
-      render()
-      await hover(320)
-      await waitFor(() => expect(tip()).toHaveTextContent('$17.305/kg'))
-      expect(within(region('Prices')).getAllByText('$17.305/kg')).toHaveLength(2)
-    })
-
-    it('dates a price on its calendar day for a viewer west of UTC (R-T8-3)', async () => {
-      process.env.TZ = 'America/New_York'
-      render()
-      const svg = await hover(0)
-      await waitFor(() => expect(tip()).toHaveTextContent('Oct 7, 2026'))
-      expect(tip()).not.toHaveTextContent('Oct 6')
-      expect([...svg.querySelectorAll('text')].map((one) => one.textContent)).toContain('Oct 7')
-    })
-
-    it("holds the last price on to the range's last day (R-T8-7)", async () => {
-      render()
-      const svg = await chart()
-      // After its last change the step goes level to the plot's right edge (320 - 8), the range's `until`.
-      expect(svg.querySelector('path[data-line]')!.getAttribute('d')).toMatch(/V[\d.]+ H312\.0$/)
-      expect([...svg.querySelectorAll('text')].map((one) => one.textContent)).toContain('Nov 18')
-    })
   })
 
   it('opens the default view after a remount while "Remember my view" is off', async () => {

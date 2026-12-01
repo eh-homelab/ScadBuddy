@@ -175,6 +175,8 @@ def test_no_other_order_route_takes_the_media_limit(path: str) -> None:
 def test_an_invoice_file_upload_takes_the_media_limit() -> None:
     assert INVOICE_FILE_UPLOAD_PATH.match("/api/v1/filament/invoices/abc/file")
     assert not INVOICE_FILE_UPLOAD_PATH.match("/api/v1/filament/invoices/abc/lines")
+    assert INVOICE_FILE_UPLOAD_PATH.match("/api/v1/inventory/invoices/abc/file")
+    assert not INVOICE_FILE_UPLOAD_PATH.match("/api/v1/inventory/invoices/abc/lines")
 
 
 def test_an_entity_attachment_upload_takes_the_media_limit() -> None:

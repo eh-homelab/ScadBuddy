@@ -3,12 +3,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useSearchParams } from 'react-router'
 import { ApiError } from '../../api/client'
 import { fillTypesFromProfile, listCatalog, listSpools, listTypes, type CatalogRows, type Spool, type SpoolType, type TypeFill } from '../../api/filament'
-import { addShopping, getPriceSheet, listSuppliers, type PricePoint } from '../../api/filamentPurchasing'
+import { addShopping, getPriceSheet, listSuppliers, type PricePoint } from '../../api/purchasing'
 import { FilamentSearchBox } from '../../components/filament/FilamentSearchBox'
 import { FILL_LABELS } from '../../components/filament/profileFill'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { filamentLinks } from '../../lib/filamentLinks'
-import { useMoney } from '../../components/filament/purchasing/useMoney'
+import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { FilamentsEditor } from '../../components/orders/FilamentsEditor'
 import { readKindPropertyTexts } from '../../components/entities/api'
 import { addSku, matchesSearch, parseSearch, typeSearchDoc, type PropertyText } from '../../lib/filamentSearch'
@@ -47,11 +47,13 @@ async function newestPrices(): Promise<{ prices: Map<string, PricePoint>; skus: 
   for (const sheet of sheets) {
     if (sheet.status === 'rejected') continue
     for (const row of sheet.value) {
-      if (!row.product.archived_at) addSku(skus, row.product.type_id, row.product.sku)
+      const typeId = row.offer.type_id
+      if (!typeId) continue
+      if (!row.offer.archived_at) addSku(skus, typeId, row.offer.sku)
       const point = row.newest
-      if (!point?.price_per_kg || row.product.archived_at) continue
-      const have = prices.get(row.product.type_id)
-      if (!have || stamp(point) > stamp(have)) prices.set(row.product.type_id, point)
+      if (!point?.price_per_kg || row.offer.archived_at) continue
+      const have = prices.get(typeId)
+      if (!have || stamp(point) > stamp(have)) prices.set(typeId, point)
     }
   }
   return { prices, skus, failed: sheets.some((sheet) => sheet.status === 'rejected') }
@@ -140,7 +142,7 @@ export function TypesTab() {
     setError(null)
     setNotice(null)
     try {
-      await addShopping({ type_id: type.id, quantity_spools: 1 })
+      await addShopping({ item_id: type.id, quantity_packs: 1 })
       setNotice(`Added ${type.code} to the shopping list.`)
     } catch (cause) {
       setError(message(cause))

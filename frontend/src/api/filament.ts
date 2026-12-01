@@ -88,11 +88,9 @@ export type Forecast = Schemas['Forecast']
 export type SpoolForecast = Schemas['SpoolForecast']
 export type TypeForecast = Schemas['TypeForecast']
 export type InventoryMetrics = Schemas['InventoryMetrics']
-export type PurchasingMetrics = Schemas['PurchasingMetrics']
 export type PriceSeries = Schemas['PriceSeries']
 export type SpendRow = Schemas['SpendRow']
 export type MetricsQueryParams = Query<'get_metrics_api_v1_filament_metrics_get'>
-export type PurchasingQueryParams = Query<'get_purchasing_metrics_api_v1_filament_metrics_purchasing_get'>
 export type MaterialNumberStats = Schemas['MaterialNumberStats']
 export type MaterialNumberRow = Schemas['MaterialNumberRow']
 export type MaterialNumberQueryParams = Query<'get_material_number_stats_api_v1_filament_metrics_material_numbers_get'>
@@ -645,10 +643,6 @@ export const getForecast = () => request<Forecast>(`${BASE}/forecast`)
 
 /** #6269 — stock now, and the consumption and waste from `since` to `until` (both days included). */
 export const getMetrics = (params: MetricsQueryParams = {}) => request<InventoryMetrics>(`${BASE}/metrics${query(params)}`)
-
-/** #6269 — price per kg over time and confirmed invoice spend, each in its own currency. */
-export const getPurchasingMetrics = (params: PurchasingQueryParams = {}) =>
-  request<PurchasingMetrics>(`${BASE}/metrics/purchasing${query(params)}`)
 
 /** #7152 — stock, use in the range and value by material number (a type code, case folded). */
 export const getMaterialNumberStats = (params: MaterialNumberQueryParams = {}) =>

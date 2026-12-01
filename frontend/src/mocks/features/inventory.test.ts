@@ -4,7 +4,7 @@ import { inventoryApi } from '../../pages/inventory/api'
 import { listTypes, resolveCode, upsertType, type SpoolTypeCreate } from '../../api/filament'
 import { resetMockState } from '../handlers'
 import { INVENTORY, seedItem, seedLot, seedOffer, takeStock } from './inventory'
-import { SUPPLIER } from './filamentPurchasingSeed'
+import { SUPPLIER } from './purchasingSeed'
 import { seedEntityProperties } from './entities'
 import { resolveCodeText } from './filament'
 import { B, M } from './filament/seed'
@@ -109,7 +109,10 @@ describe('inventory mock', () => {
 
   it('numbers types and items from one sequence, as `item_numbers_seq` does (#7169)', async () => {
     const types = await listTypes({ includeArchived: true })
-    const items = await inventoryApi.items({ archived: true })
+    const all = await inventoryApi.items({ archived: true })
+    // A spool type's item has the type's id and number (R-K3-11); the other items number on from the types.
+    expect(all.filter((i) => i.kind_id === 'filament').map((i) => [i.id, i.number]).sort()).toEqual(types.map((t) => [t.id, t.number]).sort())
+    const items = all.filter((i) => i.kind_id !== 'filament')
     const numbers = [...types.map((t) => t.number), ...items.map((i) => i.number)]
     expect(new Set(numbers).size).toBe(numbers.length)
     expect(Math.min(...items.map((i) => i.number))).toBeGreaterThan(Math.max(...types.map((t) => t.number)))
@@ -118,7 +121,8 @@ describe('inventory mock', () => {
     expect(resolveCodeText(`T-${item.number}`)).toBeNull()
     const type = await upsertType({ code: 'NEW-PLA-RED', material_id: M.PLA, brand_id: B.BAMBU, rgba: '#ff0000ff', label_weight_g: 1000 } as SpoolTypeCreate)
     expect(type.number).toBe(item.number + 1)
-    expect(resolveCodeText(`I-${type.number}`)).toBeNull()
+    // The new type's item has its number: I-<n> names that item (R-K3-11).
+    expect(resolveCodeText(`I-${type.number}`)).toMatchObject({ kind: 'item', id: type.id })
   })
 
   it('answers offer decimals normalized, as `_Decimals` writes them (R-P2-40)', async () => {

@@ -9,8 +9,8 @@ import { cleanTagUid } from '../../../lib/tagUid'
 import { mockSettings } from '../../handlers'
 // A module cycle (`orders/priceBook.ts` imports `inventoryRows` from here): use it only inside functions.
 import { linkTypeFilament } from '../orders/priceBook'
-// Also a cycle (`filamentPurchasing.ts` calls `addInvoicedSpools`): only inside functions.
-import { invoiceRefOf, typeSuppliersOf } from '../filamentPurchasing'
+// Also a cycle (`purchasing.ts` calls `addInvoicedSpools`): only inside functions.
+import { invoiceRefOf, typeSuppliersOf } from '../purchasing'
 import { printersState } from '../printers'
 import { H2C, L, LK, seed, spoolId, type Catalogs, type Seed, type SpoolRow } from './seed'
 import { jobOf } from '../../../components/filament/eventText'
@@ -1829,6 +1829,28 @@ export function spoolClaimRefusal(id: string, typeId: string | null): string | n
   if (invoicedLine.has(id) || invoiceRefOf(id)) return 'already belongs to an invoice line'
   if (row.type_id != null && row.type_id !== typeId) return 'has another spool type'
   return null
+}
+
+/**
+ * #9006 K3 (R-K3-11) — each spool type is a `filament` item with the same id; the inventory mock
+ * mirrors these. `name` is brand, material, subtype and colour, as the migration's display is.
+ */
+export function filamentItemRows(): { id: string; number: number; name: string; manufacturer: string; archived_at: string | null }[] {
+  return state.types.map((type) => {
+    const info = typeInfo(type.id)!
+    const name = [info.brand, info.material, info.subtype, info.colour_name].filter(Boolean).join(' ') || type.code
+    return { id: type.id, number: type.number, name, manufacturer: info.brand ?? '', archived_at: type.archived_at ?? null }
+  })
+}
+
+/**
+ * #9006 K3 (R-K3-13) — the spools a line of the type could adopt: of that type or untyped, on no
+ * invoice line, uncosted first. An archived spool is one too (#6707).
+ */
+export function adoptableSpools(typeId: string): { id: string; costed: boolean; archived: boolean }[] {
+  const open = state.spools.filter((row) => (row.type_id === null || row.type_id === typeId) && !invoicedLine.has(row.id) && !invoiceRefOf(row.id))
+  const rows = open.map((row) => ({ id: row.id, costed: row.cost_per_kg !== null, archived: !!row.archived_at }))
+  return [...rows.filter((row) => !row.costed), ...rows.filter((row) => row.costed)]
 }
 
 /** The spool's own label weight in grams, if it has one (Go's `store/confirm.go` `Confirmer.adoptSpool`: the cost uses it before the type's). */

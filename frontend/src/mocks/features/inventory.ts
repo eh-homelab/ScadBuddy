@@ -1,11 +1,11 @@
 import { HttpResponse, http } from 'msw'
-import { addDecimals, cmpDecimals, divDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
+import { addDecimals, cmpDecimals, divDecimal, mulDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
 import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
-import { locationExists, mockTypes } from './filament'
-import { supplierById } from './filamentPurchasing'
-import { SUPPLIER } from './filamentPurchasingSeed'
+import { filamentItemRows, locationExists, mockTypes, typeInfo } from './filament'
+import { seedPurchasingOffers, supplierById } from './purchasing'
+import { SUPPLIER } from './purchasingSeed'
 import { INVENTORY } from './inventorySeed'
 import { BROWSER, fieldProblem, now, problem, PROBLEMS as ORDER_PROBLEMS, state as orders } from './orders/state'
 import { nextNumber } from '../nextNumber'
@@ -60,6 +60,7 @@ type MockLot = {
   cost_currency: string | null
   foreign_unit_cost: string | null
   origin: S['Lot']['origin']
+  invoice_line_id: string | null
   note: string
   received_at: string
 }
@@ -255,9 +256,43 @@ let seeded = false
  * suppliers of other mock modules, which an import cycle may not have loaded yet.
  */
 function ready(): void {
-  if (seeded) return
-  seeded = true
-  seed()
+  if (!seeded) {
+    seeded = true
+    seed()
+  }
+  mirrorFilament()
+  seedPurchasingOffers()
+}
+
+/**
+ * #9006 K3 (R-K3-11) — each spool type is a `filament` item with the same id, as the migration
+ * and the type trigger make it: a type the Filament mock holds that no item mirrors gets one, and
+ * a type's name and archive follow it.
+ */
+function mirrorFilament(): void {
+  for (const row of filamentItemRows()) {
+    const found = inventoryMock.items.find((i) => i.id === row.id)
+    if (found) Object.assign(found, { name: row.name, manufacturer: row.manufacturer, archived_at: row.archived_at })
+    else
+      inventoryMock.items.push({
+        id: row.id,
+        number: row.number,
+        kind_id: 'filament',
+        name: row.name,
+        manufacturer: row.manufacturer,
+        compatible_with: [],
+        low_stock: '0',
+        life_hours: null,
+        life_months: null,
+        saleable: null,
+        shopping_auto_add: false,
+        source: 'migration',
+        source_ref: null,
+        edited_fields: [],
+        note: '',
+        archived_at: row.archived_at,
+      })
+  }
 }
 
 export function reset(): void {
@@ -434,8 +469,12 @@ function latestPrice(offerId: string): S['OfferPricePoint'] | null {
 }
 
 function answerPrice({ written: _written, ...point }: MockPrice): S['OfferPricePoint'] {
-  const pack = inventoryMock.offers.find((o) => o.id === point.offer_id)?.pack_size ?? '1'
-  return { ...point, price_per_unit: dec(divDecimal(point.price, pack, 6)) }
+  const offer = inventoryMock.offers.find((o) => o.id === point.offer_id)
+  const pack = offer?.pack_size ?? '1'
+  // A filament offer's price per kg of its type's label weight (`OfferPricePoint.price_per_kg`).
+  const label = offer?.type_id ? typeInfo(offer.type_id)?.label_weight_g : undefined
+  const perKg = label ? dec(divDecimal(mulDecimal(point.price, 1000), mulDecimal(pack, label), 4)) : null
+  return { ...point, invoice_id: point.invoice_id ?? null, price_per_unit: dec(divDecimal(point.price, pack, 6)), price_per_kg: perKg }
 }
 
 function answerOffer(offer: MockOffer): S['Offer'] {
@@ -465,7 +504,7 @@ function answerLot(lot: MockLot): S['Lot'] {
     cost_currency: lot.cost_currency,
     foreign_unit_cost_minor: lot.foreign_unit_cost,
     origin: lot.origin,
-    invoice_line_id: null,
+    invoice_line_id: lot.invoice_line_id,
     production_run_id: null,
     note: lot.note,
     received_at: lot.received_at,
@@ -629,7 +668,7 @@ function move(fields: Partial<MockMove> & Pick<MockMove, 'item_id' | 'kind' | 'q
 }
 
 function openLot(itemId: string, qty: string, unitCost: string, unknown: boolean, origin: MockLot['origin'], fields: Partial<MockLot> = {}): MockLot {
-  const lot: MockLot = { id: id(), item_id: itemId, location_id: null, received_qty: qty, unit_cost: unitCost, cost_unknown: unknown, cost_currency: null, foreign_unit_cost: null, origin, note: '', received_at: now(), ...fields }
+  const lot: MockLot = { id: id(), item_id: itemId, location_id: null, received_qty: qty, unit_cost: unitCost, cost_unknown: unknown, cost_currency: null, foreign_unit_cost: null, origin, invoice_line_id: null, note: '', received_at: now(), ...fields }
   inventoryMock.lots.push(lot)
   if (cmpDecimals(qty, '0') !== 0) move({ item_id: itemId, lot_id: lot.id, kind: 'receive', qty, unit_cost: lot.unit_cost, cost_unknown: lot.cost_unknown, reason: lot.note })
   return lot
@@ -840,6 +879,123 @@ function kindProblem(body: { parent_id?: string | null; attribute_schema?: Recor
     const reason = schemaProblem(body.attribute_schema, 'item', inherited)
     if (reason) throw new Refused(422, 'bad_property_schema', reason)
   }
+}
+
+// -- purchasing (#9006 K3): what `purchasing.ts` reads and writes in this store ------------
+
+/** An item as purchasing reads it, archived ones too. */
+export function purchasingItem(itemId: string): { id: string; name: string; manufacturer: string; kind_id: string; tracking: Tracking; uom: string; archived_at: string | null } | undefined {
+  ready()
+  const item = inventoryMock.items.find((i) => i.id === itemId)
+  if (!item) return undefined
+  return { id: item.id, name: item.name, manufacturer: item.manufacturer, kind_id: item.kind_id, tracking: trackingOf(item), uom: kindOf(item.kind_id)?.uom ?? 'each', archived_at: item.archived_at }
+}
+
+/** A kind's counting, or undefined for no such kind. */
+export const kindTracking = (kindId: string): Tracking | undefined => kindOf(kindId)?.tracking
+
+/** A new item of a kind that is not filament, as a confirm makes a proposed one. */
+export function makeItem(kindId: string, name: string, manufacturer: string): string {
+  return seedItem({ kind_id: kindId, name, manufacturer }).id
+}
+
+export function offerRow(offerId: string): MockOffer | undefined {
+  ready()
+  return inventoryMock.offers.find((o) => o.id === offerId)
+}
+
+export function offerRows(filter: { supplierId?: string; itemId?: string }): MockOffer[] {
+  ready()
+  return inventoryMock.offers.filter((o) => (!filter.supplierId || o.supplier_id === filter.supplierId) && (!filter.itemId || o.item_id === filter.itemId))
+}
+
+export const answerOfferRow = (offer: MockOffer): S['Offer'] => answerOffer(offer)
+
+export function newOffer(fields: Partial<MockOffer> & { item_id: string; supplier_id: string; sku: string }): MockOffer {
+  const made = seedOffer(fields)
+  return inventoryMock.offers.find((o) => o.id === made.id)!
+}
+
+/** An offer's price points, newest first. */
+export function offerPrices(offerId: string): S['OfferPricePoint'][] {
+  return inventoryMock.prices
+    .filter((p) => p.offer_id === offerId)
+    .sort((a, b) => b.on_date.localeCompare(a.on_date) || b.written - a.written)
+    .map(answerPrice)
+}
+
+/** Every price point, by date then as written, for the metrics. */
+export const allPrices = (): S['OfferPricePoint'][] => [...inventoryMock.prices].sort((a, b) => a.on_date.localeCompare(b.on_date) || a.written - b.written).map(answerPrice)
+
+/** A manual price point, as a seed lays one. */
+export const seedPrice = (offerId: string, price: string, currency: string, onDate: string) => addPrice(offerId, price, currency, onDate)
+
+/** The price point a confirmed line makes: the price of one pack. */
+export function invoicePrice(offerId: string, price: string, currency: string, onDate: string, lineId: string, invoiceId: string): void {
+  inventoryMock.prices.push({ id: id(), offer_id: offerId, price: dec(price), currency, on_date: onDate, source: 'invoice', invoice_line_id: lineId, invoice_id: invoiceId, created_at: now(), written: inventoryMock.prices.length })
+}
+
+/** Deletes a manual price point: `'missing'` or `'invoice'` when it cannot. */
+export function deletePricePoint(priceId: string): 'missing' | 'invoice' | null {
+  const point = inventoryMock.prices.find((p) => p.id === priceId)
+  if (!point) return 'missing'
+  if (point.source === 'invoice') return 'invoice'
+  inventoryMock.prices = inventoryMock.prices.filter((p) => p !== point)
+  return null
+}
+
+/** A lot an invoice line received, at its unit cost in minor units. */
+export function receiveLineLot(itemId: string, qty: string, unitCostMinor: string, lineId: string, receivedAt: string): string {
+  return openLot(itemId, dec(qty), dec(unitCostMinor), false, 'invoice_line', { invoice_line_id: lineId, received_at: receivedAt }).id
+}
+
+/** The units an invoice line received, each at its cost in minor units. */
+export function receiveLineUnits(itemId: string, count: number, costMinor: string, lineId: string, receivedAt: string): string[] {
+  return Array.from({ length: count }, () => newUnit(itemId, dec(costMinor), false, { origin: 'invoice_line', invoice_line_id: lineId, received_at: receivedAt }).id)
+}
+
+/** The lots and units of the item that no invoice line received: what a line could adopt. */
+export function adoptableStock(itemId: string): { lot_id: string | null; unit_id: string | null; costed: boolean; archived: boolean }[] {
+  const lots = inventoryMock.lots.filter((l) => l.item_id === itemId && !l.invoice_line_id).map((l) => ({ lot_id: l.id, unit_id: null, costed: !l.cost_unknown, archived: false }))
+  const units = inventoryMock.units.filter((u) => u.item_id === itemId && !u.invoice_line_id).map((u) => ({ lot_id: null, unit_id: u.id, costed: !u.cost_unknown, archived: u.status !== 'in_stock' }))
+  return [...lots, ...units]
+}
+
+/** A lot or a unit by id: its item and the invoice line that has it; `undefined` for neither. */
+export function stockOf(stockId: string): { item_id: string; invoice_line_id: string | null } | undefined {
+  const row = inventoryMock.lots.find((l) => l.id === stockId) ?? inventoryMock.units.find((u) => u.id === stockId)
+  return row ? { item_id: row.item_id, invoice_line_id: row.invoice_line_id ?? null } : undefined
+}
+
+/** A lot or a unit taken by an invoice line: its cost and its line. */
+export function adoptStock(stockId: string, unitCostMinor: string, lineId: string): void {
+  const lot = inventoryMock.lots.find((l) => l.id === stockId)
+  if (lot) Object.assign(lot, { unit_cost: dec(unitCostMinor), cost_unknown: false, invoice_line_id: lineId, origin: 'invoice_line' })
+  const unit = inventoryMock.units.find((u) => u.id === stockId)
+  if (unit) Object.assign(unit, { cost: dec(unitCostMinor), cost_unknown: false, invoice_line_id: lineId, origin: 'invoice_line' })
+}
+
+/** The lots and units an invoice line received or adopted, by when they were made. */
+export function lineStock(lineId: string): { kind: 'lot' | 'unit'; id: string; cost: string }[] {
+  return [
+    ...inventoryMock.lots.filter((l) => l.invoice_line_id === lineId).map((l) => ({ kind: 'lot' as const, id: l.id, cost: l.unit_cost })),
+    ...inventoryMock.units.filter((u) => u.invoice_line_id === lineId).map((u) => ({ kind: 'unit' as const, id: u.id, cost: u.cost })),
+  ]
+}
+
+/** A re-spread's new unit cost on each lot and unit of the line (minor units). */
+export function recostLineStock(lineId: string, unitCostMinor: string): void {
+  for (const lot of inventoryMock.lots.filter((l) => l.invoice_line_id === lineId)) lot.unit_cost = dec(unitCostMinor)
+  for (const unit of inventoryMock.units.filter((u) => u.invoice_line_id === lineId)) unit.cost = dec(unitCostMinor)
+}
+
+/** What lots and units of each kind received, for the supplier stats. */
+export function receivedByKind(lineIds: ReadonlySet<string>): Map<string, string> {
+  const out = new Map<string, string>()
+  const kindOfItem = (itemId: string) => inventoryMock.items.find((i) => i.id === itemId)?.kind_id ?? ''
+  for (const lot of inventoryMock.lots.filter((l) => l.invoice_line_id && lineIds.has(l.invoice_line_id))) out.set(kindOfItem(lot.item_id), addDecimals(out.get(kindOfItem(lot.item_id)) ?? '0', lot.received_qty))
+  for (const unit of inventoryMock.units.filter((u) => u.invoice_line_id && lineIds.has(u.invoice_line_id))) out.set(kindOfItem(unit.item_id), addDecimals(out.get(kindOfItem(unit.item_id)) ?? '0', '1'))
+  return out
 }
 
 const params = (request: Request) => new URL(request.url).searchParams
@@ -1061,7 +1217,6 @@ export const handlers = [
         const supplier = supplierById(input.supplier_id)
         if (!supplier || supplier.archived_at) throw new Refused(404, 'supplier_not_found', 'no supplier, or it is archived')
         const item = findItem(input.item_id)
-        if (trackingOf(item) === 'filament') throw new Refused(409, 'filament_item_refused', 'filament items and their offers wait for the filament phase (#7068)')
         const sku = input.sku.trim()
         if (inventoryMock.offers.some((o) => !o.archived_at && o.supplier_id === supplier.id && o.item_id === item.id && o.sku.toUpperCase() === sku.toUpperCase())) {
           throw new Refused(409, 'offer_exists', 'the item already has an unarchived offer with that SKU at the supplier')

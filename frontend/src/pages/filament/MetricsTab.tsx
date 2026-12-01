@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'react-router'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible'
 import { ApiError } from '../../api/client'
@@ -6,17 +6,13 @@ import {
   getForecast,
   getMaterialNumberStats,
   getMetrics,
-  getPurchasingMetrics,
   type Forecast,
   type InventoryMetrics,
   type MaterialNumberStats,
-  type PurchasingMetrics,
 } from '../../api/filament'
 import { MaterialNumberTable } from '../../components/filament/MaterialNumberTable'
 import { BarList } from '../../components/filament/charts/BarList'
 import { ColumnChart, type Column, type ColumnSeries } from '../../components/filament/charts/ColumnChart'
-import { LineChart } from '../../components/filament/charts/LineChart'
-import { tickDecimal } from '../../components/filament/charts/scale'
 import { TD, TH } from '../../components/filament/formClasses'
 import {
   BUCKETS,
@@ -35,7 +31,7 @@ import {
   type MetricsBucket,
   type MetricsQuery,
 } from '../../components/filament/metricsQuery'
-import { useMoney } from '../../components/filament/purchasing/useMoney'
+import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { dayText } from '../../components/filament/forecastText'
 import { TypeForecastTable } from '../../components/filament/SpoolForecast'
 import { grams } from '../../components/filament/spoolsQuery'
@@ -44,6 +40,7 @@ import { Switch } from '@/components/ui/switch'
 import { addDecimals } from '../../lib/decimal'
 import { cn } from '@/lib/utils'
 import { filamentLinks } from '../../lib/filamentLinks'
+import { inventoryPaths } from '../../lib/inventoryLinks'
 import { EntityLink } from '../../components/filament/EntityLink'
 
 const DIMENSION_TITLES: Record<Dimension, string> = { material: 'Material', brand: 'Brand', type: 'Type', supplier: 'Supplier', location: 'Location' }
@@ -80,10 +77,6 @@ const RANK_RANGE = '365d'
 const g = (value: number) => `${grams(value)} g`
 const percent = (rate: number) => `${Math.round(rate * 100)}%`
 const message = (cause: unknown, what: string) => (cause instanceof ApiError ? cause.detail : `${what} could not be loaded. Try again.`)
-
-/** A price day's epoch ms (UTC midnight) as its calendar day, wherever the viewer is (R-T8-3). */
-const priceDayText = (at: number) => new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' })
-const priceDayTitle = (at: number) => dayText(new Date(at).toISOString().slice(0, 10))
 
 /** The dimension's values by their grams used, most first: the order that gives each its colour. */
 function ranked(metrics: InventoryMetrics): string[] {
@@ -223,11 +216,11 @@ function Consumption({ metrics, order }: { metrics: InventoryMetrics; order: rea
 
 /**
  * #6269 — the Filament Metrics tab (spec §5.7, plan Decision 19): what to reorder (each
- * type's days of stock), the stock now, the consumption per week or month, the waste, the
- * price per kg over time and the spend per supplier. The range, bucket and dimension are in
- * the address (`metricsQuery.ts`); "Remember my view" makes a visit with no query open the
- * last one. Money is the routes' decimal strings, shown with `useMoney`, each in its own
- * currency: invoice spend is never converted.
+ * type's days of stock), the stock now, the consumption per week or month and the waste.
+ * The prices and spend are on the purchasing metrics page (`PurchasingMetrics`). The range,
+ * bucket and dimension are in the address (`metricsQuery.ts`); "Remember my view" makes a
+ * visit with no query open the last one. Money is the routes' decimal strings, shown with
+ * `useMoney`.
  */
 export function MetricsTab() {
   const [params, setParams] = useSearchParams()
@@ -236,10 +229,9 @@ export function MetricsTab() {
   const money = useMoney()
   const [metrics, setMetrics] = useState<InventoryMetrics | null>(null)
   const [rank, setRank] = useState<{ dimension: Dimension; order: string[] } | null>(null)
-  const [purchasing, setPurchasing] = useState<PurchasingMetrics | null>(null)
   const [forecast, setForecast] = useState<Forecast | null>(null)
   const [numbers, setNumbers] = useState<MaterialNumberStats | null>(null)
-  const [errors, setErrors] = useState<Partial<Record<'metrics' | 'rank' | 'purchasing' | 'forecast' | 'numbers', string>>>({})
+  const [errors, setErrors] = useState<Partial<Record<'metrics' | 'rank' | 'forecast' | 'numbers', string>>>({})
 
   const q: MetricsQuery = params.size === 0 && restore ? restore : parseMetricsQuery(params)
 
@@ -318,29 +310,6 @@ export function MetricsTab() {
     }
   }, [range])
 
-  useEffect(() => {
-    let live = true
-    getPurchasingMetrics(metricsRange({ range, bucket: 'month', dimension: 'material' })).then(
-      (found) => {
-        if (!live) return
-        setPurchasing(found)
-        setErrors(({ purchasing: _gone, ...rest }) => rest)
-      },
-      (cause) => live && setErrors((now) => ({ ...now, purchasing: message(cause, 'The prices and spend') })),
-    )
-    return () => {
-      live = false
-    }
-  }, [range])
-
-  const spend = useMemo(() => [...(purchasing?.spend ?? [])].sort((a, b) => b.month.localeCompare(a.month) || a.supplier_name.localeCompare(b.supplier_name) || a.currency.localeCompare(b.currency)), [purchasing])
-  const spendTotals = useMemo(() => {
-    const totals = new Map<string, string>()
-    for (const row of spend) totals.set(row.currency, totals.has(row.currency) ? addDecimals(totals.get(row.currency)!, row.total) : row.total)
-    return [...totals.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-  }, [spend])
-
-  const priceUntil = Date.parse(`${metricsRange({ range, bucket: 'month', dimension: 'material' }).until}T00:00:00Z`)
   const stockValue = metrics?.stock.reduce<string | null>((sum, row) => (row.value == null ? sum : sum == null ? row.value : addDecimals(sum, row.value)), null) ?? null
   const span = metrics ? `${dayText(metrics.since)} to ${dayText(metrics.until)}` : `the last ${rangeDays(range)} days`
   const loading = <p className="text-[13px] text-muted-foreground">Loading…</p>
@@ -484,97 +453,10 @@ export function MetricsTab() {
         )}
       </Section>
 
-      <Section id="metrics-prices" title="Prices" note={`Price per kg of each type at each supplier, ${span}, in the currency it was paid in.`}>
-        {problem(errors.purchasing)}
-        {purchasing ? (
-          purchasing.prices.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">No prices were recorded in this range.</p>
-          ) : (
-            <ul aria-label="Price per kg" className="grid gap-x-8 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-              {purchasing.prices.map((series) => {
-                const last = series.points[series.points.length - 1]!
-                const first = series.points[0]!
-                const name = `${series.type_label} at ${series.supplier_name}`
-                // Text comes from the decimal strings, never a float (R-T8-2): an axis tick is a round number `tickDecimal` writes exactly.
-                const tick = (value: number) => money.format(tickDecimal(value), series.currency)
-                return (
-                  <li key={`${series.type_id}|${series.supplier_id}|${series.currency}`} className="flex min-w-0 flex-col gap-1">
-                    <div className="flex items-baseline justify-between gap-3 text-[13px]">
-                      <span className="min-w-0 truncate" title={name}>
-                        <EntityLink to={filamentLinks.type(series.type_id)}>{series.type_label}</EntityLink>
-                        <span className="block truncate text-[12px] text-muted-foreground">
-                          <EntityLink to={filamentLinks.supplier(series.supplier_id)}>{series.supplier_name}</EntityLink>
-                        </span>
-                      </span>
-                      <span className="shrink-0 font-medium tabular-nums">{money.format(last.price_per_kg, series.currency)}/kg</span>
-                    </div>
-                    <LineChart
-                      points={series.points.map((point) => ({ at: Date.parse(`${point.on_date}T00:00:00Z`), value: Number(point.price_per_kg), text: `${money.format(point.price_per_kg, series.currency)}/kg` }))}
-                      label={`${name}, price per kg: ${money.format(first.price_per_kg, series.currency)} on ${dayText(first.on_date)}${series.points.length > 1 ? ` to ${money.format(last.price_per_kg, series.currency)} on ${dayText(last.on_date)}` : ''}`}
-                      formatValue={tick}
-                      formatTime={priceDayText}
-                      formatPointTime={priceDayTitle}
-                      step
-                      until={priceUntil}
-                      width={320}
-                      height={90}
-                    />
-                  </li>
-                )
-              })}
-            </ul>
-          )
-        ) : (
-          !errors.purchasing && loading
-        )}
-      </Section>
-
-      <Section id="metrics-spend" title="Spend" note={`Confirmed invoices, ${span}, per supplier and month. Each currency stays apart; nothing is converted.`}>
-        {purchasing ? (
-          spend.length === 0 ? (
-            <p className="text-[13px] text-muted-foreground">No confirmed invoices in this range.</p>
-          ) : (
-            <div className="overflow-x-auto rounded-md border">
-              <table aria-label="Spend by supplier and month" className="w-full min-w-[28rem] text-[13px]">
-                <thead className="bg-muted/40 text-left text-[12px] text-muted-foreground">
-                  <tr>
-                    <th className={TH}>Month</th>
-                    <th className={TH}>Supplier</th>
-                    <th className={`${TH} text-right`}>Invoices</th>
-                    <th className={`${TH} text-right`}>Total</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {spend.map((row) => (
-                    <tr key={`${row.month}|${row.supplier_id}|${row.currency}`} data-currency={row.currency} className="border-t">
-                      <td className={TD}>{bucketTitle(row.month, 'month')}</td>
-                      <td className={TD}>
-                        <EntityLink to={filamentLinks.supplier(row.supplier_id)}>{row.supplier_name}</EntityLink>
-                      </td>
-                      <td className={`${TD} text-right tabular-nums`}>
-                        <EntityLink to={filamentLinks.supplierInvoices(row.supplier_id)}>{row.invoices}</EntityLink>
-                      </td>
-                      <td className={`${TD} text-right tabular-nums`}>{money.format(row.total, row.currency)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  {spendTotals.map(([currency, total]) => (
-                    <tr key={currency} className="border-t font-medium">
-                      <td className={TD} colSpan={3}>
-                        Total in {currency}
-                      </td>
-                      <td className={`${TD} text-right tabular-nums`}>{money.format(total, currency)}</td>
-                    </tr>
-                  ))}
-                </tfoot>
-              </table>
-            </div>
-          )
-        ) : (
-          !errors.purchasing && loading
-        )}
-      </Section>
+      <p className="text-[13px] text-muted-foreground">
+        Prices and spend for filament and every other item are on the{' '}
+        <EntityLink to={inventoryPaths.purchasingMetrics}>purchasing metrics</EntityLink> page.
+      </p>
     </div>
   )
 }

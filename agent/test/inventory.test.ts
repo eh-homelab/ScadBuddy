@@ -245,7 +245,7 @@ describe('inventory tools', () => {
     expect(answer).toMatchObject({
       item: { id: ITEM, ui_path: `/inventory/items/${ITEM}` },
       lot: { id: LOT, ui_path: `/inventory/lots/${LOT}`, item_ui_path: `/inventory/items/${ITEM}`, location_ui_path: `/filament/locations/${PLACE}` },
-      offers: [{ id: OFFER, ui_path: `/inventory/items/${ITEM}#offer-${OFFER}`, supplier_ui_path: `/filament/suppliers/${SUPPLIER}` }],
+      offers: [{ id: OFFER, ui_path: `/inventory/items/${ITEM}#offer-${OFFER}`, supplier_ui_path: `/inventory/suppliers/${SUPPLIER}` }],
       lots: [{ id: LOT, ui_path: `/inventory/lots/${LOT}` }],
       moves: [{ id: 'm1', lot_ui_path: `/inventory/lots/${LOT}` }],
     })

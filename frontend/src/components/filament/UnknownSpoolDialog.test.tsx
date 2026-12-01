@@ -322,7 +322,7 @@ describe('UnknownSpoolDialog (#7143)', () => {
 
   it('links to the invoices page and dismisses a tray that is gone', async () => {
     const { dialog, onOpenChange, refresh } = await show()
-    expect(within(dialog).getByRole('link', { name: 'Add from an invoice' })).toHaveAttribute('href', '/filament/invoices')
+    expect(within(dialog).getByRole('link', { name: 'Add from an invoice' })).toHaveAttribute('href', '/inventory/invoices')
     expect(within(dialog).getByText('Dismiss is only for a slot that is no longer there. If a spool is still loaded, the slot comes back on the next report.')).toBeInTheDocument()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Dismiss' }))
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))

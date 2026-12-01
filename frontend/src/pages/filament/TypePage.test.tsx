@@ -3,8 +3,8 @@ import { http, HttpResponse } from 'msw'
 import { Link, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { getType, listTypes, startProfileFetch, upsertType } from '../../api/filament'
-import { listShopping, patchSupplier } from '../../api/filamentPurchasing'
-import { SUPPLIER } from '../../mocks/features/filamentPurchasingSeed'
+import { listShopping, patchSupplier } from '../../api/purchasing'
+import { SUPPLIER } from '../../mocks/features/purchasingSeed'
 import { server } from '../../mocks/server'
 import { entityMock, seedEntityProperties } from '../../mocks/features/entities'
 import { T } from '../../mocks/features/filament/seed'
@@ -382,7 +382,7 @@ describe('the prices panel', () => {
     expect(await screen.findByText(/Added to the shopping list/)).toBeInTheDocument()
     const after = await listShopping()
     expect(after).toHaveLength(before + 1)
-    expect(after.filter((item) => item.type_id === T.MISTLETOE)).toEqual([expect.objectContaining({ quantity_spools: 1, status: 'pending' })])
+    expect(after.filter((item) => item.type_id === T.MISTLETOE)).toEqual([expect.objectContaining({ quantity_packs: 1, status: 'pending' })])
   })
 
   it('adds one item for a double click on Add to shopping list', async () => {
