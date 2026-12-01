@@ -262,7 +262,16 @@ export function pricePlates(
     const amount = toMinor((used * Number(record.cost_per_kg)) / 1000, exponent)
     const name = [record.material, record.subtype, record.colour_name].filter(Boolean).join(' ')
     const label = `${name}, ${used} g at ${record.cost_per_kg} per kg`
-    lines.push({ kind: 'filament', label: colour ? label : `Support, ${label}`, quantity: 1, unit_minor: amount, amount_minor: amount })
+    lines.push({
+      kind: 'filament',
+      label: colour ? label : `Support, ${label}`,
+      quantity: 1,
+      unit_minor: amount,
+      amount_minor: amount,
+      filament_id: record.id,
+      grams: String(used),
+      cost_per_kg: record.cost_per_kg,
+    })
   }
   if (Number(rules.machine_rate_per_hour)) {
     const seconds = plates.reduce((sum, plate) => sum + plate.print_seconds, 0)

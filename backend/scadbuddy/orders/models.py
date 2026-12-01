@@ -623,6 +623,12 @@ class QuoteLine(BaseModel):
     quantity: int = Field(ge=0)
     unit_minor: Money
     amount_minor: Money
+    #: A ``filament`` line's price-book filament, its grams and the cost per kilogram it
+    #: was priced at, as decimal strings (#9301). None on every other line, and on a line
+    #: stored without them.
+    filament_id: str | None = None
+    grams: str | None = None
+    cost_per_kg: str | None = None
 
 
 # -- a machine rate (#4625, order operations spec 2026-11-07 §6.2) ----------------------
