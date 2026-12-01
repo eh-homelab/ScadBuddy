@@ -38,12 +38,15 @@ A row is kept in ``storefront_slice_prices`` (:class:`SlicePrices`) by its key a
 job id and no bytes, so it outlives the render prune. It keeps the slice's plates, grams
 and seconds, which no cost changes.
 
-The price is not in the key: every read prices the row's plates (:func:`priced`) with the
+The price is not in the key: a read prices the row's plates (:func:`priced`) with the
 price book's filament rows, policy and currency and the live machine rate as they stand
-at the read. So the owner's rule (2026-11-14) that an old price is never read again
-holds: a change to anything a price rests on gives the next read a new price, and no read
-serves a price of an old book. The totals and lines the run writes on the row
-are the price at the time of the slice; no read serves them.
+at that read, so a change to the book gives the next read a new price with no new slice
+(``backend/tests/api/test_storefront_instant_price.py``
+``test_the_price_follows_the_book_with_no_new_slice``). With the printer unread, the
+instant price is the last one at the book (same file,
+``test_with_the_printer_unread_the_instant_price_is_the_last_one_at_the_book``). The
+totals and lines the run writes on the row are the price at the time of the slice; a
+read does not serve them.
 
 The slice runs as the operation ``storefront_slice_price`` on the ``library`` queue, as a
 back-office quote does (:func:`price_variant`). A visitor's estimate read starts it, only
