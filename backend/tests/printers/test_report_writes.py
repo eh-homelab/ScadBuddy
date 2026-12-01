@@ -155,7 +155,13 @@ def test_two_reports_with_one_view_read_alike() -> None:
         lan = LanReport(serial=recorded["serial"], received_at=now, print=report)
         return status_from_report(row, lan, now=now)
 
-    assert status(first) == status(second)
+    # The live readings (`status.printer_sensors`: heaters, fans, the filament path) are
+    # left out of `read_view`, so they are at most `REFRESH_EVERY` old, as the nozzle
+    # temperatures are.
+    def without_readings(report: dict[str, Any]) -> Any:
+        return status(report).model_copy(update={"sensors": None})
+
+    assert without_readings(first) == without_readings(second)
     assert rtsp_url(first) == rtsp_url(second)
     # #7564: the filament readers of a stored report too. `capture`'s tray projection,
     # the AMS units its sensors read, and for each tray the temperatures and the
