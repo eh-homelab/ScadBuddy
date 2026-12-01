@@ -1,7 +1,7 @@
 import { act, screen } from '@testing-library/react'
 import { http, HttpResponse } from 'msw'
 import QRCode from 'qrcode'
-import { useEffect, useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { expect, it, vi } from 'vitest'
 import { server } from '../../mocks/server'
 import { renderPage } from '../../test/utils'
@@ -18,10 +18,15 @@ function Host({
 }) {
   const [shown, setShown] = useState(true)
   useEffect(() => onReady(() => setShown(false)), [onReady])
+  // In a ref, so the layout effect below runs once when the block goes, not at each render.
+  const hidden = useRef(onHidden)
+  useEffect(() => {
+    hidden.current = onHidden
+  })
   // A layout effect runs in the commit, before React runs the passive effects and their cleanups.
   useLayoutEffect(() => {
-    if (!shown) onHidden?.()
-  }, [shown, onHidden])
+    if (!shown) hidden.current?.()
+  }, [shown])
   return shown ? <AddDevice devices={[]} onPairing={onPairing} /> : null
 }
 
