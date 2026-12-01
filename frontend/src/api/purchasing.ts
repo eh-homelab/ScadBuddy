@@ -31,6 +31,7 @@ export type InvoiceCreate = Omit<Schemas['InvoiceInput'], 'shipping' | 'tax' | '
 export type InvoicePatch = Schemas['InvoicePatch']
 export type InvoiceConflict = Schemas['InvoiceConflict']
 export type InvoiceStatus = Invoice['status']
+export type ZeroCostValue = Schemas['ZeroCostValue']
 export type InvoiceAmend = Schemas['InventoryInvoiceAmend']
 export type InvoiceAmended = Schemas['InventoryInvoiceAmended'] & { lines: InvoiceLine[]; changed: CostChange[]; allocations: Schemas['Allocation'][] }
 export type CostChange = Schemas['CostChange']
@@ -157,8 +158,21 @@ export async function getInvoiceFileBlob(id: string): Promise<Blob> {
   return response.blob()
 }
 
-/** Receives a draft's stock in one transaction; a refusal, with nothing written, names the line. */
-export const confirmInvoice = (id: string) => write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}/confirm`, { method: 'POST' })
+/**
+ * Receives a draft's stock in one transaction; a refusal, with nothing written, names the line.
+ * `zeroCost` holds the values of each line that costs 0 (#9301): without them the confirm is
+ * 409 `zero_cost_line_needs_value` (`zeroCostRefusal`).
+ */
+export const confirmInvoice = (id: string, zeroCost: ZeroCostValue[] = []) =>
+  write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}/confirm`, zeroCost.length ? json('POST', { zero_cost: zeroCost }) : { method: 'POST' })
+
+/** The lines a 409 `zero_cost_line_needs_value` names, and those of them that need a type cost per kg; `null` for any other error. */
+export function zeroCostRefusal(cause: unknown): { positions: number[]; typeCost: number[] } | null {
+  if (!(cause instanceof ApiError) || cause.status !== 409 || cause.problem.code !== 'zero_cost_line_needs_value') return null
+  const { positions, type_cost_positions: typeCost } = cause.problem as { positions?: unknown; type_cost_positions?: unknown }
+  const numbers = (value: unknown) => (Array.isArray(value) ? value.filter((one): one is number => typeof one === 'number') : [])
+  return { positions: numbers(positions), typeCost: numbers(typeCost) }
+}
 
 /** Adds lines to a confirmed invoice and sets its header; `respread` allocates every line again. */
 /** `key`: a retry after a failure passes the failed attempt's, so a lost answer is not amended twice. */

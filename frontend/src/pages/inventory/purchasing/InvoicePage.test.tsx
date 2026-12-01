@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { AssistantOpenerContext } from '../../../agent/chat/opener'
+import { getType } from '../../../api/filament'
 import { createInvoice, getInvoice } from '../../../api/purchasing'
 import { cmpDecimals, formatCost } from '../../../lib/decimal'
 import { spoolId, T } from '../../../mocks/features/filament/seed'
@@ -129,6 +130,104 @@ describe('the invoice page', () => {
     const lines = screen.getByRole('table', { name: 'Invoice lines' })
     expect(within(lines).getAllByRole('link', { name: /^Spool #/ })).toHaveLength(5)
     expect(screen.queryByLabelText('Unit price, line 1')).not.toBeInTheDocument()
+  })
+
+  describe('a line that costs nothing (#9301)', () => {
+    /** A Bambu draft of one paid Jade line and one free Black line. */
+    const withGift = () =>
+      createInvoice({
+        supplier_id: SUPPLIER.BAMBU,
+        invoice_date: '2026-11-16',
+        currency: 'USD',
+        subtotal: '15.99',
+        total: '15.99',
+        lines: [
+          { description: 'PLA Basic Jade White', quantity: 1, unit_price: '15.99', item_id: T.JADE },
+          { description: 'Free sample', quantity: 1, unit_price: '0', item_id: T.BLACK },
+        ],
+      })
+
+    /** The bodies of the confirms sent. */
+    function confirmBodies() {
+      const bodies: string[] = []
+      server.use(
+        http.post('/api/v1/inventory/invoices/:id/confirm', async ({ request }) => {
+          bodies.push(await request.clone().text())
+          return undefined
+        }),
+      )
+      return bodies
+    }
+
+    it('asks what the line is worth and its type price, prefilled, before it confirms', async () => {
+      const draft = await withGift()
+      const typeCost = (await getType(T.BLACK)).cost_per_kg
+      const bodies = confirmBodies()
+      const { user } = render(draft.id)
+      await heading()
+      await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+      const dialog = await screen.findByRole('alertdialog')
+      expect(within(dialog).getByRole('heading', { name: 'One line costs nothing' })).toBeInTheDocument()
+      const action = within(dialog).getByRole('button', { name: 'Confirm invoice' })
+      expect(action).toBeDisabled()
+      const perKg = within(dialog).getByLabelText('Type price per kg')
+      await user.type(within(dialog).getByLabelText('Worth per pack'), '12.50')
+      const expected = typeCost ? String(Number(typeCost)) : '12.5'
+      await waitFor(() => expect(perKg).toHaveValue(expected))
+      await user.click(action)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument())
+      expect(bodies.map((body) => JSON.parse(body))).toEqual([{ zero_cost: [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: expected }] }])
+      expect((await getType(T.BLACK)).cost_per_kg).toBe(typeCost ?? '12.5')
+    })
+
+    it('takes the type price the person types over the prefill', async () => {
+      const draft = await withGift()
+      const bodies = confirmBodies()
+      const { user } = render(draft.id)
+      await heading()
+      await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await user.type(within(dialog).getByLabelText('Worth per pack'), '10')
+      const perKg = within(dialog).getByLabelText('Type price per kg')
+      await user.clear(perKg)
+      await user.type(perKg, '18')
+      await user.click(within(dialog).getByRole('button', { name: 'Confirm invoice' }))
+      await waitFor(() => expect(bodies).toHaveLength(1))
+      expect(JSON.parse(bodies[0]!)).toEqual({ zero_cost: [{ position: 2, offer_value_minor: 1000, type_cost_per_kg: '18' }] })
+    })
+
+    it('asks for the lines a 409 zero_cost_line_needs_value names, then confirms with them', async () => {
+      const bodies: string[] = []
+      server.use(
+        http.post('/api/v1/inventory/invoices/:id/confirm', async ({ request }) => {
+          const body = await request.clone().text()
+          bodies.push(body)
+          if (body) return undefined
+          return HttpResponse.json(
+            { type: 'https://scadbuddy.dev/problems/inventory/zero_cost_line_needs_value', title: 'Conflict', status: 409, detail: 'line 1 costs 0', code: 'zero_cost_line_needs_value', positions: [1], type_cost_positions: [1] },
+            { status: 409 },
+          )
+        }),
+      )
+      const { user } = render(INVOICE.DRAFT_A)
+      await heading()
+      await user.click(await screen.findByRole('button', { name: 'Confirm' }))
+      const dialog = await screen.findByRole('alertdialog')
+      expect(within(dialog).queryByLabelText('Worth per pack')).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: 'Confirm invoice' }))
+      expect(await within(dialog).findByText('Some lines cost nothing: say what each is worth below.')).toBeInTheDocument()
+      // The line's offer has a price: it fills the field.
+      const worth = within(dialog).getByLabelText('Worth per pack')
+      expect(worth).not.toHaveValue('')
+      await user.clear(worth)
+      await user.type(worth, '3')
+      const perKg = within(dialog).getByLabelText('Type price per kg')
+      await user.clear(perKg)
+      await user.type(perKg, '20')
+      await user.click(within(dialog).getByRole('button', { name: 'Confirm invoice' }))
+      await waitFor(() => expect(bodies).toHaveLength(2))
+      expect(JSON.parse(bodies[1]!)).toEqual({ zero_cost: [{ position: 1, offer_value_minor: 300, type_cost_per_kg: '20' }] })
+    })
   })
 
   describe('the spools a confirm made, before the spools are read again (R-6869-5)', () => {

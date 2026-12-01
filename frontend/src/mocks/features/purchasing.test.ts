@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
-import { createSpool, getSpool, listSpoolEvents, listSpools } from '../../api/filament'
+import { createSpool, getSpool, getType, listSpoolEvents, listSpools } from '../../api/filament'
 import {
   amendInvoice,
   clearShopping,
@@ -30,6 +30,7 @@ import {
   startInvoiceImport,
   uploadInvoiceFile,
   addShopping,
+  zeroCostRefusal,
   type InvoiceLine,
 } from '../../api/purchasing'
 import { inventoryApi } from '../../pages/inventory/api'
@@ -130,6 +131,30 @@ describe('the purchasing mocks (#9006 K3)', () => {
     const none = await refusal(confirmInvoice(bare.id))
     expect([none.status, none.detail]).toEqual([409, 'line 1: it names no item and proposes none'])
     expect((await getInvoice(off.id)).status).toBe('draft')
+  })
+
+  it('asks for a $0 line\'s values with 409, refuses a misfit with 422, then prices the offer and the type from them (#9301)', async () => {
+    resetMockState()
+    const gift = await createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '10',
+      total: '10',
+      lines: [
+        { description: 'Jade', quantity: 1, unit_price: '10', item_id: T.JADE },
+        { description: 'Free black', quantity: 1, unit_price: '0', item_id: T.BLACK },
+      ],
+    })
+    expect(zeroCostRefusal(await refusal(confirmInvoice(gift.id)))).toEqual({ positions: [2], typeCost: [2] })
+    const misfit = await refusal(confirmInvoice(gift.id, [{ position: 1, offer_value_minor: 100, type_cost_per_kg: '10' }]))
+    expect([misfit.status, misfit.problem.positions]).toEqual([422, [1]])
+    expect((await getInvoice(gift.id)).status).toBe('draft')
+    const done = await confirmInvoice(gift.id, [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '24.5' }])
+    expect(done.status).toBe('confirmed')
+    const points = await listItemPrices(T.BLACK)
+    expect(points.find((point) => point.invoice_line_id === done.lines[1]!.id)?.price).toBe('12.5')
+    expect((await getType(T.BLACK)).cost_per_kg).toBe('24.5')
   })
 
   it('confirms a filament line: spools at the cost per kg, a price point, and the spool page shows both', async () => {

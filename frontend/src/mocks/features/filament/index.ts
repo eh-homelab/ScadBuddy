@@ -1859,6 +1859,13 @@ export function adoptableSpools(typeId: string): { id: string; costed: boolean; 
 /** The spool's own label weight in grams, if it has one (Go's `store/confirm.go` `Confirmer.adoptSpool`: the cost uses it before the type's). */
 export const spoolLabelWeight = (id: string) => state.spools.find((one) => one.id === id)?.label_weight_g ?? null
 
+/** A $0 invoice line's type takes the cost per kg the person gave, with its price book row (Go's `store/zero_cost.go` `setTypeCost`, #9301). */
+export function setInvoicedTypeCost(id: string, costPerKg: string): void {
+  const at = state.types.findIndex((one) => one.id === id)
+  if (at < 0) return
+  state.types[at] = linkPriceBook({ ...state.types[at]!, cost_per_kg: costPerKg })
+}
+
 /**
  * Fills an existing spool in from an invoice line: its type and cost, and the line it was bought on (Go's `store/confirm.go` `Confirmer.adoptSpool`).
  * The line's cost replaces a spool's own (#6700); that `edited` event is the caller's. An archived spool takes its
