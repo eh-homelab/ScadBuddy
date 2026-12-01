@@ -4,7 +4,7 @@ import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { printRunPoll } from '../../api/client'
 import { resetMockState } from '../../mocks/handlers'
-import { INVENTORY, inventoryMock, settleSlowWrites, slowNextWrite } from '../../mocks/features/inventory'
+import { INVENTORY, inventoryMock, seedLot, settleSlowWrites, slowNextWrite } from '../../mocks/features/inventory'
 import { server } from '../../mocks/server'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
@@ -127,10 +127,10 @@ describe('ItemStock: "Bought on" (#9222)', () => {
   beforeEach(() => resetMockState())
 
   it('reads the invoices of lots from several invoices in one batch read', async () => {
-    const lots = inventoryMock.lots.filter((lot) => lot.item_id === INVENTORY.HOOK)
-    expect(lots.length).toBeGreaterThanOrEqual(2)
-    lots[0]!.invoice_line_id = 'line-a'
-    lots[1]!.invoice_line_id = 'line-b'
+    // The seed holds one lot of the hook: a second, from another invoice.
+    seedLot(INVENTORY.HOOK, '100', 599, { invoice_line_id: 'line-b' })
+    const [lot] = inventoryMock.lots.filter((one) => one.item_id === INVENTORY.HOOK)
+    lot!.invoice_line_id = 'line-a'
     const invoice = (id: string, number: string, lineId: string) => ({ id, number, invoice_date: '2026-11-20', currency: 'USD', minor_exponent: 2, lines: [{ id: lineId, position: 1, unit_cost: '0.0599' }] })
     const asked: string[][] = []
     let single = 0
