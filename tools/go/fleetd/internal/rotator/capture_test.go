@@ -115,7 +115,7 @@ func TestCoreAtItsCaptureCapStopsItForTheRun(t *testing.T) {
 }
 
 // A capture answered "kept" (the row of the account holds a newer login, so the dir's hash is
-// still not held) is sent once: the dir is not captured again this run, and is left as it is.
+// still not held) is sent once: the dir is not captured again until a rescan, and is left as it is.
 func TestAKeptCaptureIsNotSentAgain(t *testing.T) {
 	e := newEnv(t, false)
 	e.personDir("acct-z")

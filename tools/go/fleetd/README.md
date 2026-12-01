@@ -380,7 +380,8 @@ row per machine, account and organization, never per email: one account can sign
 seat and to a personal Max plan, and each sign-in is a login of its own. Core stores it as a fleet login
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
 `fleet-logins`"). Capture is off until the settings read ends, so the rotator never waits for
-it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
+it. When a rescan reads the settings before the start read ends, fleetd keeps the rescan's
+answer and does not use the start read's (#9372). A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
 machine), and it is final. Once core answers anything else, the dir's login is not sent again until fleetd restarts or a person asks for a rescan. When core answers `outcome: "kept"`
