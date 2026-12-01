@@ -17,6 +17,8 @@ import { ArrangedPlates } from '../components/ArrangedPlates'
 import { editPath } from '../lib/deeplink'
 import { DepositSuggestions } from '../components/orders/DepositSuggestions'
 import { PaymentRequests } from '../components/orders/PaymentRequests'
+import { ProviderPaymentDetails } from '../components/orders/ProviderPayment'
+import { useAdvanced } from '../lib/advanced'
 import { OrderAttachments } from '../components/orders/OrderAttachments'
 import { OrderFlowRuns } from '../components/orders/OrderFlowRuns'
 import { OrderMessages } from '../components/orders/OrderMessages'
@@ -46,6 +48,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { dueAt, dueDay, timeAgo } from '../lib/format'
 import { formatMoney, toMajor, toMinor } from '../lib/money'
@@ -55,6 +58,8 @@ import { flowRunPath } from '../lib/flows'
 const ENDED = new Set(['closed', 'cancelled'])
 const IN_PRODUCTION = new Set(['accepted', 'in_production', 'ready', 'shipped'])
 const NONE = '__none__'
+/** #8685 — remembered per viewer: whether the order page shows its advanced detail. */
+const ORDER_ADVANCED_KEY = 'scadbuddy.order.advanced'
 /** The "For request" select's value for a payment that answers no request. */
 const NO_REQUEST = '__no_request__'
 /** #4960 — the methods a payment received by hand can name, stored as the value. */
@@ -166,6 +171,7 @@ export function OrderPage() {
   const providers = useAsync(() => api.paymentProviders(), []).data
   const providerLabel = (id: string) => (providers ?? []).find((p) => p.id === id)?.label ?? id
   const [payment, setPayment] = useState({ amount: '', method: NONE, other: '', request: NO_REQUEST })
+  const [advanced, toggleAdvanced] = useAdvanced(ORDER_ADVANCED_KEY)
   const paymentMethod = payment.method === OTHER_METHOD ? payment.other.trim() || 'other' : payment.method === NONE ? null : payment.method
   // #5281 — the charges editor's unsaved rows hold the shipping option picker, which writes
   // the same list: a save of stale rows would undo the option.
@@ -449,16 +455,28 @@ export function OrderPage() {
                 </p>
               )}
               {payments.length > 0 && (
-                <ul className="flex flex-col gap-0.5 text-[13px]" aria-label="Payments">
-                  {payments.map((p) => (
-                    <li key={p.id} className="flex justify-between gap-2">
-                      <span>
-                        {p.provider ? (p.method && p.method !== p.provider ? `Paid by ${methodLabel(p.method)} via ${providerLabel(p.provider)}` : `Paid by ${providerLabel(p.provider)}`) : p.method ? methodLabel(p.method) : 'Payment'} {p.reference ? `(${p.reference})` : ''} · {timeAgo(p.created_at)}
-                      </span>
-                      <span className="sb-num">{formatMoney(p.amount_minor, order.currency, order.minor_exponent)}</span>
-                    </li>
-                  ))}
-                </ul>
+                <div className="flex flex-col gap-1">
+                  {/* #8685 — Advanced shows each provider payment's raw payloads. */}
+                  {payments.some((p) => p.provider) && (
+                    <Label className="self-end text-xs font-normal text-muted-foreground hover:text-foreground">
+                      <Switch size="sm" checked={advanced} onCheckedChange={toggleAdvanced} />
+                      Advanced
+                    </Label>
+                  )}
+                  <ul className="flex flex-col gap-0.5 text-[13px]" aria-label="Payments">
+                    {payments.map((p) => (
+                      <li key={p.id} className="flex flex-col gap-0.5">
+                        <div className="flex justify-between gap-2">
+                          <span>
+                            {p.provider ? (p.method && p.method !== p.provider ? `Paid by ${methodLabel(p.method)} via ${providerLabel(p.provider)}` : `Paid by ${providerLabel(p.provider)}`) : p.method ? methodLabel(p.method) : 'Payment'} {p.reference ? `(${p.reference})` : ''} · {timeAgo(p.created_at)}
+                          </span>
+                          <span className="sb-num">{formatMoney(p.amount_minor, order.currency, order.minor_exponent)}</span>
+                        </div>
+                        <ProviderPaymentDetails payment={p} exponent={order.minor_exponent} advanced={advanced} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
               )}
               <DepositControls order={order} totals={totals} requests={requests} onChanged={reload} />
               <PaymentRequests order={order} requests={requests} balanceMinor={totals.balance_minor} onChanged={reload} />

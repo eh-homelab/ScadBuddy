@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import type { CostEntry, Order, Payment, PaymentRequestView, ProviderConnect, ProviderStatus, WebhookCheck } from '../../api/types'
+import type { CostEntry, Order, Payment, PaymentDetails, PaymentRequestView, ProviderConnect, ProviderPayload, ProviderStatus, WebhookCheck } from '../../api/types'
 import { newId, now, problem, state } from './orders/state'
 import { closeBalance, lock, settleRequest } from './orders/orders'
 
@@ -38,10 +38,89 @@ let registeredWebhook: string | null = EXPECTED_WEBHOOK
 export function setMockRegisteredWebhook(url: string | null): void {
   registeredWebhook = url
 }
+/** #8685 — what the mocked provider says of a payment it records (`PaymentDetails`). */
+export const MOCK_PAYMENT_DETAILS: PaymentDetails = {
+  transaction_id: '3C679366HH908993F',
+  order_id: '5O190127TN364715T',
+  payer_id: 'QYR5Z8XDVJNXQ',
+  payer_email: 'customer@example.com',
+  payer_name: 'John Doe',
+  status: 'COMPLETED',
+  gross_minor: 700,
+  fee_minor: 69,
+  net_minor: 631,
+  currency: 'USD',
+  created_at: '2026-11-28T19:57:00Z',
+  updated_at: '2026-11-28T19:57:02Z',
+  invoice_id: 'ORD-2026-26-req-1',
+  custom_id: 'req-1',
+}
+/** Whether the payloads route refuses the caller, as it refuses an agent (`person_only`). */
+let payloadsRefused = false
+export function setMockPayloadsRefused(refused: boolean): void {
+  payloadsRefused = refused
+}
 export function reset(): void {
   kek = true
   FAKE.reports_currency = false
   registeredWebhook = EXPECTED_WEBHOOK
+  payloadsRefused = false
+}
+
+/** #8685 — the capture answer and the webhook behind a provider payment, masked as the route masks them. */
+function payloadsOf(payment: Payment): ProviderPayload[] {
+  const at = payment.created_at
+  return [
+    {
+      source: 'capture',
+      id: 'a1',
+      provider: payment.provider ?? 'fake',
+      at,
+      status: 201,
+      answer: 'captured',
+      signature: null,
+      event_id: null,
+      headers: [
+        ['Content-Type', 'application/json'],
+        ['PayPal-Debug-Id', 'f1d2'],
+        ['Set-Cookie', '(masked)'],
+      ],
+      body: { id: MOCK_PAYMENT_DETAILS.order_id, status: 'COMPLETED', payer: { email_address: 'customer@example.com' } },
+      body_text: null,
+      unavailable: null,
+    },
+    {
+      source: 'webhook',
+      id: 'd1',
+      provider: payment.provider ?? 'fake',
+      at,
+      status: 200,
+      answer: 'recorded',
+      signature: 'valid',
+      event_id: 'WH-3F562076HD293871E',
+      headers: [
+        ['content-type', 'application/json'],
+        ['paypal-transmission-sig', '(masked)'],
+      ],
+      body: { id: 'WH-3F562076HD293871E', event_type: 'PAYMENT.CAPTURE.COMPLETED' },
+      body_text: null,
+      unavailable: null,
+    },
+    {
+      source: 'webhook',
+      id: 'd2',
+      provider: payment.provider ?? 'fake',
+      at,
+      status: 200,
+      answer: 'replayed',
+      signature: 'valid',
+      event_id: 'WH-3F562076HD293871E',
+      headers: [],
+      body: null,
+      body_text: null,
+      unavailable: 'no_store',
+    },
+  ]
 }
 
 function statusOf(id: string): ProviderStatus {
@@ -91,6 +170,12 @@ export const handlers = [
     }
     state.providers = state.providers.filter((p) => p.id !== id)
     return new HttpResponse(null, { status: 204 })
+  }),
+  http.get('/api/v1/payments/order-payments/:id/payloads', ({ request, params }) => {
+    if (payloadsRefused) return problem(request, 403, 'Only a person reads payment webhook deliveries.', PROBLEMS + 'person_only')
+    const payment = state.payments.find((p) => p.id === params.id)
+    if (!payment) return problem(request, 404, `no order payment ${String(params.id)}`, PROBLEMS + 'payment_not_found')
+    return HttpResponse.json(payment.provider ? payloadsOf(payment) : [])
   }),
   http.get('/api/v1/payments/providers/:id/webhook', ({ request, params }) => {
     const id = String(params.id)
@@ -167,6 +252,7 @@ export function mockPaymentEvent(orderId: string, requestId: string, kind: 'paid
     created_at: now(),
     payment_request_id: found.id,
     provider: found.provider,
+    provider_details: kind === 'paid' ? MOCK_PAYMENT_DETAILS : { refund_id: '1JU08902781691411', status: 'COMPLETED' },
   }
   state.payments.push(payment)
   state.events.push({ id: state.events.length + 1, order_id: order.id, at: now(), by, kind: 'payment.added', detail: { payment_id: payment.id, payment_request_id: found.id, provider: found.provider } })

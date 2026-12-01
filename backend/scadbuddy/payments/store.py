@@ -224,6 +224,23 @@ def closes_due(conn: Conn, limit: int = CLOSE_RETRY_BATCH) -> list[PaymentReques
     return sorted(found, key=lambda r: (r.close_pending_at or r.created_at, r.id))
 
 
+def add_request_details(conn: Conn, request_id: str, details: str) -> str | None:
+    """#8685: a capture answer's details (``details``, the JSON of a `PaymentDetails` with
+    only its known fields) over the request's own; the payment that paid it, if any, so
+    it takes them too. The caller holds the order's lock, as the lifecycle's write of the
+    payment does, so the two never miss each other."""
+    row = conn.execute(
+        "UPDATE payment_requests SET provider_details ="
+        " coalesce(provider_details, '{}'::jsonb) || %s::jsonb WHERE id = %s"
+        " RETURNING (SELECT p.id FROM order_payments p"
+        " WHERE p.id = payment_requests.payment_id"
+        " AND p.payment_request_id = payment_requests.id"
+        " AND p.provider IS NOT NULL) AS payment_id",
+        (details, request_id),
+    ).fetchone()
+    return None if row is None else row["payment_id"]
+
+
 def mark_capture_pending(conn: Conn, request_id: str) -> None:
     """#4959: an approval moved the request to `pending`; its capture is read again by
     the sweep (`captures_due`) until the request leaves `pending`, which clears the

@@ -63,6 +63,7 @@ from typing import Any, Final
 import httpx
 from pydantic import ValidationError
 
+from scadbuddy.orders.models import PaymentDetails
 from scadbuddy.payments.models import (
     HostedRequest,
     PaymentRequestView,
@@ -349,6 +350,7 @@ class StripeProvider:
                     provider_ref=ref,
                     amount_minor=amount,
                     currency=currency,
+                    details=_session_details(session, currency),
                 )
             settled = "paid" if status == "paid" else None
         elif kind == "checkout.session.async_payment_succeeded":
@@ -359,7 +361,7 @@ class StripeProvider:
             return ProviderEvent(event_id=event_id, kind="expired", provider_ref=ref)
         if settled is None:
             return None
-        fee = await self._payment_fee(credential, session.get("payment_intent"), currency)
+        fee, charge = await self._payment_fee(credential, session.get("payment_intent"), currency)
         return ProviderEvent(
             event_id=event_id,
             kind=settled,
@@ -367,23 +369,26 @@ class StripeProvider:
             amount_minor=amount,
             currency=currency,
             fee_minor=fee,
+            details=_session_details(session, currency, charge),
         )
 
     async def _payment_fee(
         self, credential: Credential, payment_intent: object, currency: str
-    ) -> int | None:
+    ) -> tuple[int | None, dict[str, Any] | None]:
         """The fee when Stripe already made the balance transaction; None until then (a
-        later ``charge.updated`` brings it) or when it is in another currency."""
+        later ``charge.updated`` brings it) or when it is in another currency. And the
+        Charge, its balance transaction expanded, for the payment's details (#8685)."""
         if not isinstance(payment_intent, str):
-            return None
+            return None, None
         intent = await self._read(
             credential,
             f"/v1/payment_intents/{_path_id(payment_intent)}",
             {"expand[]": "latest_charge.balance_transaction"},
         )
         charge = intent.get("latest_charge")
-        txn = charge.get("balance_transaction") if isinstance(charge, dict) else None
-        return _fee(txn, currency)
+        if not isinstance(charge, dict):
+            return None, None
+        return _fee(charge.get("balance_transaction"), currency), charge
 
     async def _session_of(self, credential: Credential, payment_intent: object) -> str | None:
         """The Checkout Session that made ``payment_intent``: the request's reference."""
@@ -406,6 +411,7 @@ class StripeProvider:
         cancelled one, which reverses it."""
         status = refund.get("status")
         refund_key = f"refund:{_path_id(refund['id'])}"
+        details = _details(refund_id=_text(refund.get("id")), status=_text(status))
         if status in ("failed", "canceled"):
             return ProviderEvent(
                 event_id=f"refund-failed:{_path_id(refund['id'])}",
@@ -422,6 +428,7 @@ class StripeProvider:
             provider_ref=await self._session_of(credential, refund.get("payment_intent")),
             amount_minor=int(refund["amount"]),
             currency=str(refund["currency"]).upper(),
+            details=details,
         )
 
     async def _late_fee(
@@ -449,6 +456,7 @@ class StripeProvider:
             provider_ref=await self._session_of(credential, charge.get("payment_intent")),
             currency=currency,
             fee_minor=fee,
+            details=_charge_details(charge | {"balance_transaction": txn}, currency),
         )
 
 
@@ -463,6 +471,89 @@ def _ours(charge: Mapping[str, Any]) -> bool:
     the same account does not, and costs no API call."""
     meta = charge.get("metadata")
     return isinstance(meta, dict) and bool(meta.get(REQUEST_ID))
+
+
+def _text(value: object) -> str | None:
+    """A Stripe string as a detail: bounded, and None for anything else."""
+    return value[:320] if isinstance(value, str) and value else None
+
+
+def _stamp(value: object) -> datetime | None:
+    return datetime.fromtimestamp(value, UTC) if isinstance(value, int) else None
+
+
+def _details(**fields: Any) -> PaymentDetails | None:
+    """#8685: a payment's details, or None when Stripe gave a field out of shape: details
+    never hold the money back."""
+    try:
+        return PaymentDetails(**fields)
+    except ValidationError:
+        logger.warning("a Stripe payment gave details out of shape")
+        return None
+
+
+def _charge_fields(charge: Mapping[str, Any] | None, currency: str) -> dict[str, Any]:
+    """A Charge's id, status and receipt, and its balance transaction's gross, fee and net
+    when it is expanded and in the payment's currency
+    (https://docs.stripe.com/api/charges/object,
+    https://docs.stripe.com/api/balance_transactions/object)."""
+    if charge is None:
+        return {}
+    txn = charge.get("balance_transaction")
+    found: dict[str, Any] = {
+        "transaction_id": _text(charge.get("id")),
+        "status": _text(charge.get("status")),
+        "receipt_url": _text(charge.get("receipt_url")),
+        "balance_transaction_id": _text(txn if isinstance(txn, str) else None),
+    }
+    billing = charge.get("billing_details")
+    if isinstance(billing, dict):
+        found |= {
+            "payer_email": _text(billing.get("email")),
+            "payer_name": _text(billing.get("name")),
+        }
+    if isinstance(txn, dict) and str(txn.get("currency", "")).upper() == currency:
+        found |= {
+            "balance_transaction_id": _text(txn.get("id")),
+            "gross_minor": txn.get("amount") if isinstance(txn.get("amount"), int) else None,
+            "fee_minor": _fee(txn, currency),
+            "net_minor": txn.get("net") if isinstance(txn.get("net"), int) else None,
+        }
+    return {k: v for k, v in found.items() if v is not None}
+
+
+def _charge_details(charge: Mapping[str, Any], currency: str) -> PaymentDetails | None:
+    return _details(
+        payment_intent_id=_text(charge.get("payment_intent")),
+        currency=currency,
+        created_at=_stamp(charge.get("created")),
+        **_charge_fields(charge, currency),
+    )
+
+
+def _session_details(
+    session: Mapping[str, Any], currency: str, charge: Mapping[str, Any] | None = None
+) -> PaymentDetails | None:
+    """A Checkout Session's details: its id, PaymentIntent, payer (``customer_details``),
+    status and total (https://docs.stripe.com/api/checkout/sessions/object), with its
+    Charge's over them when it was read."""
+    customer = session.get("customer_details")
+    payer = customer if isinstance(customer, dict) else {}
+    fields: dict[str, Any] = {
+        "order_id": _text(session.get("id")),
+        "payment_intent_id": _text(session.get("payment_intent")),
+        "payer_id": _text(session.get("customer")),
+        "payer_email": _text(payer.get("email")),
+        "payer_name": _text(payer.get("name")),
+        "status": _text(session.get("payment_status")),
+        "gross_minor": session.get("amount_total")
+        if isinstance(session.get("amount_total"), int)
+        else None,
+        "currency": currency,
+        "created_at": _stamp(session.get("created")),
+        "custom_id": _text(session.get("client_reference_id")),
+    }
+    return _details(**(fields | _charge_fields(charge, currency)))
 
 
 def _fee(txn: object, currency: str) -> int | None:

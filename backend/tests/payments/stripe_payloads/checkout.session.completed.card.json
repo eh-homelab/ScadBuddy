@@ -21,7 +21,12 @@
       "payment_intent": "pi_3MtwBwLkdIwHu7ix28a3tqPa",
       "payment_status": "paid",
       "status": "complete",
-      "url": null
+      "url": null,
+      "created": 1762560000,
+      "customer_details": {
+        "email": "jenny@example.com",
+        "name": "Jenny Rosen"
+      }
     }
   },
   "livemode": false,

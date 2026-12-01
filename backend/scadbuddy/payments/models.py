@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, UrlConstraints
 
-from scadbuddy.orders.models import Actor, Money
+from scadbuddy.orders.models import Actor, Money, PaymentDetails
 
 PaymentRequestKind = Literal["deposit", "balance"]
 #: ``pending``: the customer paid by a method that settles later (a US bank debit, #4958);
@@ -94,6 +94,22 @@ class ProviderEvent(BaseModel):
     created_at: datetime | None = None
     #: A ``refund_failed`` event's: the event id of the refund it reverses (#5681).
     reverses: str | None = Field(default=None, min_length=1, max_length=200)
+    #: #8685: what the provider said of the payment, kept with it (`PaymentDetails`).
+    details: PaymentDetails | None = None
+
+
+class ProviderAnswer(BaseModel):
+    """#8685: one answer a provider gave a call ScadBuddy made for a payment (PayPal's
+    capture): its HTTP status (None when it never answered), the response headers and
+    exact body, and what it says of the payment. The service keeps it sealed
+    (`deliveries.WebhookDeliveries.keep_answer`) and the details on the request; the
+    call's own request (its token) is never part of it."""
+
+    call: Literal["capture"]
+    status: int | None
+    headers: list[tuple[str, str]] = Field(default_factory=list)
+    body: bytes = b""
+    details: PaymentDetails | None = None
 
 
 class HostedRequest(BaseModel):

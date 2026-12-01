@@ -77,6 +77,7 @@ from scadbuddy.orders.models import (
     Outcome,
     PartsSettling,
     Payment,
+    PaymentDetails,
     PurchaseCostKind,
     PurchaseSource,
     PurchaseStatus,
@@ -278,7 +279,7 @@ _ITEM_SOURCE = (
 )
 _PAYMENT = (
     "id, order_id, amount_minor, method, reference, received_at, notes, created_at,"
-    " provider, payment_request_id"
+    " provider, payment_request_id, provider_details"
 )
 _EVENT = "id, order_id, at, by, kind, detail"
 _TIME_ENTRY = (
@@ -305,6 +306,15 @@ _STATUS_STAMPS: dict[str, str] = {
 #: row was made when the visitor's cart opened; any other when it was made. The list sorts,
 #: pages and filters by it, on the index `orders_placed`.
 PLACED: Final = "COALESCE(o.submitted_at, o.created_at)"
+
+
+def _details_json(details: PaymentDetails | None) -> str | None:
+    """A payment's details as the JSON its column merges: only the fields known, so a merge
+    never empties one; None when there is nothing to keep."""
+    if details is None:
+        return None
+    found = details.model_dump_json(exclude_none=True)
+    return None if found == "{}" else found
 
 
 def placed_at(order: Order) -> datetime:
@@ -3039,12 +3049,20 @@ class OrderStore:
         notes: str,
         provider: str | None = None,
         payment_request_id: str | None = None,
+        details: PaymentDetails | None = None,
+        request_details: bool = False,
     ) -> Payment:
+        """#8685: a provider payment keeps its event's ``details``; with ``request_details``
+        (a payment that pays its request) they start from what the request keeps, its
+        capture answer's, with the event's own fields over them."""
         row = conn.execute(
             "INSERT INTO order_payments"
             " (order_id, amount_minor, method, reference, received_at, notes, provider,"
-            " payment_request_id)"
-            f" VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING {_PAYMENT}",
+            " payment_request_id, provider_details)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, nullif(coalesce((SELECT"
+            " provider_details FROM payment_requests WHERE %s AND id = %s), '{}'::jsonb)"
+            " || coalesce(%s::jsonb, '{}'::jsonb), '{}'::jsonb))"
+            f" RETURNING {_PAYMENT}",
             (
                 order_id,
                 amount_minor,
@@ -3054,11 +3072,25 @@ class OrderStore:
                 notes,
                 provider,
                 payment_request_id,
+                request_details and provider is not None,
+                payment_request_id,
+                _details_json(details),
             ),
         ).fetchone()
         assert row is not None
         conn.execute("UPDATE orders SET updated_at = now() WHERE id = %s", (order_id,))
         return Payment.model_validate(row)
+
+    def add_details(self, conn: Conn, payment_id: str, details: PaymentDetails | None) -> None:
+        """#8685: a later answer's details over a payment's own: a field it names replaces
+        the kept one, and one it leaves out is kept."""
+        if (found := _details_json(details)) is None:
+            return
+        conn.execute(
+            "UPDATE order_payments SET provider_details ="
+            " coalesce(provider_details, '{}'::jsonb) || %s::jsonb WHERE id = %s",
+            (found, payment_id),
+        )
 
     # -- time and cost entries (job cost spec §4.3, §4.4, #5326) ------------------------
 

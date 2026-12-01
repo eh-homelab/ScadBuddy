@@ -46,7 +46,9 @@ def captures(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     stays ``pending``; any later one is captured."""
     calls: list[tuple[str, str]] = []
 
-    async def capture(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def capture(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         calls.append((provider_ref, event_id))
         if len(calls) == 1:
             raise ProviderUnavailableError("no answer")
@@ -324,7 +326,9 @@ def test_a_capture_refused_again_is_failed(
 ) -> None:
     order_id, req = stuck(client)
 
-    async def refused(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def refused(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         raise ProviderError("PayPal refused: ORDER_EXPIRED")
 
     monkeypatch.setattr(FAKE, "capture_request", refused)

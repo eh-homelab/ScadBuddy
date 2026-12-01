@@ -48,7 +48,9 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """The fake provider's captures, each answered ``captured``; no read set."""
     calls: list[tuple[str, str]] = []
 
-    async def capture(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def capture(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         calls.append((provider_ref, event_id))
         return "captured"
 
@@ -198,7 +200,9 @@ def test_a_provider_that_does_not_answer_is_asked_again(
 
     tries: list[str] = []
 
-    async def capture(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def capture(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         tries.append(event_id)
         if len(tries) == 1:
             raise ProviderUnavailableError("no answer")
@@ -220,7 +224,9 @@ def test_a_return_still_unsettled_says_so_and_the_sweep_settles_it(
     order_id, req = storefront_request(client)
     FAKE.approval_reads[req["provider_ref"]] = approval(req)
 
-    async def capture(credential: Credential, provider_ref: str, event_id: str) -> CaptureOutcome:
+    async def capture(
+        credential: Credential, provider_ref: str, event_id: str, **_: object
+    ) -> CaptureOutcome:
         raise ProviderUnavailableError("no answer")
 
     monkeypatch.setattr(FAKE, "capture_request", capture)
