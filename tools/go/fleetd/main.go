@@ -387,7 +387,7 @@ func run(cfg config, stderr io.Writer) int {
 	var rotating sync.WaitGroup
 	rot, settings := startRotator(ctx, rotator.Options{Core: &rotator.HTTPCore{Client: client, MachineID: m.ID},
 		ConfigDirs: cfg.ConfigDirs, StateDir: cfg.StateDir, Home: homeDir(), NoRotate: cfg.NoRotate,
-		Hostname: m.Hostname}, client.Settings, rows, cfg.Interval, &rotating)
+		Hostname: m.Hostname, Profiles: &rotator.HTTPProfiles{}}, client.Settings, rows, cfg.Interval, &rotating)
 	// The uploads wait for the settings read and run beside the scans, so a long backfill never
 	// holds the registry back; each pass takes the newest scan's files. They are off unless
 	// core's setting is on; the scans and the registry rows run either way.
