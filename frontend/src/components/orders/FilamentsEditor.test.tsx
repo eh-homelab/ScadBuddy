@@ -152,7 +152,7 @@ describe('FilamentsEditor (#4250)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('cost per kilogram')
   })
 
-  // #4253 §8.3 — on click only; #6262 Task 9 — from ScadBuddy's spools, Bambuddy or not.
+  // #4253 §8.3 — on click (and, since #9301, by core's price_book subscriber); #6262 Task 9 — from ScadBuddy's spools, Bambuddy or not.
   it("imports the filaments from ScadBuddy's spools", async () => {
     setMockSettings({ ...mockSettings(), bambuddy_url: null })
     const { user } = renderPage(<FilamentsEditor />)

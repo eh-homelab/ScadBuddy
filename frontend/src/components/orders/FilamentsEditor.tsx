@@ -116,8 +116,9 @@ function fillLine(row: DensityFillRow): string {
  * deleted, only archived: a quote priced with it keeps its lines, and an item may still name it. "Show archived" lists the archived ones, each
  * with an Unarchive that brings the same record back (#4977). "Import from spools" makes
  * or updates one record per filament of ScadBuddy's spools (names and `#RRGGBBAA`, so an
- * opaque and a translucent spool are two records, #6316), on click only: a quote never
- * reads spools (#4253, spec §8.3; #6262 Task 9: no Bambuddy needed, `spool_import` is
+ * opaque and a translucent spool are two records, #6316), and core's `price_book`
+ * subscriber runs the same import when spools, spool types or price settings change
+ * (#9301): a quote never reads spools (#4253, spec §8.3; #6262 Task 9: no Bambuddy needed, `spool_import` is
  * always true). Each density says where it came from; "Fill densities" writes into every
  * empty one the density its spools give: their own, else their slicer preset's, else
  * the preset's their tray reports (#6136).

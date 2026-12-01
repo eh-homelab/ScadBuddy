@@ -11,7 +11,8 @@ ALTER TABLE filaments
 
 -- A row no import ever linked to spools was priced by a person, so its cost stays theirs.
 UPDATE filaments SET cost_source = 'manual'
-WHERE spool_colour IS NULL AND cardinality(spool_ids) = 0;
+WHERE spool_colour IS NULL AND cardinality(spool_ids) = 0
+  AND NOT EXISTS (SELECT 1 FROM filament_spool_types t WHERE t.filament_id = filaments.id);
 
 -- One event per ledger row. A retry that inserts nothing (ON CONFLICT DO NOTHING) fires no trigger.
 CREATE FUNCTION filament_spool_events_publish() RETURNS trigger

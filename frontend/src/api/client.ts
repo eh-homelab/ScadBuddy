@@ -3215,7 +3215,7 @@ export const api = {
     request<StorefrontListing[]>('/storefront/listings/order', { method: 'PUT', body: JSON.stringify({ ids }) }),
   deleteStorefrontListing: (id: string) => request<void>(`/storefront/listings/${seg(id)}`, { method: 'DELETE' }),
   unarchiveFilament: (id: string) => request<Filament>(`/orders/price-book/filaments/${seg(id)}/unarchive`, { method: 'POST' }),
-  /** #4253 §8.3: the filament records made or updated from Bambuddy's spools, on click only. */
+  /** #4253 §8.3, #9301: the filament records made or updated from ScadBuddy's spools; core's price_book subscriber also runs this import on spool, type and price-setting changes. */
   importSpools: () => request<SpoolImport>('/orders/price-book/import-spools', { method: 'POST' }),
   fillDensities: () => request<DensityFill>('/orders/price-book/fill-densities', { method: 'POST' }),
   /** A rough estimate (§5.3), never a quote: nothing is recorded. */
