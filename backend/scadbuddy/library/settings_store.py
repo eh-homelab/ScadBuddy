@@ -555,6 +555,11 @@ class StoredSettings(BambuddyIds):
     #: (`tools/go/core/internal/secrets/fleet_logins.go` `capture`, 409 `capture-off` while
     #: off), and fleetd reads it at start.
     fleet_capture_logins: bool = False
+    #: #8450: whether every person may forget any fleet machine. Off by default: only the
+    #: person whose token registered a machine forgets it. Stored only: core reads the row on
+    #: every forget (`tools/go/core/internal/secrets/fleet_forget.go` `forgetMachine`, 403
+    #: `forget-not-allowed` while off).
+    fleet_forget_any_machine: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -936,6 +941,8 @@ class SettingsPatch(BaseModel):
     fleet_session_files_upload: bool | None = None
     #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).
     fleet_capture_logins: bool | None = None
+    #: #8450: whether every person may forget any fleet machine; ``null`` puts back the default.
+    fleet_forget_any_machine: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )

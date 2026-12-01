@@ -120,6 +120,11 @@ const UploadSetting = "fleet_session_files_upload"
 // pool, bound to its machine (#9063). No row, or any value but true, is off.
 const CaptureSetting = "fleet_capture_logins"
 
+// ForgetAnySetting is the setting that lets every person signed in themselves forget any fleet
+// machine (#8450). No row, or any value but true, is off: then only the person whose token
+// registered a machine forgets it.
+const ForgetAnySetting = "fleet_forget_any_machine"
+
 // uploadsOn reads UploadSetting now, never from a cache.
 func uploadsOn(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
