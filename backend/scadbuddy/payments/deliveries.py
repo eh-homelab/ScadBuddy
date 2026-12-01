@@ -221,7 +221,7 @@ def masked_text(text: str) -> str:
 
     def colon(match: re.Match[str]) -> str:
         if not SECRET_NAME.search(match[2]):
-            return match[0]
+            return f"{match[1]}{match[2]}{match[3]}" + _COLON_PAIR.sub(colon, match[4])
         return f"{match[1]}{match[2]}{match[3]}{MASK}"
 
     def attribute(match: re.Match[str]) -> str:
