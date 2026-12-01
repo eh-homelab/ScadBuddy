@@ -56,71 +56,73 @@ export function FleetPage() {
   }, [fleet.absent])
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
-          <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
-        </div>
-        {!fleet.absent && (
-          <div className="flex items-center gap-3">
-            {fleet.readAt !== undefined && (
-              <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
-                Read {timeAgo(new Date(fleet.readAt).toISOString())}
-              </span>
-            )}
-            <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow} disabled={fleet.refreshing} aria-busy={fleet.refreshing}>
-              {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
-              Refresh
-            </Button>
-            {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
-            {fleet.sessions?.sessions.some(isLive) && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label="Continue all live sessions"
-                onClick={() => setAsk({ target: { all: true }, name: 'Continue all live sessions', subject: 'All live sessions', kind: null })}
-              >
-                <PlayIcon aria-hidden="true" />
-                Continue all
-              </Button>
-            )}
+    <div className="h-full overflow-y-auto" data-testid="fleet-page">
+      <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
+        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
+            <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
           </div>
-        )}
-      </header>
-
-      {fleet.absent ? (
-        <LanOnly />
-      ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
-        <PageLoading label="Loading the fleet" rows={3} />
-      ) : (
-        <>
-          {fleet.sessionsError && (
-            <div role="alert" className="flex flex-col items-start gap-2">
-              <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
-              {!fleet.sessions && (
-                <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
-                  Try again
+          {!fleet.absent && (
+            <div className="flex items-center gap-3">
+              {fleet.readAt !== undefined && (
+                <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
+                  Read {timeAgo(new Date(fleet.readAt).toISOString())}
+                </span>
+              )}
+              <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow} disabled={fleet.refreshing} aria-busy={fleet.refreshing}>
+                {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
+                Refresh
+              </Button>
+              {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
+              {fleet.sessions?.sessions.some(isLive) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Continue all live sessions"
+                  onClick={() => setAsk({ target: { all: true }, name: 'Continue all live sessions', subject: 'All live sessions', kind: null })}
+                >
+                  <PlayIcon aria-hidden="true" />
+                  Continue all
                 </Button>
               )}
             </div>
           )}
-          {fleet.sessions && (
-            <SessionsArea
-              page={fleet.sessions}
-              limit={fleet.limit}
-              machineId={machineId}
-              onMachine={setMachineId}
-              onMore={fleet.moreSessions}
-              loadingMore={fleet.sessionsBusy}
-              onContinue={setAsk}
-            />
-          )}
-          <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
-        </>
-      )}
-      <ContinueDialog ask={fleet.absent ? null : ask} onClose={() => setAsk(null)} />
+        </header>
+
+        {fleet.absent ? (
+          <LanOnly />
+        ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
+          <PageLoading label="Loading the fleet" rows={3} />
+        ) : (
+          <>
+            {fleet.sessionsError && (
+              <div role="alert" className="flex flex-col items-start gap-2">
+                <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
+                {!fleet.sessions && (
+                  <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
+                    Try again
+                  </Button>
+                )}
+              </div>
+            )}
+            {fleet.sessions && (
+              <SessionsArea
+                page={fleet.sessions}
+                limit={fleet.limit}
+                machineId={machineId}
+                onMachine={setMachineId}
+                onMore={fleet.moreSessions}
+                loadingMore={fleet.sessionsBusy}
+                onContinue={setAsk}
+              />
+            )}
+            <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
+          </>
+        )}
+        <ContinueDialog ask={fleet.absent ? null : ask} onClose={() => setAsk(null)} />
+      </div>
     </div>
   )
 }
