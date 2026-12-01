@@ -1,0 +1,123 @@
+"""#9412: `person_routes_also_allow`, the callers besides a person signed in themselves that
+pass the `person` route class. Empty by default; only a person changes it; the gate reads it
+for a `person` route's delegated session or write token only."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from scadbuddy.auth import check
+from scadbuddy.auth.check import auth_check
+from scadbuddy.auth.models import ANONYMOUS, Caller, PersonalToken, Service
+from scadbuddy.core.problems import install_problem_handlers
+
+AGENT = {"X-ScadBuddy-Agent-Author": "token:p1", "X-ScadBuddy-Agent-Author-Session": "s1"}
+SETTINGS = "/api/v1/settings"
+NAME = "person_routes_also_allow"
+ALICE = "user:https://idp.example#alice"
+
+
+def also(client: TestClient) -> list[str]:
+    return list(client.get(SETTINGS).json()[NAME])
+
+
+@pytest.mark.requires_postgres
+def test_the_default_lets_nobody_else_through(client: TestClient) -> None:
+    body = client.get(SETTINGS).json()
+    assert body[NAME] == []
+    assert body["docs"][NAME]["title"] == "Who else may do what a signed-in person does"
+
+
+@pytest.mark.requires_postgres
+def test_a_person_sets_and_clears_it(client: TestClient) -> None:
+    put = client.put(SETTINGS, json={NAME: ["write_token", "delegated", "write_token"]})
+    assert put.status_code == 200
+    assert put.json()[NAME] == ["delegated", "write_token"]
+    assert also(client) == ["delegated", "write_token"]
+    assert client.put(SETTINGS, json={NAME: None}).json()[NAME] == []
+    assert also(client) == []
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize("value", ["anonymous", "service", "read_token", "fleet_token", "login"])
+def test_an_unknown_entry_is_refused(client: TestClient, value: str) -> None:
+    assert client.put(SETTINGS, json={NAME: [value]}).status_code == 422
+    assert also(client) == []
+
+
+@pytest.mark.requires_postgres
+@pytest.mark.parametrize("body", [{NAME: ["write_token"]}, {NAME: None}, {NAME: []}])
+def test_an_agent_cannot_change_it(client: TestClient, body: dict[str, object]) -> None:
+    client.put(SETTINGS, json={NAME: ["delegated"]})
+    refused = client.put(SETTINGS, json=body, headers=AGENT)
+    assert refused.status_code == 403
+    assert refused.json()["type"].endswith("person_only")
+    assert also(client) == ["delegated"]
+
+
+def _app(
+    monkeypatch: pytest.MonkeyPatch, caller: Caller, stored: list[str] | None
+) -> tuple[TestClient, list[str]]:
+    """A `person` route behind `auth_check` in `enforce`, its caller ``caller`` and the
+    setting ``stored``; the list records each read of the setting."""
+    reads: list[str] = []
+
+    def get(setting: Any) -> list[str] | None:
+        reads.append(setting.name)
+        return stored
+
+    monkeypatch.setattr(check, "route_class", lambda route: "person")
+    monkeypatch.setattr(check, "caller_of", lambda scope: caller)
+    app = FastAPI(dependencies=[Depends(auth_check)])
+    app.state.scadbuddy = SimpleNamespace(
+        settings=SimpleNamespace(auth_mode="enforce"),
+        components=SimpleNamespace(get=lambda key: None),
+        settings_store=SimpleNamespace(get=get),
+    )
+
+    async def answer() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.add_api_route("/p", answer, methods=["POST"])
+    install_problem_handlers(app)
+    return TestClient(app), reads
+
+
+WRITE = PersonalToken("0000000000000002", ALICE, "write")
+
+
+@pytest.mark.parametrize(
+    ("stored", "status"),
+    [(None, 403), ([], 403), (["delegated"], 403), (["write_token"], 200)],
+)
+def test_the_gate_lets_a_write_token_through_only_while_named(
+    monkeypatch: pytest.MonkeyPatch, stored: list[str] | None, status: int
+) -> None:
+    client, reads = _app(monkeypatch, WRITE, stored)
+    got = client.post("/p", headers={"authorization": "Bearer x"})
+    assert got.status_code == status
+    assert reads == [NAME]
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [
+        ANONYMOUS,
+        PersonalToken("0000000000000001", ALICE, "read"),
+        PersonalToken("0000000000000006", ALICE, "fleet"),
+        Service("agent", frozenset({"api", "crud.agent"})),
+        PersonalToken("0000000000000002", "", "write"),
+    ],
+)
+def test_no_value_lets_another_caller_through(
+    monkeypatch: pytest.MonkeyPatch, caller: Caller
+) -> None:
+    client, reads = _app(monkeypatch, caller, ["delegated", "write_token"])
+    assert client.post("/p", headers={"authorization": "Bearer x"}).status_code in (401, 403)
+    # The setting is not read for a caller that no entry names.
+    assert reads == []

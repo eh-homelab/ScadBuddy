@@ -27,7 +27,8 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 }
 
 // forgetMachine deletes a fleet machine's row, so that fleetd registers it again with a new
-// token. Only a person signed in themselves may call it, in every SCADBUDDY_AUTH_MODE. The
+// token. It checks the class "person" itself, in every SCADBUDDY_AUTH_MODE (a person signed in
+// themselves, or a caller the setting auth.PersonAlsoSetting names). The
 // person whose token registered the machine may; every person may while the setting
 // fleet.ForgetAnySetting is on (a proof's machine, or one whose token row is gone, has no
 // person, so only the setting lets anyone forget it).
@@ -39,7 +40,8 @@ func ForgetMachineRoutes(pool *pgxpool.Pool) []auth.Public {
 // It answers 204 and audits fleet.forget-machine.
 func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	c := auth.CallerOf(r.Context())
-	if reason := auth.WouldRefuse("person", c, r.Header.Get(auth.RequestHeader) == "1", true, r.Method); reason != "" {
+	if reason := auth.WouldRefuse("person", c, r.Header.Get(auth.RequestHeader) == "1", true, r.Method,
+		auth.PersonAlsoOf(r.Context())); reason != "" {
 		_, bearer := r.Header["Authorization"]
 		return nil, auth.Refusal("person", reason, bearer)
 	}
@@ -102,7 +104,7 @@ func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
 		if _, err := tx.Exec(ctx, `DELETE FROM fleet_machines WHERE id = $1`, machine); err != nil {
 			return err
 		}
-		return forgetAudit(ctx, tx, c.Principal, fmt.Sprintf("machine %s (%s) forgotten: %d lease(s) released, "+
+		return forgetAudit(ctx, tx, c, fmt.Sprintf("machine %s (%s) forgotten: %d lease(s) released, "+
 			"%d bound login(s) deleted", short(machine), hostname, released.RowsAffected(), deleted.RowsAffected()))
 	})
 	if err != nil {
@@ -111,13 +113,13 @@ func forgetMachine(r *http.Request, pool *pgxpool.Pool) (any, error) {
 	return &crud.Reply{Status: http.StatusNoContent}, nil
 }
 
-func forgetAudit(ctx context.Context, tx pgx.Tx, principal, detail string) error {
+func forgetAudit(ctx context.Context, tx pgx.Tx, c auth.Caller, detail string) error {
 	if runes := []rune(detail); len(runes) > detailMax {
 		detail = string(runes[:detailMax])
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 		principal_label, outcome, detail, started_at, finished_at)
-		VALUES ('credential', 'fleet.forget-machine', 'http', 'person', $1, $1, 'ok', $2, now(), now())`,
-		principal, detail)
+		VALUES ('credential', 'fleet.forget-machine', 'http', 'person', $1, $2, 'ok', $3, now(), now())`,
+		c.Principal, auth.PersonLabel(c), detail)
 	return err
 }

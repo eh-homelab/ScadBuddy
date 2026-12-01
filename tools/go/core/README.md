@@ -606,17 +606,16 @@ The area also serves a person's route, `POST /api/v1/fleet/logins` (class `perso
 fleet login with the store's `agent=False` path (#8009 refuses the agent's caller every fleet
 row): the agent's credential body (`kind`, `secret`, `name`, `scope`, `email`, `base_url`), a
 `claude_login` (scope `fleet`) or another kind whose scope is `fleet` or `both` (422 otherwise).
-It answers `{credential}`, never the secret, and writes an `ai_audit` row `fleet.add`. Only a
-person signed in themselves (a `login` or `break_glass` session cookie with `X-ScadBuddy-Request:
-1`) may call it, in every `SCADBUDDY_AUTH_MODE`, not only in `enforce`: a token, a service or no
-one is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
+It answers `{credential}`, never the secret, and writes an `ai_audit` row `fleet.add`. It takes
+the class `person` (see "The person class" below) in every `SCADBUDDY_AUTH_MODE`, not only in
+`enforce`: anyone else is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
 the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
 opens no `claude_login` and no `fleet` row (`agentsOwn`).
 
 A person forgets a fleet machine with `DELETE /api/v1/fleet/machines/{machine_id}` (class
 `person`, `internal/secrets/fleet_forget.go`, #8450), so that fleetd registers it again with a
-new token. It is guarded as `POST /api/v1/fleet/logins` is: a person signed in themselves, in
-every `SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
+new token. It is guarded as `POST /api/v1/fleet/logins` is: the class `person`, in every
+`SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
 `personal_access_tokens.principal`, live or dead) may forget it. A proof's machine, or one whose
 token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings →
 Administration; off by default) lets a person forget it; while it is on, every person may forget
@@ -638,7 +637,7 @@ answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
 A person asks a fleet machine's fleetd to check its config dirs' logins again, with no restart,
 with `POST /api/v1/fleet/machines/{machine_id}/rescan` (class `person`,
 `internal/fleet/rescan.go`, #9297; migration `20261201T0658Z_fleet_machine_rescans.sql`). It is
-guarded as the forget is: a person signed in themselves, and the person whose token registered
+guarded as the forget is: the class `person`, and the person whose token registered
 the machine, or every person while the setting `fleet_rescan_any_machine` (Settings →
 Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
 404 `unknown-machine`. A request moves the row's `rescan_seq` on and writes the audit
@@ -756,12 +755,28 @@ transcript is `application/x-ndjson`; a file is its stored media type only when 
 otherwise. A presigned GET carries the same type and `attachment` as S3's signed
 `response-content-type` and `response-content-disposition` overrides (`blobstore.Served`).
 
-A person, signed in themselves (class `person`; a token or a service is 403 `not_a_person`), also
+A caller of the class `person` (anyone else is 403 `not_a_person`, in every mode) also
 sets and clears the archive mark, `PUT /api/v1/fleet/machines/{machine_id}/sessions/{session_id}/archived`
 `{archived}` (on a machine of theirs, else 404 `unknown-session`), and manages the grants:
 `GET /api/v1/fleet/transcript-grants`, `PUT` and `DELETE …/transcript-grants/{caller}` (idempotent;
 `fleet-rotator` is 422 `write-only`). fleetd never sends the mark, and nothing it does depends on it.
 The area needs the KEK (the store's S3 secret is sealed) and an `s3` store.
+
+### The person class
+
+A `person` route takes a person signed in themselves (a `login` or `break_glass` session cookie
+with `X-ScadBuddy-Request: 1`). The stored setting `person_routes_also_allow` (#9412, Settings →
+Administration; empty by default) may also name `delegated` (a delegated session: the browser the
+assistant drives for its person) and `write_token` (a person's access token of scope `write`).
+No value lets an anonymous caller, a service, or a `read`, `fleet` or `transcripts` token
+through. The rule is `internal/auth/person.go` (`PassesPerson`, read by `WouldRefuse`), held to
+Python's `auth/routes.py` `would_refuse` by `backend/tests/fixtures/auth-vectors.json`
+(`person_also`). The gate reads the setting only for a `person` route's caller that an entry
+names, and puts it on the request (`PersonAlsoOf`). The fleet routes' own checks (`fleet`
+`person`, `fleet_logins`, `fleet_forget`) use the same rule. The route acts for the caller's
+principal (a token's owner, the delegated session's person), and the fleet's audit rows name the
+caller in `principal_label`: the principal, `write token <id> of <principal>`, or `delegated
+session of <principal>`.
 
 Area `blobs` † (`internal/blobstore`, #7958) is a shared area: any service credential whose scopes
 hold `crud.blobs` may call it, under `/api/v1/internal/crud/blobs`. Only the render worker holds that
@@ -1133,7 +1148,8 @@ mounts its routes on the same gate there. `filament-presets` does this: it reads
   reason with the route's template. In `enforce`, it is refused with Python's problem
   (401 `…/auth/signed-out`, 403 `…/auth/forbidden`), or a WebSocket handshake with a 403.
 - `Class` is the route's class in `auth/routes.py`: `api` for most routes, `person` for
-  what only a person signed in themselves may do. `Scriptless` marks a GET that a browser
+  what a person signed in themselves may do (and the callers `person_routes_also_allow` names,
+  "The person class"). `Scriptless` marks a GET that a browser
   makes with no script, which carries no `X-ScadBuddy-Request: 1`.
 - A handler reads `auth.CallerOf(ctx)` (the kind, the principal, the session kind, a token's
   id and scope, a service's caller and scopes) and `auth.HasScope(ctx, scope)`. A caller

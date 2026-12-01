@@ -1108,14 +1108,15 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 
 // --- A person's own routes ---------------------------------------------------------------
 
-// person is the caller when it is a person signed in themselves, else a 403 not_a_person,
-// in any SCADBUDDY_AUTH_MODE: no token or service sets the archive mark or a grant.
+// person is the caller's principal when the caller passes the class "person" (auth.PassesPerson:
+// a person signed in themselves, or a caller the setting auth.PersonAlsoSetting names), else a
+// 403 not_a_person, in any SCADBUDDY_AUTH_MODE.
 func person(ctx context.Context) (string, error) {
-	c := auth.CallerOf(ctx)
-	if c.Kind != auth.KindPerson || (c.SessionKind != "login" && c.SessionKind != "break_glass") || c.Principal == "" {
-		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves may do this", "not_a_person")
+	if !auth.PassesPerson(ctx) {
+		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves, or a caller the setting "+
+			auth.PersonAlsoSetting+" names, may do this", "not_a_person")
 	}
-	return c.Principal, nil
+	return auth.CallerOf(ctx).Principal, nil
 }
 
 // archive sets or clears ScadBuddy's archive mark on a session's row on one of the person's

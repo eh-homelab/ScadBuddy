@@ -1297,6 +1297,8 @@ export const settings: Settings = {
   fleet_forget_any_machine: false,
   // #9297 — who may ask a fleet machine for a rescan; stored only, off by default.
   fleet_rescan_any_machine: false,
+  // #9412 — who else passes the person routes; stored only, nobody by default.
+  person_routes_also_allow: [],
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

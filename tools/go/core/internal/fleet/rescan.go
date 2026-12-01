@@ -216,8 +216,8 @@ func (s *rescans) request(r *http.Request) (any, error) {
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)
-			VALUES ('credential', 'fleet.rescan-machine', 'http', 'person', $1, $1, 'ok', $2, now(), now())`,
-			principal, fmt.Sprintf("rescan %d of machine %s (%s) asked", out.Seq, id[:12], out.Hostname))
+			VALUES ('credential', 'fleet.rescan-machine', 'http', 'person', $1, $2, 'ok', $3, now(), now())`,
+			principal, auth.PersonLabel(auth.CallerOf(ctx)), fmt.Sprintf("rescan %d of machine %s (%s) asked", out.Seq, id[:12], out.Hostname))
 		return err
 	})
 	if err != nil {
