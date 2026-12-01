@@ -73,6 +73,7 @@ export function FleetPage() {
               {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
               Refresh
             </Button>
+            {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
             {fleet.sessions?.sessions.some(isLive) && (
               <Button
                 type="button"
@@ -160,6 +161,7 @@ function SessionsArea({
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
 }) {
+  // From the loaded page only, so a machine's live count leaves out sessions past `limit`.
   const machines = machinesOf(page.sessions)
   // A machine that left the list (its sessions ended) no longer filters.
   const chosen = machines.some((machine) => machine.id === machineId) ? machineId : null
