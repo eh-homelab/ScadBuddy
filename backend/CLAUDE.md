@@ -3186,17 +3186,20 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   set exactly on a `purchase` row (`order_charges_purchase_link`), and an order has at
   most one `handling` row (`order_charges_handling`). Only the lifecycle writes them:
   `Lifecycle.record_purchase` (one transaction under the order's lock: a cost entry on
-  the link's item, kind `material` or `other`, source `purchase:<source id>`; a
-  `purchase` charge of the same amount labelled `purchase_label`; the source
-  `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
+  the link's item, kind `material` or `other`, source `purchase:<source id>`, or with
+  `invoice_line_id` no entry, the source naming the line link's `invoice_line:<line id>`
+  entry (`invoice_line_not_linked`, `invoice_line_taken`); a `purchase` charge of the
+  same amount labelled `purchase_label`; the source `recorded` with both ids; `_rehandle` and `_retax`; the audit row `purchase.recorded`;
   a second record of a recorded link with the same amount and cost kind writes nothing,
   one that differs is `purchase_recorded`), `update_purchase` (the entry and
-  the charge together, `purchase.updated`) and `decline_purchase` (both removed, the
-  source `not_needed` with `shop_note`, `purchase.declined`; a second decline writes
-  nothing). All three work only while `draft` or `quoted` (`purchase_locked`), never on
+  the charge together, or only the charge for an invoice line purchase,
+  `purchase.updated`) and `decline_purchase` (the charge removed, and the entry unless it
+  is an invoice line link's, the source `not_needed` with `shop_note`,
+  `purchase.declined`; a second decline writes nothing). All three work only while `draft` or `quoted` (`purchase_locked`), never on
   a cart; record refuses a `not_needed` link (`purchase_not_pending`), update one not
   recorded (`purchase_not_recorded`). A cost entry with a `purchase:` source is neither
-  removed nor added by hand (`purchase_cost_linked`), and its item's delete is
+  removed nor added by hand (`purchase_cost_linked`), nor is one with an `invoice_line:`
+  source (`invoice_line_cost_linked`), and its item's delete is
   `item_has_entries`, whose text names the decline. The handling fee is
   `money.handling_minor`: Settings → Orders' `orders_purchase_fee_flat_minor` per
   recorded purchase (only for an order in `orders_currency`) plus
