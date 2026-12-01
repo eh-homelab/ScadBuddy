@@ -174,6 +174,21 @@ const OPENSPOOL_PLA = new TextEncoder().encode('{"protocol":"openspool","version
 /** The seed's tag on spool #3. */
 const SPOOL_3_TAG = '04:a1:b2:c3:d4:e5:f6'
 
+// #9041 — the photo of a label, where the device reads nothing itself.
+const NOT_FOUND = () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })
+const noDevices = () => server.use(http.get('/api/v1/devices', NOT_FOUND))
+const noPhotos = () => server.use(http.post('/api/v1/scan/images', NOT_FOUND))
+/** jsdom draws nothing: a canvas that "draws" and makes a small JPEG, and a photo it can open. */
+function stubCanvas() {
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: () => undefined } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(function (callback: BlobCallback) {
+    callback(new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], { type: 'image/jpeg' }))
+  })
+  vi.stubGlobal('createImageBitmap', async () => ({ width: 4000, height: 3000, close: () => undefined }))
+}
+const PHOTO = () => new File([new Uint8Array([0xff, 0xd8])], 'label.jpg', { type: 'image/jpeg' })
+const NOTHING_READS = 'This device reads no codes or tags, and this server pairs no phones and reads no photos. Type the code.'
+
 describe('the scan button on the quick find (#9030)', () => {
   let camera: ReturnType<typeof installCamera> | null = null
   let nfc: NdefStub | null = null
@@ -418,27 +433,6 @@ describe('the scan button on the search box (#9030)', () => {
     expect(box()).toHaveValue('gold')
   })
 
-  it('hides the button once it finds the device reads nothing and core serves no devices routes', async () => {
-    server.use(http.get('/api/v1/devices', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
-    const { user } = show()
-    await user.click(screen.getByRole('button', { name: 'Scan' }))
-    expect(await screen.findByText('This device reads no codes or tags, and this server pairs no phones. Type the code.')).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull()
-    expect(screen.queryByRole('group', { name: 'Scanner' })).toBeNull()
-    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toBeInTheDocument()
-  })
-
-  it('does not offer the button to a new box once another found core serves no devices routes', async () => {
-    server.use(http.get('/api/v1/devices', () => HttpResponse.json({ title: 'Not Found', status: 404, detail: 'not found' }, { status: 404 })))
-    const first = show()
-    await first.user.click(screen.getByRole('button', { name: 'Scan' }))
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull())
-    first.unmount()
-    show()
-    expect(screen.getByRole('searchbox', { name: 'Search spools' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull()
-  })
-
   it('offers a new spool for an unknown tag, then searches for it', async () => {
     nfc = installNdefStub()
     const { user, box } = show()
@@ -450,6 +444,140 @@ describe('the scan button on the search box (#9030)', () => {
     await waitFor(() => expect((box() as HTMLInputElement).value).toMatch(/^#\d+$/))
     expect(box()).not.toHaveValue('#3')
     expect(screen.queryByText('This tag is not on a spool yet.')).toBeNull()
+  })
+})
+
+describe("the scan button's photo of a label (#9041)", () => {
+  beforeEach(() => stubCanvas())
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  function Box() {
+    const [value, setValue] = useState('')
+    return <FilamentSearchBox value={value} onChange={setValue} label="Search spools" placeholder="Search" />
+  }
+  const box = () => screen.getByRole('searchbox', { name: 'Search spools' })
+  const attach = () => screen.findByRole('button', { name: 'Attach a photo' })
+
+  it('shows the button with no reader and no phones, and a photo of a spool label opens the spool', async () => {
+    noDevices()
+    queueScanCodes([{ format: 'ean_13', text: '4006381333931' }, { format: 'qr_code', text: `scadbuddy:spool:${spoolId(5)}` }])
+    const { user } = render('/filament/ledger')
+    await user.click(screen.getByRole('button', { name: /Find filament/ }))
+    const dialog = await screen.findByRole('dialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Scan' }))
+    expect(await within(dialog).findByText('This browser reads no codes or tags. Attach a photo of the label, or type the code.')).toBeInTheDocument()
+    await attach()
+    await user.upload(within(dialog).getByLabelText('Photo of the label'), PHOTO())
+    await waitFor(() => expect(screen.getByTestId('here').textContent).toBe(`/filament/spools/${spoolId(5)}`))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('fills the search box with the code a photo reads', async () => {
+    noDevices()
+    queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    await waitFor(() => expect(box()).toHaveValue('#7'))
+    expect(screen.queryByRole('group', { name: 'Scanner' })).toBeNull()
+  })
+
+  it('says so when the photo holds no code', async () => {
+    noDevices()
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    expect(await screen.findByText('No label or barcode was found in the photo. Take it again, or type the code.')).toBeInTheDocument()
+    expect(box()).toHaveValue('')
+    expect(await attach()).toBeEnabled()
+  })
+
+  it('keeps a typed search over a photo that answers after it', async () => {
+    let release = () => {}
+    let held = false
+    let answered = false
+    server.use(
+      http.post('/api/v1/scan/codes', async () => {
+        held = true
+        await new Promise<void>((resolve) => (release = resolve))
+        answered = true
+        return undefined
+      }),
+    )
+    queueScanCodes([{ format: 'qr_code', text: 'S-7' }])
+    noDevices()
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    await waitFor(() => expect(held).toBe(true))
+    expect(screen.getByRole('button', { name: 'Reading the photo…' })).toBeDisabled()
+    await user.type(box(), 'gold')
+    release()
+    await waitFor(() => expect(answered).toBe(true))
+    await act(async () => {})
+    expect(box()).toHaveValue('gold')
+  })
+
+  it('takes Attach a photo out when the photo route answers 404, and says the server reads no photos', async () => {
+    noPhotos()
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText(`On ${PHONE.name}.`)).toBeInTheDocument()
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    expect(await screen.findByText('This server reads no photos. Type the code from the label.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Attach a photo' })).toBeNull()
+    // The phone's ways stay, so the button does too.
+    expect(screen.getByRole('button', { name: 'Scan on my phone' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument()
+  })
+
+  it('hides the button, and says why, once the device reads nothing and core pairs no phones and reads no photos', async () => {
+    noDevices()
+    noPhotos()
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    expect(await screen.findByText(NOTHING_READS)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'Scanner' })).toBeNull()
+    expect(screen.queryByText('This server reads no photos. Type the code from the label.')).toBeNull()
+    expect(box()).toBeInTheDocument()
+  })
+
+  it('starts a new box without the button, and with the sentence why, once another found all three missing', async () => {
+    noDevices()
+    noPhotos()
+    const first = renderPage(<Box />)
+    await first.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await first.user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull())
+    first.unmount()
+    renderPage(<Box />)
+    expect(box()).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Scan' })).toBeNull()
+    expect(screen.getByText(NOTHING_READS)).toBeInTheDocument()
+  })
+
+  it('keeps the button on a new box that knows only of the devices 404: the photo still reads', async () => {
+    let asked = false
+    server.use(
+      http.get('/api/v1/devices', () => {
+        asked = true
+        return NOT_FOUND()
+      }),
+    )
+    const first = renderPage(<Box />)
+    await first.user.click(screen.getByRole('button', { name: 'Scan' }))
+    await waitFor(() => expect(asked).toBe(true))
+    await act(async () => {})
+    first.unmount()
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await attach()).toBeInTheDocument()
+    expect(screen.queryByText(NOTHING_READS)).toBeNull()
   })
 })
 

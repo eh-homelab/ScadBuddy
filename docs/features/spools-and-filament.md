@@ -881,7 +881,16 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
   and the quick find and the code box open it. A tag with no text record is looked up with
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
-  the shared spool picker shows it).
+  the shared spool picker shows it). The station's scan box has the same button.
+  "Attach a photo" comes last, on every device (#9041). Its file input has no `capture`, so a
+  desktop can attach a file. The photo is kept (`POST /api/v1/scan/images`) and decoded on the
+  server (`POST /api/v1/scan/codes`), as the identify panel's photo is. The photo's first code
+  that names a thing goes to the box as a read does. A photo with no code says so. A 404 on
+  the photo route takes "Attach a photo" out ("This server reads no photos."). The button
+  hides only when the device has no camera reader and no Web NFC, core serves no devices
+  routes, and core serves no photo route. Then a line under the box says why. Each 404 is
+  remembered for the page load (`frontend/src/lib/devicesMissing.ts`), so a new box starts
+  without that way, and with the line when nothing is left.
 - Search: the Spools and Types tabs' search also matches property values, beside the hex
   match on a spool's tag UID and tray UUID (#7151)
   (`frontend/src/lib/filamentSearch.ts` `propertyTexts`, loaded by
