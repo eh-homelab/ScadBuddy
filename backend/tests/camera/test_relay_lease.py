@@ -16,6 +16,7 @@ from scadbuddy.auth.service_credentials import ServiceAuth
 from scadbuddy.camera.mediamtx import MediaMtx, MediaMtxError
 from scadbuddy.camera.relay import (
     LEASE,
+    RENEW_RETRY,
     STANDBY_PATH,
     Leadership,
     Relay,
@@ -453,22 +454,28 @@ async def test_a_leader_survives_one_renew_that_hangs_to_its_timeout() -> None:
 
 
 async def test_a_failed_leader_waits_no_later_than_its_lead_deadline() -> None:
-    # Held at 100 with lead_for 15: a renew that fails at 114.5 has 0.5 s to the deadline,
-    # which is sooner than RENEW_RETRY.
+    # Held at 100 with lead_for 15: a renew that fails half a RENEW_RETRY before the
+    # deadline waits only until the deadline.
     api = LeaseApi([source(P1)])
     mtx = FakeMtx()
     a = standby_relay(api, mtx)
     now = [100.0]
     lease = Leadership(
-        api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, renew_retry=1.0, clock=lambda: now[0]
+        api.client(),
+        a,
+        "relay-a",
+        "10.0.0.1",
+        lead_for=15.0,
+        renew_retry=RENEW_RETRY,
+        clock=lambda: now[0],
     )
     await lease.step()
-    now[0] = 114.5
+    now[0] = 115.0 - RENEW_RETRY / 2
     api.lease_failures = 1
     with pytest.raises(CrudUnavailableError):
         await lease.step()
     assert a.leading()
-    assert lease.next_wait(5.0) == 0.5
+    assert lease.next_wait(5.0) == pytest.approx(RENEW_RETRY / 2)
     await a.aclose()
 
 
