@@ -25,7 +25,7 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolClosed, PoolTimeout
 
-from scadbuddy.core.paths import DataPaths
+from scadbuddy.core.paths import DataPaths, model_path
 from scadbuddy.library import assets as assets_module
 from scadbuddy.library.assets import (
     ASSET_LOCK_KEY,
@@ -40,9 +40,11 @@ from scadbuddy.library.assets import (
     referenced_asset_ids,
     sanitise_svg,
 )
+from scadbuddy.library.history import ModelHistory
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.render.provenance import ROOT_MODEL
 from scadbuddy.render.schema import CustomizerSchema, Parameter
+from scadbuddy.render.solids import WRAPPER_PREFIX
 from tests.conftest import PgPool, open_pg_pool
 from tests.support.output_blobs import blob_output, put_folder_at_keys
 from tests.support.row_outputs import name_blobs, output_store
@@ -54,9 +56,11 @@ LOCK = "SELECT pg_advisory_lock(hashtextextended(%s, 0))"
 UNLOCK = "SELECT pg_advisory_unlock(hashtextextended(%s, 0))"
 
 
-def _referenced(outputs: OutputStore, records: Any = ()) -> set[str]:
+def _referenced(
+    outputs: OutputStore, records: Any = (), history: ModelHistory | None = None
+) -> set[str]:
     """`referenced_asset_ids` over the outputs' rows, from a test with no loop."""
-    return asyncio.run(referenced_asset_ids(outputs.paths, records, outputs))
+    return asyncio.run(referenced_asset_ids(outputs.paths, records, outputs, history))
 
 
 def svg(n: int) -> bytes:
@@ -375,6 +379,30 @@ def test_the_sweep_keeps_the_upload_only_an_exported_revisions_default_names(
     assert exists(store, old) and exists(store, new)
 
 
+def test_the_sweep_keeps_the_upload_an_old_revision_in_history_names(
+    outputs: OutputStore, paths: DataPaths, store: AssetStore, pg_pool: PgPool
+) -> None:
+    """ "Customize this version" exports an old revision from the history again after
+    its export is pruned, so the upload that revision's default names is kept while no
+    export of it exists."""
+    old = store.put(svg(1), "old.svg")
+    new = store.put(svg(2), "new.svg")
+    swept = store.put(svg(3), "gone.svg")
+    for meta in (old, new, swept):
+        age(pg_pool, meta, 10 * GRACE)
+    history = ModelHistory(paths.models, wrapper_prefix=WRAPPER_PREFIX)
+    history.ensure_repo()
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{old.id}"; // file:svg\n')
+    assert history.commit("Create", model_path("demo")) is not None
+    paths.model_source("demo").write_text(f'overlay = "{new.id}"; // file:svg\n')
+    assert history.commit("Edit", model_path("demo")) is not None
+    assert not list(paths.model_revisions.glob("*/*/"))
+
+    assert store.sweep(_referenced(outputs, history=history), grace=GRACE) == [swept.id]
+    assert exists(store, old) and exists(store, new)
+
+
 def test_an_unreadable_reference_source_fails_the_collection(
     paths: DataPaths, outputs: OutputStore
 ) -> None:
@@ -564,7 +592,10 @@ async def test_sweep_assets_deletes_nothing_when_references_cannot_be_read(
         raise OSError("cannot read the outputs")
 
     state = SimpleNamespace(
-        paths=None, outputs=None, assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a))
+        paths=None,
+        outputs=None,
+        history=None,
+        assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a)),
     )
     monkeypatch.setattr(main, "_asset_records", lambda state: [])
     monkeypatch.setattr(main, "referenced_asset_ids", unreadable)

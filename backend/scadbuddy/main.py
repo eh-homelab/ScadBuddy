@@ -393,7 +393,8 @@ async def sweep_assets(state: AppState, stop: threading.Event | None = None) -> 
     """Remove the uploads nothing references or has used for the grace (#296).
 
     The references are read first -- every job in the projection, then every
-    saved preset, order item (#4249), output and template (`referenced_asset_ids`) -- and
+    saved preset, order item (#4249), output, template and template revision in the
+    history (`referenced_asset_ids`) -- and
     any failure to read them raises, or skips the pass, before anything is removed. What
     is referenced after that is kept by its last use, which the sweep re-checks under the
     store's lock per asset.
@@ -407,7 +408,7 @@ async def sweep_assets(state: AppState, stop: threading.Event | None = None) -> 
     records = await asyncio.to_thread(_asset_records, state)
     if records is None:
         return []
-    referenced = await referenced_asset_ids(state.paths, records, state.outputs)
+    referenced = await referenced_asset_ids(state.paths, records, state.outputs, state.history)
     if stopped(stop):
         return []
     removed = await asyncio.to_thread(
