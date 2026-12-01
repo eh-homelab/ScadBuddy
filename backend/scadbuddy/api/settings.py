@@ -347,6 +347,8 @@ class SettingsView(BaseModel):
     filament_sync: FilamentSync = Field(default_factory=FilamentSync)
     filament_low_stock_pct: int = 20
     filament_default_cost_per_kg: Decimal | None = None
+    price_book_spool_cost: Literal["average", "newest"] = "average"
+    price_book_auto_update: bool = True
     filament_weighing_drift_notice_g: int = 10
     filament_weighing_finished_left_g: int = 5
     filament_drying_temp_c: int | None = None

@@ -6,13 +6,19 @@ spool of the same effective material, subtype, brand and ``#RRGGBBAA``), matched
 book by its link to the group's spools, else by material, subtype, brand and the spools'
 ``#RRGGBBAA`` (#6209, :func:`_matches`; the colour alone would make a second record of
 one a person recoloured): a new record when the book has none, else its ``cost_per_kg``
-set to the most recent priced spool's (the highest number). Every colour compare holds
+set to Go's answer for the group's spools (#9301, `InventoryCore.costs`, by the method of
+the setting ``price_book_spool_cost``). Each matched record's cost goes to Go as its
+group's ``keep`` (:func:`book_costs`), and Go answers it unchanged when its own answer is
+less than a cent per kg from it (`costing.KeepTolerance`), so a change of less than a cent per
+kg (rounding, or a print from spools of one price) does not reprice a colour. A record whose
+cost a person set (``cost_source`` ``manual``) keeps it, and so does one Go gives no cost
+for. Every colour compare holds
 the alpha byte, so an opaque and a translucent spool of one hue are two records, and a
 translucent record never takes an opaque group (#6316). A record takes the spools'
 colour, alpha, stops and effect unless a person set them (``colour_source``
-``manual``). It runs on click only: a quote reads the book, never the spools. A group
-known only by its colour's name, or with no priced spool, is reported and left alone: a
-record needs a ``#RRGGBB`` and a price.
+``manual``). A quote reads the book, never the spools. A group known only by its colour's
+name, or with no cost from its spools, their types or the default cost per kg, is reported
+and left alone: a record needs a ``#RRGGBB`` and a price.
 
 A record with no density gets the one its spools give (#6136, `orders/density.py`
 `resolve`). A density a record has is never changed. :func:`fill_densities` does the
@@ -26,7 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from typing import Literal, Protocol, cast, get_args
@@ -34,6 +40,7 @@ from uuid import UUID
 
 from scadbuddy.core.problems import DATABASE_ERRORS
 from scadbuddy.filament.models import EffectivePreset, FilamentInventorySpool
+from scadbuddy.inventory.core_client import CostAnswer
 from scadbuddy.orders.density import DensityTable, ProfileDensity, density_text, resolve
 from scadbuddy.orders.integrations import (
     LocalDensity,
@@ -54,7 +61,7 @@ from scadbuddy.orders.spools import link_rgba
 from scadbuddy.orders.store import ImportRecord, OrderStore
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id, sb_ref
 
-SkipReason = Literal["no_colour", "no_price", "too_long"]
+SkipReason = Literal["no_colour", "too_long"]
 
 #: ``filaments.cost_per_kg``'s ``numeric(12,4)``.
 PLACES = Decimal("0.0001")
@@ -182,6 +189,7 @@ def spool_groups(
                 extra_colours=list(latest.effective.extra_colours or []),
                 effect=_effect(latest.names.effect),
                 spools=[(r.spool.number, r.spool.effective.cost_per_kg) for r in members],
+                spool_uuids=[r.spool.id for r in members],
                 slicer_filament=slicer_filament,
                 local_preset=(local or {}).get(slicer_filament or ""),
                 spool_density=density,
@@ -291,8 +299,6 @@ def _skip_reason(group: SpoolGroup) -> SkipReason | None:
     """Why the import leaves ``group`` alone, before any record is matched."""
     if group.colour is None:
         return "no_colour"
-    if all(_price(raw) is None for _, raw in group.spools):
-        return "no_price"
     names = (group.material, group.subtype, group.brand, group.colour_name)
     if any(name is not None and len(name) > MAX_NAME for name in names):
         return "too_long"
@@ -368,15 +374,31 @@ def _look(group: SpoolGroup, colour: str) -> dict[str, object]:
     }
 
 
+def book_costs(store: OrderStore, groups: list[SpoolGroup]) -> list[Decimal | None]:
+    """Each group's matched record's ``cost_per_kg`` (:func:`_matches`), ``None`` for a
+    group no record matches: the ``keep`` each group's `CostQuery` sends Go (#9301).
+    Blocking: call it in a thread."""
+    with store.transaction() as conn:
+        matched = _matches(groups, store.import_records(conn))
+    return [None if (r := matched.get(i)) is None else r.cost_per_kg for i in range(len(groups))]
+
+
 def import_spools(
-    store: OrderStore, groups: list[SpoolGroup], densities: DensityTable | None = None
+    store: OrderStore,
+    groups: list[SpoolGroup],
+    costs: Sequence[CostAnswer],
+    densities: DensityTable | None = None,
 ) -> SpoolImport:
     """Make or update one record per group, in one transaction, filling an empty
     density by :func:`~scadbuddy.orders.density.resolve` (``densities`` is the image's
     vendor presets, ``None`` without them). A record is matched by :func:`_matches`, so a
     colour a person changed makes no second record; it takes the group's colour, alpha,
     stops and effect unless a person set them (``colour_source`` ``manual``, #6209), and
-    keeps the link to the group's spools. Blocking: call it in a thread."""
+    keeps the link to the group's spools. ``costs[i]`` is Go's answer for ``groups[i]``
+    (#9301): a record takes its ``cost_per_kg`` unless a person set the record's cost
+    (``cost_source`` ``manual``) or the answer has none. Blocking: call it in a thread."""
+    if len(costs) != len(groups):
+        raise ValueError(f"{len(costs)} costs for {len(groups)} groups")
     rows: dict[int, SpoolImportRow] = {}
     with store.transaction() as conn:
         records = store.import_records(conn)
@@ -390,8 +412,7 @@ def import_spools(
         for index in sorted(range(len(groups)), key=lambda i: i not in matched):
             group = groups[index]
             spool_ids = [spool_id for spool_id, _ in group.spools]
-            priced = [(i, p) for i, raw in group.spools if (p := _price(raw)) is not None]
-            prices = {p for _, p in priced}
+            prices = {p for _, raw in group.spools if (p := _price(raw)) is not None}
             row = SpoolImportRow(
                 action="skipped",
                 material=group.material,
@@ -412,7 +433,7 @@ def import_spools(
                 continue
             colour = group.colour
             rgba = _rgba(colour, group.alpha)
-            price = max(priced)[1]
+            price = _price(costs[index].cost_per_kg)
             record = matched.get(index)
             # The colour and alpha the group would take are another record's of its names
             # now (set by a person or by the import): a second record, or the change,
@@ -429,6 +450,9 @@ def import_spools(
             if record is None:
                 if taken:
                     rows[index] = row.model_copy(update={"reason": "colour_taken"})
+                    continue
+                if price is None:
+                    rows[index] = row.model_copy(update={"reason": "no_price"})
                     continue
                 found = resolve(group, densities)
                 made = store.insert_filament(
@@ -447,6 +471,7 @@ def import_spools(
                     conn=conn,
                     density_profile=None if found is None else found.profile,
                     colour_source="import",
+                    cost_source="import",
                     spool_colour=rgba,
                     spool_ids=spool_ids,
                 )
@@ -455,6 +480,7 @@ def import_spools(
                         "action": "created",
                         "filament_id": made.id,
                         "colour_source": "import",
+                        "cost_source": "import",
                         "cost_per_kg": made.cost_per_kg,
                         "density_g_cm3": made.density_g_cm3,
                         "density_profile": made.density_profile,
@@ -464,6 +490,13 @@ def import_spools(
             current = store.filament(record.id, conn=conn)
             assert current is not None
             previous = Decimal(current.cost_per_kg)
+            cost_kept: Literal["kept_manual", "no_answer"] | None = (
+                "kept_manual"
+                if current.cost_source == "manual"
+                else "no_answer"
+                if price is None
+                else None
+            )
             found = None if current.density_g_cm3 is not None else resolve(group, densities)
             # A record whose colour cannot become the group's (a staying record holds it,
             # `_movers`) keeps its whole look, so it never takes one filament's RGB with
@@ -507,14 +540,17 @@ def import_spools(
                 "extra_colours": shown.extra_colours,
                 "effect": shown.effect,
                 "colour_source": shown.colour_source,
-                "cost_per_kg": _text(price),
+                "cost_per_kg": current.cost_per_kg if price is None or cost_kept else _text(price),
+                "cost_kept": cost_kept,
+                "cost_source": current.cost_source,
                 "previous_cost_per_kg": current.cost_per_kg,
                 "density_g_cm3": current.density_g_cm3,
                 "density_profile": current.density_profile,
             }
             patch: dict[str, str] = {}
-            if previous != price:
+            if cost_kept is None and price is not None and previous != price:
                 patch["cost_per_kg"] = _text(price)
+                patch["cost_source"] = "import"
             if found is not None:
                 patch["density_g_cm3"] = found.density_g_cm3
                 update["density_g_cm3"] = found.density_g_cm3
@@ -532,7 +568,9 @@ def import_spools(
                     density_profile=None if found is None else found.profile,
                 )
             rows[index] = row.model_copy(update={**update, "action": "updated"})
-    return SpoolImport(rows=[rows[i] for i in sorted(rows)])
+    return SpoolImport(
+        rows=[rows[i] for i in sorted(rows)], method=costs[0].method if costs else None
+    )
 
 
 def density_for(

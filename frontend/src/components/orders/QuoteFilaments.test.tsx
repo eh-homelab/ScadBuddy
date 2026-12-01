@@ -16,6 +16,7 @@ const record = (extra: Partial<Filament>): Filament => ({
   extra_colours: [],
   effect: null,
   colour_source: 'import',
+  cost_source: 'import',
   spool_linked: true,
   cost_per_kg: '32',
   density_g_cm3: '1.24',

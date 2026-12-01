@@ -392,7 +392,7 @@ func TestAProposedTypeWithACostLinksThePriceBook(t *testing.T) {
 	got := book(silk)
 	want := map[string]any{"material": "PLA", "subtype": nil, "brand": "Shiny", "colour_name": "Silver", "colour": "#C0C0C0",
 		"cost_per_kg": 19.5, "density_g_cm3": nil, "density_profile": nil, "alpha": float64(255),
-		"extra_colours": []any{"#111111FF", "#222222FF"}, "effect": "silk", "colour_source": "manual", "spool_colour": nil,
+		"extra_colours": []any{"#111111FF", "#222222FF"}, "effect": "silk", "colour_source": "manual", "cost_source": "import", "spool_colour": nil,
 		"spool_ids": []any{}, "archived_at": nil, "type_cost": "19.5000", "touched": false}
 	delete(got, "id")
 	if !reflect.DeepEqual(got, want) {

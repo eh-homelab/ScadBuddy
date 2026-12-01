@@ -40,6 +40,80 @@ describe('FilamentsEditor (#4250)', () => {
     await waitFor(() => expect(screen.queryByTestId(`filament-${FILAMENT_PLA}`)).toBeNull())
   })
 
+  // #9301: the import may change a cost while the editor is open; a save of another field keeps it.
+  it('sends no cost when another field is edited, and sends it when the cost is edited (#9301)', async () => {
+    const bodies: Record<string, unknown>[] = []
+    server.use(
+      http.patch('/api/v1/orders/price-book/filaments/:id', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>)
+        return HttpResponse.json(orders.filaments.find((f) => f.id === FILAMENT_PLA)!)
+      }),
+    )
+    const { user } = renderPage(<FilamentsEditor />)
+    await screen.findByRole('table', { name: 'Filaments' })
+    const open = async () => {
+      await user.click(within(await screen.findByTestId(`filament-${FILAMENT_PLA}`)).getByRole('button', { name: 'Edit' }))
+      return screen.getByRole('form', { name: 'Edit filament' })
+    }
+    let edit = await open()
+    await user.type(within(edit).getByLabelText('Brand'), 'X')
+    await user.click(within(edit).getByRole('button', { name: 'Save filament' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).not.toHaveProperty('cost_per_kg')
+
+    edit = await open()
+    await user.clear(within(edit).getByLabelText('Cost per kg'))
+    await user.type(within(edit).getByLabelText('Cost per kg'), '31')
+    await user.click(within(edit).getByRole('button', { name: 'Save filament' }))
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toHaveProperty('cost_per_kg', '31')
+  })
+
+  // #9301: a cost set by hand is marked, and one click hands it back to the import.
+  it("marks a cost set by hand and hands it back with Use spools' cost", async () => {
+    const pla = orders.filaments.find((f) => f.id === FILAMENT_PLA)!
+    pla.cost_source = 'manual'
+    const bodies: Record<string, unknown>[] = []
+    server.use(
+      http.patch('/api/v1/orders/price-book/filaments/:id', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>)
+        return HttpResponse.json({ ...pla, cost_source: 'import' })
+      }),
+    )
+    const { user } = renderPage(<FilamentsEditor />)
+    const row = await screen.findByTestId(`filament-${FILAMENT_PLA}`)
+    expect(within(row).getByTestId('cost-set-by-hand')).toHaveTextContent('set by hand')
+    for (const other of orders.filaments.filter((f) => f.id !== FILAMENT_PLA && !f.archived_at && f.cost_source === 'import')) {
+      const line = screen.getByTestId(`filament-${other.id}`)
+      expect(within(line).queryByTestId('cost-set-by-hand')).toBeNull()
+      expect(within(line).queryByRole('button', { name: /Use the spools' cost/ })).toBeNull()
+    }
+
+    await user.click(within(row).getByRole('button', { name: /^Use the spools' cost/ }))
+
+    await waitFor(() => expect(bodies).toEqual([{ cost_source: 'import' }]))
+  })
+
+  it('says a cost set by hand was kept by the import, and the method', async () => {
+    server.use(
+      http.post('/api/v1/orders/price-book/import-spools', () =>
+        HttpResponse.json({
+          method: 'average',
+          rows: [
+            { action: 'unchanged', material: 'PLA', colour: '#FFFFFF', alpha: 255, extra_colours: [], spool_ids: [41], cost_per_kg: '30', previous_cost_per_kg: '30', cost_kept: 'kept_manual', cost_source: 'manual' },
+          ],
+        }),
+      ),
+    )
+    const { user } = renderPage(<FilamentsEditor />)
+    await screen.findByRole('table', { name: 'Filaments' })
+    await user.click(await screen.findByRole('button', { name: 'Import from spools' }))
+    const status = await screen.findByRole('status', { name: 'Spool import' })
+    expect(status).toHaveTextContent('PLA: unchanged, cost kept at 30 per kg, as set by hand')
+    expect(status).toHaveTextContent('Costs by the average of the spools left')
+    expect(status).not.toHaveTextContent('→')
+  })
+
   // #4977 — an archived record comes back with its id, so its quotes keep naming it.
   it('shows the archived filaments and unarchives one', async () => {
     await api.archiveFilament(FILAMENT_PLA)
@@ -78,7 +152,7 @@ describe('FilamentsEditor (#4250)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('cost per kilogram')
   })
 
-  // #4253 §8.3 — on click only; #6262 Task 9 — from ScadBuddy's spools, Bambuddy or not.
+  // #4253 §8.3 — on click (and, since #9301, by core's price_book subscriber); #6262 Task 9 — from ScadBuddy's spools, Bambuddy or not.
   it("imports the filaments from ScadBuddy's spools", async () => {
     setMockSettings({ ...mockSettings(), bambuddy_url: null })
     const { user } = renderPage(<FilamentsEditor />)
@@ -86,7 +160,8 @@ describe('FilamentsEditor (#4250)', () => {
     await user.click(await screen.findByRole('button', { name: 'Import from spools' }))
     const status = await screen.findByRole('status', { name: 'Spool import' })
     expect(status).toHaveTextContent('Bambu Lab PLA Basic Hot Pink: added at 15.91 per kg')
-    expect(status).toHaveTextContent('Mistletoe Green: skipped, none of its spools has a price')
+    expect(status).toHaveTextContent('Mistletoe Green: skipped, none of its spools, their type or the default cost gives a price')
+    expect(status).toHaveTextContent('Costs by the newest spool')
     expect(status).not.toHaveTextContent('Inland')
     await within(screen.getByRole('table', { name: 'Filaments' })).findByText(/Hot Pink/)
     expect((await api.priceBook()).filaments.find((f) => f.colour_name === 'Hot Pink')?.colour).toBe('#F5547C')

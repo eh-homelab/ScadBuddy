@@ -70,5 +70,7 @@ func byName(a *Activities) map[string]any {
 		"inventory.ShoppingUpdate": a.ShoppingUpdate,
 		"inventory.ShoppingRemove": a.ShoppingRemove,
 		"inventory.ShoppingClear":  a.ShoppingClear,
+
+		"inventory.Cost": a.Cost,
 	}
 }

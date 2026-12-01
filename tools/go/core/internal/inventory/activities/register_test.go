@@ -37,6 +37,9 @@ var shoppingNames = []string{
 	"inventory.ShoppingAdd", "inventory.ShoppingUpdate", "inventory.ShoppingRemove", "inventory.ShoppingClear",
 }
 
+// costNames are the read-only costing activity (#9301).
+var costNames = []string{"inventory.Cost"}
+
 // registry records what Register registers.
 type registry struct{ names []string }
 
@@ -59,7 +62,7 @@ func TestEveryActivityIsRegisteredByName(t *testing.T) {
 	r := &registry{}
 	Register(r, &Activities{})
 	got := slices.Clone(r.names)
-	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames)
+	want := slices.Concat(k1Names, purchasingNames, invoiceNames, shoppingNames, costNames)
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {

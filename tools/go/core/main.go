@@ -44,6 +44,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/edits"
@@ -68,6 +69,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pricebook"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/realtime"
@@ -156,6 +158,16 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if err != nil {
 		return err
 	}
+	// The price book's settings with no row (#9301): a bad value refuses the start, as
+	// Python's Settings refuses it.
+	spoolCostMethod := env("SCADBUDDY_PRICE_BOOK_SPOOL_COST")
+	if err := costing.ValidateMethod(spoolCostMethod); err != nil {
+		return fmt.Errorf("SCADBUDDY_PRICE_BOOK_SPOOL_COST: %w", err)
+	}
+	priceBookAutoUpdate, err := pricebook.ParseAutoUpdate(env("SCADBUDDY_PRICE_BOOK_AUTO_UPDATE"))
+	if err != nil {
+		return fmt.Errorf("SCADBUDDY_PRICE_BOOK_AUTO_UPDATE: %w", err)
+	}
 	trusted, err := front.ParseNetworks(env("SCADBUDDY_CORE_TRUSTED_PROXIES"))
 	if err != nil {
 		return fmt.Errorf("SCADBUDDY_CORE_TRUSTED_PROXIES: %w", err)
@@ -225,10 +237,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
+	var libraryStarter libraryrun.Starter
 	if libraryRuns {
-		options = append(options, withLibraryRuns(libraryrun.TemporalStarter{
+		libraryStarter = libraryrun.TemporalStarter{
 			Client: temporalClient, Queue: temporal.FilamentPresetsQueue, LibraryQueue: temporal.LibraryQueue,
-		}))
+		}
+		options = append(options, withLibraryRuns(libraryStarter))
 	}
 	// The event stream's one LISTEN connection, which both listeners' streams share.
 	hub := bus.NewHub(pool, tel.Meter())
@@ -278,6 +292,12 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	}
 	// The history subscriber (#6949): every replica runs it, and one at a time applies.
 	go history.Run(ctx, pool, history.Options{})
+	if libraryStarter != nil {
+		// The price book subscriber (#9301): it runs the import through the library run's
+		// workflow, so it needs Temporal and that worker. Every replica that runs the
+		// library run's worker runs it, and one at a time applies.
+		go pricebook.Run(ctx, pool, libraryStarter, pricebook.Options{AutoUpdate: priceBookAutoUpdate})
+	}
 	health := func(ctx context.Context) error {
 		_, err := temporalClient.CheckHealth(ctx, &client.CheckHealthRequest{})
 		return err
@@ -285,6 +305,11 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	stopWorkers := []func(context.Context){}
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
+		acts.DefaultCostPerKg = env("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG")
+		acts.SpoolCostMethod = spoolCostMethod
+		if err := costing.ValidateDefaultCost(acts.DefaultCostPerKg); err != nil {
+			return fmt.Errorf("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG: %w", err)
+		}
 		record := activities.Record(pool, tel.Meter())
 		// The kinds' cached tracking and life_basis come from the code's catalog, which a
 		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
