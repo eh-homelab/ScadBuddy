@@ -183,6 +183,41 @@ func TestEachAccessTokensFinalProfileFailureIsLogged(t *testing.T) {
 	}
 }
 
+// The dir keeps the once-keys of its current access token only: after several refreshes whose
+// tokens each fail for good, no key of an old token is left.
+func TestNoAccountKeysAreOnlyTheCurrentTokens(t *testing.T) {
+	e := newEnv(t, false)
+	p := e.anonDir()
+	r := e.rotator()
+	p.errs["anon-access-tok"] = []error{&ProfileError{Status: 401}}
+	r.Step(context.Background(), e.rows())
+	tok := "anon-access-tok"
+	for _, next := range []string{"anon-access-tok3", "anon-access-tok4", "anon-access-tok5"} {
+		// The fake has no answer for these tokens, so it refuses each with a 401.
+		e.setLogin(strings.Replace(anonLogin, "anon-access-tok", next, 1))
+		tok = next
+		e.clock.add(NoRecoveryWait)
+		r.Step(context.Background(), e.rows())
+	}
+	if p.calls[tok] != 1 {
+		t.Fatalf("profile calls %v", p.calls)
+	}
+	want := tokenSHA(tok)
+	n := 0
+	for k := range r.dirs[0].logged {
+		if !strings.HasPrefix(k, noAccountKey) {
+			continue
+		}
+		n++
+		if !strings.HasSuffix(k, "-"+want) {
+			t.Errorf("key %q is of an old token", k)
+		}
+	}
+	if n == 0 {
+		t.Fatalf("no once-key of the current token: %v", r.dirs[0].logged)
+	}
+}
+
 // A rotation whose live login names no account, and whose token's account fleetd cannot learn,
 // takes no lease: the write-back inside the locks could not be sent.
 func TestARotationTakesNoLeaseWhenTheLiveLoginsAccountIsUnknown(t *testing.T) {
@@ -212,6 +247,38 @@ func TestARotationTakesNoLeaseWhenTheLiveLoginsAccountIsUnknown(t *testing.T) {
 	}
 	if p.calls["anon-access-tok"] != 1 {
 		t.Errorf("profile calls %v", p.calls)
+	}
+}
+
+// A transient profile failure (a 5xx) during a rotation also takes no lease, and is logged at
+// each attempt.
+func TestARotationTakesNoLeaseOnATransientProfileFailure(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new"}
+	p := e.anonDir()
+	p.errs["anon-access-tok"] = []error{&ProfileError{Status: 503}, &ProfileError{Status: 503}}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.clock.add(RotateEvery)
+	r.Step(context.Background(), e.rows())
+	for _, c := range e.core.bodies("POST /leases") {
+		if c.body["replacing"] != nil {
+			t.Fatalf("a lease was taken: %v (calls %v)", c.body, e.core.keys())
+		}
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" {
+		t.Fatalf("state %+v", st.Lease)
+	}
+	if e.login() != anonLogin {
+		t.Fatalf("file %s", e.login())
+	}
+	if p.calls["anon-access-tok"] != 2 {
+		t.Errorf("profile calls %v", p.calls)
+	}
+	if n := strings.Count(e.logs.String(), "before rotating it failed"); n != 2 {
+		t.Fatalf("logged %d times:\n%s", n, e.logs.String())
 	}
 }
 

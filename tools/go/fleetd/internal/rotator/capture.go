@@ -122,17 +122,30 @@ func captureName(display, email, sub, host string) string {
 	return cut(who, room) + tail
 }
 
+// noAccountKey starts each once-key of noAccount.
+const noAccountKey = "no-account-"
+
 // noAccount logs that fleetd did not learn the account of the dir's login, which names none,
 // before what (capturing, writing it back, or rotating). A transient failure is logged each
 // time, as failed does. A final one (the profile endpoint refused the access token, or no client
 // of it) is logged once for each access token: Claude Code's next refresh brings a new token,
-// which fleetd asks about, and its final failure is logged too.
+// which fleetd asks about, and its final failure is logged too. The dir keeps only the
+// once-keys of its current access token, so they do not grow with each refresh.
 func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err error) {
 	if profileTransient(err) {
 		r.failed(d, "learning the account of the config dir's login (it names none) before "+what+" it", err)
 		return
 	}
-	d.once("no-account-"+what+"-"+accessSHA(login), func() {
+	sha := accessSHA(login)
+	if sha != d.noAccountSHA {
+		for k := range d.logged {
+			if strings.HasPrefix(k, noAccountKey) {
+				delete(d.logged, k)
+			}
+		}
+		d.noAccountSHA = sha
+	}
+	d.once(noAccountKey+what+"-"+sha, func() {
 		slog.Warn("fleetd: the config dir's Claude login names no account, and Anthropic's OAuth profile endpoint did not name its access token's account; fleetd tries again with the next access token Claude Code refreshes",
 			"config_dir", d.path, "while", what, "err", err)
 	})

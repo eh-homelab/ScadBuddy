@@ -417,7 +417,8 @@ the call Claude Code itself makes (read with `strings` from the Claude Code 2.1.
 from `.claude.json` `oauthAccount`, which can name another account than the token's. A login
 whose `organizationUuid` is not the token's organization is not sent. The answer is kept for
 each access token, so fleetd asks once per token. A transient failure (no answer, a 5xx, 408 or
-429) is asked again after `rotator.ProfileRetry`. Any other answer (a 401 for an expired
+429) is asked again after `rotator.ProfileRetry`, and is logged each time fleetd needs the
+account and does not have it. Any other answer (a 401 for an expired
 token, or an answer with no account uuid) is not asked again for that token, and is logged
 once: Claude Code's next refresh brings a new token, which fleetd asks about. Until fleetd
 knows the account, it sends no capture and no write-back of that login: a write-back is tried
