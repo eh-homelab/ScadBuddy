@@ -13,6 +13,7 @@
  * Every text in these answers (paths, branches, names) is reported by each machine's
  * service: render it as text, never as HTML.
  */
+import { request } from './client'
 
 import { REQUEST_HEADER } from '../lib/requestHeader'
 
@@ -70,6 +71,12 @@ export interface FleetHost {
 export interface FleetSession {
   session_id: string
   handle: string | null
+  /**
+   * What the session says it works on (#8613), which it sets itself through fleet chat and
+   * its person may edit; null when it has none. Text a session wrote: render it as text.
+   */
+  summary: string | null
+  summary_updated_at: string | null
   last_seen: string
   hosts: FleetHost[]
 }
@@ -211,6 +218,27 @@ export async function continueFleet(target: ContinueTarget, signal?: AbortSignal
   if (!response.ok) throw new FleetReadError(response.status, field(body, 'detail') ?? `HTTP ${response.status}`)
   const told = typeof body === 'object' && body !== null && 'told' in body && Array.isArray(body.told) ? (body.told as ContinueTold[]) : []
   return told
+}
+
+/** The most characters a session's summary holds, after it is trimmed (core's `SummaryMax`). */
+export const SUMMARY_MAX = 500
+
+/** A session's summary as core answers a write of it. */
+export interface SessionSummary {
+  session_id: string
+  summary: string | null
+  summary_updated_at: string | null
+}
+
+/**
+ * `PUT /api/v1/fleet/sessions/{session_id}/summary` (`tools/go/core/internal/fleet/summary.go`):
+ * the person edits the summary of a session they own; an empty text clears it. Core trims it,
+ * refuses a control character other than a newline or more than `SUMMARY_MAX` characters
+ * (422), and answers 404 for a session that is not the person's. Core serves it on
+ * ScadBuddy's own origin, not the fleet server, so it is not in `schema.d.ts`.
+ */
+export function setSessionSummary(sessionId: string, text: string): Promise<SessionSummary> {
+  return request(`/fleet/sessions/${encodeURIComponent(sessionId)}/summary`, { method: 'PUT', body: JSON.stringify({ text }) })
 }
 
 /**

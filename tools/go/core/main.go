@@ -753,6 +753,13 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			// A person's continue from the fleet chat server (#8693): a target only, never
 			// text; core writes the fixed text and allows each target once a minute.
 			router.Add(fleet.Caller, fleet.ContinueTargetRoutes(pool)...)
+			// A session's summary (#8613): the session sets it through fleet chat, and the
+			// person who owns the session edits or clears it. fleetd's caller has no route to it.
+			router.Add(fleet.Caller, fleet.SummaryRoutes(pool)...)
+			for _, p := range fleet.SummaryPublic(pool) {
+				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
+				served = true
+			}
 		case secrets.FleetLoginsArea:
 			// The rotator's leases reveal a sealed login, and a person's fleet login is sealed
 			// (#7984): the area needs the KEK. Its machine binding reads area fleet's tables.

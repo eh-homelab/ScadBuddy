@@ -309,6 +309,19 @@ absolute paths, no control characters, a full `git_head`. `git_remote` is an `ht
 (user `[A-Za-z0-9._-]+`). Only an `ssh://` URL may name a user, with no password; anything
 else (a token in the user part, a local path, `file://`, `ext::`) is a 422.
 
+A session's summary (#8613, `internal/fleet/summary.go`) is one text per session id,
+`fleet_session_owners.summary` and `summary_updated_at`: one or two sentences of what the
+session works on. Every session read above carries both (null when there is none). Caller
+`fleet` writes it for the session that calls `fleet_set_summary`, `PUT
+/sessions/{session_id}/summary` with `{text}`; a person signed in themselves (class
+`person`, in any `SCADBUDDY_AUTH_MODE`; a token or a service is 403 `not_a_person`) edits a
+session they own (`fleet_session_owners.principal`) with `PUT
+/api/v1/fleet/sessions/{session_id}/summary`. Both trim the text, take an empty one as a
+clear, and refuse a control character other than a newline or more than 500 characters
+(422). A session the registry has no row for, or another person's, is 404
+`unknown-session`. Each write is an `ai_audit` row `fleet.summary` that names its length,
+never its text. No `fleet-rotator` route writes it, so fleetd never sets one.
+
 A `fleet-rotator` credential names its machine: the `<machine>` of the bootstrap proof file
 `fleet-rotator.<machine>` it was exchanged for (`service_credentials.machine`; `crud.ServiceOf`
 gives a handler the verified service). The machine's `id` is the service's own hash, so the
