@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -491,8 +492,9 @@ func LineInvoice(ctx context.Context, q Querier, lineID string) (wire.InvoiceDet
 }
 
 // LineInvoices is GET /invoice-lines/invoices: each line's invoice, with its lines, in the
-// order of lineIDs, or a null invoice for a line that no invoice holds. It reads each
-// invoice once, for all of its lines. lineIDs are lower-case hyphenated UUIDs.
+// order of lineIDs, or a null invoice for a line that no invoice holds. It reads the
+// invoices of all the lines together, and each invoice's lines together, not one invoice
+// at a time. lineIDs are lower-case hyphenated UUIDs.
 func LineInvoices(ctx context.Context, q Querier, lineIDs []string) (wire.LineInvoices, error) {
 	type held struct{ line, invoice string }
 	found, err := collect(ctx, q, func(r pgx.Row) (held, error) {
@@ -503,24 +505,36 @@ func LineInvoices(ctx context.Context, q Querier, lineIDs []string) (wire.LineIn
 		return wire.LineInvoices{}, err
 	}
 	invoiceOf := make(map[string]string, len(found))
+	invoiceIDs := []string{}
 	for _, h := range found {
+		if !slices.Contains(invoiceIDs, h.invoice) {
+			invoiceIDs = append(invoiceIDs, h.invoice)
+		}
 		invoiceOf[h.line] = h.invoice
 	}
 	invoices := map[string]*wire.InvoiceDetail{}
+	if len(invoiceIDs) > 0 {
+		heads, err := collect(ctx, q, scanInvoice, invoiceSelect+` WHERE i.id = ANY($1::uuid[])`, invoiceIDs)
+		if err != nil {
+			return wire.LineInvoices{}, err
+		}
+		lines, err := invoicesLines(ctx, q, invoiceIDs)
+		if err != nil {
+			return wire.LineInvoices{}, err
+		}
+		for _, head := range heads {
+			invoices[head.ID] = &wire.InvoiceDetail{Invoice: head, Lines: []wire.InvoiceLine{}}
+		}
+		for _, line := range lines {
+			if invoice := invoices[line.InvoiceID]; invoice != nil {
+				invoice.Lines = append(invoice.Lines, line)
+			}
+		}
+	}
 	out := wire.LineInvoices{Lines: make([]wire.LineInvoice, 0, len(lineIDs))}
 	for _, line := range lineIDs {
-		answer := wire.LineInvoice{LineID: line}
-		if invoiceID, ok := invoiceOf[line]; ok {
-			if invoices[invoiceID] == nil {
-				invoice, err := InvoiceGet(ctx, q, invoiceID)
-				if err != nil {
-					return wire.LineInvoices{}, err
-				}
-				invoices[invoiceID] = &invoice
-			}
-			answer.Invoice = invoices[invoiceID]
-		}
-		out.Lines = append(out.Lines, answer)
+		// An invoice gone between the reads holds the line no more: its answer is null.
+		out.Lines = append(out.Lines, wire.LineInvoice{LineID: line, Invoice: invoices[invoiceOf[line]]})
 	}
 	return out, nil
 }

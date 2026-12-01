@@ -482,7 +482,13 @@ func scanLine(row pgx.Row) (wire.InvoiceLine, error) {
 
 // invoiceLines is the invoice's lines by position, each with what it made and its links.
 func invoiceLines(ctx context.Context, q Querier, invoiceID string) ([]wire.InvoiceLine, error) {
-	lines, err := collect(ctx, q, scanLine, lineSelect+` WHERE invoice_id = $1::uuid ORDER BY position`, invoiceID)
+	return invoicesLines(ctx, q, []string{invoiceID})
+}
+
+// invoicesLines is the lines of the invoices, by invoice and then by position, each with
+// what it made and its links.
+func invoicesLines(ctx context.Context, q Querier, invoiceIDs []string) ([]wire.InvoiceLine, error) {
+	lines, err := collect(ctx, q, scanLine, lineSelect+` WHERE invoice_id = ANY($1::uuid[]) ORDER BY invoice_id, position`, invoiceIDs)
 	if err != nil || len(lines) == 0 {
 		return lines, err
 	}
