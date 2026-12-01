@@ -203,7 +203,8 @@ class SlotView(BaseModel):
     extruder: int | None = None
     #: The diameter of that extruder's nozzle, as the report names it.
     nozzle_diameter: str | None = None
-    #: The report gives the tray a tag key.
+    #: The report gives the tray a tag key, and the linked spool has no override binding
+    #: (an override tag's slot takes the spool's own preset, `filament/rfid_slots.py`).
     rfid: bool = False
     #: The AMS's remaining percent for a tray with a tag; ``None`` otherwise.
     remain: int | None = None
@@ -212,7 +213,7 @@ class SlotView(BaseModel):
     spool_number: int | None = None
     spool_grams_left: float | None = None
     #: The tray id of the linked spool's preset for the printer's model and the slot's
-    #: nozzle, read on the catalogue.
+    #: nozzle, read on the catalogue; ``None`` when the catalogue cannot be read.
     spool_preset_id: str | None = None
     #: The spool's preset is set and is not the slot's `preset_id`; never on a tagged slot.
     preset_mismatch: bool = False
