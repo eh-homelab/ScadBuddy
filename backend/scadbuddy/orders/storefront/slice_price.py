@@ -574,7 +574,7 @@ def key_setup(
     and settings per part the request slices with, and the template's own print settings
     and settings per part that the slice takes (``template_settings``, #7633). Each of
     the template's two is in the setup only when it is not empty, so the key of a
-    template with none is the key it had before #7633 and `KEY_VERSION` stays 4."""
+    template with none is the key it would have without #7633 at the same `KEY_VERSION`."""
     setup = request.model_dump(mode="json", include=set(SETUP_FIELDS))
     if template_settings is None:
         return setup
