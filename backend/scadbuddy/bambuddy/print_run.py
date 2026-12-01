@@ -135,9 +135,12 @@ from scadbuddy.bambuddy.print_source import (
     bambuddy_client,
 )
 from scadbuddy.bambuddy.process_overrides import (
+    FilamentSettings,
     ProcessOverrides,
     host_side_keys,
     host_side_message,
+    merged_filament_settings,
+    normalised_filament_settings,
     normalised_overrides,
     override_warnings,
 )
@@ -423,8 +426,27 @@ class PrintRunRequest(BaseModel):
             " are dropped, with a host-setting-dropped warning."
         ),
     )
+    #: Any Bambu Studio filament settings for this print (#9179), by ``slot_id``:
+    #: ``{slot: {key: value}}``, written into that slot's filament file over its preset
+    #: and over a filament profile's settings, so a key here wins. No key or value is
+    #: refused, as for ``process_overrides``; a host-side key is dropped. Only the native
+    #: slicer takes them: on Bambuddy's slicer a request that sets any is refused
+    #: (:data:`FILAMENT_SETTINGS_REFUSAL`). An order item's print that sends none prints
+    #: with its quote's (``orders/printing.py`` ``QUOTED_SETUP``).
+    filament_settings: FilamentSettings | None = Field(
+        default=None,
+        description=(
+            "Any Bambu Studio filament settings for this print, by filament slot id, as"
+            ' {"<slot_id>": {key: value}}: every key is accepted, and the slicer judges it.'
+            " Written into that slot's filament file, over its preset and over the filament"
+            " profiles' settings. A list sets each extruder variant. Only the native slicer"
+            " takes them; on Bambuddy's slicer the print is refused. Host-side keys are"
+            " dropped, with a host-setting-dropped warning."
+        ),
+    )
     #: The host-side keys (``process_overrides.HOST_SIDE_KEYS``) this request's
-    #: ``process_overrides`` or ``part_settings`` named, dropped before anything else read
+    #: ``process_overrides``, ``filament_settings`` or ``part_settings`` named, dropped
+    #: before anything else read
     #: them (#2998), so the check and the run can say so. Set by the request's own
     #: validation, never by a caller (not in the API's schema), and never part of the run
     #: key: a request that named one slices as one that did not.
@@ -445,11 +467,12 @@ class PrintRunRequest(BaseModel):
         overrides = data.get("process_overrides")
         if isinstance(overrides, dict):
             dropped |= set(host_side_keys(overrides))
-        parts = data.get("part_settings")
-        if isinstance(parts, dict):
-            for settings in parts.values():
-                if isinstance(settings, dict):
-                    dropped |= set(host_side_keys(settings))
+        for name in ("part_settings", "filament_settings"):
+            slots = data.get(name)
+            if isinstance(slots, dict):
+                for settings in slots.values():
+                    if isinstance(settings, dict):
+                        dropped |= set(host_side_keys(settings))
         if not dropped:
             return data
         return {**data, "dropped_settings": sorted(dropped)}
@@ -465,6 +488,12 @@ class PrintRunRequest(BaseModel):
     def _overrides_stored(cls, value: ProcessOverrides | None) -> ProcessOverrides | None:
         # The stored shape, sorted; none set is none sent, so the run keys as before.
         return normalised_overrides(value)  # type: ignore[return-value]
+
+    @field_validator("filament_settings")
+    @classmethod
+    def _filament_settings_stored(cls, value: FilamentSettings | None) -> FilamentSettings | None:
+        # As `process_overrides`, per slot; a slot that sets nothing is dropped.
+        return normalised_filament_settings(value)  # type: ignore[return-value]
 
     @field_validator("accepted_fixes")
     @classmethod
@@ -508,6 +537,10 @@ class PrintRunRequest(BaseModel):
     def overrides(self) -> dict[str, ProcessValue]:
         """``process_overrides`` as the plan takes them (#2998); empty for none."""
         return normalised_overrides(self.process_overrides) or {}
+
+    def filament_keys(self) -> dict[int, dict[str, ProcessValue]]:
+        """``filament_settings`` as the plan takes them (#9179), by slot; empty for none."""
+        return normalised_filament_settings(self.filament_settings) or {}
 
     def plate_type(self, template: Mapping[str, ProcessValue]) -> str:
         """The plate the slice uses: a ``curr_bed_type`` in the plan's overrides wins at
@@ -657,6 +690,10 @@ class PrintRunResult(BaseModel):
     #: the template's ``print_settings`` apply again on their own. The print record lists
     #: them, so a reprint is exact.
     process_overrides: dict[str, ProcessValue] | None = None
+    #: The filament settings per slot the request set (#9179,
+    #: ``PrintRunRequest.filament_settings``), in their stored shape; ``None`` for none.
+    #: Only the request's: a filament profile's apply again on their own.
+    filament_settings: dict[int, dict[str, ProcessValue]] | None = None
 
     _parts_set_only = model_serializer(mode="wrap")(
         lambda self, handler: parts_set_only(handler(self), maps=("part_settings",))
@@ -898,6 +935,24 @@ async def read_status(client: BambuddyClient, printer_id: int) -> PrinterStatus 
     except (ApiError, ValueError):
         logger.info("printer status unreadable; no nozzle is known")
         return None
+
+
+def plate_filament_settings(
+    settings: Mapping[int, dict[str, ProcessValue]], options: FilamentOptions
+) -> dict[int, dict[str, ProcessValue]]:
+    """The request's ``filament_settings`` (#9179) for the slots one plate prints, as
+    ``slot_filament_overrides`` keeps a profile's. A slot the plate does not print is
+    left out, so it does not change that plate's slice key (``native_preset_key``)."""
+    used = {slot.slot_id for slot in options.slots}
+    return {slot: values for slot, values in settings.items() if slot in used}
+
+
+#: Why a request with ``filament_settings`` (#9179) is refused on Bambuddy's slicer: its
+#: slice request has no filament field (``dispatch.SlicePlan.filament_overrides``).
+FILAMENT_SETTINGS_REFUSAL = (
+    "Filament settings by key need ScadBuddy's own slicer: Bambuddy's slicer takes no"
+    " filament settings. Remove them, or set slicer_backend to native."
+)
 
 
 class RunRefusalError(ApiError):
@@ -3157,6 +3212,8 @@ async def prepare_run(
     part_refusal = await part_settings_refusal(source, request, client)
     if part_refusal is not None:
         raise RunRefusalError(part_refusal)
+    if request.filament_keys() and not source.is_sliced and settings.slicer_backend != "native":
+        raise RunRefusalError(FILAMENT_SETTINGS_REFUSAL)
     laid_out = await source.plate_ids(client)
     asked = request.asked_plates()
     plate_ids = laid_out if asked is None else asked
@@ -4054,9 +4111,13 @@ async def plan_run(
             filament_colours=resolved.filament_colours,
             bed_type=resolved.bed_type,
             # #2799: a profile's filament settings go into the matching slots' filament
-            # files, which only the native slicer slices with.
+            # files, which only the native slicer slices with; #9179: the request's own
+            # over them, key by key (`prepare_run` refuses them on Bambuddy's slicer).
             filament_overrides=(
-                slot_filament_overrides(applied_profiles, options, request.filament_plan)
+                merged_filament_settings(
+                    slot_filament_overrides(applied_profiles, options, request.filament_plan),
+                    plate_filament_settings(request.filament_keys(), options),
+                )
                 if native_slicing
                 else {}
             ),

@@ -304,3 +304,57 @@ def named_key(text: str, overrides: Mapping[str, Any] | None) -> str | None:
         if re.search(rf"(?<![A-Za-z0-9_]){re.escape(key)}(?![A-Za-z0-9_])", text):
             return key
     return None
+
+
+#: The highest filament slot ``filament_settings`` names, as ``part_settings.MAX_SLOT``.
+MAX_FILAMENT_SLOT = 64
+
+
+def slots_within_bounds[M: Mapping[int, Mapping[str, Any]]](value: M) -> M:
+    """``value``, once every slot's settings together weigh at most
+    :data:`MAX_PROCESS_OVERRIDES_BYTES` as JSON; else a ``ValueError`` (a 422). Each slot's
+    own map is bounded as :data:`ProcessOverrides` is."""
+    size = len(json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str).encode())
+    if size > MAX_PROCESS_OVERRIDES_BYTES:
+        raise ValueError(f"the settings weigh {size} bytes; at most {MAX_PROCESS_OVERRIDES_BYTES}")
+    return value
+
+
+#: What a request's ``filament_settings`` holds (#9179): any Bambu Studio filament key per
+#: filament slot, ``{slot_id: {key: value}}``, written into that slot's filament file
+#: (``slicing/presets.py`` ``build_presets``). No allowlist, as for ``process_overrides``.
+FilamentSettings = Annotated[
+    dict[Annotated[int, Field(ge=1, le=MAX_FILAMENT_SLOT)], ProcessOverrides],
+    Field(max_length=MAX_FILAMENT_SLOT),
+    AfterValidator(slots_within_bounds),
+]
+
+
+def normalised_filament_settings(
+    value: Mapping[int, Mapping[str, Any]] | None,
+) -> dict[int, dict[str, ProcessValue]] | None:
+    """``value`` in the stored shape (:func:`normalised_overrides` per slot), slots in
+    order; a slot that sets nothing is dropped, and ``None`` for none, so a request that
+    sets nothing keys as one that sent no field (``runs.run_key``). A host-side key is
+    dropped."""
+    given = value or {}
+    kept: dict[int, dict[str, ProcessValue]] = {}
+    for slot in sorted(given):
+        settings = normalised_overrides(given[slot])
+        if settings:
+            kept[slot] = settings
+    return kept or None
+
+
+def merged_filament_settings(
+    *layers: Mapping[int, Mapping[str, ProcessValue]] | None,
+) -> dict[int, dict[str, ProcessValue]]:
+    """``SlicePlan.filament_overrides`` from ``layers``, each over the ones before, key by
+    key within a slot: a filament profile's settings, then a person's (#9179), so a key
+    the person sets wins."""
+    out: dict[int, dict[str, ProcessValue]] = {}
+    for layer in layers:
+        for slot, settings in (layer or {}).items():
+            if settings:
+                out.setdefault(slot, {}).update(settings)
+    return out

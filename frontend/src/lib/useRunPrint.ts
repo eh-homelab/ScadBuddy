@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, ApiError, mayHaveRun, newRequestId } from '../api/client'
 import type {
   ChoicesView,
+  FilamentSettings,
   FilamentWarning,
   PartSettingsMap,
   PrintOptions,
@@ -19,7 +20,7 @@ import type {
 } from '../api/types'
 import { type PlateChoice, plateFields, plateKey } from './plateChoice'
 import { apiParts, samePartSettings } from './partSettings'
-import { rememberedOverrides, sameOverrides } from './processOverrides'
+import { rememberedOverrides, sameFilamentSettings, sameOverrides } from './processOverrides'
 import { printChoicesOf, sliceOverrides } from './printChoices'
 import { sourceApi, type PrintSource } from './printSource'
 import { traceAction } from './traceAction'
@@ -81,6 +82,8 @@ interface RunInput {
   partSettings?: PartSettingsMap | null
   /** #2998 — any process settings by key, as `sentOverrides` gives them; `null` sends none. */
   processOverrides?: ProcessOverrides | null
+  /** #9179 — any filament settings by key per slot, as `sentFilamentSettings` gives them; `null` sends none. */
+  filamentSettings?: FilamentSettings | null
   /** #836 — a hand-picked rack position, or `null` for Automatic. */
   rackPosition: number | null
   /** #836 — the rack algorithm chosen in this dialog; `null` uses the printer's remembered one. */
@@ -132,6 +135,7 @@ export function printRunBody({
   filamentProfiles = [],
   partSettings = null,
   processOverrides = null,
+  filamentSettings = null,
   rackPosition,
   rackAlgorithm,
 }: {
@@ -153,6 +157,7 @@ export function printRunBody({
   filamentProfiles?: readonly string[]
   partSettings?: PartSettingsMap | null
   processOverrides?: ProcessOverrides | null
+  filamentSettings?: FilamentSettings | null
   rackPosition: number | null
   rackAlgorithm: RackAlgorithm | null
 }): RegistryRunRequest {
@@ -165,7 +170,7 @@ export function printRunBody({
     ...plateFields(plate),
     ...(folderId !== null ? { folder_id: folderId } : projectId === undefined ? {} : { project_id: projectId }),
     options,
-    ...sliceOverrides(printSequence, supports, filamentProfiles, primeTower, partSettings, processOverrides),
+    ...sliceOverrides(printSequence, supports, filamentProfiles, primeTower, partSettings, processOverrides, filamentSettings),
     rack_position: rackPosition,
     rack_algorithm: rackAlgorithm,
   }
@@ -197,6 +202,7 @@ export function useRunPrint({
   filamentProfiles = NONE,
   partSettings = null,
   processOverrides = null,
+  filamentSettings = null,
   rackPosition,
   rackAlgorithm,
   acceptedFixes = NONE,
@@ -210,6 +216,7 @@ export function useRunPrint({
   const towerKey = JSON.stringify(primeTower)
   const partsKey = JSON.stringify(partSettings)
   const overridesKey = JSON.stringify(processOverrides)
+  const filamentKey = JSON.stringify(filamentSettings)
   const fixesKey = acceptedFixes.join(',')
   const [running, setRunning] = useState(false)
   /** A refused run, shown above Print. */
@@ -253,6 +260,7 @@ export function useRunPrint({
     towerKey,
     partsKey,
     overridesKey,
+    filamentKey,
     profilesKey,
     rackPosition,
     rackAlgorithm,
@@ -300,12 +308,19 @@ export function useRunPrint({
     if (
       JSON.stringify(next) === JSON.stringify(before) &&
       samePartSettings(partSettings, last?.part_settings) &&
-      sameOverrides(remembered, last?.process_overrides)
+      sameOverrides(remembered, last?.process_overrides) &&
+      sameFilamentSettings(filamentSettings, last?.filament_settings)
     )
       return
     if (source)
       void sourceApi(source)
-        .remember({ ...next, part_settings: apiParts(partSettings), process_overrides: remembered })
+        .remember({
+          ...next,
+          part_settings: apiParts(partSettings),
+          process_overrides: remembered,
+          // #9179: the filament settings per slot, kept per model or file as the slots are.
+          filament_settings: filamentSettings,
+        })
         .catch(() => undefined)
   }
 
@@ -349,6 +364,7 @@ export function useRunPrint({
           filamentProfiles,
           partSettings,
           processOverrides,
+          filamentSettings,
           rackPosition,
           rackAlgorithm,
         }),

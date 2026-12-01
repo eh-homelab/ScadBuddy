@@ -444,6 +444,7 @@ QUOTED_SETUP = (
     "supports",
     "print_sequence",
     "process_overrides",
+    "filament_settings",
 )
 
 

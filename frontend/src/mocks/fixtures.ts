@@ -1920,6 +1920,8 @@ function printOf(
     ...detail,
     // #2998: the run's process settings; none here.
     process_overrides: detail.process_overrides ?? null,
+    // #9179: the run's filament settings per slot; none here.
+    filament_settings: detail.filament_settings ?? null,
   }
 }
 

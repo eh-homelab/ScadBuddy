@@ -13,6 +13,7 @@ import {
   printPath,
   printSequence,
   processOverrides,
+  filamentSettings,
   sbPlanIds,
   setupPhrase,
   slotChoice,
@@ -702,6 +703,13 @@ const sliceQuote = z
         "slicer judges it (a slice it refuses over one is a 422 naming the key). They win over the template's " +
         "defaults and over prime_tower, supports and print_sequence. Recorded in the quote's print setup " +
         "(`choices.process_overrides`), so order_item_print slices what was priced",
+    ),
+    // #9179: any filament setting per slot, sliced with and recorded as process_overrides are.
+    filament_settings: filamentSettings.describe(
+      'Any Bambu Studio filament settings per slot to slice the quote with (#9179), as {"<slot_id>": {key: value}}: ' +
+        "every key but the host-side ones is accepted, written into that slot's filament file over a filament " +
+        "profile's. Only the native slicer takes them (422 on Bambuddy's). Recorded in the quote's print setup " +
+        '(`choices.filament_settings`), so order_item_print slices what was priced',
     ),
     // #4673 PR 3: a new design first, through the revise path; the quote is of it.
     inputs: z
@@ -2237,6 +2245,11 @@ export const orderTools: Tool[] = [
         'Any Bambu Studio process settings (#2998), as {key: value}: every key but the host-side ones (post_process, print_host*: dropped) is accepted, and ' +
           'the slicer judges it (a refusal is a 422 naming the key). Omit to print with the accepted quote\'s ' +
           "(order_item_quote's `slice.process_overrides`); others are refused `requote_needed`: quote with them first",
+      ),
+      // #9179: any filament setting per slot; omitted is the quote's (`choices.filament_settings`).
+      filament_settings: filamentSettings.describe(
+        'Any Bambu Studio filament settings per slot (#9179), as {"<slot_id>": {key: value}}. Omit to print with the ' +
+          "accepted quote's (order_item_quote's `slice.filament_settings`); others are refused `requote_needed`: quote with them first",
       ),
       test_revision_id: ID.optional().describe(
         "Print this design revision of the item as a test instead (order_item_revision_add makes one): an attempt of " +
