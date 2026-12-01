@@ -29,7 +29,7 @@ test.describe('printers page', () => {
     const dialog = page.getByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
     await dialog.getByRole('radio', { name: /^S-3 / }).click()
     await dialog.getByRole('button', { name: 'Set slot' }).click()
-    await dialog.getByRole('button', { name: 'Done' }).click()
+    // A configure the printer confirmed closes the dialog.
     await expect(dialog).toBeHidden()
     // S-3's type has the preset Shop PLA: the swatch names it once the card reads the slot again.
     // The open dialog hides the card from the role tree, so the swatch is read after it closes.

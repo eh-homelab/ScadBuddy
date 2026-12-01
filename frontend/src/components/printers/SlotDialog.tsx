@@ -1,7 +1,9 @@
 import { ChevronRightIcon, LayersIcon, NfcIcon, SpoolIcon, TriangleAlertIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { api, ApiError, mayHaveRun } from '../../api/client'
 import type { Spool } from '../../api/filament'
+import { diffPreset, getPreset, routeMissing, type PresetDetail } from '../../api/filamentPresets'
 import type {
   AmsView,
   SavedSlotPreset,
@@ -12,7 +14,9 @@ import type {
   SlotPresetChoices,
   SlotView,
 } from '../../api/types'
+import { filamentLinks } from '../../lib/filamentLinks'
 import { spoolCode } from '../../lib/homeReturns'
+import { toast } from '../../lib/toast'
 import { useLatest } from '../../lib/useLatest'
 import { IdentifySpool } from '../filament/IdentifySpool'
 import { ChoiceSelect, LabeledInput } from '../settings/form'
@@ -37,8 +41,11 @@ import { cn } from '@/lib/utils'
  * #8948 — the dialog a slot's swatch opens. It sets the slot in one of two ways: from a spool
  * (`IdentifySpool`, opened with the slot's material as its search; the server takes the spool's
  * material, colour, temperatures and preset), or from a preset that fits the printer's model and
- * the slot's nozzle (`api.slotPresetChoices`). Advanced, closed at first, holds the free-text
- * values. "Set slot" is the confirm: it sends the configure at once.
+ * the slot's nozzle (`api.slotPresetChoices`). Advanced, closed at first, holds the values the
+ * configure sends (`ConfigureForm`): they start from the chosen spool and its preset, or the
+ * chosen preset, or the slot, and each can be changed. "Set slot" is the confirm: it sends the
+ * configure at once. A configure that answers with no warning closes the dialog and says what
+ * was set in a toast; one with a warning keeps the dialog open with its message.
  *
  * A named spool's suggested preset comes first. Another row sends its preset id and name with
  * the spool, and "Remember for this spool" (on each time) stores that row as the spool's own
@@ -250,6 +257,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const forSpool = useChoices(target, spool ? { spool_id: spool.id, ...(spoolMaterial ? { material: spoolMaterial } : {}) } : null, remembered)
   const reason = listed.choices ? listReason(listed.choices) : null
   const advancedOpen = advanced ?? reason !== null
+  /** Every preset that fits the printer and nozzle, for Advanced's search: read once it opens. */
+  const everyPreset = useChoices(target, advancedOpen ? {} : null)
 
   const locked = lockReason(view)
   const writable = locked === null && !busy && !unsure && !commanding
@@ -315,7 +324,12 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
           text += ` ${spoolCode(named)} does not remember the preset: ${problem(cause, 'it could not be saved.')}`
         }
       }
-      setMessage({ text, warn })
+      if (warn) {
+        setMessage({ text, warn })
+        return
+      }
+      toast({ title: text })
+      onClose()
     } catch (cause) {
       if (stopped(cause)) {
         // The follow is over: leave the status empty rather than a stale "Waiting…".
@@ -364,6 +378,13 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
       ? spool !== null
       : chosenPresetRow !== null && (slotColour ?? pickedColour) !== null && (chosenPresetRow.material ?? slot.material) != null
   const band = slot.filled && slotColour ? slotColour.slice(0, 7) : null
+  const start = startOf({
+    slot,
+    spool: way === 'spool' ? spool : null,
+    spoolRow: chosenSpoolRow ?? spoolRows.find((row) => row.suggested) ?? null,
+    presetRow: way === 'preset' ? chosenPresetRow : null,
+    colour: slotColour ?? pickedColour,
+  })
 
   return (
     <DialogContent
@@ -539,7 +560,15 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
             </CollapsibleTrigger>
             <CollapsibleContent>
               {advancedOpen && (
-                <ConfigureForm slot={slot} disabled={!writable} onSubmit={(body, presetSource) => void configure(body, { presetSource })} />
+                <ConfigureForm
+                  // A new start (another spool or preset) fills the form again.
+                  key={JSON.stringify(start)}
+                  start={start}
+                  choices={everyPreset.choices && !listReason(everyPreset.choices) ? rowsOf(everyPreset.choices).map((row) => ({ ...row, suggested: false })) : null}
+                  choicesError={everyPreset.error}
+                  disabled={!writable}
+                  onSubmit={(body, presetSource) => void configure(body, { presetSource })}
+                />
               )}
             </CollapsibleContent>
           </Collapsible>
@@ -651,28 +680,239 @@ function PresetRows({
   )
 }
 
-/** The slot's values typed by hand, sent as typed. */
-function ConfigureForm({
+/** What Advanced's values start from, as text fields hold them. */
+interface SlotStart {
+  /** The spool (and its preset), or the preset, the values come from; `null` for the slot's own. */
+  from: string | null
+  spoolId: string | null
+  material: string
+  /** `#RRGGBB`, as the colour field takes it. */
+  colour: string
+  /** Empty with a spool: the server takes the spool's own preset. */
+  presetId: string
+  presetName: string
+  /** The preset's catalogue ref (`sb-<id>` for ScadBuddy's own), when known. */
+  presetRef: string | null
+  low: string
+  high: string
+}
+
+const asText = (value: number | null | undefined) => (value == null ? '' : String(value))
+const sixDigits = (colour: string | null | undefined) => (colour && HEX.test(colour) ? `#${colour.replace('#', '').slice(0, 6).toUpperCase()}` : null)
+
+/**
+ * The values Advanced starts from: the chosen spool's (with its chosen or suggested preset), else
+ * the chosen preset's, else the slot's. A spool's temperatures are its own, as the server sends them.
+ */
+function startOf({
   slot,
+  spool,
+  spoolRow,
+  presetRow,
+  colour,
+}: {
+  slot: SlotView
+  spool: Spool | null
+  spoolRow: SlotPresetChoice | null
+  presetRow: SlotPresetChoice | null
+  colour: string | null
+}): SlotStart {
+  if (spool) {
+    const values = spool.effective ?? {}
+    return {
+      from: spoolRow ? `${spoolCode(spool)} and ${spoolRow.name}` : spoolCode(spool),
+      spoolId: spool.id,
+      material: spoolRow?.material ?? knownMaterial(spool.names?.material) ?? slot.material ?? '',
+      colour: sixDigits(values.rgba ?? spool.rgba) ?? sixDigits(slot.colour) ?? '#FFFFFF',
+      presetId: spoolRow?.preset_id ?? '',
+      presetName: spoolRow?.name ?? '',
+      presetRef: spoolRow?.slicer_filament ?? null,
+      low: asText(values.nozzle_temp_min ?? spool.nozzle_temp_min ?? spoolRow?.nozzle_temp_min),
+      high: asText(values.nozzle_temp_max ?? spool.nozzle_temp_max ?? spoolRow?.nozzle_temp_max),
+    }
+  }
+  if (presetRow) {
+    return {
+      from: presetRow.name,
+      spoolId: null,
+      material: presetRow.material ?? slot.material ?? '',
+      colour: sixDigits(colour) ?? '#FFFFFF',
+      presetId: presetRow.preset_id,
+      presetName: presetRow.name,
+      presetRef: presetRow.slicer_filament,
+      low: asText(presetRow.nozzle_temp_min),
+      high: asText(presetRow.nozzle_temp_max),
+    }
+  }
+  return {
+    from: null,
+    spoolId: null,
+    material: slot.material ?? '',
+    colour: sixDigits(slot.colour) ?? '#FFFFFF',
+    presetId: slot.preset_id ?? '',
+    presetName: slot.preset_name ?? '',
+    presetRef: null,
+    low: asText(slot.nozzle_temp_min),
+    high: asText(slot.nozzle_temp_max),
+  }
+}
+
+/** The preset document keys of the nozzle temperatures (`backend/scadbuddy/filament/profile_fetch.py` `RANGE_KEYS`). */
+const TEMP_KEYS = { low: 'nozzle_temperature_range_low', high: 'nozzle_temperature_range_high' } as const
+
+/** The most found presets the search draws. */
+const FOUND_MAX = 50
+
+/** The number of ScadBuddy's own preset `sb-<id>`, else `null`. */
+function ownPresetNumber(ref: string | null): number | null {
+  const match = ref?.match(/^sb-(\d+)$/)
+  return match ? Number(match[1]) : null
+}
+
+/** A document value as a temperature text: a preset keeps it as a list of one text. */
+function tempOf(value: unknown): string {
+  const one = Array.isArray(value) ? (value as unknown[])[0] : value
+  return typeof one === 'string' || typeof one === 'number' ? String(one) : ''
+}
+
+/** Whether `row` holds every word of `query` in its name, id or material. */
+function found(row: SlotPresetChoice, query: string): boolean {
+  const text = [row.name, row.preset_id, row.material ?? ''].join(' ').toLowerCase()
+  return query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+    .every((word) => text.includes(word))
+}
+
+/** ScadBuddy's own preset `id` with its versions; nothing for another preset or where the presets area is off. */
+function usePresetDetail(id: number | null): { detail: PresetDetail | null; error: string | null } {
+  const [held, setHeld] = useState<{ id: number; detail: PresetDetail | null; error: string | null } | null>(null)
+  useEffect(() => {
+    if (id === null) return
+    let live = true
+    getPreset(id).then(
+      (detail) => live && setHeld({ id, detail, error: null }),
+      (cause: unknown) => live && setHeld({ id, detail: null, error: routeMissing(cause) ? null : problem(cause, 'The preset’s versions could not be read.') }),
+    )
+    return () => {
+      live = false
+    }
+  }, [id])
+  return held && held.id === id ? held : { detail: null, error: null }
+}
+
+/**
+ * The values the configure sends, each one changeable. They start from `start`; a found preset
+ * fills its id, name, material and temperatures, and a version of ScadBuddy's own preset fills the
+ * temperatures it had. With a spool, the spool goes too and these values replace its own.
+ */
+function ConfigureForm({
+  start,
+  choices,
+  choicesError,
   disabled,
   onSubmit,
 }: {
-  slot: SlotView
+  start: SlotStart
+  /** Every preset that fits the printer and nozzle; `null` while they are read or when none can be. */
+  choices: readonly SlotPresetChoice[] | null
+  choicesError: string | null
   disabled: boolean
   onSubmit: (body: SlotConfigureBody, presetSource: PresetSource) => void
 }) {
-  const [material, setMaterial] = useState(slot.material ?? '')
-  const [colour, setColour] = useState((slot.colour ?? '#FFFFFFFF').slice(0, 7))
-  const [presetId, setPresetId] = useState(slot.preset_id ?? '')
-  const [presetName, setPresetName] = useState(slot.preset_name ?? '')
-  const [low, setLow] = useState(slot.nozzle_temp_min?.toString() ?? '')
-  const [high, setHigh] = useState(slot.nozzle_temp_max?.toString() ?? '')
+  const [material, setMaterial] = useState(start.material)
+  const [colour, setColour] = useState(start.colour)
+  const [presetId, setPresetId] = useState(start.presetId)
+  const [presetName, setPresetName] = useState(start.presetName)
+  const [presetRef, setPresetRef] = useState(start.presetRef)
+  const [low, setLow] = useState(start.low)
+  const [high, setHigh] = useState(start.high)
   const [nozzle, setNozzle] = useState('')
   const [presetSource, setPresetSource] = useState<PresetSource>('cloud')
+  const [query, setQuery] = useState('')
+  const [picked, setPicked] = useState<string | null>(null)
+  /** The chosen version of ScadBuddy's own preset; empty is its newest. */
+  const [version, setVersion] = useState('')
+  const [versionError, setVersionError] = useState<string | null>(null)
+  /** Counts the version picks: only the newest one's read fills the temperatures. */
+  const versionRound = useRef(0)
+  const own = usePresetDetail(ownPresetNumber(presetRef))
+
+  const matches = choices && query.trim() ? choices.filter((row) => found(row, query)) : []
+  const changes = (
+    [
+      ['material', start.material, material],
+      ['colour', start.colour, colour],
+      ['preset id', start.presetId, presetId],
+      ['preset name', start.presetName, presetName],
+      ['nozzle min', start.low, low],
+      ['nozzle max', start.high, high],
+    ] as const
+  )
+    .filter(([, before, after]) => before.trim() !== after.trim())
+    .map(([label]) => label)
+
+  function reset() {
+    versionRound.current += 1
+    setMaterial(start.material)
+    setColour(start.colour)
+    setPresetId(start.presetId)
+    setPresetName(start.presetName)
+    setPresetRef(start.presetRef)
+    setLow(start.low)
+    setHigh(start.high)
+    setPicked(null)
+    setVersion('')
+    setVersionError(null)
+  }
+
+  function pick(ref: string) {
+    const row = choices?.find((one) => one.slicer_filament === ref)
+    if (!row) return
+    versionRound.current += 1
+    setPicked(ref)
+    setPresetId(row.preset_id)
+    setPresetName(row.name)
+    setPresetRef(row.slicer_filament)
+    if (row.material) setMaterial(row.material)
+    if (row.nozzle_temp_min != null) setLow(String(row.nozzle_temp_min))
+    if (row.nozzle_temp_max != null) setHigh(String(row.nozzle_temp_max))
+    setVersion('')
+    setVersionError(null)
+  }
+
+  async function pickVersion(next: string) {
+    const detail = own.detail
+    if (!detail) return
+    const round = ++versionRound.current
+    setVersion(next)
+    setVersionError(null)
+    const document = detail.document ?? {}
+    let lowText = tempOf(document[TEMP_KEYS.low])
+    let highText = tempOf(document[TEMP_KEYS.high])
+    if (next !== '' && Number(next) !== detail.version) {
+      try {
+        // A key's `before` is its value at the chosen version; a key not listed is the same in both.
+        const diff = await diffPreset(detail.id, Number(next), detail.version)
+        for (const change of diff.changes) {
+          if (change.key === TEMP_KEYS.low) lowText = tempOf(change.before)
+          if (change.key === TEMP_KEYS.high) highText = tempOf(change.before)
+        }
+      } catch (cause) {
+        if (round === versionRound.current) setVersionError(problem(cause, 'That version could not be read.'))
+        return
+      }
+    }
+    if (round !== versionRound.current) return
+    if (lowText) setLow(lowText)
+    if (highText) setHigh(highText)
+  }
 
   function submit(event: FormEvent) {
     event.preventDefault()
     const body: SlotConfigureBody = {
+      ...(start.spoolId ? { spool_id: start.spoolId } : {}),
       material: material.trim(),
       colour,
       preset_id: presetId.trim() || null,
@@ -684,12 +924,74 @@ function ConfigureForm({
     onSubmit(body, presetSource)
   }
 
+  const detail = own.detail
   return (
-    <form onSubmit={submit} aria-label={`Values for ${slot.label}`} className="mt-1 grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+    <form onSubmit={submit} aria-label="Values to send" className="mt-1 grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+      <p className="text-xs text-muted-foreground sm:col-span-2">
+        {start.from ? `These are the values of ${start.from}.` : 'These are the slot’s values.'} Change any of them to send your own.
+      </p>
+
+      <div className="flex flex-col gap-1.5 sm:col-span-2">
+        <LabeledInput label="Find a preset" type="search" placeholder="Name, id or material" value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault() }} />
+        {choicesError && (
+          <p role="alert" className="text-[13px] text-warn">
+            {choicesError}
+          </p>
+        )}
+        {query.trim() && choices === null && !choicesError && <p className="text-[13px] text-muted-foreground">Reading the presets…</p>}
+        {query.trim() && choices && matches.length === 0 && <p className="text-[13px] text-muted-foreground">No preset matches “{query.trim()}”.</p>}
+        {matches.length > 0 && <PresetRows label="Presets found" rows={matches.slice(0, FOUND_MAX)} value={picked} onChange={pick} />}
+        {matches.length > FOUND_MAX && (
+          <p className="text-xs text-muted-foreground">
+            The first {FOUND_MAX} of {matches.length} are shown. Type more to narrow them.
+          </p>
+        )}
+      </div>
+
       <LabeledInput label="Material" value={material} required maxLength={32} onChange={(e) => setMaterial(e.target.value)} />
       <LabeledInput label="Colour" type="color" value={colour} onChange={(e) => setColour(e.target.value.toUpperCase())} />
-      <LabeledInput label="Preset id" value={presetId} maxLength={64} placeholder="GFA00" onChange={(e) => setPresetId(e.target.value)} />
+      <LabeledInput
+        label="Preset id"
+        value={presetId}
+        maxLength={64}
+        placeholder={start.spoolId ? 'The spool’s own' : 'GFA00'}
+        onChange={(e) => {
+          setPresetId(e.target.value)
+          setPresetRef(null)
+        }}
+      />
       <LabeledInput label="Preset name" value={presetName} maxLength={64} onChange={(e) => setPresetName(e.target.value)} />
+
+      {detail && detail.versions.length > 1 && (
+        <div className="grid gap-1.5 sm:col-span-2">
+          <span className="text-xs font-normal">Version of {detail.name}</span>
+          <ChoiceSelect
+            aria-label="Preset version"
+            size="sm"
+            value={version}
+            onValueChange={(next) => void pickVersion(next)}
+            choices={[
+              { value: '', label: `Newest (version ${detail.version})` },
+              ...detail.versions
+                .filter((one) => one.version !== detail.version)
+                .map((one) => ({ value: String(one.version), label: `Version ${one.version}, ${new Date(one.made_at).toLocaleDateString()}` })),
+            ]}
+          />
+          <p className="text-xs text-muted-foreground">
+            A version fills in the nozzle temperatures it had.{' '}
+            <Link to={filamentLinks.preset(detail.id)} className="text-primary underline underline-offset-4">
+              Compare the versions
+            </Link>
+          </p>
+          {versionError && (
+            <p role="alert" className="text-[13px] text-warn">
+              {versionError}
+            </p>
+          )}
+        </div>
+      )}
+      {own.error && <p className="text-[13px] text-warn sm:col-span-2">{own.error}</p>}
+
       <LabeledInput label="Nozzle min (°C)" type="number" min={0} max={500} required value={low} onChange={(e) => setLow(e.target.value)} />
       <LabeledInput label="Nozzle max (°C)" type="number" min={0} max={500} required value={high} onChange={(e) => setHigh(e.target.value)} />
       <div className="grid gap-1.5">
@@ -706,10 +1008,20 @@ function ConfigureForm({
         <span className="text-xs font-normal">Nozzle</span>
         <ChoiceSelect aria-label="Nozzle" size="sm" value={nozzle} onValueChange={setNozzle} choices={NOZZLES} />
       </div>
-      <div className="sm:col-span-2">
+
+      {/* Mounted always, so a change is announced. */}
+      <p role="status" className="text-xs text-muted-foreground empty:sr-only sm:col-span-2">
+        {changes.length > 0 ? `You changed the ${changes.join(', ')}.` : ''}
+      </p>
+      <div className="flex flex-wrap gap-2 sm:col-span-2">
         <Button size="sm" type="submit" variant="outline" disabled={disabled}>
           Set slot with these values
         </Button>
+        {changes.length > 0 && (
+          <Button size="sm" type="button" variant="ghost" onClick={reset}>
+            Undo my changes
+          </Button>
+        )}
       </div>
     </form>
   )
