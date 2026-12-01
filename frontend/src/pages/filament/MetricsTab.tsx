@@ -78,8 +78,6 @@ const g = (value: number) => `${grams(value)} g`
 const percent = (rate: number) => `${Math.round(rate * 100)}%`
 const message = (cause: unknown, what: string) => (cause instanceof ApiError ? cause.detail : `${what} could not be loaded. Try again.`)
 
-/** A price day's epoch ms (UTC midnight) as its calendar day, wherever the viewer is (R-T8-3). */
-
 /** The dimension's values by their grams used, most first: the order that gives each its colour. */
 function ranked(metrics: InventoryMetrics): string[] {
   const totals = new Map<string, { name: string; used: number }>()

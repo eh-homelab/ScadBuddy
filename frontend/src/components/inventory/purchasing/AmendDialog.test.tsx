@@ -33,6 +33,8 @@ const AMENDED = {
   changed: [
     { kind: 'lot', id: 'lot-a', line_id: 'l1', old_unit_cost: '200', new_unit_cost: '180' },
     { kind: 'lot', id: 'lot-b', line_id: 'l2', old_unit_cost: '400', new_unit_cost: '400' },
+    // A spool's change is its cost per kg in major units, not minor units.
+    { kind: 'spool', id: 'spool-a', line_id: 'l1', old_unit_cost: '25.00', new_unit_cost: '23.50' },
   ],
 }
 
@@ -84,6 +86,8 @@ describe('AmendDialog (#9006 K3)', () => {
     expect(dialog).toHaveTextContent('Line 1: $20.00 to $18.00')
     expect(dialog).toHaveTextContent('Line 2: new, $4.00')
     expect(within(dialog).getAllByRole('link', { name: 'Lot' })).toHaveLength(2)
+    expect(dialog).toHaveTextContent('Lot: $2.00 to $1.80 each')
+    expect(dialog).toHaveTextContent('Spool: $25.00/kg to $23.50/kg')
 
     await user.click(within(dialog).getByRole('button', { name: 'Re-cost past uses' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('kept taking new order moves')
@@ -91,6 +95,32 @@ describe('AmendDialog (#9006 K3)', () => {
     expect(await within(dialog).findByText('Past uses re-costed.')).toBeInTheDocument()
     // The retry goes on from the lot that failed: lot-a is re-costed once.
     expect(recosts).toEqual(['lot-a', 'lot-b', 'lot-b'])
+  })
+
+  it('sends a retry of the same amend under the failed attempt\'s key, and a changed amend under a new one', async () => {
+    const keys: string[] = []
+    server.use(
+      http.post('*/api/v1/inventory/invoices/:id/amend', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key') ?? '')
+        if (keys.length === 1) return HttpResponse.json({ type: 'about:blank', title: 'Conflict', status: 409, code: 'invoice_busy', detail: 'the invoice is busy' }, { status: 409 })
+        if (keys.length === 2) return HttpResponse.json({ type: 'about:blank', title: 'Conflict', status: 409, code: 'invoice_busy', detail: 'the invoice is still busy' }, { status: 409 })
+        return HttpResponse.json(AMENDED)
+      }),
+    )
+    const user = open()
+    const total = screen.getByLabelText('total')
+    await user.clear(total)
+    await user.type(total, '24')
+    await user.click(screen.getByRole('button', { name: 'Amend invoice' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('the invoice is busy')
+    await user.click(screen.getByRole('button', { name: 'Amend invoice' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('the invoice is still busy')
+    await user.clear(total)
+    await user.type(total, '25')
+    await user.click(screen.getByRole('button', { name: 'Amend invoice' }))
+    expect(await screen.findByRole('heading', { name: 'Invoice amended' })).toBeInTheDocument()
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[0])
   })
 
   it('refuses an amount that is not a number and sends nothing', async () => {

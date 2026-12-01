@@ -29,7 +29,9 @@ describe('the purchasing metrics (#9006 K3)', () => {
     expect(within(prices).getByRole('link', { name: 'Silver keychain hook' })).toHaveAttribute('href', `/inventory/items/${INVENTORY.HOOK}`)
     expect(within(prices).getByRole('img', { name: /^Silver keychain hook at Amazon: .* per each/ })).toBeInTheDocument()
     expect(within(region('Spend')).getByRole('table', { name: 'Spend by supplier and month' })).toBeInTheDocument()
-    expect(within(region('Spend by kind')).getByRole('table', { name: 'Spend by kind' })).toHaveTextContent('filament')
+    expect(within(region('Spend by kind')).getByRole('table', { name: 'Spend by kind' })).toHaveTextContent('Filament')
+    // The kind's name, once the kinds are read, not its id.
+    expect(await within(region('Spend by kind')).findByRole('cell', { name: 'Filament' })).toBeInTheDocument()
   })
 
   it('shows each currency of the spend apart, with a total for each', async () => {

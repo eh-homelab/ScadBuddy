@@ -1,6 +1,5 @@
 import { Link } from 'react-router'
-import { ApiError } from '../../../api/client'
-import { getLineInvoice, type Invoice, type InvoiceDetail, type InvoiceLine } from '../../../api/purchasing'
+import { readLineInvoice, type Invoice, type InvoiceLine } from '../../../api/purchasing'
 import { formatCost } from '../../../lib/decimal'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
 import { useAsync } from '../../../lib/useAsync'
@@ -10,34 +9,9 @@ interface FoundLine {
   line: InvoiceLine
 }
 
-/** How long a read invoice serves every "Bought on" of its lines. */
-const KEPT_MS = 30_000
-
-/** Each line's invoice read, by line id; one read fills every line of its invoice. */
-const reads = new Map<string, { at: number; invoice: Promise<InvoiceDetail | null> }>()
-
-function lineInvoice(lineId: string): Promise<InvoiceDetail | null> {
-  const kept = reads.get(lineId)
-  if (kept && Date.now() - kept.at <= KEPT_MS) return kept.invoice
-  const at = Date.now()
-  const invoice = getLineInvoice(lineId).then(
-    (found) => {
-      for (const line of found.lines) if (!reads.has(line.id) || reads.get(line.id)!.at < at) reads.set(line.id, { at, invoice: Promise.resolve(found) })
-      return found
-    },
-    (error: unknown) => {
-      reads.delete(lineId)
-      if (error instanceof ApiError && error.status === 404) return null
-      throw error
-    },
-  )
-  reads.set(lineId, { at, invoice })
-  return invoice
-}
-
-/** The invoice that holds the line (`GET …/invoice-lines/{id}/invoice`, kept for `KEPT_MS`), or `null` for no such line. */
+/** The invoice that holds the line (`readLineInvoice`), or `null` for no such line. */
 async function findInvoiceLine(lineId: string): Promise<FoundLine | null> {
-  const invoice = await lineInvoice(lineId)
+  const invoice = await readLineInvoice(lineId)
   const line = invoice?.lines.find((one) => one.id === lineId)
   return invoice && line ? { invoice, line } : null
 }

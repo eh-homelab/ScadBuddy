@@ -248,6 +248,8 @@ describe('the purchasing mocks (#9006 K3)', () => {
     const amended = await amendInvoice(INVOICE.CONFIRMED_A, { subtotal: before.subtotal, tax: before.tax, shipping: '5', total: (Number(before.total) + 5).toFixed(4), lines: [], respread: true })
     expect(amended.changed.length).toBeGreaterThan(0)
     expect(amended.changed.every((change) => change.kind === 'spool' && change.new_unit_cost !== change.old_unit_cost)).toBe(true)
+    // A spool's change is its cost per kg in major units, as Go's `recostLine` answers it.
+    for (const change of amended.changed) expect((await getSpool(change.id)).cost_per_kg).toBe(change.new_unit_cost)
   })
 
   it('keeps a manual price point deletable and an invoice one not', async () => {

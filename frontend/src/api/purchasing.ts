@@ -65,7 +65,7 @@ function query(params: Record<string, string | number | boolean | null | undefin
 
 const json = (method: string, body: unknown): RequestInit => ({ method, body: JSON.stringify(body) })
 /** A write: its own `Idempotency-Key`, and a slow one followed to its answer. */
-const write = <T>(path: string, init: RequestInit) => command<T>(path, init, OPERATIONS)
+const write = <T>(path: string, init: RequestInit, key?: string) => command<T>(path, init, OPERATIONS, key)
 
 // -- suppliers ------------------------------------------------------------------------
 
@@ -103,6 +103,35 @@ export const getInvoice = (id: string) => request<InvoiceDetail>(`${BASE}/invoic
 /** The invoice that holds an invoice line, with its lines. */
 export const getLineInvoice = (lineId: string) => request<InvoiceDetail>(`${BASE}/invoice-lines/${seg(lineId)}/invoice`)
 
+/** How long a read invoice serves `readLineInvoice` for every line of it. */
+const LINE_INVOICE_KEPT_MS = 30_000
+
+/** Each line's invoice read, by line id; one read fills every line of its invoice. */
+const lineInvoices = new Map<string, { at: number; invoice: Promise<InvoiceDetail | null> }>()
+
+/** Drops every kept `readLineInvoice` answer: an amend changes the lines' costs. */
+export const forgetLineInvoices = () => lineInvoices.clear()
+
+/** `getLineInvoice`, kept for `LINE_INVOICE_KEPT_MS`, or `null` for no such line (404). */
+export function readLineInvoice(lineId: string): Promise<InvoiceDetail | null> {
+  const kept = lineInvoices.get(lineId)
+  if (kept && Date.now() - kept.at <= LINE_INVOICE_KEPT_MS) return kept.invoice
+  const at = Date.now()
+  const invoice = getLineInvoice(lineId).then(
+    (found) => {
+      for (const line of found.lines) if (!lineInvoices.has(line.id) || lineInvoices.get(line.id)!.at < at) lineInvoices.set(line.id, { at, invoice: Promise.resolve(found) })
+      return found
+    },
+    (error: unknown) => {
+      lineInvoices.delete(lineId)
+      if (error instanceof ApiError && error.status === 404) return null
+      throw error
+    },
+  )
+  lineInvoices.set(lineId, { at, invoice })
+  return invoice
+}
+
 /** 409 with `existing_invoice_id` when the supplier has an invoice with the number (`invoiceConflictId`). */
 export const createInvoice = (body: InvoiceCreate) => write<InvoiceDetail>(`${BASE}/invoices`, json('POST', body))
 
@@ -139,7 +168,12 @@ export async function getInvoiceFileBlob(id: string): Promise<Blob> {
 export const confirmInvoice = (id: string) => write<InvoiceDetail>(`${BASE}/invoices/${seg(id)}/confirm`, { method: 'POST' })
 
 /** Adds lines to a confirmed invoice and sets its header; `respread` allocates every line again. */
-export const amendInvoice = (id: string, body: InvoiceAmend) => write<InvoiceAmended>(`${BASE}/invoices/${seg(id)}/amend`, json('POST', body))
+/** `key`: a retry after a failure passes the failed attempt's, so a lost answer is not amended twice. */
+export const amendInvoice = (id: string, body: InvoiceAmend, key?: string) =>
+  write<InvoiceAmended>(`${BASE}/invoices/${seg(id)}/amend`, json('POST', body), key).then((amended) => {
+    forgetLineInvoices()
+    return amended
+  })
 
 /** The entities a line is linked to. */
 export const getLineLinks = (lineId: string) => request<{ links: LineLink[] }>(`${BASE}/invoice-lines/${seg(lineId)}/links`).then((body) => body.links)
