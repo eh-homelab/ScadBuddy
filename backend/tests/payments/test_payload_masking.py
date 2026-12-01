@@ -85,3 +85,5 @@ def test_a_body_that_is_not_json_has_its_secret_pairs_masked() -> None:
     form = "amount=5&access_token=t2&id=b;signature=s3"
     assert masked_text(form) == f"amount=5&access_token={MASK}&id=b;signature={MASK}"
     assert masked_text("plain text, no pairs") == "plain text, no pairs"
+    cut = '{"id": "a", "client_secret": "ab cd ef'
+    assert masked_text(cut) == f'{{"id": "a", "client_secret": "{MASK}"'

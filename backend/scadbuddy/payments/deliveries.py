@@ -161,8 +161,9 @@ def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
     return value
 
 
-#: A quoted key and its value, as a body that does not parse as JSON may still hold them.
-_QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*"|[^,}\]\s]*)')
+#: A quoted key and its value, as a body that does not parse as JSON may still hold them. A
+#: quoted value that the text cuts off before its closing quote runs to the end of the text.
+_QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
 #: A form or query pair: ``name=value``.
 _FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]*)')
 
