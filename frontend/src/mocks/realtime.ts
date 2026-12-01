@@ -52,7 +52,7 @@ export function announcePreviewSlice(slicer: 'bambuddy' | 'native', jobId: numbe
 }
 
 /**
- * #9258 — as the backend's triggers (`migrations/*_needs_you_events.sql`): a write that may
+ * #9258 — as the backend's triggers (`migrations/*_needs_you_*_events.sql`): a write that may
  * change a "Needs you" list announces it on `needs-you:<source>`.
  */
 export function announceNeedsYou(source: 'flow_grants' | 'home_returns' | 'unknown_trays') {

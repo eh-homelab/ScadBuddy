@@ -623,7 +623,7 @@ same way, `vite.config.ts`).
   not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
   `print-runs` (each `print.run`); the home returns, the unknown trays and the grants on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
-  every write that may change the list (migration `*_needs_you_events.sql`); the grants on
+  every write that may change the list (migrations `*_needs_you_flow_events.sql` and `*_needs_you_filament_events.sql`); the grants on
   `flows` too. A hidden tab reads nothing until it is shown, and a shown tab reads each
   `FALLBACK_MS`, or each `UNAVAILABLE_POLL_MS` while the socket is unavailable. The mocks announce
   a list as the triggers do (`mocks/realtime.ts` `announceNeedsYou`). The mocks hold two requested grants by default

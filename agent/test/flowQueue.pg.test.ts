@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Database } from './support/database.js'
 import { Hono } from 'hono'
@@ -13,13 +11,13 @@ import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './s
 import { manager, tempPaths } from './support/sessions.js'
 import { SqlEscalations } from './support/sql/escalations.js'
 import { PgSessionReads } from './support/sql/sessionReads.js'
+import { applyBackendFlowMigrations } from './support/backendFlowMigrations.js'
 
 // A flow run's one queue (#2482, spec 2026-10-11 §4.5): its own parked calls, its child
 // sessions' and its requested grant, in one read, each with the step, why it is outside
 // the grant, its hops, and for a child the text its model wrote before the call. The
 // person's aggregate read (the badge's) has the run's own calls too, marked by run.
 
-const MIGRATIONS = fileURLToPath(new URL('./fixtures/backend-flow-migrations/', import.meta.url))
 const RUN = '7e2a1c3b-4d5e-4f60-8a9b-0c1d2e3f4a5b'
 const TOKEN = 'token:0f0e0d0c-0b0a-4908-8706-050403020100'
 
@@ -33,7 +31,7 @@ describe.skipIf(!TEST_DATABASE_URL)(`flow run queue${TEST_DATABASE_URL ? '' : ` 
   beforeEach(async () => {
     ;({ db, drop } = await throwawayDatabase())
     expect(await db.ready()).toBe(true)
-    for (const file of readdirSync(MIGRATIONS).sort()) await db.sql.unsafe(readFileSync(`${MIGRATIONS}${file}`, 'utf8'))
+    await applyBackendFlowMigrations(db.sql)
     queue = new FlowQueue(new SqlFlowRunReads(db.sql), new SqlEscalations(db.sql), new PgSessionReads(db.sql))
     parent = await session('bearer', TOKEN)
     child = await session('flow', `flow:${RUN}`)

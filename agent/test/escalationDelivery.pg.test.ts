@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Tier } from '../src/auth/principal.js'
 import type { Database } from './support/database.js'
@@ -12,6 +10,7 @@ import type { Owner } from '../src/sessions/protocol.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
 import { SqlFlowRunReads } from './support/sqlFlowRunReads.js'
 import { sqlEscalationDeps } from './support/sql/escalations.js'
+import { applyBackendFlowMigrations } from './support/backendFlowMigrations.js'
 
 // Delivery of a flow run's calls waiting at its starter session (#2482, spec 2026-10-11
 // §4.4): one turn per idle starter session, listing what waits for it, the details in
@@ -19,7 +18,6 @@ import { sqlEscalationDeps } from './support/sql/escalations.js'
 // cannot be asked (gone, archived, handed off, a token revoked, out of budget) is
 // skipped: a child's entries go to the person at once.
 
-const MIGRATIONS = fileURLToPath(new URL('./fixtures/backend-flow-migrations/', import.meta.url))
 const RUN = '7e2a1c3b-4d5e-4f60-8a9b-0c1d2e3f4a5b'
 const TOKEN_ID = '0f0e0d0c-0b0a-4908-8706-050403020100'
 const TOKEN = `token:${TOKEN_ID}`
@@ -47,7 +45,7 @@ describe.skipIf(!TEST_DATABASE_URL)(`escalation delivery${TEST_DATABASE_URL ? ''
   beforeEach(async () => {
     ;({ db, drop } = await throwawayDatabase())
     expect(await db.ready()).toBe(true)
-    for (const file of readdirSync(MIGRATIONS).sort()) await db.sql.unsafe(readFileSync(`${MIGRATIONS}${file}`, 'utf8'))
+    await applyBackendFlowMigrations(db.sql)
     sent = []
     refuse = undefined
     refuseFor.clear()

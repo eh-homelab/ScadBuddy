@@ -1,6 +1,6 @@
 """#9258: a write that may change a "Needs you" list publishes `needs_you.changed` for that
 list, from a trigger at commit, once per transaction, whoever the writer is
-(`migrations/*_needs_you_events.sql`)."""
+(`migrations/*_needs_you_flow_events.sql`, `*_needs_you_filament_events.sql`)."""
 
 from __future__ import annotations
 
