@@ -456,6 +456,10 @@ export type KProfileRemove = Schemas['KProfileRemove']
 export type AmsView = Schemas['AmsView']
 export type AmsUnitView = Schemas['AmsUnitView']
 export type NozzleView = Schemas['NozzleView']
+/** #9252: a printer's sensors on its AMS view: a heater, a raw report value, the track switch. */
+export type Heater = Schemas['Heater']
+export type Reading = Schemas['Reading']
+export type TrackSwitchView = Schemas['TrackSwitchView']
 /** The presets that fit an AMS slot (`GET /printers/{id}/trays/{ams}/{tray}/preset-choices`). */
 export type SlotPresetChoice = Schemas['SlotPresetChoice']
 export type SlotPresetChoices = Schemas['SlotPresetChoices']

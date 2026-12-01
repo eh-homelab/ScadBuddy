@@ -35,6 +35,9 @@ import { printersState } from './printers'
  * printer's model and the slot's nozzle as the backend keeps them. `setMockPresetChoices`
  * replaces that list, `setMockSuggested` names the preset it suggests for a spool, and
  * `setMockPresetsUnavailable(true)` makes it answer as an image with no slicer profiles.
+ *
+ * #9252 — each printer's view carries the H2C's sensors of 2026-12-01 (`h2cSensors`), which
+ * `setMockAms`'s `sensors` override; `dryingHt` is a drying AMS-HT unit to add.
  */
 
 export const H2C = '00000000-0000-4000-8000-000000000001'
@@ -74,6 +77,10 @@ function seedUnits(): AmsUnitView[] {
       label: null,
       place_id: '00000000-0000-4000-8000-00000000a0a0',
       place_name: 'H2C AMS-A',
+      humidity: 29,
+      humidity_level: 3,
+      temp: 26.1,
+      dry_sf_reason: [],
       slots: [
         slot(0, { colour: '#000000FF', loaded: true, rfid: true }),
         slot(1, {
@@ -105,6 +112,7 @@ function seedUnits(): AmsUnitView[] {
       label: null,
       place_id: null,
       place_name: null,
+      dry_sf_reason: [],
       slots: [0, 1].map((tray_id) => ({
         ...slot(tray_id, {
           filled: false,
@@ -132,18 +140,90 @@ export const ONE_NOZZLE_UNITS: AmsUnitView[] = [
     label: null,
     place_id: null,
     place_name: null,
+    dry_sf_reason: [],
     slots: [0, 1, 2, 3].map((tray_id) => slot(tray_id, { colour: '#FFFFFFFF' })),
   },
 ]
 
+/**
+ * #9252 — an AMS-HT drying TPU, as the H2C reported HT-A on 2026-12-01 (137 min left, 75 °C for
+ * 18 h, `dry_sf_reason` [6]), with one PETG slot. A test gives it to a printer with `setMockAms`.
+ */
+export function dryingHt(): AmsUnitView {
+  return {
+    ams_id: 128,
+    unit: 'HT-A',
+    label: null,
+    place_id: null,
+    place_name: null,
+    humidity: 7,
+    humidity_level: 4,
+    temp: 75.5,
+    dry_minutes_left: 137,
+    dry_filament: 'TPU',
+    dry_temperature: 75,
+    dry_duration_hours: 18,
+    dry_sf_reason: [6],
+    slots: [slot(0, { label: 'HT-A', material: 'PETG', colour: '#7D7D7DFF', preset_name: 'Bambu PETG HF', extruder: 1 })],
+  }
+}
+
 const H2C_NOZZLES: NozzleView[] = [
-  { extruder: 0, diameter: '0.4', nozzle_type: 'hardened_steel' },
-  { extruder: 1, diameter: '0.4', nozzle_type: 'hardened_steel' },
+  {
+    extruder: 0,
+    diameter: '0.4',
+    nozzle_type: 'hardened_steel',
+    active: true,
+    temp: 38,
+    target_temp: null,
+    slot_now: null,
+    slot_previous: 'AMS-C slot 2',
+    slot_target: null,
+    state_code: 0,
+  },
+  {
+    extruder: 1,
+    diameter: '0.4',
+    nozzle_type: 'hardened_steel',
+    active: false,
+    temp: 34,
+    target_temp: null,
+    slot_now: null,
+    slot_previous: 'AMS-D slot 3',
+    slot_target: null,
+    state_code: 0,
+  },
 ]
+
+/** The printer-wide sensor fields of `AmsView` (#9252). */
+export type MockSensors = Pick<
+  AmsView,
+  'tray_tar' | 'ams_exist_bits' | 'bed' | 'chamber' | 'track_switch' | 'hw_switch_state' | 'fans' | 'airduct_mode' | 'lights'
+>
+
+/** The H2C's sensors as its report of 2026-12-01 gave them, idle. */
+function h2cSensors(): MockSensors {
+  return {
+    tray_tar: 255,
+    ams_exist_bits: '1f',
+    bed: { temp: 36, target: null },
+    chamber: { temp: 32, target: null },
+    track_switch: { inlets: [-1, -1], outlets: [0, 1], state_code: 0 },
+    hw_switch_state: 0,
+    fans: ['cooling_fan_speed', 'big_fan1_speed', 'big_fan2_speed', 'heatbreak_fan_speed'].map((key) => ({ key, value: '0' })),
+    airduct_mode: 1,
+    lights: [
+      { key: 'chamber_light', value: 'on' },
+      { key: 'work_light', value: 'flashing' },
+      { key: 'chamber_light2', value: 'on' },
+    ],
+  }
+}
 
 interface AmsState {
   units: AmsUnitView[]
   nozzles: NozzleView[]
+  sensors: MockSensors
 }
 
 export interface MockChoice {
@@ -222,17 +302,21 @@ export function reset(): void {
 export function amsFor(id: string): AmsState {
   let ams = state.amses.get(id)
   if (!ams) {
-    ams = { units: seedUnits(), nozzles: H2C_NOZZLES.map((nozzle) => ({ ...nozzle })) }
+    ams = { units: seedUnits(), nozzles: H2C_NOZZLES.map((nozzle) => ({ ...nozzle })), sensors: h2cSensors() }
     state.amses.set(id, ams)
   }
   return ams
 }
 
-/** Replaces printer `id`'s units and, when given, its nozzles. */
-export function setMockAms(id: string, ams: { units: AmsUnitView[]; nozzles?: NozzleView[] }): void {
+/** Replaces printer `id`'s units and, when given, its nozzles and the sensors it changes. */
+export function setMockAms(
+  id: string,
+  ams: { units: AmsUnitView[]; nozzles?: NozzleView[]; sensors?: Partial<MockSensors> },
+): void {
   state.amses.set(id, {
     units: structuredClone(ams.units),
     nozzles: ams.nozzles ?? H2C_NOZZLES.map((nozzle) => ({ ...nozzle })),
+    sensors: { ...h2cSensors(), ...ams.sensors },
   })
 }
 
@@ -295,8 +379,9 @@ function choicesFor(id: string, slot: SlotView, material: string | null, withSpo
 }
 
 function view(id: string): AmsView {
-  const { units, nozzles } = amsFor(id)
+  const { units, nozzles, sensors } = amsFor(id)
   return {
+    ...sensors,
     printer_id: id,
     name: printersState().find((row) => row.id === id)?.name ?? 'H2C',
     connected: true,

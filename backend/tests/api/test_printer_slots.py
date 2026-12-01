@@ -942,8 +942,118 @@ def test_a_drying_unit_leaves_the_printers_other_units_alone(
     assert scripted.published[0]["ams_id"] == 0
 
 
-def test_a_unit_done_drying_takes_a_slot_setting(client: TestClient, scripted: Scripted) -> None:
-    pid = lan_printer(client, drying_ht("0"))
+def test_the_view_shows_each_units_drying_humidity_and_temperature(client: TestClient) -> None:
+    """#9252: the drying HT-A, as the H2C reported it on 2026-12-01, and an AMS that is
+    not drying; the external holders have no unit to read."""
+    report = drying_ht("137")
+    [ht] = [u for u in report["ams"]["ams"] if str(u["id"]) == "128"]
+    ht.update(humidity="4", humidity_raw="7", temp="75.5")
+    pid = lan_printer(client, report)
+    units = {u["ams_id"]: u for u in client.get(f"/api/v1/printers/{pid}/ams").json()["units"]}
+    drying = units[128]
+    assert {key: drying[key] for key in READINGS} == {
+        "humidity": 7,
+        "humidity_level": 4,
+        "temp": 75.5,
+        "dry_minutes_left": 137,
+        "dry_filament": "TPU",
+        "dry_temperature": 75,
+        "dry_duration_hours": 18,
+        "dry_sf_reason": [6],
+    }
+    assert {key: units[0][key] for key in READINGS} == {
+        "humidity": 29,
+        "humidity_level": 3,
+        "temp": 26.1,
+        "dry_minutes_left": None,
+        "dry_filament": None,
+        "dry_temperature": None,
+        "dry_duration_hours": None,
+        "dry_sf_reason": [],
+    }
+    assert {key: units[255][key] for key in READINGS} == {
+        "humidity": None,
+        "humidity_level": None,
+        "temp": None,
+        "dry_minutes_left": None,
+        "dry_filament": None,
+        "dry_temperature": None,
+        "dry_duration_hours": None,
+        "dry_sf_reason": [],
+    }
+
+
+#: The fields #9252 adds to each unit of the view.
+READINGS = (
+    "humidity",
+    "humidity_level",
+    "temp",
+    "dry_minutes_left",
+    "dry_filament",
+    "dry_temperature",
+    "dry_duration_hours",
+    "dry_sf_reason",
+)
+
+
+def test_the_view_shows_both_nozzles_and_the_printers_sensors(client: TestClient) -> None:
+    """#9252: each extruder's temperatures and slots, the track switch, bed, chamber, fans,
+    lights and the AMS-wide fields, from the recorded H2C with the right extruder heating
+    to 220 and feeding AMS-B slot 2."""
+    report = feeding(idle(), right=1 << 8 | 1)
+    right = report["device"]["extruder"]["info"][0]
+    right.update(temp=220 << 16 | 180, star=2 << 8 | 3, stat=3)
+    report["device"]["bed"]["info"]["temp"] = 55 << 16 | 40
+    pid = lan_printer(client, report)
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    nozzles = {n["extruder"]: n for n in view["nozzles"]}
+    assert {key: nozzles[0][key] for key in NOZZLE} == {
+        "temp": 180,
+        "target_temp": 220,
+        "slot_now": "AMS-B slot 2",
+        "slot_previous": "HT-A",
+        "slot_target": "AMS-C slot 4",
+        "state_code": 3,
+    }
+    assert {key: nozzles[1][key] for key in NOZZLE} == {
+        "temp": 31,
+        "target_temp": None,
+        "slot_now": None,
+        "slot_previous": None,
+        "slot_target": None,
+        "state_code": 0,
+    }
+    # The recorded report's extruder state names the right extruder active.
+    assert (nozzles[0]["active"], nozzles[1]["active"]) == (True, False)
+    assert view["bed"] == {"temp": 40, "target": 55}
+    assert view["chamber"] == {"temp": 29, "target": None}
+    assert view["track_switch"] == {"inlets": [-1, -1], "outlets": [0, 0], "state_code": 0}
+    assert (view["hw_switch_state"], view["airduct_mode"]) == (0, 0)
+    assert view["fans"][0] == {"key": "cooling_fan_speed", "value": "0"}
+    assert view["lights"][0] == {"key": "chamber_light", "value": "on"}
+    assert (view["tray_tar"], view["ams_exist_bits"]) == (255, "1f")
+
+
+#: The fields #9252 adds to each nozzle of the view, but ``active``.
+NOZZLE = ("temp", "target_temp", "slot_now", "slot_previous", "slot_target", "state_code")
+
+
+def test_a_report_without_the_sensor_fields_reads_as_none(client: TestClient) -> None:
+    pid = lan_printer(client, {"gcode_state": "IDLE"})
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    assert (view["bed"], view["chamber"], view["track_switch"]) == (None, None, None)
+    assert (view["fans"], view["lights"], view["tray_tar"]) == ([], [], None)
+
+
+# "0" is a unit done drying; the rest are garbled reports (#9278): `AmsUnit` reads a value that
+# is not a number as no drying, and `ams_slots.drying` reads a negative one as 0.
+@pytest.mark.parametrize("minutes", ["0", "abc", "", "-5"])
+def test_a_unit_done_drying_takes_a_slot_setting(
+    client: TestClient, scripted: Scripted, minutes: str
+) -> None:
+    pid = lan_printer(client, drying_ht(minutes))
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    assert [u["dry_minutes_left"] for u in view["units"] if u["ams_id"] == 128] == [None]
     response = client.post(f"{slot(pid, 128, 0)}/configure", json=BODY)
     assert response.status_code == 200, response.text
     assert scripted.published[0]["ams_id"] == 128

@@ -395,8 +395,11 @@ same way, `vite.config.ts`).
 - `frontend/src/pages/PrintersPage.tsx` and `components/printers/` — the Printers page (#8948):
   a card per printer with its nozzles and a swatch per AMS slot. `usePrinterAms` reads a
   printer's slots, `SlotDialog` sets a slot, `SlotActions` holds its commands and
-  `presetMemory` stores a spool's own preset. Mocks: `mocks/features/printerAmsSlots.ts`
-  (`setMockAms`, `setMockPresetChoices`, `setMockSuggested`, `setMockPresetsUnavailable`). E2e:
+  `presetMemory` stores a spool's own preset. `PrinterSensors` (#9252) has each unit's humidity,
+  temperature and drying, and the folded "Sensors" panel (nozzles, bed, chamber, track switch,
+  fans, lights); a report value whose meaning is not verified shows as a code. Mocks:
+  `mocks/features/printerAmsSlots.ts` (`setMockAms`, with `sensors`; `dryingHt`;
+  `setMockPresetChoices`, `setMockSuggested`, `setMockPresetsUnavailable`). E2e:
   `e2e/printers-page.spec.ts`. The feature doc is
   [spools-and-filament.md](../docs/features/spools-and-filament.md).
 - `frontend/src/pages/filament/` and `components/filament/` — the Filament section (#6262, spec
