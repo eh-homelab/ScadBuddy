@@ -11,7 +11,7 @@ import (
 )
 
 // mayHaveReached decides whether a failed continue leaves the sessions to core (#9211). Each
-// row pins one kind of failure, so an edit to it or to transient that changes the answer fails.
+// row pins one kind of failure, so an edit to it that changes the answer fails.
 func TestMayHaveReached(t *testing.T) {
 	problem := func(status int) error { return &registry.ProblemError{Status: status} }
 	cases := []struct {
