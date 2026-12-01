@@ -468,8 +468,9 @@ machine leases, writes back, records and rotates only for its own machines:
   verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
   `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
   `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
-  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
-  it is kept when the body leaves it out, so a continue never tells it again.
+  `at` is kept when the body sends none, its result is kept when the body sends `pending` or
+  `unreachable` (`unreachable` says the session was never told), and it is kept when the body
+  leaves it out, so a continue never tells it again.
 - `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
   The body takes no text and no session list. Core tells each session the rotation names
   with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
@@ -529,9 +530,11 @@ It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each
 `from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
 names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
 `created_at` and `updated_at`. A session still `pending` once the rotation's `created_at` is
-more than `continueMaxAge` plus `checkGrace` ago reads as `no-answer` (`fleet.CloseStale`): no
-continue tells it then and no check still waits, so fleetd lost its check, as on a restart. The
-stored row does not change. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+more than `continueMaxAge` plus `checkGrace` ago (`fleet.CloseStale`; no continue tells it then
+and no check still waits) reads as `no-answer` when it has an `at`: it was told, and fleetd lost
+its check, as on a restart. With no `at` it reads as `unreachable`: it was never told (the
+check stopped before the continue went through), and `no-answer` would say that a message went
+out. The stored row does not change. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
 200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
 rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
 rotator's token and credentials too), and a person's `read` or `write` token 401

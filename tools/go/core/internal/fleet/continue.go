@@ -36,8 +36,11 @@ const checkGrace = 15 * time.Minute
 
 // CloseStale is a rotation's sessions as a reader sees them. Once the rotation was created
 // over continueMaxAge plus checkGrace before now, no continue tells a session and no check
-// still waits, so a session still pending reads as no-answer: fleetd lost its check (it
-// restarted) or never wrote the result. The stored row does not change.
+// still waits. A session still pending with an at was told, and fleetd lost its check (it
+// restarted) or never wrote the result, so it reads as no-answer. A session still pending
+// with no at was never told (the check stopped before the continue went through), so it
+// reads as unreachable: no-answer says that a message went out. The stored row does not
+// change.
 func CloseStale(raw []byte, created, now time.Time) ([]byte, error) {
 	if now.Sub(created) <= continueMaxAge+checkGrace {
 		return raw, nil
@@ -48,10 +51,15 @@ func CloseStale(raw []byte, created, now time.Time) ([]byte, error) {
 	}
 	changed := false
 	for i := range sessions {
-		if sessions[i].Result == "pending" {
-			sessions[i].Result = "no-answer"
-			changed = true
+		if sessions[i].Result != "pending" {
+			continue
 		}
+		if sessions[i].At != nil {
+			sessions[i].Result = "no-answer"
+		} else {
+			sessions[i].Result = "unreachable"
+		}
+		changed = true
 	}
 	if !changed {
 		return raw, nil
