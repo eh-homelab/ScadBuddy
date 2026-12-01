@@ -167,9 +167,11 @@ function change(patch: Partial<Choice>): void {
   startRead(st)
   // Off writes the off row once; nothing is written while it stays off.
   const saves = st.choice.remember || was
+  // A change while a forget waits is saved after the delete, even with remember off now:
+  // the delete turns remember back on, and the changed field stays.
   for (const since of st.forgets) {
     for (const key of keys) since.keys.add(key)
-    if (saves) since.dirty = true
+    since.dirty = true
   }
   if (!saves) return
   st.dirty = true
@@ -216,6 +218,8 @@ export function forgetSpoolPickerChoice(action: () => Promise<unknown>): Promise
     st.dirty = since.dirty
     const pick = <K extends keyof Choice>(key: K) => (since.keys.has(key) ? st.choice[key] : DEFAULT[key])
     publish(st, { style: pick('style'), way: pick('way'), remember: pick('remember') })
+    // A change made with remember off queued no save; send it now, unless a save is still to come.
+    if (st.dirty && st.waitingSaves === 0) save(st)
   })
 }
 
