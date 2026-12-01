@@ -115,3 +115,17 @@ def test_a_secret_value_with_spaces_lines_or_children_is_masked_whole() -> None:
     assert masked_text(same) == f"<r><token>{MASK}</token><id>6</id></r>"
     assert masked_text('<r client_secret="s 1" id="5"/>') == f'<r client_secret="{MASK}" id="5"/>'
     assert masked_text("<r><password>p1 and more") == f"<r><password>{MASK}"
+    # A cut can end a quoted attribute before its closing quote.
+    assert masked_text('<r client_secret="s 1') == f'<r client_secret="{MASK}"'
+
+
+def test_many_pairs_that_are_not_secret_are_read_without_recursion() -> None:
+    """#9285: the pairs inside a value are read in a loop, so a long block of plain pairs
+    still returns, and a secret pair after it is masked."""
+    block = "data:\n" + "".join(f"  k{i}: v\n" for i in range(2000)) + "  api_key: sk_live_x\n"
+    shown = masked_text(block)
+    assert "sk_live_x" not in shown
+    assert shown.count(MASK) == 1
+    line = "a: " * 2000 + "token: abc"
+    assert masked_text(line) == "a: " * 2000 + f"token: {MASK}"
+    assert masked_text("a:b, password: p1 q") == f"a:b, password: {MASK}"

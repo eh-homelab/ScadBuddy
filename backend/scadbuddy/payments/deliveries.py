@@ -171,8 +171,12 @@ _FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]+)')
 _COLON_PAIR = re.compile(
     r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)", re.M
 )
+#: The same pair where a value starts: a value is read for pairs as if it were its own text.
+_COLON_PAIR_AT_VALUE = re.compile(
+    r"()([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)"
+)
 #: An XML attribute: ``name="value"`` or ``name='value'``.
-_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*"|'[^']*')""")
+_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*(?:"|$)|'[^']*(?:'|$))""")
 #: An XML opening or closing tag.
 _XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
 
@@ -219,10 +223,25 @@ def masked_text(text: str) -> str:
             return match[0]
         return f"{match[1]}{match[2]}={MASK}"
 
-    def colon(match: re.Match[str]) -> str:
-        if not SECRET_NAME.search(match[2]):
-            return f"{match[1]}{match[2]}{match[3]}" + _COLON_PAIR.sub(colon, match[4])
-        return f"{match[1]}{match[2]}{match[3]}{MASK}"
+    def colon(text: str) -> str:
+        # A loop, not a recursive sub: the value of a pair that is not secret is read again
+        # from its start, so a pair inside that value is found too.
+        out: list[str] = []
+        pos = 0
+        at_value = False
+        while match := (at_value and _COLON_PAIR_AT_VALUE.match(text, pos)) or _COLON_PAIR.search(
+            text, pos
+        ):
+            if SECRET_NAME.search(match[2]):
+                out += [text[pos : match.start(4)], MASK]
+                pos = match.end()
+                at_value = False
+            else:
+                out.append(text[pos : match.end(3)])
+                pos = match.end(3)
+                at_value = True
+        out.append(text[pos:])
+        return "".join(out)
 
     def attribute(match: re.Match[str]) -> str:
         if not SECRET_NAME.search(match[2]):
@@ -232,7 +251,7 @@ def masked_text(text: str) -> str:
     text = _QUOTED_PAIR.sub(quoted, text)
     text = _masked_xml(text)
     text = _XML_ATTRIBUTE.sub(attribute, text)
-    text = _COLON_PAIR.sub(colon, text)
+    text = colon(text)
     return _FORM_PAIR.sub(form, text)
 
 
