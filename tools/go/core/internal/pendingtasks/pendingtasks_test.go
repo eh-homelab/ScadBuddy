@@ -237,6 +237,32 @@ func TestARefusedAnswerCancelsTheTask(t *testing.T) {
 	}
 }
 
+func TestARefusedAnswersTaskOpensAgainWhileItsEntryWaits(t *testing.T) {
+	a := newAPI(t)
+	id := TaskID(approval["request_id"].(string))
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
+	a.exec(`UPDATE tasks SET state = 'answered', answer = '{"decision":"deny"}', answered_by = 'browser',
+		responder = 'browser' WHERE id = $1`, id)
+	before := a.fence()
+	a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": false})
+	// A list read before the refusal leaves it cancelled.
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": before})
+	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
+		t.Fatal("a list read before the refusal opened the task again")
+	}
+	// A list read after it, still naming the entry, opens it again with no answer.
+	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
+	if len(got.body["opened"].([]any)) != 1 || a.one(`SELECT concat_ws(',', state, (answer IS NULL AND responder IS NULL
+		AND relayed_at IS NULL)::text) FROM tasks WHERE id = $1`, id) != "open,true" {
+		t.Fatalf("the refused answer's task did not open again: %v", got.body)
+	}
+	// A list without the entry closes it as before.
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true, "read_after": a.fence()})
+	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
+		t.Fatal("the reopened task stayed open after its entry ended")
+	}
+}
+
 func TestABadSyncIsRefused(t *testing.T) {
 	a := newAPI(t)
 	bad := map[string]any{}

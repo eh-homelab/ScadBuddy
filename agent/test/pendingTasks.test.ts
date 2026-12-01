@@ -14,6 +14,8 @@ import {
 } from '../src/gate/pendingTasks.js'
 import type { PendingInputEntry } from '../src/gate/projection.js'
 import type { Owner } from '../src/sessions/protocol.js'
+import type { SessionManager } from '../src/sessions/manager.js'
+import { respondFromTask } from '../src/routes/pendingInput.js'
 
 // #9275: each entry parked on a person is a task too. The forms the agent sends to core's area
 // `pending-tasks`, the answers it hands back through the one respond path, and what a pass sends
@@ -229,5 +231,22 @@ describe('the entries with their records', () => {
     expect(rows).toHaveLength(1)
     expect(rows[0]?.record).toEqual(questions)
     expect(rows[0]?.entry.id).toBe(question.id)
+  })
+})
+
+describe('respondFromTask', () => {
+  const person: Owner = { kind: 'browser', id: 'user:i#me', label: 'You' }
+  const body = { kind: 'approval', decision: 'approve' } as const
+
+  it('is refused for a refusal of the real respond: an unknown id is stale', async () => {
+    expect(await respondFromTask({} as SessionManager, person, 'nothing:here', body)).toBe('refused')
+  })
+
+  it('is retry for its 503: a durable entry on an agent with no Temporal', async () => {
+    const sessions = {
+      projection: { session: async () => ({ owner: person, creator: person, offer: null }) },
+      durable: undefined,
+    } as unknown as SessionManager
+    expect(await respondFromTask(sessions, person, `durable:${SID}:run-1:toolu_1`, body)).toBe('retry')
   })
 })

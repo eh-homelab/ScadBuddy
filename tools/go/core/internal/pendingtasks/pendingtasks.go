@@ -103,8 +103,9 @@ func (t *Tasks) announce(ctx context.Context, rows []moved) {
 
 // sync is POST /pending-tasks/sync: {tasks: [{request_id, title, schema, context, assignee,
 // expires_at, input_hash}], complete, read_after}. Each entry's task is opened once: an entry
-// whose task is there, in any state, is left as it is, so a sync never opens again what was
-// answered or closed. With complete, every open task of an entry not named is closed (expired
+// whose task is there is left as it is, so a sync never opens again what was answered or
+// closed, with one exception: a task whose answer the entry refused before the list was read
+// opens again while the list still names its entry. With complete, every open task of an entry not named is closed (expired
 // when its expires_at has passed, else cancelled), but only a task opened before read_after:
 // the database time `answers` gave before the agent read its list, so a list never closes a
 // task opened after it was read. A list the agent could not read whole is not complete, and
@@ -167,6 +168,24 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 				ON CONFLICT DO NOTHING RETURNING id, state, place`,
 				TaskID(o.requestID), o.requestID, o.title, o.schema, o.context, o.assignee, o.expires,
 				o.hash).Scan(&m.id, &m.state, &m.place)
+			if err == nil {
+				changed = append(changed, m)
+				continue
+			} else if err != pgx.ErrNoRows {
+				return err
+			}
+			if readAfter == nil {
+				continue
+			}
+			// An answer the entry refused (relayed, cancelled) before this list was read, while
+			// the list still names the entry: it waits on a person again, so its task opens again
+			// with no answer.
+			err = tx.QueryRow(ctx, `UPDATE tasks SET state = 'open', answer = NULL, answered_by = NULL,
+				responder = NULL, relayed_at = NULL, updated_at = now()
+				WHERE id = $1 AND source = 'pending_input' AND state = 'cancelled'
+				AND relayed_at IS NOT NULL AND updated_at < $2::timestamptz
+				AND (expires_at IS NULL OR expires_at > now())
+				RETURNING id, state, place`, TaskID(o.requestID), readAfter).Scan(&m.id, &m.state, &m.place)
 			if err == nil {
 				changed = append(changed, m)
 			} else if err != pgx.ErrNoRows {

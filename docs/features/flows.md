@@ -364,8 +364,9 @@ answers them 404 (`api/tasks.py` `_a_person`).
 row with the person (`responder`), and no flow operation runs. The agent then reads the
 answers from the area, gives each to the entry through `POST /api/v1/ai/pending-input/{id}`'s
 own `respond` (`agent/src/routes/pendingInput.ts` `respondFromTask`), and says whether the
-entry took it: taken, the task stays answered; refused, it is cancelled. A respond that answers
-503 is tried again on the next pass.
+entry took it: taken, the task stays answered; refused, it is cancelled with no answer, and
+opens again at the next list read after the refusal that still names the entry. A respond that
+answers 503 is tried again on the next pass.
 
 ## Decisions on an outward call
 
