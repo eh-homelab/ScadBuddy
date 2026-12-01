@@ -825,3 +825,48 @@ it('keeps a changed preset source in Advanced when the slot is read again with n
   expect(material).toHaveValue('PLA')
   expect(within(form).getByRole('combobox', { name: 'Preset source' })).toHaveTextContent('Local')
 })
+
+it('keeps the changes in Advanced when the user picks the suggested row the form already shows', async () => {
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  const form = await advanced(user, dialog)
+  expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
+  const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  await user.clear(high)
+  await user.type(high, '235')
+
+  const suggested = within(group).getByRole('radio', { name: new RegExp(BASIC) })
+  await user.click(suggested)
+  expect(suggested).toBeChecked()
+  // The same form, not a new one: the change stays.
+  expect(within(dialog).getByRole('form', { name: 'Values to send' })).toBe(form)
+  expect(high).toHaveValue(235)
+  expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
+})
+
+it('sets the nozzle and the preset source back with Use the new values, so the next read fills the form', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const form = await advanced(user, dialog)
+  const material = within(form).getByRole('textbox', { name: 'Material' })
+  await user.click(within(form).getByRole('combobox', { name: 'Nozzle' }))
+  await user.click(await screen.findByRole('option', { name: '0.6 mm' }))
+  await user.click(within(form).getByRole('combobox', { name: 'Preset source' }))
+  await user.click(await screen.findByRole('option', { name: 'Local' }))
+
+  await withSlot(2, { material: 'PETG', preset_name: 'Shop PETG' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(form).getByRole('status')).toHaveTextContent('Your changes stay.'))
+
+  await user.click(within(form).getByRole('button', { name: 'Use the new values' }))
+  expect(material).toHaveValue('PETG')
+  expect(within(form).getByRole('combobox', { name: 'Nozzle' })).toHaveTextContent('As the printer reports')
+  expect(within(form).getByRole('combobox', { name: 'Preset source' })).toHaveTextContent('Bambu cloud')
+
+  // Nothing is changed now: the next new read fills the form with no notice.
+  await withSlot(2, { material: 'ABS', preset_name: 'Shop ABS' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(material).toHaveValue('ABS'))
+  expect(within(form).queryByRole('button', { name: 'Use the new values' })).toBeNull()
+})
