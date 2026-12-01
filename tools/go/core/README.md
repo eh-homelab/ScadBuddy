@@ -382,8 +382,8 @@ machine leases, writes back, records and rotates only for its own machines:
   `lease_epoch`, a shared use with none; else 409 `lease-stale`); while that one is still held
   (§6.6 step 5 releases it last) the dir holds its successor too, and asked again the route
   answers that successor. Otherwise, among the `claude_login` rows whose scope is `fleet` or
-  `both` and that are usable (not disabled, not cooling down, of no account with a login cooling
-  down, sealed under the current KEK), by priority:
+  `both` and that are usable (not disabled, not cooling down, with no login of the same account
+  and organization cooling down, sealed under the current KEK), by priority:
   1. A free one (no live lease, and no live shared use) is leased to the dir (`FOR UPDATE SKIP
      LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
      and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
@@ -409,7 +409,8 @@ machine leases, writes back, records and rotates only for its own machines:
   new: a dir that holds nothing is 409 `holds-nothing` (#8751). It takes no `replacing` and no
   `holds_sha256`; a body without it, or with `false`, may take a new login as above.
 
-  A held row that is disabled or cooling down (itself or its account) is answered withheld:
+  A held row that is disabled or cooling down (itself, or a login of its account and
+  organization) is answered withheld:
   `withheld: true`, no login (`login: null`), and its `recovers_at` (null when disabled), as the
   pick would reveal no such row: an adoption can take a cooling row, and asking again after it
   reveals nothing until the row is usable (#8611). A withheld answer takes nothing new (#8751):
@@ -427,17 +428,22 @@ machine leases, writes back, records and rotates only for its own machines:
   `replacing`.
 - `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
   seals the login over the row (the AAD of every credential row). It never sets or changes the
-  row's account: a row with an `account_uuid` takes only a login that names the same one, and a
-  row with none keeps none (only a person's add sets it). The row's health and `epoch` stay.
+  row's account: a row with an `account_uuid` takes only a login of the same account and
+  organization, and a row with none keeps none (only a person's add sets it). A login's identity
+  is its `accountUuid` and its `organizationUuid`, never its email: one account can sign in to
+  more than one organization (a Team seat and a personal Max plan), and each is a login of its
+  own. A login that names no organization never goes into a row that names one (fail closed); a
+  row that names none takes a login of its account and records that login's organization
+  (`secrets` `sameLogin`). The row's health and `epoch` stay.
   - With `lease_epoch`: the machine holds the lease at that epoch, else 409 `lease-stale`. A
-    login of another account or none is 409 `another-account`. The lease's end moves to now + 24
+    login of another account or organization, or of none, is 409 `another-account`. The lease's end moves to now + 24
     hours. While another dir shares the row, the login must also be newer (below).
   - With `config_dir` and `previous_sha256`: the dir has a live shared use of the row, else 409
     `lease-stale`. No machine holds a live lease of the row, else 409 `leased-elsewhere`: then
     only the lessee writes back. `previous_sha256` is the SHA-256 of the refresh token this login
     replaced, and it must be the stored login's, else 409 `older-login`: so the caller held the
-    stored login. The stored and the new login must both name one account, else 422
-    `account-changed`. The new `expiresAt` must be later than the stored one (else 409
+    stored login. The stored and the new login must both name one account and organization
+    (`sameLogin`), else 422 `account-changed`. The new `expiresAt` must be later than the stored one (else 409
     `older-login`: the machine then fetches the stored one with `POST /leases`) and at most 24
     hours on (else 422 `expires-too-late`). No lease's end moves. Every shared write-back is
     audited, each refusal too.
@@ -458,7 +464,9 @@ machine leases, writes back, records and rotates only for its own machines:
   (each needs a `reason`) or `recovery`, written as the agent's `cooling_down`, `disabled`,
   `transient` and `used` health writes, keyed by the row's `epoch`. A rate limit's `until` is
   from now to 7 days on, else 422: Claude's usage windows are five hours and a week
-  (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
+  (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools every login of the row's
+  account and organization: a usage limit is the subscription's, and each organization of an
+  account has its own. The row must be a fleet
   login the machine leases (a lease that has not ended) or uses (a live shared use), else 409
   `not-leased`. A machine may lease a row in one config dir and share it in another (#8611), so
   the event names its dir. With `config_dir`, core decides by that dir: its live lease of the
@@ -466,13 +474,13 @@ machine leases, writes back, records and rotates only for its own machines:
   `not-leased`. Without it (an older fleetd), a machine with any live shared use of the row
   takes the shared rules, even if it also leases the row in another dir: that fails closed.
   Else the machine's lease takes the lease rules. A shared use's
-  `rate_limit` cools the account as a lessee's does: a usage limit
-  is the account's. A shared use's `permanent` disables the row only when `epoch` is the row's
+  `rate_limit` cools the account's logins of the organization as a lessee's does. A shared use's `permanent` disables the row only when `epoch` is the row's
   current epoch and `holds_sha256` is the SHA-256 of the stored refresh token. Otherwise core
   records the event and answers 409 `stale-copy`, so a stale copy disables nothing. `fleet_credential_events` keeps one row per
   `entry_uuid`: a repeat answers `{duplicate: true}` and writes nothing. A rate limit also cools
-  every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
-  answers their ids as `cooled`.
+  every other `claude_login` of the row's `account_uuid` and `organization_uuid` (logins that
+  name no organization are one group), by the same later-wins rule, and answers their ids as
+  `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
   reason, rotated_at?}` (a `rotated_at` more than `rotatedAtSkew` after core's clock is 422
   `rotated-at-in-future`) and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
@@ -498,7 +506,7 @@ machine leases, writes back, records and rotates only for its own machines:
   `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
   rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
   text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
-- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid, organization_uuid?}` (#9063):
   a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
   adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
   own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
@@ -509,9 +517,13 @@ machine leases, writes back, records and rotates only for its own machines:
   credential cap every other credential shares; a capture that would make a row past either is
   409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
   an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
-  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
-  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
-  one per (machine, account). A second capture of the account on that machine seals its login
+  login's `accountUuid` must be `account_uuid`, and its `organizationUuid` `organization_uuid`
+  when the body gives one, else 422 `account-mismatch`. The row is bound to the machine: a row of
+  `fleet_login_machines` (migrations `20261130T0336Z_fleet_login_machines.sql` and
+  `20261201T0725Z_fleet_login_machines_organization.sql`), one per (machine, account,
+  organization), the organization being the login's own `organizationUuid`, never the email. A
+  login that names no organization binds to the machine's row of the account that names none,
+  never to one that names one. A second capture of the same login on that machine seals it
   over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
   24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
   the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A

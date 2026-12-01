@@ -53,6 +53,14 @@ func (e *env) anonDir() *fakeProfiles {
 	// .claude.json names another account: it is never the source of the login's account.
 	writeFile(e.t, filepath.Join(e.cfg, ".claude.json"),
 		`{"oauthAccount":{"accountUuid":"acct-other","emailAddress":"eve@example.com","displayName":"Eve"}}`, 0o600)
+	// A lease held for the dir is of the row of the login's own account, as core answers it.
+	var st dirState
+	if readJSON(statePath(e.state, e.cfg), &st) == nil && st.Lease != nil {
+		st.Lease.AccountUUID = anonAcct
+		if err := writeJSON(statePath(e.state, e.cfg), st); err != nil {
+			e.t.Fatal(err)
+		}
+	}
 	p := newFakeProfiles()
 	e.opts.Profiles = p
 	e.opts.CaptureLogins, e.opts.Hostname = true, "devbox"
@@ -88,7 +96,7 @@ func TestALoginWithNoAccountIsCapturedWithItsTokensAccount(t *testing.T) {
 			t.Errorf("login %s = %v, want %v", k, login[k], v)
 		}
 	}
-	for k, v := range map[string]any{"account_uuid": anonAcct, "name": "Bo on devbox", "email": "bo@example.com"} {
+	for k, v := range map[string]any{"account_uuid": anonAcct, "name": "Bo (max) on devbox", "email": "bo@example.com"} {
 		if got[0].body[k] != v {
 			t.Errorf("%s = %v, want %v", k, got[0].body[k], v)
 		}

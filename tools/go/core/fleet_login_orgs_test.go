@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+// A pool login's identity is its account and its organization, never its email: one Claude
+// account can sign in to more than one organization (a Team seat and a personal Max plan), and
+// each sign-in is a login of its own. A login that names no organization never goes into a row
+// that names one (fail closed).
+
+const (
+	orgTeam = "5f0e9d1c-0000-4000-8000-0000000000aa"
+	orgMax  = "5f0e9d1c-0000-4000-8000-0000000000bb"
+)
+
+// loginIn is a login of account in organization org, of subscription sub, that ends at expires.
+func loginIn(account, org, sub, tail string, expires int64) string {
+	return object("accessToken", "sk-ant-oat01-access-"+tail, "refreshToken", "sk-ant-ort01-refresh-"+tail,
+		"expiresAt", expires, "accountUuid", account, "organizationUuid", org, "subscriptionType", sub)
+}
+
+func TestTeamAndMaxLoginsOfOneAccountOnOneMachineAreTwoRows(t *testing.T) {
+	l := newLogins(t)
+	l.captureOn()
+	team := l.capture(captureBody(loginIn(accountA, orgTeam, "team", "team-TTTT", soon(time.Hour)), accountA,
+		"Elan (team) on devbox"))
+	expect(t, []any{team.status, team.body["outcome"]}, []any{200, "created"})
+	max := l.capture(captureBody(loginIn(accountA, orgMax, "max", "max-MMMM", soon(2*time.Hour)), accountA,
+		"Elan (max) on devbox"))
+	expect(t, []any{max.status, max.body["outcome"]}, []any{200, "created"})
+	teamID := team.body["credential"].(map[string]any)["id"].(string)
+	maxID := max.body["credential"].(map[string]any)["id"].(string)
+	if teamID == maxID {
+		t.Fatalf("the Max login was written over the Team login's row %s", teamID)
+	}
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE machine_id = $1 AND account_uuid = $2`,
+		machineID, accountA), 2)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND organization_uuid = $2
+		AND subscription_type = 'team' AND last4 = 'TTTT'`, teamID, orgTeam), 1)
+
+	// A later Team login updates the Team row only.
+	again := l.capture(captureBody(loginIn(accountA, orgTeam, "team", "later-LLLL", soon(3*time.Hour)), accountA,
+		"Elan (team) on devbox"))
+	expect(t, []any{again.body["outcome"], again.body["credential"].(map[string]any)["id"]}, []any{"updated", teamID})
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND last4 = 'MMMM'`, maxID), 1)
+
+	// A login of the account that names no organization never goes into a row that names one.
+	none := l.capture(captureBody(loginAt(accountA, "none-NNNN", soon(4*time.Hour)), accountA, "Elan on devbox"))
+	expect(t, none.body["outcome"], "created")
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE machine_id = $1`, machineID), 3)
+}
+
+func TestAWriteBackOfAMaxLoginToATeamRowIsAnotherLogin(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginIn(accountA, orgTeam, "team", "team-TTTT", soon(time.Hour)))
+	epoch := leaseOf(t, l.lease())["lease_epoch"].(float64)
+	write := func(login string) answer {
+		return l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+machineID+`","lease_epoch":`+
+			jsonNumber(epoch)+`,"login":`+login+`}`, bearer(l.token))
+	}
+	other := write(loginIn(accountA, orgMax, "max", "max-MMMM", soon(2*time.Hour)))
+	expect(t, []any{other.status, other.body["reason"]}, []any{409, "another-account"})
+	none := write(loginAt(accountA, "none-NNNN", soon(2*time.Hour)))
+	expect(t, []any{none.status, none.body["reason"]}, []any{409, "another-account"})
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND last4 = 'TTTT'
+		AND organization_uuid = $2 AND subscription_type = 'team'`, id, orgTeam), 1)
+	ok := write(loginIn(accountA, orgTeam, "team", "refreshed-RRRR", soon(2*time.Hour)))
+	expect(t, ok.status, 200)
+}
+
+func TestASharedWriteBackOfAnotherOrganizationIsRefused(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginIn(accountA, orgTeam, "team", "team-TTTT", soon(time.Hour)))
+	epoch := jsonNumber(leaseOf(t, l.lease())["lease_epoch"].(float64))
+	laptop, token := l.laptop()
+	expect(t, l.do("POST", rotatorBase+"/leases", object("machine_id", laptop, "config_dir", homeDir),
+		bearer(token)).body["mode"], "shared")
+	l.rotator("DELETE", "/leases/"+id+"?machine_id="+machineID+"&lease_epoch="+epoch, "", 200)
+	write := func(login string) answer {
+		return l.do("PUT", rotatorBase+"/leases/"+id, mustJSON(map[string]any{"machine_id": laptop,
+			"config_dir": homeDir, "previous_sha256": refreshOf("team-TTTT"), "login": json.RawMessage(login)}),
+			bearer(token))
+	}
+	got := write(loginIn(accountA, orgMax, "max", "max-MMMM", soon(2*time.Hour)))
+	expect(t, []any{got.status, got.body["reason"]}, []any{422, "account-changed"})
+	got = write(loginAt(accountA, "none-NNNN", soon(2*time.Hour)))
+	expect(t, []any{got.status, got.body["reason"]}, []any{422, "account-changed"})
+	expect(t, write(loginIn(accountA, orgTeam, "team", "later-LLLL", soon(2*time.Hour))).status, 200)
+}
+
+func TestARateLimitCoolsOnlyTheSameOrganizationsLogins(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginIn(accountA, orgTeam, "team", "team-TTTT", soon(time.Hour)))
+	sibling := l.add(loginIn(accountA, orgTeam, "team", "sibling-SSSS", soon(time.Hour)))
+	max := l.add(loginIn(accountA, orgMax, "max", "max-MMMM", soon(time.Hour)))
+	credential := leaseOf(t, l.lease())["credential"].(map[string]any)
+	expect(t, credential["id"], id)
+	until := time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339)
+	got := l.rotator("POST", "/events", object("machine_id", machineID, "entry_uuid", uuid(), "session_id", uuid(),
+		"credential_id", id, "epoch", credential["epoch"], "kind", "rate_limit", "until", until,
+		"reset_source", "epoch"), 200)
+	expect(t, got.body["cooled"], []any{sibling})
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND status = 'active'`, max), 1)
+
+	// The Max login is usable while the Team logins cool down.
+	next := l.rotator("POST", "/leases", object("machine_id", machineID, "config_dir", "/home/elan/.claude-2"), 200)
+	expect(t, leaseOf(t, next)["credential"].(map[string]any)["id"], max)
+}
