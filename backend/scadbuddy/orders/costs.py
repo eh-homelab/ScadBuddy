@@ -57,7 +57,8 @@ a part that needs one is ``unknown``. Bambuddy's own cost of an attempt's archiv
 beside the sums and never added to them (``bambuddy/costs.py``).
 
 The orders list's margins (§6.2, #5327) are ``order_margins``: the same ``_order_costs`` as
-the order's own read, over rows read once for every order of the page, and no Bambuddy call.
+the order's own read, over rows read once for every order of the page, one Go call for
+the page's spools, and no Bambuddy call.
 """
 
 from __future__ import annotations
