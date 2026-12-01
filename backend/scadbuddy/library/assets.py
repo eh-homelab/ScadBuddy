@@ -7,7 +7,8 @@ the result, keyed by its SHA-256 -- so the id IS the content hash, and a render'
 `params.json` names exactly the bytes it read.
 
 An asset lives as long as something names it (#296). An output's parameters, a
-saved preset, a template's shipped presets or a job still in the store keep it, so
+saved preset, a template's shipped presets or `.scad` source (a `file` parameter's
+default) or a job still in the store keep it, so
 "re-render" and "Customize this version" reproduce the output long after the upload.
 One that nothing names, and that nothing has uploaded or used for the grace period
 (SCADBUDDY_ASSET_SWEEP_GRACE), is removed by `AssetStore.sweep`. The bytes are files
@@ -1237,7 +1238,8 @@ async def referenced_asset_ids(
       not), and every order item's (#4249, orders spec §3.3) -- their ``params`` and
       the template UI's own state beside them alike (#725), which names an upload by
       the same id a ``file`` parameter holds;
-    - every template's shipped ``presets.json`` and ``model.json``, mine and built-in;
+    - every template's shipped ``presets.json`` and ``model.json``, and its current
+      `.scad` sources (a `file` parameter's default), mine and built-in;
 
     A source that exists but cannot be read raises OSError, a lost model blob
     (`OutputBytesLostError`, #7257) and a blob store that does not answer now (an S3
@@ -1313,14 +1315,42 @@ def _referenced_in_rows(
 
 
 def _template_ids(paths: DataPaths, read: dict[str, int]) -> set[str]:
-    """The ids every template's shipped presets and ``model.json`` name. Blocking."""
+    """The ids every template's shipped presets, ``model.json`` and current `.scad`
+    sources name: a `file` parameter's default can be an asset's id. Blocking."""
     found: set[str] = set()
+    template_files: list[Path] = []
     for pattern in (f"*/{LEGACY_PRESETS_NAME}", "*/model.json"):
-        for template_file in (*paths.models.glob(pattern), *paths.builtins.glob(pattern)):
-            read["files"] += 1
-            # Removed since the listing: it keeps nothing now.
-            with suppress(FileNotFoundError):
-                found.update(_ids_in(template_file.read_bytes()))
+        template_files.extend((*paths.models.glob(pattern), *paths.builtins.glob(pattern)))
+    template_dirs = [*paths.models.glob("*/"), *paths.builtins.glob("*/")]
+    for template_dir in template_dirs:
+        # `paths.builtins` holds the built-in templates; it is no template itself.
+        if not template_dir.name.startswith(".") and template_dir != paths.builtins:
+            template_files.extend(_scad_files(template_dir))
+    for template_file in template_files:
+        read["files"] += 1
+        # Removed since the listing: it keeps nothing now.
+        with suppress(FileNotFoundError):
+            found.update(_ids_in(template_file.read_bytes()))
+    return found
+
+
+def _scad_files(source: Path) -> list[Path]:
+    """The `.scad` files under a template's directory, none in a hidden directory."""
+    return [
+        path
+        for path in sorted(source.rglob("*.scad"))
+        if not any(part.startswith(".") for part in path.relative_to(source).parts)
+    ]
+
+
+def source_asset_ids(source: Path) -> set[str]:
+    """Every asset id the `.scad` files under ``source`` could name, as loose as
+    `asset_ids_in`: a `file` parameter's default can be an asset's id. Blocking."""
+    found: set[str] = set()
+    for path in _scad_files(source):
+        # Removed since the listing: it names nothing now.
+        with suppress(FileNotFoundError):
+            found.update(_ids_in(path.read_bytes()))
     return found
 
 
@@ -1390,18 +1420,27 @@ def file_assets(
     A file parameter takes the empty string, the model's own default, one of the
     sample files in ``model_dir`` it accepts (`sample_files`), or the id of an asset
     in the store of a kind the parameter accepts -- nothing else, so no client value
-    can name a path. A sample needs no asset; it is read where it is. Raises
-    ValueError, which a route answers with 422.
+    can name a path. A sample needs no asset; it is read where it is. A default that
+    is not an asset id (a file beside the model) is read where it is too. A default
+    that is an asset id is looked up as any chosen asset, also when ``params`` leaves
+    the parameter out, since OpenSCAD then reads the default. Raises ValueError, which
+    a route answers with 422.
     """
     found: dict[str, AssetMeta] = {}
     samples: dict[tuple[str, ...], list[str]] = {}
     for parameter in schema.parameters:
-        if parameter.type != "file" or parameter.name not in params:
+        if parameter.type != "file":
             continue
-        value = params[parameter.name]
+        value: ParamValue | None
+        if parameter.name in params:
+            value = params[parameter.name]
+        elif _is_asset_default(parameter.initial):
+            value = parameter.initial
+        else:
+            continue
         if not isinstance(value, str):
             raise ValueError(f"parameter {parameter.name!r} expects an uploaded file id")
-        if value in ("", parameter.initial):
+        if value == "" or (value == parameter.initial and not _is_asset_default(value)):
             continue
         accept = tuple(parameter.accept)
         if accept not in samples:
@@ -1421,3 +1460,8 @@ def file_assets(
             )
         found[parameter.name] = meta
     return found
+
+
+def _is_asset_default(initial: object) -> bool:
+    """Whether a file parameter's default is an asset's id rather than a file name."""
+    return isinstance(initial, str) and ASSET_ID_RE.fullmatch(initial) is not None

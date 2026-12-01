@@ -27,7 +27,12 @@ from temporalio.exceptions import ApplicationError
 from scadbuddy.core.config import Config
 from scadbuddy.core.metrics import Metrics, RenderOutcome, RenderStage
 from scadbuddy.core.paths import DataPaths
-from scadbuddy.library.assets import AssetUnavailableError, UsesAssets, asset_ids_in
+from scadbuddy.library.assets import (
+    AssetUnavailableError,
+    UsesAssets,
+    asset_ids_in,
+    source_asset_ids,
+)
 from scadbuddy.library.history import ModelHistory
 from scadbuddy.library.libraries import CheckoutFetcher, CheckoutGate
 from scadbuddy.render.bambu3mf import ArchiveTooLargeError, TooManyTrianglesError
@@ -210,13 +215,17 @@ def _failure(error: OpenSCADError) -> ApplicationError:
     )
 
 
-async def _ensure_assets(d: WorkerDeps, params: Mapping[str, object]) -> set[str] | None:
+async def _ensure_assets(
+    d: WorkerDeps, params: Mapping[str, object], source: Path
+) -> set[str] | None:
     """Bring the render's uploads in from the store; the ids it could not provide, or
     None without a store (one volume: nothing to bring in). A render that then finds
-    one of those missing names it as not in the store."""
+    one of those missing names it as not in the store. The uploads are those the
+    params name and those the template's `.scad` files under ``source`` name, since a
+    `file` parameter's default can be an upload's id."""
     if d.remote_assets is None:
         return None
-    wanted = asset_ids_in(params)
+    wanted = asset_ids_in(params) | await asyncio.to_thread(source_asset_ids, source)
     absent = await _heartbeating(asyncio.create_task(d.remote_assets.ensure(d.assets, wanted)))
     return set(absent)
 
@@ -682,7 +691,7 @@ class RenderActivities:
         # Heartbeated as `_checkout` is: it waits on the key's lock, which another fetch
         # of the same key in this process may hold for a whole transfer.
         baseline = await _heartbeating(asyncio.create_task(d.blobs.checkout_fresh(req.piece_key)))
-        missing = await _ensure_assets(d, req.params)
+        missing = await _ensure_assets(d, req.params, model_dir(Path(prepared.scad), req.file))
         work = asyncio.create_task(
             render_main(
                 _prepared(prepared),
@@ -722,7 +731,7 @@ class RenderActivities:
         await self.sync_fonts(prepared.scad, req)
         # The main 3MF may have been rendered on another worker.
         baseline = await _checkout(d.blobs, req.piece_key)
-        missing = await _ensure_assets(d, req.params)
+        missing = await _ensure_assets(d, req.params, model_dir(Path(prepared.scad), req.file))
         work = asyncio.create_task(
             render_solids_stage(
                 _prepared(prepared),
@@ -845,18 +854,19 @@ class RenderActivities:
     async def render_preview_png(self, slug: str, revision: str | None = None) -> bytes:
         """As `prepare` then the render, for the default parameters: on the bambuddy
         store the worker has no volume, so the source is the pinned revision's
-        snapshot and its fonts come from the store (final review C1). The defaults
-        name no upload (`file_assets` skips a file parameter's own default)."""
+        snapshot, and its fonts and the uploads its `file` parameters' defaults name
+        come from the store (final review C1)."""
         d = self.deps
         await self.materialize(slug, revision)
+        source = (
+            d.paths.model_revision_dir(slug, revision)
+            if revision is not None
+            else d.paths.model_dir(slug)
+        )
         if d.fonts_mirror is not None:
-            source = (
-                d.paths.model_revision_dir(slug, revision)
-                if revision is not None
-                else d.paths.model_dir(slug)
-            )
             families = await asyncio.to_thread(wanted_families, source, {})
             await _heartbeating(asyncio.create_task(d.fonts_mirror.sync(families)))
+        missing = await _ensure_assets(d, {}, source)
         work = asyncio.create_task(
             render_preview(
                 slug,
@@ -874,6 +884,8 @@ class RenderActivities:
             return await _heartbeating(work)
         except OpenSCADError as error:
             raise _failure(error) from None
+        except AssetUnavailableError as error:
+            raise _unavailable(error, missing) from None
         except PreviewFailedError as error:
             # Deterministic too (no plate image to keep): not retried, and typed so
             # the scheduler records it against the source (`is_render_error`).

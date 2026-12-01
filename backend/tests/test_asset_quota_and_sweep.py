@@ -338,6 +338,22 @@ def test_every_reference_source_is_read(
     assert ids[4] not in found
 
 
+def test_a_templates_current_source_keeps_the_upload_its_default_names(
+    paths: DataPaths,
+) -> None:
+    """A `file` parameter's default can be an upload's id, named only in the `.scad`."""
+    mine, builtin, part = "a" * 64, "b" * 64, "c" * 64
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{mine}"; // file:svg\n')
+    (paths.model_dir("demo") / "parts").mkdir()
+    (paths.model_dir("demo") / "parts" / "roof.scad").write_text(f'x = "{part}";\n')
+    paths.model_dir("builtin:demo").mkdir(parents=True)
+    paths.model_source("builtin:demo").write_text(f'overlay = "{builtin}"; // file:svg\n')
+    read = {"files": 0, "archives": 0, "outputs": 0}
+    assert assets_module._template_ids(paths, read) == {mine, builtin, part}
+    assert read["files"] == 3
+
+
 def test_an_unreadable_reference_source_fails_the_collection(
     paths: DataPaths, outputs: OutputStore
 ) -> None:

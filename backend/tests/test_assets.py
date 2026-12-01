@@ -22,12 +22,14 @@ from scadbuddy.library.assets import (
     AssetNotFoundError,
     AssetRejectedError,
     AssetStore,
+    AssetUnavailableError,
     asset_ids_in,
     display_name,
     file_assets,
     sample_files,
     sanitise_svg,
     sniff,
+    source_asset_ids,
     with_samples,
 )
 from scadbuddy.render.schema import CustomizerSchema, Parameter
@@ -360,6 +362,46 @@ def test_the_empty_value_and_the_models_own_default_need_no_upload(
     assert file_assets(schema, {"overlay": ""}, store, model_dir) == {}
     assert file_assets(schema, {"overlay": "sample-overlay.svg"}, store, model_dir) == {}
     assert file_assets(schema, {}, store, model_dir) == {}
+
+
+def test_a_default_that_is_an_upload_id_is_looked_up_as_a_chosen_upload(
+    store: AssetStore, model_dir: Path
+) -> None:
+    """A template may name an upload's id as its own default: OpenSCAD reads the bare id
+    when nothing stages it, so it is looked up whether ``params`` names it or not."""
+    meta = store.put(HEART_SVG, "heart.svg")
+    schema = _file_schema(initial=meta.id)
+    assert file_assets(schema, {}, store, model_dir) == {"overlay": meta}
+    assert file_assets(schema, {"overlay": meta.id}, store, model_dir) == {"overlay": meta}
+    assert file_assets(schema, {"overlay": ""}, store, model_dir) == {}
+
+
+@pytest.mark.parametrize("params", [{}, {"overlay": "f" * 64}])
+def test_a_default_upload_id_the_store_lacks_is_unavailable(
+    store: AssetStore, model_dir: Path, params: dict[str, str]
+) -> None:
+    with pytest.raises(AssetUnavailableError) as refused:
+        file_assets(_file_schema(initial="f" * 64), params, store, model_dir)
+    assert refused.value.parameter == "overlay" and refused.value.asset_id == "f" * 64
+
+
+def test_a_default_upload_of_a_kind_the_parameter_does_not_accept_is_refused(
+    store: AssetStore, model_dir: Path
+) -> None:
+    meta = store.put(HEART_SVG, "heart.svg")
+    with pytest.raises(ValueError, match="accepts png, not svg"):
+        file_assets(_file_schema(initial=meta.id, accept=("png",)), {}, store, model_dir)
+
+
+def test_the_ids_a_templates_sources_name(tmp_path: Path) -> None:
+    in_root, in_part, hidden = "a" * 64, "b" * 64, "c" * 64
+    (tmp_path / "parts").mkdir()
+    (tmp_path / ".renders").mkdir()
+    (tmp_path / "model.scad").write_text(f'overlay = "{in_root}"; // file:svg\n')
+    (tmp_path / "parts" / "roof.scad").write_text(f'// "{in_part}"\n')
+    (tmp_path / ".renders" / "old.scad").write_text(f'x = "{hidden}";\n')
+    (tmp_path / "notes.txt").write_text(hidden)
+    assert source_asset_ids(tmp_path) == {in_root, in_part}
 
 
 @pytest.mark.parametrize(
