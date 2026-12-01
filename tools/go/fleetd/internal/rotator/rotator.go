@@ -138,6 +138,9 @@ type dir struct {
 	// tokenRefused: core refused fleetd's token on a capture call of the dir, and that refusal
 	// was logged as a warning.
 	tokenRefused bool
+	// noAccountSHA is the hex SHA-256 of the access token that the dir's noAccount once-keys
+	// are of.
+	noAccountSHA string
 
 	tails  map[string]*tailOf
 	logged map[string]bool
