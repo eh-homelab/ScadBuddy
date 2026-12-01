@@ -2,7 +2,10 @@
 // spool, priced by one rule (design 2026-12-01-costing-plumbing-design.md §1).
 //
 // Each spool's cost is its own cost_per_kg when above 0, else its type's when above 0, else
-// the setting filament_default_cost_per_kg when above 0, else none. Archived spools are left
+// the default cost when above 0, else none. The default cost is the setting
+// filament_default_cost_per_kg; with no row, the environment's value the caller passes in
+// Defaults. A row holding JSON null is a cleared default, which the environment's value
+// does not override (library/settings_store.py SettingsStore.read). Archived spools are left
 // out. A group's cost is the average weighted by grams_left (the plain mean when every
 // weight is 0), or the cost of its highest-numbered priced spool, rounded once to 4 places,
 // half to even.
@@ -19,6 +22,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 )
 
 // Method is how a group's spool costs make one cost.
@@ -35,13 +40,24 @@ const SettingMethod = "price_book_spool_cost"
 // SettingDefaultCost names the setting that prices a spool with no cost of its own or its type's.
 const SettingDefaultCost = "filament_default_cost_per_kg"
 
-// Source values: the cost of several spools, or where one spool's cost came from.
+// Source values: no spool gave a value, several did, or where the one spool's value came
+// from.
 const (
+	SourceNone    = "none"
 	SourceSpools  = "spools"
 	SourceSpool   = "spool"
 	SourceType    = "type"
 	SourceDefault = "default"
 )
+
+// Defaults are the values Costs takes from its caller.
+type Defaults struct {
+	// Shop is the shop's currency, as activities.New takes it.
+	Shop string
+	// DefaultCostPerKg is SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG, a decimal; empty is none.
+	// A settings row for filament_default_cost_per_kg beats it.
+	DefaultCostPerKg string
+}
 
 // Query names the spools of one group, or one spool.
 type Query struct {
@@ -50,7 +66,9 @@ type Query struct {
 }
 
 // Answer is one Query's cost. CostPerKg is a decimal string with 4 places, nil when no
-// spool gives a value. Priced counts the spools that gave one.
+// spool gives a value. Priced counts the spools that gave one. Source follows Priced: 0 is
+// SourceNone, 1 is that spool's own source (SourceSpool, SourceType or SourceDefault), more
+// is SourceSpools.
 type Answer struct {
 	CostPerKg *string `json:"cost_per_kg"`
 	Currency  string  `json:"currency"`
@@ -71,6 +89,9 @@ var ErrNoSpools = errors.New("costing: a query names no spool")
 // ErrMethod is a method that is neither average nor newest.
 var ErrMethod = errors.New("costing: unknown method")
 
+// ErrBadSpoolID is a spool id that is no UUID.
+var ErrBadSpoolID = errors.New("costing: a spool id is no UUID")
+
 type spool struct {
 	number int64
 	cost   *big.Rat // nil: no value
@@ -79,10 +100,16 @@ type spool struct {
 }
 
 // Costs answers each Query, in order, from one read of the spools and one of the settings.
-// shop is the shop's currency. A spool id that names no spool is ignored.
-func Costs(ctx context.Context, db Querier, shop string, qs []Query) ([]Answer, error) {
+// Every id is checked before any read, as pydantic reads a UUID (crud.PyUUID): one that is
+// no UUID is ErrBadSpoolID. An id that names no spool is ignored.
+func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, error) {
+	envDefault, err := envCost(d.DefaultCostPerKg)
+	if err != nil {
+		return nil, err
+	}
 	ids := []string{}
 	seen := map[string]bool{}
+	named := make([][]string, len(qs))
 	for i, q := range qs {
 		if len(q.SpoolIDs) == 0 {
 			return nil, fmt.Errorf("query %d: %w", i, ErrNoSpools)
@@ -90,14 +117,19 @@ func Costs(ctx context.Context, db Querier, shop string, qs []Query) ([]Answer, 
 		if q.Method != "" && !valid(q.Method) {
 			return nil, fmt.Errorf("query %d: %w %q", i, ErrMethod, q.Method)
 		}
-		for _, id := range q.SpoolIDs {
+		for _, raw := range q.SpoolIDs {
+			id, ok := crud.PyUUID(raw)
+			if !ok {
+				return nil, fmt.Errorf("query %d: %w: %q", i, ErrBadSpoolID, raw)
+			}
+			named[i] = append(named[i], id)
 			if !seen[id] {
 				seen[id] = true
 				ids = append(ids, id)
 			}
 		}
 	}
-	method, fallback, err := readSettings(ctx, db)
+	method, fallback, err := readSettings(ctx, db, envDefault)
 	if err != nil {
 		return nil, err
 	}
@@ -111,25 +143,43 @@ func Costs(ctx context.Context, db Querier, shop string, qs []Query) ([]Answer, 
 		if m == "" {
 			m = method
 		}
-		answers[i] = answer(q, m, shop, spools)
+		answers[i] = answer(named[i], m, d.Shop, spools)
 	}
 	return answers, nil
 }
 
 func valid(m Method) bool { return m == Average || m == Newest }
 
-func readSettings(ctx context.Context, db Querier) (Method, *big.Rat, error) {
+// envCost is the environment's default cost, nil when it is empty or not above 0.
+func envCost(text string) (*big.Rat, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return nil, nil
+	}
+	r, ok := new(big.Rat).SetString(text)
+	if !ok {
+		return nil, fmt.Errorf("costing: default cost per kg %q is not a decimal", text)
+	}
+	if r.Sign() <= 0 {
+		return nil, nil
+	}
+	return r, nil
+}
+
+// readSettings gives the method a Query with none uses, and the default cost: the row's
+// value, else envDefault when there is no row.
+func readSettings(ctx context.Context, db Querier, envDefault *big.Rat) (Method, *big.Rat, error) {
 	rows, err := db.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
 		[]string{SettingMethod, SettingDefaultCost})
 	if err != nil {
 		return "", nil, err
 	}
+	defer rows.Close()
 	values := map[string][]byte{}
 	for rows.Next() {
 		var name string
 		var value []byte
 		if err := rows.Scan(&name, &value); err != nil {
-			rows.Close()
 			return "", nil, err
 		}
 		values[name] = value
@@ -150,8 +200,9 @@ func readSettings(ctx context.Context, db Querier) (Method, *big.Rat, error) {
 			method = Method(*stored)
 		}
 	}
-	var fallback *big.Rat
+	fallback := envDefault
 	if raw, ok := values[SettingDefaultCost]; ok {
+		fallback = nil
 		cost, err := decimalJSON(raw)
 		if err != nil {
 			return "", nil, fmt.Errorf("costing: setting %s: %w", SettingDefaultCost, err)
@@ -235,11 +286,11 @@ func positive(text *string) *big.Rat {
 	return r
 }
 
-func answer(q Query, m Method, shop string, spools map[string]spool) Answer {
+func answer(ids []string, m Method, shop string, spools map[string]spool) Answer {
 	a := Answer{Currency: shop, Method: m}
 	var priced []spool
 	named := map[string]bool{}
-	for _, id := range q.SpoolIDs {
+	for _, id := range ids {
 		if named[id] {
 			continue
 		}
@@ -249,13 +300,14 @@ func answer(q Query, m Method, shop string, spools map[string]spool) Answer {
 		}
 	}
 	a.Priced = len(priced)
-	if len(named) > 1 {
-		a.Source = SourceSpools
-	} else if len(priced) == 1 {
-		a.Source = priced[0].source
-	}
-	if len(priced) == 0 {
+	switch len(priced) {
+	case 0:
+		a.Source = SourceNone
 		return a
+	case 1:
+		a.Source = priced[0].source
+	default:
+		a.Source = SourceSpools
 	}
 	var cost *big.Rat
 	switch m {

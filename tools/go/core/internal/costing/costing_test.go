@@ -2,8 +2,11 @@ package costing
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
@@ -58,7 +61,14 @@ func (f *fixture) setting(name, value string) {
 
 func (f *fixture) cost(q Query) Answer {
 	f.t.Helper()
-	answers, err := Costs(context.Background(), f.pool, "USD", []Query{q})
+	return f.costWith(usd, q)
+}
+
+var usd = Defaults{Shop: "USD"}
+
+func (f *fixture) costWith(d Defaults, q Query) Answer {
+	f.t.Helper()
+	answers, err := Costs(context.Background(), f.pool, d, []Query{q})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -95,6 +105,9 @@ func wantNil(t *testing.T, a Answer) {
 	}
 	if a.Priced != 0 {
 		t.Errorf("Priced = %d, want 0", a.Priced)
+	}
+	if a.Source != SourceNone {
+		t.Errorf("Source = %q, want none", a.Source)
 	}
 }
 
@@ -183,7 +196,7 @@ func TestAGroupCountsOnlyPricedSpools(t *testing.T) {
 	f := newFixture(t)
 	typ := f.spoolType(nil)
 	a := f.cost(Query{SpoolIDs: []string{f.spool(typ, "20", 500), f.spool(typ, nil, 500)}, Method: Average})
-	want(t, a, "20.0000", "spools", 1)
+	want(t, a, "20.0000", "spool", 1)
 }
 
 func TestArchivedSpoolsAreLeftOut(t *testing.T) {
@@ -196,7 +209,7 @@ func TestArchivedSpoolsAreLeftOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := f.cost(Query{SpoolIDs: []string{kept, archived}, Method: Average})
-	want(t, a, "20.0000", "spools", 1)
+	want(t, a, "20.0000", "spool", 1)
 }
 
 func TestNewestIsTheHighestNumberedSpool(t *testing.T) {
@@ -215,7 +228,7 @@ func TestNewestSkipsASpoolWithNoValue(t *testing.T) {
 	older := f.spool(f.spoolType(nil), "20", 1000)
 	newer := f.spool(f.spoolType(nil), nil, 10)
 	a := f.cost(Query{SpoolIDs: []string{older, newer}, Method: Newest})
-	want(t, a, "20.0000", "spools", 1)
+	want(t, a, "20.0000", "spool", 1)
 }
 
 func TestTheMethodDefaultsToTheSetting(t *testing.T) {
@@ -255,7 +268,7 @@ func TestAnswersKeepTheQueriesOrder(t *testing.T) {
 	typ := f.spoolType(nil)
 	first := f.spool(typ, "11", 1000)
 	second := f.spool(typ, "22", 1000)
-	answers, err := Costs(context.Background(), f.pool, "USD", []Query{
+	answers, err := Costs(context.Background(), f.pool, usd, []Query{
 		{SpoolIDs: []string{second}}, {SpoolIDs: []string{first}},
 	})
 	if err != nil {
@@ -272,12 +285,76 @@ func TestAnUnknownSpoolIsIgnored(t *testing.T) {
 	f := newFixture(t)
 	known := f.spool(f.spoolType(nil), "11", 1000)
 	a := f.cost(Query{SpoolIDs: []string{known, "00000000-0000-0000-0000-000000000000"}})
-	want(t, a, "11.0000", "spools", 1)
+	want(t, a, "11.0000", "spool", 1)
+}
+
+// noReads is a Querier that fails the test on any read.
+type noReads struct{ t *testing.T }
+
+func (n noReads) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	n.t.Fatal("Costs read the database")
+	return nil, nil
+}
+
+func (n noReads) QueryRow(context.Context, string, ...any) pgx.Row {
+	n.t.Fatal("Costs read the database")
+	return nil
+}
+
+func TestABadSpoolIDFailsBeforeAnyRead(t *testing.T) {
+	good := "00000000-0000-0000-0000-000000000001"
+	_, err := Costs(context.Background(), noReads{t}, usd, []Query{
+		{SpoolIDs: []string{good}}, {SpoolIDs: []string{good, "not-a-uuid"}},
+	})
+	if !errors.Is(err, ErrBadSpoolID) {
+		t.Fatalf("err = %v, want ErrBadSpoolID", err)
+	}
+	if !strings.Contains(err.Error(), "query 1") || !strings.Contains(err.Error(), `"not-a-uuid"`) {
+		t.Errorf("err = %v, want the query index and the id", err)
+	}
+}
+
+func TestAnIDIsReadAsPydanticReadsAUUID(t *testing.T) {
+	f := newFixture(t)
+	id := f.spool(f.spoolType(nil), "11", 1000)
+	a := f.cost(Query{SpoolIDs: []string{id, strings.ToUpper(strings.ReplaceAll(id, "-", ""))}})
+	want(t, a, "11.0000", "spool", 1)
+}
+
+func TestNoRowTakesTheEnvironmentsDefault(t *testing.T) {
+	f := newFixture(t)
+	a := f.costWith(Defaults{Shop: "USD", DefaultCostPerKg: "17.5"},
+		Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 1000)}})
+	want(t, a, "17.5000", "default", 1)
+}
+
+func TestANullRowClearsTheEnvironmentsDefault(t *testing.T) {
+	f := newFixture(t)
+	f.setting(SettingDefaultCost, `null`)
+	wantNil(t, f.costWith(Defaults{Shop: "USD", DefaultCostPerKg: "17.5"},
+		Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 1000)}}))
+}
+
+func TestARowBeatsTheEnvironmentsDefault(t *testing.T) {
+	f := newFixture(t)
+	f.setting(SettingDefaultCost, `"18"`)
+	a := f.costWith(Defaults{Shop: "USD", DefaultCostPerKg: "17.5"},
+		Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 1000)}})
+	want(t, a, "18.0000", "default", 1)
+}
+
+func TestABadEnvironmentDefaultIsAnError(t *testing.T) {
+	f := newFixture(t)
+	id := f.spool(f.spoolType(nil), "11", 1000)
+	if _, err := Costs(context.Background(), f.pool, Defaults{Shop: "USD", DefaultCostPerKg: "lots"},
+		[]Query{{SpoolIDs: []string{id}}}); err == nil {
+		t.Fatal("no error for a default cost that is not a decimal")
+	}
 }
 
 func TestAQueryWithNoSpoolsIsAnError(t *testing.T) {
 	f := newFixture(t)
-	if _, err := Costs(context.Background(), f.pool, "USD", []Query{{}}); err == nil {
+	if _, err := Costs(context.Background(), f.pool, usd, []Query{{}}); err == nil {
 		t.Fatal("no error for a query with no spools")
 	}
 }
@@ -285,7 +362,7 @@ func TestAQueryWithNoSpoolsIsAnError(t *testing.T) {
 func TestAnUnknownMethodIsAnError(t *testing.T) {
 	f := newFixture(t)
 	id := f.spool(f.spoolType(nil), "11", 1000)
-	if _, err := Costs(context.Background(), f.pool, "USD", []Query{{SpoolIDs: []string{id}, Method: "median"}}); err == nil {
+	if _, err := Costs(context.Background(), f.pool, usd, []Query{{SpoolIDs: []string{id}, Method: "median"}}); err == nil {
 		t.Fatal("no error for an unknown method")
 	}
 }
