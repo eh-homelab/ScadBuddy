@@ -13,13 +13,16 @@ ALTER TABLE fleet_login_machines
         CHECK (char_length(organization_uuid) <= 200 AND organization_uuid = lower(organization_uuid));
 
 -- ai_credentials is the agent's schema, applied after this one: a new database has neither it
--- nor a binding to fill.
+-- nor a binding to fill, and a database whose agent schema predates organization_uuid has no
+-- organization to copy. EXECUTE plans the UPDATE only when the column is there.
 DO $$
 BEGIN
-    IF to_regclass('ai_credentials') IS NOT NULL THEN
-        UPDATE fleet_login_machines b SET organization_uuid = lower(c.organization_uuid)
-        FROM ai_credentials c
-        WHERE c.id = b.credential_id AND c.organization_uuid IS NOT NULL;
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = 'ai_credentials'
+                 AND column_name = 'organization_uuid') THEN
+        EXECUTE 'UPDATE fleet_login_machines b SET organization_uuid = lower(c.organization_uuid)
+            FROM ai_credentials c
+            WHERE c.id = b.credential_id AND c.organization_uuid IS NOT NULL';
     END IF;
 END
 $$;
