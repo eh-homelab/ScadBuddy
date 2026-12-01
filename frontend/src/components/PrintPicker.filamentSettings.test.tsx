@@ -159,6 +159,9 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
   it("says on Bambuddy's slicer that its quote's settings need a new quote", async () => {
     onSlicer('bambuddy')
     renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
+    // The notice names the slots the output prints, so it waits for them, as a print does.
+    await screen.findByTestId('filament-slot-1')
+    await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
     const notice = await screen.findByTestId('simple-filament-settings')
     expect(notice).toHaveTextContent('The quote of this line item has filament settings: slot 1 nozzle_temperature 220.')
     expect(notice).toHaveTextContent('Quote the item again without them, or use the native slicer.')
