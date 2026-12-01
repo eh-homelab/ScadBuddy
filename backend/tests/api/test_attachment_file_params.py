@@ -14,8 +14,12 @@ from scadbuddy.api.attachment_files import is_attachment_id
 from scadbuddy.core.paths import DataPaths
 from tests.api.conftest import wait_for_job
 from tests.api.test_assets import FILE_SOURCE, HEART_SVG, _upload
+from tests.api.test_customers import create as create_customer
 from tests.api.test_entity_attachments import _supplier, upload
 from tests.api.test_order_attachments import png
+from tests.api.test_orders import create_order
+from tests.api.test_versions import SLUG
+from tests.api.test_versions import upload as upload_template
 from tests.conftest import MODEL_SLUG
 from tests.support.operations import press
 
@@ -104,3 +108,22 @@ def test_a_template_preset_keeps_the_asset_id_of_an_attachment(client: TestClien
     heart = [p for p in listed if p["name"] == "Heart"]
     assert [p["params"] for p in heart] == [{"label": asset["id"]}]
     assert [p["inputs"]["params"] for p in heart] == [{"label": asset["id"]}]
+
+
+@pytest.mark.requires_git
+def test_an_order_item_keeps_the_asset_id_of_an_attachment(client: TestClient) -> None:
+    commit = upload_template(client, FILE_SOURCE)["version"]
+    attachment_id = _attached(client, HEART_SVG, "heart.svg")
+    order = create_order(client, create_customer(client)["id"])
+    added = client.post(
+        f"/api/v1/orders/{order['id']}/items",
+        json={
+            "slug": SLUG,
+            "commit": commit,
+            "inputs": {"params": {"label": attachment_id}},
+            "quantity": 1,
+        },
+    )
+    assert added.status_code == 201, added.text
+    asset = _upload(client, HEART_SVG)
+    assert added.json()["reference"]["inputs"]["params"]["label"] == asset["id"]
