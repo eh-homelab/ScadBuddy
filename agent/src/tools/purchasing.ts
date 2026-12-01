@@ -77,6 +77,18 @@ const line = z.looseObject(
 
 const lines = z.array(line).max(500).describe('The whole list of lines. ' + LINE_FIELDS)
 
+// The values a person gives a confirm or an amend for each line that costs 0 (#9301).
+const zeroCost = z
+  .array(
+    z.object({
+      position: z.number().int().min(1).describe("The $0 line's position"),
+      offer_value_minor: z.number().int().min(1).describe("What one pack is worth, in minor units of the invoice's currency"),
+      type_cost_per_kg: decimalOf(8, 4).optional().describe("A spool-type line's type price per kg, in major units"),
+    }),
+  )
+  .optional()
+  .describe('The values the person gave for each line that costs 0')
+
 const generic: Tool[] = [
   defineTool({
     name: 'supplier_list',
@@ -421,16 +433,7 @@ const generic: Tool[] = [
       "the offer's price point and the price per kg the type's cost. Only when the person asks to confirm.",
     input: z.object({
       invoice_id: invoiceId,
-      zero_cost: z
-        .array(
-          z.object({
-            position: z.number().int().min(1).describe("The $0 line's position"),
-            offer_value_minor: z.number().int().min(1).describe("What one pack is worth, in minor units of the invoice's currency"),
-            type_cost_per_kg: decimalOf(8, 4).optional().describe("A spool-type line's type price per kg, in major units"),
-          }),
-        )
-        .optional()
-        .describe('The values the person gave for each line that costs 0'),
+      zero_cost: zeroCost,
     }),
     risk: 'outward',
     source: SOURCE,
@@ -457,7 +460,9 @@ const generic: Tool[] = [
       '`respread`, the confirmed lines keep their `allocated_cost`, and only the new tax and shipping are spread over the ' +
       'new lines. With `respread: true`, every line is allocated again and each lot, unit and spool whose cost changed is ' +
       'in `changed`; re-cost their past uses with inventory_lot_recost if the person asks. The new lines confirm as ' +
-      'invoice_confirm does. 409 when the header does not reconcile. ' +
+      'invoice_confirm does. 409 when the header does not reconcile. A $0 line the amend adds, or whose `line_total` a ' +
+      're-spread changes, needs its `zero_cost` entry as invoice_confirm\'s does (409 `zero_cost_line_needs_value` ' +
+      'without it): ask the person for the values, never make them up. ' +
       LINE_FIELDS +
       ' Only when the person asks.',
     input: z.object({
@@ -468,6 +473,7 @@ const generic: Tool[] = [
       total: money.optional(),
       lines: lines.optional(),
       respread: z.boolean().optional(),
+      zero_cost: zeroCost,
     }),
     risk: 'outward',
     source: SOURCE,
