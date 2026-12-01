@@ -39,6 +39,7 @@ from pydantic import (
 )
 
 from scadbuddy.api.activity import BAD_CURSOR, _no_nul, _unknown
+from scadbuddy.api.attachment_files import AttachmentFilesDep
 from scadbuddy.api.deps import (
     AppState,
     CatalogueDep,
@@ -1803,6 +1804,7 @@ async def _resolved(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
 ) -> Any:
     try:
         return await resolve_reference(
@@ -1812,6 +1814,7 @@ async def _resolved(
             paths=paths,
             config=config,
             fetcher=fetcher,
+            files=files,
             slug=body.slug,
             commit=body.commit,
             inputs=body.inputs,
@@ -1844,6 +1847,7 @@ async def add_item(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStoreDep,
     library: PrintLibraryDep,
     service: PaymentsDep,
@@ -1873,6 +1877,7 @@ async def add_item(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         settings=settings,
         library=library,
         payments=service,
@@ -1895,6 +1900,7 @@ async def add_item_after_acceptance(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStoreDep,
     library: PrintLibraryDep,
     service: PaymentsDep,
@@ -1919,6 +1925,7 @@ async def add_item_after_acceptance(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         settings=settings,
         library=library,
         payments=service,
@@ -1941,6 +1948,7 @@ async def add_items(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStoreDep,
     library: PrintLibraryDep,
     service: PaymentsDep,
@@ -1963,6 +1971,7 @@ async def add_items(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         settings=settings,
         library=library,
         payments=service,
@@ -1986,6 +1995,7 @@ async def add_items_after_acceptance(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStoreDep,
     library: PrintLibraryDep,
     service: PaymentsDep,
@@ -2003,6 +2013,7 @@ async def add_items_after_acceptance(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         settings=settings,
         library=library,
         payments=service,
@@ -2022,6 +2033,7 @@ async def _add_item(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStore,
     library: PrintLibrary,
     payments: PaymentsComponent,
@@ -2037,6 +2049,7 @@ async def _add_item(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         settings=settings,
         library=library,
         payments=payments,
@@ -2057,6 +2070,7 @@ async def _add_items(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStore,
     library: PrintLibrary,
     payments: PaymentsComponent,
@@ -2082,6 +2096,7 @@ async def _add_items(
                     paths=paths,
                     config=config,
                     fetcher=fetcher,
+                    files=files,
                     settings=settings,
                     library=library,
                 )
@@ -2133,6 +2148,7 @@ async def _new_item(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStore,
     library: PrintLibrary,
 ) -> NewItem:
@@ -2149,6 +2165,7 @@ async def _new_item(
             paths=paths,
             config=config,
             fetcher=fetcher,
+            files=files,
             settings=settings,
             library=library,
         )
@@ -2187,6 +2204,7 @@ async def _new_item(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
     )
     return NewModelItem(
         resolved=resolved,
@@ -2209,6 +2227,7 @@ async def _archive_item(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     settings: SettingsStore,
     library: PrintLibrary,
 ) -> NewItem:
@@ -2239,6 +2258,7 @@ async def _archive_item(
                 paths=paths,
                 config=config,
                 fetcher=fetcher,
+                files=files,
             )
         except ApiError as error:
             # An output gone since (422), or kept while its template is deleted (409
@@ -2313,6 +2333,7 @@ async def patch_item(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     service: PaymentsDep,
 ) -> OrderItem:
     check_path(order_id, item_id)
@@ -2328,6 +2349,7 @@ async def patch_item(
             paths=paths,
             config=config,
             fetcher=fetcher,
+            files=files,
         )
     output_id: str | UnsetType | None = body.output_id if "output_id" in given else UNSET
     by = current_actor()
@@ -2437,6 +2459,7 @@ async def add_revision(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     service: PaymentsDep,
 ) -> Revision:
     return await _add_revision(
@@ -2451,6 +2474,7 @@ async def add_revision(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         payments=service,
     )
 
@@ -2472,6 +2496,7 @@ async def add_revision_after_acceptance(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     service: PaymentsDep,
 ) -> Revision:
     """#5350: the same body as `POST /orders/{id}/items/{item}/revisions`, for an item
@@ -2500,6 +2525,7 @@ async def add_revision_after_acceptance(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
         payments=service,
     )
 
@@ -2517,6 +2543,7 @@ async def _add_revision(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     payments: PaymentsComponent,
 ) -> Revision:
     check_path(order_id, item_id)
@@ -2532,6 +2559,7 @@ async def _add_revision(
             paths=paths,
             config=config,
             fetcher=fetcher,
+            files=files,
         )
     output_id: str | UnsetType | None = body.output_id if "output_id" in given else UNSET
     by = current_actor()
@@ -2755,6 +2783,7 @@ async def quote_item(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     service: PaymentsDep,
     idempotency_key: IdempotencyKey = None,
 ) -> Quote | JSONResponse:
@@ -2812,6 +2841,7 @@ async def quote_item(
                 paths=paths,
                 config=config,
                 fetcher=fetcher,
+                files=files,
                 payments=service,
             )
 
@@ -2840,6 +2870,7 @@ async def _slice_revision(
     paths: PathsDep,
     config: ConfigDep,
     fetcher: FetcherDep,
+    files: AttachmentFilesDep,
     payments: PaymentsComponent,
 ) -> tuple[str | None, dict[str, str]]:
     """The revision a slice with new ``inputs`` or ``commit`` quotes (#4673): made
@@ -2879,6 +2910,7 @@ async def _slice_revision(
         paths=paths,
         config=config,
         fetcher=fetcher,
+        files=files,
     )
     pinned = {str(slot.slot): slot.filament_id for slot in item.colours if slot.filament_id}
     if (resolved.reference.commit, resolved.reference.inputs) == (current.commit, current.inputs):

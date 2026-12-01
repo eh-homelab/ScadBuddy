@@ -113,7 +113,11 @@ export const paramValue =z.union([z.boolean(), z.number(), z.string()])
 export const params = z
   .object({})
   .catchall(paramValue)
-  .describe('Customizer values by parameter name; omitted parameters keep their defaults')
+  .describe(
+    'Customizer values by parameter name; omitted parameters keep their defaults. A `// file` parameter ' +
+      'takes "" (none), a sample file, an asset id from upload_asset, or the `id` of a stored file that ' +
+      'entity_attachment_list lists (`source` `store`), which the backend copies to an asset',
+  )
 
 /** A multipart body with one `file` part, for the backend's upload routes. */
 export function fileForm(bytes: Uint8Array<ArrayBuffer>, filename: string, type: string): FormData {

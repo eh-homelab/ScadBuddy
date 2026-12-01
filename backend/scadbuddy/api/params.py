@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING
 
 from fastapi import status
 
@@ -24,6 +25,9 @@ from scadbuddy.render.runner import (
     cached_schema,
 )
 from scadbuddy.render.schema import CustomizerSchema, ParamValue
+
+if TYPE_CHECKING:
+    from scadbuddy.api.attachment_files import AttachmentFiles
 
 
 async def schema_of(
@@ -216,12 +220,16 @@ async def require_valid_presets(
     assets: AssetStore,
     fetcher: CheckoutFetcher | None = None,
     fonts: FontService | None = None,
-) -> None:
+    files: AttachmentFiles | None = None,
+) -> list[dict[str, ParamValue]]:
     """422 unless every one of ``presets`` would render the template as it is now:
     the values a render takes, a dropdown value among its options, a `file` value
     that names an upload or a sample (#204), and, given ``fonts``, a `font` value whose
     family is installed (#253). Checking a file value marks the upload
     used, so the sweep cannot take it from under the preset being saved (#296).
+    Given ``files``, a `file` value that names an entity attachment is first made an
+    asset id (`api/attachment_files.py`). Returns the presets as they are to be kept:
+    each with those asset ids.
 
     The one check for a preset's values, whether it is saved on its own or defined
     in the template's `model.json` (#326), so the two can never drift apart.
@@ -231,7 +239,14 @@ async def require_valid_presets(
     )
     has_files = any(parameter.type == "file" for parameter in schema.parameters)
     installed = InstalledFamilies(fonts) if fonts is not None else None
-    for params in presets:
+    checked: list[dict[str, ParamValue]] = []
+    for given in presets:
+        params = dict(given)
+        if has_files and files is not None:
+            try:
+                params = await files.resolve(slug, schema, params)
+            except ValueError as error:
+                raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
         require_valid_preset_params(schema, params)
         if installed is not None:
             await require_installed_fonts(schema, params, installed)
@@ -240,3 +255,5 @@ async def require_valid_presets(
                 await asyncio.to_thread(file_assets, schema, params, assets, source.scad.parent)
             except ValueError as error:
                 raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
+        checked.append(params)
+    return checked
