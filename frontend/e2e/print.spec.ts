@@ -193,7 +193,9 @@ test.describe('print dialog', () => {
     expect((await run).postDataJSON()).toMatchObject({ filament_settings: { '1': { cooling_slowdown_logic: '1' } } })
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
 
-    // Opened again, the dialog is in Simple, sends the remembered key and says so.
+    // Opened again, the dialog is in Simple and names the remembered key. The mocks'
+    // slicer is Bambuddy's, which refuses filament settings, so Simple leaves it out
+    // (#9230; `PrintPicker.filamentSettings.test.tsx` sends it on the native slicer).
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await page.getByTestId('print').click()
@@ -201,10 +203,11 @@ test.describe('print dialog', () => {
     await expect(again.getByTestId('filament-slot-1')).toBeVisible()
     await expect(again.getByRole('switch', { name: 'Advanced' })).not.toBeChecked()
     await expect(again.getByTestId('simple-filament-settings')).toContainText('slot 1 cooling_slowdown_logic 1')
+    await expect(again.getByTestId('simple-filament-settings')).toContainText("Bambuddy's slicer takes none")
     await expect(again.getByTestId('filament-settings-toggle')).toHaveCount(0)
     const second = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
     await again.getByRole('button', { name: 'Print', exact: true }).click()
-    expect((await second).postDataJSON()).toMatchObject({ filament_settings: { '1': { cooling_slowdown_logic: '1' } } })
+    expect((await second).postDataJSON()).not.toHaveProperty('filament_settings')
   })
 
   test('sends no filament settings from Simple when none are remembered (#9179)', async ({ page }) => {

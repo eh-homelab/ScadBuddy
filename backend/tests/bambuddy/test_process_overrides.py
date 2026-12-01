@@ -43,7 +43,14 @@ from scadbuddy.bambuddy.supports import (
 )
 from scadbuddy.library.catalogue import meta_from_raw
 from scadbuddy.library.settings_store import ModelPrintChoices
-from scadbuddy.orders.printing import QUOTED_SETUP, setup_differences
+from scadbuddy.orders.printing import (
+    COMPARED_SETUP,
+    QUOTED_SETUP,
+    ItemPrintRequest,
+    sent_keys,
+    sent_setup,
+    setup_differences,
+)
 from scadbuddy.orders.quote import SETUP_FIELDS, SliceQuoteRequest, print_setup
 from scadbuddy.workflows.print_models import PrintRunInput, SourceSpec
 from scadbuddy.workflows.problems import SETTING_REFUSED_PROBLEM, setting_refused
@@ -546,6 +553,43 @@ def test_filament_settings_are_remembered_quoted_and_recorded() -> None:
     assert "filament_settings" in SETUP_FIELDS and "filament_settings" in QUOTED_SETUP
     assert print_setup(quote)["filament_settings"] == {"1": {"nozzle_temperature": "230"}}
     assert PrintRunResult.model_validate(result.model_dump(mode="json")) == result
+
+
+def test_an_item_print_with_other_filament_settings_than_its_quote_differs() -> None:
+    """#9230: a storefront quote records no filament settings (``slice_request``). An item
+    print that sends some is refused; one that sends none, or null, prints the quote's."""
+    setup = {
+        "filament_plan": FilamentPlan(slots=[]).model_dump(),
+        "choices": PrintChoices(nozzles=[NozzleChoice(size="0.4")]).model_dump(),
+    }
+    recorded = print_setup(SliceQuoteRequest.model_validate(setup))
+    assert "filament_settings" in COMPARED_SETUP
+    assert recorded["filament_settings"] is None
+
+    sent = ItemPrintRequest.model_validate(
+        {"filament_settings": {"1": {"nozzle_temperature": 230}}}
+    )
+    asked = sent_setup(sent, sent_keys(sent.model_dump(exclude_unset=True)))
+    assert setup_differences(asked, recorded) == ["filament_settings"]
+
+    for body in ({}, {"filament_settings": None}):
+        none = ItemPrintRequest.model_validate(body)
+        asked = sent_setup(none, sent_keys(none.model_dump(exclude_unset=True)))
+        assert setup_differences(asked, recorded) == []
+
+    # A quote with filament settings takes the same ones, and refuses others.
+    quoted = print_setup(
+        SliceQuoteRequest.model_validate(
+            {**setup, "filament_settings": {"1": {"nozzle_temperature": 230}}}
+        )
+    )
+    asked = sent_setup(sent, sent_keys(sent.model_dump(exclude_unset=True)))
+    assert setup_differences(asked, quoted) == []
+    other = ItemPrintRequest.model_validate(
+        {"filament_settings": {"1": {"nozzle_temperature": 240}}}
+    )
+    asked = sent_setup(other, sent_keys(other.model_dump(exclude_unset=True)))
+    assert setup_differences(asked, quoted) == ["filament_settings"]
 
 
 def test_a_plans_filament_settings_cross_the_history_and_may_be_lists() -> None:

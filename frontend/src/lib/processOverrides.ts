@@ -87,6 +87,19 @@ export function sameFilamentSettings(
   return [...slots].every((slot) => sameOverrides(a?.[slot], b?.[slot]))
 }
 
+/**
+ * #9230 — `value` with only the slots in `slots`: the slice drops the settings of a slot
+ * the output does not print (`plate_filament_settings`). `null` when none is left.
+ */
+export function printedFilamentSettings(
+  value: FilamentSettings | null,
+  slots: readonly { slot_id: number }[] | null | undefined,
+): FilamentSettings | null {
+  const printed = new Set((slots ?? []).map((slot) => String(slot.slot_id)))
+  const kept = Object.entries(value ?? {}).filter(([slot]) => printed.has(slot))
+  return kept.length > 0 ? Object.fromEntries(kept) : null
+}
+
 /** #9179 — what each slot sets, for a line of text: `slot 1 cooling_slowdown_logic 1`, slots joined by `; `. */
 export function filamentSettingsText(value: FilamentSettings): string {
   return Object.entries(value)
