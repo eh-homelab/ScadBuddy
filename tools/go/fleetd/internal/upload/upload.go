@@ -296,8 +296,10 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !f.Live && !u.now().Before(deadline) {
-			break // the rest at the next pass, after the live sessions
+		if !f.Live && u.turnOver(deadline) {
+			// The rest at the next pass, after the live sessions. No ended file is opened
+			// or read for a turn that is over.
+			break
 		}
 		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
 			continue
@@ -350,7 +352,7 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			}
 			// A live file core refused for good is logged, not the pass's error, so Run's
 			// pause does not grow for every other session.
-			if first == nil && (f.Live && !refused(err) || ctx.Err() != nil) {
+			if first == nil && f.Live && !refused(err) {
 				first = err
 			}
 		}
@@ -912,14 +914,19 @@ func (u *Uploader) wait(ctx context.Context, f discover.File, deadline time.Time
 // yield waits until the backfill may write again (see answered). It answers false, at once,
 // when the pass's backfill turn ends first: the rest waits for a next pass.
 func (u *Uploader) yield(ctx context.Context, deadline time.Time) (bool, error) {
-	now := u.now()
-	if !now.Before(deadline) || u.calm.After(deadline) {
+	if u.turnOver(deadline) {
 		return false, nil
 	}
-	if now.Before(u.calm) {
+	if now := u.now(); now.Before(u.calm) {
 		if err := u.sleep(ctx, u.calm.Sub(now)); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// turnOver is whether the pass's backfill turn is over: its deadline passed, or core is slow
+// or overloaded past it (see answered).
+func (u *Uploader) turnOver(deadline time.Time) bool {
+	return !u.now().Before(deadline) || u.calm.After(deadline)
 }
