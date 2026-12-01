@@ -44,8 +44,9 @@ runs as uid 10001 (measured on prod 2026-11-28, pod `scadbuddy-75c5db88f9-2scw8`
 - **D6. Routing by task queue.** A `local` root is reached through a task queue of its own,
   `cache-local.<location>`, named as its workflow ids are (§4.2): a root on one pod's disk by
   the hostname, as `agent-sessions.<hostname>` and `agent-tools.<hostname>` do, and a root
-  that several pods share by its name, which every pod that mounts it polls. No long-lived
-  workflow per pod.
+  that several pods share by its name, which every pod that mounts it polls. Only a step's
+  activities go to that queue: the `CacheFill` workflow's own tasks go to `cache`, which core's
+  worker in the API pod polls (§4.1). No long-lived workflow per pod.
 - **D7. No upstream on a hot path.** A render, a turn or a load reads only a cache tier. Only
   a fill of the top tier calls upstream, once per key (owner, 2026-11-26).
 - **D8. Untrusted pods get no shared storage and no new secret.** The render worker runs
@@ -119,6 +120,12 @@ only in the API pod), `cache-blob` for `blob`, and `cache-local.<location>` for 
   timeout, so a run whose pod has gone fails instead of waiting forever, and its callers
   went with that pod.
 
+The `CacheFill` workflow's own tasks never go to a store's queue. They go to `cache`, which
+core's worker in the API pod polls, so a worker that is alive handles the workflow task after
+an activity's timeout, and the run ends. A run whose workflow tasks went to
+`cache-local.<hostname>` would stay open after its pod had gone, because no worker would be
+left to take that task.
+
 ### 4.2 Ids and joining
 
 The workflow id is `cache-<store>-<location>-<source>-<id>`. `<location>` names the storage
@@ -173,8 +180,8 @@ stream can replace that later without a change to the engine.
 
 | Consumer | Calls | Reads from |
 |---|---|---|
-| API: pin, openscad, preview, `openscad-lsp` | `CacheResolve` at pin; `CacheFill{local}` on its own queue | its pod's `local` |
-| Render worker | `CacheFill{local}` on its own queue, run by a Go sidecar `upstreamcache-local` in its pod that shares its emptyDir | its pod's `local` |
+| API: pin, openscad, preview, `openscad-lsp` | `CacheResolve` at pin; `CacheFill{local}`, its steps on its pod's own queue | its pod's `local` |
+| Render worker | `CacheFill{local}`, its steps on its pod's own queue, run by a Go sidecar `upstreamcache-local` in its pod that shares its emptyDir | its pod's `local` |
 | Agent plugin commit pins | `CacheFill{blob}`; the zip of #7907 becomes the `blob` tier's archive format | `blob`, then its own cache dir |
 | Agent plugin archive and npm pins, fonts | `CacheFill{blob}` with the `http` source | `blob` |
 | URL import, `fetch_asset` | unchanged: one-off fetches of a person's URL, already stored as assets | — |

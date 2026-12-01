@@ -391,7 +391,8 @@ turned on, restart fleetd.
 
 **Continue and the check (#7990, design §6.7).** The sessions that stopped on the limit are
 the ones whose transcript had a rate limit of the dir's current login since the last
-rotation. At the next step after the rotation is recorded, fleetd names them in it
+rotation, each by its registry row's session id (the id core keeps host rows by, and the one
+fleetd reads answers by), even when the transcript's entries carry another id. At the next step after the rotation is recorded, fleetd names them in it
 (`PUT /rotations/{id}`, each `pending`), then asks core to tell them
 (`POST /rotations/{id}/continue {machine_id}`). Core posts its own fixed text from the
 virtual sender `rotator` ("The Claude login on <machine> moved to <credential name>. Continue
@@ -402,11 +403,13 @@ limit is `failed` (its event cools the login and asks for the next rotation, as 
 limit does, and that rotation tells the session again), and no answer in 10 minutes is
 `no-answer`. Each result is written with `PUT /rotations/{id}`, with `verified_at` at the
 first pass. A call core refuses ends the check; one that may succeed is tried at the next
-step. While a continue is tried again (its reply may have been lost after core told the
+step. When core refuses the continue (such as 409 `rotation-too-old`), fleetd writes each
+named session that is still `pending` as `unreachable` before the check ends. While a continue is tried again (its reply may have been lost after core told the
 session), fleetd still reads the named sessions' answers and holds them, and counts each one
 after core's told time once the continue answers. Each rotation's check runs out its own window: a later rotation of the dir starts a check
 of its own and ends none. The checks live in memory: a restart ends it, and the rotation keeps the results core
-last stored. A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
+last stored; core's read shows a session still `pending` as `no-answer` once the rotation is
+over (core's README, the `GET /rotations` read). A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
 never told anything.
 
 **Limits.** At most one lease attempt a minute per config dir. When core answers no lease, or

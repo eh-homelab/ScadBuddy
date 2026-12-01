@@ -139,6 +139,17 @@ func TestAPersonsContinueIsOnceAMinutePerTarget(t *testing.T) {
 	expect(t, l.audits("fleet.continue-person"), 4)
 }
 
+// A continue that told no session does not hold its target: the next one within the minute
+// is not refused.
+func TestAPersonsContinueThatToldNoOneDoesNotHoldTheTarget(t *testing.T) {
+	l := newLogins(t)
+	expect(t, toldIDs(t, l.continueTarget(object("all", true), 200)), map[string]bool{})
+	s := uuid()
+	l.liveOn(s)
+	expect(t, toldIDs(t, l.continueTarget(object("all", true), 200)), map[string]bool{s: true})
+	l.continueTarget(object("all", true), 429)
+}
+
 // The body names exactly one target and nothing else: text, a session list or two targets are
 // 422, and only caller fleet (or the service) reaches the route, never a machine's token.
 func TestAPersonsContinueTakesOnlyATarget(t *testing.T) {

@@ -248,7 +248,8 @@ login, refresh token or email, or a token-shaped value). `POST /api/continue` (s
 takes a JSON body with exactly one target, `{"all": true}`, `{"machine_id"}` or
 `{"session_id"}`, and no other field (422), and no query parameter (400). It never takes
 text: core sends its own fixed text, and allows each target once a minute across every
-replica (429 with `Retry-After` and `retry_at`). An unknown machine or session is a 404. It
+replica (429 with `Retry-After` and `retry_at`); a continue that told no session does not
+count. An unknown machine or session is a 404. It
 answers `{"told": [{session_id, seq}]}`. A machine's own continue after a rotation is
 core's (#7990).
 

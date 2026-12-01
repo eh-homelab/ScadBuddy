@@ -112,7 +112,7 @@ from scadbuddy.library.catalogue import PrintSequence
 from scadbuddy.orders.message_models import MessagingBinding
 from scadbuddy.orders.money import DepositRule, ShippingOption
 from scadbuddy.orders.storefront.slice_profile import StorefrontSliceProfile
-from scadbuddy.render.pg_store import MIGRATION_LOCK, migrate
+from scadbuddy.render.pg_store import MIGRATION_LOCK, migrate, validate_adopt_check
 from scadbuddy.store.index import STAGE_LOCK_POOL_SIZE
 
 if TYPE_CHECKING:
@@ -1315,6 +1315,7 @@ class SettingsStore:
             applied = migrate(conn)
             if applied:
                 logger.info("applied database migrations", extra={"versions": applied})
+            validate_adopt_check(conn)
             if self._kek is None:
                 logger.warning(
                     "SCADBUDDY_SECRET_KEY_FILE is not set: the stored API keys are kept in"
