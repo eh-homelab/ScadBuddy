@@ -263,7 +263,8 @@ holds the values by hand. A named spool's own preset for the model and nozzle co
 marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
 `GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
 fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
-preset. When the person picks a preset other than the suggested one, "Remember for this
+preset. A slot whose spool has an override tag is not `rfid`: ScadBuddy sets that slot from the
+spool's own preset (see the override tag below), so it can show the warning. When the person picks a preset other than the suggested one, "Remember for this
 spool" (on each time) stores it as the spool's own preset for that model and nozzle after the configure answers
 (`frontend/src/components/printers/presetMemory.ts`). The slot's commands are in
 `frontend/src/components/printers/SlotActions.tsx`.

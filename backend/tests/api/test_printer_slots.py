@@ -281,6 +281,53 @@ def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[Pre
     )
 
 
+def test_an_override_tag_slot_shows_a_mismatch(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    # An override binding: ScadBuddy configures the slot from the spool's own preset
+    # (`rfid_slots.reconcile_slots`), so the tag does not set it.
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
+    report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    filament(client).spools.bind_tag(
+        spool, tray_uuid="A" * 32, tag_uid="B" * 16, kind="bambu_mifare", override=True, actor="ann"
+    )
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert (first["rfid"], first["spool_preset_id"], first["preset_mismatch"]) == (
+        False,
+        "GFA00",
+        True,
+    )
+
+
+def test_a_catalogue_error_leaves_the_spool_presets_out(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def broken(slicing: Slicing) -> Catalogue:
+        raise RuntimeError("the own presets could not be read")
+
+    monkeypatch.setattr(slot_routes, "_catalogue", broken)
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFG00")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    with caplog.at_level("WARNING"):
+        answer = client.get(f"/api/v1/printers/{pid}/ams")
+
+    assert answer.status_code == 200, answer.text
+    first = answer.json()["units"][0]["slots"][0]
+    assert (first["spool_id"], first["material"]) == (str(spool), "PLA")
+    assert (first["spool_preset_id"], first["preset_mismatch"]) == (None, False)
+    assert "could not read the catalogue for the AMS view" in caplog.text
+
+
 def test_a_printer_with_no_report_is_offline_with_no_units(
     client: TestClient, scripted: Scripted
 ) -> None:
