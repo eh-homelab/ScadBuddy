@@ -507,6 +507,8 @@ Settings, Remembered choices, lists the row as "Spool picker" for "Every spool p
 value such as "Tiles, scan" or "Not remembered" (`pages/settings/RememberedChoicesPanel.tsx`).
 Its own forget and "Forget all" delete the row. The pickers open in this tab then go back to
 List, with no way, and do not write the old row back. With no row, the switch is on again.
+A forget goes in the pickers' save queue, so "Forget all" stays busy behind a picker save that
+has not ended, and settles when that save ends.
 
 ### The other spool choosers (#8756)
 
