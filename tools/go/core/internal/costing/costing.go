@@ -122,7 +122,7 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 		for _, raw := range q.SpoolIDs {
 			id, ok := crud.PyUUID(raw)
 			if !ok {
-				return nil, fmt.Errorf("query %d: %w: %q", i, ErrBadSpoolID, raw)
+				return nil, fmt.Errorf("query %d: %w: %q", i, ErrBadSpoolID, truncate(raw))
 			}
 			named[i] = append(named[i], id)
 			if !seen[id] {

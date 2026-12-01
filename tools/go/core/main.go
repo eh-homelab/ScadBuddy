@@ -278,6 +278,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	stopWorkers := []func(context.Context){}
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
+		acts.DefaultCostPerKg = env("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG")
 		record := activities.Record(pool, tel.Meter())
 		// The kinds' cached tracking and life_basis come from the code's catalog, which a
 		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is
