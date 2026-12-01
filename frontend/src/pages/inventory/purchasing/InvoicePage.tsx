@@ -189,12 +189,15 @@ export function InvoicePage() {
   }, [])
   // A line whose item is past the list's cut still shows its item's name.
   const lineItemIds = invoice?.lines.map((line) => line.item_id).filter((id): id is string => id !== null).join(',') ?? ''
+  // Each id read once: a failed read is not tried again on every change to `items`.
+  const triedItems = useRef(new Set<string>())
   useEffect(() => {
     if (!itemsCut || lineItemIds === '') return
     let live = true
     const known = new Set(items.map((item) => item.id))
     for (const id of new Set(lineItemIds.split(','))) {
-      if (known.has(id)) continue
+      if (known.has(id) || triedItems.current.has(id)) continue
+      triedItems.current.add(id)
       inventoryApi.item(id).then(
         (item) => live && setItems((rows) => (rows.some((row) => row.id === item.id) ? rows : [...rows, item])),
         () => undefined,

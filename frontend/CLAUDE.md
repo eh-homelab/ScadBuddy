@@ -402,7 +402,7 @@ same way, `vite.config.ts`).
 - `frontend/src/pages/filament/` and `components/filament/` — the Filament section (#6262, spec
   2026-11-14 §10). `/filament` opens Spools; the tabs are Spools, Types, Presets, Tags, Suppliers, Invoices, Locations,
   Catalog, Metrics, Shopping list and Ledger (`pages/filament/tabs.ts`). Suppliers, Invoices and Shopping list link
-  out to the purchasing pages under `/inventory` (`inFilament` is false for them).
+  out to the purchasing pages under `/inventory` (their `path` in `tabs.ts`).
   Presets (#7204, Go core's area `filament-presets`): the Presets tab
   (`pages/filament/PresetsTab.tsx`) lists each preset with its source, version and mirror
   state, and filters by source and by type. A preset's page `/filament/presets/:id`

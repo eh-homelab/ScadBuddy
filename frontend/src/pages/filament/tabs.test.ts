@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import app from '../../App.tsx?raw'
-import { FILAMENT_TABS, inFilament } from './tabs'
+import { FILAMENT_TABS, type FilamentTab } from './tabs'
+
+/** A tab whose page is in the Filament section; the others link out to `/inventory`. */
+const inFilament = (one: FilamentTab) => one.path.startsWith('/filament/')
 
 describe('the Filament tab routes in App.tsx', () => {
   it('are one literal path per available tab, with that tab', () => {
