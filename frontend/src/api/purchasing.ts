@@ -112,7 +112,10 @@ const lineInvoices = new Map<string, { at: number; invoice: Promise<InvoiceDetai
 /** Drops every kept `readLineInvoice` answer: an amend changes the lines' costs. */
 export const forgetLineInvoices = () => lineInvoices.clear()
 
-/** `getLineInvoice`, kept for `LINE_INVOICE_KEPT_MS`, or `null` for no such line (404). */
+/**
+ * `getLineInvoice`, kept for `LINE_INVOICE_KEPT_MS`, or `null` for no such line (404). Only this tab's
+ * `amendInvoice` clears it: an amend in another tab or by the agent shows here once the read expires.
+ */
 export function readLineInvoice(lineId: string): Promise<InvoiceDetail | null> {
   const kept = lineInvoices.get(lineId)
   if (kept && Date.now() - kept.at <= LINE_INVOICE_KEPT_MS) return kept.invoice

@@ -22,17 +22,15 @@ const tabClass = ({ isActive }: { isActive: boolean }) =>
   )
 
 /** What each tab holds, under the heading. */
-const INTRO: Record<TabId, string> = {
+/** Each tab's intro; Suppliers, Invoices and Shopping list link out to `/inventory` and have none. */
+const INTRO: Partial<Record<TabId, string>> = {
   spools: 'Every spool on the shelf and in the printers: its colour, what is left, and where it is.',
   types: 'The products your spools are: material, colour, weights, temperatures and price.',
   presets: 'The slicer presets that types and spools print with, and whether Bambuddy has each.',
   tags: 'The RFID tags read from spools, the spool each is on, and where each has been.',
-  suppliers: 'Where you buy filament and every other item.',
-  invoices: 'Invoices, and the stock each one added.',
   locations: 'The places spools are kept: rooms, shelves, dry boxes and AMS trays.',
   catalog: 'The lists a type or a spool picks from: materials, brands, colours and the rest.',
   metrics: 'What you print with, and how fast it goes.',
-  'shopping-list': 'What to buy next.',
   ledger: 'Every change to every spool: weighings, prints, moves and edits.',
 }
 

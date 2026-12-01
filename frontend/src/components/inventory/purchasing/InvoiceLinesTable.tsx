@@ -98,7 +98,11 @@ function Editable({ rows, computed, errors, pending = false, offers, items, kind
   function leaveSku(at: number) {
     const row = rows[at]!
     const sku = row.sku.trim().toLowerCase()
-    const offer = row.offerId === '' && sku ? offers.find((one) => !one.archived_at && one.sku.toLowerCase() === sku) : undefined
+    // Only an offer of the row's item, or of any item while the row has none; never on a row that proposes an item.
+    const offer =
+      row.offerId === '' && sku && !row.proposedItem
+        ? offers.find((one) => !one.archived_at && one.sku.toLowerCase() === sku && (row.itemId === '' || one.item_id === row.itemId))
+        : undefined
     if (offer) change(at, { offerId: offer.id, ...(row.itemId === '' && !row.proposedItem ? { itemId: offer.item_id } : {}) })
     onCommit()
   }

@@ -44,6 +44,16 @@ export function StockAdoptPicker({ line, rows, max, value, onChange }: { line: n
                 </label>
               )
             })}
+            {/* A ticked id the candidates no longer list (a lines save renumbered them): drawn so it can be unticked. */}
+            {value
+              .filter((id) => !rows.some((row) => idOf(row) === id))
+              .map((id) => (
+                <label key={id} className="flex items-center gap-2 rounded-md px-2 py-1 hover:bg-muted/50">
+                  <Checkbox checked aria-label={`Stock …${short(id)}`} onCheckedChange={() => onChange(value.filter((one) => one !== id))} />
+                  <span>Stock …{short(id)}</span>
+                  <span className="text-muted-foreground">no longer listed</span>
+                </label>
+              ))}
           </div>
           <DialogFooter>
             <Button type="button" onClick={() => setOpen(false)}>
