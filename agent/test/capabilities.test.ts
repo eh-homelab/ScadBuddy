@@ -225,6 +225,20 @@ describe('the capabilities tree', () => {
     expect((await caps.setEnabled(BUILTIN_SOURCES.http, true, ctx)).enabled).toBe(true)
   })
 
+  it("an alias and its tool show the group's access, each keeping its own row (#9006 K3, R-K3-19)", async () => {
+    const send = stand('send_x', 'outward')
+    const alias: Tool = { ...send, name: 'old_send_x', aliasOf: 'send_x' }
+    const mem = memoryAccess([{ source: BUILTIN_SOURCES.scadbuddy, item: 'old_send_x', access: 'off', updated_by: 'browser:browser' }])
+    const caps = new Capabilities([builtInProviders({ access: mem.access, tools: [send, alias] })])
+    const [tree] = (await caps.tree()).filter((s) => s.id === BUILTIN_SOURCES.scadbuddy)
+    // The gates hold the tool off through its alias's row; the tool has no row, so nothing to reset.
+    expect(item(tree!, 'send_x')).toMatchObject({ access: 'off', own_access: 'outward', overridden: false })
+    expect(item(tree!, 'old_send_x')).toMatchObject({ access: 'off', own_access: 'off', overridden: true })
+    // Reset of the alias's row frees both names.
+    const reset = await caps.resetItem(BUILTIN_SOURCES.scadbuddy, 'old_send_x', ctx)
+    expect(item(reset, 'send_x')).toMatchObject({ access: 'outward', own_access: 'outward' })
+  })
+
   it('a browser tool reads off while builtin:browser is switched off, keeping its own access', async () => {
     const { caps, rows } = setup([{ source: BUILTIN_SOURCES.browser, item: 'browser_click', access: 'read', updated_by: 'browser:browser' }])
     const off = await caps.setEnabled(BUILTIN_SOURCES.browser, false, ctx)

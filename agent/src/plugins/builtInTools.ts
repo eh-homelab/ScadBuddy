@@ -135,7 +135,7 @@ export class BuiltInTools {
     return withAliases(registryOverrides(set.tools, rows), rows, set.tools)
   }
 
-  /** Each tool's own stored access, no switch folded in: what `update` patches and the view shows. */
+  /** Each tool's own stored access, no switch or alias folded in: what `update` patches (the view shows `shown`). */
   async stored(set: BuiltInToolSet): Promise<StoredOverrides> {
     return itemOverrides(set.tools, this.#access ? await this.#access.rows(REGISTRY_SOURCES) : [])
   }

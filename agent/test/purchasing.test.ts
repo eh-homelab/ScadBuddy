@@ -209,6 +209,27 @@ describe('purchasing tools', () => {
     expect(seen).toHaveLength(0)
   })
 
+  // Each old field a saved call may still send, and its refusal, for #9011's removal notes.
+  it.each([
+    ['filament_price_list', 'price_list', { type_id: ITEM }, 'type_id'],
+    ['filament_shopping_add', 'shopping_add', { type_id: ITEM }, 'type_id'],
+    ['filament_invoice_upsert', 'invoice_upsert', { invoice_id: INVOICE, fields: {}, update_spool_ids: [] }, 'update_spool_ids'],
+    ['filament_cost_per_kg', 'cost_per_unit', { price: '20', net_weight_g: 1000 }, 'net_weight_g'],
+  ] as const)('%s refuses the old field of %s by name', async (alias, target, args, field) => {
+    const seen = record()
+    await expect(tool(alias).execute(args, ctx())).rejects.toThrow(`${alias} is now \`${target}\`, which does not take \`${field}\`: see its input`)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('answers invoice_candidates with each adoptable spool\'s page', async () => {
+    const SPOOL = 'ab7a0000-0000-4000-8000-00000000900a'
+    server.use(http.get(`${INV}/invoices/${INVOICE}/candidates`, () => HttpResponse.json({ lines: [{ position: 1, items: [], adopt: [{ spool_id: SPOOL, lot_id: null, unit_id: null, item_id: ITEM, costed: true, archived: false, invoice_line_id: null }] }] })))
+    for (const name of ['invoice_candidates', 'filament_invoice_candidates']) {
+      const answer = firstText(await tool(name).execute({ invoice_id: INVOICE }, ctx())) as { lines: { adopt: Record<string, unknown>[] }[] }
+      expect(answer.lines[0]!.adopt[0], name).toMatchObject({ spool_id: SPOOL, spool_ui_path: `/filament/spools/${SPOOL}` })
+    }
+  })
+
   it('never lets the model set the import link (#6267)', async () => {
     const seen = record()
     await expect(tool('invoice_upsert').execute({ invoice_id: INVOICE, fields: { import_run_id: 'x' } }, ctx())).rejects.toThrow('import_run_id')

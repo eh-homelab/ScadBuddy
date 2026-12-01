@@ -651,6 +651,7 @@ const LINKS: Record<string, LinkKind> = {
   invoice_confirm: 'invoice',
   invoice_amend: 'invoice',
   invoice_review: 'invoice',
+  invoice_candidates: 'invoice_candidates',
   shopping_list: 'shopping_item',
   shopping_add: 'shopping_item',
   shopping_update: 'shopping_item',
