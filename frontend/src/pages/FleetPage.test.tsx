@@ -572,3 +572,9 @@ it('says why core refused a check of the logins (#9297)', async () => {
   await user.click(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` }))
   expect(await screen.findByRole('alert')).toHaveTextContent(/fleet_rescan_any_machine/)
 })
+
+it('links each session to its page (#9414)', async () => {
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(within(rows(list)[1]!).getByRole('link', { name: 'c8b24e1d' })).toHaveAttribute('href', '/fleet/sessions/c8b24e1d-2d5f-4b20-a63e-32f21dc29980')
+})
