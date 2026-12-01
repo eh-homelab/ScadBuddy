@@ -19,6 +19,7 @@ from scadbuddy.camera.relay import (
     STANDBY_PATH,
     Leadership,
     Relay,
+    _keep_lease,
     leader_source,
 )
 from scadbuddy.crud.client import CrudClient, CrudUnavailableError
@@ -243,6 +244,8 @@ async def test_a_standby_whose_call_fails_keeps_its_leader() -> None:
     with pytest.raises(CrudUnavailableError):
         await lease.step()
     assert b.ready() and set(mtx.paths) == {STANDBY_PATH}
+    # A standby keeps the tick after a failed call, so its write rate does not rise.
+    assert lease.next_wait(5.0) == 5.0
     await b.aclose()
 
 
@@ -447,3 +450,41 @@ async def test_a_leader_survives_one_renew_that_hangs_to_its_timeout() -> None:
     # Answered again: back to the tick.
     assert lease.next_wait(5.0) == 5.0
     await a.aclose()
+
+
+async def test_a_failed_leader_waits_no_later_than_its_lead_deadline() -> None:
+    # Held at 100 with lead_for 15: a renew that fails at 114.5 has 0.5 s to the deadline,
+    # which is sooner than RENEW_RETRY.
+    api = LeaseApi([source(P1)])
+    mtx = FakeMtx()
+    a = standby_relay(api, mtx)
+    now = [100.0]
+    lease = Leadership(
+        api.client(), a, "relay-a", "10.0.0.1", lead_for=15.0, renew_retry=1.0, clock=lambda: now[0]
+    )
+    await lease.step()
+    now[0] = 114.5
+    api.lease_failures = 1
+    with pytest.raises(CrudUnavailableError):
+        await lease.step()
+    assert a.leading()
+    assert lease.next_wait(5.0) == 0.5
+    await a.aclose()
+
+
+async def test_the_lease_failure_warning_names_the_next_wait(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stop = asyncio.Event()
+
+    class Failing:
+        async def step(self) -> None:
+            stop.set()
+            raise RuntimeError("down")
+
+        def next_wait(self, tick: float) -> float:
+            return 0.5
+
+    with caplog.at_level("WARNING", logger="scadbuddy.camera.relay"):
+        await _keep_lease(Failing(), stop, tick=5.0)  # type: ignore[arg-type]
+    assert "trying again in 0.5 s" in caplog.text

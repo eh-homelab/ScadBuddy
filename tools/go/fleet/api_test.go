@@ -221,6 +221,19 @@ func TestContinueRoute(t *testing.T) {
 		!strings.Contains(string(body), `"retry_at":"2026-11-30T12:00:30Z"`) {
 		t.Errorf("too soon: %d %v %s", res.StatusCode, res.Header, body)
 	}
+
+	// Core's 404 unknown-machine is the fleet server's 404.
+	status, answer = 404, `{"status":404,"detail":"no fleet machine has that id","reason":"unknown-machine"}`
+	res, err = http.Post(srv.URL+"/api/continue", "application/json", strings.NewReader(`{"machine_id":"`+machineID+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != http.StatusNotFound || !strings.Contains(string(body), `"status":404`) ||
+		!strings.Contains(string(body), "no machine or session has that id") {
+		t.Errorf("unknown machine: %d %s", res.StatusCode, body)
+	}
 }
 
 var (

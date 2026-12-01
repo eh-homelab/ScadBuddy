@@ -988,7 +988,16 @@ export const handlers = [
         const was = unitCostMinor(old[at]!, next.currency)
         const now_ = unitCostMinor(line, next.currency)
         for (const one of lineStock(line.id)) changed.push({ id: one.id, kind: one.kind, line_id: line.id, old_unit_cost: was, new_unit_cost: now_ })
-        for (const spool of line.spools) changed.push({ id: spool.spool_id, kind: 'spool', line_id: line.id, old_unit_cost: was, new_unit_cost: now_ })
+        // A spool's change is its cost per kg in major units, as Go's `recostLine` answers it.
+        for (const spool of line.spools) {
+          const label = String(spoolLabelWeight(spool.spool_id) || typeInfo(line.item_id ?? '')?.label_weight_g || 1000)
+          const perKg = (one: Line) => money(divDecimal(mulDecimal(unitCost(one) ?? '0', 1000), label, UNIT))
+          const wasKg = perKg(old[at]!)
+          const nowKg = perKg(line)
+          if (wasKg === nowKg) continue
+          updateInvoicedSpool(spool.spool_id, line.item_id ?? '', nowKg, line.id)
+          changed.push({ id: spool.spool_id, kind: 'spool', line_id: line.id, old_unit_cost: wasKg, new_unit_cost: nowKg })
+        }
         recostLineStock(line.id, now_)
       })
     }

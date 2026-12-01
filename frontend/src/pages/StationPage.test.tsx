@@ -9,6 +9,7 @@ import { addTask, setTask } from '../mocks/features/tasks'
 import { upsertLocation } from '../api/filament'
 import { installCamera } from '../test/cameraStub'
 import { installNdefStub } from '../test/ndefStub'
+import { markPhotosMissing } from '../lib/devicesMissing'
 import { renderPage } from '../test/utils'
 import { StationPage } from './StationPage'
 
@@ -252,6 +253,8 @@ describe('the station page', () => {
 
   it('keeps the scan field, and its focus, when the Scan button goes (#9030)', async () => {
     seed()
+    // #9041: the button goes only once the server reads no photos either.
+    markPhotosMissing()
     // The devices check is held while the person goes back to the scan field.
     let release = () => {}
     let held = false
@@ -272,6 +275,7 @@ describe('the station page', () => {
     await waitFor(() => expect(within(scan.closest('form')!).queryByRole('button', { name: 'Scan' })).toBeNull())
     expect(screen.getByRole('textbox', { name: 'Scan a code' })).toBe(scan)
     expect(scan).toHaveFocus()
+    expect(screen.getByText('This device reads no codes or tags, and this server pairs no phones and reads no photos. Type the code.')).toBeInTheDocument()
   })
 
   it('never offers a scan to an entity field', async () => {

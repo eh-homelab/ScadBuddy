@@ -1,13 +1,14 @@
-import { XIcon } from 'lucide-react'
+import { ImageUpIcon, XIcon } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ApiError } from '../../api/client'
 import type { NdefRecord, Spool, TagReadResult } from '../../api/filament'
-import type { CodeScan } from '../../api/scan'
+import { decodeScan, storeScanImage, type CodeScan } from '../../api/scan'
 import { parseRead } from '../../lib/scanRead'
-import { devicesMissing, markDevicesMissing } from '../../lib/devicesMissing'
+import { devicesMissing, markDevicesMissing, markPhotosMissing, photosMissing } from '../../lib/devicesMissing'
 import { isEmbedded } from '../../lib/embed'
 import { nfcSupport, type Reading } from '../../lib/webNfc'
 import { ScanButton } from '../flows/widgets/ScanButton'
-import { detectorClass } from './identify/camera'
+import { detectorClass, jpegOf } from './identify/camera'
 import { PhoneRow } from './identify/PhoneRow'
 import { reasonOf } from './identify/reason'
 import { bambuSide, postTap } from './identify/tapRead'
@@ -16,6 +17,11 @@ import { usable } from './identify/usable'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
+/** #9041 — where the button hides: nothing on the device, the server or a phone can read a code. */
+const NOTHING_READS = 'This device reads no codes or tags, and this server pairs no phones and reads no photos. Type the code.'
+
+/** The code a scan names: the first that names a thing, else the first ScadBuddy code, else the first code's text. */
+const codeOf = (scan: CodeScan) => scan.codes.find((one) => one.resolved)?.resolved?.code ?? scan.codes.find((one) => parseRead(one.text) !== null)?.text ?? scan.codes[0]?.text
 
 /**
  * #9030 — a search or code box (`children`) with the shared Scan button (`ScanButton`). A read
@@ -27,6 +33,12 @@ import { cn } from '@/lib/utils'
  * them): its tag read takes the tag path, and its label scan the path of a read. The newest
  * read wins. A read's answer is dropped once the box left the page, or once `generation` (the
  * box's own count of keystrokes) changed after the read began: what the person typed wins.
+ *
+ * #9041 — "Attach a photo" goes last, on every device: the photo is kept (`POST /scan/images`)
+ * and decoded on the server (`POST /scan/codes`), as `CodeWay`'s photo is, and its code takes
+ * the path of a read, under the same newest-read rules. A 404 on the photo route takes it out.
+ * The button hides only when the device reads nothing itself, core pairs no phones and reads no
+ * photos; then a line says why, also on a box that starts so.
  */
 export function SpoolScanButton({
   onRead,
@@ -63,12 +75,14 @@ export function SpoolScanButton({
   }, [])
   /**
    * Whether core serves the devices routes, as `PhoneRow` learns it when the scanner opens (not
-   * on every box's mount). A 404 takes the phone's ways out; then the button shows only where the
-   * browser reads codes or tags itself (`ScanButton` offers no photo).
+   * on every box's mount). A 404 takes the phone's ways out.
    */
   const [phones, setPhones] = useState(!devicesMissing())
+  /** Whether core serves the photo route, as the first photo learns it. A 404 takes "Attach a photo" out. */
+  const [photos, setPhotos] = useState(!photosMissing())
   /** Whether the browser reads codes or tags itself, as `ScanButton` decides it. */
   const [readsItself] = useState(() => (!isEmbedded() && detectorClass() !== null) || nfcSupport() === 'ok')
+  const nothingReads = !readsItself && !phones && !photos
 
   function newRead(): number {
     setUnknown(null)
@@ -109,7 +123,7 @@ export function SpoolScanButton({
   /** The phone's label scan: the first code that names a thing, or the first code's text. */
   function phoneCodes(scan: CodeScan, mine: number) {
     if (!live(mine)) return
-    const code = scan.codes.find((one) => one.resolved)?.resolved?.code ?? scan.codes.find((one) => parseRead(one.text) !== null)?.text ?? scan.codes[0]?.text
+    const code = codeOf(scan)
     if (code === undefined) return setSaid(scan.error ? 'The phone could not read the label. Scan it again, closer.' : 'The phone found no code on the label. Scan it again, or type the code.')
     onRead(code)
   }
@@ -135,11 +149,37 @@ export function SpoolScanButton({
       onMissing={() => {
         markDevicesMissing()
         setPhones(false)
-        // With no reader of its own, the button goes: say why once.
-        if (!readsItself) setSaid('This device reads no codes or tags, and this server pairs no phones. Type the code.')
       }}
     />
   )
+
+  /** A photo of the label, read on the server: its code goes the way of a read, and the scanner closes. */
+  async function readPhoto(file: File, close: () => void) {
+    const mine = newRead()
+    let scan: CodeScan
+    try {
+      const stored = await storeScanImage(await jpegOf(file))
+      scan = await decodeScan({ key: stored.key, source: 'file', location: null })
+    } catch (cause) {
+      // The core area is off: no photo route on this server.
+      if (cause instanceof ApiError && cause.status === 404) {
+        markPhotosMissing()
+        if (!mounted.current) return
+        setPhotos(false)
+        // Where that was the last way to read, the line under the box says why instead.
+        if (live(mine) && (readsItself || !devicesMissing())) setSaid('This server reads no photos. Type the code from the label.')
+      } else if (live(mine)) setSaid(cause instanceof ApiError ? `The photo did not go through: ${cause.detail}.` : reasonOf(cause, 'The photo did not go through. Try again.'))
+      return
+    }
+    if (!live(mine)) return
+    const code = codeOf(scan)
+    if (code === undefined) return setSaid(scan.error ? 'The photo could not be read. Take it again, closer to the label.' : 'No label or barcode was found in the photo. Take it again, or type the code.')
+    close()
+    onRead(code)
+  }
+
+  /** "Attach a photo", last in the scanner. A 404 on the photo route takes it out. */
+  const photoWay = (close: () => void) => <PhotoWay onPhoto={(file) => readPhoto(file, close)} />
 
   return (
     <div
@@ -158,9 +198,11 @@ export function SpoolScanButton({
         }}
         onTag={(reading) => void tagRead(reading)}
         lead={phones ? phoneWays : undefined}
+        photo={photos ? photoWay : undefined}
       >
         {children}
       </ScanButton>
+      {nothingReads && <p className="text-[13px] text-muted-foreground">{NOTHING_READS}</p>}
       {said && (
         <p role="alert" className="text-[13px] text-warn">
           {said}
@@ -195,6 +237,43 @@ export function SpoolScanButton({
           />
         </div>
       )}
+    </div>
+  )
+}
+
+/** The photo's button and its file input, with no `capture`: a desktop attaches a file, a phone may take one. */
+function PhotoWay({ onPhoto }: { onPhoto: (file: File) => Promise<void> }) {
+  const [busy, setBusy] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  return (
+    <div>
+      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => input.current?.click()}>
+        <ImageUpIcon /> {busy ? 'Reading the photo…' : 'Attach a photo'}
+      </Button>
+      <input
+        ref={input}
+        type="file"
+        accept="image/*"
+        aria-label="Photo of the label"
+        className="sr-only"
+        tabIndex={-1}
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = ''
+          if (!file) return
+          setBusy(true)
+          void onPhoto(file).finally(() => {
+            if (mounted.current) setBusy(false)
+          })
+        }}
+      />
     </div>
   )
 }

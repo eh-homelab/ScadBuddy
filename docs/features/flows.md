@@ -137,8 +137,11 @@ the answer by itself (#8787).
 have a Scan button. It offers what the device has. The camera reads QR codes on the device
 with the browser's `BarcodeDetector`; iOS Safari has none, and the frame inside Bambuddy
 gets no camera, so there the scanner says that the camera cannot read codes. NFC reads a tag
-through Web NFC, which the ScadBuddy app's web view gives the page too. The button shows only
-when the device has one of the two. A scanner that types the code and presses Enter (a
+through Web NFC, which the ScadBuddy app's web view gives the page too. On a task's fields the
+button shows only when the device has one of the two. The station's scan box uses the shared
+spool scan button (`SpoolScanButton.tsx`, #9030), which also offers the paired phone and a
+photo of the label (#9041, see [spools and filament](spools-and-filament.md)), so it shows on
+every device until core serves none of them. A scanner that types the code and presses Enter (a
 keyboard wedge) works in the field as before. An `entity` field of kind `library_file` keeps
 its picker only.
 

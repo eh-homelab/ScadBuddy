@@ -788,7 +788,12 @@ func (r *Rotator) event(d *dir, sessionID string, ev claudecreds.Event) {
 	}
 	if ev.Kind == claudecreds.KindRateLimit && d.st.Lease != nil && id == d.st.Lease.CredentialID {
 		d.wantRotate = true
-		if session != "" {
+		// The check names and watches a session by its registry row's id, which core keeps
+		// host rows by and readTails reads answers by; the entry's own id only when the row's is
+		// not a UUID.
+		if uuidPattern.MatchString(sessionID) {
+			d.limited[sessionID] = true
+		} else if session != "" {
 			d.limited[session] = true
 		}
 		if until.After(d.coolUntil) {

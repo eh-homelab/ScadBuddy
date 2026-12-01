@@ -26,7 +26,7 @@ import { Card } from '@/components/ui/card'
 import { LoadingLines } from '../../components/settings/form'
 import { Spinner } from '../../components/ui/spinner'
 import { libraryFileOfScope } from '../../lib/printSource'
-import { forgetSpoolPickerChoice } from '../../lib/spoolPickerChoice'
+import { forgetSpoolPickerChoice, PICKER_STYLE_LABELS } from '../../lib/spoolPickerChoice'
 import { useAsync } from '../../lib/useAsync'
 
 type Row = {
@@ -233,7 +233,7 @@ export function RememberedChoicesPanel({
     // #8704: the shared spool picker's style and way, kept in the settings row.
     const picker = remembered.spool_picker
     if (picker) {
-      const style = picker.style[0]!.toUpperCase() + picker.style.slice(1)
+      const style = PICKER_STYLE_LABELS[picker.style] ?? picker.style
       rows.push({
         key: 'spool-picker',
         kind: 'Spool picker',
@@ -275,9 +275,8 @@ export function RememberedChoicesPanel({
     setBusy(key)
     setError(null)
     try {
-      await action()
-      // #8704: the pickers on this page go back to their defaults, and write nothing back.
-      if (key === 'spool-picker' || key === 'all') forgetSpoolPickerChoice()
+      // #8704: the delete goes in the pickers' queue, after their saves, and the pickers then go back to their defaults.
+      await (key === 'spool-picker' || key === 'all' ? forgetSpoolPickerChoice(action) : action())
       state.refresh()
     } catch (cause) {
       setError(cause instanceof ApiError ? cause.detail : 'Could not forget that choice.')

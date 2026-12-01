@@ -13,6 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { addDecimals } from '../../../lib/decimal'
 import { filamentLinks } from '../../../lib/filamentLinks'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
+import { inventoryApi } from '../api'
 
 const DEFAULT_RANGE: MetricsRange = '365d'
 const message = (cause: unknown) => (cause instanceof ApiError ? cause.detail : 'The prices and spend could not be loaded. Try again.')
@@ -47,6 +48,8 @@ export function PurchasingMetrics() {
   const range: MetricsRange = RANGES.includes(raw as MetricsRange) ? (raw as MetricsRange) : DEFAULT_RANGE
   const [data, setData] = useState<Metrics | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Kind ids to names, archived kinds included; a failed read shows the ids.
+  const [kindNames, setKindNames] = useState<ReadonlyMap<string, string>>(new Map())
   const dates = metricsRange({ range, bucket: 'month', dimension: 'material' })
 
   useEffect(() => {
@@ -65,6 +68,17 @@ export function PurchasingMetrics() {
     }
   }, [range])
 
+  useEffect(() => {
+    let live = true
+    inventoryApi.kinds(true).then(
+      (kinds) => live && setKindNames(new Map(kinds.map((kind) => [kind.id, kind.name]))),
+      () => undefined,
+    )
+    return () => {
+      live = false
+    }
+  }, [])
+
   const spend = useMemo(() => [...(data?.spend ?? [])].sort((a, b) => b.month.localeCompare(a.month) || a.supplier_name.localeCompare(b.supplier_name) || a.currency.localeCompare(b.currency)), [data])
   const totals = useMemo(() => {
     const sums = new Map<string, string>()
@@ -74,13 +88,13 @@ export function PurchasingMetrics() {
   const byKind = useMemo(() => {
     const sums = new Map<string, { kind: string; currency: string; total: string; lines: number }>()
     for (const row of data?.spend_by_kind ?? []) {
-      const kind = row.kind_id ?? 'No item'
+      const kind = row.kind_id == null ? 'No item' : (kindNames.get(row.kind_id) ?? row.kind_id)
       const key = `${kind}|${row.currency}`
       const had = sums.get(key)
       sums.set(key, had ? { ...had, total: addDecimals(had.total, row.total), lines: had.lines + row.lines } : { kind, currency: row.currency, total: row.total, lines: row.lines })
     }
     return [...sums.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.currency.localeCompare(b.currency))
-  }, [data])
+  }, [data, kindNames])
   const until = Date.parse(`${dates.until}T00:00:00Z`)
   const span = `${dayText(dates.since)} to ${dayText(dates.until)}`
   const loading = !data && !error && <p className="text-[13px] text-muted-foreground">Loading…</p>

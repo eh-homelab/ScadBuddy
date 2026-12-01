@@ -147,3 +147,30 @@ func TestOnlyTheFleetCallerReadsRotations(t *testing.T) {
 	none := l.do("GET", rotationsPath, "", func(r *http.Request) { r.Header.Del("Authorization") })
 	expect(t, none.status, 401)
 }
+
+// A session still pending once no continue can tell it and no check still waits (fleetd lost
+// its check, as on a restart) reads as no-answer; a newer rotation's pending session stays.
+func TestAStalePendingSessionReadsAsNoAnswer(t *testing.T) {
+	l := newLogins(t)
+	old := l.rotate(homeDir, "", "", "2026-11-28T12:00:00Z")
+	fresh := l.rotate("/home/elan/.claude-b", "", "", "2026-11-28T13:00:00Z")
+	stale, waiting, passed := uuid(), uuid(), uuid()
+	l.rotator("PUT", "/rotations/"+old, object("sessions", []any{
+		map[string]any{"session_id": stale, "result": "pending", "at": "2026-11-28T12:00:05Z"},
+		map[string]any{"session_id": passed, "result": "passed", "at": "2026-11-28T12:00:05Z"}}), 200)
+	l.named(fresh, waiting)
+	l.sql(`UPDATE fleet_rotations SET created_at = now() - interval '2 hours' WHERE id = $1`, old)
+
+	got := l.do("GET", rotationsPath, "", bearer(l.credential("fleet", "crud.fleet")))
+	if got.status != 200 {
+		t.Fatalf("GET rotations: %d %s", got.status, got.raw)
+	}
+	results := map[string]any{}
+	for _, r := range got.body["rotations"].([]any) {
+		for _, s := range r.(map[string]any)["sessions"].([]any) {
+			e := s.(map[string]any)
+			results[e["session_id"].(string)] = e["result"]
+		}
+	}
+	expect(t, results, map[string]any{stale: "no-answer", passed: "passed", waiting: "pending"})
+}

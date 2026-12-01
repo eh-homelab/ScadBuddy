@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from 'react'
+import { newRequestId } from '../../../api/client'
 import type { Spool } from '../../../api/filament'
 import { amendInvoice, type CostChange, type InvoiceDetail, type InvoiceAmended } from '../../../api/purchasing'
 import { Button } from '@/components/ui/button'
@@ -19,12 +20,18 @@ import { message } from './priceFormat'
 const minorText = (minor: string | null | undefined, exponent: number, money: (amount: string) => string) =>
   minor == null ? 'unknown' : money(divDecimal(minor, String(10 ** exponent), exponent + 2))
 
+/** A spool's cost per kg, in major units (Go's `CostChange` for a spool). */
+const kgText = (perKg: string | null | undefined, money: (amount: string) => string) => (perKg == null ? 'unknown' : `${money(perKg)}/kg`)
+
 function ChangedRow({ change, exponent, money }: { change: CostChange; exponent: number; money: (amount: string) => string }) {
   const to = change.kind === 'spool' ? filamentLinks.spool(change.id) : change.kind === 'lot' ? inventoryPaths.lot(change.id) : inventoryPaths.unit(change.id)
   const name = change.kind === 'spool' ? 'Spool' : change.kind === 'lot' ? 'Lot' : 'Unit'
   return (
     <li>
-      <EntityLink to={to}>{name}</EntityLink>: {minorText(change.old_unit_cost, exponent, money)} to {minorText(change.new_unit_cost, exponent, money)} each
+      <EntityLink to={to}>{name}</EntityLink>:{' '}
+      {change.kind === 'spool'
+        ? `${kgText(change.old_unit_cost, money)} to ${kgText(change.new_unit_cost, money)}`
+        : `${minorText(change.old_unit_cost, exponent, money)} to ${minorText(change.new_unit_cost, exponent, money)} each`}
     </li>
   )
 }
@@ -66,6 +73,8 @@ export function AmendDialog({
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<InvoiceAmended | null>(null)
   const [recost, setRecost] = useState<'idle' | 'running' | 'done' | string>('idle')
+  // The last attempt's body and key: "Try again" with the same body sends the same key.
+  const attempt = useRef<{ body: string; key: string } | null>(null)
   // The lots already re-costed: a retry after a failure goes on from the lot that failed.
   const recosted = useRef(new Set<string>())
 
@@ -78,7 +87,10 @@ export function AmendDialog({
     setBusy(true)
     setError(null)
     try {
-      const amended = await amendInvoice(invoice.id, { subtotal: money.subtotal!, tax: money.tax!, shipping: money.shipping!, total: money.total!, lines: bodyOfLines(rows), respread })
+      const body = { subtotal: money.subtotal!, tax: money.tax!, shipping: money.shipping!, total: money.total!, lines: bodyOfLines(rows), respread }
+      const text = JSON.stringify(body)
+      if (attempt.current?.body !== text) attempt.current = { body: text, key: newRequestId() }
+      const amended = await amendInvoice(invoice.id, body, attempt.current.key)
       setResult(amended)
       onAmended(amended)
     } catch (cause) {

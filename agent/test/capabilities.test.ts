@@ -126,6 +126,7 @@ describe('the capabilities tree', () => {
       'skill:authoring',
       'skill:customize',
       'skill:filament',
+      'skill:makerworld',
       'skill:print',
       'skill:purchasing',
       'subagent:model-author',

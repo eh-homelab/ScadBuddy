@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any, NamedTuple, Protocol
 
-from psycopg import Connection, sql
+from psycopg import Connection, errors, sql
 from psycopg.rows import tuple_row
 
 from scadbuddy.core.events import Event
@@ -108,6 +108,54 @@ def migrate(conn: Connection[Any], migrations: tuple[Migration, ...] = MIGRATION
             )
             applied.append(migration.id)
     return applied
+
+
+#: The lines that break the CHECK ``invoice_lines_adopt_ids`` (#9175): each adopts more
+#: stock rows than it received.
+OVER_ADOPTED_LINES = (
+    "SELECT id::text, invoice_id::text FROM invoice_lines"
+    " WHERE cardinality(adopt_ids) > coalesce(received_units, quantity * pack_size)"
+    " ORDER BY invoice_id, position"
+)
+
+
+def validate_adopt_check(conn: Connection[Any]) -> bool | None:
+    """Validate the CHECK ``invoice_lines_adopt_ids`` while it is NOT VALID (#9182).
+
+    The API calls it at each start, after `migrate`, so the CHECK covers the whole table
+    once the over-adopted lines are fixed. While a line still breaks it, the CHECK stays
+    NOT VALID and each such line is logged with its invoice. A lock it cannot take within
+    ``lock_timeout`` leaves the CHECK to the next start. Returns ``None`` when the CHECK
+    was already valid or is missing, ``True`` when this call validated it, else ``False``.
+    """
+    with conn.transaction():
+        pending = (
+            conn.cursor(row_factory=tuple_row)
+            .execute(
+                "SELECT 1 FROM pg_constraint WHERE conrelid = to_regclass('invoice_lines')"
+                " AND conname = 'invoice_lines_adopt_ids' AND NOT convalidated"
+            )
+            .fetchone()
+        )
+    if pending is None:
+        return None
+    try:
+        with conn.transaction():
+            conn.execute("SET LOCAL lock_timeout = '5s'")
+            conn.execute("ALTER TABLE invoice_lines VALIDATE CONSTRAINT invoice_lines_adopt_ids")
+    except errors.LockNotAvailable:
+        logger.warning("invoice_lines_adopt_ids: the table is busy; the next start validates it")
+        return False
+    except errors.CheckViolation:
+        lines = conn.cursor(row_factory=tuple_row).execute(OVER_ADOPTED_LINES).fetchall()
+        for line_id, invoice_id in lines:
+            logger.warning(
+                "invoice_lines_adopt_ids: a line adopts more stock rows than it received",
+                extra={"line_id": line_id, "invoice_id": invoice_id},
+            )
+        return False
+    logger.info("invoice_lines_adopt_ids: validated")
+    return True
 
 
 def _ensure_ledger(conn: Connection[Any]) -> None:

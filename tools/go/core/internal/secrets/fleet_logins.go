@@ -1185,8 +1185,13 @@ func scanRotation(row pgx.Row) (rotation, error) {
 	return o, err
 }
 
+// rotatedAtSkew is how far past core's clock a rotation's rotated_at may be: a machine's clock
+// may run a little ahead, but a later time would stretch the continue's hour (continue.go).
+const rotatedAtSkew = 5 * time.Minute
+
 // createRotation records a rotation of one of the machine's config dirs: from one login to
-// another, why, and when.
+// another, why, and when. A rotated_at more than rotatedAtSkew after now is 422
+// rotated-at-in-future.
 func (s *Store) createRotation(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "machine_id", "config_dir", "from_credential_id", "to_credential_id",
 		"reason", "rotated_at")
@@ -1201,6 +1206,10 @@ func (s *Store) createRotation(r *http.Request, _ crud.Params) (any, error) {
 	at := b.OptTime("rotated_at")
 	if err := b.Err(); err != nil {
 		return nil, err
+	}
+	if at != nil && at.After(time.Now().Add(rotatedAtSkew)) {
+		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
+			"rotated_at is in the future: send the time the rotation happened", "rotated-at-in-future")
 	}
 	ctx := r.Context()
 	var out rotation
@@ -1423,6 +1432,7 @@ func (s *Store) rotations(r *http.Request, _ crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	now := time.Now()
 	list, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rotationView, error) {
 		var (
 			o                  rotationView
@@ -1436,6 +1446,9 @@ func (s *Store) rotations(r *http.Request, _ crud.Params) (any, error) {
 			&o.RotatedAt, &sessions, &verified, &o.CreatedAt, &o.UpdatedAt, &o.Machine.Hostname,
 			&fID, &fName, &fKind, &fLast4, &tID, &tName, &tKind, &tLast4)
 		o.Sessions, o.VerifiedAt, o.Machine.ID = sessions, crud.TimeOf(verified), o.MachineID
+		if err == nil {
+			o.Sessions, err = fleet.CloseStale(sessions, time.Time(o.CreatedAt), now)
+		}
 		o.FromCredential = nameOf(fID, fName, fKind, fLast4)
 		o.ToCredential = nameOf(tID, tName, tKind, tLast4)
 		return o, err
@@ -1605,7 +1618,8 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 		if found && present && disabled {
 			// A person disabled the row: it takes no new secret until a person enables it.
 			return httpx.WithReason(http.StatusConflict,
-				"the machine's captured login of that account is disabled: a person must enable it first",
+				"the machine's captured login of that account is disabled: a person must enable it first, "+
+					"or delete it in Settings so that the next capture makes a new one",
 				"login-disabled")
 		}
 		if found && present {

@@ -31,8 +31,9 @@ const (
 	watching
 )
 
-// check is one rotation's check. It lives in memory only: a restart ends it, and its
-// sessions keep the results core last stored.
+// check is one rotation's check. It lives in memory only: a restart ends it, its sessions keep
+// the results core last stored, and core's read shows one still pending as no-answer once the
+// rotation is over.
 type check struct {
 	id       string
 	phase    checkPhase
@@ -159,6 +160,28 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 	d.checks = kept
 }
 
+// endRefused ends a check whose continue core refused (such as 409 rotation-too-old): core
+// named its sessions pending and tells none of them, so each still pending is written
+// unreachable, once. A write that fails is logged; core's read shows a pending session as
+// no-answer once its rotation is over.
+func (r *Rotator) endRefused(ctx context.Context, d *dir, c *check) {
+	now := r.now()
+	for _, s := range c.sessions {
+		if s.Result == "pending" {
+			c.set(s.SessionID, "unreachable", now)
+		}
+	}
+	if !c.dirty {
+		return
+	}
+	if err := r.o.Core.PutRotation(ctx, c.id, c.sessions, c.verified); err != nil {
+		slog.Warn("fleetd: writing a refused rotation's sessions unreachable failed", "config_dir", d.path,
+			"rotation", c.id, "err", err)
+		return
+	}
+	c.dirty = false
+}
+
 // driveOne moves one check on and tells whether it still runs.
 func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool) {
 	running = true
@@ -172,6 +195,9 @@ func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool)
 		} else {
 			slog.Warn("fleetd: "+what+" failed; core refused it, so the check ends", "rotation", c.id, "err", err)
 			running = false
+			if c.phase == telling {
+				r.endRefused(ctx, d, c)
+			}
 		}
 		return true
 	}

@@ -169,6 +169,27 @@ func TestAnOldRotationIsNotContinued(t *testing.T) {
 	}
 }
 
+// A machine cannot keep a rotation open past the hour with a rotated_at in the future: core
+// refuses one past a small skew, and one inside the skew is bounded by core's created_at.
+func TestAFutureRotatedAtDoesNotStretchTheHour(t *testing.T) {
+	l := newLogins(t)
+	body := mustJSON(map[string]any{"machine_id": machineID, "config_dir": homeDir, "reason": "rate_limit",
+		"rotated_at": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)})
+	expect(t, l.rotator("POST", "/rotations", body, 422).body["reason"], "rotated-at-in-future")
+
+	id := l.rotate(homeDir, "", "", time.Now().Add(2*time.Minute).UTC().Format(time.RFC3339))
+	s := uuid()
+	l.liveOn(s)
+	l.named(id, s)
+	l.sql(`UPDATE fleet_rotations SET created_at = now() - interval '61 minutes', rotated_at = now() + interval '1 day'
+		WHERE id = $1`, id)
+	got := l.rotator("POST", continuePath(id), object("machine_id", machineID), 409)
+	expect(t, got.body["reason"], "rotation-too-old")
+	if msgs, _ := l.inboxOf(s); len(msgs) != 0 {
+		t.Fatalf("told: %v", msgs)
+	}
+}
+
 // inboxOf is a session's inbox as fleet chat reads it, with the fleet caller.
 func (l *logins) inboxOf(session string) ([]map[string]any, bool) {
 	l.t.Helper()
