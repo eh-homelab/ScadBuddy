@@ -357,7 +357,7 @@ it("folds the printer's sensors under its units: both nozzles, the bed, the cham
   expect(within(rightRow).getByText('Loading AMS-A slot 2')).toBeInTheDocument()
   const leftRow = rows('Left')
   expect(within(leftRow).queryByText('Active')).toBeNull()
-  expect(within(leftRow).getByText('Nothing loaded')).toBeInTheDocument()
+  expect(within(leftRow).queryByText(/^Loaded from/)).toBeNull()
   expect(within(leftRow).getByText('Last loaded from AMS-D slot 3')).toBeInTheDocument()
   expect(rows('Bed')).toHaveTextContent('40 °C, heating to 55 °C')
   expect(rows('Chamber')).toHaveTextContent('32 °C')

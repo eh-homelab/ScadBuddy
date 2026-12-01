@@ -110,7 +110,7 @@ function NozzleRows({ nozzle, twoNozzles }: { nozzle: NozzleView; twoNozzles: bo
         {nozzle.active && <span className="font-medium">Active</span>}
         {temp && <span>{temp}</span>}
         {kind && <span>{kind}</span>}
-        <span>{nozzle.slot_now ? `Loaded from ${nozzle.slot_now}` : 'Nothing loaded'}</span>
+        {nozzle.slot_now && <span>Loaded from {nozzle.slot_now}</span>}
         {nozzle.slot_previous && <span>Last loaded from {nozzle.slot_previous}</span>}
         {nozzle.slot_target && <span>Loading {nozzle.slot_target}</span>}
         {nozzle.state_code != null && (
