@@ -765,6 +765,7 @@ it('fills Advanced again when the user picks another preset for the spool after 
   const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
   const start = Number((high as HTMLInputElement).value)
   expect(start).toBeGreaterThan(0)
+  expect(start).not.toBe(235)
   await user.clear(high)
   await user.type(high, '235')
 
@@ -862,6 +863,7 @@ it('fills Advanced again from the suggested row when the user picks it after ano
   const high = within(other).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
   const start = Number((high as HTMLInputElement).value)
   expect(start).toBeGreaterThan(0)
+  expect(start).not.toBe(235)
   await user.clear(high)
   await user.type(high, '235')
 

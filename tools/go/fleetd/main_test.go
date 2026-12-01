@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -458,9 +459,10 @@ func (h *logRecorder) has(msg string) bool {
 // it did: the rotator sends no capture at the due steps after the start read ends.
 func TestStartRotatorKeepsARescansCaptureWhenTheStartReadEndsLate(t *testing.T) {
 	logs := &logRecorder{}
-	prev := slog.Default()
+	// slog.SetDefault also sends the log package's output to logs; the cleanup puts both back.
+	prev, out, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(logs))
-	t.Cleanup(func() { slog.SetDefault(prev) })
+	t.Cleanup(func() { slog.SetDefault(prev); log.SetOutput(out); log.SetFlags(flags) })
 
 	var reads atomic.Int32
 	startAsked := make(chan struct{})
