@@ -22,7 +22,10 @@ vi.mock('./realtime', () => ({
   }),
 }))
 
-const { FALLBACK_MS, SIGNAL_DEBOUNCE_MS, UNAVAILABLE_POLL_MS, useFollowedRead } = await import('./followedRead')
+const notifications = { state: 'default' as NotificationPermission }
+vi.mock('../agent/attentionNotifications', () => ({ attentionNotificationsState: () => notifications.state }))
+
+const { CONFIRM_WAIT_MS, FALLBACK_MS, SIGNAL_DEBOUNCE_MS, UNAVAILABLE_POLL_MS, useFollowedRead } = await import('./followedRead')
 
 function signal(topic: string) {
   for (const listener of listeners.get(topic) ?? []) listener({ id: '1', kind: 'k', topics: [topic], data: {} })
@@ -40,6 +43,7 @@ describe('useFollowedRead (#9258)', () => {
     listeners.clear()
     fake.status = 'live'
     fake.willResync = false
+    notifications.state = 'default'
     visibility = 'visible'
     vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
   })
@@ -82,6 +86,29 @@ describe('useFollowedRead (#9258)', () => {
     // Shown again with nothing heard, and the last read fresh: no read.
     setVisibility('hidden')
     setVisibility('visible')
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
+  it("reads after a while when the subscription's confirmation never comes", async () => {
+    fake.willResync = true
+    const read = vi.fn()
+    renderHook(() => useFollowedRead(read, ['needs-you:unknown_trays']))
+    await act(() => vi.advanceTimersByTimeAsync(CONFIRM_WAIT_MS + SIGNAL_DEBOUNCE_MS - 1))
+    expect(read).not.toHaveBeenCalled()
+    await act(() => vi.advanceTimersByTimeAsync(1))
+    expect(read).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads on a signal while hidden when notifications are granted, so a new item can be notified', async () => {
+    notifications.state = 'granted'
+    const read = vi.fn()
+    renderHook(() => useFollowedRead(read, ['needs-you:home_returns']))
+    setVisibility('hidden')
+    signal('needs-you:home_returns')
+    await act(() => vi.advanceTimersByTimeAsync(SIGNAL_DEBOUNCE_MS))
+    expect(read).toHaveBeenCalledTimes(2)
+    // The fallback still waits for the tab to be shown.
+    await act(() => vi.advanceTimersByTimeAsync(FALLBACK_MS * 2))
     expect(read).toHaveBeenCalledTimes(2)
   })
 

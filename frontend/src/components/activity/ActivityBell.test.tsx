@@ -236,6 +236,24 @@ describe('ActivityBell', () => {
     expect(list.mock.calls.length).toBeGreaterThanOrEqual(1)
   })
 
+  it('reads nothing on a signal while hidden, and once when shown again (#9258)', async () => {
+    const live = fakeRealtime()
+    const list = vi.spyOn(api, 'listActivity')
+    mount()
+    await waitFor(() => expect(live.following()).toContain('activity'))
+    await advance(600)
+    list.mockClear()
+    let visibility: DocumentVisibilityState = 'hidden'
+    vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+    await live.signal('activity', 'activity.changed', { principal: 'browser' })
+    await advance(3000)
+    expect(list).not.toHaveBeenCalled()
+    visibility = 'visible'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await advance(600)
+    expect(list).toHaveBeenCalledTimes(1)
+  })
+
   it('writes the first seen marker and honours it across mounts', async () => {
     fakeRealtime()
     const first = mount()

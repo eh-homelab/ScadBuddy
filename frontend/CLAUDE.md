@@ -624,7 +624,8 @@ same way, `vite.config.ts`).
   `print-runs` (each `print.run`); the home returns, the unknown trays and the grants on
   `needs-you:<list>`, the event `needs_you.changed` that database triggers publish at commit for
   the writes that change the list (migrations `*_needs_you_flow_events.sql` and `*_needs_you_filament_events.sql`); the grants on
-  `flows` too. A hidden tab reads nothing until it is shown, and a shown tab reads each
+  `flows` too. A hidden tab reads on a signal only while OS notifications are granted (so the
+  new item is still notified), and otherwise once when it is shown again; a shown tab reads each
   `FALLBACK_MS`, or each `UNAVAILABLE_POLL_MS` while the socket is unavailable. The mocks announce
   a list as the triggers do (`mocks/realtime.ts` `announceNeedsYou`). The mocks hold two requested grants by default
   (`run-ask`, `trig-render`), so the tab title of the mocked app starts with `(2)`.

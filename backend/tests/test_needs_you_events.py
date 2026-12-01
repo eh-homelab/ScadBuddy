@@ -11,17 +11,19 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from scadbuddy.core.events import NeedsYouChanged, decode_event
-from scadbuddy.filament import homes
+from scadbuddy.filament import homes, ledger
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.unknown_tray_rows import clear_on, note_on
 from scadbuddy.flow_triggers.models import ScheduleTiming, Trigger
 from scadbuddy.flow_triggers.store import TriggerStore
 from scadbuddy.flows.grants import GrantRule, GrantSpec
+from scadbuddy.flows.store import FlowStore
 from scadbuddy.render.projection import JobProjection
 from tests.conftest import PgPool
 from tests.filament.test_homes import _ask, _place, _spool
 from tests.filament.test_unknown_tray_rows import _printer, _seen
+from tests.flows.test_grant_store import run_row
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -128,14 +130,92 @@ def test_an_unknown_tray_publishes_when_noted_changed_or_cleared(pg_pool: PgPool
     assert _published(pg_pool, before) == ["unknown_trays"]
 
 
+def _asked_in(pool: PgPool, name: str) -> tuple[uuid.UUID, uuid.UUID]:
+    """A dry box and a spool asked about its return there."""
+    box = _place(pool, name, "Dry box", 1)
+    spool = _spool(pool)
+    with pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET home_location_id = %s WHERE id = %s", (box, spool))
+    _ask(pool, spool)
+    return box, spool
+
+
+def test_a_waiting_spools_home_that_changes_publishes(pg_pool: PgPool) -> None:
+    box, _ = _asked_in(pg_pool, "Box P")
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_locations SET capacity = 2 WHERE id = %s", (box,))
+    assert _published(pg_pool, before) == ["home_returns"]
+    # A home no spool waits for publishes nothing.
+    other = _place(pg_pool, "Box Q", "Dry box", 1)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_locations SET capacity = 2 WHERE id = %s", (other,))
+    assert _published(pg_pool, before) == []
+
+
+def test_a_waiting_spools_home_kind_that_stops_being_dry_storage_publishes(
+    pg_pool: PgPool,
+) -> None:
+    box, _ = _asked_in(pg_pool, "Box R")
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_location_kinds SET dry_storage = NOT dry_storage"
+            " WHERE id = (SELECT kind_id FROM filament_locations WHERE id = %s)",
+            (box,),
+        )
+    assert _published(pg_pool, before) == ["home_returns"]
+
+
+def test_a_spool_made_from_a_tag_publishes_when_made_and_archived(pg_pool: PgPool) -> None:
+    spool = _spool(pg_pool)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        ledger.record(conn, spool, "created", actor="capture", data={"by": "rfid_capture"})
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET archived_at = %s WHERE id = %s", (T0, spool))
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    # A spool a person made publishes nothing on its archive.
+    other = _spool(pg_pool)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET archived_at = %s WHERE id = %s", (T0, other))
+    assert _published(pg_pool, before) == []
+
+
 @pytest.fixture
-def triggers(pg_conninfo: str) -> Iterator[TriggerStore]:
-    jobs = JobProjection(pg_conninfo, pool_size=4)
-    jobs.open()
+def jobs(pg_conninfo: str) -> Iterator[JobProjection]:
+    projection = JobProjection(pg_conninfo, pool_size=4)
+    projection.open()
     try:
-        yield TriggerStore(jobs.pool)
+        yield projection
     finally:
-        jobs.close()
+        projection.close()
+
+
+@pytest.fixture
+def triggers(jobs: JobProjection) -> TriggerStore:
+    return TriggerStore(jobs.pool)
+
+
+async def test_a_run_with_a_requested_grant_that_ends_publishes(
+    jobs: JobProjection, pg_pool: PgPool
+) -> None:
+    flows = FlowStore(jobs.pool)
+    run_id = await run_row(flows)
+    spec = GrantSpec(
+        expires_at=datetime.now(UTC) + timedelta(days=1), rules=[GrantRule(fn="arrange")]
+    )
+    before = _newest(pg_pool)
+    await flows.insert_grant(run_id, spec, status="requested", requested_by=BROWSER)
+    assert _published(pg_pool, before) == ["flow_grants"]
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE workflow_runs SET status = 'terminated' WHERE id = %s", (run_id,))
+    assert _published(pg_pool, before) == ["flow_grants"]
 
 
 def _trigger() -> Trigger:
@@ -163,6 +243,10 @@ async def test_a_standing_grant_request_and_its_decision_each_publish(
     )
     before = _newest(pg_pool)
     assert await triggers.attach_grant(trigger.id, spec, "requested", BROWSER, None)
+    assert _published(pg_pool, before) == ["flow_grants"]
+    # The listed trigger changes: its row is shown as it is now.
+    before = _newest(pg_pool)
+    assert await triggers.set_paused(trigger.id, True, BROWSER, "hold")
     assert _published(pg_pool, before) == ["flow_grants"]
     before = _newest(pg_pool)
     assert await triggers.decline_grant(trigger.id)
