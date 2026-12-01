@@ -1180,9 +1180,7 @@ def test_a_listings_last_price_is_its_newest_of_the_chosen_material(
     assert last(prices) == before
 
 
-def test_a_row_with_no_plates_hides_no_older_last_price(
-    prices: SlicePrices, pool: PgPool
-) -> None:
+def test_a_row_with_no_plates_hides_no_older_last_price(prices: SlicePrices, pool: PgPool) -> None:
     """#9301: a read prices a row's plates, so a newer row without them is skipped."""
     last_listings(pool, "mine", "other")
     old = last_row(pool, "a", "mine", ["red", "red"], setup="s-1", minutes=20)
