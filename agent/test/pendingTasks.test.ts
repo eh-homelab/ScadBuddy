@@ -104,7 +104,7 @@ describe('an entry as a task', () => {
 
   it('assigns it to the person who owns the session, and an MCP approval to nobody', () => {
     expect(taskOf(entry({}), null, { kind: 'bearer', id: 'tok', label: 'MCP' })?.assignee).toBeNull()
-    expect(taskOf(entry({ id: 'approval:7c1f', session_id: null }), null, undefined)?.assignee).toBeNull()
+    expect(taskOf(entry({ id: 'approval:7c1f0000-0000-4000-8000-000000000001', session_id: null }), null, undefined)?.assignee).toBeNull()
   })
 })
 
@@ -155,7 +155,7 @@ function sources(over: Partial<PendingTaskSources> = {}): PendingTaskSources & {
   return {
     responded,
     entries: async () => ({ rows: [{ entry: entry({}), record: null }, { entry: question, record: questions }], whole: true }),
-    approvals: async () => ({ entries: [entry({ id: 'approval:7c1f', session_id: null })], whole: true }),
+    approvals: async () => ({ entries: [entry({ id: 'approval:7c1f0000-0000-4000-8000-000000000001', session_id: null })], whole: true }),
     session: async () => ({ owner: PERSON, creator: { kind: 'browser', id: 'user:i#me' } }),
     respond: async (who, id, body) => {
       responded.push([who, id, body])
@@ -173,7 +173,7 @@ describe('a pass', () => {
     expect(routes.synced[0]?.complete).toBe(true)
     // The fence is core's time from the answers read, taken before the entries were read.
     expect(routes.synced[0]?.readAfter).toBe(routes.readAt)
-    expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f'])
+    expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f0000-0000-4000-8000-000000000001'])
   })
 
   it('closes nothing when a list was cut', async () => {
@@ -280,11 +280,11 @@ describe('respondFromTask', () => {
     }) as unknown as SessionManager
 
   it('is ended for a 409 of an entry already answered: in the panel at the same time', async () => {
-    expect(await respondFromTask(approvals('approved'), person, 'approval:7c1f', body)).toBe('ended')
+    expect(await respondFromTask(approvals('approved'), person, 'approval:7c1f0000-0000-4000-8000-000000000001', body)).toBe('ended')
   })
 
   it('is refused for the 409 of an approval decided on another input: the entry still waits', async () => {
-    expect(await respondFromTask(approvals(null), person, 'approval:7c1f', { ...body, input_hash: 'b'.repeat(64) })).toBe('refused')
+    expect(await respondFromTask(approvals(null), person, 'approval:7c1f0000-0000-4000-8000-000000000001', { ...body, input_hash: 'b'.repeat(64) })).toBe('refused')
   })
 })
 
