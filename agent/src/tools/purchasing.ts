@@ -50,7 +50,32 @@ const LINE_FIELDS =
   '`received_units` is what came, when it is not `quantity * pack_size`. `adopt_ids` names lots, units or spools that ' +
   'the line takes instead of new stock (invoice_candidates lists them). Money is a decimal string.'
 
-const lines = z.array(z.record(z.string(), z.unknown())).max(500).describe('The whole list of lines. ' + LINE_FIELDS)
+// A line's fields are the API's `InvoiceLineInput` (backend/scadbuddy/inventory/purchasing_models.py).
+// The API checks their values and refuses any other field. The shape names them so that `aliasOf`
+// can refuse an old field in a line by name.
+const line = z.looseObject(
+  Object.fromEntries(
+    [
+      'description',
+      'quantity',
+      'unit_price',
+      'line_subtotal',
+      'line_tax',
+      'sku',
+      'colour_code',
+      'kind',
+      'item_id',
+      'offer_id',
+      'pack_size',
+      'received_units',
+      'proposed_item',
+      'adopt_ids',
+      'received_at',
+    ].map((key) => [key, z.unknown().optional()]),
+  ),
+)
+
+const lines = z.array(line).max(500).describe('The whole list of lines. ' + LINE_FIELDS)
 
 const generic: Tool[] = [
   defineTool({
@@ -668,6 +693,32 @@ export const purchasingTools: Tool[] = [
 
 const byName = new Map(purchasingTools.map((t) => [t.name, t]))
 
+/** The fields of `value` that `shape` does not name, each as its path after `prefix`. */
+function unknownFields(shape: z.ZodRawShape, value: unknown, prefix: string): string[] {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return []
+  return Object.entries(value).flatMap(([key, field]) =>
+    Object.hasOwn(shape, key) ? nestedUnknown(shape[key] as z.ZodType, field, `${prefix}${key}`) : [`${prefix}${key}`],
+  )
+}
+
+/**
+ * The fields of `value` that `schema` does not name: an object's fields against its shape, and
+ * each element of an array of objects against the element's shape. A record has no shape, so
+ * nothing in it is named.
+ */
+function nestedUnknown(schema: z.ZodType, value: unknown, path: string): string[] {
+  let inner: z.ZodType = schema
+  while (inner instanceof z.ZodOptional || inner instanceof z.ZodNullable || inner instanceof z.ZodDefault) {
+    inner = inner.unwrap() as z.ZodType
+  }
+  if (inner instanceof z.ZodObject) return unknownFields(inner.shape, value, `${path}.`)
+  if (inner instanceof z.ZodArray && Array.isArray(value)) {
+    const element = inner.element as z.ZodType
+    return value.flatMap((item) => nestedUnknown(element, item, `${path}[]`))
+  }
+  return []
+}
+
 /**
  * The purchasing tool `target` under its old `name` for one release (R-K3-8): the same input,
  * handler, tier and routes; the description says which tool it stands for, and `aliasOf` names
@@ -681,9 +732,9 @@ export function aliasOf(target: string, name: string): Tool {
   const label = `Old name: ${name.replaceAll('_', ' ')}`
   // An old field the new tool does not take (`type_id`, `update_spool_ids`, ...) is refused by
   // name, never dropped: a saved call that used it would else run with less than it asked for.
-  const known = new Set(Object.keys(tool.shape))
+  // A field nested in an object or in an array's elements is named by its path (`lines[].type_id`).
   const checked = (args: unknown): unknown => {
-    const unknown = args !== null && typeof args === 'object' ? Object.keys(args).filter((key) => !known.has(key)) : []
+    const unknown = [...new Set(unknownFields(tool.shape, args, ''))]
     if (unknown.length > 0) throw new ToolError(`${name} is now \`${target}\`, which does not take ${unknown.map((key) => `\`${key}\``).join(', ')}: see its input`)
     return args
   }

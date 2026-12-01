@@ -209,12 +209,47 @@ describe('purchasing tools', () => {
     expect(seen).toHaveLength(0)
   })
 
+  it('an old name names an old line field once, however many lines send it, and takes a line of the new shape', async () => {
+    const seen = record()
+    const old = { description: 'PLA', quantity: 1, unit_price: '20.00', type_id: ITEM }
+    await expect(tool('filament_invoice_upsert').execute({ invoice_id: INVOICE, lines: [old, old] }, ctx())).rejects.toThrow(
+      'filament_invoice_upsert is now `invoice_upsert`, which does not take `lines[].type_id`: see its input',
+    )
+    expect(seen).toHaveLength(0)
+    const line = { description: 'PLA', quantity: 1, unit_price: '20.00', kind: 'stock', item_id: ITEM, adopt_ids: [] }
+    expect(tool('filament_invoice_upsert').parse({ invoice_id: INVOICE, lines: [line] }).lines).toEqual([line])
+  })
+
   // Each old field a saved call may still send, and its refusal, for #9011's removal notes.
   it.each([
     ['filament_price_list', 'price_list', { type_id: ITEM }, 'type_id'],
     ['filament_shopping_add', 'shopping_add', { type_id: ITEM }, 'type_id'],
     ['filament_invoice_upsert', 'invoice_upsert', { invoice_id: INVOICE, fields: {}, update_spool_ids: [] }, 'update_spool_ids'],
     ['filament_cost_per_kg', 'cost_per_unit', { price: '20', net_weight_g: 1000 }, 'net_weight_g'],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', type_id: ITEM }] },
+      'lines[].type_id',
+    ],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', supplier_product_id: OFFER }] },
+      'lines[].supplier_product_id',
+    ],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', proposed_type: {} }] },
+      'lines[].proposed_type',
+    ],
+    [
+      'filament_invoice_upsert',
+      'invoice_upsert',
+      { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', update_spool_ids: [] }] },
+      'lines[].update_spool_ids',
+    ],
   ] as const)('%s refuses the old field of %s by name', async (alias, target, args, field) => {
     const seen = record()
     await expect(tool(alias).execute(args, ctx())).rejects.toThrow(`${alias} is now \`${target}\`, which does not take \`${field}\`: see its input`)
