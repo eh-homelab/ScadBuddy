@@ -237,10 +237,13 @@ export class RespondError extends Error {
   override name = 'RespondError'
   readonly status: 400 | 403 | 404 | 409 | 410 | 413 | 503
   readonly reason: string | undefined
-  constructor(status: 400 | 403 | 404 | 409 | 410 | 413 | 503, message: string, reason?: string) {
+  /** A 409 for an approval decided on another input: the entry still waits. */
+  readonly inputMismatch: boolean
+  constructor(status: 400 | 403 | 404 | 409 | 410 | 413 | 503, message: string, reason?: string, inputMismatch = false) {
     super(message)
     this.status = status
     this.reason = reason
+    this.inputMismatch = inputMismatch
   }
 }
 
@@ -255,7 +258,7 @@ const QUESTION_STATUS = { not_found: 404, forbidden: 403, conflict: 409, invalid
 
 /** A validator refusal as the route answers it; `reason` says how an ended entry ended. */
 function refused(err: RespondRefusal, reason?: string): RespondError {
-  return new RespondError(REFUSAL_STATUS[err.code], err.message, err.code === 'resolved' ? reason : undefined)
+  return new RespondError(REFUSAL_STATUS[err.code], err.message, err.code === 'resolved' ? reason : undefined, err.code === 'input_mismatch')
 }
 
 /**
@@ -312,7 +315,7 @@ export async function respond(
       })
       return { id: requestId, kind: 'approval', outcome: decided.decision === 'approved' ? 'approved' : 'denied' }
     } catch (err) {
-      if (err instanceof ApprovalError) throw new RespondError(err.status, err.message, err.reason)
+      if (err instanceof ApprovalError) throw new RespondError(err.status, err.message, err.reason, err.code === 'input_mismatch')
       throw err
     }
   }
@@ -369,21 +372,23 @@ export async function respond(
 }
 
 /**
- * `respond` for a person's answer to the entry's task (#9275, gate/pendingTasks.ts): `taken`, or
- * `refused` for any refusal but a 503, which is `retry`, as the panel would try it again.
+ * `respond` for a person's answer to the entry's task (#9275, gate/pendingTasks.ts): `taken`;
+ * `retry` for a 503, as the panel would try it again; `ended` for a 409 whose entry is no longer
+ * waiting (answered in the panel at the same time); `refused` for any other refusal.
  */
 export async function respondFromTask(
   sessions: SessionManager,
   principal: Owner,
   requestId: string,
   body: RespondBody,
-): Promise<'taken' | 'refused' | 'retry'> {
+): Promise<'taken' | 'refused' | 'ended' | 'retry'> {
   try {
     await respond(sessions, principal, requestId, body)
     return 'taken'
   } catch (err) {
-    if (err instanceof RespondError) return err.status === 503 ? 'retry' : 'refused'
-    throw err
+    if (!(err instanceof RespondError)) throw err
+    if (err.status === 503) return 'retry'
+    return err.status === 409 && !err.inputMismatch ? 'ended' : 'refused'
   }
 }
 

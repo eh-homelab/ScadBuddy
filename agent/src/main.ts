@@ -1,5 +1,5 @@
 import { pendingInput, respondFromTask } from './routes/pendingInput.js'
-import { CrudPendingTasks, LIST_MAX, PASS_INTERVAL_MS, PendingTasks } from './gate/pendingTasks.js'
+import { CrudPendingTasks, LIST_MAX, PASS_INTERVAL_MS, PendingTasks, wakesPass } from './gate/pendingTasks.js'
 import { approvalEntry } from './gate/projection.js'
 import { BROWSER_USER } from './routes/approvals.js'
 import { SETTING_TOOL_IMAGE_INLINE_MAX, toolImageInlineMax } from './tools/imageLimits.js'
@@ -1209,10 +1209,10 @@ const pendingTasks = role.http
   : undefined
 if (pendingTasks) {
   pendingChanges.subscribe(() => void pendingTasks.wake())
-  // A task with no run is an entry's: an answer to hand over.
+  // A task with no run is an entry's: an answer to hand over, or a refused answer's task to open again.
   events.follow({
     onEvent: (event) => {
-      if (event.kind === 'task.changed' && event.run_id == null && event.state === 'answered') void pendingTasks.wake()
+      if (wakesPass(event)) void pendingTasks.wake()
     },
     onResync: () => void pendingTasks.wake(),
   })

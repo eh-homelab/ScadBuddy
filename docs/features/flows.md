@@ -347,8 +347,8 @@ assistant parks on a person is a task too, with `source` `pending_input`, `sourc
 entry's request id, and no run (`run_id` null; the CHECK `tasks_source_run` allows that for
 this source only). The agent sends the open entries' forms to Go core's area `pending-tasks`
 (`tools/go/core/internal/pendingtasks`), on each pending-input change and once a minute
-(`agent/src/gate/pendingTasks.ts`). Core opens each entry's task once, never again after it
-closed, and closes the task of an entry that is no longer open: expired past its
+(`agent/src/gate/pendingTasks.ts`). Core opens each entry's task once, and never again after it
+closed unless the entry refused its answer (below), and closes the task of an entry that is no longer open: expired past its
 `expires_at`, else cancelled. A list closes only tasks opened before the agent read it: the
 sync sends `read_after`, core's database time from the `answers` read that starts each pass,
 so a list from another replica that arrives late closes no newer task. The task's id is a UUID made from the request id
@@ -365,8 +365,11 @@ row with the person (`responder`), and no flow operation runs. The agent then re
 answers from the area, gives each to the entry through `POST /api/v1/ai/pending-input/{id}`'s
 own `respond` (`agent/src/routes/pendingInput.ts` `respondFromTask`), and says whether the
 entry took it: taken, the task stays answered; refused, it is cancelled with no answer, and
-opens again at the next list read after the refusal that still names the entry. A respond that
-answers 503 is tried again on the next pass.
+opens again at the next list read after the refusal that still names the entry. The refusal's
+`task.changed` (state `cancelled`) starts that pass at once (`wakesPass`). A respond that
+answers 409 for an entry that had already ended (such as an answer in the panel at the same
+time) sends `ended`: the task is cancelled with no answer and never opens again, so the phone
+is not notified once more. A respond that answers 503 is tried again on the next pass.
 
 ## Decisions on an outward call
 
