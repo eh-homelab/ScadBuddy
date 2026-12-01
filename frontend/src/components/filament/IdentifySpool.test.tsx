@@ -229,6 +229,21 @@ describe('IdentifySpool (#7167)', () => {
     expect(identified(onIdentified)).toHaveLength(0)
   })
 
+  it('keeps the photo button when the decode answers 404 image_not_found: the photo route is there', async () => {
+    server.use(
+      http.post('/api/v1/scan/codes', () =>
+        HttpResponse.json({ title: 'Not Found', status: 404, detail: 'no such scan photo', reason: 'image_not_found' }, { status: 404 }),
+      ),
+    )
+    const { user, onIdentified } = show()
+    await user.click(screen.getByRole('radio', { name: SCAN }))
+    await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff])], 'label.jpg', { type: 'image/jpeg' }))
+    expect(await screen.findByText('The photo did not go through: no such scan photo.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
+    expect(screen.queryByText('This server reads no photos. Type the code from the label.')).toBeNull()
+    expect(identified(onIdentified)).toHaveLength(0)
+  })
+
   it('picks by hand from the unarchived spools, none selected until a click', async () => {
     const { user, onIdentified } = show()
     await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
@@ -1312,6 +1327,22 @@ describe('IdentifySpool remembered way (#8704)', () => {
     serveSettings({ style: 'list', way: 'pick', remember: true })
     show()
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
+  })
+
+  it('opens the hand way with initialSearch as its search', async () => {
+    const puts = serveSettings(null)
+    renderPage(<IdentifySpool onIdentified={vi.fn()} initialSearch="PETG" openOnHand />)
+    await waitFor(() => expect(screen.getByRole('radio', { name: 'Pick by hand' })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('searchbox', { name: 'Find a spool' })).toHaveValue('PETG')
+    // openOnHand is the caller's choice for this picker, not the person's: nothing is stored.
+    expect(puts).toEqual([])
+  })
+
+  it('keeps a remembered scan way over openOnHand', async () => {
+    serveSettings({ style: 'list', way: 'scan', remember: true })
+    renderPage(<IdentifySpool onIdentified={vi.fn()} openOnHand />)
+    await waitFor(() => expect(screen.getByRole('radio', { name: SCAN })).toHaveAttribute('aria-checked', 'true'))
+    expect(screen.getByRole('button', { name: 'Start scan' })).toBeInTheDocument()
   })
 
   it('stores pick when the person chooses Pick by hand, and names no spool', async () => {

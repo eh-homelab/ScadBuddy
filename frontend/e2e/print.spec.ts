@@ -168,6 +168,58 @@ test.describe('print dialog', () => {
     await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
   })
 
+  // #9179 — a filament key per slot is set in Advanced only. Simple sends none, unless
+  // remembered ones apply, and then it names them.
+  test('sets a filament key for one slot in Advanced, prints with it, and Simple names it next time (#9179)', async ({
+    page,
+  }) => {
+    const dialog = await openDialog(page)
+    await expect(dialog.getByTestId('filament-settings-toggle')).toHaveCount(0)
+    await expect(dialog.getByTestId('simple-filament-settings')).toHaveCount(0)
+
+    await dialog.getByRole('switch', { name: 'Advanced' }).click()
+    await dialog.getByTestId('filament-settings-toggle').click()
+    await dialog.getByTestId('filament-settings-1-toggle').click()
+    await dialog.getByTestId('filament-settings-1-new-key').fill('cooling_slowdown_logic')
+    await dialog.getByTestId('filament-settings-1-new-value').fill('1')
+    await dialog.getByTestId('filament-settings-1-add').click()
+    await expect(dialog.getByTestId('filament-settings-toggle')).toContainText('(1 changed)')
+    // The section's summary shows only while the section is closed.
+    await dialog.getByRole('button', { name: 'Slicer settings', exact: true }).click()
+    await expect(dialog.getByTestId('print-section-slicer')).toContainText('1 filament setting')
+
+    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    await dialog.getByRole('button', { name: 'Print', exact: true }).click()
+    expect((await run).postDataJSON()).toMatchObject({ filament_settings: { '1': { cooling_slowdown_logic: '1' } } })
+    await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
+
+    // Opened again, the dialog is in Simple and names the remembered key. The mocks'
+    // slicer is Bambuddy's, which refuses filament settings, so Simple leaves it out
+    // (#9230; `PrintPicker.filamentSettings.test.tsx` sends it on the native slicer).
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await page.getByTestId('print').click()
+    const again = page.getByRole('dialog', { name: 'Print' })
+    await expect(again.getByTestId('filament-slot-1')).toBeVisible()
+    await expect(again.getByRole('switch', { name: 'Advanced' })).not.toBeChecked()
+    await expect(again.getByTestId('simple-filament-settings')).toContainText('slot 1 cooling_slowdown_logic 1')
+    await expect(again.getByTestId('simple-filament-settings')).toContainText("Bambuddy's slicer takes none")
+    await expect(again.getByTestId('filament-settings-toggle')).toHaveCount(0)
+    const second = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    await again.getByRole('button', { name: 'Print', exact: true }).click()
+    expect((await second).postDataJSON()).not.toHaveProperty('filament_settings')
+  })
+
+  test('sends no filament settings from Simple when none are remembered (#9179)', async ({ page }) => {
+    const dialog = await openDialog(page)
+    await expect(dialog.getByTestId('simple-filament-settings')).toHaveCount(0)
+
+    const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
+    await dialog.getByRole('button', { name: 'Print', exact: true }).click()
+    expect((await run).postDataJSON()).not.toHaveProperty('filament_settings')
+    await expect(dialog.getByTestId('queued-items')).toContainText('Queue #')
+  })
+
   // #1723 — at phone width, Advanced on and then off again must leave every control
   // reachable: nothing past the screen's edge, and Print on screen, with the choices kept.
   test('stays usable at phone width with Advanced on, and after it is switched off', async ({ page }) => {

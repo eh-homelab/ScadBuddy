@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { Link } from 'react-router'
 import { settled } from '../../api/client'
 import type { OperationAccepted } from '../../api/types'
-import type { ShopMoney } from '../../components/filament/purchasing/useMoney'
+import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
 import { DataTable, type Column } from '../../components/records/DataTable'
 import { parseDecimal } from '../../lib/decimal'
 import { inventoryAnchors, inventoryPaths } from '../../lib/inventoryLinks'
@@ -16,6 +16,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { inventoryApi, type Item, type Lot, type Move, type Offer, type RecostResult, type Unit, type SettableStatus, type WriteOptions } from './api'
 import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { StillWorking } from './StillWorking'
+import { BoughtOn } from '../../components/inventory/purchasing/BoughtOn'
+import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
 import { activityHref, failed, usePress } from './usePress'
 import { placeName, usePlaces, type Place } from './places'
 import { dayText, dec, foreignCostText, majorToMinor, minorText, minorToMajor, packCost, pricedOffer, qtyText, SETTABLE_STATUSES, STATUS_LABELS, unitLabel, valueText } from './format'
@@ -110,6 +112,9 @@ const hasUses = (lot: Lot, moved: ReadonlySet<string>) => moved.has(lot.id) || d
 export function LotStock({ item, offers, money, moved, version, onChanged }: { item: Item; offers: Offer[] | null; money: ShopMoney; moved: ReadonlySet<string>; version: number; onChanged: () => void }) {
   const lots = useAsync(() => inventoryApi.lots(item.id), [item.id])
   useRefreshOn(version, lots.refresh)
+  // One read for the "Bought on" of every lot.
+  const bought = useLineInvoices(lots.data?.flatMap((lot) => (lot.invoice_line_id ? [lot.invoice_line_id] : [])) ?? [])
+  useRefreshOn(version, bought.refresh)
   const named = lotAnchored(useHashTarget(!!lots.data))
   const places = usePlaces()
   const [placing, setPlacing] = useState<string | null>(null)
@@ -182,6 +187,12 @@ export function LotStock({ item, offers, money, moved, version, onChanged }: { i
             )}
           </span>
         ),
+    },
+    {
+      key: 'bought',
+      header: 'Bought on',
+      className: 'break-words',
+      cell: (lot) => (lot.invoice_line_id ? <BoughtOn lineId={lot.invoice_line_id} invoices={bought} /> : <span className="text-muted-foreground">—</span>),
     },
     {
       key: 'place',

@@ -36,8 +36,8 @@ const (
 var (
 	oldLogin       = `{"accessToken":"old-access-tok","refreshToken":"old-refresh-tok","accountUuid":"acct-a"}`
 	oldRefreshed   = `{"accessToken":"old-access-tok2","refreshToken":"old-refresh-tok2","accountUuid":"acct-a"}`
-	newLogin       = `{"accessToken":"new-access-tok","refreshToken":"new-refresh-tok","accountUuid":"acct-b"}`
-	newRefreshed   = `{"accessToken":"new-access-tok2","refreshToken":"new-refresh-tok2","accountUuid":"acct-b"}`
+	newLogin       = `{"accessToken":"new-access-tok","refreshToken":"new-refresh-tok","accountUuid":"acct-b","organizationUuid":"org-new"}`
+	newRefreshed   = `{"accessToken":"new-access-tok2","refreshToken":"new-refresh-tok2","accountUuid":"acct-b","organizationUuid":"org-new"}`
 	thirdLogin     = `{"accessToken":"third-access-tok","refreshToken":"third-refresh-tok","accountUuid":"acct-c"}`
 	secretMarkers  = []string{"access-tok", "refresh-tok"}
 	clockStart     = time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC) // the fixture's limit resets 23:30Z
@@ -98,6 +98,15 @@ type fakeCore struct {
 	// captureKept: a capture answers "kept" and stores nothing, as core does when the row of the
 	// account holds a newer login than the dir's.
 	captureKept bool
+	// holdsNothing: POST /leases with holding_only answers 409 holds-nothing, as core does for a
+	// dir that holds nothing.
+	holdsNothing bool
+	// noHoldingOnly: POST /leases takes no holding_only, as a core before #8751's, and answers a
+	// body with one as core's crud.ReadBody does (422, "Extra inputs are not permitted").
+	noHoldingOnly bool
+	// rescanSeq, rescanDone are the machine's rescan as core keeps it (#9297): the last seq a
+	// person asked for, and the last one fleetd said it ran.
+	rescanSeq, rescanDone int64
 }
 
 func newFake(t *testing.T) *fakeCore {
@@ -176,10 +185,23 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case key == "POST /leases" && f.noHoldingOnly && body["holding_only"] != nil:
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = w.Write([]byte(`{"type":"about:blank","title":"Unprocessable Content","status":422,` +
+			`"detail":"the request did not match the expected shape",` +
+			`"errors":[{"loc":["body","holding_only"],"msg":"Extra inputs are not permitted"}]}`))
+	case key == "POST /leases" && f.holdsNothing && body["holding_only"] == true:
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "holds nothing", "reason": "holds-nothing"})
 	case key == "POST /leases" && body["holds_sha256"] != nil:
-		// An adoption: the row whose stored refresh token has that hash, answered with no login.
+		// An adoption: the row whose stored refresh token has that hash, answered with no login,
+		// and withheld when the row is in f.withheld.
 		for _, id := range []string{"old", "new", "third", "captured"} {
 			if refreshSHA([]byte(f.loginOf(id))) == body["holds_sha256"] {
+				if at, ok := f.withheld[id]; ok {
+					f.withhold(w, id, at)
+					return
+				}
 				f.answer(w, id, "null")
 				return
 			}
@@ -243,6 +265,13 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &raw)
 		f.stored["captured"] = string(raw["login"])
 		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
+	case key == "GET /machines/"+machineID+"/rescan":
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t}`, f.rescanSeq, f.rescanDone, f.rescanSeq > f.rescanDone)
+	case key == "POST /machines/"+machineID+"/rescan":
+		if seq := int64(body["seq"].(float64)); seq > f.rescanDone && seq <= f.rescanSeq {
+			f.rescanDone = seq
+		}
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t}`, f.rescanSeq, f.rescanDone, f.rescanSeq > f.rescanDone)
 	case key == "POST /rotations":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))
@@ -260,8 +289,15 @@ func (f *fakeCore) loginOf(id string) string {
 
 // answer writes POST /leases's answer for id: a lease, or a shared use when f.shared says so.
 func (f *fakeCore) answer(w io.Writer, id, login string) {
-	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":"org-%s","email":"%s@example.com"}`,
-		id, accounts[id], id, id)
+	// The row's organization is its stored login's, as core records it.
+	var stored loginAccount
+	_ = json.Unmarshal([]byte(f.loginOf(id)), &stored)
+	org := "null"
+	if stored.OrganizationUUID != "" {
+		org = fmt.Sprintf("%q", stored.OrganizationUUID)
+	}
+	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":%s,"email":"%s@example.com"}`,
+		id, accounts[id], org, id)
 	if f.shared[id] {
 		_, _ = fmt.Fprintf(w, `{"mode":"shared","lease":null,"shared":{"credential":%s,"epoch":3,"login":%s},"recovers_at":null}`,
 			cred, login)
@@ -280,10 +316,10 @@ func (f *fakeCore) withhold(w io.Writer, id, at string) {
 	}
 	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q}`, id, accounts[id])
 	if f.shared[id] {
-		_, _ = fmt.Fprintf(w, `{"mode":"shared","lease":null,"shared":{"credential":%s,"epoch":3,"login":null},"recovers_at":%s}`, cred, rec)
+		_, _ = fmt.Fprintf(w, `{"mode":"shared","lease":null,"shared":{"credential":%s,"epoch":3,"login":null},"recovers_at":%s,"withheld":true}`, cred, rec)
 		return
 	}
-	_, _ = fmt.Fprintf(w, `{"mode":"lease","lease":{"credential":%s,"lease_epoch":7,"login":null},"shared":null,"recovers_at":%s}`, cred, rec)
+	_, _ = fmt.Fprintf(w, `{"mode":"lease","lease":{"credential":%s,"lease_epoch":7,"login":null},"shared":null,"recovers_at":%s,"withheld":true}`, cred, rec)
 }
 
 func (f *fakeCore) keys() []string {
@@ -1022,7 +1058,7 @@ func TestAnOlderSharedLoginGetsTheStoredOne(t *testing.T) {
 	e.core.leases = []string{"new"}
 	e.core.stored["new"] = newRefreshed
 	time.Sleep(10 * time.Millisecond)
-	e.setLogin(`{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b"}`)
+	e.setLogin(`{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b","organizationUuid":"org-new"}`)
 	r.Step(context.Background(), e.rows())
 	equalKeys(t, e.core.keys(), []string{"PUT /leases/new", "POST /leases"})
 	if e.login() != newRefreshed {
@@ -1046,7 +1082,7 @@ func TestNoRotateOlderSharedLoginIsSentOnce(t *testing.T) {
 	e.start(r)
 	e.core.queue("PUT /leases/new", answer{status: 409, reason: "older-login"}, answer{status: 409, reason: "older-login"})
 	time.Sleep(10 * time.Millisecond)
-	refreshed := `{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b"}`
+	refreshed := `{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b","organizationUuid":"org-new"}`
 	e.setLogin(refreshed)
 	r.Step(context.Background(), e.rows())
 	r.Step(context.Background(), e.rows())
@@ -1121,6 +1157,45 @@ func TestAnAuthFailureFetchesThePoolsLoginFirst(t *testing.T) {
 		ev := e.core.bodies("POST /events")[0].body
 		if ev["kind"] != "permanent" || ev["holds_sha256"] != refreshSHA([]byte(newLogin)) {
 			t.Errorf("event %v", ev)
+		}
+		if b := e.core.bodies("POST /leases")[0].body; b["holding_only"] != true {
+			t.Errorf("the refetch may take a new login: %v", b)
+		}
+	})
+	// The dir holds nothing in core (#8751): core answers 409 holds-nothing and takes nothing, so
+	// fleetd releases nothing, treats the use as lost and sends the failure.
+	t.Run("holds nothing", func(t *testing.T) {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.holdsNothing = true
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		keys := e.core.keys()
+		if len(keys) < 2 || keys[0] != "POST /leases" || keys[1] != "POST /events" {
+			t.Fatalf("keys %v", keys)
+		}
+		for _, k := range keys {
+			if strings.HasPrefix(k, "DELETE ") {
+				t.Errorf("a refetch released a lease: %v", keys)
+			}
+		}
+		if e.login() != newLogin {
+			t.Fatalf("file %s", e.login())
+		}
+	})
+	// A core before #8751 refuses holding_only: the refetch is sent again without it.
+	t.Run("older core", func(t *testing.T) {
+		e := sharedEnv(t)
+		r := e.rotator()
+		e.start(r)
+		e.core.noHoldingOnly = true
+		e.core.leases = []string{"new"}
+		e.appendRaw(authLine(t, limitUUID, clockStart.Add(-time.Minute)))
+		r.Step(context.Background(), e.rows())
+		equalKeys(t, e.core.keys(), []string{"POST /leases", "POST /leases", "POST /events"})
+		if b := e.core.bodies("POST /leases")[1].body; b["holding_only"] != nil {
+			t.Errorf("resend %v", b)
 		}
 	})
 	// Core no longer holds the dir's use and answers another row: fleetd installs nothing,
@@ -1238,29 +1313,101 @@ func TestAHeldAuthFailureIsSentWhenTheLeaseIsLost(t *testing.T) {
 	}
 }
 
-// At rotation core answers the dir's holding with no login: nothing is usable now. fleetd
-// waits until recovers_at and changes nothing.
-func TestRotationToAWithheldRowWaitsForRecoversAt(t *testing.T) {
+// At rotation core answers withheld: a successor the dir already held (an earlier answer that
+// never arrived) is disabled or cooling down. A withheld answer takes nothing new (#8751), so
+// that holding is fleetd's to end: it releases it, changes nothing else, and asks again a
+// minute later, when core picks a usable row.
+func TestRotationToAWithheldRowReleasesIt(t *testing.T) {
 	e := newEnv(t, true)
-	e.core.leases = []string{"new"}
+	e.core.leases = []string{"new", "third"}
 	e.core.withheld["new"] = clockStart.Add(30 * time.Minute).Format(time.RFC3339)
 	r := e.rotator()
 	e.start(r)
 	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
 	r.Step(context.Background(), e.rows())
-	equalKeys(t, e.core.keys(), []string{"POST /events", "POST /leases"})
-	for i := 0; i < 5; i++ {
-		e.clock.add(5 * time.Minute)
-		r.Step(context.Background(), e.rows())
-	}
-	if n := len(e.core.bodies("POST /leases")); n != 1 {
-		t.Fatalf("asked again before recovers_at: %d", n)
-	}
+	equalKeys(t, e.core.keys(), []string{"POST /events", "POST /leases", "DELETE /leases/new"})
 	if e.login() != oldLogin {
 		t.Fatalf("file %s", e.login())
 	}
 	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" || st.Next != nil {
 		t.Errorf("state %+v", st)
+	}
+	e.clock.add(RotateEvery)
+	r.Step(context.Background(), e.rows())
+	if e.login() != thirdLogin {
+		t.Fatalf("no rotation after the release: %v", e.core.keys())
+	}
+}
+
+// A dir with no login that core answers withheld (a holding from an earlier answer that never
+// arrived) releases that holding, installs nothing, and asks again a minute later (#8751).
+func TestADirWithNoLoginReleasesAWithheldHolding(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		t.Run(fmt.Sprint("shared=", shared), func(t *testing.T) {
+			e := newEnv(t, false)
+			if err := os.Remove(filepath.Join(e.cfg, ".credentials.json")); err != nil {
+				t.Fatal(err)
+			}
+			e.core.shared["new"] = shared
+			e.core.leases = []string{"new", "third"}
+			e.core.withheld["new"] = ""
+			r := e.rotator()
+			r.Step(context.Background(), e.rows())
+			equalKeys(t, e.core.keys(), []string{"POST /leases", "DELETE /leases/new"})
+			if exists(filepath.Join(e.cfg, ".credentials.json")) {
+				t.Fatal("a login was installed")
+			}
+			if st := e.state0(); st.Lease != nil || st.Next != nil {
+				t.Errorf("state %+v", st)
+			}
+			e.clock.add(RotateEvery)
+			r.Step(context.Background(), e.rows())
+			if e.login() != thirdLogin {
+				t.Fatalf("no install after the release: %v", e.core.keys())
+			}
+		})
+	}
+}
+
+// An adoption core answers withheld (the dir's login is cooling down) is recorded, so its
+// refreshes are written back and it can be released, but it is not used as a working login:
+// fleetd rotates the dir to a usable one at the next attempt (#8751).
+func TestAWithheldAdoptionRotatesAway(t *testing.T) {
+	e := newEnv(t, false)
+	e.core.withheld["old"] = clockStart.Add(time.Hour).Format(time.RFC3339)
+	e.core.leases = []string{"new"}
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	if b := e.core.bodies("POST /leases"); len(b) != 1 || b[0].body["holds_sha256"] == nil {
+		t.Fatalf("leases %v", e.core.keys())
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "old" {
+		t.Fatalf("state %+v", st)
+	}
+	if e.login() != oldLogin {
+		t.Fatalf("file %s", e.login())
+	}
+	e.clock.add(RotateEvery)
+	r.Step(context.Background(), e.rows())
+	if e.login() != newLogin {
+		t.Fatalf("no rotation away from the withheld adoption: %v", e.core.keys())
+	}
+	if st := e.state0(); st.Lease == nil || st.Lease.CredentialID != "new" {
+		t.Errorf("state %+v", st)
+	}
+}
+
+// A withheld adoption whose recovers_at passes before a rotation keeps the dir's login.
+func TestAWithheldAdoptionThatRecoversIsKept(t *testing.T) {
+	e := newEnv(t, false)
+	e.core.withheld["old"] = clockStart.Add(30 * time.Second).Format(time.RFC3339)
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	e.clock.add(RotateEvery)
+	r.Step(context.Background(), e.rows())
+	if len(e.core.bodies("POST /leases")) != 0 || e.login() != oldLogin {
+		t.Fatalf("rotated after recovers_at: %v", e.core.keys())
 	}
 }
 

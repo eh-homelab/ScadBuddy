@@ -31,6 +31,7 @@ from tests.crud.test_crud_agent_gate import (
     Agent,
     _app,
     _open,
+    _record,
     _rid,
     _session,
     _sql,
@@ -105,9 +106,15 @@ def test_entries_answer_the_filter(agent: Agent, tables: PgPool) -> None:
     session = _session(tables)
     other = _session(tables)
     agent.post("/gate/open", _open(session))
-    agent.post("/gate/open", _open(other, kind="answer"))
+    asked = _open(other, kind="answer")
+    agent.post("/gate/open", {**asked, "gate": _record(asked)})
     everything = agent.post("/pending-input/entries", {})["entries"]
     assert [e["session_id"] for e in everything] == [session, other]
+    # The record, from which the agent builds the entry's task form (#9275).
+    assert everything[0]["gate"] is None
+    assert everything[1]["gate"]["questions"] == [
+        {"question": "Which colour?", "multiSelect": False}
+    ]
     [one] = agent.post("/pending-input/entries", {"session_id": session})["entries"]
     assert one["request_id"] == _rid(session)
     assert one["kind"] == "approval" and one["input_hash"] == HASH

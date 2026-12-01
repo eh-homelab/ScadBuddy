@@ -434,6 +434,42 @@ describe('forgetSpoolPickerChoice and later changes (#9051)', () => {
   })
 })
 
+describe('a change made with remember off while a forget waits (#9194)', () => {
+  it('saves a style change after the delete, when remember was off', async () => {
+    const hung = gate()
+    const sent: unknown[] = []
+    server.use(
+      http.get(URL, () => HttpResponse.json({ ...mockSettings(), spool_picker: null })),
+      http.put(URL, async ({ request }) => {
+        const body = (await request.json()) as { spool_picker: { remember?: boolean } | null }
+        sent.push(body.spool_picker)
+        if (body.spool_picker?.remember === false) await hung.opened
+        return HttpResponse.json({ ...mockSettings(), ...body })
+      }),
+    )
+    const { result } = renderHook(() => useSpoolPickerChoice())
+    await waitFor(() => expect(result.current.loaded).toBe(true))
+    act(() => result.current.setRemember(false))
+    await waitFor(() => expect(sent).toHaveLength(1))
+    let forgot!: Promise<void>
+    act(() => {
+      forgot = forgetSpoolPickerChoice(() => api.putSettings({ spool_picker: null }))
+    })
+    // Remember is off, so this change alone sends nothing; the forget waits behind the held PUT.
+    act(() => result.current.setStyle('tiles'))
+    expect(sent).toHaveLength(1)
+    hung.open()
+    await act(() => forgot)
+    await idle()
+    expect(result.current).toMatchObject({ style: 'tiles', remember: true })
+    expect(sent).toEqual([
+      { style: 'list', way: null, remember: false },
+      null,
+      { style: 'tiles', way: null, remember: true },
+    ])
+  })
+})
+
 describe('one queue for the read, the saves and the forget (#9051)', () => {
   /** Fails the first `GET /settings`, then answers each later one with `stored` once `later` is open. */
   function failThenServe(stored: Settings['spool_picker'], later: Promise<void>) {

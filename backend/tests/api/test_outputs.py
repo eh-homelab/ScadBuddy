@@ -474,8 +474,8 @@ def test_a_draw_that_ends_after_its_read_gave_up_is_announced(
     assert _output_updates(published) == []
 
     release.set()
-    store: OutputStore = state.outputs
-    _until(lambda: store.draws_running == 0)
+    # The draw frees its slot before it announces, so wait for the announce itself.
+    _until(lambda: _output_updates(published) != [])
     updated = _output_updates(published)
     assert [(e.output_id, e.slug) for e in updated] == [(created["id"], model)]
     state.config = budget
@@ -580,19 +580,23 @@ def test_a_draw_that_timed_out_or_failed_is_tried_again_later(
     monkeypatch.setattr(outputs_api, "RETRY_DRAW_AFTER", 3.0)
     draw = draw_view
     failing = [True]
+    release = threading.Event()
 
     def flaky(*args: Any) -> bytes | None:
         if failing[0]:
             if outcome == "timeout":
-                time.sleep(0.5)
+                # Held until the read gives up, so the budget always runs out first.
+                release.wait(30)
             raise OSError("the preview mesh is unreadable")
         return draw(*args)
 
     _counting_draws(monkeypatch, flaky)
     url = f"/api/v1/outputs/{created['id']}/thumbnail"
     assert client.get(url).status_code == (503 if outcome == "timeout" else 404)
+    release.set()
     store: OutputStore = state.outputs
-    _until(lambda: store.draws_running == 0)
+    # `ended` frees the slot before it remembers the failure, so wait for both.
+    _until(lambda: store.draws_running == 0 and not store.drawable_thumbnail(created["id"]))
     failing[0] = False
     state.config = budget
     # Not right away: a busy moment is not retried on every read.

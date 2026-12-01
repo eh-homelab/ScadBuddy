@@ -65,6 +65,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/packages"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
@@ -219,7 +220,7 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 		}
 		defer temporalClient.Close()
 		callers = maps.Clone(callerPackages)
-		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient})
+		callers[inventory.Caller] = inventory.AreasWith(temporalx.Checker{Client: temporalClient, Kinds: activities.Names()})
 	}
 	libraryRuns := libraryAreas && temporal != nil
 	var options []routerOption
@@ -522,7 +523,7 @@ type areaRoutes func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Rout
 var areaPackages = []areaRoutes{
 	access.Areas, agentreads.Areas, agentstart.Areas, approvals.Areas, audit.Areas, blobs.Areas,
 	edits.Areas, escalations.Areas, forget.Areas, gate.Areas, mcprelay.Areas, notify.Areas,
-	ordercosts.Areas, packages.Areas, pending.Areas, plugins.Areas, publish.Areas,
+	ordercosts.Areas, packages.Areas, pending.Areas, pendingtasks.Areas, plugins.Areas, publish.Areas,
 	questions.Areas, secrets.Areas, sessions.Areas, stores.Areas, sweeps.Areas, tasks.Areas,
 	transcripts.Areas, workspace.Areas,
 	assistantcost.Areas, fetchgrants.Areas,
@@ -752,7 +753,12 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.ContinueRoutes(pool)...)
 			// The fleet chat server reads the rotations (#8693): no secret column, service only.
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
-			for _, p := range secrets.FleetLoginRoutes(pool, keys) {
+			// fleetd reads and acknowledges its machine's rescan (#9297).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
+			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
+			// person asks a machine for a rescan, and the Fleet page reads them (#9297).
+			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
 			}

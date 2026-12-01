@@ -37,7 +37,11 @@ const LIST_MAX = 200
  */
 export function StationPage() {
   const { place } = useParams()
-  return place ? <StationAt key={place} id={place} /> : <Stations />
+  return (
+    <div className="h-full overflow-y-auto" data-testid="station-page">
+      {place ? <StationAt key={place} id={place} /> : <Stations />}
+    </div>
+  )
 }
 
 function Stations() {

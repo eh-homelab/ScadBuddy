@@ -95,11 +95,13 @@ import httpx
 from pydantic import ValidationError
 
 from scadbuddy.orders.currency import minor_exponent
+from scadbuddy.orders.models import PaymentDetails
 from scadbuddy.payments.models import (
     CaptureOutcome,
     CaptureState,
     HostedRequest,
     PaymentRequestView,
+    ProviderAnswer,
     ProviderEvent,
     ProviderEventKind,
     ProviderEventMethod,
@@ -175,6 +177,7 @@ _READ_KINDS: Final[Mapping[object, ProviderEventKind]] = {
 _PAYPAL_ID: Final = re.compile(r"[A-Z0-9]{1,36}")
 #: The verify call's own pattern for a webhook id.
 _WEBHOOK_ID: Final = re.compile(r"[A-Za-z0-9]{1,50}")
+_CURRENCY: Final = re.compile(r"[A-Z]{3}")
 _CAPTURE_PATH: Final = re.compile(r"/v2/payments/captures/([^/?#]+)")
 
 
@@ -285,14 +288,29 @@ class PayPalProvider:
         auth: tuple[str, str] | None = None,
         content: bytes | None = None,
         data: Mapping[str, str] | None = None,
+        seen: list[_Raw] | None = None,
     ) -> dict[str, Any]:
+        """With ``seen``, the answer as it came (#8685), or a `_Raw` of none."""
         try:
             async with httpx.AsyncClient(base_url=base, timeout=TIMEOUT) as client:
                 answer = await client.request(
                     method, path, headers=headers, auth=auth, content=content, data=data
                 )
+        except httpx.HTTPError:
+            if seen is not None:
+                seen.append(_Raw(None, [], b""))
+            raise _NoAnswerError() from None
+        if seen is not None:
+            seen.append(
+                _Raw(
+                    answer.status_code,
+                    [(k.decode("latin-1"), v.decode("latin-1")) for k, v in answer.headers.raw],
+                    answer.content,
+                )
+            )
+        try:
             found = answer.json() if answer.content else {}
-        except (httpx.HTTPError, ValueError):
+        except ValueError:
             raise _NoAnswerError() from None
         if not isinstance(found, dict):
             raise _NoAnswerError()
@@ -335,6 +353,7 @@ class PayPalProvider:
         body: Any = None,
         raw: bytes | None = None,
         request_id: str | None = None,
+        seen: list[_Raw] | None = None,
     ) -> dict[str, Any]:
         token = await self._token(credential)
         headers = {"Authorization": f"Bearer {token.value}", "Content-Type": "application/json"}
@@ -343,7 +362,7 @@ class PayPalProvider:
         content = raw if raw is not None else None if body is None else json.dumps(body).encode()
         try:
             return await self._send(
-                self._base(credential), method, path, headers=headers, content=content
+                self._base(credential), method, path, headers=headers, content=content, seen=seen
             )
         except _RefusedError as refused:
             if refused.status == 401:
@@ -640,21 +659,35 @@ class PayPalProvider:
         return url if isinstance(url, str) and url else None
 
     async def capture_request(
-        self, credential: Credential, provider_ref: str, event_id: str
+        self,
+        credential: Credential,
+        provider_ref: str,
+        event_id: str,
+        *,
+        answers: list[ProviderAnswer] | None = None,
     ) -> CaptureOutcome:
         """Capture the approved order. Keyed on the approval: its retry captures once, and
         a new approval after a decline is a new capture; ``ORDER_ALREADY_CAPTURED`` counts
         as captured. A declined method is ``declined``. 401, 5xx or no answer is
         ``ProviderUnavailableError`` (PayPal sends the approval again); any other refusal
-        would meet the same answer again, so it is a logged ``ProviderError``."""
-        path = f"/v2/checkout/orders/{_path_id(provider_ref)}/capture"
+        would meet the same answer again, so it is a logged ``ProviderError``. PayPal's
+        answer, a refusal too, goes to ``answers`` (#8685), with the details its order
+        names: the payer and the capture (`_answer_details`)."""
+        order_id = _path_id(provider_ref)
+        path = f"/v2/checkout/orders/{order_id}/capture"
+        seen: list[_Raw] = []
         try:
-            await self._call(credential, "POST", path, request_id=f"capture-{event_id}")
+            order = await self._call(
+                credential, "POST", path, request_id=f"capture-{event_id}", seen=seen
+            )
+            _hand_over(seen, answers, _answer_details(order, order_id))
             return "captured"
         except _NoAnswerError:
+            _hand_over(seen, answers, None)
             logger.warning("PayPal did not answer POST %s", path)
             raise ProviderUnavailableError("PayPal did not capture the order") from None
         except _RefusedError as refused:
+            _hand_over(seen, answers, None)
             logger.warning("PayPal answered %s %s to POST %s", refused.status, refused.issue, path)
             if refused.status == 401 or refused.status >= 500:
                 raise ProviderUnavailableError("PayPal did not capture the order") from None
@@ -713,7 +746,7 @@ class PayPalProvider:
                 if kind is not None:
                     capture_id = _path_id(capture.get("id"))
                     event_id = f"capture:{capture_id}:{kind}"
-                    found = _capture_event(event_id, kind, capture, order_id)
+                    found = _capture_event(event_id, kind, capture, order_id, order)
                     if kind == "paid" and _venmo_on(credential):
                         # The order read names the funding source (#4960), by the
                         # webhook's rule (`_venmo_on`), so both paths agree.
@@ -833,13 +866,19 @@ def _method_of(order: Mapping[str, Any]) -> ProviderEventMethod | None:
 
 
 def _capture_event(
-    event_id: str, kind: ProviderEventKind, capture: dict[str, Any], order_id: str | None = None
+    event_id: str,
+    kind: ProviderEventKind,
+    capture: dict[str, Any],
+    order_id: str | None = None,
+    order: Mapping[str, Any] | None = None,
 ) -> ProviderEvent:
     """A capture as its event. A webhook's capture names its order; one read from its
-    order (``read_capture``) is given the order's id."""
+    order (``read_capture``) is given the order's id, and the order, whose payer the
+    details name (#8685)."""
     order_id = _order_of(capture) if order_id is None else order_id
+    details = _details(capture, order_id, order)
     if kind == "failed":
-        return ProviderEvent(event_id=event_id, kind=kind, provider_ref=order_id)
+        return ProviderEvent(event_id=event_id, kind=kind, provider_ref=order_id, details=details)
     amount, currency = _money(capture["amount"])
     fee: int | None = None
     breakdown = capture.get("seller_receivable_breakdown")
@@ -854,7 +893,123 @@ def _capture_event(
         amount_minor=amount,
         currency=currency,
         fee_minor=fee,
+        details=details,
     )
+
+
+@dataclass(frozen=True)
+class _Raw:
+    """One answer as it came; ``status`` None for no answer."""
+
+    status: int | None
+    headers: list[tuple[str, str]]
+    body: bytes
+
+
+def _hand_over(
+    seen: Sequence[_Raw], answers: list[ProviderAnswer] | None, details: PaymentDetails | None
+) -> None:
+    if answers is None:
+        return
+    for raw in seen:
+        answers.append(
+            ProviderAnswer(
+                call="capture",
+                status=raw.status,
+                headers=raw.headers,
+                body=raw.body,
+                details=details,
+            )
+        )
+
+
+def _text(value: object) -> str | None:
+    """A provider's string as a detail: bounded, and None for anything else."""
+    return value[:320] if isinstance(value, str) and value else None
+
+
+def _time(value: object) -> datetime | None:
+    try:
+        return datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def _minor(money: object, currency: str | None) -> int | None:
+    if not isinstance(money, Mapping):
+        return None
+    try:
+        minor, found = _money(money)
+    except (KeyError, ValueError, InvalidOperation):
+        return None
+    return minor if currency is None or found == currency else None
+
+
+def _payer(order: Mapping[str, Any] | None) -> dict[str, str | None]:
+    payer = order.get("payer") if order is not None else None
+    if not isinstance(payer, Mapping):
+        return {}
+    name = payer.get("name")
+    parts = [name.get("given_name"), name.get("surname")] if isinstance(name, Mapping) else []
+    full = " ".join(p for p in parts if isinstance(p, str) and p)
+    return {
+        "payer_id": _text(payer.get("payer_id")),
+        "payer_email": _text(payer.get("email_address")),
+        "payer_name": _text(full),
+    }
+
+
+def _details(
+    capture: Mapping[str, Any], order_id: str, order: Mapping[str, Any] | None = None
+) -> PaymentDetails | None:
+    """#8685: a capture's details, read leniently: a field PayPal leaves out or gives in
+    another shape is left out, never an error. Gross, fee and net are the capture's
+    ``seller_receivable_breakdown`` (absent while it is pending), else its ``amount``; the
+    payer comes from its order, which a capture webhook does not carry
+    (https://developer.paypal.com/docs/api/payments/v2/#captures_get,
+    https://developer.paypal.com/docs/api/orders/v2/#orders_capture)."""
+    amount = capture.get("amount")
+    code = amount.get("currency_code") if isinstance(amount, Mapping) else None
+    currency = code.upper() if isinstance(code, str) and _CURRENCY.fullmatch(code.upper()) else None
+    breakdown = capture.get("seller_receivable_breakdown")
+    parts: Mapping[str, Any] = breakdown if isinstance(breakdown, Mapping) else {}
+    try:
+        return PaymentDetails(
+            transaction_id=_text(capture.get("id")),
+            order_id=order_id,
+            status=_text(capture.get("status")),
+            gross_minor=_minor(parts.get("gross_amount") or amount, currency),
+            fee_minor=_minor(parts.get("paypal_fee"), currency),
+            net_minor=_minor(parts.get("net_amount"), currency),
+            currency=currency,
+            created_at=_time(capture.get("create_time")),
+            updated_at=_time(capture.get("update_time")),
+            invoice_id=_text(capture.get("invoice_id")),
+            custom_id=_text(capture.get("custom_id")),
+            **_payer(order),
+        )
+    except ValidationError:
+        logger.warning("PayPal's capture of order %s gave details out of shape", order_id)
+        return None
+
+
+def _answer_details(order: Mapping[str, Any], order_id: str) -> PaymentDetails | None:
+    """The details of the first capture a capture answer's order holds, with its payer;
+    the payer alone when it holds none."""
+    units = order.get("purchase_units")
+    captures = [
+        capture
+        for unit in (units if isinstance(units, list) else [])
+        if isinstance(unit, Mapping) and isinstance(unit.get("payments"), Mapping)
+        for capture in (unit["payments"].get("captures") or [])
+        if isinstance(capture, Mapping)
+    ]
+    if captures:
+        return _details(captures[0], order_id, order)
+    try:
+        return PaymentDetails.model_validate({"order_id": order_id, **_payer(order)})
+    except ValidationError:
+        return None
 
 
 PAYPAL = PayPalProvider()

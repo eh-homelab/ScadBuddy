@@ -237,10 +237,13 @@ export class RespondError extends Error {
   override name = 'RespondError'
   readonly status: 400 | 403 | 404 | 409 | 410 | 413 | 503
   readonly reason: string | undefined
-  constructor(status: 400 | 403 | 404 | 409 | 410 | 413 | 503, message: string, reason?: string) {
+  /** A 409 from an entry shown to have ended; any other 409 may come from an entry that still waits. */
+  readonly ended: boolean
+  constructor(status: 400 | 403 | 404 | 409 | 410 | 413 | 503, message: string, reason?: string, ended = false) {
     super(message)
     this.status = status
     this.reason = reason
+    this.ended = ended
   }
 }
 
@@ -255,7 +258,7 @@ const QUESTION_STATUS = { not_found: 404, forbidden: 403, conflict: 409, invalid
 
 /** A validator refusal as the route answers it; `reason` says how an ended entry ended. */
 function refused(err: RespondRefusal, reason?: string): RespondError {
-  return new RespondError(REFUSAL_STATUS[err.code], err.message, err.code === 'resolved' ? reason : undefined)
+  return new RespondError(REFUSAL_STATUS[err.code], err.message, err.code === 'resolved' ? reason : undefined, err.code === 'resolved')
 }
 
 /**
@@ -312,14 +315,14 @@ export async function respond(
       })
       return { id: requestId, kind: 'approval', outcome: decided.decision === 'approved' ? 'approved' : 'denied' }
     } catch (err) {
-      if (err instanceof ApprovalError) throw new RespondError(err.status, err.message, err.reason)
+      if (err instanceof ApprovalError) throw new RespondError(err.status, err.message, err.reason, err.code === 'conflict')
       throw err
     }
   }
 
   const entry = await sessions.questions.entry(rowId)
   if (!entry) throw stale
-  const ended = (now: NonNullable<typeof entry>) => new RespondError(409, `${requestId} is no longer waiting for an answer`, endedReason(now))
+  const ended = (now: NonNullable<typeof entry>) => new RespondError(409, `${requestId} is no longer waiting for an answer`, endedReason(now), true)
   // #815 §2: "I'm back" to a request the tab's return already ended is the service's
   // no-op success, not a conflict: let it through for answer() to take (#1538).
   const backAfterReconnect =
@@ -366,6 +369,32 @@ export async function respond(
     throw err
   }
   return { id: requestId, kind: 'answer', outcome: 'answered' }
+}
+
+/**
+ * `respond` for a person's answer to the entry's task (#9275, gate/pendingTasks.ts): `taken`;
+ * `retry` for a 503, as the panel would try it again; `ended` for a 409 whose entry is no longer
+ * waiting (answered in the panel at the same time); `refused` for any other refusal.
+ */
+export async function respondFromTask(
+  sessions: SessionManager,
+  principal: Owner,
+  requestId: string,
+  body: RespondBody,
+): Promise<'taken' | 'refused' | 'ended' | 'retry'> {
+  try {
+    await respond(sessions, principal, requestId, body)
+    return 'taken'
+  } catch (err) {
+    if (!(err instanceof RespondError)) throw err
+    if (err.status === 503) return 'retry'
+    // A durable entry in `resolving` (the panel's answer is being written,
+    // temporal/session/gate.ts `SessionGate` `#resolve`) is a 409 that is not `ended`, so it is
+    // `refused`: a resolve that fails puts the entry back to `pending`, and its task must open
+    // again. The cost is a short window: a pass that reads the entries before the resolve's row
+    // write lands opens the task again, and the phone is notified once more.
+    return err.status === 409 && err.ended ? 'ended' : 'refused'
+  }
 }
 
 /**
@@ -501,7 +530,7 @@ async function endedConflict(sessions: SessionManager, requestId: string): Promi
         : (done.reason ?? (done.outcome === 'expired' ? 'nobody decided before it expired' : 'it was cancelled'))
       : endedReason({ outcome: reconnected ? 'reconnected' : done.outcome === 'expired' ? 'timed_out' : (done.outcome as 'answered' | 'cancelled' | 'timed_out'), reason: done.reason })
   const what = done.kind === 'approval' ? 'an approval' : 'an answer'
-  return new RespondError(409, `${requestId} is no longer waiting for ${what}`, how)
+  return new RespondError(409, `${requestId} is no longer waiting for ${what}`, how, true)
 }
 
 /**

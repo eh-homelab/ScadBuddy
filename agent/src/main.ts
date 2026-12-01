@@ -1,4 +1,7 @@
-import { pendingInput } from './routes/pendingInput.js'
+import { pendingInput, respondFromTask } from './routes/pendingInput.js'
+import { CrudPendingTasks, LIST_MAX, PASS_INTERVAL_MS, PendingTasks, wakesPass } from './gate/pendingTasks.js'
+import { approvalEntry } from './gate/projection.js'
+import { BROWSER_USER } from './routes/approvals.js'
 import { SETTING_TOOL_IMAGE_INLINE_MAX, toolImageInlineMax } from './tools/imageLimits.js'
 import { pendingNotices, NotificationDispatcher, WAITING_POLL_MS } from './notify/dispatcher.js'
 import { crudGrantRequests, crudPollLease, pairingRequests, waitingNotices } from './notify/waiting.js'
@@ -1188,6 +1191,33 @@ if (pushDispatcher) {
   void untilAreas().then(() => pushDispatcher.wake())
   // Nothing here hears a flow grant or a pairing request change (#6399): a pass now and then.
   setInterval(() => pushDispatcher.wake('waiting'), WAITING_POLL_MS).unref()
+}
+
+// #9275: each entry parked on a person is a task too (gate/pendingTasks.ts), so the Tasks page
+// and the phone list it; a person's answer to it comes back here for the one respond path. The
+// HTTP half runs it, where the panel's respond runs.
+const pendingTasks = role.http
+  ? new PendingTasks(new CrudPendingTasks(crudTarget), {
+      entries: () => pendingRoutes.withRecords(),
+      approvals: async () => {
+        const rows = await sessions.approvals.listVisiblePending(BROWSER_USER)
+        return { entries: rows.map(approvalEntry), whole: rows.length < LIST_MAX }
+      },
+      session: (id) => sessions.projection.session(id),
+      respond: (who, requestId, body) => respondFromTask(sessions, who, requestId, body),
+    })
+  : undefined
+if (pendingTasks) {
+  pendingChanges.subscribe(() => void pendingTasks.wake())
+  // A task with no run is an entry's: an answer to hand over, or a refused answer's task to open again.
+  events.follow({
+    onEvent: (event) => {
+      if (wakesPass(event)) void pendingTasks.wake()
+    },
+    onResync: () => void pendingTasks.wake(),
+  })
+  void untilReady().then(() => pendingTasks.wake())
+  setInterval(() => void pendingTasks.wake(), PASS_INTERVAL_MS).unref()
 }
 
 const app = !role.http

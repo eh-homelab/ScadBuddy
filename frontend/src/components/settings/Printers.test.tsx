@@ -214,18 +214,24 @@ describe('PrintersPanel (#3823)', () => {
   })
 
   it('shows the K-profiles and AMS slots on a LAN-linked printer with no Bambuddy link (#7276)', async () => {
-    setLanLinked(printersState()[1]!.id)
+    const id = printersState()[1]!.id
+    setLanLinked(id)
     renderPage(<PrintersPanel />)
     const garage = await screen.findByRole('listitem', { name: GARAGE })
     expect(within(garage).getByRole('button', { name: 'K-profiles' })).toBeInTheDocument()
-    expect(within(garage).getByRole('button', { name: 'AMS slots' })).toBeInTheDocument()
+    // #8948: the slot form is on the Printers page; Settings links to the printer's card.
+    expect(within(garage).getByRole('link', { name: 'AMS slots are on the Printers page' })).toHaveAttribute(
+      'href',
+      `/printers#printer-${id}`,
+    )
+    expect(within(garage).queryByRole('button', { name: 'AMS slots' })).not.toBeInTheDocument()
   })
 
   it('hides them on a printer linked to Bambuddy only (#7276)', async () => {
     renderPage(<PrintersPanel />)
     const h2c = await screen.findByRole('listitem', { name: H2C })
     expect(within(h2c).queryByRole('button', { name: 'K-profiles' })).not.toBeInTheDocument()
-    expect(within(h2c).queryByRole('button', { name: 'AMS slots' })).not.toBeInTheDocument()
+    expect(within(h2c).queryByRole('link', { name: 'AMS slots are on the Printers page' })).not.toBeInTheDocument()
   })
 
   it("shows Bambuddy's view of a linked printer, marking a difference (#4747)", async () => {

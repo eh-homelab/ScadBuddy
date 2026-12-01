@@ -35,7 +35,7 @@ OperationId = Annotated[str, Path(min_length=1, max_length=300, pattern=r"^[^\x0
     ),
     responses=codes(
         (404, "`operation_not_found`"),
-        (503, "`inventory_unavailable`: scadbuddy-core did not answer"),
+        (503, "`inventory_unavailable`: scadbuddy-core or Temporal did not answer"),
     ),
 )
 async def get_inventory_operation(operation_id: OperationId, inventory: InventoryDep) -> Operation:

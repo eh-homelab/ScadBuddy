@@ -167,6 +167,13 @@ describe('validateParams', () => {
     expect(report.effective).toMatchObject({ width: 50, count: 2, style: 'square', label: '' })
   })
 
+  it('takes an asset id or an entity attachment id for a file parameter', () => {
+    for (const logo of ['a'.repeat(64), '6f1c2b4e-8a9d-4b1e-9c3f-0a1b2c3d4e5f']) {
+      expect(validateParams(SCHEMA as never, { logo }).valid).toBe(true)
+    }
+    expect(validateParams(SCHEMA as never, { logo: '6F1C2B4E-8A9D-4B1E-9C3F-0A1B2C3D4E5F' }).valid).toBe(false)
+  })
+
   it('names each problem', () => {
     const report = validateParams(SCHEMA as never, {
       width: 500,
@@ -184,7 +191,7 @@ describe('validateParams', () => {
       style: 'must be one of "round", "square"',
       label: 'must be at most 5 characters',
       colour: 'must be a colour: #rgb, #rgba, #rrggbb or #rrggbbaa, or an SVG colour name OpenSCAD knows (e.g. "red")',
-      logo: 'must be "" (none), the default ("default-logo.svg"), a sample file ("default-logo.svg", "star.svg"), or an asset id from upload_asset',
+      logo: 'must be "" (none), the default ("default-logo.svg"), a sample file ("default-logo.svg", "star.svg"), an asset id from upload_asset, or an attachment id from entity_attachment_list',
       nope: 'is not a parameter of this model',
     })
   })
@@ -1321,6 +1328,35 @@ describe('print_output (as it will run once approved, #258): spool-first, #335',
     expect(t.summarize({ ...args, process_overrides })).toContain(', with slicer settings skirt_loops=0, enable_prime_tower=false')
     expect(t.summarize(args)).not.toContain('slicer settings')
     expect(z.object(t.shape).safeParse({ ...args, process_overrides: { '': 1 } }).success).toBe(false)
+  })
+
+  it('sends any filament settings per slot it is given, names them in its approval line, and omits them otherwise (#9179)', async () => {
+    const chosen: { body?: unknown } = {}
+    const plain: { body?: unknown } = {}
+    const args = { output_id: OUT, printer_id: 2, filament_plan: { slots: [] }, nozzles: [{ size: '0.4' }], tier: 'standard', bed_type: 'Cool Plate' }
+    const t = tool('print_output')
+    const filament_settings = { '2': { cooling_slowdown_logic: 1, nozzle_temperature: [230, 235], some_future_key: 'x' } }
+    expect(z.object(t.shape).safeParse({ ...args, filament_settings }).success).toBe(true)
+    server.use(...capturedRun(chosen))
+    await t.execute({ ...args, filament_settings }, ctx())
+    server.use(...capturedRun(plain))
+    await t.execute(args, ctx())
+    expect((chosen.body as { filament_settings?: unknown }).filament_settings).toEqual(filament_settings)
+    expect(plain.body).not.toHaveProperty('filament_settings')
+    expect(t.summarize({ ...args, filament_settings })).toContain(
+      ', with filament settings slot 2 cooling_slowdown_logic=1, nozzle_temperature=[230,235]',
+    )
+    expect(t.summarize(args)).not.toContain('filament settings')
+    // Any key; keys are slot ids from 1 to 64, and a setting's key is never empty.
+    expect(z.object(t.shape).safeParse({ ...args, filament_settings: { '1': { '': 1 } } }).success).toBe(false)
+    for (const slot of ['0', '01', 'Color 2', '65']) {
+      expect(z.object(t.shape).safeParse({ ...args, filament_settings: { [slot]: { fan_min_speed: 40 } } }).success).toBe(false)
+    }
+    expect(z.object(t.shape).safeParse({ ...args, filament_settings: { '1': { fan_min_speed: { x: 1 } } } }).success).toBe(false)
+    // The quote, the item print and the remembered choice take the same schema.
+    for (const name of ['remember_model_print_choices', 'order_item_print']) {
+      expect(tool(name).shape).toHaveProperty('filament_settings')
+    }
   })
 
   it('reads the resolved process preset values (#2998)', async () => {

@@ -10,11 +10,16 @@ from pydantic import ValidationError
 from temporalio.contrib.pydantic import pydantic_data_converter
 
 from scadbuddy.bambuddy.dispatch import SlicePlan, slice_request
-from scadbuddy.bambuddy.filaments import FilamentPlan
+from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed
 from scadbuddy.bambuddy.models import PresetRef, PresetValues
 from scadbuddy.bambuddy.part_settings import PartSettings, overrides_of
 from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice, prime_tower_warnings
-from scadbuddy.bambuddy.print_run import PrintRunRequest, PrintRunResult, _override_warnings
+from scadbuddy.bambuddy.print_run import (
+    PrintRunRequest,
+    PrintRunResult,
+    _override_warnings,
+    plate_filament_settings,
+)
 from scadbuddy.bambuddy.process_overrides import (
     HOST_SIDE_KEYS,
     MAX_PROCESS_KEY_LENGTH,
@@ -22,6 +27,7 @@ from scadbuddy.bambuddy.process_overrides import (
     MAX_PROCESS_OVERRIDES_BYTES,
     MAX_PROCESS_VALUE_LENGTH,
     is_host_side,
+    merged_filament_settings,
     named_key,
     normalised_overrides,
     override_warnings,
@@ -37,7 +43,14 @@ from scadbuddy.bambuddy.supports import (
 )
 from scadbuddy.library.catalogue import meta_from_raw
 from scadbuddy.library.settings_store import ModelPrintChoices
-from scadbuddy.orders.printing import QUOTED_SETUP, setup_differences
+from scadbuddy.orders.printing import (
+    COMPARED_SETUP,
+    QUOTED_SETUP,
+    ItemPrintRequest,
+    sent_keys,
+    sent_setup,
+    setup_differences,
+)
 from scadbuddy.orders.quote import SETUP_FIELDS, SliceQuoteRequest, print_setup
 from scadbuddy.workflows.print_models import PrintRunInput, SourceSpec
 from scadbuddy.workflows.problems import SETTING_REFUSED_PROBLEM, setting_refused
@@ -462,3 +475,134 @@ def test_an_old_requests_part_settings_key_as_before() -> None:
         }
     }
     assert overrides_of(sent.part_settings) == ((1, (("top_shell_layers", "5"),)),)
+
+
+# ── filament settings per slot (#9179) ────────────────────────────────────────────
+
+
+def test_filament_settings_take_any_key_per_slot_in_the_stored_shape() -> None:
+    sent = request(
+        filament_settings={
+            "2": {"cooling_slowdown_logic": True, "nozzle_temperature": [220, 225]},
+            "1": {},
+        }
+    )
+
+    assert sent.filament_settings == {
+        2: {"cooling_slowdown_logic": "1", "nozzle_temperature": ["220", "225"]}
+    }
+    assert sent.filament_keys() == sent.filament_settings
+
+
+def test_filament_settings_key_a_run_and_none_keys_as_before() -> None:
+    plain = run_key("o" * 32, request())
+    empty = run_key("o" * 32, request(filament_settings={"1": {}}))
+    one = run_key("o" * 32, request(filament_settings={"1": {"nozzle_temperature": 230}}))
+
+    assert empty == plain
+    assert one != plain
+
+
+def test_filament_settings_drop_host_side_keys_and_name_them() -> None:
+    sent = request(filament_settings={"1": {"post_process": "x", "nozzle_temperature": 230}})
+
+    assert sent.filament_keys() == {1: {"nozzle_temperature": "230"}}
+    assert sent.dropped_settings == ["post_process"]
+
+
+def test_filament_settings_are_bounded_by_slot() -> None:
+    with pytest.raises(ValidationError):
+        request(filament_settings={"0": {"nozzle_temperature": 230}})
+    with pytest.raises(ValidationError):
+        request(filament_settings={"1": {"": "x"}})
+
+
+def test_a_persons_filament_key_wins_over_a_profiles() -> None:
+    profile = {2: {"nozzle_temperature": "235", "nozzle_temperature_initial_layer": "235"}}
+    person = {2: {"nozzle_temperature": "250"}, 3: {"cooling_slowdown_logic": "1"}}
+
+    assert merged_filament_settings(profile, person) == {
+        2: {"nozzle_temperature": "250", "nozzle_temperature_initial_layer": "235"},
+        3: {"cooling_slowdown_logic": "1"},
+    }
+    # The profile's map is not changed in place.
+    assert profile[2]["nozzle_temperature"] == "235"
+
+
+def test_a_plate_takes_the_filament_settings_of_its_own_slots_only() -> None:
+    options = FilamentOptions(library_file_id=None, slots=[SlotNeed(slot_id=2)], spools=[])
+
+    assert plate_filament_settings({1: {"a": "1"}, 2: {"b": "2"}}, options) == {2: {"b": "2"}}
+
+
+def test_filament_settings_are_remembered_quoted_and_recorded() -> None:
+    kept = ModelPrintChoices.model_validate({"filament_settings": {"1": {"skirt": 0}}})
+    quote = SliceQuoteRequest.model_validate(
+        {
+            "filament_plan": FilamentPlan(slots=[]).model_dump(),
+            "choices": PrintChoices(nozzles=[NozzleChoice(size="0.4")]).model_dump(),
+            "filament_settings": {"1": {"nozzle_temperature": 230}},
+        }
+    )
+    result = PrintRunResult(
+        library_file_id=1, copies=1, filament_settings={1: {"nozzle_temperature": "230"}}
+    )
+
+    assert kept.model_dump(mode="json")["filament_settings"] == {"1": {"skirt": "0"}}
+    assert "filament_settings" not in ModelPrintChoices().model_dump()
+    assert "filament_settings" in SETUP_FIELDS and "filament_settings" in QUOTED_SETUP
+    assert print_setup(quote)["filament_settings"] == {"1": {"nozzle_temperature": "230"}}
+    assert PrintRunResult.model_validate(result.model_dump(mode="json")) == result
+
+
+def test_an_item_print_with_other_filament_settings_than_its_quote_differs() -> None:
+    """#9230: a storefront quote records no filament settings (``slice_request``). An item
+    print that sends some is refused; one that sends none, or null, prints the quote's."""
+    setup = {
+        "filament_plan": FilamentPlan(slots=[]).model_dump(),
+        "choices": PrintChoices(nozzles=[NozzleChoice(size="0.4")]).model_dump(),
+    }
+    recorded = print_setup(SliceQuoteRequest.model_validate(setup))
+    assert "filament_settings" in COMPARED_SETUP
+    assert recorded["filament_settings"] is None
+
+    sent = ItemPrintRequest.model_validate(
+        {"filament_settings": {"1": {"nozzle_temperature": 230}}}
+    )
+    asked = sent_setup(sent, sent_keys(sent.model_dump(exclude_unset=True)))
+    assert setup_differences(asked, recorded) == ["filament_settings"]
+
+    for body in ({}, {"filament_settings": None}):
+        none = ItemPrintRequest.model_validate(body)
+        asked = sent_setup(none, sent_keys(none.model_dump(exclude_unset=True)))
+        assert setup_differences(asked, recorded) == []
+
+    # A quote with filament settings takes the same ones, and refuses others.
+    quoted = print_setup(
+        SliceQuoteRequest.model_validate(
+            {**setup, "filament_settings": {"1": {"nozzle_temperature": 230}}}
+        )
+    )
+    asked = sent_setup(sent, sent_keys(sent.model_dump(exclude_unset=True)))
+    assert setup_differences(asked, quoted) == []
+    other = ItemPrintRequest.model_validate(
+        {"filament_settings": {"1": {"nozzle_temperature": 240}}}
+    )
+    asked = sent_setup(other, sent_keys(other.model_dump(exclude_unset=True)))
+    assert setup_differences(asked, quoted) == ["filament_settings"]
+
+
+def test_a_plans_filament_settings_cross_the_history_and_may_be_lists() -> None:
+    plan = SlicePlan(
+        printer_preset=PresetRef(source="standard", id="p"),
+        process_preset=PresetRef(source="standard", id="q"),
+        filament_presets=[PresetRef(source="standard", id="f")],
+        filament_colours=["#FFFFFF"],
+        bed_type="Textured PEI Plate",
+        filament_overrides={1: {"nozzle_temperature": ["220", "225"], "fan_min_speed": "40"}},
+    )
+    converter = pydantic_data_converter.payload_converter
+    [payload] = converter.to_payloads([plan])
+    [back] = converter.from_payloads([payload], [SlicePlan])
+
+    assert back == plan

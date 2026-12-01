@@ -2,6 +2,7 @@ package upload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,26 @@ type fakeCore struct {
 	deny    error           // the answer to every begin, when set
 	begins  int
 	begun   []string // the path of each begin, in order
+	// clock, when set, is moved by slow at each begin and commit: core's answer time.
+	clock *time.Time
+	slow  time.Duration
+	// failStatus is the status of the fails answers (503 when 0); retryAfter is their
+	// Retry-After.
+	failStatus int
+	retryAfter time.Duration
+	// beginFails are fails answers to the next begins.
+	beginFails int
+	commits    []time.Time // each commit's time on clock
+}
+
+func (f *fakeCore) answer() {
+	if f.clock != nil {
+		*f.clock = f.clock.Add(f.slow)
+	}
+}
+
+func (f *fakeCore) failure() error {
+	return &registry.ProblemError{Status: cmp.Or(f.failStatus, 503), RetryAfter: f.retryAfter}
 }
 
 func newCore() *fakeCore {
@@ -71,6 +92,11 @@ func kindOf(path string) string {
 func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin) (registry.Began, error) {
 	f.begins++
 	f.begun = append(f.begun, b.Path)
+	f.answer()
+	if f.beginFails > 0 {
+		f.beginFails--
+		return registry.Began{}, f.failure()
+	}
 	if f.off {
 		return registry.Began{}, &registry.ProblemError{Status: 409, Reason: "uploads-off"}
 	}
@@ -113,9 +139,13 @@ func (f *fakeCore) PutBytes(_ context.Context, up registry.Upload, body []byte) 
 }
 
 func (f *fakeCore) CommitUpload(_ context.Context, _, _ string, c registry.Commit) (registry.FileState, error) {
+	f.answer()
+	if f.clock != nil {
+		f.commits = append(f.commits, *f.clock)
+	}
 	if f.fails > 0 {
 		f.fails--
-		return registry.FileState{}, &registry.ProblemError{Status: 503}
+		return registry.FileState{}, f.failure()
 	}
 	if f.busy > 0 {
 		f.busy--
@@ -454,7 +484,7 @@ func TestUploadsOnAfterATransientErrorThenTrue(t *testing.T) {
 	}
 }
 
-// #9063: fleetd reads the settings once at start for the uploads and the login capture; a
+// #9063: fleetd reads the settings at start for the uploads and the login capture, and again at each rescan for the capture (#9297); a
 // transient failure is tried again, and the answer's capture_logins comes back as read.
 func TestReadSettingsKeepsTheCaptureSetting(t *testing.T) {
 	var calls int
@@ -486,7 +516,7 @@ func TestUploadsOnAfterARequestTimeoutThenTrue(t *testing.T) {
 func TestRetryTriesATimedOutCallAgain(t *testing.T) {
 	u := newUploader(newCore())
 	var calls int
-	err := u.retry(context.Background(), func() error {
+	err := u.retry(context.Background(), true, func() error {
 		if calls++; calls == 1 {
 			return fmt.Errorf("PUT: %w", context.DeadlineExceeded)
 		}
@@ -498,7 +528,7 @@ func TestRetryTriesATimedOutCallAgain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	calls = 0
-	_ = u.retry(ctx, func() error { calls++; return fmt.Errorf("PUT: %w", context.DeadlineExceeded) })
+	_ = u.retry(ctx, true, func() error { calls++; return fmt.Errorf("PUT: %w", context.DeadlineExceeded) })
 	if calls != 1 {
 		t.Fatalf("calls %d after fleetd's context ended, want 1", calls)
 	}
@@ -962,5 +992,36 @@ func TestAFileSwappedForASymlinkIsNotSent(t *testing.T) {
 	_ = u.Pass(context.Background(), []discover.File{g})
 	if len(core.states) != 0 || core.puts != 0 {
 		t.Fatalf("sent %v, %d puts", core.states, core.puts)
+	}
+}
+
+// A paste core holds under one of the sessions that used it stays there: it is not sent
+// again under the first of them (#9236).
+func TestAPasteStaysUnderTheSessionCoreHoldsItUnder(t *testing.T) {
+	core := newCore()
+	dir := t.TempDir()
+	p := file(t, dir, "paste-cache/6819649f3304dcea.txt", "pasted", false, time.Hour)
+	held := core.state(p.Path, "file")
+	digest := sum([]byte("pasted"))
+	held.SessionID, held.FileSHA256, held.UploadedBytes = sessionB, &digest, p.Size
+	p.Sessions = []string{session, sessionB}
+	u := newUploader(core)
+	if err := u.Pass(context.Background(), []discover.File{p}); err != nil {
+		t.Fatal(err)
+	}
+	if core.begins != 0 {
+		t.Fatalf("a paste core holds was sent again: %v", core.begun)
+	}
+	if _, ok := u.done[key(sessionB, p.Path)]; !ok {
+		t.Fatalf("the paste is not done under the session core holds it under: %v", u.done)
+	}
+	// Core holds it under none of them: it goes up under the first.
+	core = newCore()
+	u = newUploader(core)
+	if err := u.Pass(context.Background(), []discover.File{p}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := u.done[key(session, p.Path)]; !ok || core.begins != 1 {
+		t.Fatalf("begins %d, done %v", core.begins, u.done)
 	}
 }

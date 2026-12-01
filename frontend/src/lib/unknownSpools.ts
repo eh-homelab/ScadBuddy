@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ATTENTION_POLL_MS } from '../agent/attention'
+import { needsYouTopic, useFollowedRead } from './followedRead'
 import { listUnknownTrays, type TagMadeSpool, type UnknownSpoolList, type UnknownSpoolTray } from '../api/unknownTrays'
 import { filamentLinks } from './filamentLinks'
 import { toast } from './toast'
@@ -34,9 +34,12 @@ export const NO_MATERIAL = 'No material reported'
 
 export const unknownSpoolTitle = (tray: UnknownSpoolTray): string => `Unknown spool in ${tray.printer_name} ${tray.slot}`
 
+const TOPICS = [needsYouTopic('unknown_trays')]
+
 /**
- * The unknown trays: read at once, every `ATTENTION_POLL_MS`, and when the tab comes back into
- * view. A failed read keeps the last answer. A 404 (the area is not switched on) is an empty
+ * The unknown trays: read at once and on each `needs_you.changed` of the list, which database
+ * triggers publish for the writes that change it (a 5 min read covers the rest) (`useFollowedRead`, #9258). A failed
+ * read keeps the last answer. A 404 (the area is not switched on) is an empty
  * answer, which `listUnknownTrays` gives.
  */
 export function useUnknownSpools(): { data: UnknownSpoolList | null; refresh: () => void } {
@@ -67,20 +70,11 @@ export function useUnknownSpools(): { data: UnknownSpoolList | null; refresh: ()
 
   useEffect(() => {
     live.current = true
-    refresh()
-    const timer = setInterval(refresh, ATTENTION_POLL_MS)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', refresh)
     return () => {
       live.current = false
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', refresh)
     }
-  }, [refresh])
+  }, [])
+  useFollowedRead(refresh, TOPICS)
 
   return { data, refresh }
 }

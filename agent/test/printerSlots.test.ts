@@ -92,6 +92,25 @@ describe('AMS slot tools (#7153)', () => {
     expect(firstText(result)).toEqual({ printer_id: PRINTER, units: [] })
   })
 
+  it('reads a slot’s preset choices with the spool and material as query', async () => {
+    let params: Record<string, string> = {}
+    const SPOOL = '11111111-1111-4111-8111-111111111111'
+    server.use(
+      http.get(`${BASE}/trays/1/0/preset-choices`, ({ request }) => {
+        params = Object.fromEntries(new URL(request.url).searchParams)
+        return HttpResponse.json({ available: true, choices: [] })
+      }),
+    )
+    const t = tool('printer_slot_preset_choices')
+    expect(t.risk).toBe('read')
+    const result = await t.execute(
+      t.parse({ printer_id: PRINTER, ams_id: 1, tray_id: 0, spool_id: SPOOL, material: 'PLA' }),
+      ctx('read'),
+    )
+    expect(firstText(result)).toEqual({ available: true, choices: [] })
+    expect(params).toEqual({ spool_id: SPOOL, material: 'PLA' })
+  })
+
   it('loads a slot by its unit and slot', async () => {
     const posted: string[] = []
     server.use(

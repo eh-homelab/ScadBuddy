@@ -1,7 +1,7 @@
 package rotator
 
 // A machine's login capture (#9063): while core's setting fleet_capture_logins is on (read at
-// start), a config dir whose Claude login is not in the pool (409 not-held) sends that login to
+// start and at each rescan, rescan.go), a config dir whose Claude login is not in the pool (409 not-held) sends that login to
 // core's POST …/machines/{machine_id}/logins. Core stores it as a fleet claude_login bound to
 // this machine, and fleetd then adopts it by hash. fleetd reads the dir's .credentials.json and
 // .claude.json and writes neither. It never logs the login.
@@ -30,6 +30,9 @@ type CaptureBody struct {
 	Name        string          `json:"name"`
 	Email       string          `json:"email,omitempty"`
 	AccountUUID string          `json:"account_uuid"`
+	// OrganizationUUID is the login's own organizationUuid, or empty when it names none: core
+	// keeps one row per machine, account and organization.
+	OrganizationUUID string `json:"organization_uuid,omitempty"`
 }
 
 // Capture stores the dir's login in the pool, bound to the machine, and answers its id and what
@@ -92,9 +95,10 @@ func cut(s string, n int) string {
 }
 
 // captureName is a captured login's name: the account's display name, else its email, else
-// "Claude login", then " on <hostname>", at most nameMax characters (the person's part is cut
-// first).
-func captureName(display, email, host string) string {
+// "Claude login", then " (<subscription>)" when the login names its subscriptionType, so a
+// person's Team and Max logins read apart, then " on <hostname>", at most nameMax characters
+// (the person's part is cut first).
+func captureName(display, email, sub, host string) string {
 	who := plain(display)
 	if who == "" {
 		who = plain(email)
@@ -102,11 +106,15 @@ func captureName(display, email, host string) string {
 	if who == "" {
 		who = "Claude login"
 	}
+	plan := ""
+	if sub = plain(sub); sub != "" {
+		plan = " (" + cut(sub, 20) + ")"
+	}
 	host = plain(host)
 	if host == "" {
-		return cut(who, nameMax)
+		return cut(cut(who, nameMax-len([]rune(plan)))+plan, nameMax)
 	}
-	tail := " on " + host
+	tail := plan + " on " + host
 	room := nameMax - len([]rune(tail))
 	if room < 1 {
 		return cut(host, nameMax)
@@ -114,47 +122,81 @@ func captureName(display, email, host string) string {
 	return cut(who, room) + tail
 }
 
+// noAccountKey starts each once-key of noAccount.
+const noAccountKey = "no-account-"
+
+// noAccount logs that fleetd did not learn the account of the dir's login, which names none,
+// before what (capturing, writing it back, or rotating). A transient failure is logged each
+// time, as failed does. A final one (the profile endpoint refused the access token, or no client
+// of it) is logged once for each access token: Claude Code's next refresh brings a new token,
+// which fleetd asks about, and its final failure is logged too. The dir keeps only the
+// once-keys of its current access token, so they do not grow with each refresh.
+func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err error) {
+	if profileTransient(err) {
+		r.failed(d, "learning the account of the config dir's login (it names none) before "+what+" it", err)
+		return
+	}
+	sha := accessSHA(login)
+	if sha != d.noAccountSHA {
+		for k := range d.logged {
+			if strings.HasPrefix(k, noAccountKey) {
+				delete(d.logged, k)
+			}
+		}
+		d.noAccountSHA = sha
+	}
+	d.once(noAccountKey+what+"-"+sha, func() {
+		slog.Warn("fleetd: the config dir's Claude login names no account, and Anthropic's OAuth profile endpoint did not name its access token's account; fleetd tries again with the next access token Claude Code refreshes",
+			"config_dir", d.path, "while", what, "err", err)
+	})
+}
+
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
 // now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
-// off for the run. A dir's login is sent at most once a run: an answer "kept" means the row of
+// off until the next rescan (rescan.go). A dir's login is sent at most once between rescans: an answer "kept" means the row of
 // the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
 // is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
-// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
+// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures until the next rescan; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
 // next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
-// repeat. Every other answer but a transient failure ends the dir's captures for the run, so no second warning follows.
+// repeat. Every other answer but a transient failure ends the dir's captures until the next rescan, so no second warning follows.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
 	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
 	}
-	var own loginAccount
-	_ = json.Unmarshal(login, &own)
-	if own.AccountUUID == "" {
-		d.once("capture-no-account", func() {
-			slog.Info("fleetd: the config dir's Claude login names no account; fleetd does not capture it",
-				"config_dir", d.path)
-		})
+	// A login that names no account gets the account its access token is of (profile.go).
+	sent, learned, err := r.withAccount(ctx, login)
+	if err != nil {
+		r.noAccount(d, "capturing", login, err)
 		return false
 	}
+	login = sent
+	var own loginAccount
+	_ = json.Unmarshal(login, &own)
 	acct := readOAuthAccount(d.homeJSON)
-	body := CaptureBody{ConfigDir: d.path, Login: login, AccountUUID: own.AccountUUID}
-	if strings.EqualFold(acct.AccountUUID, own.AccountUUID) {
-		body.Name = captureName(acct.DisplayName, acct.EmailAddress, r.o.Hostname)
+	body := CaptureBody{ConfigDir: d.path, Login: login, AccountUUID: own.AccountUUID,
+		OrganizationUUID: own.OrganizationUUID}
+	if learned.AccountUUID != "" {
+		// The profile endpoint named the token's account: name the login after it.
+		body.Name = captureName(learned.DisplayName, learned.Email, own.SubscriptionType, r.o.Hostname)
+		body.Email = plain(learned.Email)
+	} else if strings.EqualFold(acct.AccountUUID, own.AccountUUID) {
+		body.Name = captureName(acct.DisplayName, acct.EmailAddress, own.SubscriptionType, r.o.Hostname)
 		body.Email = plain(acct.EmailAddress)
 	} else {
 		// .claude.json names another account (or none): name nothing after it.
-		body.Name = captureName("", "", r.o.Hostname)
+		body.Name = captureName("", "", own.SubscriptionType, r.o.Hostname)
 	}
 	id, outcome, err := r.o.Core.Capture(ctx, body)
 	switch {
 	case reasonOf(err) == "capture-off" || errors.Is(err, registry.ErrRouteMissing):
 		r.captureOff = true
-		slog.Info("fleetd: core does not take captured logins (409 capture-off, or no such route); none this run",
+		slog.Info("fleetd: core does not take captured logins (409 capture-off, or no such route); none until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "reason", reasonOf(err))
 		return false
 	case reasonOf(err) == "capture-cap":
 		r.captureOff = true
-		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none this run",
+		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case err != nil && transient(err):
@@ -172,23 +214,23 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		return false
 	case reasonOf(err) == "expires-too-late":
 		d.captured = true
-		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more this run",
+		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case reasonOf(err) == "login-disabled":
 		d.captured = true
-		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more this run",
+		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case err != nil:
 		d.captured = true
-		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more this run",
+		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "err", err)
 		return false
 	}
 	d.captured = true
 	if outcome == "kept" {
-		slog.Info("fleetd: core holds a newer login of the config dir's account for this machine; fleetd leaves the dir as it is and captures it no more this run",
+		slog.Info("fleetd: core holds a newer login of the config dir's account for this machine; fleetd leaves the dir as it is and captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "credential", id, "outcome", outcome)
 		return false
 	}

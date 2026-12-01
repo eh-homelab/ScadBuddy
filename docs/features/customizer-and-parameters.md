@@ -18,6 +18,11 @@ Each `// color` parameter is one colour part, and later one closed solid and one
 in the 3MF ([preview and 3MF](preview-and-3mf.md)). A font name must exist in the image or
 be a Google Fonts family, which is installed on demand.
 
+A `// file` parameter takes an upload's asset id, a sample file, or the id of a file
+attached to an entity (`GET /entities/{ref}/attachments`). The API copies an attachment
+into the asset store, and a render, a preset or an order item keeps that asset id in
+place of the attachment id (`backend/scadbuddy/api/attachment_files.py`).
+
 ## Code
 
 - Page: `frontend/src/pages/CustomizePage.tsx`; form `frontend/src/components/ParameterPanel.tsx:52`;

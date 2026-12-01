@@ -67,8 +67,9 @@ ORDER_ATTACHMENT_UPLOAD_PATH = re.compile(
 )
 #: A file attached to any entity (#6950): as large as a template's media.
 ENTITY_ATTACHMENT_UPLOAD_PATH = re.compile(r"^/api/v1/entities/[^/]+/attachments$")
-#: A filament invoice's file (#6266): as large as a template's media.
-INVOICE_FILE_UPLOAD_PATH = re.compile(r"^/api/v1/filament/invoices/[^/]+/file$")
+#: An invoice's file, on the filament and the inventory routes (#6266, #9006): as large as a
+#: template's media.
+INVOICE_FILE_UPLOAD_PATH = re.compile(r"^/api/v1/(?:filament|inventory)/invoices/[^/]+/file$")
 #: A mesh model's upload (#2146): a 3MF up to the library download cap, streamed like
 #: a media upload, so it has its own limit in place of the multipart cap.
 MESH_UPLOAD_PATH = re.compile(r"^/api/v1/models/from-mesh/upload$")

@@ -5,7 +5,7 @@ import { decodeScan, storeScanImage, type CodeScan } from '../../../api/scan'
 import { scanSearchQuery, searchesSpools } from '../../../lib/scanSearch'
 import { detectorClass, jpegOf, QR_FORMATS } from './camera'
 import { CameraReader } from './CameraReader'
-import { reasonOf } from './reason'
+import { noPhotoRoute, reasonOf, withDetail } from './reason'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -171,15 +171,17 @@ export function CodeWay<T extends object>({
     const mine = begin()
     /** #8372: the search for a code the photo read that names no thing. */
     let search: string | null = null
+    let stored = false
     try {
-      const stored = await storeScanImage(await jpegOf(file))
-      search = await scanAnswer(await decodeScan({ key: stored.key, source: 'file', location: null }), mine)
+      const image = await storeScanImage(await jpegOf(file))
+      stored = true
+      search = await scanAnswer(await decodeScan({ key: image.key, source: 'file', location: null }), mine)
     } catch (cause) {
       // The core area is off: no photo route on this server.
-      if (cause instanceof ApiError && cause.status === 404) {
+      if (noPhotoRoute(cause, stored)) {
         setPhotosOff(true)
         answer('This server reads no photos. Type the code from the label.', mine)
-      } else answer(cause instanceof ApiError ? `The photo did not go through: ${cause.detail}.` : reasonOf(cause, 'The photo did not go through. Try again.'), mine)
+      } else answer(cause instanceof ApiError ? withDetail('The photo did not go through', cause.detail) : reasonOf(cause, 'The photo did not go through. Try again.'), mine)
     } finally {
       if (mounted.current) setPhotoBusy(false)
     }

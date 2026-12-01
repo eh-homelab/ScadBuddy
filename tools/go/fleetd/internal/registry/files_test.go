@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The routes carry the token; the PUT to the blob store's presigned URL carries its signed
@@ -88,5 +89,42 @@ func TestSettingsReadsTheUploadSetting(t *testing.T) {
 	defer f.mu.Unlock()
 	if f.got[0].method != "GET" || f.got[0].auth != "Bearer sbpat_DUMMY1" || f.got[0].path != "/api/v1/internal/crud/fleet-rotator/settings" {
 		t.Errorf("settings %+v", f.got[0])
+	}
+}
+
+// A 429 or 5xx answer's Retry-After, in seconds or as an HTTP date, is on the ProblemError
+// (#9108), for core's routes and for the blob PUT.
+func TestRetryAfterIsRead(t *testing.T) {
+	for _, tc := range []struct {
+		header      string
+		least, most time.Duration
+	}{
+		{"7", 7 * time.Second, 7 * time.Second},
+		{time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat), 80 * time.Second, 91 * time.Second},
+		{"soon", 0, 0},
+		{"", 0, 0},
+	} {
+		f := &fake{}
+		c, _ := tlsClient(t, f, "sbpat_DUMMY")
+		f.next = func(w http.ResponseWriter) {
+			if tc.header != "" {
+				w.Header().Set("Retry-After", tc.header)
+			}
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"status":429,"detail":"slow down"}`))
+		}
+		_, err := c.CommitUpload(context.Background(), machineID, sessionID, Commit{Path: "transcript.jsonl"})
+		var p *ProblemError
+		if !errors.As(err, &p) || p.Status != 429 {
+			t.Fatalf("Retry-After %q: %v", tc.header, err)
+		}
+		if p.RetryAfter < tc.least || p.RetryAfter > tc.most {
+			t.Errorf("Retry-After %q: %v, want %v..%v", tc.header, p.RetryAfter, tc.least, tc.most)
+		}
+		err = c.PutBytes(context.Background(), Upload{URL: c.base + "/s3put"}, []byte("x"))
+		if !errors.As(err, &p) || p.Reason != "blob-put" || p.RetryAfter < tc.least || p.RetryAfter > tc.most {
+			t.Errorf("blob PUT, Retry-After %q: %+v", tc.header, err)
+		}
 	}
 }

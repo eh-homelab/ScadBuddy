@@ -19,8 +19,11 @@ type heldLease struct {
 	Epoch int `json:"epoch"`
 	// Since is when its login went into the config dir.
 	Since time.Time `json:"since"`
-	// AccountUUID is the login's claudeAiOauth.accountUuid, to tell the dir's login is still it.
-	AccountUUID string `json:"account_uuid,omitempty"`
+	// AccountUUID and OrganizationUUID are the login's account and organization (its identity,
+	// never its email), to tell the dir's login is still it: a login of another account or
+	// organization is never written back over the row (sameLogin).
+	AccountUUID      string `json:"account_uuid,omitempty"`
+	OrganizationUUID string `json:"organization_uuid,omitempty"`
 	// StoredSHA is the SHA-256 of the refresh token core stores for the row, as fleetd last
 	// knew it: a shared use's write-back names it (previous_sha256). Never the token.
 	StoredSHA string `json:"stored_sha256,omitempty"`

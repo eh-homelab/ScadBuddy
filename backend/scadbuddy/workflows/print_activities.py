@@ -763,6 +763,8 @@ class PrintActivities:
             update={
                 "part_settings": normalised(input.input.request.part_settings),
                 "process_overrides": input.input.request.overrides() or None,
+                # #9179: and the filament settings per slot it set.
+                "filament_settings": input.input.request.filament_keys() or None,
             }
         )
 

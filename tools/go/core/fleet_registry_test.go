@@ -494,7 +494,7 @@ func TestARevokedMachineIsRefused(t *testing.T) {
 
 // A machine provisioned again under a new proof name never takes its old row, even once the
 // old proof is dead (no file, no live credential): nothing links the two proofs, so any
-// machine's proof could take the row. An admin deletes the old row first.
+// machine's proof could take the row. A person forgets the machine first (DELETE /api/v1/fleet/machines/{machine_id}).
 func TestANewProofNeverTakesADeadProofsMachine(t *testing.T) {
 	g := newRegistry(t)
 	g.write("/machines/"+machineID, machineBody(), 200)
@@ -512,7 +512,7 @@ func TestANewProofNeverTakesADeadProofsMachine(t *testing.T) {
 	g.sql(`UPDATE service_credentials SET revoked_at = now() WHERE machine = 'devbox'`)
 	put()
 	expect(t, g.count(`SELECT count(*) FROM fleet_machines WHERE proof_name = 'devbox'`), 1)
-	// Once an admin deletes the old row, the new proof registers the machine.
+	// Once the machine is forgotten (its row deleted), the new proof registers the machine.
 	g.sql(`DELETE FROM fleet_machines WHERE proof_name = 'devbox'`)
 	if got := g.do("PUT", rotatorBase+"/machines/"+machineID, machineBody(), bearer(renamed)); got.status != 200 {
 		t.Fatalf("the new proof after the delete: %d %s", got.status, got.raw)

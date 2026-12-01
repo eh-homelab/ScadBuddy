@@ -1,4 +1,4 @@
-import type { ShopMoney } from '../../components/filament/purchasing/useMoney'
+import type { ShopMoney } from '../../components/inventory/purchasing/useMoney'
 import { divDecimal, fromScaled, mulDecimals, parseDecimal, toScaled } from '../../lib/decimal'
 import { formatUnitCost } from '../../lib/money'
 import type { Offer, SettableStatus, Tracking, Unit, UnitStatus } from './api'

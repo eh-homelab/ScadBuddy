@@ -32,6 +32,13 @@ its PayPal buttons approve. The captures' housekeeping sweep also reads the open
 approvals with a backoff (`read_approvals`). Settings → Payments shows the webhook address
 ScadBuddy expects. It warns when PayPal holds another one for the stored webhook id.
 
+A provider payment shows the provider's own details on the back-office order page (#8685):
+the capture or charge id, the PayPal order or Checkout Session, the payer, the status, gross,
+fee and net, and the times (`frontend/src/components/orders/ProviderPayment.tsx`). With the
+page's Advanced switch on, "Raw payload" shows the capture answers and webhook deliveries
+behind the payment, read from the sealed store and masked
+(`GET /api/v1/payments/order-payments/{id}/payloads`).
+
 ```mermaid
 sequenceDiagram
     participant V as Visitor browser

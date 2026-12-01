@@ -21,7 +21,8 @@ import (
 // PersonContinueText from `rotator`. The body names only the target, never text or a sender,
 // so caller fleet still posts no free text as a virtual sender (POST /virtual-messages stays
 // service-only). Each target is continued at most once per continueTargetEvery, kept in
-// fleet_continue_limits under sendLock, so every fleet server replica shares the limit.
+// fleet_continue_limits under sendLock, so every fleet server replica shares the limit. A
+// continue that told no session does not count.
 
 // continueTargetEvery is how often one target may be continued.
 const continueTargetEvery = time.Minute
@@ -37,7 +38,8 @@ func ContinueTargetRoutes(pool *pgxpool.Pool) []crud.Route {
 // continueTarget tells the target's live sessions that have a fleet agent PersonContinueText.
 // The body is exactly one of {"all": true}, {"machine_id": …} or {"session_id": …}; any other
 // field is a 422. An unknown machine or session is a 404; a target continued less than a
-// minute ago is a 429 continue-too-soon with retry_at and Retry-After, and tells no one.
+// minute ago (by a continue that told a session) is a 429 continue-too-soon with retry_at and
+// Retry-After, and tells no one.
 func (f *Fleet) continueTarget(r *http.Request, _ crud.Params) (any, error) {
 	b, err := crud.ReadBody(r, "all", "machine_id", "session_id")
 	if err != nil {
@@ -131,9 +133,12 @@ func (f *Fleet) continueTarget(r *http.Request, _ crud.Params) (any, error) {
 			told = append(told, m)
 			sent = append(sent, rc)
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO fleet_continue_limits (target, told_at) VALUES ($1, now())
-			ON CONFLICT (target) DO UPDATE SET told_at = now()`, target); err != nil {
-			return err
+		// Only a continue that told a session holds the target for a minute.
+		if len(told) > 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO fleet_continue_limits (target, told_at) VALUES ($1, now())
+				ON CONFLICT (target) DO UPDATE SET told_at = now()`, target); err != nil {
+				return err
+			}
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO ai_audit (kind, action, surface, principal_kind, principal_id,
 			principal_label, outcome, detail, started_at, finished_at)

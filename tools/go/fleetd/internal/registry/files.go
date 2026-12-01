@@ -141,7 +141,7 @@ func (c *Client) PutBytes(ctx context.Context, up Upload, body []byte) error {
 	defer res.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode/100 != 2 {
-		return &ProblemError{Status: res.StatusCode, Reason: "blob-put"}
+		return &ProblemError{Status: res.StatusCode, Reason: "blob-put", RetryAfter: retryAfter(res.Header)}
 	}
 	return nil
 }

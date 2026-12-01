@@ -26,6 +26,9 @@ from scadbuddy.tasks.widgets import context_problems
 LOCATION_PREFIX = next(prefix for prefix, one in PREFIXES.items() if one.kind == "location")
 
 TaskState = Literal["open", "answered", "cancelled", "expired"]
+#: Where a task comes from: a flow's question, or an entry the assistant parked on a person
+#: (#9275), which has no run.
+TaskSource = Literal["flow", "pending_input"]
 
 #: A context or an answer, as JSON text, may be this many bytes.
 MAX_JSON_BYTES = 16 * 1024
@@ -77,9 +80,10 @@ TASK_TITLE_MAX = 500
 class TaskFields(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
-    #: The harness call id.
+    #: The harness call id; for a `pending_input` task, derived from its request id.
     id: str
-    run_id: str
+    #: The flow run; none for a `pending_input` task.
+    run_id: str | None
     title: str = Field(min_length=1, max_length=TASK_TITLE_MAX)
     #: The closed JSON Schema subset of `core/input_schema.py`.
     schema_: dict[str, Any] = Field(alias="schema")
@@ -103,6 +107,8 @@ class TaskOpen(TaskFields):
     """What a flow gives to open a task. Only this way in checks the schema, so a stored
     row still reads when the rules tighten later. Its context and its schema nest at most
     `MAX_DEPTH` deep, counted without recursion."""
+
+    run_id: str
 
     @field_validator("title", "context", "place", "ui", "assignee")
     @classmethod
@@ -164,6 +170,9 @@ def open_problems(error: ValidationError) -> str:
 class TaskQuestion(TaskFields):
     """A task without its answer, and without who gave it."""
 
+    source: TaskSource = "flow"
+    #: A `pending_input` task's request id (`GET /api/v1/ai/pending-input`'s entry id).
+    source_id: str | None = None
     state: TaskState
     created_at: datetime
     updated_at: datetime

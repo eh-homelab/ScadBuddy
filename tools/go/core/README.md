@@ -15,7 +15,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
@@ -44,6 +44,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `attachments` | those, and `POST /attachments`, `…/resolve`, `…/deletes` and `…/sweeps` |
 | `http-bodies:read` | `GET /http-bodies/meta` and `…/bytes` |
 | `http-bodies` | those, and `POST /http-bodies` |
+| `pending-tasks` | `POST /pending-tasks/sync`, `GET /pending-tasks/answers`, `POST /pending-tasks/relayed`: the tasks of the entries the assistant parks on a person (#9275, `internal/pendingtasks`). Python has no copy: without the area the agent's passes do nothing |
 | `background-tasks:read` | every `GET` under `/background-tasks` |
 | `background-tasks` | every route under `/background-tasks` |
 | `operations:read` | `GET /operations/{id}` and `…/by-key/{key}` |
@@ -249,10 +250,11 @@ doing.") as a DM from `rotator` (`internal/fleet/continue_target.go`, with the s
 machine's continue, `tellFromRotator`), and answers `{told: [{session_id, seq}]}`. An unknown
 machine is a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`; a
 session that is not live is told nothing. Each target (`all`, a machine, a session) is continued
-at most once a minute: the last continue of each is a row of `fleet_continue_limits`, read and
-written under the send lock in the send's transaction, so every fleet server replica shares it,
-and a second request within the minute is a 429 `continue-too-soon` with `retry_at` and
-`Retry-After` that tells no one. Each continue writes the `ai_audit` row
+at most once a minute: the last continue of each that told a session is a row of
+`fleet_continue_limits`, read and written under the send lock in the send's transaction, so
+every fleet server replica shares it, and a second request within the minute is a 429
+`continue-too-soon` with `retry_at` and `Retry-After` that tells no one. A continue that told
+no session writes no row, so it holds the target for no time. Each continue writes the `ai_audit` row
 `fleet.continue-person` naming the target and the count told. The machine's fleet token gets
 none of it (the route takes no token).
 
@@ -314,8 +316,8 @@ first `PUT /machines/{id}` records the caller's proof name in `fleet_machines.pr
 `machine-of-another-proof`), and so is a session `PUT` whose machine is registered to
 another proof. This holds when the old proof is dead too (no file, no live credential):
 nothing links two proofs, so taking a dead proof's row would let any machine's proof take
-it. A machine provisioned again under a new proof name (#8003) needs an admin to delete its
-old `fleet_machines` row first, or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
+it. A machine provisioned again under a new proof name (#8003) is forgotten first (`DELETE
+/api/v1/fleet/machines/{machine_id}`, area `fleet-logins`), or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
 and neither changes the other's. A `fleet-rotator` credential with no machine writes
 nothing (403 `no-machine`). Core reads Python's `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172): a
 credential that names a machine passes only while `fleet-rotator.<machine>` is a regular file
@@ -344,11 +346,13 @@ caller does not own is 403 `machine-of-another-proof`. Each row names exactly on
 that locks the row (`FOR UPDATE`) while it decides: a token's machine moves to a new `fleet`
 token of the same person (`personal_access_tokens.principal`) once the old token is revoked or
 expired. A token never takes a machine a bootstrap proof registered (403 `machine-of-a-proof`):
-a proof has no person to match, so an admin deletes the row first (#8450). A token of another
+a proof has no person to match, so a person forgets the machine first (`DELETE
+/api/v1/fleet/machines/{machine_id}`, area `fleet-logins`, #8450). A token of another
 person never takes a machine (403 `machine-of-another-person`), and a proof never takes a
 token's machine. A row deleted while a `PUT` writes it is inserted again once; a second miss is
 409 `machine-changed`. When the old token's row is gone, its person is unknown and every token is refused
-(403 `machine-of-unknown-owner`); no route deletes a machine row yet (#8450), so an admin deletes it. A
+(403 `machine-of-unknown-owner`, whose detail names the route): a person forgets the machine, and
+fleetd registers it again. A
 session `PUT` takes only the row's current owner, so fleetd's machine `PUT` moves the row
 first. A revoked, expired or unknown `sbpat_` token on these routes is 401 `no_credential`, so
 a person stops a machine's writes by revoking its token in Settings, with no restart; a new
@@ -371,7 +375,7 @@ login rotator's secret path. It needs the KEK, and the machine routes read area 
 must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
 machine leases, writes back, records and rotates only for its own machines:
 
-- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?}`: the login
+- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?, holding_only?}`: the login
   a config dir uses. A lease is optional (owner, 2026-11-28: "login is shared across machines. we
   try to lease, but we fall back to a working one. a lease should be optional"). A config dir
   holds one lease or one shared use: asked again, the route answers it with the row's current
@@ -379,53 +383,68 @@ machine leases, writes back, records and rotates only for its own machines:
   `lease_epoch`, a shared use with none; else 409 `lease-stale`); while that one is still held
   (§6.6 step 5 releases it last) the dir holds its successor too, and asked again the route
   answers that successor. Otherwise, among the `claude_login` rows whose scope is `fleet` or
-  `both` and that are usable (not disabled, not cooling down, of no account with a login cooling
-  down, sealed under the current KEK), by priority:
+  `both` and that are usable (not disabled, not cooling down, with no login of the same account
+  and organization cooling down, sealed under the current KEK), by priority:
   1. A free one (no live lease, and no live shared use) is leased to the dir (`FOR UPDATE SKIP
      LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
      and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
-     shared: null, recovers_at: null}`.
+     shared: null, recovers_at: null, withheld: false}`.
   2. Else the dir shares a usable one, with no lease (`FOR SHARE`): one no machine leases first
      (a shared use cannot write back to a leased row), then by priority, then the one fewest
      other dirs hold. It may be one its own machine leases in another dir: a lease is optional,
      so a machine with more config dirs than free logins still gets a login for each. That is a
      `fleet_login_uses` row (machine, dir, credential, since, last_seen), and the answer `{mode:
-     "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null}`. `epoch` is the
-     row's, which events name.
-  3. Else `{mode: null, lease: null, shared: null, recovers_at}`, the soonest time one is usable
-     again (null when none recovers on its own).
+     "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null, withheld: false}`.
+     `epoch` is the row's, which events name.
+  3. Else `{mode: null, lease: null, shared: null, recovers_at, withheld: false}`, the soonest
+     time one is usable again (null when none recovers on its own). It takes nothing.
 
   So a machine may lease a row in one dir and share it in another (#8611). `POST /events`
   names the dir to tell them apart.
 
   `login` is the `claudeAiOauth` object, the only secret these routes answer. A row that does not
   open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
-  a time. A machine fetches the stored login again by asking again with no `replacing`: fleetd
-  does that after an `authentication_failed`, since another machine's refresh may have rotated
-  the refresh token. A held row that is disabled or cooling down (itself or its account) is
-  answered with no login (`login: null`) and its `recovers_at` (null when disabled), as the pick
-  would reveal no such row: an adoption can take a cooling row, and asking again after it
-  reveals nothing until the row is usable (#8611).
+  a time. A machine fetches the stored login again by asking again with `holding_only: true`:
+  fleetd does that after an `authentication_failed`, since another machine's refresh may have
+  rotated the refresh token. `holding_only` answers only what the dir holds and takes nothing
+  new: a dir that holds nothing is 409 `holds-nothing` (#8751). It takes no `replacing` and no
+  `holds_sha256`; a body without it, or with `false`, may take a new login as above.
+
+  A held row that is disabled or cooling down (itself, or a login of its account and
+  organization) is answered withheld:
+  `withheld: true`, no login (`login: null`), and its `recovers_at` (null when disabled), as the
+  pick would reveal no such row: an adoption can take a cooling row, and asking again after it
+  reveals nothing until the row is usable (#8611). A withheld answer takes nothing new (#8751):
+  it names a holding the dir already had (on a request for a new login, one from an earlier
+  answer the caller never got, which fleetd then releases), or the one an adoption took.
 
   With `holds_sha256` (an adoption: the dir already holds a login, which fleetd keeps), the
   caller sends the SHA-256, in hex, of the refresh token the dir holds, never the token. Core
   opens each fleet login that is not disabled and takes the one whose stored refresh token has
   that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
-  login (`login: null`): an adoption never reveals. A hash no stored login has is 409
-  `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
+  login (`login: null`): an adoption never reveals. An adoption of a row that is cooling down
+  (or a held one that is disabled) is marked `withheld: true` with its `recovers_at` (#8751); it
+  still takes the row, since the dir uses that login already and its refreshes must be written
+  back. A hash no stored login has is 409 `not-held`. The audit is `fleet.adopt`. It takes no
+  `replacing`.
 - `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
   seals the login over the row (the AAD of every credential row). It never sets or changes the
-  row's account: a row with an `account_uuid` takes only a login that names the same one, and a
-  row with none keeps none (only a person's add sets it). The row's health and `epoch` stay.
+  row's account: a row with an `account_uuid` takes only a login of the same account and
+  organization, and a row with none keeps none (only a person's add sets it). A login's identity
+  is its `accountUuid` and its `organizationUuid`, never its email: one account can sign in to
+  more than one organization (a Team seat and a personal Max plan), and each is a login of its
+  own. A login that names no organization never goes into a row that names one (fail closed); a
+  row that names none takes a login of its account and records that login's organization
+  (`secrets` `sameLogin`). The row's health and `epoch` stay.
   - With `lease_epoch`: the machine holds the lease at that epoch, else 409 `lease-stale`. A
-    login of another account or none is 409 `another-account`. The lease's end moves to now + 24
+    login of another account or organization, or of none, is 409 `another-account`. The lease's end moves to now + 24
     hours. While another dir shares the row, the login must also be newer (below).
   - With `config_dir` and `previous_sha256`: the dir has a live shared use of the row, else 409
     `lease-stale`. No machine holds a live lease of the row, else 409 `leased-elsewhere`: then
     only the lessee writes back. `previous_sha256` is the SHA-256 of the refresh token this login
     replaced, and it must be the stored login's, else 409 `older-login`: so the caller held the
-    stored login. The stored and the new login must both name one account, else 422
-    `account-changed`. The new `expiresAt` must be later than the stored one (else 409
+    stored login. The stored and the new login must both name one account and organization
+    (`sameLogin`), else 422 `account-changed`. The new `expiresAt` must be later than the stored one (else 409
     `older-login`: the machine then fetches the stored one with `POST /leases`) and at most 24
     hours on (else 422 `expires-too-late`). No lease's end moves. Every shared write-back is
     audited, each refusal too.
@@ -446,7 +465,9 @@ machine leases, writes back, records and rotates only for its own machines:
   (each needs a `reason`) or `recovery`, written as the agent's `cooling_down`, `disabled`,
   `transient` and `used` health writes, keyed by the row's `epoch`. A rate limit's `until` is
   from now to 7 days on, else 422: Claude's usage windows are five hours and a week
-  (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools the whole account. The row must be a fleet
+  (`tools/go/claudecreds` `Event.LimitType`), and the cooldown cools every login of the row's
+  account and organization: a usage limit is the subscription's, and each organization of an
+  account has its own. The row must be a fleet
   login the machine leases (a lease that has not ended) or uses (a live shared use), else 409
   `not-leased`. A machine may lease a row in one config dir and share it in another (#8611), so
   the event names its dir. With `config_dir`, core decides by that dir: its live lease of the
@@ -454,20 +475,22 @@ machine leases, writes back, records and rotates only for its own machines:
   `not-leased`. Without it (an older fleetd), a machine with any live shared use of the row
   takes the shared rules, even if it also leases the row in another dir: that fails closed.
   Else the machine's lease takes the lease rules. A shared use's
-  `rate_limit` cools the account as a lessee's does: a usage limit
-  is the account's. A shared use's `permanent` disables the row only when `epoch` is the row's
+  `rate_limit` cools the account's logins of the organization as a lessee's does. A shared use's `permanent` disables the row only when `epoch` is the row's
   current epoch and `holds_sha256` is the SHA-256 of the stored refresh token. Otherwise core
   records the event and answers 409 `stale-copy`, so a stale copy disables nothing. `fleet_credential_events` keeps one row per
   `entry_uuid`: a repeat answers `{duplicate: true}` and writes nothing. A rate limit also cools
-  every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
-  answers their ids as `cooled`.
+  every other `claude_login` of the row's `account_uuid` and `organization_uuid` (logins that
+  name no organization are one group), by the same later-wins rule, and answers their ids as
+  `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
-  reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
+  reason, rotated_at?}` (a `rotated_at` more than `rotatedAtSkew` after core's clock is 422
+  `rotated-at-in-future`) and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
   verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
   `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
   `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
-  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
-  it is kept when the body leaves it out, so a continue never tells it again.
+  `at` is kept when the body sends none, its result is kept when the body sends `pending` or
+  `unreachable` (`unreachable` says the session was never told), and it is kept when the body
+  leaves it out, so a continue never tells it again.
 - `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
   The body takes no text and no session list. Core tells each session the rotation names
   with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
@@ -479,11 +502,12 @@ machine leases, writes back, records and rotates only for its own machines:
   [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
   not the caller's (403), the rotation is another machine's (403
   `rotation-of-another-machine`), the rotation is over an hour old (409
-  `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
+  `rotation-too-old`), measured from its `rotated_at` and from its `created_at` (core's own
+  clock), so a `rotated_at` in the future keeps no rotation open past the hour. Mounted in area `fleet-logins` for the service credential and a
   `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
   rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
   text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
-- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid, organization_uuid?}` (#9063):
   a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
   adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
   own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
@@ -494,13 +518,22 @@ machine leases, writes back, records and rotates only for its own machines:
   credential cap every other credential shares; a capture that would make a row past either is
   409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
   an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
-  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
-  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
-  one per (machine, account). A second capture of the account on that machine seals its login
+  login's `accountUuid` must be `account_uuid`, and its `organizationUuid` `organization_uuid`
+  when the body gives one, else 422 `account-mismatch`. The row is bound to the machine: a row of
+  `fleet_login_machines` (migrations `20261130T0336Z_fleet_login_machines.sql` and
+  `20261201T0725Z_fleet_login_machines_organization.sql`), one per (machine, account,
+  organization), the organization being the login's own `organizationUuid`, never the email. A
+  login that names no organization binds to the machine's row of the account that names none,
+  never to one that names one. A login that names one binds to the machine's row of that
+  organization, else to its row of the account that names none: an `updated` capture records the
+  organization on that row and its binding, so no second row is made. A second capture of the same login on that machine seals it
   over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
   24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
   the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A
-  row a person disabled takes no new login: 409 `login-disabled`. A first capture is `outcome: "created"`, and so is one after a
+  row a person disabled takes no new login: 409 `login-disabled` (a person enables the row, or
+  deletes it in Settings so that the next capture makes a new one). This is also so when the
+  disabled row names no organization and the login names one: the capture makes no second row,
+  and the detail says the row names no organization. A first capture is `outcome: "created"`, and so is one after a
   person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
   secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
@@ -524,7 +557,12 @@ It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each
 `machine_id`, `machine: {id, hostname}`, `config_dir`, `from_credential_id`, `to_credential_id`,
 `from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
 names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
-`created_at` and `updated_at`. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+`created_at` and `updated_at`. A session still `pending` once the rotation's `created_at` is
+more than `continueMaxAge` plus `checkGrace` ago (`fleet.CloseStale`; no continue tells it then
+and no check still waits) reads as `no-answer` when it has an `at`: it was told, and fleetd lost
+its check, as on a restart. With no `at` it reads as `unreachable`: it was never told (the
+check stopped before the continue went through), and `no-answer` would say that a message went
+out. The stored row does not change. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
 200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
 rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
 rotator's token and credentials too), and a person's `read` or `write` token 401
@@ -540,6 +578,47 @@ person signed in themselves (a `login` or `break_glass` session cookie with `X-S
 one is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
 the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
 opens no `claude_login` and no `fleet` row (`agentsOwn`).
+
+A person forgets a fleet machine with `DELETE /api/v1/fleet/machines/{machine_id}` (class
+`person`, `internal/secrets/fleet_forget.go`, #8450), so that fleetd registers it again with a
+new token. It is guarded as `POST /api/v1/fleet/logins` is: a person signed in themselves, in
+every `SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
+`personal_access_tokens.principal`, live or dead) may forget it. A proof's machine, or one whose
+token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings →
+Administration; off by default) lets a person forget it; while it is on, every person may forget
+any machine. Anyone else is 403 `forget-not-allowed`, an unknown id 404 `unknown-machine`. It
+answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
+
+- `fleet_session_hosts`, `fleet_session_files` (and their chunks), `fleet_credential_events`,
+  `fleet_rotations` and `fleet_login_uses` (its shared uses) go by `ON DELETE CASCADE`. The
+  files' bytes stay in the bucket under each session's prefix; fleetd uploads again what its
+  machine still holds, and a commit of bytes core holds at that key writes nothing new.
+- A lease the machine holds (`ai_credentials.leased_to`) is released as a release does: its
+  `lease_epoch` moves on, so the login is free to every machine.
+- A login captured on the machine is deleted with its `fleet_login_machines` row. A machine id is
+  not a secret, so a token that registers the id again gets no login of the forgotten machine;
+  fleetd captures the config dir's own login again.
+- `fleet_session_owners`, `fleet_agents` and `fleet_continue_limits` stay: they are a session's
+  or a target's, not the machine's.
+
+A person asks a fleet machine's fleetd to check its config dirs' logins again, with no restart,
+with `POST /api/v1/fleet/machines/{machine_id}/rescan` (class `person`,
+`internal/fleet/rescan.go`, #9297; migration `20261201T0658Z_fleet_machine_rescans.sql`). It is
+guarded as the forget is: a person signed in themselves, and the person whose token registered
+the machine, or every person while the setting `fleet_rescan_any_machine` (Settings →
+Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
+404 `unknown-machine`. A request moves the row's `rescan_seq` on and writes the audit
+`fleet.rescan-machine`; a request while one is pending (`rescan_seq` > `rescan_done_seq`) joins
+it and writes nothing. It answers the machine's rescan: `{machine_id, hostname, seq, done_seq,
+requested_at, ran_at, pending}`. `GET /api/v1/fleet/rescans` (class `person`) answers
+`{rescans}`, that object for each machine that was ever asked, which the Fleet page reads.
+
+The machine's own fleet token or proof reads its request with `GET
+…/fleet-rotator/machines/{machine_id}/rescan` (the same object; a read with no row lock, as
+fleetd sends it every `--interval`) and records that it ran it with `POST
+…/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
+`rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
+`unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
 
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
@@ -760,7 +839,9 @@ spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&statu
 (`store/line_links.go`); a confirmed expense line's links write their consumer rows in the
 same transaction (a printer's maintenance event, an order's material cost entry with source
 `invoice_line:<line id>`, logged on a closed order), and the confirm and the amend write them
-again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links` and
+again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links`, `/invoice-lines/{id}/invoice` (the invoice that holds the line),
+`/invoice-lines/invoices?ids=…` (each line's invoice in one read, or null for a line that no
+invoice holds; 1 to `routes/invoices.go` `LineInvoicesMax` ids, else 422) and
 `/entities/{kind:ref}/invoice-lines`. The shopping list's writes are `…ShoppingAdd` (a row
 of an item, an offer or free text; an item fills the text the body leaves out),
 `…ShoppingUpdate`, `…ShoppingRemove` and `…ShoppingClear` (with `kind_id`, only the free text
@@ -800,7 +881,11 @@ Their recorded answers are in `activities/testdata/answers/purchasing/`.
   Describe, or the workflow's): one that Temporal closed without a result answers `failed` with
   the problem `inventory_activity_failed`. One that completed answers from its answer in
   `crud_requests` (`succeeded` with the result, or `failed` with the problem), or `failed` when
-  there is none. The read writes nothing.
+  there is none. The read writes nothing. An id with no row (its worker has not started the
+  activity yet) is asked of Temporal under each activity type (`temporalx.Checker.Find`):
+  scheduled or started reads `running`, closed reads its end as above, and an id Temporal does
+  not know is 404 `operation_not_found`. A Temporal out of reach is 503 `inventory_unavailable`
+  (`store.ErrTemporalUnavailable`), since the activity may still run.
 - The SDK is `go.temporal.io/sdk` v1.52.0 (Standalone Activities on the client side,
   [`internal/internal_activity_client.go`](https://github.com/temporalio/sdk-go/blob/v1.52.0/internal/internal_activity_client.go)),
   with its OpenTelemetry tracing interceptor (`contrib/opentelemetry` v0.9.0) when traces are on.
@@ -1334,8 +1419,15 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
   A line that adopts more stock rows than it received breaks the CHECK
   `invoice_lines_adopt_ids`, so every update of it is refused: 409
-  `invoice_line_over_adopted`, with `line_id` when the write can name the line (#9175). The
-  migration `20261130T2258Z_invoice_lines_adopt_names.sql` logs a warning for each such line.
+  `invoice_line_over_adopted`, with `line_id` when the write can name the line (#9175). When
+  it cannot, the detail says only that the API's start-up log names each such line; it holds
+  no SQL, since the browser shows it (#9182). The migration
+  `20261130T2258Z_invoice_lines_adopt_names.sql` logs a warning for each such line once.
+  While such a line exists the CHECK stays NOT VALID. The API tries to validate it at each
+  start, after the migrations, and logs each line that still breaks it with its invoice
+  (`backend/scadbuddy/render/pg_store.py` `validate_adopt_check`, #9182). So the CHECK
+  becomes valid at the first start after those lines are fixed; the 2258Z file's header
+  does not say that.
 - Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
   the line's item when it names one; with no `item_id` the offer's item is the line's, and
   with no `pack_size` the offer's pack. Python checked only that the product existed.

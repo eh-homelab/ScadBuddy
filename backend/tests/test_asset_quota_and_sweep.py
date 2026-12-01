@@ -25,7 +25,7 @@ from psycopg.rows import DictRow
 from psycopg.types.json import Jsonb
 from psycopg_pool import PoolClosed, PoolTimeout
 
-from scadbuddy.core.paths import DataPaths
+from scadbuddy.core.paths import DataPaths, model_path
 from scadbuddy.library import assets as assets_module
 from scadbuddy.library.assets import (
     ASSET_LOCK_KEY,
@@ -37,12 +37,15 @@ from scadbuddy.library.assets import (
     AssetStoreUnavailableError,
     asset_lock_key,
     file_assets,
+    history_asset_ids,
     referenced_asset_ids,
     sanitise_svg,
 )
+from scadbuddy.library.history import DEFAULT_BRANCH, GitError, ModelHistory
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.render.provenance import ROOT_MODEL
 from scadbuddy.render.schema import CustomizerSchema, Parameter
+from scadbuddy.render.solids import WRAPPER_PREFIX
 from tests.conftest import PgPool, open_pg_pool
 from tests.support.output_blobs import blob_output, put_folder_at_keys
 from tests.support.row_outputs import name_blobs, output_store
@@ -54,9 +57,11 @@ LOCK = "SELECT pg_advisory_lock(hashtextextended(%s, 0))"
 UNLOCK = "SELECT pg_advisory_unlock(hashtextextended(%s, 0))"
 
 
-def _referenced(outputs: OutputStore, records: Any = ()) -> set[str]:
+def _referenced(
+    outputs: OutputStore, records: Any = (), history: ModelHistory | None = None
+) -> set[str]:
     """`referenced_asset_ids` over the outputs' rows, from a test with no loop."""
-    return asyncio.run(referenced_asset_ids(outputs.paths, records, outputs))
+    return asyncio.run(referenced_asset_ids(outputs.paths, records, outputs, history))
 
 
 def svg(n: int) -> bytes:
@@ -338,6 +343,130 @@ def test_every_reference_source_is_read(
     assert ids[4] not in found
 
 
+def test_a_templates_current_source_keeps_the_upload_its_default_names(
+    paths: DataPaths,
+) -> None:
+    """A `file` parameter's default can be an upload's id, named only in the `.scad`."""
+    mine, builtin, part = "a" * 64, "b" * 64, "c" * 64
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{mine}"; // file:svg\n')
+    (paths.model_dir("demo") / "parts").mkdir()
+    (paths.model_dir("demo") / "parts" / "roof.scad").write_text(f'x = "{part}";\n')
+    paths.model_dir("builtin:demo").mkdir(parents=True)
+    paths.model_source("builtin:demo").write_text(f'overlay = "{builtin}"; // file:svg\n')
+    read = {"files": 0, "archives": 0, "outputs": 0}
+    assert assets_module._template_ids(paths, read) == {mine, builtin, part}
+    assert read["files"] == 3
+
+
+def test_the_sweep_keeps_the_upload_only_an_exported_revisions_default_names(
+    outputs: OutputStore, paths: DataPaths, store: AssetStore, pg_pool: PgPool
+) -> None:
+    """A preview or re-render at an old revision's defaults reads that revision's
+    source, so the upload its default names is kept after the current source names
+    another."""
+    old = store.put(svg(1), "old.svg")
+    new = store.put(svg(2), "new.svg")
+    swept = store.put(svg(3), "gone.svg")
+    for meta in (old, new, swept):
+        age(pg_pool, meta, 10 * GRACE)
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{new.id}"; // file:svg\n')
+    revision = paths.model_revision_dir("demo", "0" * 40)
+    revision.mkdir(parents=True)
+    (revision / "model.scad").write_text(f'overlay = "{old.id}"; // file:svg\n')
+
+    assert store.sweep(_referenced(outputs), grace=GRACE) == [swept.id]
+    assert exists(store, old) and exists(store, new)
+
+
+@pytest.mark.requires_git
+def test_the_sweep_keeps_the_upload_an_old_revision_in_history_names(
+    outputs: OutputStore, paths: DataPaths, store: AssetStore, pg_pool: PgPool
+) -> None:
+    """ "Customize this version" exports an old revision from the history again after
+    its export is pruned, so the upload that revision's default names is kept while no
+    export of it exists."""
+    old = store.put(svg(1), "old.svg")
+    new = store.put(svg(2), "new.svg")
+    swept = store.put(svg(3), "gone.svg")
+    for meta in (old, new, swept):
+        age(pg_pool, meta, 10 * GRACE)
+    history = ModelHistory(paths.models, wrapper_prefix=WRAPPER_PREFIX)
+    history.ensure_repo()
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{old.id}"; // file:svg\n')
+    assert history.commit("Create", model_path("demo")) is not None
+    paths.model_source("demo").write_text(f'overlay = "{new.id}"; // file:svg\n')
+    assert history.commit("Edit", model_path("demo")) is not None
+    assert not list(paths.model_revisions.glob("*/*/"))
+
+    assert store.sweep(_referenced(outputs, history=history), grace=GRACE) == [swept.id]
+    assert exists(store, old) and exists(store, new)
+
+
+@pytest.mark.requires_git
+def test_object_ids_in_an_empty_repository_is_empty(paths: DataPaths) -> None:
+    """A repository with no commit yet names no id: that is an answer, not a failure."""
+    history = ModelHistory(paths.models, wrapper_prefix=WRAPPER_PREFIX)
+    paths.models.mkdir(parents=True, exist_ok=True)
+    history._run("init", f"--initial-branch={DEFAULT_BRANCH}", ".")
+
+    assert history.head() is None
+    assert history.object_ids_in(":(glob)**/*.scad") == set()
+
+
+@pytest.mark.requires_git
+def test_object_ids_in_raises_when_head_cannot_be_read(paths: DataPaths) -> None:
+    """A branch ref that git cannot read is a git failure, not "no commits", so the
+    sweep keeps every upload."""
+    history = ModelHistory(paths.models, wrapper_prefix=WRAPPER_PREFIX)
+    history.ensure_repo()
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{"a" * 64}"; // file:svg\n')
+    assert history.commit("Create", model_path("demo")) is not None
+    (paths.models / ".git" / "refs" / "heads" / DEFAULT_BRANCH).write_text("not a commit\n")
+
+    assert history.head() is None
+    with pytest.raises(GitError):
+        history.object_ids_in(":(glob)**/*.scad")
+    with pytest.raises(OSError):
+        history_asset_ids(history)
+
+
+async def test_sweep_assets_removes_nothing_when_the_history_cannot_be_read(
+    outputs: OutputStore,
+    paths: DataPaths,
+    store: AssetStore,
+    pg_pool: PgPool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A git failure while the history's ids are read stops the sweep before it
+    removes an upload."""
+    from types import SimpleNamespace
+
+    from scadbuddy import main
+
+    meta = store.put(svg(1), "a.svg")
+    age(pg_pool, meta, 10 * GRACE)
+
+    def unreadable(*pathspecs: str) -> set[str]:
+        raise GitError("git log failed")
+
+    swept: list[Any] = []
+    state = SimpleNamespace(
+        paths=paths,
+        outputs=outputs,
+        history=SimpleNamespace(available=True, object_ids_in=unreadable),
+        assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a)),
+    )
+    monkeypatch.setattr(main, "_asset_records", lambda state: [])
+    with pytest.raises(OSError, match="git log failed"):
+        await main.sweep_assets(state)  # type: ignore[arg-type]
+    assert swept == []
+    assert exists(store, meta)
+
+
 def test_an_unreadable_reference_source_fails_the_collection(
     paths: DataPaths, outputs: OutputStore
 ) -> None:
@@ -527,7 +656,10 @@ async def test_sweep_assets_deletes_nothing_when_references_cannot_be_read(
         raise OSError("cannot read the outputs")
 
     state = SimpleNamespace(
-        paths=None, outputs=None, assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a))
+        paths=None,
+        outputs=None,
+        history=None,
+        assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a)),
     )
     monkeypatch.setattr(main, "_asset_records", lambda state: [])
     monkeypatch.setattr(main, "referenced_asset_ids", unreadable)

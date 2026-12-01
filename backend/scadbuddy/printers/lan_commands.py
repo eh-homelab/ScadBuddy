@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -573,6 +574,26 @@ def refusal(reply: Mapping[str, Any]) -> str | None:
         return None
     reason = "".join(ch for ch in str(reply.get("reason", "") or "") if ch.isprintable())
     return reason.strip()[:REASON_MAX] or _FAILED
+
+
+#: The reason a printer gives, with ``result: fail``, for an ``extrusion_cali_get`` at a
+#: nozzle diameter it holds no K-profile for. Measured on prod's H2C on 2026-12-01: every
+#: ScadBuddy read at 0.4 since 2026-11-26 got "Cann't find." (the `LanCommand` histories in
+#: Temporal), while Bambuddy's log shows the same printer answering 0 profiles at 0.2, 0.4,
+#: 0.6 and 0.8 for that week.
+_NO_PROFILES = re.compile(r"can+'?t find|cannot find", re.IGNORECASE)
+
+
+def no_profiles(reply: Mapping[str, Any]) -> bool:
+    """Whether a refused reply is an ``extrusion_cali_get`` that found no K-profile, which
+    is an empty table, not a refusal. Bambuddy reads every such reply as a table and never
+    checks its ``result`` (``_handle_kprofile_response``):
+    https://github.com/maziggy/bambuddy/blob/d3be761f3bd0b6bac78045dc53599331d64c3672/backend/app/services/bambu_mqtt.py#L7467-L7514"""
+    return (
+        reply.get("command") == "extrusion_cali_get"
+        and refusal(reply) is not None
+        and _NO_PROFILES.search(str(reply.get("reason", "") or "")) is not None
+    )
 
 
 #: Every payload builder, each citing its source.

@@ -385,7 +385,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   topics `tasks`, `task:<id>` and `tasks:<place>`. A run's own mark (`final`) wins over the
   operation's. Lock order: the run's row, then the task's, then the event log; a task write
   inside a run's write comes before the run's own event (`cancel_for_run_in`). Nothing logs
-  a schema, a context or an answer.
+  a schema, a context or an answer. A task of `source` `pending_input` (#9275) is an entry the
+  assistant parked on a person, with no run: Go core's area `pending-tasks` opens and closes
+  it for the agent, and `api/tasks.py` `_answer_pending` keeps a person's answer on it
+  (`TaskStore.answer_pending`) for the agent's respond path; `docs/features/flows.md`, "The
+  assistant's entries".
 - `backend/scadbuddy/agent_data/` — the agent's settings, Claude credentials and payload data
   keys behind the CRUD service (#5299 step 4, D5; #5342), for `api/crud_agent_secrets.py`
   (class `crud.agent`, areas `settings`, `credentials`, `payload-keys`): `credentials.py` is
@@ -1162,7 +1166,7 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,
   once per type while an item is `pending`; the stored-only setting
   `filament_shopping_auto_add_empty`, on by default; plan Decisions 18-30.
-  `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/filamentPurchasing.ts` (an invoice edit is
+  `metrics/purchasing` shows the filament items' series only. The agent's tools are `agent/src/tools/purchasing.ts` (an invoice edit is
   a PATCH then a PUT, not atomic).
   The invoice import (#6267, plan `docs/superpowers/plans/2026-11-18-filament-invoice-import.md`):
   `colour_codes.py` (`ColourCodes`, Bambu Studio's `filaments_color_codes.json` read from
@@ -1349,7 +1353,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   adds a fleet login through core's `POST /api/v1/fleet/logins`, which calls Go's own `agent=False`
   insert. fleetd captures a machine's login with core's `POST …/fleet-rotator/machines/{machine_id}/logins`
   (#9063) while the stored setting `fleet_capture_logins` is on, bound to that machine by a row of
-  `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`).
+  `fleet_login_machines` (migrations `20261130T0336Z_fleet_login_machines.sql` and
+  `20261201T0725Z_fleet_login_machines_organization.sql`: one per machine, account and
+  organization). A person forgets a
+  machine with core's `DELETE /api/v1/fleet/machines/{machine_id}` (#8450); the stored setting
+  `fleet_forget_any_machine` (off by default) lets every person forget any machine. A person asks
+  a machine's fleetd to check its logins again with core's `POST
+  /api/v1/fleet/machines/{machine_id}/rescan` (#9297, migration
+  `20261201T0658Z_fleet_machine_rescans.sql`); the stored setting `fleet_rescan_any_machine` (off
+  by default) lets every person ask any machine.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
   (identity, never reused; its code is `L-<n>`; migration `20261122T0603Z_filament_location_numbers.sql`).
@@ -3475,6 +3487,27 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   gated in the handler: a person's own session, or an agent's when the stored setting
   `payment_webhook_readers` (only a person changes it) is `people_and_agents`; else 403
   `person_only`.
+  A provider payment keeps the provider's details (#8685, `orders/models.py`
+  `PaymentDetails`, migration `…_payment_provider_details.sql`): the ids, the payer, the
+  status, gross, fee and net, the times, the invoice and custom ids, Stripe's receipt link
+  (PayPal documents no transaction link). An adapter puts them on its event
+  (`ProviderEvent.details`: PayPal's `_details` from the capture and its order's payer,
+  Stripe's from the session, its Charge and the balance transaction); the lifecycle writes them
+  with the payment and lays a later telling's over them (`OrderStore.add_details`: a field
+  told replaces, one left out is kept). Each answer to a capture (`capture_request`'s
+  `answers`, `Payments._captured`) is kept sealed as a delivery is, in
+  `payment_provider_answers` (`WebhookDeliveries.keep_answer`, AAD
+  `payment_provider_answers:<id>:<provider>`, held `(payment_provider_answer, <id>)`, pruned
+  with the deliveries), and its details go on the request (`payment_requests.provider_details`,
+  `store.add_request_details`) and the request's own provider payment (found by its provider,
+  request and reference, never by `payment_id`, which may name a payment by hand); the payment
+  that pays a request starts from them. `GET /payments/order-payments/{id}/payloads` (gated as
+  the deliveries are) opens the capture answers and the deliveries behind one payment
+  (`for_payment`), headers and JSON keys that name a credential or a signature masked
+  (`SECRET_NAME`); a body that is not JSON is shown as text with its secret-named pairs masked
+  (`masked_text` names the shapes), a JSON subtree deeper than
+  `deliveries.py` `JSON_DEPTH_MAX` is replaced with `TOO_DEEP`, and a body too deep to parse
+  is not shown (`unavailable` `too_deep`).
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by

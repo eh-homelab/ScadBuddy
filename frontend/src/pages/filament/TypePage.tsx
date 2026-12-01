@@ -24,7 +24,7 @@ import {
   type SpoolTypePatch,
   type TypeKValueInput,
 } from '../../api/filament'
-import { addShopping } from '../../api/filamentPurchasing'
+import { addShopping } from '../../api/purchasing'
 import { CostCalculator } from '../../components/filament/CostCalculator'
 import { KValueTable } from '../../components/filament/KValueTable'
 import { keyOf, kValueRowsError, type KPrinter } from '../../components/filament/kValueRows'
@@ -32,8 +32,8 @@ import { PresetTable } from '../../components/filament/PresetTable'
 import { ProfileFetchPanel } from '../../components/filament/ProfileFetchPanel'
 import { ProfileFillDialog } from '../../components/filament/ProfileFillDialog'
 import { presetRowsError } from '../../components/filament/presetRows'
-import { PricePanel } from '../../components/filament/purchasing/PricePanel'
-import { useMoney } from '../../components/filament/purchasing/useMoney'
+import { PricePanel } from '../../components/inventory/purchasing/PricePanel'
+import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { RgbaColourField } from '../../components/filament/RgbaColourField'
 import { RgbaSwatch } from '../../components/filament/RgbaSwatch'
 import { TdfpFinder, type TdfpDefaults } from '../../components/filament/TdfpFinder'
@@ -482,7 +482,7 @@ export function TypePage() {
     setError(null)
     setNotice(null)
     try {
-      await addShopping({ type_id: madeId ?? id, quantity_spools: 1 })
+      await addShopping({ item_id: madeId ?? id, quantity_packs: 1 })
       setNotice('Added to the shopping list.')
     } catch (cause) {
       setError(message(cause))
@@ -721,7 +721,8 @@ export function TypePage() {
 
       {!creating && (
         <PricePanel
-          typeId={madeId ?? id}
+          itemId={madeId ?? id}
+          filament
           currency={money.currency}
           exponent={money.exponent}
           onUseAsCost={(perKg, from) => {

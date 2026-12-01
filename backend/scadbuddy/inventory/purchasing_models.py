@@ -321,6 +321,18 @@ class EntityLineList(BaseModel):
     lines: list[EntityLine]
 
 
+class LineInvoice(BaseModel):
+    """One line's answer in a batch read: the invoice that holds the line, with its lines,
+    or null for a line that no invoice holds."""
+
+    line_id: UUID
+    invoice: InventoryInvoice | None
+
+
+class LineInvoiceList(BaseModel):
+    lines: list[LineInvoice]
+
+
 class InventoryInvoiceAmend(BaseModel):
     """An amend of a confirmed invoice (spec §6.7): the header's full subtotal, tax and
     shipping, the ``total`` (their sum when absent), and the lines to add. Without

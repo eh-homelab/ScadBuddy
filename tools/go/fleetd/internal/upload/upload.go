@@ -5,8 +5,11 @@
 // lacks: a transcript's bytes past core's offset, in chunks that end on a line, and a whole
 // file when its bytes differ from core's. A transcript that shrank, or whose bytes under
 // core's last chunk changed, starts a new generation at offset 0. Live sessions go first and
-// are not capped; the backfill of ended sessions waits for Options.Rate. Each write is
-// retried on a transient failure and is idempotent in core, so sending again is safe. A
+// are not capped; the backfill of ended sessions waits for Options.Rate and
+// Options.CommitsPerMinute, and gives way to core when it answers slowly or is overloaded
+// (answered, #9108). Each write is retried on a transient failure and is idempotent in core,
+// so sending again is safe. Files all in core are kept across a restart in Options.DoneFile,
+// and what the uploader keeps of a file or session no longer listed is dropped (#8730). A
 // session waits until core has its row (Options.Known), and a live file core refused for good
 // waits until it changes. Uploads are off by default: Enabled reads core's setting at start, and Run stops for the run
 // at core's 409 uploads-off.
@@ -16,11 +19,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sort"
 	"syscall"
 	"time"
@@ -57,6 +63,23 @@ const (
 	// attempts is how many times one write is tried on a transient failure.
 	attempts = 4
 	pageSize = 500
+	// DefaultCommitsPerMinute caps the ended sessions' commits.
+	DefaultCommitsPerMinute = 12
+	// slowAnswer is how long one of core's answers takes before the backfill gives way to
+	// it: the next backfill write waits slowFactor times that answer's time, so the backfill
+	// takes at most a fifth of a slow core's time.
+	slowAnswer = 500 * time.Millisecond
+	slowFactor = 4
+	// overloadMin and overloadMax bound the backfill's pause after a 5xx or a 429 from core,
+	// which doubles with each one in a row. A longer Retry-After is waited for, up to
+	// retryAfterMax.
+	overloadMin   = 5 * time.Second
+	overloadMax   = 5 * time.Minute
+	retryAfterMax = 10 * time.Minute
+	// liveRetryAfterMax caps the Retry-After a live file's retry waits for.
+	liveRetryAfterMax = 30 * time.Second
+	// saveEvery is how often Run writes Options.DoneFile while done changes.
+	saveEvery = time.Minute
 )
 
 // Options tunes an Uploader.
@@ -65,6 +88,11 @@ type Options struct {
 	ChunkMax int64
 	// Rate caps the ended sessions' bytes a second; 0 is no cap.
 	Rate int64
+	// CommitsPerMinute caps the ended sessions' commits; 0 is no cap.
+	CommitsPerMinute int
+	// DoneFile is where the files that are all in core are kept across a restart, by their
+	// stat and core's state of them then; "" keeps them in memory only.
+	DoneFile string
 	// Idle is DefaultIdle when 0.
 	Idle time.Duration
 	// BackfillTurn is DefaultBackfillTurn when 0.
@@ -98,10 +126,20 @@ type Uploader struct {
 	// read again until its stat changes.
 	refusedLive map[string]stamp
 	// held is each session core holds a file of: core has its row.
-	held  map[string]bool
-	now   func() time.Time
-	sleep func(context.Context, time.Duration) error
-	sent  func(discover.File)
+	held map[string]bool
+	// calm is when the backfill may write to core again after a slow or overloaded answer
+	// (see answered); overload is the pause after the last 5xx or 429 in a row.
+	calm     time.Time
+	overload time.Duration
+	// nextCommit is when the backfill may commit again (Options.CommitsPerMinute).
+	nextCommit time.Time
+	// dirty is whether done changed since it was last written to Options.DoneFile.
+	dirty    bool
+	seeded   bool
+	lastSave time.Time
+	now      func() time.Time
+	sleep    func(context.Context, time.Duration) error
+	sent     func(discover.File)
 }
 
 // New is an Uploader of machine's files to api.
@@ -137,6 +175,9 @@ var (
 	// errAgain is a file to try at the next pass: core does not know its session yet, or its
 	// state moved (the states are read again).
 	errAgain = errors.New("try again at the next pass")
+	// errTurnOver is an ended file's write that waits for a next pass: the pass's backfill
+	// turn ended, or core is slow or overloaded past it (see yield).
+	errTurnOver = errors.New("the backfill turn is over")
 	// ErrUploadsOff is core's 409 uploads-off: its setting fleet_session_files_upload is off.
 	// Nothing more is sent this run.
 	ErrUploadsOff = errors.New("core refuses uploads (409 uploads-off)")
@@ -199,6 +240,7 @@ func Enabled(ctx context.Context, read func(context.Context) (registry.Settings,
 // is closed, or core refuses uploads (409 uploads-off): then it logs that once and stops for
 // the run. A failed pass waits, from 5 s up to 5 minutes.
 func (u *Uploader) Run(ctx context.Context, files <-chan []discover.File) {
+	defer u.save()
 	pause := time.Duration(0)
 	for {
 		var list []discover.File
@@ -212,6 +254,9 @@ func (u *Uploader) Run(ctx context.Context, files <-chan []discover.File) {
 			list = l
 		}
 		err := u.Pass(ctx, list)
+		if u.dirty && u.now().Sub(u.lastSave) >= saveEvery {
+			u.save()
+		}
 		switch {
 		case errors.Is(err, ErrUploadsOff):
 			slog.Info("fleetd: core refuses uploads (409 uploads-off); no uploads this run")
@@ -240,6 +285,10 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 	}
 	files = append([]discover.File(nil), files...)
+	for i := range files {
+		files[i].SessionID = u.holder(files[i])
+	}
+	u.prune(files)
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Live && !files[j].Live })
 	var first error
 	deadline := u.now().Add(u.o.BackfillTurn)
@@ -247,8 +296,10 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if !f.Live && !u.now().Before(deadline) {
-			break // the rest at the next pass, after the live sessions
+		if !f.Live && u.turnOver(deadline) {
+			// The rest at the next pass, after the live sessions. No ended file is opened
+			// or read for a turn that is over.
+			break
 		}
 		if at, ok := u.unknown[f.SessionID]; ok && u.now().Sub(at) < unknownWait {
 			continue
@@ -269,10 +320,16 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if f.Transcript {
 			st, err = u.transcript(ctx, f, deadline)
 		} else {
-			st, err = u.file(ctx, f)
+			st, err = u.file(ctx, f, deadline)
 		}
 		if errors.Is(err, ErrUploadsOff) {
 			return err
+		}
+		if errors.Is(err, errTurnOver) {
+			break // the turn ended, or core is slow or overloaded: the rest at a next pass
+		}
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err() // shutdown cut the pass short: no warning for it
 		}
 		switch {
 		case err == nil:
@@ -295,12 +352,23 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			}
 			// A live file core refused for good is logged, not the pass's error, so Run's
 			// pause does not grow for every other session.
-			if first == nil && (f.Live && !refused(err) || ctx.Err() != nil) {
+			if first == nil && f.Live && !refused(err) {
 				first = err
 			}
 		}
 	}
 	return first
+}
+
+// holder is the session f goes up under: the first of f.Sessions that core holds f under, so
+// a paste core holds is not sent again under another session; else f.SessionID.
+func (u *Uploader) holder(f discover.File) string {
+	for _, id := range f.Sessions {
+		if _, ok := u.states[key(id, f.Path)]; ok {
+			return id
+		}
+	}
+	return f.SessionID
 }
 
 func (u *Uploader) load(ctx context.Context) error {
@@ -309,7 +377,7 @@ func (u *Uploader) load(ctx context.Context) error {
 	for {
 		var list []registry.FileState
 		var more bool
-		err := u.retry(ctx, func() (err error) {
+		err := u.retry(ctx, true, func() (err error) {
 			list, more, err = u.api.Files(ctx, u.machine, after, pageSize)
 			return err
 		})
@@ -326,7 +394,156 @@ func (u *Uploader) load(ctx context.Context) error {
 		}
 	}
 	u.states, u.loaded = states, true
+	if !u.seeded {
+		u.seeded = true
+		u.seed()
+	}
 	return nil
+}
+
+// prune drops what the uploader keeps of a file or a session that files no longer lists.
+func (u *Uploader) prune(files []discover.File) {
+	keys := make(map[string]bool, len(files))
+	sessions := map[string]bool{}
+	for _, f := range files {
+		keys[key(f.SessionID, f.Path)] = true
+		sessions[f.SessionID] = true
+	}
+	for k := range u.done {
+		if !keys[k] {
+			delete(u.done, k)
+			u.dirty = true
+		}
+	}
+	for k := range u.states {
+		if !keys[k] {
+			delete(u.states, k)
+		}
+	}
+	for k := range u.refused {
+		if !keys[k] {
+			delete(u.refused, k)
+		}
+	}
+	for k := range u.refusedLive {
+		if !keys[k] {
+			delete(u.refusedLive, k)
+		}
+	}
+	for s := range u.unknown {
+		if !sessions[s] {
+			delete(u.unknown, s)
+		}
+	}
+	for s := range u.held {
+		if !sessions[s] {
+			delete(u.held, s)
+		}
+	}
+}
+
+func (u *Uploader) markDone(k string, st stamp) {
+	if d, ok := u.done[k]; !ok || d != st {
+		u.done[k] = st
+		u.dirty = true
+	}
+}
+
+// doneEntry is one file of Options.DoneFile: its stat when all of it was in core, and core's
+// state of it then.
+type doneEntry struct {
+	Size       int64  `json:"size"`
+	MTimeNS    int64  `json:"mtime_ns"`
+	Ino        uint64 `json:"ino"`
+	Generation int64  `json:"generation"`
+	Uploaded   int64  `json:"uploaded_bytes"`
+	SHA256     string `json:"file_sha256,omitempty"`
+}
+
+func entryOf(st stamp, s registry.FileState) doneEntry {
+	e := doneEntry{Size: st.size, MTimeNS: st.mtime.UnixNano(), Ino: st.ino, Generation: s.Generation,
+		Uploaded: s.UploadedBytes}
+	if s.FileSHA256 != nil {
+		e.SHA256 = *s.FileSHA256
+	}
+	return e
+}
+
+func (e doneEntry) stamp() stamp {
+	return stamp{size: e.Size, mtime: time.Unix(0, e.MTimeNS), ino: e.Ino}
+}
+
+// doneFile is Options.DoneFile's JSON: each file's doneEntry, by key.
+type doneFile struct {
+	Files map[string]doneEntry `json:"files"`
+}
+
+// seed takes the files Options.DoneFile names as done when core's state of each is still what
+// it was when the file was written: a file whose stat has not changed since is not read.
+func (u *Uploader) seed() {
+	if u.o.DoneFile == "" {
+		return
+	}
+	b, err := os.ReadFile(u.o.DoneFile)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			slog.Warn("fleetd: reading the uploaded files' stats failed; every file is read again", "err", err)
+		}
+		return
+	}
+	var saved doneFile
+	if err := json.Unmarshal(b, &saved); err != nil {
+		slog.Warn("fleetd: the uploaded files' stats do not parse; every file is read again", "err", err)
+		return
+	}
+	for k, e := range saved.Files {
+		if s, ok := u.states[k]; ok && entryOf(e.stamp(), s) == e {
+			u.done[k] = e.stamp()
+		}
+	}
+}
+
+// save writes done, with core's state of each file, to Options.DoneFile when it changed.
+func (u *Uploader) save() {
+	if u.o.DoneFile == "" || !u.dirty {
+		return
+	}
+	out := doneFile{Files: make(map[string]doneEntry, len(u.done))}
+	for k, st := range u.done {
+		if s, ok := u.states[k]; ok {
+			out.Files[k] = entryOf(st, s)
+		}
+	}
+	b, err := json.Marshal(out)
+	if err == nil {
+		err = writeFile(u.o.DoneFile, b)
+	}
+	if err != nil {
+		slog.Warn("fleetd: writing the uploaded files' stats failed", "err", err)
+		return
+	}
+	u.dirty, u.lastSave = false, u.now()
+}
+
+// writeFile replaces path with b (mode 0600, its dir 0700), by a rename.
+func writeFile(path string, b []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 func stampOf(st os.FileInfo) stamp {
@@ -400,9 +617,6 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 	endedIdle := !f.Live && u.now().Sub(st.mtime) >= u.o.Idle
 	told := false
 	for off < st.size {
-		if !f.Live && !u.now().Before(deadline) {
-			return st, nil // the turn is over: the rest at a next pass
-		}
 		n := min(u.o.ChunkMax, st.size-off)
 		buf, err := readAt(h, off, n)
 		if err != nil {
@@ -420,6 +634,9 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 		case cut == 0:
 			return st, nil // a line not ended yet, sent once it is
 		}
+		if err := u.wait(ctx, f, deadline); err != nil {
+			return st, err // the rest at a next pass
+		}
 		if !told {
 			u.sent(f)
 			told = true
@@ -432,7 +649,7 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 		u.states[k] = next
 		off += cut
 	}
-	u.done[k] = st
+	u.markDone(k, st)
 	return st, nil
 }
 
@@ -458,7 +675,7 @@ func lastNewline(b []byte) int {
 	return -1
 }
 
-func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
+func (u *Uploader) file(ctx context.Context, f discover.File, deadline time.Time) (stamp, error) {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
 		return st, err
@@ -474,8 +691,11 @@ func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
 	k := key(f.SessionID, f.Path)
 	digest := sum(body)
 	if s, known := u.states[k]; known && s.FileSHA256 != nil && *s.FileSHA256 == digest {
-		u.done[k] = st
+		u.markDone(k, st)
 		return st, nil
+	}
+	if err := u.wait(ctx, f, deadline); err != nil {
+		return st, err
 	}
 	u.sent(f)
 	next, err := u.send(ctx, f, registry.Begin{Path: f.Path, MediaType: f.MediaType,
@@ -484,20 +704,23 @@ func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
 		return st, err
 	}
 	u.states[k] = next
-	u.done[k] = st
+	u.markDone(k, st)
 	return st, nil
 }
 
 // send uploads body as b and answers the file's state: begin, PUT, commit, all tried again
 // on a transient failure. A chunk core holds already is not PUT again. An ended session's
 // bytes wait for the rate once, after core began their upload, so a refused begin costs no
-// wait.
+// wait, and its commit waits for Options.CommitsPerMinute. An ended session's write that core
+// answers with a 5xx or a 429 is not tried again in place: the backfill waits (see answered).
 func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, body []byte) (registry.FileState, error) {
 	delete(u.unknown, f.SessionID)
 	var out registry.FileState
 	waited := f.Live || u.o.Rate <= 0
-	err := u.retry(ctx, func() error {
+	err := u.retry(ctx, f.Live, func() error {
+		start := u.now()
 		began, err := u.api.BeginUpload(ctx, u.machine, f.SessionID, b)
+		u.answered(u.now().Sub(start), err)
 		if err != nil {
 			return err
 		}
@@ -520,12 +743,28 @@ func (u *Uploader) send(ctx context.Context, f discover.File, b registry.Begin, 
 			}
 		}
 		if err := u.api.PutBytes(ctx, *began.Upload, body); err != nil {
+			u.answered(0, err) // a PUT's time follows its size: only its overload counts
 			return err
 		}
+		if !f.Live {
+			if wait := u.nextCommit.Sub(u.now()); wait > 0 {
+				if err := u.sleep(ctx, wait); err != nil {
+					return err
+				}
+			}
+		}
+		start = u.now()
 		out, err = u.api.CommitUpload(ctx, u.machine, f.SessionID, registry.Commit{Path: b.Path,
 			Generation: b.Generation, Offset: b.Offset, UploadID: began.Upload.UploadID})
+		u.answered(u.now().Sub(start), err)
+		if u.o.CommitsPerMinute > 0 {
+			u.nextCommit = u.now().Add(time.Minute / time.Duration(u.o.CommitsPerMinute))
+		}
 		return err
 	})
+	if !f.Live && overloaded(err) {
+		return out, errAgain // at a next pass, once core is calm
+	}
 	var p *registry.ProblemError
 	if errors.As(err, &p) {
 		switch p.Reason {
@@ -598,17 +837,96 @@ func transient(ctx context.Context, err error) bool {
 	return true
 }
 
-func (u *Uploader) retry(ctx context.Context, do func() error) error {
+// retry runs do, and again on a transient failure, at most attempts times. It waits 1 s, then
+// twice as long each time, or the answer's Retry-After when that is longer, up to
+// liveRetryAfterMax. With live false, an overloaded answer (see overloaded) is not tried again.
+func (u *Uploader) retry(ctx context.Context, live bool, do func() error) error {
 	var err error
 	for i := 0; i < attempts; i++ {
-		if err = do(); err == nil || !transient(ctx, err) {
+		if err = do(); err == nil || !transient(ctx, err) || !live && overloaded(err) {
 			return err
 		}
 		if i < attempts-1 {
-			if serr := u.sleep(ctx, time.Duration(1<<i)*time.Second); serr != nil {
+			wait := time.Duration(1<<i) * time.Second
+			var p *registry.ProblemError
+			if errors.As(err, &p) && p.RetryAfter > wait {
+				wait = min(p.RetryAfter, liveRetryAfterMax)
+			}
+			if serr := u.sleep(ctx, wait); serr != nil {
 				return serr
 			}
 		}
 	}
 	return err
+}
+
+// overloaded is core's (or the blob store's) answer that it has too much to do: a 5xx or a 429.
+func overloaded(err error) bool {
+	var p *registry.ProblemError
+	return errors.As(err, &p) && (p.Status >= 500 || p.Status == 429)
+}
+
+// answered holds the backfill back after one of core's answers that took d: until slowFactor
+// times d has passed when d is at least slowAnswer, and after an overloaded answer for a
+// pause that doubles with each one in a row, from overloadMin up to overloadMax, or for its
+// Retry-After (up to retryAfterMax) when that is longer. A live file's writes never wait for
+// it.
+func (u *Uploader) answered(d time.Duration, err error) {
+	end := u.now()
+	if overloaded(err) {
+		u.overload = min(max(2*u.overload, overloadMin), overloadMax)
+		wait := u.overload
+		var p *registry.ProblemError
+		if errors.As(err, &p) {
+			wait = max(wait, min(p.RetryAfter, retryAfterMax))
+		}
+		if end.Add(wait).After(u.calm) {
+			u.calm = end.Add(wait)
+		}
+		slog.Info("fleetd: core is overloaded; the backfill of ended sessions waits", "for", wait, "err", err)
+		return
+	}
+	if err == nil {
+		u.overload = 0
+	}
+	if d >= slowAnswer && end.Add(slowFactor*d).After(u.calm) {
+		u.calm = end.Add(slowFactor * d)
+	}
+}
+
+// wait is yield for an ended file's next write, which is checked first: a file that needs no
+// write does not wait. It answers errTurnOver when the write waits for a next pass. A live
+// file never waits.
+func (u *Uploader) wait(ctx context.Context, f discover.File, deadline time.Time) error {
+	if f.Live {
+		return nil
+	}
+	ok, err := u.yield(ctx, deadline)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errTurnOver
+	}
+	return nil
+}
+
+// yield waits until the backfill may write again (see answered). It answers false, at once,
+// when the pass's backfill turn ends first: the rest waits for a next pass.
+func (u *Uploader) yield(ctx context.Context, deadline time.Time) (bool, error) {
+	if u.turnOver(deadline) {
+		return false, nil
+	}
+	if now := u.now(); now.Before(u.calm) {
+		if err := u.sleep(ctx, u.calm.Sub(now)); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// turnOver is whether the pass's backfill turn is over: its deadline passed, or core is slow
+// or overloaded past it (see answered).
+func (u *Uploader) turnOver(deadline time.Time) bool {
+	return !u.now().Before(deadline) || u.calm.After(deadline)
 }

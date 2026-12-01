@@ -9,8 +9,8 @@ import { cleanTagUid } from '../../../lib/tagUid'
 import { mockSettings } from '../../handlers'
 // A module cycle (`orders/priceBook.ts` imports `inventoryRows` from here): use it only inside functions.
 import { linkTypeFilament } from '../orders/priceBook'
-// Also a cycle (`filamentPurchasing.ts` calls `addInvoicedSpools`): only inside functions.
-import { invoiceRefOf, typeSuppliersOf } from '../filamentPurchasing'
+// Also a cycle (`purchasing.ts` calls `addInvoicedSpools`): only inside functions.
+import { invoiceRefOf, typeSuppliersOf } from '../purchasing'
 import { printersState } from '../printers'
 import { H2C, L, LK, seed, spoolId, type Catalogs, type Seed, type SpoolRow } from './seed'
 import { jobOf } from '../../../components/filament/eventText'
@@ -18,6 +18,7 @@ import { CATALOGS } from '../../../components/filament/catalogs'
 import { checksSave, marksOf, rowPropertiesRefusal, saveRowProperties } from '../entities'
 import { itemByNumber, kindByNumber, nextItemNumber } from '../inventory'
 import { nextNumber } from '../../nextNumber'
+import { announceNeedsYou } from '../../realtime'
 
 type S = components['schemas']
 
@@ -615,6 +616,7 @@ export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { b
   const tray = { source: 'ams_remain' as const, printer_id: H2C.printer_id, ams_id: 0, tray_id: 0, at: asked }
   addEvent(spoolId(11), 'unloaded', { ...tray, data: { by: 'tag' } })
   addEvent(spoolId(11), 'moved', { at: asked, source: null, data: { from: L.AMS_A1, to: null } })
+  announceNeedsYou('home_returns')
   return { box: HOME_BOX }
 }
 
@@ -1149,6 +1151,7 @@ function setArchived(at: number, archived: boolean, reason: ArchiveReason | null
   }
   // #7167: an archived spool is asked about its home no more (`spools.py` `_archive`).
   state.spools[at] = { ...state.spools[at]!, archived_at: archived ? now() : null, ...(archived ? { home_asked_at: null } : {}), updated_at: now() }
+  announceNeedsYou('home_returns')
   if (!archived) {
     addEvent(row.id, 'restored')
     return
@@ -1829,6 +1832,28 @@ export function spoolClaimRefusal(id: string, typeId: string | null): string | n
   if (invoicedLine.has(id) || invoiceRefOf(id)) return 'already belongs to an invoice line'
   if (row.type_id != null && row.type_id !== typeId) return 'has another spool type'
   return null
+}
+
+/**
+ * #9006 K3 (R-K3-11) — each spool type is a `filament` item with the same id; the inventory mock
+ * mirrors these. `name` is brand, material, subtype and colour, as the migration's display is.
+ */
+export function filamentItemRows(): { id: string; number: number; name: string; manufacturer: string; archived_at: string | null }[] {
+  return state.types.map((type) => {
+    const info = typeInfo(type.id)!
+    const name = [info.brand, info.material, info.subtype, info.colour_name].filter(Boolean).join(' ') || type.code
+    return { id: type.id, number: type.number, name, manufacturer: info.brand ?? '', archived_at: type.archived_at ?? null }
+  })
+}
+
+/**
+ * #9006 K3 (R-K3-13) — the spools a line of the type could adopt: of that type or untyped, on no
+ * invoice line, uncosted first. An archived spool is one too (#6707).
+ */
+export function adoptableSpools(typeId: string): { id: string; costed: boolean; archived: boolean }[] {
+  const open = state.spools.filter((row) => (row.type_id === null || row.type_id === typeId) && !invoicedLine.has(row.id) && !invoiceRefOf(row.id))
+  const rows = open.map((row) => ({ id: row.id, costed: row.cost_per_kg !== null, archived: !!row.archived_at }))
+  return [...rows.filter((row) => !row.costed), ...rows.filter((row) => row.costed)]
 }
 
 /** The spool's own label weight in grams, if it has one (Go's `store/confirm.go` `Confirmer.adoptSpool`: the cost uses it before the type's). */
@@ -3256,6 +3281,7 @@ export const handlers = [
       state.spools[at] = { ...row, location_id, home_location_id: home, home_asked_at: null, updated_at: now() }
       addEvent(row.id, 'moved', { data: { from: row.location_id, to: location_id } })
     }
+    announceNeedsYou('home_returns')
     return HttpResponse.json(view(state.spools[at]!))
   }),
 

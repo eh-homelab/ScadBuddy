@@ -43,8 +43,14 @@ func TestParse(t *testing.T) {
 	if err != nil || cfg.API != DefaultAPI || cfg.Interval != 10*time.Second || cfg.Refresh != 5*time.Minute {
 		t.Fatalf("run defaults: %+v %v", cfg, err)
 	}
-	if cfg.BackfillRate != 1<<20 || cfg.TmpRoot == "" {
+	if cfg.BackfillRate != 1<<20 || cfg.BackfillCommits != 12 || cfg.TmpRoot == "" {
 		t.Fatalf("upload defaults: %+v", cfg)
+	}
+	if cfg, err = parse([]string{"run", "--token-file", "/t", "--backfill-commits", "0"}, &stderr); err != nil || cfg.BackfillCommits != 0 {
+		t.Fatalf("no commit cap: %+v %v", cfg, err)
+	}
+	if _, err := parse([]string{"run", "--token-file", "/t", "--backfill-commits", "-1"}, &stderr); err == nil {
+		t.Fatal("a negative commit cap was accepted")
 	}
 	if cfg, err = parse([]string{"run", "--token-file", "/t", "--backfill-rate", "0"}, &stderr); err != nil || cfg.BackfillRate != 0 {
 		t.Fatalf("no cap: %+v %v", cfg, err)
@@ -246,6 +252,10 @@ func (c *captureCore) otherRoute(name string) error {
 
 func (c *captureCore) Lease(context.Context, string, *rotator.Held) (rotator.LeaseAnswer, error) {
 	return rotator.LeaseAnswer{}, c.otherRoute("Lease")
+}
+
+func (c *captureCore) Holding(context.Context, string) (rotator.LeaseAnswer, error) {
+	return rotator.LeaseAnswer{}, c.otherRoute("Holding")
 }
 
 func (c *captureCore) WriteBack(context.Context, rotator.Held, json.RawMessage, string) (int, error) {

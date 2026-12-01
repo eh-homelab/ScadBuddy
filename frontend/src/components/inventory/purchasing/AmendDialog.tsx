@@ -1,0 +1,232 @@
+import { useId, useRef, useState } from 'react'
+import { newRequestId } from '../../../api/client'
+import type { Spool } from '../../../api/filament'
+import { amendInvoice, type CostChange, type InvoiceDetail, type InvoiceAmended } from '../../../api/purchasing'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
+import { divDecimal, parseDecimal } from '../../../lib/decimal'
+import { filamentLinks } from '../../../lib/filamentLinks'
+import { inventoryPaths } from '../../../lib/inventoryLinks'
+import { inventoryApi, type ItemKind, type Offer } from '../../../pages/inventory/api'
+import { EntityLink } from '../../filament/EntityLink'
+import { bodyOfLines, lineErrors, type LineDraft, type LineErrors, type LineItem } from './invoiceLines'
+import { InvoiceLinesTable } from './InvoiceLinesTable'
+import { message } from './priceFormat'
+
+/** A unit cost in minor units (`"1198.5"` cents), as the result list shows it: in the invoice's currency, to two places past its own. */
+const minorText = (minor: string | null | undefined, exponent: number, money: (amount: string) => string) =>
+  minor == null ? 'unknown' : money(divDecimal(minor, String(10 ** exponent), exponent + 2))
+
+/** A spool's cost per kg, in major units (Go's `CostChange` for a spool). */
+const kgText = (perKg: string | null | undefined, money: (amount: string) => string) => (perKg == null ? 'unknown' : `${money(perKg)}/kg`)
+
+function ChangedRow({ change, exponent, money }: { change: CostChange; exponent: number; money: (amount: string) => string }) {
+  const to = change.kind === 'spool' ? filamentLinks.spool(change.id) : change.kind === 'lot' ? inventoryPaths.lot(change.id) : inventoryPaths.unit(change.id)
+  const name = change.kind === 'spool' ? 'Spool' : change.kind === 'lot' ? 'Lot' : 'Unit'
+  return (
+    <li>
+      <EntityLink to={to}>{name}</EntityLink>:{' '}
+      {change.kind === 'spool'
+        ? `${kgText(change.old_unit_cost, money)} to ${kgText(change.new_unit_cost, money)}`
+        : `${minorText(change.old_unit_cost, exponent, money)} to ${minorText(change.new_unit_cost, exponent, money)} each`}
+    </li>
+  )
+}
+
+/**
+ * #9006 K3 — amend a confirmed invoice: add lines, re-enter the header's money, and choose
+ * "Keep confirmed lines" (the new lines take what the confirmed ones do not hold) or
+ * "Re-spread over all lines" (every line's cost is worked out again, and its stock re-costed).
+ * The result lists what changed, with "Re-cost past uses" for each lot whose cost moved.
+ */
+export function AmendDialog({
+  invoice,
+  items,
+  kinds,
+  offers,
+  spools,
+  money,
+  onAmended,
+  onClose,
+}: {
+  invoice: InvoiceDetail
+  items: readonly LineItem[]
+  kinds: readonly Pick<ItemKind, 'id' | 'name' | 'tracking' | 'archived_at'>[]
+  offers: Offer[]
+  spools: Spool[]
+  money: (amount: string) => string
+  onAmended: (amended: InvoiceAmended) => void
+  onClose: () => void
+}) {
+  const id = useId()
+  const [header, setHeader] = useState({ subtotal: invoice.subtotal, tax: invoice.tax, shipping: invoice.shipping, total: invoice.total })
+  const [rows, setRows] = useState<LineDraft[]>([])
+  // The table calls onChange then onCommit in one tick, so the check reads the rows it was just
+  // given. onChange is the only writer of `rows`.
+  const latestRows = useRef(rows)
+  const [errors, setErrors] = useState<LineErrors>({})
+  const [respread, setRespread] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [result, setResult] = useState<InvoiceAmended | null>(null)
+  const [recost, setRecost] = useState<'idle' | 'running' | 'done' | string>('idle')
+  // The last attempt's body and key: "Try again" with the same body sends the same key.
+  const attempt = useRef<{ body: string; key: string } | null>(null)
+  // The lots already re-costed: a retry after a failure goes on from the lot that failed.
+  const recosted = useRef(new Set<string>())
+
+  async function submit() {
+    const found = lineErrors(rows)
+    setErrors(found)
+    if (Object.keys(found).length) return setError('Fix the lines first.')
+    const money = Object.fromEntries(Object.entries(header).map(([key, value]) => [key, parseDecimal(value)]))
+    if (Object.values(money).some((value) => value === null)) return setError('Enter each amount as a number, such as 12.50.')
+    setBusy(true)
+    setError(null)
+    try {
+      const body = { subtotal: money.subtotal!, tax: money.tax!, shipping: money.shipping!, total: money.total!, lines: bodyOfLines(rows), respread }
+      const text = JSON.stringify(body)
+      if (attempt.current?.body !== text) attempt.current = { body: text, key: newRequestId() }
+      const amended = await amendInvoice(invoice.id, body, attempt.current.key)
+      setResult(amended)
+      onAmended(amended)
+    } catch (cause) {
+      setError(message(cause, 'The invoice was not amended. Try again.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function recostPastUses(changes: CostChange[]) {
+    setRecost('running')
+    try {
+      for (const lot of changes.filter((change) => change.kind === 'lot' && !recosted.current.has(change.id))) {
+        await inventoryApi.recostLot(lot.id)
+        recosted.current.add(lot.id)
+      }
+      setRecost('done')
+    } catch (cause) {
+      setRecost(message(cause, 'The past uses were not re-costed. Try again.'))
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-6xl">
+        <DialogHeader>
+          <DialogTitle>{result ? 'Invoice amended' : 'Amend this invoice'}</DialogTitle>
+          <DialogDescription>{result ? 'What changed:' : 'Add the lines the confirm missed and enter the receipt’s amounts again.'}</DialogDescription>
+        </DialogHeader>
+        {result ? (
+          <div className="flex flex-col gap-3 text-[13px]">
+            <ul className="flex flex-col gap-0.5">
+              {result.allocations.map((row) => (
+                <li key={row.line_id}>
+                  Line {row.position}: {row.old == null ? `new, ${money(row.new)}` : row.old === row.new ? `kept, ${money(row.new)}` : `${money(row.old)} to ${money(row.new)}`}
+                </li>
+              ))}
+            </ul>
+            {result.changed.length > 0 ? (
+              <>
+                <h3 className="font-medium">Stock re-costed</h3>
+                <ul className="flex flex-col gap-0.5">
+                  {result.changed.map((change) => (
+                    <ChangedRow key={`${change.kind}-${change.id}`} change={change} exponent={invoice.minor_exponent} money={money} />
+                  ))}
+                </ul>
+                {result.changed.some((change) => change.kind === 'lot') && (
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" disabled={recost === 'running' || recost === 'done'} onClick={() => void recostPastUses(result.changed)}>
+                      Re-cost past uses
+                    </Button>
+                    {recost === 'done' && <span className="text-muted-foreground">Past uses re-costed.</span>}
+                    {recost !== 'idle' && recost !== 'running' && recost !== 'done' && (
+                      <span role="alert" className="text-warn">
+                        {recost}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {result.changed.some((change) => change.kind !== 'lot') && (
+                  <p className="text-muted-foreground">Re-cost past uses works on lots only. A unit or a spool keeps its new cost, and its past uses are not re-costed.</p>
+                )}
+              </>
+            ) : (
+              <p className="text-muted-foreground">No stock changed its cost.</p>
+            )}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4 text-[13px]">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              {(['subtotal', 'tax', 'shipping', 'total'] as const).map((field) => (
+                <div key={field} className="flex flex-col gap-1">
+                  <Label htmlFor={`${id}-${field}`} className="capitalize">
+                    {field}
+                  </Label>
+                  <Input id={`${id}-${field}`} inputMode="decimal" value={header[field]} onChange={(e) => setHeader({ ...header, [field]: e.target.value })} />
+                </div>
+              ))}
+            </div>
+            <InvoiceLinesTable
+              editable
+              rows={rows}
+              computed={new Map()}
+              errors={errors}
+              offers={offers}
+              items={items}
+              kinds={kinds}
+              candidates={new Map()}
+              spools={spools}
+              money={money}
+              onChange={(next) => {
+                latestRows.current = next
+                setRows(next)
+              }}
+              onCommit={() => setErrors(lineErrors(latestRows.current))}
+            />
+            <RadioGroup value={respread ? 'respread' : 'keep'} onValueChange={(value) => setRespread(value === 'respread')} aria-label="How the cost is spread">
+              <div className="flex items-start gap-2">
+                <RadioGroupItem value="keep" id={`${id}-keep`} />
+                <Label htmlFor={`${id}-keep`} className="flex flex-col items-start gap-0.5 font-normal">
+                  <span className="font-medium">Keep confirmed lines</span>
+                  <span className="text-muted-foreground">The confirmed lines keep their cost. The new lines take the rest of the total.</span>
+                </Label>
+              </div>
+              <div className="flex items-start gap-2">
+                <RadioGroupItem value="respread" id={`${id}-respread`} />
+                <Label htmlFor={`${id}-respread`} className="flex flex-col items-start gap-0.5 font-normal">
+                  <span className="font-medium">Re-spread over all lines</span>
+                  <span className="text-muted-foreground">Tax and shipping are spread over every line again, and the stock they made takes its new cost.</span>
+                </Label>
+              </div>
+            </RadioGroup>
+            {error && (
+              <p role="alert" className="text-warn">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
+        <DialogFooter>
+          {result ? (
+            <Button type="button" onClick={onClose}>
+              Done
+            </Button>
+          ) : (
+            <>
+              <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
+                Cancel
+              </Button>
+              <Button type="button" disabled={busy} onClick={() => void submit()}>
+                Amend invoice
+              </Button>
+            </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

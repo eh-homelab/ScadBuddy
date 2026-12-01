@@ -54,62 +54,64 @@ export function DevicesPage() {
   const notServed = devices.error instanceof ApiError && devices.error.status === 404
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 px-4 py-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-lg font-semibold tracking-tight">Devices</h1>
-        <p className="text-muted-foreground">
-          A paired phone reads NFC tags, scans codes and takes photos for ScadBuddy. Open the ScadBuddy app on the phone to keep it online.
-        </p>
-      </div>
+    <div className="h-full overflow-y-auto" data-testid="devices-page">
+      <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 px-4 py-6">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-lg font-semibold tracking-tight">Devices</h1>
+          <p className="text-muted-foreground">
+            A paired phone reads NFC tags, scans codes and takes photos for ScadBuddy. Open the ScadBuddy app on the phone to keep it online.
+          </p>
+        </div>
 
-      {notServed ? (
-        <p role="status" className="text-muted-foreground">
-          This ScadBuddy does not have devices yet.
-        </p>
-      ) : (
-        <>
-          <AddDevice devices={devices.data} onPairing={setPairingOpen} />
-          {devices.loading ? (
-            <PageLoading label="Loading devices" rows={2} />
-          ) : devices.error && !devices.data ? (
-            <div role="alert" className="flex flex-col items-start gap-2">
-              <p className="text-warn">Could not read the devices: {devices.error.message}</p>
-              <Button type="button" variant="outline" size="sm" onClick={devices.reload}>
-                Try again
+        {notServed ? (
+          <p role="status" className="text-muted-foreground">
+            This ScadBuddy does not have devices yet.
+          </p>
+        ) : (
+          <>
+            <AddDevice devices={devices.data} onPairing={setPairingOpen} />
+            {devices.loading ? (
+              <PageLoading label="Loading devices" rows={2} />
+            ) : devices.error && !devices.data ? (
+              <div role="alert" className="flex flex-col items-start gap-2">
+                <p className="text-warn">Could not read the devices: {devices.error.message}</p>
+                <Button type="button" variant="outline" size="sm" onClick={devices.reload}>
+                  Try again
+                </Button>
+              </div>
+            ) : devices.data && devices.data.length === 0 ? (
+              <p className="text-muted-foreground">No devices are paired. Add a device to use a phone with ScadBuddy.</p>
+            ) : (
+              <ul aria-label="Paired devices" className="flex flex-col divide-y divide-line rounded-lg border border-line">
+                {devices.data?.map((device) => (
+                  <DeviceRow key={device.id} device={device} onRevoke={() => setConfirming(device)} onChanged={devices.refresh} />
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+
+        <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && !revoking && (setConfirming(null), setRevokeError(null))}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{`Revoke ${confirming?.name ?? 'device'}?`}</AlertDialogTitle>
+              <AlertDialogDescription>The device stops at once. To use it again, pair it again.</AlertDialogDescription>
+            </AlertDialogHeader>
+            {revokeError && (
+              <p role="alert" className="text-warn">
+                {revokeError}
+              </p>
+            )}
+            <AlertDialogFooter>
+              <AlertDialogCancel disabled={revoking}>Cancel</AlertDialogCancel>
+              {/* Not an AlertDialogAction: the dialog stays open until the revoke answers. */}
+              <Button variant="destructive" onClick={() => void revoke()} disabled={revoking} aria-busy={revoking} {...USER_ONLY}>
+                {revoking ? <Spinner /> : 'Revoke device'}
               </Button>
-            </div>
-          ) : devices.data && devices.data.length === 0 ? (
-            <p className="text-muted-foreground">No devices are paired. Add a device to use a phone with ScadBuddy.</p>
-          ) : (
-            <ul aria-label="Paired devices" className="flex flex-col divide-y divide-line rounded-lg border border-line">
-              {devices.data?.map((device) => (
-                <DeviceRow key={device.id} device={device} onRevoke={() => setConfirming(device)} onChanged={devices.refresh} />
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-
-      <AlertDialog open={confirming !== null} onOpenChange={(open) => !open && !revoking && (setConfirming(null), setRevokeError(null))}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{`Revoke ${confirming?.name ?? 'device'}?`}</AlertDialogTitle>
-            <AlertDialogDescription>The device stops at once. To use it again, pair it again.</AlertDialogDescription>
-          </AlertDialogHeader>
-          {revokeError && (
-            <p role="alert" className="text-warn">
-              {revokeError}
-            </p>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={revoking}>Cancel</AlertDialogCancel>
-            {/* Not an AlertDialogAction: the dialog stays open until the revoke answers. */}
-            <Button variant="destructive" onClick={() => void revoke()} disabled={revoking} aria-busy={revoking} {...USER_ONLY}>
-              {revoking ? <Spinner /> : 'Revoke device'}
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      </div>
     </div>
   )
 }

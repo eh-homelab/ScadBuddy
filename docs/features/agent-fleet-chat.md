@@ -22,13 +22,17 @@ reset, and when each machine last reported it (`stale` after 10 minutes). They r
 `GET …/fleet/sessions` with the `crud.fleet` credential. The fleet server's
 `GET /api/rotations` (#8693) shows the login rotations, the newest first: the machine, the
 config dir, the credentials it moved from and to (id, name, kind and last 4 characters), the
-reason, when, and the check of each told session (`verified_at` once one passed). It reads
+reason, when, and the check of each told session (`verified_at` once one passed). Once a
+rotation is over, a session still `pending` shows as `no-answer` when it was told and as
+`unreachable` when it was never told, and a machine's PUT never marks a told session
+`unreachable` (core's README, area `fleet-logins`). It reads
 core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
 `limit`, `after` and `machine_id`. The fleet server's `POST /api/continue` (#8693) tells every
 live session, one machine's live sessions or one live session "The Claude login may have
 changed. Continue the task you were doing." from `rotator`: the body names the target alone
 (`{"all": true}`, `{"machine_id"}` or `{"session_id"}`), never text, and core allows each
-target once a minute (429 `continue-too-soon` with `retry_at` otherwise). It calls core's
+target once a minute (429 `continue-too-soon` with `retry_at` otherwise; a continue that told
+no session does not count). It calls core's
 `POST …/fleet/continue` with the same credential (`tools/go/core/README.md`, area `fleet`). The
 Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends the fleet server's `POST /api/continue` after a confirmation. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 
@@ -153,8 +157,8 @@ name, its description and its reject message. It starts with `rotator`, the logi
   A token's row moves to a new token of the same person only when the old token is dead (403
   `machine-token-live` while it lives). A proof's row never moves to another proof, even a
   dead one (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned
-  again under a new proof name needs an admin to delete its old `fleet_machines` row, or it
-  keeps its old proof file name. One session id can
+  again under a new proof name is forgotten first (core's `DELETE
+  /api/v1/fleet/machines/{machine_id}`, #8450), or it keeps its old proof file name. One session id can
   run on several machines at once: each machine writes its own row, and a read gives the
   session once with a `hosts` array, one entry per machine.
 - `tools/go/fleetchat/registry.go`: the registry's view (`Registry`, `ListSessions`,
@@ -201,7 +205,10 @@ token that registered it, and each row names exactly one of the two) and `servic
   `fleet_sessions`, with a check that no response holds a field named like a secret or a
   token-shaped value, even when core sends one.
 - `tools/go/core/fleet_rotations_test.go`: core's rotations read: caller `fleet` only, no
-  secret, pages.
+  secret, pages, and a stale pending session's read (`no-answer` when told, `unreachable` when
+  not; `tools/go/core/internal/fleet/continue_test.go` too).
+- `tools/go/core/fleet_continue_test.go`: a machine's continue, and a PUT that cannot undo a
+  told session (not to `pending`, not to `unreachable`).
 - `tools/go/core/fleet_continue_person_test.go`: a person's continue: each target tells only
   live sessions with a fleet agent, once a minute per target, and the body takes a target only.
 - `backend/tests/api/test_crud_fleet_changes.py`: the change stream.

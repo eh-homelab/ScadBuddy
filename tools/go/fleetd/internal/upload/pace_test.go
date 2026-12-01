@@ -1,0 +1,385 @@
+package upload
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+)
+
+const sessionB = "bbbbbbbb-2222-4222-8222-222222222222"
+
+// clocked gives u and core one clock that each sleep moves, and answers it and the sleeps.
+func clocked(u *Uploader, core *fakeCore) (*time.Time, *[]time.Duration) {
+	at := time.Unix(1_800_000_000, 0)
+	var slept []time.Duration
+	core.clock = &at
+	u.now = func() time.Time { return at }
+	u.sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		at = at.Add(d)
+		return nil
+	}
+	return &at, &slept
+}
+
+func longest(ds []time.Duration) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	return slices.Max(ds)
+}
+
+// A slow answer from core holds the next backfill write back by slowFactor times its
+// latency; a live session's write does not wait (#9108).
+func TestASlowCoreHoldsTheBackfillBack(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	core.slow = 2 * time.Second
+	u.o.BackfillTurn = time.Hour
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	b := file(t, dir, "b.txt", "b", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(core.states) != 2 {
+		t.Fatalf("core holds %d files", len(core.states))
+	}
+	if got := longest(*slept); got < slowFactor*core.slow {
+		t.Fatalf("the backfill waited at most %v after 2 s answers, want %v", got, slowFactor*core.slow)
+	}
+	*slept = nil
+	live := file(t, dir, "live.txt", "l", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("a live write waited %v", *slept)
+	}
+}
+
+// An overloaded core (a 5xx or a 429) stops the backfill, with no retry in place, until
+// its Retry-After has passed (#9108).
+func TestAnOverloadedCoreStopsTheBackfillForItsRetryAfter(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, _ := clocked(u, core)
+	u.o.BackfillTurn = time.Minute
+	core.beginFails, core.failStatus, core.retryAfter = 1, 429, 2*time.Minute
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	b := file(t, dir, "b.txt", "b", false, time.Hour)
+	_ = u.Pass(context.Background(), []discover.File{a, b})
+	if core.begins != 1 {
+		t.Fatalf("%d begins after a 429, want 1", core.begins)
+	}
+	_ = u.Pass(context.Background(), []discover.File{a, b})
+	if core.begins != 1 {
+		t.Fatalf("%d begins before the Retry-After passed, want 1", core.begins)
+	}
+	*at = at.Add(2 * time.Minute)
+	_ = u.Pass(context.Background(), []discover.File{a, b})
+	if len(core.states) != 2 {
+		t.Fatalf("core holds %d files after the Retry-After", len(core.states))
+	}
+}
+
+// A live file's write is tried again in place, after the answer's Retry-After, up to
+// liveRetryAfterMax (#9108).
+func TestALiveRetryWaitsForRetryAfter(t *testing.T) {
+	for _, tc := range []struct{ retryAfter, want time.Duration }{
+		{7 * time.Second, 7 * time.Second},
+		{time.Hour, liveRetryAfterMax},
+	} {
+		core := newCore()
+		u := newUploader(core)
+		_, slept := clocked(u, core)
+		core.fails, core.retryAfter = 1, tc.retryAfter
+		live := file(t, t.TempDir(), "live.txt", "l", true, 0)
+		if err := u.Pass(context.Background(), []discover.File{live}); err != nil {
+			t.Fatal(err)
+		}
+		if len(core.states) != 1 || core.states["live.txt"].FileSHA256 == nil {
+			t.Fatalf("Retry-After %v: not committed", tc.retryAfter)
+		}
+		if !slices.Equal(*slept, []time.Duration{tc.want}) {
+			t.Errorf("Retry-After %v: slept %v, want [%v]", tc.retryAfter, *slept, tc.want)
+		}
+	}
+}
+
+// The backfill commits at most Options.CommitsPerMinute; a live commit is not held (#9108).
+func TestBackfillCommitsAreCapped(t *testing.T) {
+	core := newCore()
+	u := New(core, "m", Options{ChunkMax: 16, Idle: time.Minute, BackfillTurn: time.Hour, CommitsPerMinute: 12})
+	_, slept := clocked(u, core)
+	dir := t.TempDir()
+	var list []discover.File
+	for _, n := range []string{"a.txt", "b.txt", "c.txt"} {
+		list = append(list, file(t, dir, n, n, false, time.Hour))
+	}
+	if err := u.Pass(context.Background(), list); err != nil {
+		t.Fatal(err)
+	}
+	if len(core.commits) != 3 {
+		t.Fatalf("%d commits", len(core.commits))
+	}
+	for i := 1; i < len(core.commits); i++ {
+		if gap := core.commits[i].Sub(core.commits[i-1]); gap < 5*time.Second {
+			t.Errorf("commit %d came %v after the one before, want 5 s", i, gap)
+		}
+	}
+	*slept = nil
+	live := file(t, dir, "live.txt", "l", true, 0)
+	_ = u.Pass(context.Background(), append(list, live))
+	if len(core.commits) != 4 || len(*slept) != 0 {
+		t.Fatalf("a live commit after the backfill: %d commits, slept %v", len(core.commits), *slept)
+	}
+}
+
+// What the uploader keeps of a file or a session that is no longer listed is dropped (#8730).
+func TestStateOfGoneFilesIsDropped(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", true, 0)
+	b := file(t, dir, "b.txt", "b", true, 0)
+	b.SessionID = sessionB
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	kb := key(sessionB, "b.txt")
+	if _, ok := u.done[kb]; !ok {
+		t.Fatalf("b is not done: %v", u.done)
+	}
+	u.unknown[sessionB] = u.now()
+	u.refused[kb] = u.now()
+	u.refusedLive[kb] = stamp{}
+	if err := u.Pass(context.Background(), []discover.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	_, inStates := u.states[kb]
+	_, inDone := u.done[kb]
+	_, inUnknown := u.unknown[sessionB]
+	_, inRefused := u.refused[kb]
+	_, inRefusedLive := u.refusedLive[kb]
+	if inStates || inDone || inUnknown || inRefused || inRefusedLive || u.held[sessionB] {
+		t.Fatalf("b is kept: states %v done %v unknown %v refused %v refusedLive %v held %v",
+			inStates, inDone, inUnknown, inRefused, inRefusedLive, u.held[sessionB])
+	}
+	if _, ok := u.done[key(session, "a.txt")]; !ok {
+		t.Fatal("a was dropped")
+	}
+}
+
+// rewrite gives path other bytes of the same size and keeps its mtime and inode.
+func rewrite(t *testing.T, path, body string) {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// After a restart, a file whose stat is what the last run saved, and whose state in core is
+// what it was then, is not read again; one whose state in core moved is (#8730).
+func TestARestartSeedsDoneFromCoresOffsets(t *testing.T) {
+	core := newCore()
+	dir := t.TempDir()
+	o := Options{ChunkMax: 16, Idle: time.Minute, DoneFile: filepath.Join(t.TempDir(), "state", "uploads-done.json")}
+	tr := file(t, dir, "transcript.jsonl", "{\"a\":1}\n", false, time.Hour)
+	nf := file(t, dir, "notes.txt", "one", false, time.Hour)
+	u := New(core, "m", o)
+	u.sleep = noSleep
+	runOnce(u, []discover.File{tr, nf})
+	if len(core.states) != 2 {
+		t.Fatalf("core holds %d files", len(core.states))
+	}
+	if st, err := os.Stat(o.DoneFile); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("the done file: %v %v", st, err)
+	}
+	// Same size, mtime and inode, other bytes: a file read again would be sent again.
+	rewrite(t, tr.Abs, "{\"b\":2}\n")
+	rewrite(t, nf.Abs, "two")
+	begins := core.begins
+	u = New(core, "m", o) // a new process
+	u.sleep = noSleep
+	runOnce(u, []discover.File{tr, nf})
+	if core.begins != begins {
+		t.Fatalf("a file the last run saved as done was read again: %v", core.begun[begins:])
+	}
+	// Core's state of notes.txt moved since: it is read, and its new bytes go up.
+	core.states["notes.txt"].Generation++
+	u = New(core, "m", o)
+	u.sleep = noSleep
+	runOnce(u, []discover.File{tr, nf})
+	if got := core.begun[begins:]; !slices.Equal(got, []string{"notes.txt"}) {
+		t.Fatalf("begins %v, want notes.txt only", got)
+	}
+}
+
+// A live commit uses up the backfill's commit budget too: the backfill's next commit waits
+// time.Minute / CommitsPerMinute after it (#9236).
+func TestALiveCommitHoldsTheNextBackfillCommit(t *testing.T) {
+	core := newCore()
+	u := New(core, "m", Options{ChunkMax: 16, Idle: time.Minute, BackfillTurn: time.Hour, CommitsPerMinute: 12})
+	clocked(u, core)
+	dir := t.TempDir()
+	live := file(t, dir, "live.txt", "l", true, 0)
+	ended := file(t, dir, "ended.txt", "e", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{ended, live}); err != nil {
+		t.Fatal(err)
+	}
+	if len(core.commits) != 2 {
+		t.Fatalf("%d commits", len(core.commits))
+	}
+	if gap := core.commits[1].Sub(core.commits[0]); gap < time.Minute/12 {
+		t.Fatalf("the backfill committed %v after a live commit, want %v", gap, time.Minute/12)
+	}
+}
+
+// After a slow answer, an ended file that needs no write is passed over at once; only a file
+// that is written waits for core (#9236).
+func TestTheBackfillWaitsOnlyBeforeAWrite(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	core.slow = 2 * time.Second
+	u.o.BackfillTurn = time.Hour
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	b := file(t, dir, "b.txt", "b", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	*slept = nil
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the backfill waited %v before files that need no write", *slept)
+	}
+	c := file(t, dir, "c.txt", "c", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a, b, c}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*slept, []time.Duration{slowFactor * core.slow}) {
+		t.Fatalf("slept %v, want one wait of %v before c", *slept, slowFactor*core.slow)
+	}
+}
+
+// An ended transcript waits for core only before a chunk it sends: an unended last line
+// costs no wait (#9240).
+func TestAnEndedTranscriptWaitsOnlyBeforeAChunk(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	core.slow = 2 * time.Second
+	u.o.BackfillTurn = time.Hour
+	u.o.Idle = 24 * 365 * time.Hour // the unended last line is not sent as an idle tail
+	dir := t.TempDir()
+	f := file(t, dir, "transcript.jsonl", "{\"a\":1}\n", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+		t.Fatal(err)
+	}
+	*slept = nil
+	f = file(t, dir, "transcript.jsonl", "{\"a\":1}\n{\"b\"", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the backfill waited %v before an unended line it does not send", *slept)
+	}
+	if got := core.transcript("transcript.jsonl", 0); string(got) != "{\"a\":1}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+	f = file(t, dir, "transcript.jsonl", "{\"a\":1}\n{\"b\":2}\n", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{f}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*slept, []time.Duration{slowFactor * core.slow}) {
+		t.Fatalf("slept %v, want one wait of %v before the new chunk", *slept, slowFactor*core.slow)
+	}
+	if got := core.transcript("transcript.jsonl", 0); string(got) != "{\"a\":1}\n{\"b\":2}\n" {
+		t.Fatalf("core holds %q", got)
+	}
+}
+
+// When core is slow past the pass's backfill turn, the pass opens no ended file: one whose
+// bytes are in core, and which it marks done once it reads it, stays unread. The live files
+// still go up (#9240).
+func TestAnOverTurnOpensNoEndedFile(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	u.o.BackfillTurn = time.Minute
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a}); err != nil {
+		t.Fatal(err)
+	}
+	k := key(session, "a.txt")
+	if _, ok := u.done[k]; !ok {
+		t.Fatal("a is not done after its upload")
+	}
+	delete(u.done, k)
+	u.calm = u.now().Add(2 * time.Minute)
+	*slept = nil
+	live := file(t, dir, "live.txt", "l", true, 0)
+	if err := u.Pass(context.Background(), []discover.File{a, live}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := u.done[k]; ok {
+		t.Fatal("an ended file was opened and read after the turn was over")
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the pass waited %v", *slept)
+	}
+	if _, ok := core.states["live.txt"]; !ok {
+		t.Fatal("the live file was not sent")
+	}
+}
+
+// The other half of turnOver: the pass's own turn has run out while core is calm.
+func TestAPassPastItsTurnOpensNoEndedFile(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, slept := clocked(u, core)
+	u.o.BackfillTurn = time.Minute
+	// Each read of the clock moves it past the turn the pass set at its start.
+	u.now = func() time.Time {
+		now := *at
+		*at = at.Add(2 * time.Minute)
+		return now
+	}
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	live := file(t, dir, "live.txt", "l", true, 0)
+	if !u.calm.IsZero() {
+		t.Fatalf("core is not calm: %v", u.calm)
+	}
+	if err := u.Pass(context.Background(), []discover.File{a, live}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := core.states["a.txt"]; ok {
+		t.Fatal("an ended file was sent after the turn ran out")
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the pass waited %v", *slept)
+	}
+	if _, ok := core.states["live.txt"]; !ok {
+		t.Fatal("the live file was not sent")
+	}
+}

@@ -17,23 +17,34 @@ never pass it), the row keeps no payload and says why (``payload_missing``). Kee
 delivery never fails or delays the webhook past
 `STORE_TIMEOUT_S`: a failure is logged by its type only.
 
+#8685: each answer a provider gave a call ScadBuddy made for a payment (PayPal's capture)
+is kept the same way in ``payment_provider_answers`` (`keep_answer`): its status and the
+response headers and exact body, sealed under AAD ``payment_provider_answers:<id>:<provider>``
+and held as (``payment_provider_answer``, <id>); never the call's own request, which
+carries the token. `for_payment` lists what lies behind one order payment: the answers
+for its request and the deliveries whose event names its request or itself.
+
 `prune` deletes the rows older than the stored setting ``payment_webhook_retention_days``
-(`RETENTION_DAYS_DEFAULT` when unset) with their holds; the content sweep then removes the
-blobs. Nothing here logs a body, a header or a plaintext; `open` is the one way back to
-them (``GET /payments/webhook-deliveries/{id}`` and ``…/body``, a person's routes).
+(`RETENTION_DAYS_DEFAULT` when unset), answers too, with their holds; the content sweep
+then removes the blobs. Nothing here logs a body, a header or a plaintext; `open` and
+`open_answer` are the one way back to them (``GET /payments/webhook-deliveries/{id}``,
+``…/body`` and ``GET /payments/order-payments/{id}/payloads``, a person's routes).
 """
 
 from __future__ import annotations
 
 import asyncio
+import bisect
 import json
 import logging
+import re
 import uuid
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from psycopg.rows import DictRow
+from pydantic import BaseModel, JsonValue
 
 from scadbuddy.core.secrets import (
     Envelope,
@@ -43,6 +54,7 @@ from scadbuddy.core.secrets import (
     seal_secret_bytes,
 )
 from scadbuddy.orders.store import OrderStore
+from scadbuddy.payments.models import ProviderAnswer
 from scadbuddy.store.content import ContentStore
 from scadbuddy.store.content_models import BlobScope, content_index_key
 
@@ -50,6 +62,8 @@ logger = logging.getLogger(__name__)
 
 #: The ``blob_refs.holder_kind`` of a delivery's sealed payload.
 HOLDER_KIND = "payment_webhook_delivery"
+#: The ``blob_refs.holder_kind`` of a provider answer's sealed payload (#8685).
+ANSWER_HOLDER_KIND = "payment_provider_answer"
 #: How many days a delivery is kept when ``payment_webhook_retention_days`` is unset.
 RETENTION_DAYS_DEFAULT = 30
 #: The most deliveries of one provider whose signature did not hold that keep a payload in
@@ -57,7 +71,8 @@ RETENTION_DAYS_DEFAULT = 30
 UNVERIFIED_PER_HOUR = 100
 #: The longest the route waits for the blob store before it keeps the row with no payload.
 STORE_TIMEOUT_S = 10.0
-#: The most rows one prune deletes; the next sweep deletes the rest.
+#: The most rows of each table (deliveries, provider answers) one prune deletes; the next
+#: sweep deletes the rest.
 PRUNE_BATCH = 1000
 #: The first bytes of a payload, so a wrong one is never read as headers.
 _MAGIC = b"SBWH1\n"
@@ -72,10 +87,27 @@ _ROW = (
     "id::text AS id, provider, received_at, body_bytes, signature, answer_status, answer,"
     " event_id, payment_event_id, payload_key IS NOT NULL AS payload_kept, payload_missing"
 )
+#: `_ROW` with each column on the delivery's side of a join (`d`), so none is ambiguous.
+_ROW_D = (
+    "d.id::text AS id, d.provider, d.received_at, d.body_bytes, d.signature,"
+    " d.answer_status, d.answer, d.event_id, d.payment_event_id,"
+    " d.payload_key IS NOT NULL AS payload_kept, d.payload_missing"
+)
 
 
 def delivery_aad(delivery_id: str, provider: str) -> str:
     return f"payment_webhook_deliveries:{delivery_id}:{provider}"
+
+
+def answer_aad(answer_id: str, provider: str) -> str:
+    return f"payment_provider_answers:{answer_id}:{provider}"
+
+
+AnswerMissing = Literal["no_kek", "no_store", "store_failed", "no_answer"]
+_ANSWER_ROW = (
+    "id::text AS id, provider, payment_request_id, call, answered_at, answer_status, answer,"
+    " body_bytes, payload_key IS NOT NULL AS payload_kept, payload_missing"
+)
 
 
 def pack(headers: Sequence[tuple[str, str]], body: bytes) -> bytes:
@@ -91,6 +123,149 @@ def unpack(payload: bytes) -> tuple[list[tuple[str, str]], bytes]:
     length = int.from_bytes(payload[len(_MAGIC) : start], "big")
     pairs = json.loads(payload[start : start + length])
     return [(str(name), str(value)) for name, value in pairs], payload[start + length :]
+
+
+#: #8685: what is never shown of a kept payload: a header or a JSON key whose name says
+#: it is a credential or a signature (``Authorization``, ``Set-Cookie``,
+#: ``PAYPAL-TRANSMISSION-SIG``, ``Stripe-Signature``, a Checkout Session's
+#: ``client_secret``). The kept bytes stay exact; only what a page is shown is masked.
+SECRET_NAME = re.compile(
+    r"authorization|cookie|signature|secret|password|token|api[-_]?key|(^|[-_])sig$", re.I
+)
+MASK = "(masked)"
+
+
+def masked_headers(headers: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
+    return [(name, MASK if SECRET_NAME.search(name) else value) for name, value in headers]
+
+
+#: The deepest nesting of objects and arrays that a payload is shown with. An object or
+#: array deeper than this is shown as `TOO_DEEP`, so the walk and the answer's encoding
+#: stay well inside Python's recursion limit, and no part of it is shown unmasked.
+JSON_DEPTH_MAX = 64
+TOO_DEEP = f"(nested deeper than {JSON_DEPTH_MAX} levels)"
+
+
+def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
+    """A JSON document with every value under a secret-named key masked. An object or
+    array deeper than `JSON_DEPTH_MAX` becomes `TOO_DEEP`. ``depth`` is the nesting of
+    ``value`` itself."""
+    if isinstance(value, dict | list) and depth > JSON_DEPTH_MAX:
+        return TOO_DEEP
+    if isinstance(value, dict):
+        return {
+            key: MASK if SECRET_NAME.search(key) else masked_json(item, depth=depth + 1)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [masked_json(item, depth=depth + 1) for item in value]
+    return value
+
+
+#: A quoted key and its value, as a body that does not parse as JSON may still hold them. A
+#: quoted value that the text cuts off before its closing quote runs to the end of the text.
+_QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
+#: A form or query pair: ``name=value``.
+_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]+)')
+#: The name of an unquoted ``name: value``, as YAML or a header line holds it, with its colon.
+#: Its value is `_COLON_VALUE`'s: a block scalar or a folded header takes the indented lines
+#: after it.
+_COLON_NAME = re.compile(r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)", re.M)
+#: The same name where a value starts: a value is read for pairs as if it were its own text.
+_COLON_NAME_AT_VALUE = re.compile(r"()([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)")
+#: A colon pair's value: to the end of its line, and the indented lines after it.
+_COLON_VALUE = re.compile(r"[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*")
+#: An XML attribute: ``name="value"`` or ``name='value'``.
+_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*(?:"|$)|'[^']*(?:'|$))""")
+#: An XML CDATA section. One the text cuts off runs to the end of the text.
+_XML_CDATA = re.compile(r"<!\[CDATA\[.*?(?:\]\]>|$)", re.S)
+#: An XML opening or closing tag.
+_XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
+
+
+def _masked_xml(text: str) -> str:
+    """`text` with all that a secret-named XML element holds (text, CDATA, child elements)
+    masked. An element of that name inside it counts toward its own end tag. One left open
+    masks the rest of the text. One pass: each tag is read once."""
+    parts: list[str] = []
+    copied = 0
+    # A tag inside CDATA is text, so it never ends a secret element.
+    cdata = [(m.start(), m.end()) for m in _XML_CDATA.finditer(text)]
+    starts = [start for start, _ in cdata]
+
+    def in_cdata(at: int) -> bool:
+        i = bisect.bisect_right(starts, at) - 1
+        return i >= 0 and at < cdata[i][1]
+
+    tags = _XML_TAG.finditer(text)
+    for tag in tags:
+        if tag[1] or tag[3] or not SECRET_NAME.search(tag[2]):
+            continue
+        parts.append(text[copied : tag.end()])
+        parts.append(MASK)
+        depth = 1
+        for inner in tags:
+            if inner[2] != tag[2] or inner[3] or in_cdata(inner.start()):
+                continue
+            depth += -1 if inner[1] else 1
+            if depth == 0:
+                copied = inner.start()
+                break
+        else:
+            return "".join(parts)
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
+def masked_text(text: str) -> str:
+    """A body that is not JSON, with the value of every secret-named pair masked: a quoted
+    ``"name": value`` (JSON that does not parse), an unquoted ``name: value`` to the end of
+    its line, a form ``name=value``, and an XML element or attribute. A secret-named XML
+    element left open masks the rest of the text. Another shape is shown as it came."""
+
+    def quoted(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[1]):
+            return match[0]
+        return f'"{match[1]}"{match[2]}"{MASK}"'
+
+    def form(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
+            return match[0]
+        return f"{match[1]}{match[2]}={MASK}"
+
+    def colon(text: str) -> str:
+        # One pass: only a name is matched, and a value is read only when its name is secret.
+        # The value of a pair that is not secret is read for pairs from its start, so a pair
+        # inside that value is found too.
+        out: list[str] = []
+        pos = 0
+        at_value = False
+        while match := (at_value and _COLON_NAME_AT_VALUE.match(text, pos)) or _COLON_NAME.search(
+            text, pos
+        ):
+            if SECRET_NAME.search(match[2]):
+                value = _COLON_VALUE.match(text, match.end(3))
+                assert value is not None
+                out += [text[pos : match.end(3)], MASK]
+                pos = value.end()
+                at_value = False
+            else:
+                out.append(text[pos : match.end(3)])
+                pos = match.end(3)
+                at_value = True
+        out.append(text[pos:])
+        return "".join(out)
+
+    def attribute(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
+            return match[0]
+        return f'{match[1]}{match[2]}{match[3]}"{MASK}"'
+
+    text = _QUOTED_PAIR.sub(quoted, text)
+    text = _masked_xml(text)
+    text = _XML_ATTRIBUTE.sub(attribute, text)
+    text = colon(text)
+    return _FORM_PAIR.sub(form, text)
 
 
 class DeliveryAnswer(BaseModel):
@@ -120,6 +295,30 @@ class Delivery(BaseModel):
 
 class OpenedDelivery(BaseModel):
     delivery: Delivery
+    headers: list[tuple[str, str]]
+    body: bytes
+
+
+class KeptAnswer(BaseModel):
+    """#8685: a provider's answer to a call ScadBuddy made, as kept."""
+
+    id: str
+    provider: str
+    payment_request_id: str | None
+    call: Literal["capture"]
+    answered_at: datetime
+    #: The provider's HTTP status; None when it never answered.
+    answer_status: int | None
+    #: What ScadBuddy made of it: ``captured``, ``declined``, ``refused``, ``unavailable``,
+    #: ``no_answer``.
+    answer: str
+    body_bytes: int | None
+    payload_kept: bool
+    payload_missing: AnswerMissing | None
+
+
+class OpenedAnswer(BaseModel):
+    answer: KeptAnswer
     headers: list[tuple[str, str]]
     body: bytes
 
@@ -162,9 +361,12 @@ class WebhookDeliveries:
         answer: DeliveryAnswer,
         *,
         body_bytes: int | None = None,
+        received_at: datetime | None = None,
     ) -> str | None:
         """Keep one delivery; its id, or None when even the row failed (logged). ``body``
-        None is a body refused before it was read whole (413). The row is written first
+        None is a body refused before it was read whole (413). ``received_at`` is when
+        the delivery's body was read whole (the row's write time when None): the row is
+        written once it is answered, after any capture its handling made. The row is written first
         (`_reserve`), then the payload is stored and the row settled (`_settle`)."""
         delivery_id = str(uuid.uuid4())
         try:
@@ -181,10 +383,13 @@ class WebhookDeliveries:
                 len(body) if body is not None else body_bytes,
                 answer,
                 missing,
+                received_at,
             )
             if not stored or body is None:
                 return delivery_id
-            key, envelope, missing = await self._seal_and_put(delivery_id, provider, headers, body)
+            key, envelope, missing = await self._seal_and_put(
+                provider, headers, body, delivery_aad(delivery_id, provider)
+            )
             await asyncio.to_thread(self._settle, delivery_id, key, envelope, missing)
         except Exception as failed:
             logger.warning(
@@ -194,16 +399,19 @@ class WebhookDeliveries:
         return delivery_id
 
     async def _seal_and_put(
-        self, delivery_id: str, provider: str, headers: Sequence[tuple[str, str]], body: bytes
-    ) -> tuple[str | None, Envelope | None, PayloadMissing | None]:
+        self,
+        provider: str,
+        headers: Sequence[tuple[str, str]],
+        body: bytes,
+        aad: str,
+        what: str = "a webhook delivery",
+    ) -> tuple[str | None, Envelope | None, Literal["no_kek", "no_store", "store_failed"] | None]:
         if self._kek is None:
             return None, None, "no_kek"
         content = self._content()
         if content is None:
             return None, None, "no_store"
-        envelope = seal_secret_bytes(
-            self._kek, pack(headers, body), delivery_aad(delivery_id, provider)
-        )
+        envelope = seal_secret_bytes(self._kek, pack(headers, body), aad)
         try:
             ref = await asyncio.wait_for(
                 content.put(
@@ -219,7 +427,8 @@ class WebhookDeliveries:
             await content.touch(key)
         except Exception as failed:  # any store failure keeps the row with no payload
             logger.warning(
-                "the body of a webhook delivery from %s was not stored (%s)",
+                "the body of %s from %s was not stored (%s)",
+                what,
                 provider,
                 type(failed).__name__,
             )
@@ -233,6 +442,7 @@ class WebhookDeliveries:
         body_bytes: int | None,
         answer: DeliveryAnswer,
         missing: PayloadMissing | None,
+        received_at: datetime | None = None,
     ) -> bool:
         """Write the row; whether its payload is to be stored. A delivery whose signature
         did not hold is counted and written under the provider's transaction lock, so
@@ -255,9 +465,10 @@ class WebhookDeliveries:
                     missing = "limited"
             conn.execute(
                 "INSERT INTO payment_webhook_deliveries (id, provider, body_bytes, signature,"
-                " answer_status, answer, event_id, payment_event_id, payload_missing)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s,"
-                " (SELECT id FROM payment_events WHERE provider = %s AND event_id = %s), %s)",
+                " answer_status, answer, event_id, payment_event_id, payload_missing,"
+                " received_at) VALUES (%s, %s, %s, %s, %s, %s, %s,"
+                " (SELECT id FROM payment_events WHERE provider = %s AND event_id = %s), %s,"
+                " coalesce(%s::timestamptz, clock_timestamp()))",
                 (
                     delivery_id,
                     provider,
@@ -269,6 +480,7 @@ class WebhookDeliveries:
                     provider,
                     answer.event_id,
                     missing or "pending",
+                    received_at,
                 ),
             )
         return missing is None
@@ -300,7 +512,169 @@ class WebhookDeliveries:
                     (key, HOLDER_KIND, delivery_id),
                 )
 
+    async def keep_answer(
+        self, provider: str, request_id: str | None, answer: ProviderAnswer, outcome: str
+    ) -> str | None:
+        """#8685: keep one provider answer, sealed as a delivery is; its id, or None when
+        even the row failed (logged by type only). An answer that never came keeps a row
+        with no payload (``no_answer``). It is dated before its sealed put, so a webhook
+        that arrives during a slow put lists after the answer that caused it."""
+        answer_id = str(uuid.uuid4())
+        answered_at = datetime.now(UTC)
+        try:
+            key: str | None = None
+            envelope: Envelope | None = None
+            missing: AnswerMissing | None = "no_answer"
+            if answer.status is not None:
+                key, envelope, missing = await self._seal_and_put(
+                    provider,
+                    answer.headers,
+                    answer.body,
+                    answer_aad(answer_id, provider),
+                    "a provider answer",
+                )
+            await asyncio.to_thread(
+                self._insert_answer,
+                answer_id,
+                provider,
+                request_id,
+                answer,
+                outcome,
+                key,
+                envelope,
+                missing,
+                answered_at,
+            )
+        except Exception as failed:
+            logger.warning("an answer from %s was not kept (%s)", provider, type(failed).__name__)
+            return None
+        return answer_id
+
+    def _insert_answer(
+        self,
+        answer_id: str,
+        provider: str,
+        request_id: str | None,
+        answer: ProviderAnswer,
+        outcome: str,
+        key: str | None,
+        envelope: Envelope | None,
+        missing: AnswerMissing | None,
+        answered_at: datetime,
+    ) -> None:
+        with self._store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO payment_provider_answers (id, provider, payment_request_id, call,"
+                " answer_status, answer, body_bytes, payload_key, dek_sealed, kek_id,"
+                " payload_missing, answered_at) VALUES (%s, %s,"
+                " (SELECT id FROM payment_requests WHERE id = %s), %s, %s, %s, %s, %s, %s, %s,"
+                " %s, %s)",
+                (
+                    answer_id,
+                    provider,
+                    request_id,
+                    answer.call,
+                    answer.status,
+                    outcome,
+                    None if answer.status is None else len(answer.body),
+                    key,
+                    None if envelope is None else envelope.dek_sealed,
+                    None if envelope is None else envelope.kek_id,
+                    missing,
+                    answered_at,
+                ),
+            )
+            if key is not None:
+                conn.execute(
+                    "INSERT INTO blob_refs (key, holder_kind, holder_id) VALUES (%s, %s, %s)"
+                    " ON CONFLICT DO NOTHING",
+                    (key, ANSWER_HOLDER_KIND, answer_id),
+                )
+
     # -- reads ------------------------------------------------------------------------
+
+    def for_payment(self, payment_id: str) -> tuple[list[KeptAnswer], list[Delivery]] | None:
+        """#8685: what lies behind one order payment, oldest first: the provider's answers
+        for its request, and the deliveries whose ``payment_events`` row names its request
+        or the payment itself. None for no such payment."""
+        with self._store.transaction() as conn:
+            payment = conn.execute(
+                "SELECT id, payment_request_id FROM order_payments WHERE id = %s",
+                (payment_id,),
+            ).fetchone()
+            if payment is None:
+                return None
+            request_id = payment["payment_request_id"]
+            answers = conn.execute(
+                f"SELECT {_ANSWER_ROW} FROM payment_provider_answers"
+                " WHERE %(request)s::text IS NOT NULL AND payment_request_id = %(request)s"
+                " ORDER BY answered_at, id",
+                {"request": request_id},
+            ).fetchall()
+            deliveries = conn.execute(
+                f"SELECT {_ROW_D}"
+                " FROM payment_webhook_deliveries d JOIN payment_events e"
+                " ON e.id = d.payment_event_id WHERE e.payment_id = %(payment)s"
+                " OR (%(request)s::text IS NOT NULL AND e.payment_request_id = %(request)s)"
+                " ORDER BY d.received_at, d.id",
+                {"payment": payment_id, "request": request_id},
+            ).fetchall()
+        return (
+            [KeptAnswer.model_validate(r) for r in answers],
+            [Delivery.model_validate(r) for r in deliveries],
+        )
+
+    async def open_answer(self, answer_id: str) -> OpenedAnswer:
+        """One kept answer with its headers and exact body; `PayloadUnavailableError` as
+        `open` raises it."""
+
+        def row() -> DictRow | None:
+            with self._store.transaction() as conn:
+                return conn.execute(
+                    f"SELECT {_ANSWER_ROW}, payload_key, dek_sealed, kek_id"
+                    " FROM payment_provider_answers WHERE id = %s",
+                    (answer_id,),
+                ).fetchone()
+
+        try:
+            uuid.UUID(answer_id)
+        except ValueError:
+            raise DeliveryNotFoundError(answer_id) from None
+        found = await asyncio.to_thread(row)
+        if found is None:
+            raise DeliveryNotFoundError(answer_id)
+        dek = found.pop("dek_sealed")
+        key, kek_id = found.pop("payload_key"), found.pop("kek_id")
+        answer = KeptAnswer.model_validate(found)
+        if key is None or dek is None or kek_id is None:
+            raise PayloadUnavailableError(answer_id, answer.payload_missing or "not kept")
+        headers, body = await self._opened(
+            answer_id, key, bytes(dek), kek_id, answer_aad(answer.id, answer.provider)
+        )
+        return OpenedAnswer(answer=answer, headers=headers, body=body)
+
+    async def _opened(
+        self, row_id: str, key: str, dek_sealed: bytes, kek_id: str, aad: str
+    ) -> tuple[list[tuple[str, str]], bytes]:
+        kek = next(
+            (k for k in (self._kek, self._previous) if k is not None and k.id == kek_id), None
+        )
+        if kek is None:
+            raise PayloadUnavailableError(row_id, "sealed under another key")
+        content = self._content()
+        if content is None:
+            raise PayloadUnavailableError(row_id, "no content store")
+        stat = await content.stat(key)
+        if stat is None:
+            raise PayloadUnavailableError(row_id, "the blob store does not hold it")
+        sealed = await content.read(stat.ref)
+        try:
+            payload = open_secret_bytes(
+                kek, Envelope(secret_sealed=sealed, dek_sealed=dek_sealed, kek_id=kek_id), aad
+            )
+            return unpack(payload)
+        except (SealError, ValueError):
+            raise PayloadUnavailableError(row_id, "it does not open") from None
 
     def list(
         self, *, provider: str | None = None, before: datetime | None = None, limit: int = 50
@@ -336,27 +710,9 @@ class WebhookDeliveries:
         delivery, key, dek_sealed, kek_id = found
         if key is None or dek_sealed is None or kek_id is None:
             raise PayloadUnavailableError(delivery_id, delivery.payload_missing or "not kept")
-        kek = next(
-            (k for k in (self._kek, self._previous) if k is not None and k.id == kek_id), None
+        headers, body = await self._opened(
+            delivery_id, key, dek_sealed, kek_id, delivery_aad(delivery.id, delivery.provider)
         )
-        if kek is None:
-            raise PayloadUnavailableError(delivery_id, "sealed under another key")
-        content = self._content()
-        if content is None:
-            raise PayloadUnavailableError(delivery_id, "no content store")
-        stat = await content.stat(key)
-        if stat is None:
-            raise PayloadUnavailableError(delivery_id, "the blob store does not hold it")
-        sealed = await content.read(stat.ref)
-        try:
-            payload = open_secret_bytes(
-                kek,
-                Envelope(secret_sealed=sealed, dek_sealed=dek_sealed, kek_id=kek_id),
-                delivery_aad(delivery.id, delivery.provider),
-            )
-            headers, body = unpack(payload)
-        except (SealError, ValueError):
-            raise PayloadUnavailableError(delivery_id, "it does not open") from None
         return OpenedDelivery(delivery=delivery, headers=headers, body=body)
 
     def _sealed_row(
@@ -385,8 +741,9 @@ class WebhookDeliveries:
     # -- retention --------------------------------------------------------------------
 
     def prune(self, days: int | None) -> int:
-        """Delete up to `PRUNE_BATCH` rows older than ``days`` (the setting; None is
-        `RETENTION_DAYS_DEFAULT`) and their holds, in one transaction."""
+        """Delete up to `PRUNE_BATCH` deliveries and up to `PRUNE_BATCH` provider answers
+        older than ``days`` (the setting; None is `RETENTION_DAYS_DEFAULT`), with their
+        holds, in one transaction; how many went in all."""
         keep_days = RETENTION_DAYS_DEFAULT if days is None else days
         with self._store.transaction() as conn:
             rows = conn.execute(
@@ -402,4 +759,17 @@ class WebhookDeliveries:
                     "DELETE FROM blob_refs WHERE holder_kind = %s AND holder_id = ANY(%s)",
                     (HOLDER_KIND, ids),
                 )
-        return len(ids)
+            answers = conn.execute(
+                "DELETE FROM payment_provider_answers WHERE id IN (SELECT id FROM"
+                " payment_provider_answers WHERE answered_at < clock_timestamp()"
+                " - %s * interval '1 day' ORDER BY answered_at LIMIT %s)"
+                " RETURNING id::text AS id",
+                (keep_days, PRUNE_BATCH),
+            ).fetchall()
+            answer_ids = [r["id"] for r in answers]
+            if answer_ids:
+                conn.execute(
+                    "DELETE FROM blob_refs WHERE holder_kind = %s AND holder_id = ANY(%s)",
+                    (ANSWER_HOLDER_KIND, answer_ids),
+                )
+        return len(ids) + len(answer_ids)

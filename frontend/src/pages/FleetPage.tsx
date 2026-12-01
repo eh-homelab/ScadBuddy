@@ -25,6 +25,8 @@ import {
   type MachineSummary,
 } from '../components/fleet/fleetView'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
+import { RescanControl } from '../components/fleet/RescanControl'
+import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -43,7 +45,9 @@ export const FLEET_POLL_MS = 30_000
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
  * tab is shown. It sends the continue (all live sessions, one machine's or one
- * session), which `ContinueDialog` confirms first. Every text from the fleet is rendered as text.
+ * session), which `ContinueDialog` confirms first. Each machine has "Check logins"
+ * (`RescanControl`, #9297), core's request that the machine's fleetd look at its logins again. A continue shows only where a session is
+ * live, because the fleet tells no session that is not live. Every text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -55,70 +59,75 @@ export function FleetPage() {
   }, [fleet.absent])
 
   return (
-    <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <div className="flex min-w-0 flex-col gap-1">
-          <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
-          <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
-        </div>
-        {!fleet.absent && (
-          <div className="flex items-center gap-3">
-            {fleet.readAt !== undefined && (
-              <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
-                Read {timeAgo(new Date(fleet.readAt).toISOString())}
-              </span>
-            )}
-            <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow} disabled={fleet.refreshing} aria-busy={fleet.refreshing}>
-              {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
-              Refresh
-            </Button>
-            {fleet.sessions && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                aria-label="Continue all live sessions"
-                onClick={() => setAsk({ target: { all: true }, name: 'Continue all live sessions', subject: 'All live sessions', kind: null })}
-              >
-                <PlayIcon aria-hidden="true" />
-                Continue all
-              </Button>
-            )}
+    <div className="h-full overflow-y-auto" data-testid="fleet-page">
+      <div className="mx-auto flex w-full max-w-5xl min-w-0 flex-col gap-8 px-4 py-6">
+        <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+          <div className="flex min-w-0 flex-col gap-1">
+            <h1 className="text-lg font-semibold tracking-tight">Fleet</h1>
+            <p className="max-w-prose text-muted-foreground">The Claude Code sessions each machine reports, and the logins the machines moved between.</p>
           </div>
-        )}
-      </header>
-
-      {fleet.absent ? (
-        <LanOnly />
-      ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
-        <PageLoading label="Loading the fleet" rows={3} />
-      ) : (
-        <>
-          {fleet.sessionsError && (
-            <div role="alert" className="flex flex-col items-start gap-2">
-              <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
-              {!fleet.sessions && (
-                <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
-                  Try again
+          {!fleet.absent && (
+            <div className="flex items-center gap-3">
+              {fleet.readAt !== undefined && (
+                <span role="status" className="text-xs text-muted-foreground" title={formatFullTime(fleet.readAt)}>
+                  Read {timeAgo(new Date(fleet.readAt).toISOString())}
+                </span>
+              )}
+              <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow} disabled={fleet.refreshing} aria-busy={fleet.refreshing}>
+                {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
+                Refresh
+              </Button>
+              {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
+              {fleet.sessions?.sessions.some(isLive) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  aria-label="Continue all live sessions"
+                  onClick={() => setAsk({ target: { all: true }, name: 'Continue all live sessions', subject: 'All live sessions', kind: null })}
+                >
+                  <PlayIcon aria-hidden="true" />
+                  Continue all
                 </Button>
               )}
             </div>
           )}
-          {fleet.sessions && (
-            <SessionsArea
-              page={fleet.sessions}
-              limit={fleet.limit}
-              machineId={machineId}
-              onMachine={setMachineId}
-              onMore={fleet.moreSessions}
-              loadingMore={fleet.sessionsBusy}
-              onContinue={setAsk}
-            />
-          )}
-          <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
-        </>
-      )}
-      <ContinueDialog ask={fleet.absent ? null : ask} onClose={() => setAsk(null)} />
+        </header>
+
+        {fleet.absent ? (
+          <LanOnly />
+        ) : fleet.sessions === undefined && fleet.sessionsError === undefined ? (
+          <PageLoading label="Loading the fleet" rows={3} />
+        ) : (
+          <>
+            {fleet.sessionsError && (
+              <div role="alert" className="flex flex-col items-start gap-2">
+                <p className="text-warn">Could not read the sessions: {fleet.sessionsError.message}</p>
+                {!fleet.sessions && (
+                  <Button type="button" variant="outline" size="sm" onClick={fleet.refreshNow}>
+                    Try again
+                  </Button>
+                )}
+              </div>
+            )}
+            {fleet.sessions && (
+              <SessionsArea
+                page={fleet.sessions}
+                limit={fleet.limit}
+                machineId={machineId}
+                onMachine={setMachineId}
+                onMore={fleet.moreSessions}
+                loadingMore={fleet.sessionsBusy}
+                onContinue={setAsk}
+                rescans={fleet.rescans}
+                onRescan={fleet.setRescan}
+              />
+            )}
+            <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
+          </>
+        )}
+        <ContinueDialog ask={fleet.absent ? null : ask} onClose={() => setAsk(null)} />
+      </div>
     </div>
   )
 }
@@ -150,6 +159,8 @@ function SessionsArea({
   onMore,
   loadingMore,
   onContinue,
+  rescans,
+  onRescan,
 }: {
   page: SessionsPage
   limit: number
@@ -158,7 +169,10 @@ function SessionsArea({
   onMore: () => void
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
+  rescans: ReadonlyMap<string, FleetRescan>
+  onRescan: (rescan: FleetRescan) => void
 }) {
+  // From the loaded page only, so a machine's live count leaves out sessions past `limit`.
   const machines = machinesOf(page.sessions)
   // A machine that left the list (its sessions ended) no longer filters.
   const chosen = machines.some((machine) => machine.id === machineId) ? machineId : null
@@ -186,12 +200,17 @@ function SessionsArea({
                 <MachineButton pressed={chosen === machine.id} onClick={() => pick(chosen === machine.id ? null : machine.id)}>
                   <MachineFacts machine={machine} />
                 </MachineButton>
-                <ContinueButton
-                  name={`Continue the sessions on ${machine.hostname}`}
-                  onClick={() =>
-                    onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
-                  }
-                />
+                <div className="flex flex-wrap items-start gap-x-1">
+                  {machine.live > 0 && (
+                    <ContinueButton
+                      name={`Continue the sessions on ${machine.hostname}`}
+                      onClick={() =>
+                        onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
+                      }
+                    />
+                  )}
+                  <RescanControl hostname={machine.hostname} machineId={machine.id} rescan={rescans.get(machine.id)} onRescan={onRescan} />
+                </div>
               </div>
             ))}
           </div>
@@ -297,7 +316,7 @@ function SessionRow({ session, onContinue }: { session: FleetSession; onContinue
           <span className="text-muted-foreground" title={formatFullTime(Date.parse(session.last_seen))}>
             , seen {timeAgo(session.last_seen)}
           </span>
-          <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />
+          {live && <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />}
         </span>
       </div>
       <div className="flex flex-col gap-3">
@@ -464,6 +483,8 @@ function useFleet() {
   const [refreshing, setRefreshing] = useState(false)
   const [sessionsBusy, setSessionsBusy] = useState(false)
   const [rotationsBusy, setRotationsBusy] = useState(false)
+  // #9297 — each machine's rescan, by machine id, from core (not the fleet server).
+  const [rescans, setRescans] = useState<ReadonlyMap<string, FleetRescan>>(new Map())
   const limitRef = useRef(SESSIONS_PAGE)
   // The last limit a sessions read answered for: a failed read puts `limitRef` back to it.
   const readLimitRef = useRef(SESSIONS_PAGE)
@@ -511,11 +532,23 @@ function useFleet() {
     }
   }, [])
 
+  // A failed read keeps the rescans on screen: they are a note beside each machine, not the page.
+  const loadRescans = useCallback(async () => {
+    try {
+      const { rescans: list } = await readFleetRescans()
+      setRescans(new Map(list.map((rescan) => [rescan.machine_id, rescan])))
+    } catch {
+      // Kept as they were.
+    }
+  }, [])
+
+  const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
+
   const refresh = useCallback(async () => {
-    const outcomes = await Promise.all([loadSessions(limitRef.current), loadRotations()])
+    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans()])
     // The read time names a read that gave the page its data, never one that failed.
     if (outcomes.includes('read')) setReadAt(Date.now())
-  }, [loadSessions, loadRotations])
+  }, [loadSessions, loadRotations, loadRescans])
 
   useEffect(() => {
     void refresh()
@@ -563,6 +596,8 @@ function useFleet() {
     refreshing,
     sessionsBusy,
     rotationsBusy,
+    rescans,
+    setRescan,
     refreshNow,
     moreSessions,
     olderRotations,

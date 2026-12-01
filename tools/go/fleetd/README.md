@@ -68,7 +68,7 @@ journalctl --user -u fleetd -f
 ## Commands and flags
 
 ```
-fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
 fleetd scan [--config-dir <dir>]...
 fleetd version
 ```
@@ -78,18 +78,19 @@ fleetd version
 | Flag | Meaning |
 |---|---|
 | `--api` | ScadBuddy's API root, like `https://host/api/v1`. Default `$FLEETD_API`, else the deployed ScadBuddy. It must be https. Plain http is allowed only to localhost (`localhost`, `127.0.0.1`, `::1`). |
-| `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`), nor to another proof, even when the old proof is dead (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned again, under a token or a new proof name, needs an admin to delete its old `fleet_machines` row (or it keeps its old proof file name). If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); ask an admin to delete the machine's row. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
+| `--token-file` | A file that holds a personal access token of scope `fleet` (#8041). fleetd sends it as `Authorization: Bearer`. It reads the file again for each request. Default `$FLEETD_TOKEN_FILE`. `run` needs it. Use one token per machine: core records the token that registered a machine first and refuses another token's writes to it while that token lives (403 `machine-token-live` for a token of the same person). To replace a token, revoke the old one (or let it expire) and put a new `fleet` token of the same person in the file, with no restart: core moves the machine to it at fleetd's next machine `PUT`, at most `--refresh` later; until then session writes get 403. A token of another person never takes the machine (403 `machine-of-another-person`), nor does any token while the old token lives. A machine a bootstrap proof registered never moves to a token (403 `machine-of-a-proof`), nor to another proof, even when the old proof is dead (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned again, under a token or a new proof name, is forgotten first with core's `DELETE /api/v1/fleet/machines/{machine_id}` (or it keeps its old proof file name). If the old token was deleted, core cannot tell whose the machine was and refuses every token (403 `machine-of-unknown-owner`); a person forgets the machine with that route, with the setting `fleet_forget_any_machine` on (core's README, "Area `fleet-logins`"), and fleetd registers it again at its next machine `PUT`. A revoked token gets 401; a `read` or `write` token gets 403 `out_of_scope` (core's README, "fleet-rotator"). |
 | `--config-dir` | A Claude Code config dir to watch. Give it again for each other dir. Default `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
 | `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files are never capped. |
+| `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits are never capped. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
 | `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
 | `--no-telemetry` | Send no traces, metrics or logs. |
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
 | `--no-update` | Never replace this binary. |
-| `--state-dir` | Where the rotator keeps its files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
+| `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
 
 ## What `run` does
@@ -116,7 +117,11 @@ fleetd version
 5. Beside the scans, when uploads are on (see "Uploads are off by default"), it uploads each
    session's files (see "What it uploads"). At its start it
    reads where each upload stands from core (`GET …/machines/{machine_id}/files`), so a
-   restart resumes from core's offsets. A transcript goes up in chunks of at most 8 MiB that
+   restart resumes from core's offsets. A file that was all in core when the last run saved
+   `uploads-done.json` (see "What it writes"), whose size, mtime and inode have not changed
+   since, and whose generation, offset and SHA-256 in core are still what that run saved, is
+   not read again. What fleetd keeps of a file or a session that a scan no longer lists is
+   dropped. A transcript goes up in chunks of at most 8 MiB that
    end on a line: only the bytes past core's offset. A live session's last line that has no
    newline yet waits; an ended session's goes up once the file has not changed for 10
    minutes. A transcript that is shorter than core's bytes, or whose bytes under core's last
@@ -127,7 +132,16 @@ fleetd version
    is safe. The live sessions' files go first; the ended ones follow at `--backfill-rate`,
    for at most a minute a pass, checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
-   is charged only for bytes that are PUT, after core began the upload. A session's files
+   is charged only for bytes that are PUT, after core began the upload, and the ended ones'
+   commits are capped at `--backfill-commits`, a live commit counted too. The backfill gives way to core (#9108): after
+   an answer of core's that took 500 ms or more, the next backfill write waits four times that
+   answer's time (a file that needs no write does not wait); after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
+   is longer (up to 10 minutes), and that write is not tried again in place. A wait that
+   ends past the pass's minute of backfill ends the backfill for that pass. A live file's
+   writes never wait for this; a live write that core answers with a 5xx or a 429 is tried
+   again after its `Retry-After`, up to 30 s, when that is longer than the usual 1 s, 2 s,
+   4 s. A session's files
    wait until core took its row in this run (step 3 or 4), unless core already holds a file
    of the session, so the first backfill sends no upload that core would answer 404
    `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
@@ -198,7 +212,7 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `transcript.jsonl` | `<config dir>/projects/<slug>/<session>.jsonl` |
 | `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
 | `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
-| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded |
+| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once: under the one of them core already holds it under, else under the first of them the history names that fleetd has a row of |
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
@@ -248,8 +262,14 @@ once. An empty file is not uploaded.
   `claudeAiOauth`, into memory only, to write it back to the pool (see "Login rotation"). To
   adopt a dir's login, fleetd sends only the SHA-256 of its refresh token, never the token.
   With capture on (#9063), a dir's login that is not in the pool is read the same way and sent
-  once to core's capture route, with the dir's `.claude.json` `oauthAccount` `displayName`
-  and `emailAddress` for its name (see "Login rotation", "Capture").
+  once to core's capture route. Its name is the profile endpoint's `display_name` or `email`
+  when fleetd learned the login's account there (next item). Otherwise its name is the dir's
+  `.claude.json` `oauthAccount` `displayName` or `emailAddress`, only when that file names the
+  login's own account (see "Login rotation", "Capture").
+- **The account of a login that names none (#9293):** when a login fleetd sends to core has no
+  `claudeAiOauth.accountUuid`, fleetd sends its access token to Anthropic's OAuth profile
+  endpoint and reads the account's `uuid`, `email` and `display_name` and the organization's
+  `uuid` from the answer (see "Login rotation", "A login that names no account").
 
 ## What it never reads or sends
 
@@ -261,6 +281,9 @@ once. An empty file is not uploaded.
   the machine only in a write-back to core's lease route, or in a capture to core's capture
   route while core's setting `fleet_capture_logins` is on (#9063), over https. Apart from a
   capture, it never sends a token from a config dir where it holds no lease or shared use.
+  A login's access token goes to one other place: Anthropic's OAuth profile endpoint
+  (`rotator.ProfileURL`, https, no redirect followed), and only for a login that names no
+  account, just before that login goes to core (#9293).
 - It never sends the raw machine id.
 - It never sends a secret in a git remote. A URL remote loses its user info, query and
   fragment (`https://user:token@host/r.git` becomes `https://host/r.git`). Only http(s),
@@ -302,13 +325,16 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
   flight during the rename). A dir where fleetd holds neither sends no events: core takes
   events only for a login the machine leases or uses.
 - `authentication_failed` of the dir's current login is held first. fleetd asks core again for
-  the dir's login (`POST /leases`, which answers the row's current login), because another
-  machine's refresh may have rotated the refresh token. When that is a login the dir did not
-  have, fleetd installs it and sends no failure. Otherwise it sends the failure. When core
-  answers another row (it no longer holds the dir's use), fleetd installs nothing, releases
-  that answer, treats the use as ended and sends the failure. When core answers the dir's own
-  row with no login (`login: null`: the row or its account is disabled or cooling down, so core
-  reveals nothing, #8611), fleetd installs nothing, keeps the dir's login and sends the failure
+  the dir's login (`POST /leases {machine_id, config_dir, holding_only: true}`, which answers
+  the row's current login and takes nothing new), because another machine's refresh may have
+  rotated the refresh token. When that is a login the dir did not have, fleetd installs it and
+  sends no failure. Otherwise it sends the failure. When core answers 409 `holds-nothing` (it no
+  longer holds the dir's use), fleetd installs nothing, treats the use as ended and sends the
+  failure. A core before #8751 refuses `holding_only` with a 422 that names it; fleetd then asks
+  without it, and when that core answers another row, fleetd releases that answer and does the
+  same. When core answers the dir's own
+  row withheld (`withheld: true`, `login: null`: the row or its account is disabled or cooling
+  down, so core reveals nothing, #8611), fleetd installs nothing, keeps the dir's login and sends the failure
   at once. When core cannot be reached, the failure waits up to 10 minutes, then goes out.
 - A shared use's permanent failure carries `holds_sha256`, the SHA-256 of the refresh token in
   the dir. Core disables the row only when that is the stored login's (else 409 `stale-copy`,
@@ -338,35 +364,94 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   config_dir, holds_sha256}`, the SHA-256 of the dir's refresh token. Core answers the row as a
   lease (when it is free) or a shared use, with no login, and fleetd does not touch the file.
   An adopted lease's login is written back at the next step. A shared use's is written back
-  after the next refresh.
+  after the next refresh. An adoption core marks `withheld: true` (the row is cooling down, or a
+  held one is disabled, #8751) is kept the same way, but fleetd treats it as a rate limit until
+  its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
+  `recovers_at` passes the dir keeps its own.
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
-  `fleet_capture_logins` read on at start (below). Otherwise, or when the capture fails, it is
+  `fleet_capture_logins` read on at start or at the last rescan (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
   pool later is adopted.
 
-**Capture** (#9063). With `capture_logins` true at start, a dir whose login core answers 409
+**Capture** (#9063). With `capture_logins` true at start or at the last rescan, a dir whose login core answers 409
 `not-held` sends that login to `POST …/machines/{machine_id}/logins {config_dir, login, name,
-email, account_uuid}` and then adopts it by its hash as above. Core stores it as a fleet login
+email, account_uuid, organization_uuid}` and then adopts it by its hash as above. Core keeps one
+row per machine, account and organization, never per email: one account can sign in to a Team
+seat and to a personal Max plan, and each sign-in is a login of its own. Core stores it as a fleet login
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
 `fleet-logins`"). Capture is off until the settings read ends, so the rotator never waits for
-it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
+it. When a rescan reads the settings before the start read ends, fleetd keeps the rescan's
+answer and does not use the start read's (#9372). A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
-machine), and it is final. Once core answers anything else, the dir's login is not sent again this run. When core answers `outcome: "kept"`
+machine), and it is final. Once core answers anything else, the dir's login is not sent again until fleetd restarts or a person asks for a rescan. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
-adopts nothing and leaves the dir as it is until it restarts. Core's final refusal of the login
+adopts nothing and leaves the dir as it is until it restarts or a person asks for a rescan. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
 24 hours on), 409 `login-disabled` (a person disabled this machine's row of the account), or
 another 4xx, such as a 400 for an `email` core refuses. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
-as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid` (a
-login with none is not captured). The name is the dir's `.claude.json` `oauthAccount`
-`displayName`, else its `emailAddress`, else "Claude login", then " on <hostname>", at most 60
-characters, and `email` is that `emailAddress`; both only when that `oauthAccount` is of the
-login's account. fleetd writes neither file. Core's 409 `capture-off` (the setting went off
+as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid`, and
+`organization_uuid` its own `organizationUuid` (left out when it names none). A
+login with none gets its access token's account first (below), and then the profile endpoint's
+`display_name`, else its `email`, names the person. Otherwise the dir's `.claude.json`
+`oauthAccount` `displayName`, else its `emailAddress`, names the person, and `email` is that
+`emailAddress`; both only when that `oauthAccount` is of the login's account. Else the person
+is "Claude login". The name is the person, then " (<subscriptionType>)" when the login names
+one, then " on <hostname>", at most 60 characters (the person's part is cut first). So a
+person's Team and Max logins read apart: "Ann (team) on devbox" and "Ann (max) on devbox".
+fleetd writes neither file. Core's 409 `capture-off` (the setting went off
 since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
-404 (a core with no such route) stops captures for the run, logged once.
+404 (a core with no such route) stops captures until fleetd restarts or a person asks for a rescan, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
-turned on, restart fleetd.
+turned on, ask the machine for a rescan (below), or restart fleetd.
+
+**Rescan** (#9297). A person asks one machine to look at its logins again with "Check logins"
+on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; core's README,
+"Area `fleet-logins`"). fleetd reads the machine's request every `--interval` (`GET
+…/machines/{machine_id}/rescan`, a read that writes nothing). For a pending request it:
+
+1. Reads core's settings again (`GET …/settings`) and takes `capture_logins` from that read.
+   A failed read leaves the request pending, and fleetd tries it again at the next interval.
+2. Forgets, for each config dir, what the run learned about its login: that its login was
+   sent to the capture route, that core refused fleetd's token on it, core's `capture-off` or
+   `capture-cap` for the run, the wait after a 409 `not-held` or a no-lease answer (only for
+   a dir that holds nothing), and the logs it writes once a run. A dir that holds a lease or
+   a shared use writes its login back at the next step, so a `/login` to another account is
+   seen at once (409 `another-account`). It keeps every lease, shared use, pending release and
+   rotation as they are, and so keeps the locks and leases as above.
+3. Steps the rotator at once: a dir with no holding asks core to adopt its login, and captures
+   it while `capture_logins` is on.
+4. Tells core it ran the request (`POST …/machines/{machine_id}/rescan {seq}`). Core takes
+   each `seq` once. When that call fails, fleetd sends it again at the next interval and does
+   not run the rescan again.
+
+A request made while one is pending joins it. A core with no such route answers 404, which
+fleetd logs once and asks again at each interval.
+
+**A login that names no account** (#9293). An older Claude Code writes a login with no
+`claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose
+sessions ran Claude Code 2.1.283 to 2.1.330 had neither; 2.1.333 writes both). Core takes a
+capture, and a write-back to a row of an account, only with the account in the login. So before
+fleetd sends such a login (a capture, or a write-back, also the one inside a rotation's locks),
+it asks Anthropic's OAuth profile endpoint which account the login's own access token is of:
+`GET https://api.anthropic.com/api/oauth/profile` with `Authorization: Bearer <accessToken>`,
+the call Claude Code itself makes (read with `strings` from the Claude Code 2.1.333 binary on
+2026-12-01). It adds that `account.uuid` as `accountUuid`, and `organization.uuid` as
+`organizationUuid` when the login has none, to the login it sends. It never takes the account
+from `.claude.json` `oauthAccount`, which can name another account than the token's. A login
+whose `organizationUuid` is not the token's organization is not sent. The answer is kept for
+each access token, so fleetd asks once per token. A transient failure (no answer, a 5xx, 408 or
+429) is asked again after `rotator.ProfileRetry`, and is logged each time fleetd needs the
+account and does not have it. Any other answer (a 401 for an expired
+token, or an answer with no account uuid) is not asked again for that token, and is logged
+once: Claude Code's next refresh brings a new token, which fleetd asks about. Until fleetd
+knows the account, it sends no capture and no write-back of that login: a write-back is tried
+again at the next step, and a rotation keeps the old login. A rotation asks before it takes a
+lease (with `profileTimeout`), so a rotation that cannot write the live login back takes no
+lease. Inside the locks the kept answer is used; only a token that Claude Code refreshed in
+between is asked again, bounded by `lockedProfileTimeout`, which with the write-back's own 10 s
+stays under the 15 s stale time of `.storage-write.lock`. The dir's `.credentials.json` is not
+changed.
 
 **On a rate limit** of the dir's current login (spec §6.6, in the order of #8016):
 
@@ -387,11 +472,15 @@ turned on, restart fleetd.
    `<dir>/.claude.json`, as Claude Code 2.1.332 reads it (`join(CLAUDE_CONFIG_DIR || home,
    ".claude.json")`, read 2026-11-28 with `strings` on its binary).
 7. Record the rotation: `POST /rotations`. Then tell the sessions that stopped on the limit
-   to continue (below).
+   to continue (below). Core refuses a `rotated_at` too far after its own clock with 422
+   `rotated-at-in-future` (core's README). fleetd does not send that rotation again: it logs
+   that the machine's clock is probably ahead of core's, and the rotation is not recorded
+   and not checked.
 
 **Continue and the check (#7990, design §6.7).** The sessions that stopped on the limit are
 the ones whose transcript had a rate limit of the dir's current login since the last
-rotation. At the next step after the rotation is recorded, fleetd names them in it
+rotation, each by its registry row's session id (the id core keeps host rows by, and the one
+fleetd reads answers by), even when the transcript's entries carry another id. At the next step after the rotation is recorded, fleetd names them in it
 (`PUT /rotations/{id}`, each `pending`), then asks core to tell them
 (`POST /rotations/{id}/continue {machine_id}`). Core posts its own fixed text from the
 virtual sender `rotator` ("The Claude login on <machine> moved to <credential name>. Continue
@@ -402,16 +491,27 @@ limit is `failed` (its event cools the login and asks for the next rotation, as 
 limit does, and that rotation tells the session again), and no answer in 10 minutes is
 `no-answer`. Each result is written with `PUT /rotations/{id}`, with `verified_at` at the
 first pass. A call core refuses ends the check; one that may succeed is tried at the next
-step. While a continue is tried again (its reply may have been lost after core told the
+step. When core refuses the continue (such as 409 `rotation-too-old`), fleetd writes each
+named session that is still `pending` as `unreachable` before the check ends. When an earlier
+continue failed after core may have got it (a 5xx, 408 or 429, or no reply), core may have told
+sessions, so fleetd writes no result and leaves each session as core holds it. A continue that
+failed before it was sent (such as a token file that does not read), or that core answered
+`unknown-machine`, told no session and does not count. While a continue is tried again (its reply may have been lost after core told the
 session), fleetd still reads the named sessions' answers and holds them, and counts each one
 after core's told time once the continue answers. Each rotation's check runs out its own window: a later rotation of the dir starts a check
 of its own and ends none. The checks live in memory: a restart ends it, and the rotation keeps the results core
-last stored. A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
+last stored; once the rotation is over, core's read shows a session still `pending` as
+`no-answer` when it was told and as `unreachable` when it was not (core's README, the
+`GET /rotations` read). Core keeps a told session's stored result when a PUT names it
+`unreachable`. A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
 never told anything.
 
-**Limits.** At most one lease attempt a minute per config dir. When core answers no lease, or
-answers the dir's holding with no login (that row is disabled or cooling down), fleetd changes
-nothing and waits until `recovers_at` (10 minutes when core names none). It stops wanting a
+**Limits.** At most one lease attempt a minute per config dir. When core answers no lease,
+fleetd changes nothing and waits until `recovers_at` (10 minutes when core names none). When it
+asked for a new login (a dir with no login, or a rotation) and core answers `withheld: true`,
+that holding is one the dir already had from an answer fleetd never got: a withheld answer takes
+nothing new (#8751). fleetd releases it, changes nothing else, and asks again a minute later,
+when core picks a usable row. It stops wanting a
 rotation once the limit's reset has passed: the dir's own login is usable again.
 
 **While it holds a lease or shared use**, fleetd writes the login back after each change of
@@ -420,7 +520,12 @@ renews a lease every hour (`POST /leases/{credential}/renew`; core ends a lease 
 with neither). A shared use's write-back is `{machine_id, config_dir, previous_sha256, login}`:
 `previous_sha256` is the SHA-256 of the refresh token core stores, as fleetd last knew it (the
 state file keeps it as `stored_sha256`, never the token). Core takes it only when that is the
-stored login, the new login is of the same account, ends later, and ends within 24 hours.
+stored login, the new login is of the same account and organization, ends later, and ends
+within 24 hours. Before any write-back fleetd checks the dir's login against the account and
+organization it holds (the state file's `account_uuid` and `organization_uuid`, as core
+answered them): a login of another account or organization, or one that names no organization
+for a row that names one, is never sent. fleetd releases the lease or use as for 409
+`another-account` below, and the next step adopts that login, or, with captures on, captures it as its own row.
 
 **Core's answers.**
 
@@ -443,7 +548,8 @@ stored login, the new login is of the same account, ends later, and ends within 
 - **409 `leased-elsewhere`** on a shared write-back: a machine leases the row now, and only its
   write-backs count. fleetd logs it once and keeps the dir's login.
 - **409 `another-account`** or **422 `account-changed`** on a write-back: a person logged the dir
-  in to another account. fleetd releases its lease or use and leaves the login as it is.
+  in to another account or organization (such as a Team seat to a Max plan of one account).
+  fleetd releases its lease or use and leaves the login as it is.
 - **Any other failure**: logged, and tried again at the next scan.
 
 ## What it writes
@@ -452,7 +558,7 @@ In `--state-dir` (mode 0700), per config dir, named by the first 16 hex of the S
 the dir's path. No file holds a token or a login.
 
 - `<key>.json` (0600): the dir's lease (`credential_id`, `lease_epoch`, the row's `epoch`,
-  when its login went in, its `accountUuid`, `stored_sha256`). After a lease or use ended, the
+  when its login went in, its `account_uuid` and `organization_uuid`, `stored_sha256`). After a lease or use ended, the
   `stored_sha256` it had (`lost_stored_sha256`), until the dir holds a row again. The
   authentication failures that wait for the pool's login to be fetched again (`auth_held`,
   `auth_since`), so a restart does not drop them. During a rotation it also holds the successor
@@ -465,6 +571,11 @@ the dir's path. No file holds a token or a login.
 In each config dir where fleetd holds a lease (never with `--no-rotate`):
 `.credentials.json`'s `claudeAiOauth` (the other keys keep their bytes), Claude Code's
 three lock directories while it writes, and `oauthAccount` in `.claude.json`.
+
+When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that was all in
+core, by session and path, with its size, mtime and inode then, and core's generation,
+offset and SHA-256 of it (see "What `run` does", step 5). fleetd writes it at most once a
+minute while it changes, and when the uploads stop. It holds no file's bytes.
 
 To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.
 

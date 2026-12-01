@@ -434,7 +434,22 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " that is not in the fleet's logins yet, as a fleet login. It is named from the"
             " account and the machine, and only that machine uses it. Off, the API refuses"
             " every capture at once. Delete a captured login as any fleet login. The fleet"
-            " service reads this when it starts.",
+            " service reads this when it starts, and again when a person asks a machine to"
+            " check its logins on the Fleet page.",
+        ),
+        "fleet_forget_any_machine": SettingDoc(
+            "Let anyone forget any fleet machine",
+            "On, every person signed in may forget any fleet machine, so that its fleet service"
+            " registers it again with a new token. Off, a person forgets only a machine their"
+            " own token registered. A machine whose token was deleted, or that a bootstrap proof"
+            " registered, has no person, so only this lets anyone forget it.",
+        ),
+        "fleet_rescan_any_machine": SettingDoc(
+            "Let anyone rescan any fleet machine's logins",
+            "On, every person signed in may ask any fleet machine's service to check its Claude"
+            " logins again, with no restart. Off, a person asks only a machine their own token"
+            " registered. A machine whose token was deleted, or that a bootstrap proof"
+            " registered, has no person, so only this lets anyone ask it.",
         ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",

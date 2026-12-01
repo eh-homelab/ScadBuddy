@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -225,16 +226,26 @@ func ActivityID(kind, operationID string) string {
 }
 
 // Closure is what Temporal tells of an activity: its state, the last failure's message (for
-// Failed) and the close time.
+// Failed) and the close time. Find also tells the activity's type (the operation's kind) and
+// when it was scheduled.
 type Closure struct {
-	State, Detail string
-	At            time.Time
+	State, Detail, Kind string
+	At, Scheduled       time.Time
 }
 
-// Temporal tells the state of an activity that its row says is running: the activity id
-// (ActivityID), or the workflow that runs it when workflowID is not empty.
+// ErrTemporalUnavailable is a read of an operation with no row that could not ask Temporal.
+// The activity may still run, so the read does not answer not found.
+var ErrTemporalUnavailable = errors.New("store: Temporal could not be asked about the operation")
+
+// Temporal tells the state of an inventory activity.
 type Temporal interface {
+	// Closed tells the state of an activity that its row says is running: the activity id
+	// (ActivityID), or the workflow that runs it when workflowID is not empty.
 	Closed(ctx context.Context, id, workflowID string) (Closure, error)
+	// Find tells the state of the standalone activity of operationID, which has no row:
+	// its kind is not known, so Find asks for the activity of each kind. It is false when
+	// Temporal knows no activity of the id.
+	Find(ctx context.Context, operationID string) (Closure, bool, error)
 }
 
 // ReadOperation is the operation id as Python's Operation, and whether there is one. A row
@@ -244,6 +255,12 @@ type Temporal interface {
 // failed with the problem), since its record's end was not written; with no answer there, it
 // is failed too. The read writes nothing; Temporal is the source, and no row is repaired. A
 // Temporal out of reach leaves the row as it reads.
+//
+// An id with no row is asked of temporal too (when not nil), because the activity writes its
+// row only when a worker starts it, and a write answers 202 before that when the worker is
+// slow (#9259). An activity that Temporal has scheduled or started reads running; a closed one
+// reads its end as a stale row does. An id that Temporal does not know is not found. A
+// Temporal out of reach is ErrTemporalUnavailable, since the activity may still run.
 func ReadOperation(ctx context.Context, q Querier, id string, temporal Temporal) (wire.Operation, bool, error) {
 	var op wire.Operation
 	var workflowID *string
@@ -260,7 +277,10 @@ func ReadOperation(ctx context.Context, q Querier, id string, temporal Temporal)
 		Scan(&op.ID, &op.Kind, &op.Subject, &op.Status, &workflowID, &problemBody,
 			&op.CreatedAt, &op.FinishedAt, &stale, &ledgerStatus, &result)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return wire.Operation{}, false, nil
+		if temporal == nil {
+			return wire.Operation{}, false, nil
+		}
+		return readUnrecorded(ctx, q, id, temporal)
 	}
 	if err != nil {
 		return wire.Operation{}, false, err
@@ -291,6 +311,42 @@ func ReadOperation(ctx context.Context, q Querier, id string, temporal Temporal)
 	if c.State == Open {
 		return op, true, nil
 	}
+	return closedOperation(op, c, ledgerStatus, result)
+}
+
+// readUnrecorded is the operation id that has no row, as Temporal tells it (see ReadOperation).
+func readUnrecorded(ctx context.Context, q Querier, id string, temporal Temporal) (wire.Operation, bool, error) {
+	c, found, err := temporal.Find(ctx, id)
+	if err != nil {
+		slog.WarnContext(ctx, "could not ask Temporal about an inventory operation with no record",
+			"operation_id", id, "error", err.Error())
+		return wire.Operation{}, false, fmt.Errorf("%w: %w", ErrTemporalUnavailable, err)
+	}
+	if !found {
+		return wire.Operation{}, false, nil
+	}
+	op := wire.Operation{ID: id, Kind: c.Kind, Status: "running", CreatedAt: c.Scheduled}
+	if op.CreatedAt.IsZero() {
+		op.CreatedAt = time.Now().UTC()
+	}
+	if c.State == Open {
+		return op, true, nil
+	}
+	var ledgerStatus *int
+	var result []byte
+	err = q.QueryRow(ctx, `SELECT status, body FROM crud_requests WHERE caller = $1 AND key = $2`,
+		Caller, id).Scan(&ledgerStatus, &result)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return wire.Operation{}, false, err
+	}
+	return closedOperation(op, c, ledgerStatus, result)
+}
+
+// closedOperation is op whose activity Temporal closed (c), with the answer in crud_requests
+// (ledgerStatus and result; nil when there is none): succeeded with the result, failed with
+// the problem, or failed with inventory_activity_failed.
+func closedOperation(op wire.Operation, c Closure, ledgerStatus *int, result []byte) (wire.Operation, bool, error) {
+	var err error
 	if !c.At.IsZero() {
 		op.FinishedAt = &c.At
 	}

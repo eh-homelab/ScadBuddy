@@ -20,6 +20,10 @@ func choice(name string, values ...string) Field {
 	return Field{Name: name, Type: "str", Choices: values, Required: true}
 }
 
+// NeedsYouSources are core/events.py NeedsYouSource: the "Needs you" lists a
+// needs_you.changed event names (#9258).
+var NeedsYouSources = []string{"flow_grants", "home_returns", "unknown_trays"}
+
 // Kinds are core/events.py's typed kinds and their fields, in the order pydantic writes
 // them. The shared vectors (backend/tests/fixtures/event-stream-vectors.json, "kinds") are
 // what Python's models say; bus's tests check this table against them.
@@ -48,7 +52,8 @@ func init() {
 	kinds([]Field{str("operation_id"), str("op_kind"), str("subject")}, "operation.changed")
 	kinds([]Field{str("run_id"), str("definition_id"), str("status")}, "flow_run.changed")
 	kinds([]Field{str("name")}, "flow.changed", "plugin_packages.changed")
-	kinds([]Field{str("task_id"), str("run_id"),
+	// A task of an entry the assistant parked on a person has no run (#9275).
+	kinds([]Field{str("task_id"), {Name: "run_id", Type: "str", Required: true, Nullable: true},
 		choice("state", "open", "answered", "cancelled", "expired"), optStr("place")}, "task.changed")
 	kinds([]Field{choice("slicer", "bambuddy", "native"), integer("job_id")},
 		"preview_slice.progress", "preview_slice.settled")
@@ -68,6 +73,7 @@ func init() {
 		"printer_rack_algorithm", "model_project", "remembered")}, "settings.changed")
 	kinds([]Field{str("decision_id"), str("diagnostic_id"), str("scope"), str("scope_key"),
 		choice("action", "recorded", "removed")}, "analyzer.decision")
+	kinds([]Field{choice("source", NeedsYouSources...)}, "needs_you.changed")
 	status := Field{Name: "status", Type: "str", Nullable: true,
 		Choices: []string{"running", "waiting_input", "waiting_approval", "idle", "done", "failed"}}
 	kinds([]Field{str("session_id"), integer("seq"), status, optStr("replica")},

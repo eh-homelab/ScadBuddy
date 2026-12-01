@@ -10,6 +10,7 @@ Claude Code (issue #299;
 |---|---|---|
 | `skills/authoring/` | `/scadbuddy:authoring` | Writing `.scad` templates: customizer annotations, `// color` and `// font`, per-colour solids, the verified OpenSCAD facts, `verify.sh` |
 | `skills/customize/` | `/scadbuddy:customize` | Driving the customizer: schema, presets, render, preview, plate fit, outputs |
+| `skills/makerworld/` | `/scadbuddy:makerworld` | Importing MakerWorld models: resolve a link, pick a profile, import with approval, the `makerworld-import` flow, checking a model is the original |
 | `skills/print/` | `/scadbuddy:print` | The print flow through Bambuddy: spools, nozzle, quality and plate, then slice-then-queue; approvals, progress |
 | `agents/model-author.md` | `scadbuddy:model-author` | Subagent for the edit → render → inspect loop (#252) |
 | `agents/print-analyst.md` | `scadbuddy:print-analyst` | Subagent that runs a print-analyzer session (#284) |

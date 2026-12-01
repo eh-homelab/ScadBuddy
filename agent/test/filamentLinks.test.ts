@@ -68,28 +68,28 @@ describe('filament ui paths (#6869)', () => {
       names: { location: 'Dry box' },
       invoice: {
         invoice_id: INVOICE,
-        invoice_ui_path: `/filament/invoices/${INVOICE}`,
+        invoice_ui_path: `/inventory/invoices/${INVOICE}`,
         line_id: LINE,
         supplier_id: SUPPLIER,
-        supplier_ui_path: `/filament/suppliers/${SUPPLIER}`,
-        invoice_line_ui_path: `/filament/invoices/${INVOICE}#line-${LINE}`,
+        supplier_ui_path: `/inventory/suppliers/${SUPPLIER}`,
+        invoice_line_ui_path: `/inventory/invoices/${INVOICE}#line-${LINE}`,
       },
     })
   })
 
   it("gives an invoice's lines their anchors and their spools' pages", async () => {
     server.use(
-      http.get(`${FILAMENT}/invoices/${INVOICE}`, () =>
+      http.get(`${BACKEND}/api/v1/inventory/invoices/${INVOICE}`, () =>
         HttpResponse.json({ id: INVOICE, supplier_id: SUPPLIER, lines: [{ id: LINE, invoice_id: INVOICE, spool_ids: [SPOOL] }] }),
       ),
     )
-    const invoice = firstText(await runTool(tool('filament_invoice_get'), { invoice_id: INVOICE }, ctx())) as {
+    const invoice = firstText(await runTool(tool('invoice_get'), { invoice_id: INVOICE }, ctx())) as {
       ui_path: string
       lines: Record<string, unknown>[]
     }
-    expect(invoice.ui_path).toBe(`/filament/invoices/${INVOICE}`)
+    expect(invoice.ui_path).toBe(`/inventory/invoices/${INVOICE}`)
     expect(invoice.lines[0]).toMatchObject({
-      ui_path: `/filament/invoices/${INVOICE}#line-${LINE}`,
+      ui_path: `/inventory/invoices/${INVOICE}#line-${LINE}`,
       spool_ui_paths: [`/filament/spools/${SPOOL}`],
     })
   })
@@ -122,7 +122,7 @@ describe('filament ui paths (#6869)', () => {
 
   it("anchors a price sheet's product on its supplier's page", () => {
     const [row] = withUiPaths([{ product: { id: PRODUCT, supplier_id: SUPPLIER, type_id: TYPE } }], 'price_sheet_row') as { product: Record<string, unknown> }[]
-    expect(row!.product.ui_path).toBe(`/filament/suppliers/${SUPPLIER}#product-${PRODUCT}`)
+    expect(row!.product.ui_path).toBe(`/inventory/suppliers/${SUPPLIER}#product-${PRODUCT}`)
   })
 
   it.each(vectors.filter((one) => one.kind === 'catalog'))('gives a $key row from filament_catalog_list the frontend\'s $path', async ({ key, path }) => {
@@ -149,7 +149,8 @@ describe('filament ui paths (#6869)', () => {
   })
 
   it('tells the model to link names with the paths, on every filament tool', () => {
-    const filament = ALL_TOOLS.filter((one) => one.name.startsWith('filament_'))
+    // An alias (#9006 K3, R-K3-8) has its tool's description, which says what that tool's answer links.
+    const filament = ALL_TOOLS.filter((one) => one.name.startsWith('filament_') && !one.description.startsWith('Alias of '))
     expect(filament.length).toBeGreaterThan(40)
     for (const one of filament) expect(one.description.endsWith(UI_PATH_NOTE)).toBe(true)
     expect(UI_PATH_NOTE).toMatch(/link the name/)

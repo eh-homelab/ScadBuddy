@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ATTENTION_POLL_MS } from '../agent/attention'
 import { listAwaitedTrays, listSpools, type AwaitedTray, type Spool } from '../api/filament'
+import { useFollowedRead } from './followedRead'
 import { spoolCode } from './homeReturns'
 
 /**
@@ -33,8 +33,14 @@ export const awaitedTrayTitle = (tray: Pick<AwaitedTray, 'label' | 'side' | 'pri
   `A print waits for ${tray.label || 'a filament'} in ${trayWaitPlace(tray)}`
 
 /**
- * The awaited spools and tray colours: read at once, every `ATTENTION_POLL_MS` (as the home
- * returns are), and when the tab comes back into view. A failed read keeps the last answer. Each
+ * The realtime topic every print run's change is published on: a run's wait starts and ends
+ * with a write of its row (`print.run`).
+ */
+const PRINT_RUNS_TOPICS = ['print-runs']
+
+/**
+ * The awaited spools and tray colours: read at once and on each print run's change
+ * (`useFollowedRead`, #9258). A failed read keeps the last answer. Each
  * list is null until its own read answered: the shell takes the spools as source `awaited` and
  * the trays as source `awaited-trays` (#8995), and each source is known once its own read
  * answered. So the tray waits toast while the spools read fails, and a spools read that answers
@@ -76,20 +82,11 @@ export function useAwaitedSpools(): { spools: Spool[] | null; trays: AwaitedTray
 
   useEffect(() => {
     live.current = true
-    refresh()
-    const timer = setInterval(refresh, ATTENTION_POLL_MS)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', refresh)
     return () => {
       live.current = false
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', refresh)
     }
-  }, [refresh])
+  }, [])
+  useFollowedRead(refresh, PRINT_RUNS_TOPICS)
 
   return { spools, trays, refresh }
 }

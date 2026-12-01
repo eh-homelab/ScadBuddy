@@ -1,18 +1,16 @@
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Database } from './support/database.js'
 import { SqlFlowRunReads } from './support/sqlFlowRunReads.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase } from './support/postgres.js'
 import { browser, manager, scriptedRunner, tempPaths } from './support/sessions.js'
 import { PgApprovalRecords, PgSessionOwners } from './support/sql/approvalRecords.js'
+import { applyBackendFlowMigrations } from './support/backendFlowMigrations.js'
 
 // Only a durable session's workflow may run tools as activities (spec 2026-10-01 §6.1,
 // §6.3; #1055): the activity skips the approval its workflow made, so a classic
 // session's id, whose outward calls park in ai_approvals, must not be borrowed.
 
-const BACKEND_MIGRATIONS = fileURLToPath(new URL('./fixtures/backend-flow-migrations/', import.meta.url))
 
 describe.skipIf(!TEST_DATABASE_URL)(
   `tool activities' session owners${TEST_DATABASE_URL ? '' : ` (skipped: ${TEST_DATABASE_URL_ENV} is not set)`}`,
@@ -85,7 +83,7 @@ describe.skipIf(!TEST_DATABASE_URL)(
     // #2481 (plan 2026-10-11 Task A4): a child session's call a run grant approved
     // (responder kind `run_grant`) runs only while that grant is in force.
     it("approves a run grant's call only while the grant is in force", async () => {
-      for (const file of readdirSync(BACKEND_MIGRATIONS).sort()) await db.sql.unsafe(readFileSync(`${BACKEND_MIGRATIONS}${file}`, 'utf8'))
+      await applyBackendFlowMigrations(db.sql)
       const m = manager({ sql: db.sql, paths: await tempPaths(), run: scriptedRunner(() => ({ reply: 'ok' })).runner })
       const { session } = await m.start(browser, { origin: 'chat', title: 't' })
       await db.sql`

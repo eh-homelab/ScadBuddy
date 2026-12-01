@@ -6,7 +6,7 @@ import { api } from '../api/client'
 import { server } from '../mocks/server'
 import { mockSettings, resetMockState, setMockSettings } from '../mocks/handlers'
 import { emitRealtime } from '../mocks/realtime'
-import { mockConnectProvider, mockPaymentEvent } from '../mocks/features/payments'
+import { mockConnectProvider, mockPaymentEvent, setMockPayloadsRefused } from '../mocks/features/payments'
 import { mockOrderMessage } from '../mocks/features/orders/messages'
 import { mockCustomerLink, mockOrderMail } from '../mocks/features/orders/customerLink'
 import { setMockMailServerError } from '../mocks/features/storefrontMail'
@@ -457,6 +457,96 @@ describe('OrderPage (#4249)', () => {
       expect(within(screen.getByTestId(`order-item-${ITEM_DRAFT}`)).getByTestId(`item-quote-failed-${ITEM_DRAFT}`)).toHaveTextContent(/Render failed/)
       expect(screen.queryByRole('dialog', { name: 'Quote from a slice' })).toBeNull()
     })
+  })
+})
+
+describe('OrderPage provider payment details (#8685)', () => {
+  beforeEach(() => {
+    resetMockState()
+    window.localStorage.removeItem('scadbuddy.order.advanced')
+  })
+
+  async function paidByProvider() {
+    mockConnectProvider()
+    const opened = await api.requestPayment(ORDER_ACCEPTED, { amount_minor: 1000 })
+    mockPaymentEvent(ORDER_ACCEPTED, opened.id, 'paid')
+  }
+
+  it("shows the provider's ids, payer and money under the payment", async () => {
+    await paidByProvider()
+    const { user } = render(ORDER_ACCEPTED)
+    const payments = await screen.findByRole('list', { name: 'Payments' })
+    expect(within(payments).queryByRole('button', { name: /^Raw payload/ })).not.toBeInTheDocument()
+    await user.click(within(payments).getByRole('button', { name: /^Show the provider's details/ }))
+    const details = within(payments).getByLabelText(/^The provider's details/)
+    const row = (name: string) => within(details).getByText(name).nextElementSibling?.textContent
+    expect(row('Payer')).toBe('John Doe, customer@example.com')
+    expect(row('Payer id')).toBe('QYR5Z8XDVJNXQ')
+    expect(row('Status')).toBe('COMPLETED')
+    expect(row('Gross')).toBe('$7.00')
+    expect(row('Fee')).toBe('$0.69')
+    expect(row('Net')).toBe('$6.31')
+    expect(row('Transaction')).toBe('3C679366HH908993F')
+    expect(row('Order')).toBe('5O190127TN364715T')
+    expect(row('Invoice id')).toBe('ORD-2026-26-req-1')
+    expect(within(details).queryByText('Refund')).not.toBeInTheDocument()
+    const receipt = within(details).getByRole('link', { name: "Open the provider's receipt" })
+    expect(receipt).toHaveAttribute('href', 'https://pay.stripe.com/receipts/payment/mock-receipt')
+    expect(receipt).toHaveAttribute('target', '_blank')
+    expect(receipt).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('in Advanced mode opens the raw payloads, masked, in a dialog', async () => {
+    await paidByProvider()
+    const { user } = render(ORDER_ACCEPTED)
+    await screen.findByRole('list', { name: 'Payments' })
+    await user.click(screen.getByRole('switch', { name: 'Advanced' }))
+    await user.click(screen.getByRole('button', { name: /^Raw payload of/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Raw payload' })
+    const capture = await within(dialog).findByRole('region', { name: 'Capture answer a1' })
+    expect(capture).toHaveTextContent('Set-Cookie: (masked)')
+    expect(within(capture).getByTestId('payload-body')).toHaveTextContent('"email_address": "customer@example.com"')
+    const webhook = within(dialog).getByRole('region', { name: 'Webhook delivery d1' })
+    expect(webhook).toHaveTextContent('paypal-transmission-sig: (masked)')
+    expect(webhook).toHaveTextContent('signature valid')
+    expect(within(dialog).getByRole('region', { name: 'Webhook delivery d2' })).toHaveTextContent('Not kept: this shop keeps no blob store.')
+    expect(window.localStorage.getItem('scadbuddy.order.advanced')).toBe('1')
+  })
+
+  it('says why a payload too deep to mask is not shown', async () => {
+    await paidByProvider()
+    server.use(
+      http.get('/api/v1/payments/order-payments/:id/payloads', () =>
+        HttpResponse.json([
+          { source: 'capture', id: 'a1', provider: 'fake', at: '2026-11-20T10:00:00Z', status: 201, answer: 'captured', signature: null, event_id: null, headers: [], body: null, body_text: null, unavailable: 'too_deep' },
+        ]),
+      ),
+    )
+    window.localStorage.setItem('scadbuddy.order.advanced', '1')
+    const { user } = render(ORDER_ACCEPTED)
+    await user.click(await screen.findByRole('button', { name: /^Raw payload of/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Raw payload' })
+    const capture = await within(dialog).findByRole('region', { name: 'Capture answer a1' })
+    expect(capture).toHaveTextContent('Cannot be shown: the body nests too deeply to mask.')
+  })
+
+  it("says why when the payloads are a person's to read", async () => {
+    await paidByProvider()
+    setMockPayloadsRefused(true)
+    window.localStorage.setItem('scadbuddy.order.advanced', '1')
+    const { user } = render(ORDER_ACCEPTED)
+    await user.click(await screen.findByRole('button', { name: /^Raw payload of/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Raw payload' })
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Only a person reads payment webhook deliveries.')
+  })
+
+  it('shows no Advanced switch and no details for a payment by hand', async () => {
+    const { user } = render(ORDER_ACCEPTED)
+    await user.type(await screen.findByLabelText('Received (USD)'), '10.00')
+    await user.click(screen.getByRole('button', { name: 'Record payment' }))
+    await screen.findByRole('list', { name: 'Payments' })
+    expect(screen.queryByRole('switch', { name: 'Advanced' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /provider's details/ })).not.toBeInTheDocument()
   })
 })
 

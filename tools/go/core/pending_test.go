@@ -87,9 +87,15 @@ func TestEntriesAnswerTheFilter(t *testing.T) {
 	a := pendingAPI(t)
 	session, other := a.gateSession("running"), a.gateSession("running")
 	a.post("/gate/open", openBody(session, "run-1", "approval", "toolu_1", nil))
-	a.post("/gate/open", openBody(other, "run-1", "answer", "toolu_1", nil))
+	asked := openBody(other, "run-1", "answer", "toolu_1", nil)
+	asked["gate"] = record(asked)
+	a.post("/gate/open", asked)
 	everything := a.post("/pending-input/entries", map[string]any{})["entries"].([]any)
 	expect(t, len(everything), 2)
+	// The entry's record, from which the agent builds its task form (#9275).
+	expect(t, everything[0].(map[string]any)["gate"], nil)
+	expect(t, everything[1].(map[string]any)["gate"].(map[string]any)["questions"],
+		any([]any{map[string]any{"question": "Which colour?", "multiSelect": false}}))
 	expect(t, everything[0].(map[string]any)["session_id"], session)
 	expect(t, everything[1].(map[string]any)["session_id"], other)
 	one := a.post("/pending-input/entries", map[string]any{"session_id": session})["entries"].([]any)
@@ -303,4 +309,10 @@ func TestADenialIsNoApproval(t *testing.T) {
 	a.resolveAs(request, "denied")
 	expect(t, a.get("/pending-input/approval", "request_id", request, "input_hash", hash64),
 		map[string]any{"responder": nil})
+}
+
+// #9275: naming the area mounts the entries' task routes; without it they go to Python.
+func TestThePendingTasksAreaIsMountedByName(t *testing.T) {
+	expect(t, newAPI(t, "pending-tasks").do("GET", base+"/pending-tasks/answers", "").status, 200)
+	expect(t, newAPI(t, "pending-input").do("GET", base+"/pending-tasks/answers", "").status, http.StatusTeapot)
 }

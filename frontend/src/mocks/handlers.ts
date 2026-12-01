@@ -121,6 +121,7 @@ export const NO_MODEL_CHOICES: Required<ModelPrintChoices> = {
   part_settings: null,
   force_colour_match: null,
   process_overrides: null,
+  filament_settings: null,
 }
 
 /** The backend's forget rule (`set_model_choices`): the body equals `ModelPrintChoices()`. */
@@ -133,7 +134,8 @@ export function isNoModelChoices(choices: ModelPrintChoices): boolean {
     choices.process_name == null &&
     choices.print_sequence == null &&
     choices.force_colour_match == null &&
-    !Object.keys(choices.process_overrides ?? {}).length
+    !Object.keys(choices.process_overrides ?? {}).length &&
+    !Object.keys(choices.filament_settings ?? {}).length
   )
 }
 

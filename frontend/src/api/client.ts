@@ -289,6 +289,7 @@ import type {
   ListingPrepareStarted,
   ProviderConnect,
   ProviderStatus,
+  ProviderPayload,
   WebhookCheck,
   Quote,
   Revision,
@@ -311,6 +312,7 @@ import type {
   KProfileRemove,
   AmsLabelSaved,
   AmsView,
+  SlotPresetChoices,
   SavedSlotPreset,
   SlotCommandSent,
   SlotConfigureBody,
@@ -1132,7 +1134,12 @@ async function followOperation<T>(
   return followRunning<T>(first.body as OperationAccepted, signal, operations)
 }
 
-/** An operation from as it stands to its result, or to the problem it ended with. */
+/**
+ * An operation from as it stands to its result, or to the problem it ended with. A read
+ * that answers 503 (the server could not tell the operation's state, such as an inventory
+ * read while Temporal is out of reach) says nothing of the operation: the follow keeps it
+ * as it stands and reads again, within `operationFollowMs`.
+ */
 async function followRunning<T>(start: Operation, signal?: AbortSignal, operations = '/operations'): Promise<T> {
   let op = start
   const began = performance.now()
@@ -1147,7 +1154,11 @@ async function followRunning<T>(start: Operation, signal?: AbortSignal, operatio
     }
     await wait(printRunPoll.intervalMs, signal)
     const id = op.id
-    op = await reattach(() => request<Operation>(`${operations}/${seg(id)}`, { signal }), signal)
+    try {
+      op = await reattach(() => request<Operation>(`${operations}/${seg(id)}`, { signal }), signal)
+    } catch (caught) {
+      if (!(caught instanceof ApiError && caught.status === 503)) throw caught
+    }
   }
   if (op.status === 'failed') {
     const error = op.error
@@ -2666,6 +2677,14 @@ export const api = {
     ),
   slotCommand: (id: string, ams: number, tray: number, action: SlotCommandSent['action'], options?: PrinterCommandOptions) =>
     printerCommand<SlotCommandSent>(id, `/printers/${seg(id)}/trays/${ams}/${tray}/${action}`, { method: 'POST' }, options),
+  /** The presets that fit the slot's printer model and nozzle; `spool_id` adds that spool's preset as `suggested`. */
+  slotPresetChoices: (id: string, ams: number, tray: number, query: { spool_id?: string; material?: string }) => {
+    const params = new URLSearchParams()
+    if (query.spool_id) params.set('spool_id', query.spool_id)
+    if (query.material) params.set('material', query.material)
+    const qs = params.toString()
+    return request<SlotPresetChoices>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset-choices${qs ? `?${qs}` : ''}`)
+  },
   setSlotPreset: (id: string, ams: number, tray: number, body: SlotPresetBody) =>
     request<SavedSlotPreset>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset`, {
       method: 'PUT',
@@ -2857,6 +2876,8 @@ export const api = {
   disconnectPaymentProvider: (id: string) => request<void>(`/payments/providers/${seg(id)}`, { method: 'DELETE' }),
   setDefaultPaymentProvider: (id: string) => request<void>(`/payments/providers/${seg(id)}/default`, { method: 'POST' }),
   paymentProviderWebhook: (id: string) => request<WebhookCheck>(`/payments/providers/${seg(id)}/webhook`),
+  /** #8685 — the capture answers and webhook deliveries behind one payment, opened and masked: a person's read. */
+  paymentPayloads: (paymentId: string) => request<ProviderPayload[]>(`/payments/order-payments/${seg(paymentId)}/payloads`),
   bankLink: () => request<BankStatus>('/payments/bank'),
   saveBankKeys: (body: BankKeys) => request<BankStatus>('/payments/bank/keys', { method: 'PUT', body: JSON.stringify(body) }),
   forgetBankKeys: () => request<void>('/payments/bank/keys', { method: 'DELETE' }),

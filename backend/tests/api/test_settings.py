@@ -1171,6 +1171,40 @@ def test_the_fleet_capture_switch_is_off_until_saved_on(client: TestClient) -> N
     assert client.get("/api/v1/settings").json()[name] is False
 
 
+def test_the_fleet_forget_any_machine_switch_is_off_until_saved_on(client: TestClient) -> None:
+    """#8450: stored only and off by default; core reads the row as JSON `true`."""
+    name = "fleet_forget_any_machine"
+    body = client.get("/api/v1/settings").json()
+    assert body[name] is False
+    assert name not in body["sources"]
+    assert body["docs"][name]["title"] == "Let anyone forget any fleet machine"
+    assert client.put("/api/v1/settings", json={name: True}).status_code == 200
+    assert client.get("/api/v1/settings").json()[name] is True
+    with _state(client).settings_store.pool.connection() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE name = %s", (name,)).fetchone()
+    # `tools/go/core/internal/fleet/files.go` `SettingOn` takes only this value as on.
+    assert row == {"value": True}
+    assert client.put("/api/v1/settings", json={name: None}).status_code == 200
+    assert client.get("/api/v1/settings").json()[name] is False
+
+
+def test_the_fleet_rescan_any_machine_switch_is_off_until_saved_on(client: TestClient) -> None:
+    """#9297: stored only and off by default; core reads the row as JSON `true`."""
+    name = "fleet_rescan_any_machine"
+    body = client.get("/api/v1/settings").json()
+    assert body[name] is False
+    assert name not in body["sources"]
+    assert body["docs"][name]["title"] == "Let anyone rescan any fleet machine's logins"
+    assert client.put("/api/v1/settings", json={name: True}).status_code == 200
+    assert client.get("/api/v1/settings").json()[name] is True
+    with _state(client).settings_store.pool.connection() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE name = %s", (name,)).fetchone()
+    # `tools/go/core/internal/fleet/files.go` `SettingOn` takes only this value as on.
+    assert row == {"value": True}
+    assert client.put("/api/v1/settings", json={name: None}).status_code == 200
+    assert client.get("/api/v1/settings").json()[name] is False
+
+
 def test_a_saved_sync_reads_back_as_a_filament_sync(client: TestClient) -> None:
     """The path the spool refresh Schedule's pull takes (`main.py`)."""
     assert (

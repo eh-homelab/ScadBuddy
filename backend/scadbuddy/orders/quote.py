@@ -49,7 +49,12 @@ from scadbuddy.bambuddy.filaments import FilamentPlan
 from scadbuddy.bambuddy.part_settings import PartSettingsMap, dumped
 from scadbuddy.bambuddy.preview import PreviewStarted
 from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice
-from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
+from scadbuddy.bambuddy.process_overrides import (
+    FilamentSettings,
+    ProcessOverrides,
+    normalised_filament_settings,
+    normalised_overrides,
+)
 from scadbuddy.bambuddy.resolver import PrintChoices
 from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.core.problems import ApiError
@@ -151,12 +156,21 @@ class SliceQuoteRequest(BaseModel):
     #: every key is accepted, the quote slices with them and records them, and the
     #: item's print that sends none prints with them.
     process_overrides: ProcessOverrides | None = None
+    #: Any Bambu Studio filament settings per slot (#9179,
+    #: `PrintRunRequest.filament_settings`), recorded and printed as `process_overrides`.
+    filament_settings: FilamentSettings | None = None
 
     @field_validator("process_overrides")
     @classmethod
     def _overrides_stored(cls, value: ProcessOverrides | None) -> ProcessOverrides | None:
         # As the print run keeps them, so the recorded setup compares equal.
         return normalised_overrides(value)  # type: ignore[return-value]
+
+    @field_validator("filament_settings")
+    @classmethod
+    def _filament_settings_stored(cls, value: FilamentSettings | None) -> FilamentSettings | None:
+        # As the print run keeps them, so the recorded setup compares equal.
+        return normalised_filament_settings(value)  # type: ignore[return-value]
 
 
 class ItemSliceQuoteRequest(SliceQuoteRequest):
@@ -173,8 +187,8 @@ class ItemSliceQuoteRequest(SliceQuoteRequest):
 
 #: The fields of a slice quote's request that are its print setup (#4673): what the print
 #: sends to slice what was priced. `filaments` prices and `filament_plan` has a column
-#: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998) is
-#: in the `choices` column with the rest, so no migration.
+#: of its own; `part_settings` has its own since #5571. `process_overrides` (#2998) and
+#: `filament_settings` (#9179) are in the `choices` column with the rest, so no migration.
 SETUP_FIELDS = frozenset(
     {
         "printer_id",
@@ -185,6 +199,7 @@ SETUP_FIELDS = frozenset(
         "supports",
         "print_sequence",
         "process_overrides",
+        "filament_settings",
     }
 )
 

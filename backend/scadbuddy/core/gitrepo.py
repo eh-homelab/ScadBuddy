@@ -980,6 +980,22 @@ class GitRepo:
         assert isinstance(completed.stdout, str)
         return completed.stdout.strip() or None if completed.returncode == 0 else None
 
+    def empty(self) -> bool:
+        """Whether no ref holds a commit yet, for a caller whose `head` was None.
+
+        True only when HEAD names a branch that does not exist and no other ref exists.
+        False when HEAD's branch is missing but another ref exists. A HEAD that names
+        no branch, or a branch ref that git cannot read, raises `GitError`: git did
+        not answer, which is not "no commits"."""
+        branch = self._out("symbolic-ref", "--quiet", "HEAD").strip()
+        # Exit 2 is "this ref does not exist"; any other failure is a lookup error.
+        completed = self._run("show-ref", "--exists", branch, check=False)
+        if completed.returncode != 2:
+            stderr = completed.stderr
+            assert isinstance(stderr, str)
+            raise GitError(f"HEAD names {branch}, which git cannot read: {stderr.strip()}", stderr)
+        return not self._out("for-each-ref", "--count=1", "--format=%(refname)").strip()
+
     def resolve(self, commit: str) -> str:
         """Full commit id for a revision, or :class:`RevisionNotFoundError`. A full id
         that resolved is kept: nothing rewrites the history. A miss is never kept,

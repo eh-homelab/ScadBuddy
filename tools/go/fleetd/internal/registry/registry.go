@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,14 +39,40 @@ var (
 	ErrRouteMissing = errors.New("core has no such route yet (an older core during a rollout?)")
 	// ErrUnknownMachine is core's 404 unknown-machine: register the machine again.
 	ErrUnknownMachine = errors.New("core does not know this machine")
+	// ErrNotSent marks a Call that failed before its request went out, such as a token file
+	// that does not read: core got nothing.
+	ErrNotSent = errors.New("the request was not sent")
 )
+
+// notSent is an error from before a request went out. Its text is the cause's.
+type notSent struct{ err error }
+
+func (n notSent) Error() string   { return n.err.Error() }
+func (n notSent) Unwrap() []error { return []error{n.err, ErrNotSent} }
 
 // ProblemError is an answer that is not 2xx, with its problem reason when it has one.
 // Detail is core's text: log it on stderr only. Issues are a 422's fields (core's httpx.Invalid).
+// RetryAfter is the answer's Retry-After header, 0 when it has none or one that does not parse.
 type ProblemError struct {
 	Status         int
 	Reason, Detail string
 	Issues         []Issue
+	RetryAfter     time.Duration
+}
+
+// retryAfter is h's Retry-After, in seconds or as an HTTP date, or 0.
+func retryAfter(h http.Header) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.Atoi(v); err == nil {
+		return max(time.Duration(s)*time.Second, 0)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(time.Until(at), 0)
+	}
+	return 0
 }
 
 // Issue is one field a 422 names: its location (such as body, config_dir) and core's text.
@@ -213,7 +240,8 @@ func problemOf(res *http.Response) error {
 	if res.StatusCode == http.StatusNotFound && p.Reason == "" {
 		return ErrRouteMissing
 	}
-	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail, Issues: p.Errors}
+	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail, Issues: p.Errors,
+		RetryAfter: retryAfter(res.Header)}
 	if p.Reason == "unknown-machine" {
 		return fmt.Errorf("%w: %w", ErrUnknownMachine, pe)
 	}
@@ -222,23 +250,24 @@ func problemOf(res *http.Response) error {
 
 // Call sends one request to route under the fleet-rotator routes, with body as JSON (none
 // when nil), and decodes a 2xx answer into out (when not nil). Its errors are those of the
-// registry PUTs: ErrRouteMissing, ErrUnknownMachine or a *ProblemError (#7988, #7989).
+// registry PUTs: ErrRouteMissing, ErrUnknownMachine or a *ProblemError (#7988, #7989). An
+// error from before the request goes out is also ErrNotSent.
 func (c *Client) Call(ctx context.Context, method, route string, body, out any) error {
 	token, err := c.token()
 	if err != nil {
-		return err
+		return notSent{err}
 	}
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return notSent{err}
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+route, rd)
 	if err != nil {
-		return err
+		return notSent{err}
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

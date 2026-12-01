@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,10 @@ type File struct {
 	Size       int64
 	ModTime    time.Time
 	Ino        uint64
+	// Sessions is set for a paste only: each session with a row that used it, in the
+	// history's order. SessionID is the first of them; the uploader sends the paste under
+	// the one core holds it under, if core holds it.
+	Sessions []string
 }
 
 // Result is a scan: the registry's rows and the files of their sessions.
@@ -84,7 +89,7 @@ type head struct {
 // history is the sessions of each paste in a config dir's history.jsonl, read as it grows.
 type history struct {
 	size   int64
-	pastes map[string]string // paste hash → session id
+	pastes map[string][]string // paste hash → the sessions that used it, in the history's order
 }
 
 // place is where a session's files are: its config dir, its transcript and its dir under
@@ -153,6 +158,18 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 	}
 	rows := map[string]Row{}
 	var files []File
+	// A live session's scratchpad may be new since the full scan: the tmp root is read once a
+	// scan for the live sessions that have no tmp dir.
+	noTmp := map[string]bool{}
+	for _, r := range live {
+		if p, ok := s.places[r.SessionID]; !ok || p.transcript == "" || p.tmp == "" {
+			noTmp[r.SessionID] = true
+		}
+	}
+	var tmps map[string]string
+	if len(noTmp) > 0 {
+		tmps = s.tmpDirs(func(id string) bool { return noTmp[id] })
+	}
 	for _, r := range live {
 		if _, dup := rows[r.SessionID]; dup {
 			continue
@@ -163,7 +180,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 			p = place{dir: r.ConfigDir, transcript: r.TranscriptPath}
 		}
 		if p.tmp == "" {
-			p.tmp = s.tmpOf(r.SessionID) // a live session's scratchpad may be new since the full scan
+			p.tmp = tmps[r.SessionID]
 		}
 		if p.transcript != "" {
 			if st, err := os.Lstat(p.transcript); err == nil && st.Mode().IsRegular() {
@@ -182,11 +199,19 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 		}
 	}
 	for _, dir := range s.o.ConfigDirs {
-		for hash, id := range s.pastes(dir) {
-			r, ok := rows[id]
-			if !ok {
+		// A paste several sessions used is listed once, under the first of them that has a row,
+		// with each of them that has a row in Sessions.
+		for hash, ids := range s.pastes(dir) {
+			var with []string
+			for _, id := range ids {
+				if _, ok := rows[id]; ok {
+					with = append(with, id)
+				}
+			}
+			if len(with) == 0 {
 				continue
 			}
+			id, r := with[0], rows[with[0]]
 			path := filepath.Join(dir, "paste-cache", hash+".txt")
 			st, err := os.Lstat(path)
 			if err != nil || !st.Mode().IsRegular() {
@@ -197,7 +222,7 @@ func (s *Scanner) Scan(ctx context.Context) Result {
 				continue
 			}
 			files = append(files, File{SessionID: id, Path: "paste-cache/" + hash + ".txt", Abs: path, Live: r.Live,
-				MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st))})
+				MediaType: "text/plain", Size: st.Size(), ModTime: st.ModTime(), Ino: uint64(inode(st)), Sessions: with})
 		}
 	}
 	out := Result{Files: files}
@@ -277,11 +302,6 @@ func (s *Scanner) tmpDirs(want func(id string) bool) map[string]string {
 	return out
 }
 
-// tmpOf is the session's dir under TmpRoot, or "".
-func (s *Scanner) tmpOf(id string) string {
-	return s.tmpDirs(func(got string) bool { return got == id })[id]
-}
-
 // full reads every session under projects/ and keeps the ended ones' rows and files. A
 // session that is live now is kept too: when it ends before the next full scan, it has no
 // row until then.
@@ -321,6 +341,11 @@ func (s *Scanner) full() {
 	for path := range s.heads {
 		if !seenHeads[path] {
 			delete(s.heads, path)
+		}
+	}
+	for path := range s.skipped {
+		if _, err := os.Lstat(path); err != nil {
+			delete(s.skipped, path) // gone: logged again if it comes back
 		}
 	}
 	for id, d := range s.tmpDirs(func(id string) bool { _, ok := places[id]; return ok }) {
@@ -517,10 +542,10 @@ func continuedIn(b []byte) string {
 	return last
 }
 
-// pastes is the session of each paste the config dir's history.jsonl names: its prompts'
-// pastedContents[].contentHash, the name of paste-cache/<hash>.txt. The file is read as it
-// grows, and again whole when it shrank.
-func (s *Scanner) pastes(dir string) map[string]string {
+// pastes is the sessions of each paste the config dir's history.jsonl names, in the order the
+// history names them: its prompts' pastedContents[].contentHash, the name of
+// paste-cache/<hash>.txt. The file is read as it grows, and again whole when it shrank.
+func (s *Scanner) pastes(dir string) map[string][]string {
 	path := filepath.Join(dir, "history.jsonl")
 	h := s.hist[dir]
 	st, err := os.Lstat(path)
@@ -529,7 +554,7 @@ func (s *Scanner) pastes(dir string) map[string]string {
 		return nil
 	}
 	if h == nil || st.Size() < h.size {
-		h = &history{pastes: map[string]string{}}
+		h = &history{pastes: map[string][]string{}}
 		s.hist[dir] = h
 	}
 	if st.Size() == h.size {
@@ -562,7 +587,10 @@ func (s *Scanner) pastes(dir string) map[string]string {
 		}
 		for _, p := range e.Pasted {
 			if pasteHash.MatchString(p.Hash) {
-				h.pastes[p.Hash] = strings.ToLower(e.SessionID)
+				id := strings.ToLower(e.SessionID)
+				if !slices.Contains(h.pastes[p.Hash], id) {
+					h.pastes[p.Hash] = append(h.pastes[p.Hash], id)
+				}
 			}
 		}
 	}

@@ -25,13 +25,13 @@ describe('filamentLinks (#6869)', () => {
     expect(build[kind](key)).toBe(path)
   })
 
-  it('anchors an invoice line and a supplier product on their pages', () => {
-    expect(filamentLinks.invoiceLine('i1', 'l 2')).toBe('/filament/invoices/i1#line-l%202')
-    expect(filamentLinks.supplierProduct('s1', 'p1')).toBe('/filament/suppliers/s1#product-p1')
+  it('anchors an invoice line and a supplier product on their pages, under Inventory (#9006 K3)', () => {
+    expect(filamentLinks.invoiceLine('i1', 'l 2')).toBe('/inventory/invoices/i1#line-l%202')
+    expect(filamentLinks.supplierProduct('s1', 'p1')).toBe('/inventory/suppliers/s1#product-p1')
   })
 
   it('filters the lists that stand in for a page', () => {
-    expect(filamentLinks.supplierInvoices('s1')).toBe('/filament/invoices?supplier=s1')
+    expect(filamentLinks.supplierInvoices('s1')).toBe('/inventory/invoices?supplier=s1')
     expect(filamentLinks.labels(['a', 'b'])).toBe('/filament/labels?ids=a,b')
     expect(filamentLinks.locationSpools('a b')).toBe('/filament/spools?place=a+b')
     expect(filamentLinks.printerLabels('p/1')).toBe('/filament/labels?printers=p%2F1')
@@ -45,9 +45,9 @@ describe('filamentLinks (#6869)', () => {
 
   it('names each list', () => {
     expect(filamentLinks.types).toBe('/filament/types')
-    expect(filamentLinks.invoices).toBe('/filament/invoices')
-    expect(filamentLinks.suppliers).toBe('/filament/suppliers')
+    expect(filamentLinks.invoices).toBe('/inventory/invoices')
+    expect(filamentLinks.suppliers).toBe('/inventory/suppliers')
     expect(filamentLinks.locations).toBe('/filament/locations')
-    expect(filamentLinks.shoppingList).toBe('/filament/shopping-list')
+    expect(filamentLinks.shoppingList).toBe('/inventory/shopping-list')
   })
 })

@@ -29,6 +29,7 @@ from scadbuddy.printers.lan_commands import (
     extrusion_cali_set,
     extrusion_cali_set_slot,
     matches,
+    no_profiles,
     refusal,
     wire_slot,
 )
@@ -494,6 +495,15 @@ def test_a_refusals_reason_keeps_its_printable_start() -> None:
     reason = refusal({"result": "fail", "reason": "\x1b[31m" + "x" * 500 + "\n"})
     assert reason == "[31m" + "x" * 196
     assert refusal({"result": "fail", "reason": "\x00\x07"}) == "printer reported failure"
+
+
+def test_a_cali_get_that_found_nothing_is_no_profiles() -> None:
+    found_none = {"command": "extrusion_cali_get", "result": "fail", "reason": "Cann't find."}
+    assert no_profiles(found_none)
+    assert no_profiles({**found_none, "reason": "cannot find"})
+    assert not no_profiles({**found_none, "reason": "ERROR STATE"})
+    assert not no_profiles({**found_none, "result": "success"})
+    assert not no_profiles({**found_none, "command": "extrusion_cali_set"})
 
 
 def _setting(slot: WireSlot) -> object:

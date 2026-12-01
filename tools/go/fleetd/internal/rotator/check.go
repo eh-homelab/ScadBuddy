@@ -31,8 +31,9 @@ const (
 	watching
 )
 
-// check is one rotation's check. It lives in memory only: a restart ends it, and its
-// sessions keep the results core last stored.
+// check is one rotation's check. It lives in memory only: a restart ends it, its sessions keep
+// the results core last stored, and core's read shows one still pending as no-answer (told) or
+// unreachable (never told) once the rotation is over.
 type check struct {
 	id       string
 	phase    checkPhase
@@ -43,6 +44,9 @@ type check struct {
 	// held are the answers and rate limits read while the continue is retried (its reply was
 	// lost, so core may have told the session already): replayed once core says when it told it.
 	held map[string][]claudecreds.Event
+	// mayHaveTold: a continue failed after core may have got it (mayHaveReached), so core may
+	// have told sessions.
+	mayHaveTold bool
 }
 
 func newCheck(id string, sessions []string) *check {
@@ -159,6 +163,38 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 	d.checks = kept
 }
 
+// endRefused ends a check whose continue core refused (such as 409 rotation-too-old). When
+// no continue went out before, core told none of the sessions, so each still pending is
+// written unreachable, once. When an earlier continue failed after core may have got it (a
+// 5xx, 408 or 429, or no reply), core may have told some sessions, and fleetd does not know
+// which. Then fleetd writes nothing: unreachable would say that a told session was never told.
+// Core also keeps a told session's result when a PUT names it unreachable. A write that fails
+// is logged. Core's read
+// shows a session still pending as no-answer (told) or unreachable (never told) once its
+// rotation is over.
+func (r *Rotator) endRefused(ctx context.Context, d *dir, c *check) {
+	if c.mayHaveTold {
+		slog.Warn("fleetd: core refused a continue after an earlier one failed; core may have told "+
+			"the sessions, so fleetd leaves their results to core", "config_dir", d.path, "rotation", c.id)
+		return
+	}
+	now := r.now()
+	for _, s := range c.sessions {
+		if s.Result == "pending" {
+			c.set(s.SessionID, "unreachable", now)
+		}
+	}
+	if !c.dirty {
+		return
+	}
+	if err := r.o.Core.PutRotation(ctx, c.id, c.sessions, c.verified); err != nil {
+		slog.Warn("fleetd: writing a refused rotation's sessions unreachable failed", "config_dir", d.path,
+			"rotation", c.id, "err", err)
+		return
+	}
+	c.dirty = false
+}
+
 // driveOne moves one check on and tells whether it still runs.
 func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool) {
 	running = true
@@ -172,6 +208,9 @@ func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool)
 		} else {
 			slog.Warn("fleetd: "+what+" failed; core refused it, so the check ends", "rotation", c.id, "err", err)
 			running = false
+			if c.phase == telling {
+				r.endRefused(ctx, d, c)
+			}
 		}
 		return true
 	}
@@ -183,6 +222,9 @@ func (r *Rotator) driveOne(ctx context.Context, d *dir, c *check) (running bool)
 	}
 	if c.phase == telling {
 		ans, err := r.o.Core.Continue(ctx, c.id)
+		if mayHaveReached(err) {
+			c.mayHaveTold = true
+		}
 		if stop("sending the continue message", err) {
 			return
 		}

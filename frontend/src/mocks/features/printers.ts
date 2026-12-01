@@ -52,7 +52,7 @@ function row(fields: Partial<PrinterRow> & Pick<PrinterRow, 'id' | 'serial' | 'n
   })
 }
 
-/** The H2C in Bambuddy as printer 1 (`printersNow.ts`'s first card), and one by serial only. */
+/** The H2C in Bambuddy as printer 1 (`printersNow.ts`'s first card), one by serial only, and the strip's other cards. */
 export function initialPrinters(): PrinterRow[] {
   return [
     row({
@@ -73,6 +73,10 @@ export function initialPrinters(): PrinterRow[] {
       },
     }),
     row({ id: '00000000-0000-4000-8000-0000000000aa', serial: '01P00A0000000AA', name: 'Garage' }),
+    // The rows of `printersNow.ts`'s other cards, which carry these ids. They have no LAN link,
+    // so the Printers page says why they show no slots.
+    row({ id: '00000000-0000-4000-8000-000000000002', serial: '01P00A000000002', name: '3DP-77A-114' }),
+    row({ id: '00000000-0000-4000-8000-000000000003', serial: '03900A000000003', name: 'Spare' }),
   ]
 }
 
@@ -204,6 +208,11 @@ function update(id: string, fields: Partial<PrinterRow>): PrinterRow {
   state.printers = state.printers.map((printer) => (printer.id === id ? next : printer))
   changed(id)
   return next
+}
+
+/** #8948 — sets (or clears with `null`) a row's model, as a printer's sync would, and signals the change. */
+export function setMockPrinterModel(id: string, model: string | null): void {
+  update(id, { model })
 }
 
 /** #7276 — links a row over the LAN before a test renders, as `PUT /printers/{id}/lan` does; answers the row. */

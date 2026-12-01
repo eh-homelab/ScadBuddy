@@ -89,7 +89,7 @@ from scadbuddy.printers.lan import (
     project_file_command,
 )
 from scadbuddy.printers.lan_command_models import LanCommandInput, LanCommandReply, tries
-from scadbuddy.printers.lan_commands import refusal
+from scadbuddy.printers.lan_commands import no_profiles, refusal
 from scadbuddy.printers.lan_models import (
     BUSY_STATES,
     LanReport,
@@ -811,11 +811,12 @@ class LanActivities:
         plan 2026-11-25 Task 2). Each try gets a fresh ``sequence_id`` (R-7276-10) and a
         connection of its own (`LanPrinter.request`), and only a reply with the same
         ``command`` and ``sequence_id`` counts. A refusal (``result: fail``) is
-        ``LAN_REFUSED`` with the printer's reason. No reply, or a connection dropped after
-        the publish (P30): a write answers ``confirmed: false`` (sent, not acknowledged:
-        older firmware may not answer, R-7276-9), and is never sent twice; a read is tried
-        `LAN_READ_TRIES` times, as Bambuddy's ``get_kprofiles``, then is
-        ``LAN_NO_ANSWER``. A printer that cannot be reached before the publish is
+        ``LAN_REFUSED`` with the printer's reason, except a K-profile read that found no
+        profile (`no_profiles`), which is answered as the empty table it is. No reply, or a
+        connection dropped after the publish (P30): a write answers ``confirmed: false``
+        (sent, not acknowledged: older firmware may not answer, R-7276-9), and is never sent
+        twice; a read is tried `LAN_READ_TRIES` times, as Bambuddy's ``get_kprofiles``, then
+        is ``LAN_NO_ANSWER``. A printer that cannot be reached before the publish is
         ``LAN_UNSURE``, and another certificate ``LAN_CERT_CHANGED``. The reply wait and
         the close both end before the start-to-close (the close by a second before it,
         keeping `lan.CLOSE_RESERVE` for itself), so the activity answers rather than being
@@ -846,7 +847,7 @@ class LanActivities:
             if reply is None:
                 continue
             reason = refusal(reply)
-            if reason is not None:
+            if reason is not None and not no_profiles(reply):
                 raise ApplicationError(
                     f"{row.name} refused {input.name}: {reason}.",
                     type=LAN_REFUSED,

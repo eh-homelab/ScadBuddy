@@ -40,6 +40,8 @@ function quotedSeed(quote: Quote | undefined): PrintRunRequest | null {
     ...(setup.print_sequence ? { print_sequence: setup.print_sequence } : {}),
     // #2998: the quote's slicer settings, which its print sends again.
     ...(setup.process_overrides ? { process_overrides: setup.process_overrides } : {}),
+    // #9179: and its filament settings by key (#9230).
+    ...(setup.filament_settings ? { filament_settings: setup.filament_settings } : {}),
     ...(quote.part_settings ? { part_settings: quote.part_settings as PartSettingsMap } : {}),
   } as PrintRunRequest
 }
@@ -53,6 +55,7 @@ type QuotedSetup = {
   supports?: PrintRunRequest['supports'] | null
   print_sequence?: PrintRunRequest['print_sequence'] | null
   process_overrides?: PrintRunRequest['process_overrides'] | null
+  filament_settings?: PrintRunRequest['filament_settings'] | null
 }
 
 /** The order states past acceptance, in which an item is made (§3.5). */

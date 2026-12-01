@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -99,11 +99,16 @@ def filament(client: TestClient) -> Filament:
 
 
 def lan_printer(
-    client: TestClient, report: dict[str, Any] | None = None, *, age: timedelta | None = None
+    client: TestClient,
+    report: dict[str, Any] | None = None,
+    *,
+    age: timedelta | None = None,
+    model: str | None = "H2C",
+    serial: str = SERIAL,
 ) -> str:
     printers = printers_of(client)
     printers.store.kek = KEK
-    row = printers.store.create(PrinterCreate(serial=SERIAL, name="H2C"))
+    row = printers.store.create(PrinterCreate(serial=serial, name="H2C", model=model))
     printers.store.link_lan(
         row.id, LanLink(host="10.0.0.9", access_code="12345678"), cert_sha256="ab" * 32
     )
@@ -165,6 +170,173 @@ def test_the_view_reads_the_stored_report_and_sends_nothing(
     assert tray["saved_preset"]["preset_id"] == "GFSG00"
     assert units[255]["slots"][0]["refreshable"] is False
     assert scripted.published == []
+
+
+def test_the_view_names_each_slots_nozzle_and_extruder(client: TestClient) -> None:
+    pid = lan_printer(client)
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    units = {u["ams_id"]: u for u in view["units"]}
+    left, right = units[0]["slots"][0], units[1]["slots"][0]
+    assert (left["extruder"], left["nozzle_diameter"]) == (1, "0.4")
+    assert (right["extruder"], right["nozzle_diameter"]) == (0, "0.6")
+    assert [(n["extruder"], n["diameter"]) for n in view["nozzles"]] == [(0, "0.6"), (1, "0.4")]
+    assert view["printer_model"] == "H2C"
+
+
+def tagged(report: dict[str, Any], tray_id: int, **fields: Any) -> dict[str, Any]:
+    """``report`` with AMS 0's tray ``tray_id`` set to ``fields``."""
+    report["ams"]["ams"][0]["tray"][tray_id].update(fields)
+    return report
+
+
+def test_a_tagged_tray_is_rfid(client: TestClient) -> None:
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16, "remain": 63}
+    zeros = {"tray_uuid": "0" * 32, "tag_uid": "0" * 16, "remain": 63}
+    pid = lan_printer(client, tagged(tagged(idle(), 0, **key), 1, **zeros))
+    slots = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"]
+    assert (slots[0]["rfid"], slots[0]["remain"]) == (True, 63)
+    assert (slots[1]["rfid"], slots[1]["remain"]) == (False, None)
+
+
+def test_the_view_takes_each_printers_model(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
+    h2c = lan_printer(client, report)
+    p1s = lan_printer(client, report, model="P1S", serial="01P00A000000072")
+    for pid in (h2c, p1s):
+        # One spool each (a link moves the spool): a preset for the H2C's 0.4 nozzle only.
+        spool = preset_spool(client, BASIC)
+        linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+        assert linked.status_code == 200, linked.text
+
+    on_h2c = client.get(f"/api/v1/printers/{h2c}/ams").json()
+    on_p1s = client.get(f"/api/v1/printers/{p1s}/ams").json()
+
+    assert (on_h2c["printer_model"], on_p1s["printer_model"]) == ("H2C", "P1S")
+    assert on_h2c["units"][0]["slots"][0]["spool_preset_id"] == "GFA00"
+    assert on_p1s["units"][0]["slots"][0]["spool_preset_id"] is None
+
+
+def test_the_view_names_the_linked_spool_and_a_mismatch(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFG00")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert first["spool_id"] == str(spool)
+    assert first["spool_number"] == linked.json()["number"]
+    assert (first["spool_preset_id"], first["preset_mismatch"]) == ("GFA00", True)
+    other = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][1]
+    assert (other["spool_id"], other["spool_preset_id"], other["preset_mismatch"]) == (
+        None,
+        None,
+        False,
+    )
+
+
+def test_the_view_names_each_linked_spool(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFA00")
+    report = tagged(report, 1, tray_color="445566FF", tray_type="PLA", tray_info_idx="GFA00")
+    pid = lan_printer(client, report)
+    named: dict[int, tuple[str, int]] = {}
+    for tray in (0, 1):
+        spool = preset_spool(client, BASIC)
+        linked = client.put(f"{slot(pid, 0, tray)}/spool", json={"spool_id": str(spool)})
+        assert linked.status_code == 200, linked.text
+        named[tray] = (str(spool), linked.json()["number"])
+
+    slots = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"]
+
+    assert {s["tray_id"]: (s["spool_id"], s["spool_number"]) for s in slots[:2]} == named
+    assert [s["spool_preset_id"] for s in slots[:2]] == ["GFA00", "GFA00"]
+    assert all(s["spool_id"] is None for s in slots[2:])
+
+
+def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[PresetChoice]) -> None:
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
+    report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    # The tag is the spool's own, as for a scanned spool; a tag on another spool refuses the link.
+    filament(client).spools.bind_tag(
+        spool, tray_uuid="A" * 32, tag_uid="B" * 16, kind="bambu_mifare", actor="ann"
+    )
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert (first["rfid"], first["spool_preset_id"], first["preset_mismatch"]) == (
+        True,
+        "GFA00",
+        False,
+    )
+
+
+def test_an_override_tag_slot_shows_a_mismatch(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    # An override binding: ScadBuddy configures the slot from the spool's own preset
+    # (`rfid_slots.reconcile_slots`), so the tag does not set it.
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
+    report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    filament(client).spools.bind_tag(
+        spool, tray_uuid="A" * 32, tag_uid="B" * 16, kind="bambu_mifare", override=True, actor="ann"
+    )
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert (first["rfid"], first["spool_preset_id"], first["preset_mismatch"]) == (
+        False,
+        "GFA00",
+        True,
+    )
+
+
+def test_a_catalogue_error_leaves_the_spool_presets_out(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def broken(slicing: Slicing) -> Catalogue:
+        raise RuntimeError("the own presets could not be read")
+
+    monkeypatch.setattr(slot_routes, "_catalogue", broken)
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFG00")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    with caplog.at_level("WARNING"):
+        answer = client.get(f"/api/v1/printers/{pid}/ams")
+
+    assert answer.status_code == 200, answer.text
+    first = answer.json()["units"][0]["slots"][0]
+    assert (first["spool_id"], first["material"]) == (str(spool), "PLA")
+    assert (first["spool_preset_id"], first["preset_mismatch"]) == (None, False)
+    assert "could not read the catalogue for the AMS view" in caplog.text
+    record = next(r for r in caplog.records if "catalogue for the AMS view" in r.getMessage())
+    assert record.exc_info is not None
+
+
+def test_a_printer_with_no_linked_spools_shows_no_spool_in_any_slot(client: TestClient) -> None:
+    pid = lan_printer(client, idle())
+    answer = client.get(f"/api/v1/printers/{pid}/ams")
+    assert answer.status_code == 200, answer.text
+    slots = [s for unit in answer.json()["units"] for s in unit["slots"]]
+    assert slots
+    assert all(s["rfid"] is False and s["spool_id"] is None for s in slots)
 
 
 def test_a_printer_with_no_report_is_offline_with_no_units(
@@ -406,6 +578,16 @@ def test_configure_from_a_spool_uses_the_presets_filament_id(
         assert (setting["tray_info_idx"], setting["setting_id"]) == (filament_id, setting_id)
         assert (setting["tray_type"], setting["tray_color"]) == ("PLA", "112233FF")
         assert setting["tray_sub_brands"] == "My PLA"
+
+
+def test_configure_takes_the_spool_preset_of_the_rows_model(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, model="P1S")
+    spool = preset_spool(client, BASIC)  # a preset for the H2C's 0.4 nozzle only
+    response = client.post(f"{slot(pid)}/configure", json={"spool_id": str(spool)})
+    assert response.status_code == 200, response.text
+    assert scripted.sent("ams_filament_setting")[-1]["tray_info_idx"] == "GFL99"
 
 
 def test_a_spool_preset_with_no_filament_id_is_no_preset(
@@ -719,6 +901,162 @@ def test_a_slot_the_report_does_not_show_is_refused(client: TestClient, scripted
     response = client.post(f"{slot(pid, 3, 0)}/reset")
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "no_slot"
+
+
+def drying_ht(minutes: str) -> dict[str, Any]:
+    """``idle()`` with HT-A drying, as the H2C reported it on 2026-12-01 (#9245): the unit's
+    ``dry_time`` is the minutes left, sent as text."""
+    report = idle()
+    [unit] = [u for u in report["ams"]["ams"] if str(u["id"]) == "128"]
+    unit.update(
+        dry_time=minutes,
+        dry_setting={"dry_duration": 18, "dry_filament": "TPU", "dry_temperature": 75},
+        dry_sf_reason=[6],
+    )
+    return report
+
+
+@pytest.mark.parametrize("action", ["configure", "reset"])
+def test_a_drying_unit_refuses_a_slot_setting_and_sends_nothing(
+    client: TestClient, scripted: Scripted, action: str
+) -> None:
+    pid = lan_printer(client, drying_ht("137"))
+    response = client.post(
+        f"{slot(pid, 128, 0)}/{action}", json=BODY if action == "configure" else None
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "unit_drying"
+    assert response.json()["detail"] == (
+        "HT-A is drying (137 min left). Set the slot when drying ends, or stop the drying first."
+    )
+    assert scripted.published == []
+
+
+def test_a_drying_unit_leaves_the_printers_other_units_alone(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, drying_ht("137"))
+    response = client.post(f"{slot(pid)}/configure", json=BODY)
+    assert response.status_code == 200, response.text
+    assert names(scripted)[0] == "ams_filament_setting"
+    assert scripted.published[0]["ams_id"] == 0
+
+
+def test_the_view_shows_each_units_drying_humidity_and_temperature(client: TestClient) -> None:
+    """#9252: the drying HT-A, as the H2C reported it on 2026-12-01, and an AMS that is
+    not drying; the external holders have no unit to read."""
+    report = drying_ht("137")
+    [ht] = [u for u in report["ams"]["ams"] if str(u["id"]) == "128"]
+    ht.update(humidity="4", humidity_raw="7", temp="75.5")
+    pid = lan_printer(client, report)
+    units = {u["ams_id"]: u for u in client.get(f"/api/v1/printers/{pid}/ams").json()["units"]}
+    drying = units[128]
+    assert {key: drying[key] for key in READINGS} == {
+        "humidity": 7,
+        "humidity_level": 4,
+        "temp": 75.5,
+        "dry_minutes_left": 137,
+        "dry_filament": "TPU",
+        "dry_temperature": 75,
+        "dry_duration_hours": 18,
+        "dry_sf_reason": [6],
+    }
+    assert {key: units[0][key] for key in READINGS} == {
+        "humidity": 29,
+        "humidity_level": 3,
+        "temp": 26.1,
+        "dry_minutes_left": None,
+        "dry_filament": None,
+        "dry_temperature": None,
+        "dry_duration_hours": None,
+        "dry_sf_reason": [],
+    }
+    assert {key: units[255][key] for key in READINGS} == {
+        "humidity": None,
+        "humidity_level": None,
+        "temp": None,
+        "dry_minutes_left": None,
+        "dry_filament": None,
+        "dry_temperature": None,
+        "dry_duration_hours": None,
+        "dry_sf_reason": [],
+    }
+
+
+#: The fields #9252 adds to each unit of the view.
+READINGS = (
+    "humidity",
+    "humidity_level",
+    "temp",
+    "dry_minutes_left",
+    "dry_filament",
+    "dry_temperature",
+    "dry_duration_hours",
+    "dry_sf_reason",
+)
+
+
+def test_the_view_shows_both_nozzles_and_the_printers_sensors(client: TestClient) -> None:
+    """#9252: each extruder's temperatures and slots, the track switch, bed, chamber, fans,
+    lights and the AMS-wide fields, from the recorded H2C with the right extruder heating
+    to 220 and feeding AMS-B slot 2."""
+    report = feeding(idle(), right=1 << 8 | 1)
+    right = report["device"]["extruder"]["info"][0]
+    right.update(temp=220 << 16 | 180, star=2 << 8 | 3, stat=3)
+    report["device"]["bed"]["info"]["temp"] = 55 << 16 | 40
+    pid = lan_printer(client, report)
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    nozzles = {n["extruder"]: n for n in view["nozzles"]}
+    assert {key: nozzles[0][key] for key in NOZZLE} == {
+        "temp": 180,
+        "target_temp": 220,
+        "slot_now": "AMS-B slot 2",
+        "slot_previous": "HT-A",
+        "slot_target": "AMS-C slot 4",
+        "state_code": 3,
+    }
+    assert {key: nozzles[1][key] for key in NOZZLE} == {
+        "temp": 31,
+        "target_temp": None,
+        "slot_now": None,
+        "slot_previous": None,
+        "slot_target": None,
+        "state_code": 0,
+    }
+    # The recorded report's extruder state names the right extruder active.
+    assert (nozzles[0]["active"], nozzles[1]["active"]) == (True, False)
+    assert view["bed"] == {"temp": 40, "target": 55}
+    assert view["chamber"] == {"temp": 29, "target": None}
+    assert view["track_switch"] == {"inlets": [-1, -1], "outlets": [0, 0], "state_code": 0}
+    assert (view["hw_switch_state"], view["airduct_mode"]) == (0, 0)
+    assert view["fans"][0] == {"key": "cooling_fan_speed", "value": "0"}
+    assert view["lights"][0] == {"key": "chamber_light", "value": "on"}
+    assert (view["tray_tar"], view["ams_exist_bits"]) == (255, "1f")
+
+
+#: The fields #9252 adds to each nozzle of the view, but ``active``.
+NOZZLE = ("temp", "target_temp", "slot_now", "slot_previous", "slot_target", "state_code")
+
+
+def test_a_report_without_the_sensor_fields_reads_as_none(client: TestClient) -> None:
+    pid = lan_printer(client, {"gcode_state": "IDLE"})
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    assert (view["bed"], view["chamber"], view["track_switch"]) == (None, None, None)
+    assert (view["fans"], view["lights"], view["tray_tar"]) == ([], [], None)
+
+
+# "0" is a unit done drying; the rest are garbled reports (#9278): `AmsUnit` reads a value that
+# is not a number as no drying, and `ams_slots.drying` reads a negative one as 0.
+@pytest.mark.parametrize("minutes", ["0", "abc", "", "-5"])
+def test_a_unit_done_drying_takes_a_slot_setting(
+    client: TestClient, scripted: Scripted, minutes: str
+) -> None:
+    pid = lan_printer(client, drying_ht(minutes))
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    assert [u["dry_minutes_left"] for u in view["units"] if u["ams_id"] == 128] == [None]
+    response = client.post(f"{slot(pid, 128, 0)}/configure", json=BODY)
+    assert response.status_code == 200, response.text
+    assert scripted.published[0]["ams_id"] == 128
 
 
 def test_slots_no_printer_has_are_422(client: TestClient, scripted: Scripted, pid: str) -> None:
@@ -1141,3 +1479,84 @@ def test_a_printer_linked_both_ways_never_calls_bambuddy(
     printers_of(client).reports.put(pid, tray_now_reset, datetime.now(UTC))
     with forbid_bambuddy(spans, BASE):
         assert client.post(f"{slot(pid)}/refresh").status_code == 200
+
+
+def test_preset_choices_read_the_slots_nozzle_and_the_rows_model(
+    client: TestClient, scripted: Scripted, catalogue: list[PresetChoice]
+) -> None:
+    catalogue.extend(
+        [
+            PresetChoice(
+                ref=PresetRef(source="standard", id="Bambu PLA Basic @BBL H2C 0.6 nozzle"),
+                name="Bambu PLA Basic @BBL H2C 0.6 nozzle",
+                filament_id="GFA00",
+                compatible_printers=["Bambu Lab H2C 0.6 nozzle"],
+            ),
+            PresetChoice(
+                ref=PresetRef(source="standard", id="Bambu PLA Basic @BBL P1S 0.6 nozzle"),
+                name="Bambu PLA Basic @BBL P1S 0.6 nozzle",
+                filament_id="GFA00",
+                compatible_printers=["Bambu Lab P1S 0.6 nozzle"],
+            ),
+            PresetChoice(
+                ref=PresetRef(source="standard", id="Bambu PETG Basic @BBL H2C"),
+                name="Bambu PETG Basic @BBL H2C",
+                filament_id="GFG00",
+                compatible_printers=["Bambu Lab H2C 0.4 nozzle"],
+            ),
+        ]
+    )
+    pid = lan_printer(client)
+
+    response = client.get(f"{slot(pid, 1, 0)}/preset-choices")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["nozzle_diameter"], body["extruder"], body["printer_model"]) == ("0.6", 0, "H2C")
+    # `BASIC` names no printer; the 0.4 and P1S rows do not fit this slot.
+    assert [c["name"] for c in body["choices"]] == [BASIC, "Bambu PLA Basic @BBL H2C 0.6 nozzle"]
+    assert scripted.published == []
+
+
+def test_preset_choices_suggest_the_spools_preset(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    pid = lan_printer(client)
+    spool = preset_spool(client, BASIC)
+
+    body = client.get(f"{slot(pid, 0, 0)}/preset-choices", params={"spool_id": str(spool)}).json()
+
+    assert body["suggested"]["slicer_filament"] == BASIC
+    assert body["choices"][0]["suggested"] is True
+
+
+def test_preset_choices_with_no_slicer_profiles_are_unavailable(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def none(slicing: Slicing) -> None:
+        return None
+
+    monkeypatch.setattr(slot_routes, "_catalogue", none)
+    pid = lan_printer(client)
+
+    response = client.get(f"{slot(pid, 0, 0)}/preset-choices")
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["available"], response.json()["choices"]) == (False, [])
+
+
+def test_preset_choices_refuse_a_printer_with_no_lan_link(
+    client: TestClient, catalogue: list[PresetChoice], bb_only: str
+) -> None:
+    refused = client.get(f"{slot(bb_only, 0, 0)}/preset-choices")
+
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "not_lan_linked"
+
+
+def test_preset_choices_refuse_an_unknown_spool(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    pid = lan_printer(client)
+    unknown = client.get(f"{slot(pid, 0, 0)}/preset-choices", params={"spool_id": str(uuid4())})
+    assert unknown.status_code == 404

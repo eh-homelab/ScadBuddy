@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
@@ -315,10 +316,33 @@ it('continues every live session, one machine’s or one session, and says how m
   expect(await send(screen.getByRole('button', { name: 'Continue all live sessions' }))).toBe('Told 3 sessions.')
   expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Told 1 session.')
   expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Told 1 session.')
-  // The stale session is not live, so nothing is told: that is an answer, not a failure.
-  expect(await send(within(list).getByRole('button', { name: 'Continue session 5d1e9a04' }))).toBe('No session was live, so none was told.')
 
-  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }, { session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f' }])
+  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }])
+})
+
+it('offers no continue on a session that is not live', async () => {
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  const stale = rows(list).find((row) => within(row).queryByText('Not seen lately'))!
+  expect(within(stale).queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
+  expect(within(list).getByRole('button', { name: 'Continue session c8b24e1d' })).toBeInTheDocument()
+})
+
+it('offers no continue on a machine with no live session, and none for all when no session is live', async () => {
+  const stale = FLEET_SESSIONS.find((session) => session.hosts.every((host) => host.stale))!
+  const live = FLEET_SESSIONS.find((session) => session.hosts.every((host) => host.machine.id === LAPTOP.id && !host.stale))!
+  setFleetSessions([live, stale])
+  const { unmount } = renderPage(<FleetPage />)
+  await sessionList()
+  expect(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Continue all live sessions' })).toBeInTheDocument()
+  unmount()
+
+  setFleetSessions([stale])
+  renderPage(<FleetPage />)
+  await sessionList()
+  expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
 })
 
 it('says when a target continued less than a minute ago can be sent again', async () => {
@@ -371,4 +395,30 @@ it('does not ask again by itself after the fleet went absent and came back', asy
   await vi.advanceTimersByTimeAsync(FLEET_POLL_MS)
   await sessionList()
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+})
+
+it('asks a machine to check its logins again and says when fleetd ran it (#9297)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  const check = screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` })
+  await user.click(check)
+  expect(await screen.findByText(/^Asked /)).toBeInTheDocument()
+  expect(screen.getByText(/waiting for fleetd$/)).toBeInTheDocument()
+  // A pending request is not asked again.
+  expect(check).toBeDisabled()
+
+  ranFleetRescan(LAPTOP.id)
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` })).toBeEnabled()
+  // The other machine was never asked.
+  expect(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` })).toBeEnabled()
+})
+
+it('says why core refused a check of the logins (#9297)', async () => {
+  refuseFleetRescans()
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/fleet_rescan_any_machine/)
 })

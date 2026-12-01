@@ -44,7 +44,8 @@ def entries(
     return conn.execute(
         "SELECT p.request_id, p.kind, p.session_id::text AS session_id, p.tool, p.summary,"
         " p.input_hash, p.prompt, p.requested_by, p.responders, p.attention, p.flow_run_id, p.hop,"
-        " p.outside_reason, p.created_at, p.expires_at, (p.expires_at <= now()) AS expiring"
+        " p.outside_reason, p.created_at, p.expires_at, (p.expires_at <= now()) AS expiring,"
+        " p.gate"
         " FROM ai_pending_input p JOIN ai_sessions s ON s.id = p.session_id"
         " WHERE (%(sid)s::uuid IS NULL OR p.session_id = %(sid)s::uuid)"
         " AND (%(anyone)s"

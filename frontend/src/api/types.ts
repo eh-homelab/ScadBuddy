@@ -213,6 +213,11 @@ export type PartSettingsMap = Record<string, PartSettings>
  * accepted, and the slicer judges it (`backend/scadbuddy/bambuddy/process_overrides.py`).
  */
 export type ProcessOverrides = NonNullable<PrintRunRequest['process_overrides']>
+/**
+ * #9179 — any Bambu Studio filament settings for a print, per filament slot (from 1, as a
+ * string): `{slot: {key: value}}`, written into that slot's filament file.
+ */
+export type FilamentSettings = NonNullable<PrintRunRequest['filament_settings']>
 /** #2998 — every value of the process preset a print's choices resolve to. */
 export type ProcessValues = Schemas['ProcessValues']
 /** #755, #760 — what the run would refuse for the dialog's choices, before Print. */
@@ -450,6 +455,14 @@ export type KProfileRemove = Schemas['KProfileRemove']
 /** #7153, #7276: a printer's AMS slots over ScadBuddy's LAN link. */
 export type AmsView = Schemas['AmsView']
 export type AmsUnitView = Schemas['AmsUnitView']
+export type NozzleView = Schemas['NozzleView']
+/** #9252: a printer's sensors on its AMS view: a heater, a raw report value, the track switch. */
+export type Heater = Schemas['Heater']
+export type Reading = Schemas['Reading']
+export type TrackSwitchView = Schemas['TrackSwitchView']
+/** The presets that fit an AMS slot (`GET /printers/{id}/trays/{ams}/{tray}/preset-choices`). */
+export type SlotPresetChoice = Schemas['SlotPresetChoice']
+export type SlotPresetChoices = Schemas['SlotPresetChoices']
 export type SlotView = Schemas['SlotView']
 export type SlotConfigureBody = Schemas['SlotConfigureBody']
 export type SlotConfigured = Schemas['SlotConfigured']
@@ -548,6 +561,9 @@ export type PaymentRequestView = Schemas['PaymentRequestView']
 export type ProviderStatus = Schemas['ProviderStatus']
 /** #8676: the webhook URL ScadBuddy expects, and the one the provider holds. */
 export type WebhookCheck = Schemas['WebhookCheck']
+/** #8685 — a provider's own details of one payment, and the payloads behind it. */
+export type PaymentDetails = Schemas['PaymentDetails']
+export type ProviderPayload = Schemas['ProviderPayload']
 export type ProviderConnect = Schemas['ProviderConnect']
 /** #4961 — the shop's bank account linked through Plaid, beside the providers. */
 export type BankStatus = Schemas['BankStatus']
@@ -640,7 +656,7 @@ export type SliceQuoteRequest = Schemas['ItemSliceQuoteRequest']
  * (#2998) the same. */
 export type OrderItemPrintRequest = Pick<
   RegistryRunRequest,
-  'printer' | 'printer_id' | 'filament_plan' | 'choices' | 'part_settings' | 'process_overrides'
+  'printer' | 'printer_id' | 'filament_plan' | 'choices' | 'part_settings' | 'process_overrides' | 'filament_settings'
 >
 export type OrderEstimate = Schemas['OrderEstimate']
 /** #5328, job cost spec §6.3 — `GET /orders/history/unit-cost`: the quote warning's history. */

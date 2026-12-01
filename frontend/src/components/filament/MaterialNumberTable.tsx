@@ -2,7 +2,7 @@ import type { MaterialNumberStats } from '../../api/filament'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { EntityLink } from './EntityLink'
 import { TD, TH } from './formClasses'
-import type { ShopMoney } from './purchasing/useMoney'
+import type { ShopMoney } from '../inventory/purchasing/useMoney'
 import { grams } from './spoolsQuery'
 
 const g = (value: number) => `${grams(value)} g`

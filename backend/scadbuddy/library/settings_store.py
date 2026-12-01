@@ -82,7 +82,12 @@ from scadbuddy.bambuddy.models import (
 from scadbuddy.bambuddy.options import OptionScope, PrintOptions, library_options_scope
 from scadbuddy.bambuddy.part_settings import PartSettingsMap, normalised, parts_set_only
 from scadbuddy.bambuddy.print_links import ImportSource
-from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
+from scadbuddy.bambuddy.process_overrides import (
+    FilamentSettings,
+    ProcessOverrides,
+    normalised_filament_settings,
+    normalised_overrides,
+)
 from scadbuddy.core.config import LibraryBackend, Slicer, StoreBackend
 from scadbuddy.core.events import EventBus, SettingsChanged, SettingsSection, emit
 from scadbuddy.core.pg_pool import row_pool
@@ -112,7 +117,7 @@ from scadbuddy.library.catalogue import PrintSequence
 from scadbuddy.orders.message_models import MessagingBinding
 from scadbuddy.orders.money import DepositRule, ShippingOption
 from scadbuddy.orders.storefront.slice_profile import StorefrontSliceProfile
-from scadbuddy.render.pg_store import MIGRATION_LOCK, migrate
+from scadbuddy.render.pg_store import MIGRATION_LOCK, migrate, validate_adopt_check
 from scadbuddy.store.index import STAGE_LOCK_POOL_SIZE
 
 if TYPE_CHECKING:
@@ -336,6 +341,8 @@ def _parts_only_when_set(dumped: dict[str, Any]) -> dict[str, Any]:
         dumped.pop("part_settings", None)
     if dumped.get("process_overrides") is None:
         dumped.pop("process_overrides", None)
+    if dumped.get("filament_settings") is None:
+        dumped.pop("filament_settings", None)
     return parts_set_only(dumped, maps=("part_settings",))
 
 
@@ -357,7 +364,8 @@ class ModelPrintChoices(BaseModel):
     to; ``None`` is nothing remembered, which the dialog and the agent read as on.
     ``process_overrides`` are its "Slicer settings" (#2998,
     ``bambuddy/process_overrides.py``): any Bambu Studio process key, kept in the stored
-    jsonb with the rest, so no migration. All default to "nothing remembered", so a
+    jsonb with the rest, so no migration. ``filament_settings`` are its filament settings
+    by key per slot (#9179), kept the same way. All default to "nothing remembered", so a
     settings file written before them still loads; an empty ``nozzles`` means the
     dialog's default.
     """
@@ -373,6 +381,7 @@ class ModelPrintChoices(BaseModel):
     part_settings: PartSettingsMap | None = None
     force_colour_match: bool | None = None
     process_overrides: ProcessOverrides | None = None
+    filament_settings: FilamentSettings | None = None
 
     @field_validator("part_settings")
     @classmethod
@@ -386,10 +395,16 @@ class ModelPrintChoices(BaseModel):
         """As a print request keeps them (#2998); none set is nothing remembered."""
         return normalised_overrides(value)  # type: ignore[return-value]
 
-    # `part_settings` and `process_overrides` only when some are remembered (#5627,
-    # #2998): an entry with none reads as it did before the fields existed. A lambda with
-    # no return annotation, so the schema stays the model's (`part_settings.parts_set_only`
-    # says why).
+    @field_validator("filament_settings")
+    @classmethod
+    def _filament_settings_set(cls, value: FilamentSettings | None) -> FilamentSettings | None:
+        """As a print request keeps them (#9179); none set is nothing remembered."""
+        return normalised_filament_settings(value)  # type: ignore[return-value]
+
+    # `part_settings`, `process_overrides` and `filament_settings` only when some are
+    # remembered (#5627, #2998, #9179): an entry with none reads as it did before the
+    # fields existed. A lambda with no return annotation, so the schema stays the
+    # model's (`part_settings.parts_set_only` says why).
     _parts_when_set = model_serializer(mode="wrap")(
         lambda self, handler: _parts_only_when_set(handler(self))
     )
@@ -538,8 +553,18 @@ class StoredSettings(BambuddyIds):
     #: #9063: whether fleetd captures a config dir's Claude login that is not in the pool,
     #: bound to its machine. Off by default. Stored only: core reads the row on every capture
     #: (`tools/go/core/internal/secrets/fleet_logins.go` `capture`, 409 `capture-off` while
-    #: off), and fleetd reads it at start.
+    #: off), and fleetd reads it at start and at each rescan (#9297).
     fleet_capture_logins: bool = False
+    #: #8450: whether every person may forget any fleet machine. Off by default: only the
+    #: person whose token registered a machine forgets it. Stored only: core reads the row on
+    #: every forget (`tools/go/core/internal/secrets/fleet_forget.go` `forgetMachine`, 403
+    #: `forget-not-allowed` while off).
+    fleet_forget_any_machine: bool = False
+    #: #9297: whether every person may ask any fleet machine for a rescan of its logins. Off by
+    #: default: only the person whose token registered a machine asks it. Stored only: core
+    #: reads the row on every request (`tools/go/core/internal/fleet/rescan.go` `request`, 403
+    #: `rescan-not-allowed` while off).
+    fleet_rescan_any_machine: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -921,6 +946,10 @@ class SettingsPatch(BaseModel):
     fleet_session_files_upload: bool | None = None
     #: #9063: whether fleetd captures machines' logins; ``null`` puts back the default (off).
     fleet_capture_logins: bool | None = None
+    #: #8450: whether every person may forget any fleet machine; ``null`` puts back the default.
+    fleet_forget_any_machine: bool | None = None
+    #: #9297: whether every person may ask any fleet machine for a rescan; ``null``: the default.
+    fleet_rescan_any_machine: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )
@@ -1315,6 +1344,7 @@ class SettingsStore:
             applied = migrate(conn)
             if applied:
                 logger.info("applied database migrations", extra={"versions": applied})
+            validate_adopt_check(conn)
             if self._kek is None:
                 logger.warning(
                     "SCADBUDDY_SECRET_KEY_FILE is not set: the stored API keys are kept in"

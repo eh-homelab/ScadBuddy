@@ -24,10 +24,17 @@ from fastapi import status as http
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
-from scadbuddy.bambuddy.extruders import extruder_of, two_nozzles
-from scadbuddy.bambuddy.models import AmsTray, PresetRef, PrinterStatus
-from scadbuddy.bambuddy.resolver import PRINTER_MODEL
-from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label
+from scadbuddy.bambuddy.extruders import LEFT, RIGHT, extruder_of, two_nozzles
+from scadbuddy.bambuddy.filaments3mf import model_key
+from scadbuddy.bambuddy.models import (
+    AmsTray,
+    AmsUnit,
+    Heater,
+    PresetRef,
+    PrinterStatus,
+    Reading,
+)
+from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label, unit_label
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
 from scadbuddy.filament.presets import preset_for
@@ -44,6 +51,7 @@ from scadbuddy.printers.lan_commands import (
     wire_slot,
 )
 from scadbuddy.printers.lan_models import BUSY_STATES
+from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import extruder_entries
 from scadbuddy.slicing.own_presets import sb_id
 from scadbuddy.workflows.print_models import LAN_REPLY_WAIT_AMS
@@ -198,6 +206,53 @@ class SlotView(BaseModel):
     loadable: bool
     #: It has an RFID reader to refresh.
     refreshable: bool
+    #: The extruder it feeds (0 the right, 1 the left); ``None`` when the report names none.
+    extruder: int | None = None
+    #: The diameter of that extruder's nozzle, as the report names it.
+    nozzle_diameter: str | None = None
+    #: The report gives the tray a tag key, and the linked spool has no override binding
+    #: (an override tag's slot takes the spool's own preset, `filament/rfid_slots.py`).
+    rfid: bool = False
+    #: The AMS's remaining percent for a tray with a tag; ``None`` otherwise.
+    remain: int | None = None
+    #: The ScadBuddy spool linked to the tray, and its number and grams left.
+    spool_id: UUID | None = None
+    spool_number: int | None = None
+    spool_grams_left: float | None = None
+    #: The tray id of the linked spool's preset for the printer's model and the slot's
+    #: nozzle, read on the catalogue; ``None`` when the catalogue cannot be read.
+    spool_preset_id: str | None = None
+    #: The spool's preset is set and is not the slot's `preset_id`; never on a tagged slot.
+    preset_mismatch: bool = False
+
+
+PresetSourceKind = Literal["scadbuddy", "system"]
+
+
+class SlotPresetChoice(BaseModel):
+    #: The catalogue ref id: a preset name, or ``sb-<id>``.
+    slicer_filament: str
+    name: str
+    #: An ``sb-<id>`` ref is ScadBuddy's own preset.
+    source: PresetSourceKind
+    #: The row's ``filament_id``: the slot's ``tray_info_idx``.
+    preset_id: str
+    material: str | None
+    #: The preset's, else the material catalogue's.
+    nozzle_temp_min: int | None
+    nozzle_temp_max: int | None
+    suggested: bool = False
+
+
+class SlotPresetChoices(BaseModel):
+    printer_model: str | None
+    nozzle_diameter: str | None
+    extruder: int | None
+    #: False when the image has no slicer profiles: no choices.
+    available: bool
+    #: The chosen spool's preset for this model and nozzle, when the catalogue knows it.
+    suggested: SlotPresetChoice | None = None
+    choices: list[SlotPresetChoice]
 
 
 class AmsUnitView(BaseModel):
@@ -210,6 +265,49 @@ class AmsUnitView(BaseModel):
     place_id: UUID | None = None
     place_name: str | None = None
     slots: list[SlotView]
+    #: Relative humidity in percent (the report's ``humidity_raw``), and the report's own
+    #: ``humidity``, a level code whose scale is not verified.
+    humidity: int | None = None
+    humidity_level: int | None = None
+    #: The unit's temperature in degrees C.
+    temp: float | None = None
+    #: Minutes of drying left; ``None`` when the unit is not drying. A drying unit refuses
+    #: slot settings (`guard`, #9245).
+    dry_minutes_left: int | None = None
+    #: The drying job the unit was set to: filament, degrees C and hours.
+    dry_filament: str | None = None
+    dry_temperature: int | None = None
+    dry_duration_hours: int | None = None
+    #: The report's ``dry_sf_reason`` codes, meaning not verified.
+    dry_sf_reason: list[int] = []
+
+
+class NozzleView(BaseModel):
+    #: 0 the right (main) extruder, 1 the left.
+    extruder: int
+    diameter: str | None
+    nozzle_type: str | None
+    #: The report names it the active extruder (`PrinterStatus.active_extruder`); never
+    #: on a printer with one nozzle.
+    active: bool = False
+    #: Degrees C now, and the target; ``None`` when the report gives none (target: off).
+    temp: int | None = None
+    target_temp: int | None = None
+    #: The slots its ``snow``, ``spre`` and ``star`` name (``AMS-A slot 2``, ``HT-A``).
+    slot_now: str | None = None
+    slot_previous: str | None = None
+    slot_target: str | None = None
+    #: Its ``stat``, a code whose meaning is not verified.
+    state_code: int | None = None
+
+
+class TrackSwitchView(BaseModel):
+    """``device.fila_switch``: the Filament Track Switch's ``in``, ``out`` and ``stat``,
+    codes whose meaning is not verified."""
+
+    inlets: list[int]
+    outlets: list[int]
+    state_code: int | None
 
 
 class AmsView(BaseModel):
@@ -225,7 +323,27 @@ class AmsView(BaseModel):
     #: The AMS changes filament or reads a tag.
     ams_busy: bool
     tray_now: int | None
+    #: The model key a spool's presets are read by (`preset_model`).
+    printer_model: str | None = None
+    #: Each extruder's nozzle: one on a printer with one nozzle.
+    nozzles: list[NozzleView] = []
     units: list[AmsUnitView]
+    #: The global tray the AMS moves to (``ams.tray_tar``; 255: none).
+    tray_tar: int | None = None
+    #: ``ams.ams_exist_bits`` as the report sends it (hex).
+    ams_exist_bits: str | None = None
+    bed: Heater | None = None
+    chamber: Heater | None = None
+    #: ``None`` when the report names no Filament Track Switch.
+    track_switch: TrackSwitchView | None = None
+    #: ``hw_switch_state``, a code whose meaning is not verified.
+    hw_switch_state: int | None = None
+    #: Each fan's speed code by its report key (``cooling_fan_speed`` …).
+    fans: list[Reading] = []
+    #: ``device.airduct.modeCur``, a code.
+    airduct_mode: int | None = None
+    #: Each light's mode by its ``node`` (``chamber_light``: ``on``).
+    lights: list[Reading] = []
 
 
 #: The ``code`` of `configure_values`' 422 for a minimum temperature above the maximum, so
@@ -299,6 +417,18 @@ def any_loaded(status: PrinterStatus) -> bool:
     )
 
 
+def drying(status: PrinterStatus, ams_id: int) -> int:
+    """The minutes of drying the unit's report says are left, 0 when it is not drying.
+    A drying unit answers ``ams_filament_setting`` with ``result: fail`` and no reason,
+    while other units of the printer take it (#9245: measured 2026-12-01 on the H2C,
+    firmware 01.03.00.00, from Temporal's history of the refused and the accepted
+    configures and an MQTT ``pushall``)."""
+    for unit in status.ams:
+        if unit.id == ams_id:
+            return max(unit.dry_time or 0, 0)
+    return 0
+
+
 def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> AmsTray:
     """The slot, once the stored report says ``action`` is safe now (R-7276-12); else a
     409 with a ``code``."""
@@ -319,6 +449,12 @@ def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> A
     tray = tray_at(status, ams_id, tray_id)
     if tray is None:
         raise refused("no_slot", f"{name} reports no {slot}")
+    if action in ("configure", "reset") and (left := drying(status, ams_id)):
+        raise refused(
+            "unit_drying",
+            f"{unit_label(ams_id)} is drying ({left} min left). Set the slot when drying"
+            " ends, or stop the drying first.",
+        )
     here = is_loaded(status, ams_id, tray_id)
     if action == "load":
         if not filled(status, ams_id, tray_id):
@@ -358,6 +494,89 @@ def nozzle_of(status: PrinterStatus, ams_id: int, tray_id: int) -> str | None:
     return status.nozzles[extruder].nozzle_diameter or None
 
 
+def _slot_text(slot: tuple[int, int] | None) -> str | None:
+    return None if slot is None else tray_label(*slot)
+
+
+def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
+    """The nozzle of extruder 0, and of extruder 1 when the printer has two nozzles; a
+    blank size or type is ``None``. Its temperatures and slots come from the report's
+    ``device.extruder.info`` entry of the same id (`PrinterStatus.sensors`)."""
+    extruders = (RIGHT, LEFT) if two_nozzles(status) else (RIGHT,)
+    readings = {r.id: r for r in (status.sensors.extruders if status.sensors else [])}
+    views: list[NozzleView] = []
+    for extruder in extruders:
+        info = status.nozzles[extruder] if extruder < len(status.nozzles) else None
+        reading = readings.get(extruder)
+        views.append(
+            NozzleView(
+                extruder=extruder,
+                diameter=(info.nozzle_diameter if info else "") or None,
+                nozzle_type=(info.nozzle_type if info else "") or None,
+                active=len(extruders) > 1 and status.active_extruder == extruder,
+                temp=reading.heater.temp if reading else None,
+                target_temp=reading.heater.target if reading else None,
+                slot_now=_slot_text(reading.slot_now) if reading else None,
+                slot_previous=_slot_text(reading.slot_previous) if reading else None,
+                slot_target=_slot_text(reading.slot_target) if reading else None,
+                state_code=reading.stat if reading else None,
+            )
+        )
+    return views
+
+
+def unit_readings(unit: AmsUnit | None) -> dict[str, Any]:
+    """An `AmsUnitView`'s humidity, temperature and drying fields from the report's unit;
+    none for the external holders, which have no unit."""
+    if unit is None:
+        return {}
+    setting = unit.dry_setting
+    return {
+        "humidity": unit.humidity,
+        "humidity_level": unit.humidity_level,
+        "temp": unit.temp,
+        "dry_minutes_left": unit.dry_time if unit.dry_time and unit.dry_time > 0 else None,
+        "dry_filament": setting.dry_filament if setting else None,
+        "dry_temperature": setting.dry_temperature if setting else None,
+        "dry_duration_hours": setting.dry_duration if setting else None,
+        "dry_sf_reason": unit.dry_sf_reason,
+    }
+
+
+def printer_readings(status: PrinterStatus) -> dict[str, Any]:
+    """An `AmsView`'s printer-wide sensor fields from the report (`PrinterStatus.sensors`);
+    none without a report."""
+    sensors = status.sensors
+    if sensors is None:
+        return {}
+    switch = (
+        TrackSwitchView(
+            inlets=sensors.switch_in,
+            outlets=sensors.switch_out,
+            state_code=sensors.switch_stat,
+        )
+        if status.fila_switch is not None
+        else None
+    )
+    return {
+        "tray_tar": sensors.tray_tar,
+        "ams_exist_bits": sensors.ams_exist_bits,
+        "bed": sensors.bed,
+        "chamber": sensors.chamber,
+        "track_switch": switch,
+        "hw_switch_state": sensors.hw_switch_state,
+        "fans": sensors.fans,
+        "airduct_mode": sensors.airduct_mode,
+        "lights": sensors.lights,
+    }
+
+
+def slot_mismatch(slot_preset: str | None, spool_preset: str | None, *, rfid: bool = False) -> bool:
+    """The spool has a preset and the slot is not set to it. A tagged slot never
+    mismatches: the tag sets the slot's preset."""
+    return not rfid and spool_preset is not None and spool_preset != slot_preset
+
+
 @dataclass(frozen=True)
 class SlotIds:
     """What a slot is configured with for a preset: its Bambu ``filament_id`` and its
@@ -367,32 +586,140 @@ class SlotIds:
     setting_id: str | None
 
 
-def slot_ids(catalogue: Catalogue, slicer_filament: str) -> SlotIds | None:
-    """The slot ids of a spool's preset ``slicer_filament`` on the native catalogue
-    (`slicing/catalogue.py` ``catalogue_for(None, native=...)``, R-7276-15): a standard
-    preset's name, a Bambu setting id (``native_setting_ids``), a BBL filament id (as a
-    tray reports it), or a ScadBuddy preset's ``sb-<id>`` (offered by ``with_own``).
-    ``None`` when the catalogue has no ``filament_id`` for it: a Bambuddy local id, a
-    preset not offered, or one whose document names none."""
+def spool_preset_row(
+    catalogue: Catalogue, slicer_filament: str
+) -> tuple[PresetChoice | None, str | None]:
+    """The catalogue row of a spool's preset ``slicer_filament`` and its Bambu setting id,
+    on the native catalogue (`slicing/catalogue.py` ``catalogue_for(None, native=...)``,
+    R-7276-15): a standard preset's name, a Bambu setting id (``native_setting_ids``), or a
+    ScadBuddy preset's ``sb-<id>`` (offered by ``with_own``). ``(None, None)`` for a
+    Bambuddy local id, a preset not offered, and a bare BBL filament id: that names no
+    row, so a dialog has nothing to suggest for it."""
     ref = slicer_filament.strip()
     rows = catalogue.filament
     setting_ids = (catalogue.native_setting_ids or {}).get("filament", {})
-    choice: PresetChoice | None
-    setting_id: str | None = None
     if sb_id(ref) is not None:
         native = catalogue.native_ref(PresetRef(source="local", id=ref), "filament")
-        choice = None if native is None else _row(rows, "local", native.id)
-    elif ref in setting_ids:
-        choice, setting_id = _row(rows, "standard", setting_ids[ref]), ref
-    else:
-        choice = _row(rows, "standard", ref)
-        if choice is not None:
-            setting_id = next((sid for sid, name in setting_ids.items() if name == ref), None)
-        elif any(row.filament_id == ref for row in rows):
-            return SlotIds(ref, None)
-    if choice is None or not choice.filament_id:
+        return (None if native is None else _row(rows, "local", native.id)), None
+    if ref in setting_ids:
+        return _row(rows, "standard", setting_ids[ref]), ref
+    choice = _row(rows, "standard", ref)
+    if choice is None:
+        return None, None
+    return choice, next((sid for sid, name in setting_ids.items() if name == ref), None)
+
+
+def slot_ids(catalogue: Catalogue, slicer_filament: str) -> SlotIds | None:
+    """The slot ids of a spool's preset ``slicer_filament`` (`spool_preset_row`), or a BBL
+    filament id as a tray reports it. ``None`` when the catalogue has no ``filament_id``
+    for it: a Bambuddy local id, a preset not offered, or one whose document names none."""
+    ref = slicer_filament.strip()
+    choice, setting_id = spool_preset_row(catalogue, ref)
+    if choice is None:
+        names_filament_id = (
+            sb_id(ref) is None
+            and ref not in (catalogue.native_setting_ids or {}).get("filament", {})
+            and any(row.filament_id == ref for row in catalogue.filament)
+        )
+        return SlotIds(ref, None) if names_filament_id else None
+    if not choice.filament_id:
         return None
     return SlotIds(choice.filament_id, setting_id)
+
+
+def spool_preset_for(
+    presets: Sequence[m.EffectivePreset], printer_model: str | None, nozzle: str | None
+) -> m.EffectivePreset | None:
+    """The spool's preset for the printer's model and the nozzle diameter; ``None`` when
+    either is unknown or the spool has none for the key."""
+    if printer_model is None or nozzle is None:
+        return None
+    return preset_for(presets, printer_model, nozzle)
+
+
+def spool_preset_id(
+    presets: Sequence[m.EffectivePreset],
+    printer_model: str | None,
+    nozzle: str | None,
+    catalogue: Catalogue | None,
+) -> str | None:
+    """The tray id (`SlotIds.tray_info_idx`) of the spool's preset for the printer's model
+    and the nozzle diameter, read on ``catalogue``. ``None`` when the model or nozzle is
+    unknown, the spool has no preset for the key, there is no catalogue, or the catalogue
+    has no filament id for the preset. A preset that is a bare filament id gives that id
+    (the AMS view compares it with the tray's), though `preset_choices` has no row to
+    suggest for it."""
+    if catalogue is None:
+        return None
+    preset = spool_preset_for(presets, printer_model, nozzle)
+    ids = None if preset is None else slot_ids(catalogue, preset.slicer_filament)
+    return None if ids is None else ids.tray_info_idx
+
+
+def fits_printer(row: PresetChoice, model: str, nozzle: str) -> bool:
+    """The preset names no printer, or names ``model`` with the ``nozzle`` diameter
+    (``Bambu Lab H2C 0.4 nozzle``)."""
+    if not row.compatible_printers:
+        return True
+    suffix = f" {nozzle} nozzle"
+    return any(
+        entry.endswith(suffix) and model_key(entry.removesuffix(suffix)) == model
+        for entry in row.compatible_printers
+    )
+
+
+def preset_choices(
+    catalogue: Catalogue,
+    *,
+    model: str | None,
+    nozzle: str | None,
+    material: str | None,
+    spool_preset: m.EffectivePreset | None,
+    material_temps: Mapping[str, tuple[int | None, int | None]],
+) -> tuple[SlotPresetChoice | None, list[SlotPresetChoice]]:
+    """The filament presets that fit a slot's printer model and nozzle, ScadBuddy's own
+    first, then the system's, each by name. A row needs a ``filament_id``. With ``material``,
+    only its type (compared without case). The spool's preset (`spool_preset_row`) is the
+    suggestion: it comes first whatever ``material`` says and whether or not it fits the
+    printer, so a mismatch is fixed in one click. A row with no temperatures takes its
+    material's from ``material_temps`` (by upper-case type)."""
+    if model is None or nozzle is None:
+        return None, []
+
+    def choice(row: PresetChoice, filament_id: str, *, suggested: bool = False) -> SlotPresetChoice:
+        low, high = row.nozzle_temp_min, row.nozzle_temp_max
+        if low is None and high is None:
+            low, high = material_temps.get((row.filament_type or "").upper(), (None, None))
+        return SlotPresetChoice(
+            slicer_filament=row.ref.id,
+            name=row.name,
+            source="scadbuddy" if sb_id(row.ref.id) is not None else "system",
+            preset_id=filament_id,
+            material=row.filament_type,
+            nozzle_temp_min=low,
+            nozzle_temp_max=high,
+            suggested=suggested,
+        )
+
+    pick = None
+    if spool_preset is not None:
+        pick = spool_preset_row(catalogue, spool_preset.slicer_filament)[0]
+    suggested = None
+    if pick is not None and pick.filament_id:
+        suggested = choice(pick, pick.filament_id, suggested=True)
+    rows = sorted(
+        (
+            (r, r.filament_id)
+            for r in catalogue.filament
+            if r.filament_id
+            and r is not pick
+            and fits_printer(r, model, nozzle)
+            and (material is None or (r.filament_type or "").upper() == material.upper())
+        ),
+        key=lambda pair: (sb_id(pair[0].ref.id) is None, pair[0].name),
+    )
+    choices = [choice(r, filament_id) for r, filament_id in rows]
+    return suggested, ([] if suggested is None else [suggested]) + choices
 
 
 def _row(rows: Sequence[PresetChoice], source: str, ref_id: str) -> PresetChoice | None:
@@ -468,6 +795,12 @@ def k_made_for(k: m.EffectiveKValue, slot_setting_id: str | None) -> bool:
     return bool(k.setting_id) and k.setting_id == slot_setting_id
 
 
+def preset_model(row: PrinterRow) -> str | None:
+    """The model key a spool's presets are read by, from the printer's row: "H2C" for
+    "Bambu Lab H2C", "H2C" or "O1C"; ``None`` when the row has no model."""
+    return model_key(row.model)
+
+
 def configure_values(
     body: SlotConfigureBody,
     status: PrinterStatus,
@@ -476,15 +809,18 @@ def configure_values(
     tray_id: int,
     *,
     printer: UUID,
+    printer_model: str | None,
     spool: m.Spool | None = None,
     presets: Sequence[m.EffectivePreset] = (),
     k_values: Sequence[m.EffectiveKValue] = (),
     catalogue: Catalogue | None = None,
 ) -> tuple[SlotParams, SlotConfigured]:
     """What a configure sends: the body's values over the spool's, the tray's
-    temperatures where neither has one. The spool's preset for the nozzle gives the slot's
-    ids through `slot_ids` on ``catalogue`` (409 ``no_preset`` when it has no filament id;
-    503 with no catalogue); with no preset at all the material's generic is sent (P3).
+    temperatures where neither has one. The spool's preset for the printer's model
+    (``printer_model``, from `preset_model`; ``None`` takes no spool preset) and the nozzle
+    gives the slot's ids through `slot_ids` on ``catalogue`` (409 ``no_preset`` when it
+    has no filament id; 503 with no catalogue); with no preset at all the material's
+    generic is sent (P3).
     409 ``no_nozzle`` when the nozzle is not known; 422 naming what is still missing, or
     ``invalid_temps`` (`INVALID_TEMPS`) when the minimum temperature is above the maximum."""
     nozzle = body.nozzle_diameter or nozzle_of(status, ams_id, tray_id)
@@ -504,7 +840,7 @@ def configure_values(
     preset_setting_id: str | None = None
     k: m.EffectiveKValue | None = None
     if spool is not None:
-        preset = preset_for(presets, PRINTER_MODEL, nozzle)
+        preset = None if printer_model is None else preset_for(presets, printer_model, nozzle)
         material = material or spool.names.material
         colour = colour or spool.effective.rgba
         if preset is not None and preset_id is None:

@@ -169,6 +169,27 @@ func TestAnOldRotationIsNotContinued(t *testing.T) {
 	}
 }
 
+// A machine cannot keep a rotation open past the hour with a rotated_at in the future: core
+// refuses one past a small skew, and one inside the skew is bounded by core's created_at.
+func TestAFutureRotatedAtDoesNotStretchTheHour(t *testing.T) {
+	l := newLogins(t)
+	body := mustJSON(map[string]any{"machine_id": machineID, "config_dir": homeDir, "reason": "rate_limit",
+		"rotated_at": time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)})
+	expect(t, l.rotator("POST", "/rotations", body, 422).body["reason"], "rotated-at-in-future")
+
+	id := l.rotate(homeDir, "", "", time.Now().Add(2*time.Minute).UTC().Format(time.RFC3339))
+	s := uuid()
+	l.liveOn(s)
+	l.named(id, s)
+	l.sql(`UPDATE fleet_rotations SET created_at = now() - interval '61 minutes', rotated_at = now() + interval '1 day'
+		WHERE id = $1`, id)
+	got := l.rotator("POST", continuePath(id), object("machine_id", machineID), 409)
+	expect(t, got.body["reason"], "rotation-too-old")
+	if msgs, _ := l.inboxOf(s); len(msgs) != 0 {
+		t.Fatalf("told: %v", msgs)
+	}
+}
+
 // inboxOf is a session's inbox as fleet chat reads it, with the fleet caller.
 func (l *logins) inboxOf(session string) ([]map[string]any, bool) {
 	l.t.Helper()
@@ -226,4 +247,33 @@ func TestAPutCannotResetAToldSession(t *testing.T) {
 		}
 	}
 	expect(t, results, map[string]any{told: "passed", other: "pending"})
+}
+
+// A machine's PUT cannot mark a told session unreachable: unreachable says the session was never
+// told, so core keeps the stored result (pending, or the one past it) and the stored at.
+func TestAPutCannotMarkAToldSessionUnreachable(t *testing.T) {
+	l := newLogins(t)
+	to := l.add(loginOf(accountB, "to-BBBB"))
+	id := l.rotate(homeDir, "", to, nowUTC())
+	waiting, answered := uuid(), uuid()
+	l.liveOn(waiting)
+	l.liveOn(answered)
+	l.named(id, waiting, answered)
+	l.rotator("POST", continuePath(id), object("machine_id", machineID), 200)
+	l.rotator("PUT", "/rotations/"+id, object("sessions", []any{
+		map[string]any{"session_id": waiting, "result": "pending"},
+		map[string]any{"session_id": answered, "result": "passed", "at": nowUTC()}}), 200)
+
+	back := l.rotator("PUT", "/rotations/"+id, object("sessions", []any{
+		map[string]any{"session_id": waiting, "result": "unreachable"},
+		map[string]any{"session_id": answered, "result": "unreachable"}}), 200)
+	results := map[string]any{}
+	for _, s := range back.body["sessions"].([]any) {
+		e := s.(map[string]any)
+		results[e["session_id"].(string)] = e["result"]
+		if e["at"] == nil {
+			t.Errorf("session %s lost its at: %s", e["session_id"], back.raw)
+		}
+	}
+	expect(t, results, map[string]any{waiting: "pending", answered: "passed"})
 }

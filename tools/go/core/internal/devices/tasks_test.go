@@ -67,6 +67,22 @@ func TestDeviceTasksListsOnlyTheOwnersOpenTasks(t *testing.T) {
 	expect(t, first["fallback_url"], any("/station"))
 }
 
+// #9275: an entry the assistant parked on the owner is a task with no run, listed as a
+// flow's is.
+func TestDeviceTasksListsTheAssistantsEntries(t *testing.T) {
+	h := newHarness(t, auth.Observe)
+	d := h.pair(h.person(owner))
+	h.sql(`INSERT INTO tasks (id, run_id, source, source_id, title, schema, assignee)
+		VALUES ('t-entry', NULL, 'pending_input', 'approval:x', 'Approve?',
+		'{"type":"object","properties":{"decision":{"type":"string","enum":["approve","deny"]}}}', $1)`, owner)
+	got := h.do("GET", "/api/v1/devices/tasks", d.token, "")
+	expectIDs(t, taskIDs(t, got), "t-entry")
+	first := got.body["tasks"].([]any)[0].(map[string]any)
+	expect(t, first["run_id"], nil)
+	expect(t, first["source"], any("pending_input"))
+	expect(t, first["native"], any(true))
+}
+
 func TestDeviceTasksFollowsThePlaces(t *testing.T) {
 	h := newHarness(t, auth.Observe)
 	d := h.pair(h.person(owner))

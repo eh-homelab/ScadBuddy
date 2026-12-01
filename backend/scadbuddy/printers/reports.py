@@ -143,8 +143,12 @@ def read_view(report: dict[str, Any]) -> tuple[Any, ...]:
     filament switch is fitted (`status.py`). Two reports with one view read alike, so the
     second need not be written; the fans and ``sequence_id`` are left out, and so are the
     nozzle temperatures, which only the unload and the Ext-R load read, as a hint
-    (`printers/ams_slots.py` `nozzle_temps`): `REFRESH_EVERY` writes an unchanged view
-    again, so they are at most that old. A new reader of a stored field adds it here."""
+    (`printers/ams_slots.py` `nozzle_temps`), and the other live readings of
+    `status.printer_sensors` (the bed and chamber heaters, the fans, the lights, the air
+    duct, the track switch, ``hw_switch_state``, each extruder's ``spre``, ``star`` and
+    ``stat``): `REFRESH_EVERY` writes an unchanged view again, so they are at most that old. The AMS
+    units' readings are in ``ams`` (`READ_FIELDS`), so they are written as they change. Any
+    other new reader of a stored field adds it here."""
     device = report.get("device")
     device = device if isinstance(device, dict) else {}
     extruder = device.get("extruder")

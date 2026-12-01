@@ -25,6 +25,8 @@ export type ValidationReport = {
 // colours.ts), as backend/scadbuddy/render/colours.py `_HEX_RE` checks them.
 const HEX_COLOUR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
 const ASSET_ID = /^[0-9a-f]{64}$/
+/** An entity attachment's id: backend/scadbuddy/api/attachment_files.py `ATTACHMENT_ID_RE`. */
+const ATTACHMENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 /** What backend/scadbuddy/render/colours.py `colour_hex` reads as a colour (not `None`). */
 export function isOpenScadColour(value: string): boolean {
@@ -39,7 +41,9 @@ export function isOpenScadColour(value: string): boolean {
  * files it accepts (`sample_files`; the schema lists them per parameter as
  * `samples`, filtered by `accept` in `with_samples`), then the id of an
  * uploaded asset (`ASSET_ID_PATTERN`, `^[0-9a-f]{64}$`; that it exists and is
- * of an accepted kind only the backend's store can say). render/runner.py
+ * of an accepted kind only the backend's store can say). The API also takes an
+ * entity attachment's id (`api/attachment_files.py`), a UUID it replaces with
+ * an asset id before that check. render/runner.py
  * `format_scad_value` additionally requires anything but "" and `initial` to
  * be a bare filename (`is_bare_filename`), which samples and asset ids are.
  */
@@ -47,12 +51,12 @@ function fileProblem(p: Parameter, value: string): string | undefined {
   if (value === '' || value === p.initial) return undefined
   const samples = p.samples ?? []
   if (samples.includes(value)) return undefined
-  if (ASSET_ID.test(value)) return undefined
+  if (ASSET_ID.test(value) || ATTACHMENT_ID.test(value)) return undefined
   return (
     'must be "" (none), the default' +
     (typeof p.initial === 'string' && p.initial !== '' ? ` (${JSON.stringify(p.initial)})` : '') +
     (samples.length ? `, a sample file (${samples.map((n) => JSON.stringify(n)).join(', ')})` : '') +
-    ', or an asset id from upload_asset'
+    ', an asset id from upload_asset, or an attachment id from entity_attachment_list'
   )
 }
 

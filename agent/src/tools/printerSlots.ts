@@ -26,7 +26,8 @@ const SOURCE = LAN_SOURCE
 const STATE =
   " The backend reads the printer's latest LAN report first and refuses with 409 and a `code`: `not_lan_linked` " +
   '(the printer is not linked over the LAN), `printer_offline` (not heard from lately), `printer_busy` (a print ' +
-  'is active), `ams_busy`, `no_slot`; `printer_refused` when the printer refuses the command, ' +
+  'is active), `ams_busy`, `no_slot`, `unit_drying` (a configure or reset while the unit dries); ' +
+  '`printer_refused` when the printer refuses the command, ' +
   '`printer_cert_changed` when it presents another certificate (re-link the printer in Settings > Printers); ' +
   '502 `printer_unreachable`; 503 `lan_unavailable` when ScadBuddy cannot use its LAN link now.'
 const ASK =
@@ -88,6 +89,37 @@ export const printerSlotTools: Tool[] = [
     summarize: ({ printer_id }) => `Read the AMS of printer ${printer_id}`,
     handler: async ({ printer_id }, { backend }) =>
       json(await ok(backend.GET('/api/v1/printers/{printer_id}/ams', { params: { path: { printer_id } } }), 'read the AMS')),
+  }),
+
+  defineTool({
+    name: 'printer_slot_preset_choices',
+    label: "Read an AMS slot's preset choices",
+    description:
+      "The filament presets the slicer offers for a slot: those that fit the printer's model and the slot's " +
+      'nozzle, ScadBuddy\'s own first. Answers `printer_model`, `nozzle_diameter`, `extruder`, `available` (false ' +
+      'when the image has no slicer profiles) and `choices`, each with `slicer_filament`, `name`, `source`, ' +
+      '`preset_id` (the id the slot takes), `material` and `nozzle_temp_min` and `nozzle_temp_max`. `material` limits ' +
+      'the choices to one material. The choices are empty when the printer has no model or the slot has no nozzle. ' +
+      "With `spool_id`, `suggested` is that spool's preset for this model and nozzle, listed first. " +
+      'Sends nothing to the printer. 404 for an unknown printer or spool; 409 `not_lan_linked`; 422 for a unit or ' +
+      'slot no printer has.',
+    input: slotInput.extend({
+      spool_id: z.string().uuid().optional().describe("A ScadBuddy spool's id"),
+      material: z.string().min(1).max(32).optional(),
+    }),
+    risk: 'read',
+    source: SOURCE,
+    routes: ['GET /api/v1/printers/{printer_id}/trays/{ams_id}/{tray_id}/preset-choices'],
+    summarize: ({ printer_id, ams_id, tray_id }) => `Read the preset choices of slot ${ams_id}/${tray_id} of printer ${printer_id}`,
+    handler: async ({ printer_id, ams_id, tray_id, spool_id, material }, { backend }) =>
+      json(
+        await ok(
+          backend.GET('/api/v1/printers/{printer_id}/trays/{ams_id}/{tray_id}/preset-choices', {
+            params: { path: { printer_id, ams_id, tray_id }, query: { spool_id, material } },
+          }),
+          `read the preset choices of slot ${ams_id}/${tray_id}`,
+        ),
+      ),
   }),
 
   defineTool({

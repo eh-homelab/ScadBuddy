@@ -50,6 +50,12 @@ function describeChoices(choices: ModelPrintChoices, printerName: (id: number | 
   // #2998 — the slicer settings set by key.
   const settings = Object.keys(choices.process_overrides ?? {}).length
   if (settings) parts.push(`${settings} slicer ${settings === 1 ? 'setting' : 'settings'}`)
+  // #9179 — the filament settings set by key, over every slot.
+  const filament = Object.values(choices.filament_settings ?? {}).reduce(
+    (sum, slot) => sum + Object.keys(slot).length,
+    0,
+  )
+  if (filament) parts.push(`${filament} filament ${filament === 1 ? 'setting' : 'settings'}`)
   const spools = choices.filament_plan?.length ?? 0
   if (spools) parts.push(`${spools} ${spools === 1 ? 'spool' : 'spools'}`)
   if (choices.nozzles?.length) parts.push(`nozzles ${choices.nozzles.map((n) => n.size).join(' / ')} mm`)

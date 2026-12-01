@@ -108,10 +108,11 @@ def slice_request(
     """The slice quote's request for a variant: the profile's printer, the dialog's
     ``choices`` and no spool. Each slot's filament type's presets go beside it
     (:func:`slot_presets`), so each slot is sliced with its type's preset in the render's
-    own colour (#6574). From the ``remembered`` entry of the subject's scope it takes what
-    the print dialog seeds from it (#6710 §7.2, ``usePrintChoices.ts`` ``seedDialog``): the
+    own colour (#6574). From the ``remembered`` entry of the subject's scope it takes the
     print sequence, the process overrides (any Bambu Studio key, #2998) and the settings
-    per part. It sets no path, so the slice takes the run's own route, and no supports or
+    per part, which the print dialog seeds from it too (#6710 §7.2, ``usePrintChoices.ts``
+    ``seedDialog``). It does not take the remembered filament settings (#9179), which the
+    dialog also seeds. It sets no path, so the slice takes the run's own route, and no supports or
     prime tower; with nothing remembered it sets none of the three either, so the
     template's (or the file's own) settings apply."""
     # Here, not at the top: the settings store imports this module, and the quote's

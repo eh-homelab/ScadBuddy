@@ -648,8 +648,11 @@ class ModelHistory(GitRepo):
         value a file ever held appears on an added line of some diff, so scanning
         every line of every diff finds them all; it cannot tell a library pin from
         any other id in those files, and so errs towards finding too many.
+
+        A repository with no commit yet gives an empty set. A HEAD that git cannot
+        read raises `GitError` (`GitRepo.empty`), so a sweep removes nothing.
         """
-        if self.head() is None:
+        if self.head() is None and self.empty():
             return set()
         text = self._patch(
             "log",

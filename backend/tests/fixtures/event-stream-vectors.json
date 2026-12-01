@@ -723,6 +723,37 @@
         "required": true
       }
     ],
+    "needs_you.changed": [
+      {
+        "name": "id",
+        "nullable": false,
+        "type": "str",
+        "required": false
+      },
+      {
+        "name": "at",
+        "nullable": false,
+        "type": "datetime",
+        "required": false
+      },
+      {
+        "name": "kind",
+        "type": "kind",
+        "nullable": false,
+        "required": false
+      },
+      {
+        "name": "source",
+        "nullable": false,
+        "type": "str",
+        "choices": [
+          "flow_grants",
+          "home_returns",
+          "unknown_trays"
+        ],
+        "required": true
+      }
+    ],
     "operation.changed": [
       {
         "name": "id",
@@ -1674,7 +1705,7 @@
       },
       {
         "name": "run_id",
-        "nullable": false,
+        "nullable": true,
         "type": "str",
         "required": true
       },
@@ -2489,6 +2520,25 @@
           "camera": false
         }
       }
+    },
+    {
+      "name": "a Needs-you list changed, as the trigger writes it (#9258)",
+      "payload": "{\"id\":\"0123456789abcdef0123456789abcd99\",\"at\":\"2026-12-01T06:00:00.123456+00:00\",\"kind\":\"needs_you.changed\",\"source\":\"home_returns\"}",
+      "stored": "{\"at\": \"2026-12-01T06:00:00.123456+00:00\", \"id\": \"0123456789abcdef0123456789abcd99\", \"kind\": \"needs_you.changed\", \"source\": \"home_returns\"}",
+      "want": {
+        "decodes": true,
+        "live": "id: 0123456789abcdef0123456789abcd99\nevent: change\ndata: {\"c\":\"scadbuddy_events\",\"p\":\"{\\\"id\\\":\\\"0123456789abcdef0123456789abcd99\\\",\\\"at\\\":\\\"2026-12-01T06:00:00.123456+00:00\\\",\\\"kind\\\":\\\"needs_you.changed\\\",\\\"source\\\":\\\"home_returns\\\"}\"}\n\n",
+        "keep": {
+          "agent": true,
+          "fleet": false,
+          "camera": false
+        },
+        "replay": "id: 0123456789abcdef0123456789abcd99\nevent: change\ndata: {\"c\":\"scadbuddy_events\",\"p\":\"{\\\"id\\\":\\\"0123456789abcdef0123456789abcd99\\\",\\\"at\\\":\\\"2026-12-01T06:00:00.123456Z\\\",\\\"kind\\\":\\\"needs_you.changed\\\",\\\"source\\\":\\\"home_returns\\\"}\"}\n\n",
+        "topics": [
+          "needs-you:home_returns"
+        ],
+        "ws": "{\"type\":\"event\",\"id\":\"0123456789abcdef0123456789abcd99\",\"kind\":\"needs_you.changed\",\"topics\":[\"needs-you:home_returns\"],\"data\":{\"source\":\"home_returns\"}}"
+      }
     }
   ],
   "topics": [
@@ -2498,6 +2548,10 @@
     },
     {
       "topic": "plugin-packages",
+      "valid": true
+    },
+    {
+      "topic": "print-runs",
       "valid": true
     },
     {
@@ -2578,6 +2632,18 @@
     },
     {
       "topic": "fleet:agent:x",
+      "valid": false
+    },
+    {
+      "topic": "needs-you:flow_grants",
+      "valid": true
+    },
+    {
+      "topic": "needs-you:unknown_trays",
+      "valid": true
+    },
+    {
+      "topic": "needs-you:nope",
       "valid": false
     }
   ],

@@ -696,7 +696,9 @@ def test_a_sweep_stopped_while_it_read_its_references_removes_nothing(
     """#2554: stopped during the reference reads, it returns before the per-asset pass."""
     stop = threading.Event()
 
-    async def referenced(paths: object, records: object = (), outputs: object = None) -> set[str]:
+    async def referenced(
+        paths: object, records: object = (), outputs: object = None, history: object = None
+    ) -> set[str]:
         stop.set()  # the shutdown arrives while the templates are read
         return set()
 
@@ -709,6 +711,7 @@ def test_a_sweep_stopped_while_it_read_its_references_removes_nothing(
         ),
         paths=None,
         outputs=None,
+        history=None,
         assets=SimpleNamespace(sweep=_never),
         config=SimpleNamespace(asset_sweep_grace=0),
     )

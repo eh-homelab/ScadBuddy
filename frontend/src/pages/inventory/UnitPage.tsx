@@ -5,7 +5,7 @@ import { ApiError } from '../../api/client'
 import { AttachmentsPanel } from '../../components/entities/AttachmentsPanel'
 import { LinksPanel } from '../../components/entities/LinksPanel'
 import { PropertiesPanel } from '../../components/entities/PropertiesPanel'
-import { useMoney } from '../../components/filament/purchasing/useMoney'
+import { useMoney } from '../../components/inventory/purchasing/useMoney'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { inventoryPaths } from '../../lib/inventoryLinks'
 import { useAsync } from '../../lib/useAsync'
@@ -19,6 +19,8 @@ import { PlaceSelect, PlacesError } from './PlaceSelect'
 import { placeName, usePlaces, type Place } from './places'
 import { StillWorking } from './StillWorking'
 import { activityHref, failed, usePress } from './usePress'
+import { BoughtOn } from '../../components/inventory/purchasing/BoughtOn'
+import { useLineInvoices } from '../../components/inventory/purchasing/useLineInvoices'
 
 /**
  * #7067 — one unit at `/inventory/units/:id`: a nozzle, a build plate, a tool. Its status and
@@ -32,6 +34,8 @@ export function UnitPage() {
   const itemId = unit.data?.item_id
   const item = useAsync(() => (itemId ? inventoryApi.item(itemId) : Promise.resolve(null)), [itemId])
   const places = usePlaces()
+  const lineId = unit.data?.invoice_line_id
+  const bought = useLineInvoices(lineId ? [lineId] : [])
 
   if (!unit.data) {
     const missing = unit.error instanceof ApiError && unit.error.status === 404
@@ -76,6 +80,14 @@ export function UnitPage() {
           <dt className="text-muted-foreground">Received</dt>
           <dd>{dayText(shown.received_at)}</dd>
         </div>
+        {shown.invoice_line_id && (
+          <div>
+            <dt className="text-muted-foreground">Bought on</dt>
+            <dd>
+              <BoughtOn lineId={shown.invoice_line_id} invoices={bought} />
+            </dd>
+          </div>
+        )}
         <div>
           <dt className="text-muted-foreground">Place</dt>
           <dd>

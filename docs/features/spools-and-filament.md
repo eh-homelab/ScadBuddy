@@ -6,12 +6,13 @@ The **Filament** section is ScadBuddy's own filament inventory. It covers:
 
 - spools and spool types, with tags, presets and K values;
 - catalogs (brands, materials, colours and more);
-- suppliers, price sheets, invoices and a shopping list;
+- suppliers, price sheets, invoices and a shopping list: since #9006 (K3) one purchasing model
+  serves every kind of good, described in [inventory.md](inventory.md#purchasing);
 - locations with humidity and temperature sensors;
 - RFID tags, NTAG labels, and printed QR labels for spools, places, printers, AMS units and slots;
 - a printer's K-profiles (pressure advance) over ScadBuddy's own LAN link: list, set, batch set,
   delete, and ScadBuddy's notes on them;
-- a printer's AMS slots over ScadBuddy's own LAN link: configure a slot by hand, refresh and reset,
+- a printer's AMS slots over ScadBuddy's own LAN link, on the Printers page: set a slot from a spool, a preset or by hand, refresh and reset,
   load and unload; and ScadBuddy's own saved slicer preset per slot and label per AMS unit;
 - a ledger of spool events, with history, metrics and a forecast;
 - key-value properties on spools and spool types (#7026);
@@ -97,15 +98,18 @@ Tray changes and print ends are recorded when a printer report is written
 A type's cost per kg can be worked out on its page (#7152, plan
 [`2026-11-23-catalog-cost-stats.md`](../superpowers/plans/2026-11-23-catalog-cost-stats.md)).
 The cost calculator sends a purchase's price, tax, shipping, spool count and net weight to
-`GET /filament/cost-per-kg`, which forwards to Go's `/inventory/cost-per-unit` with `uom=g` (`tools/go/core/internal/inventory/store/purchasing_metrics.go` `CostPerUnit`). The server does the
-sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
+`GET /filament/cost-per-kg`, which forwards to Go's `/inventory/cost-per-unit` with `uom=g`
+(`tools/go/core/internal/inventory/store/purchasing_metrics.go` `CostPerUnit`; #9006 K3;
+[inventory.md](inventory.md#purchasing-metrics-and-the-cost-per-unit)). The server
+does the sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
 the result in the type's cost field, and Save writes it. The Metrics tab's "By material
 number" section reads `GET /filament/metrics/material-numbers`
 (`MetricsStore.material_numbers`). A material number is a type's code, case folded, which
 Bambuddy calls `material_number`; archived types of the same code count under it. Each row
 gives the types, the spools in stock, their grams and value at cost, and the grams the
-range's prints used, counted as the Consumption chart counts them. The agent reads both
-with `filament_cost_per_kg` and `filament_material_number_stats`.
+range's prints used, counted as the Consumption chart counts them. The agent reads them
+with `cost_per_unit` (`filament_cost_per_kg` is its alias for one release, #9011) and
+`filament_material_number_stats`.
 
 Filament presets are ScadBuddy's own (#7176, plan
 [2026-11-23](../superpowers/plans/2026-11-23-scadbuddy-filament-presets.md)): the table
@@ -247,19 +251,81 @@ own (`backend/scadbuddy/printers/command_data.py`), under the keys Bambuddy's K-
 uses; nothing about them is sent to the printer or to Bambuddy.
 
 A printer's AMS slots (#7153, moved off Bambuddy by #7276, same plan, Task 8) are read from
-the printer's latest LAN report, and shown on its card in Settings → Printers ("AMS slots",
-closed until opened). Each command (configure, reset, refresh, load, unload) is MQTT over the
+the printer's latest LAN report, and shown on the Printers page (`/printers`,
+`frontend/src/pages/PrintersPage.tsx`, #8948): one card per printer
+(`frontend/src/components/printers/PrinterCard.tsx`), with its nozzles and a swatch per slot.
+Settings → Printers keeps the K-profiles and links to the printer's card. A printer with no LAN
+link shows no slots, only a line that says why and a link to Settings → Printers: its slots
+come only from a LAN report, and ScadBuddy reads no new data from Bambuddy. This is a ruled
+change from the spec (`docs/superpowers/specs/2026-11-30-printers-page-slots-design.md`), which
+showed such slots read-only.
+
+The card also shows what the report says of the filament path and the printer's environment
+(#9252), from the same `GET /printers/{id}/ams` (`AmsUnitView`, `NozzleView` and `AmsView` in
+`backend/scadbuddy/printers/ams_slots.py`; parsed by `backend/scadbuddy/printers/status.py`
+`printer_sensors` and `ams_units`). Each AMS unit's heading has its humidity (percent, the
+report's `humidity_raw`) and temperature. A drying unit is outlined, with a badge of the minutes
+left and a note of its drying job (filament, temperature, hours), since it refuses slot settings.
+Under the units, "Sensors" folds each nozzle (its temperature and target, the slot it is loaded
+from, the last and the next one), the bed and the chamber, the Filament Track Switch, the
+AMS-wide `tray_now` and `tray_tar`, the fans and the lights
+(`frontend/src/components/printers/PrinterSensors.tsx`). A packed temperature is
+`target << 16 | current` (`status.py` `split_temp`, measured on a recorded printing H2C report).
+A report that changes only the bed or chamber heater, the fans, the lights, the air duct, the
+track switch, `hw_switch_state`, or a nozzle's temperature, `spre`, `star` or `stat` is not written
+(`backend/scadbuddy/printers/reports.py` `read_view`), so those readings are at most
+`REFRESH_EVERY` old. The AMS units' readings, `tray_now`, `tray_tar` and each nozzle's `snow`
+are written as they change.
+The meanings of the report's `humidity` level, `dry_sf_reason`, each nozzle's `stat`, the switch's
+`in`, `out` and `stat`, `hw_switch_state`, the fan speeds and the air duct mode are not verified,
+so the card shows them as codes under their report names.
+
+A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). It sets the
+slot from a spool (the server takes the spool's material, colour, temperatures and preset) or
+from a preset that fits the printer's model and the slot's nozzle. Advanced, closed at first,
+holds the values the configure sends (`ConfigureForm`, #9250). They start from the chosen spool
+and its chosen or suggested preset, else the chosen preset, else the slot, and each can be
+changed; with a spool the configure sends the spool and these values, which replace its own.
+"Find a preset" searches every preset that fits the printer and nozzle, and a found row fills
+the preset id, name, material and temperatures. For a ScadBuddy preset (`sb-<id>`) with more
+than one version, "Preset version" fills the nozzle temperatures that version had
+(`nozzle_temperature_range_low/high`, read from `GET /filament/presets/{id}/diff`); the slot
+takes no version, only the values. A configure the printer confirmed, with no warning, closes
+the dialog and says what it set in a toast (#9249); one with a warning keeps the dialog open
+with its message. A named spool's own preset for the model and nozzle comes first,
+marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
+`GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
+fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
+preset. A slot whose spool has an override tag is not `rfid`: ScadBuddy sets that slot from the
+spool's own preset (see the override tag below), so it can show the warning. When the person picks a preset other than the suggested one, "Remember for this
+spool" (on each time) stores it as the spool's own preset for that model and nozzle after the configure answers
+(`frontend/src/components/printers/presetMemory.ts`). The slot's commands are in
+`frontend/src/components/printers/SlotActions.tsx`.
+
+The dialog's presets come from
+`GET /printers/{id}/trays/{ams}/{tray}/preset-choices` (`backend/scadbuddy/api/printer_slots.py`
+`get_printer_slot_preset_choices`, `backend/scadbuddy/printers/ams_slots.py` `preset_choices`;
+the assistant's tool `printer_slot_preset_choices`). It is a Python route because it reads the
+slicer profile tree, which the Python slicing code holds. The slot routes take the printer model
+from the printer's row (`ams_slots.py` `preset_model`), so no slot write assumes the H2C.
+
+Each command (configure, reset, refresh, load, unload) is MQTT over the
 same LAN link (`backend/scadbuddy/api/printer_slots.py`), sent under an `Idempotency-Key` as
 above. Before it sends, ScadBuddy's own guard (`backend/scadbuddy/printers/ams_slots.py`
 `guard`) reads that report and refuses with a 409 and a `code`: `printer_offline` (no fresh
 report), `printer_busy` (a print is active), `ams_busy`, `no_slot`; load also refuses an empty
-slot (`tray_empty`) or the one already feeding (`already_loaded`), and refresh refuses while
-filament is loaded (`filament_loaded`). Configure takes any SB spool (its values and its type's
+slot (`tray_empty`) or the one already feeding (`already_loaded`), refresh refuses while
+filament is loaded (`filament_loaded`), and configure and reset refuse a unit that dries
+(`unit_drying`: its report's `dry_time` is above 0, and a drying unit fails the setting with
+no reason, #9245). The slot dialog locks the setting and the reset of a drying unit's slots
+with the same text, from the view's `dry_minutes_left` (`frontend/src/components/printers/slotLock.ts`
+`dryingReason`, #9278). Configure takes any SB spool (its values and its type's
 preset and K value for the slot's nozzle) or the values by hand. A slot's saved preset is
 ScadBuddy's own (`printers/command_data.py`), and an AMS unit's label is the name of
 ScadBuddy's place of the unit; neither is sent to the printer or to Bambuddy. A reset clears
 the saved preset only when the printer confirms it in the route's own answer (P43); otherwise
-the page says the preset was kept. The page asks before every printer write.
+the dialog says the preset was kept. "Set slot" is the configure's confirm; Load, Unload, Read
+the tag again, Reset and Clear saved preset each ask once in place.
 
 An override tag's slot is configured the same way: the RFID reconcile
 (`backend/scadbuddy/filament/rfid_slots.py`) runs the configure's commands over the LAN link
@@ -357,7 +423,9 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   when that route is missing (G3), so the worker-side block works only once
   `SCADBUDDY_CORE_AREAS` names `unknown-trays`.
 - **The owner is asked** in four places: the "Needs you" list (a source with the agent requests,
-  the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
+  the flow grants and the pairings, read again on each `needs_you.changed` of the unknown trays,
+  which database triggers publish for the writes that change the list,
+  `frontend/src/lib/followedRead.ts`), Filament → Locations, the page of a place,
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 - **The dialog's weight** (#8760) is "Weight on the scale (g)": the whole spool as it goes into
@@ -403,10 +471,10 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   **Read the tag again** (#8758, `ReadTagAgain.tsx`). For a tray whose tag the AMS has not read
   (the list's `tag_read` is false: no `tag_uid` and no `tray_uuid`, or a tag with no material
   yet, #8818), the dialog offers the AMS slot
-  refresh that Settings, AMS slots sends (`POST /printers/{id}/trays/{ams}/{tray}/refresh`), with
+  refresh that the Printers page's slot dialog sends (`POST /printers/{id}/trays/{ams}/{tray}/refresh`), with
   its rules: only over ScadBuddy's LAN link and for a slot with an RFID reader, off while the
   printer is out of touch, prints or the AMS is busy, and off while an extruder is loaded. It
-  asks first, as Settings does. The AMS then reads the tag. When it reads a Bambu tag, capture
+  asks first, as the slot dialog does. The AMS then reads the tag. When it reads a Bambu tag, capture
   names the spool on the next report, and the tray leaves the list.
 
   A pick from "Suggested" and a spool from the other ways replace each other. A caller that can
@@ -484,7 +552,10 @@ outcome is always known: a hung save makes a forget wait until that save ends.
   changes made meanwhile are saved once.
 - A forget in Settings (`forgetSpoolPickerChoice`) runs its delete after the read and saves asked
   for before it. When the delete succeeds, each field not changed since the forget goes back to
-  its default, and a change made after the forget stays and is saved after the delete. A failed
+  its default, and a change made after the forget stays and is saved after the delete. A style or way
+  change made while a forget is pending is kept after the delete and saved with remember on,
+  even if remember was off when it was made, unless remember itself was switched off while
+  the forget was pending: then remember stays off and the off row is saved. A failed
   delete changes nothing, and Settings shows the error. A forget made before any read also
   counts as the read: the pickers that open later start on the defaults, and read nothing.
 - A failed write keeps the choice on this screen. The pickers show no message for a failure.
@@ -507,6 +578,8 @@ Settings, Remembered choices, lists the row as "Spool picker" for "Every spool p
 value such as "Tiles, scan" or "Not remembered" (`pages/settings/RememberedChoicesPanel.tsx`).
 Its own forget and "Forget all" delete the row. The pickers open in this tab then go back to
 List, with no way, and do not write the old row back. With no row, the switch is on again.
+A forget goes in the pickers' save queue, so "Forget all" stays busy behind a picker save that
+has not ended, and settles when that save ends.
 
 ### The other spool choosers (#8756)
 
@@ -532,8 +605,7 @@ keeps its own rules.
   the dialog. "Clear spool" removes it.
 
 `ScanField.tsx` (a task's spool field) already opens "Pick by hand" when a scan names no spool
-(#8787). The "From a spool" select in Settings, AMS slots is not changed here: the Printers page
-replaces that control (#8948).
+(#8787). The Printers page's slot dialog sets a slot from a spool with `IdentifySpool` (#8948).
 
 ### Weighing breakdown (#7682)
 
@@ -938,10 +1010,11 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   - `frontend/src/components/filament/`;
   - Settings → Printing → Filament (`frontend/src/pages/settings/sections/filament.tsx:911`);
   - the print dialog's picker (`frontend/src/components/FilamentPicker.tsx:477`) and its tray question (`frontend/src/components/print/TrayQuestion.tsx`);
-  - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`).
+  - a printer's K-profiles on its card in Settings → Printers (`frontend/src/components/settings/PrinterKProfiles.tsx:83`);
+  - a printer's AMS slots on the Printers page (`frontend/src/pages/PrintersPage.tsx`, `frontend/src/components/printers/`).
 - Core: `backend/scadbuddy/filament/`:
   - the SB spools a print reads: `inventory.py` (`read_sb_spools` at `:957`, `reconcile_trays` at `:453`);
-  - `capture.py`, `ledger.py`, `catalog.py`, `types.py`, `locations.py`, `sensors.py`, `invoices.py`, `labels.py`;
+  - `capture.py`, `ledger.py`, `catalog.py`, `types.py`, `locations.py`, `sensors.py`, `labels.py`; the purchasing forwarders' filament projection, `purchasing_projection.py` (Go owns purchasing since #9006 K3);
   - a LAN print's grams and metres: `print_uses.py`, `prints.py`, read from the sliced plate by `backend/scadbuddy/slicing/slice_info.py` `plate_uses`;
   - the history and its metrics: `metrics.py` (`implied_density`), `metrics_store.py`; the drift's likely cause: `frontend/src/components/filament/driftCause.ts`;
   - `backend/scadbuddy/codes/` (code parsing and resolving);
@@ -958,18 +1031,20 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - Workflows:
   - `backend/scadbuddy/workflows/spool_refresh.py:104`;
   - `filament_sync.py:68`, `filament_pull.py:43`, `sensor_notify.py:58`.
-- Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts`, `traySpools.ts`, `printerSlots.ts`,
+- Agent tools: `agent/src/tools/filament.ts`, `filamentPurchasing.ts` (the colour table, and the purchasing aliases of `purchasing.ts`), `traySpools.ts`, `printerSlots.ts`,
   `printerKProfiles.ts`, `printerCommand.ts` (a printer command's 202, followed or read with `printer_command_get`).
 
 ## Data
 
 - Tables: `filament_*` (`backend/scadbuddy/migrations/20261114T1300Z_filament_catalogs.sql`,
   `20261114T1301Z…` and later). These cover the catalogs, spool types, spools,
-  `filament_spool_events`, tags and bindings, locations and sensors, suppliers and
-  invoices, the Bambuddy sync state and links, `filament_profile_fetches`, and the
+  `filament_spool_events`, tags and bindings, locations and sensors, the Bambuddy sync
+  state and links, `filament_profile_fetches`, and the
   presets `filament_presets` and `filament_preset_versions`
   (`20261123T0711Z_filament_presets.sql`; blobs held by `filament_preset`). The price
-  book is `filaments`.
+  book is `filaments`. The suppliers, invoices, invoice lines and shopping list have generic
+  names since #9006 K3 (`suppliers`, `invoices`, `invoice_lines`, `shopping_items`; see
+  [data.md](../architecture/data.md)).
 - `filament_unknown_trays` (#7143, `20261126T1936Z_filament_unknown_trays.sql`): one row for each
   `(printer_id, ams_id, tray_id)` while the tray is loaded and no spool holds it. It has the
   reported tag keys, material, colour and remain percent, `first_seen_at` and `seen_at`. The row
@@ -1187,7 +1262,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   and Go share `backend/tests/fixtures/unknown-tray-vectors.json` (colour distance and labels)
   and `unknown-trays-block.json` (the block's JSON).
 - Frontend: `frontend/src/components/settings/PrinterKProfiles.test.tsx` (mocks `frontend/src/mocks/features/printerKProfiles.ts`),
-  `frontend/src/components/settings/PrinterAmsSlots.test.tsx` (mocks `frontend/src/mocks/features/printerAmsSlots.ts`),
+  the Printers page's `frontend/src/pages/PrintersPage.test.tsx`,
+  `frontend/src/components/printers/SlotDialog.test.tsx`, `usePrinterAms.test.tsx` and
+  `presetMemory.test.ts` (mocks `frontend/src/mocks/features/printerAmsSlots.ts`), and the e2e
+  `frontend/e2e/printers-page.spec.ts`,
   and the AMS unit place's rename in `frontend/src/pages/filament/LocationsTab.test.tsx`;
   the #7151 operations in `components/filament/BulkBar.test.tsx`, `pages/filament/LocationPage.test.tsx`,
   `pages/filament/SpoolsTab.search.test.tsx` and `pages/filament/TagsTab.test.tsx`.

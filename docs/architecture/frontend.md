@@ -26,8 +26,7 @@ the router (`:28-34`), and loads tracing after the first paint (`:50-56`).
 
 Every route sits under `AppShell` (`src/App.tsx:84`); every page but the catalogue and
 Activity (both imported eagerly, `src/App.tsx:6-7`) is a lazily loaded chunk
-(`src/App.tsx:17-58`). The sidebar lists Models, Prints, Library, Filament, Inventory,
-Orders, Storefront, Workflows, Activity and Settings (`src/components/AppShell.tsx:108-119`).
+(`src/App.tsx:17-58`). The sidebar lists the pages in `src/components/AppShell.tsx` `NAV`.
 
 | Path | Page | Feature doc |
 |---|---|---|
@@ -36,6 +35,7 @@ Orders, Storefront, Workflows, Activity and Settings (`src/components/AppShell.t
 | `/m/:slug` | `CustomizePage` | [customizer](../features/customizer-and-parameters.md) |
 | `/m/:slug/history`, `/m/:slug/versions` | `HistoryPage`, `VersionsPage` | [versions and history](../features/versions-and-history.md) |
 | `/m/:slug/prints`, `/prints`, `/prints/:archiveId`, `/prints/queue/:itemId` | `TemplatePrintsPage`, `PrintsPage`, `PrintDetailPage`, `QueueItemPage` | [print history](../features/print-history-and-watcher.md) |
+| `/printers` | `PrintersPage`: each printer's card with its nozzles and AMS slots; `#printer-<id>` scrolls to one card (#8948) | [spools and filament](../features/spools-and-filament.md) |
 | `/edit/:outputId` | `EditPage` | [Arrange](../features/arrange-and-plates.md) |
 | `/library/*` | `LibraryPage` | [print library](../features/print-library.md) |
 | `/orders`, `/orders/profit`, `/orders/:id`, `/customers`, `/customers/:id` | orders, profit, customers; `/orders/parts` redirects to `/inventory?kind=hardware` (#7067, #6949) | [orders](../features/orders-and-quotes.md) |
@@ -77,7 +77,8 @@ drawn in [data.md](data.md#generated-api-files).
 | Backend events | WebSocket `/api/v1/ws` | `src/lib/realtime.ts:8-15` |
 | Assistant chat | WebSocket `/api/v1/ai/chat` | `src/agent/chat/socketTransport.ts:37`, `:66` |
 | Browser bridge | WebSocket `/api/v1/ai/bridge` | `src/agent/link.ts:32`, mounted by `src/components/AgentLink.tsx:36` |
-| Pending approvals | SSE `/api/v1/ai/pending-input/changes`, plus a 15 s poll | `src/lib/pendingChanges.ts:9`, `src/agent/attention.ts:24-26` |
+| Pending approvals | SSE `/api/v1/ai/pending-input/changes`, plus a 15 s poll while the tab is shown | `src/lib/pendingChanges.ts`, `src/agent/attention.ts` `useAttention` |
+| "Needs you" sources | the backend events' topics `needs-you:<list>` (database triggers' `needs_you.changed`), `print-runs` and `flows`, and a 5 min read while the tab is shown | `src/lib/followedRead.ts` `useFollowedRead` |
 | Source editor LSP | WebSocket `/api/v1/models/{slug}/lsp` | `src/lib/languageClient.ts:34-36` |
 
 The ingress sends `/api/v1/ai/*` to the agent sidecar and the rest to the API; the dev

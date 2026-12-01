@@ -3644,6 +3644,7 @@ describe('PrintPicker · Remembered choices', () => {
       part_settings: null,
       // #2998 — no slicer settings set: none remembered.
       process_overrides: null,
+      filament_settings: null,
     })
   })
 

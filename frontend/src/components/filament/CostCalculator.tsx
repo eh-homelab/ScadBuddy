@@ -5,7 +5,7 @@ import { cmpDecimals, parseDecimal } from '../../lib/decimal'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { useMoney } from './purchasing/useMoney'
+import { useMoney } from '../inventory/purchasing/useMoney'
 
 /** `purchasing_models.Money`: at most four places. */
 const MONEY = /^\d{1,8}(?:\.\d{1,4})?$/

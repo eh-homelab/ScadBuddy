@@ -169,8 +169,8 @@ def with_pin_fixes[Fixable: (Diagnostic, LspDiagnostic)](
 ) -> list[Fixable]:
     """``items``, each one ``target_of`` names a missing file for with its pin fix
     (#8638). Reads model.json files, so it runs off the loop, and only when some item
-    names a file. A model.json that cannot be read gives no fixes, not a failure: the
-    diagnostics are the answer, the fix is extra."""
+    names a file. A model.json that cannot be read, or a fix that fails, gives no fix,
+    not a failure: the diagnostics are the answer, the fix is extra."""
     targets = [target_of(item) for item in items]
     if not any(targets):
         return items
@@ -179,7 +179,19 @@ def with_pin_fixes[Fixable: (Diagnostic, LspDiagnostic)](
     except (LibraryDeclarationError, OSError, ValueError):
         logger.warning("no pin fixes: the model's libraries could not be read", exc_info=True)
         return items
-    return [
-        item.model_copy(update={"fix": fixer.fix(target)}) if target else item
-        for item, target in zip(items, targets, strict=True)
-    ]
+    fixed: list[Fixable] = []
+    for at, (item, target) in enumerate(zip(items, targets, strict=True)):
+        if not target:
+            fixed.append(item)
+            continue
+        # A fix reads the pin index from Postgres and walks the checkouts on the
+        # volume. Any failure there stops the fixes. The items from here keep no fix,
+        # so a failed read does not run again for each item.
+        try:
+            fix = fixer.fix(target)
+        except Exception:
+            logger.warning("no pin fixes: a pin fix failed", exc_info=True)
+            fixed.extend(items[at:])
+            return fixed
+        fixed.append(item.model_copy(update={"fix": fix}))
+    return fixed

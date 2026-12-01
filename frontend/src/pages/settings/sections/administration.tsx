@@ -128,6 +128,32 @@ export function Component() {
           onCheckedChange={(checked) => setField('fleet_capture_logins', checked ? 'true' : 'false')}
         />
       </FieldRow>
+      <FieldRow
+        id="setting-fleet_forget_any_machine"
+        {...docOf(form.settings, 'fleet_forget_any_machine')}
+        error={errors.fleet_forget_any_machine}
+      >
+        <SwitchField
+          id="setting-fleet_forget_any_machine"
+          label="Anyone may forget any fleet machine"
+          userOnly={false}
+          checked={value('fleet_forget_any_machine') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_forget_any_machine', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
+      <FieldRow
+        id="setting-fleet_rescan_any_machine"
+        {...docOf(form.settings, 'fleet_rescan_any_machine')}
+        error={errors.fleet_rescan_any_machine}
+      >
+        <SwitchField
+          id="setting-fleet_rescan_any_machine"
+          label="Anyone may rescan any fleet machine's logins"
+          userOnly={false}
+          checked={value('fleet_rescan_any_machine') === 'true'}
+          onCheckedChange={(checked) => setField('fleet_rescan_any_machine', checked ? 'true' : 'false')}
+        />
+      </FieldRow>
       <RuntimeRows form={form} section="administration" />
       {temporalUi && (
         // Not ScadBuddy's page: a new tab, which also escapes Bambuddy's sandbox.
