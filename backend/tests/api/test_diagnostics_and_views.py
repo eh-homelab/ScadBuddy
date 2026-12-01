@@ -196,7 +196,6 @@ def test_a_pin_fix_that_fails_keeps_earlier_fixes_and_stops_the_rest() -> None:
     )
 
     assert out[0].fix == made
-    assert out[1:] == [second, plain, third]
     assert all(a is b for a, b in zip(out[1:], [second, plain, third], strict=True))
     assert asked == ["BOSL2/std.scad", "NopSCADlib/lib.scad"]
 
