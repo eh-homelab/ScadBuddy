@@ -185,6 +185,98 @@ def test_a_new_or_archived_spool_publishes_while_an_unknown_tray_waits(pg_pool: 
     assert _published(pg_pool, before) == ["unknown_trays"]
 
 
+def test_a_spool_move_publishes_while_an_unknown_tray_waits(pg_pool: PgPool) -> None:
+    box = _place(pg_pool, "Box S", "Dry box", 2)
+    spool = _spool(pg_pool)
+    # With no unknown tray, a move changes no list.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET location_id = %s WHERE id = %s", (box, spool))
+    assert _published(pg_pool, before) == []
+    pid = _printer(pg_pool)
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(), T0)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET location_id = NULL WHERE id = %s", (spool,))
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    # A write that keeps the place publishes nothing.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET location_id = NULL WHERE id = %s", (spool,))
+    assert _published(pg_pool, before) == []
+
+
+def test_a_tray_place_made_for_an_unknown_tray_publishes(pg_pool: PgPool) -> None:
+    pid = _printer(pg_pool)
+    places = LocationStore(pg_pool)
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(1), T0)
+    before = _newest(pg_pool)
+    places.ensure_ams(pid, 0, 1, label="AMS-A slot 1")
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    # The place of a tray that is not unknown publishes nothing.
+    before = _newest(pg_pool)
+    places.ensure_ams(pid, 0, 2, label="AMS-A slot 2")
+    assert _published(pg_pool, before) == []
+
+
+def test_a_candidates_place_rename_publishes_while_an_unknown_tray_waits(
+    pg_pool: PgPool,
+) -> None:
+    box = _place(pg_pool, "Box T", "Dry box", 2)
+    spool = _spool(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET location_id = %s WHERE id = %s", (box, spool))
+    # With no unknown tray, the rename changes no list.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_locations SET name = 'Box T2' WHERE id = %s", (box,))
+    assert _published(pg_pool, before) == []
+    pid = _printer(pg_pool)
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(), T0)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_locations SET name = 'Box T3' WHERE id = %s", (box,))
+    assert _published(pg_pool, before) == ["unknown_trays"]
+
+
+def test_a_printer_rename_publishes_while_a_fresh_tag_made_spool_names_it(
+    pg_pool: PgPool,
+) -> None:
+    fresh_printer = _printer(pg_pool)
+    stale_printer = _printer(pg_pool, serial="01P00A000000002", name="X1C")
+    fresh, stale = _spool(pg_pool), _spool(pg_pool)
+    with pg_pool.connection() as conn:
+        ledger.record(
+            conn,
+            fresh,
+            "created",
+            actor="capture",
+            printer=fresh_printer,
+            data={"by": "rfid_capture"},
+        )
+        ledger.record(
+            conn,
+            stale,
+            "created",
+            actor="capture",
+            printer=stale_printer,
+            at=datetime.now(UTC) - timedelta(hours=25),
+            data={"by": "rfid_capture"},
+        )
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE printers SET name = 'H2C two' WHERE id = %s", (fresh_printer,))
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    # A spool made from a tag before the window names no printer in the list.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE printers SET name = 'X1C two' WHERE id = %s", (stale_printer,))
+    assert _published(pg_pool, before) == []
+
+
 def _asked_in(pool: PgPool, name: str) -> tuple[uuid.UUID, uuid.UUID]:
     """A dry box and a spool asked about its return there."""
     box = _place(pool, name, "Dry box", 1)
