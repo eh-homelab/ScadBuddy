@@ -561,9 +561,9 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
             <CollapsibleContent>
               {advancedOpen && (
                 <ConfigureForm
-                  // Another spool, or another way, fills the form again. New values from the same
-                  // source (a slot read, the spool's suggestion) go through the form.
-                  key={start.spoolId ?? (start.from ? 'preset' : 'slot')}
+                  // Another spool, another way or the user's own pick of a row fills the form again.
+                  // New values from the same source (a slot read, the spool's suggestion) go through the form.
+                  key={JSON.stringify([start.spoolId ?? (start.from ? 'preset' : 'slot'), way === 'spool' ? spoolRow : presetRow])}
                   start={start}
                   choices={everyPreset.choices && !listReason(everyPreset.choices) ? rowsOf(everyPreset.choices).map((row) => ({ ...row, suggested: false })) : null}
                   choicesError={everyPreset.error}
@@ -855,7 +855,7 @@ function ConfigureForm({
   )
     .filter(([, before, after]) => before.trim() !== after.trim())
     .map(([label]) => label)
-  const edited = changes.length > 0 || picked !== null || version !== ''
+  const edited = changes.length > 0 || picked !== null || version !== '' || nozzle !== '' || presetSource !== 'cloud'
   const drifted = JSON.stringify(start) !== JSON.stringify(base)
   // New values with nothing changed fill the form. After a change, the form keeps the changes and says so.
   if (drifted && !edited) take(start)
