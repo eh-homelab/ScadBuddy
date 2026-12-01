@@ -161,6 +161,29 @@ def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
     return value
 
 
+#: A quoted key and its value, as a body that does not parse as JSON may still hold them.
+_QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*"|[^,}\]\s]*)')
+#: A form or query pair: ``name=value``.
+_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]*)')
+
+
+def masked_text(text: str) -> str:
+    """A body that is not JSON, with the value of every secret-named pair masked: a quoted
+    ``"name": value`` (JSON that does not parse) and a form ``name=value``."""
+
+    def quoted(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[1]):
+            return match[0]
+        return f'"{match[1]}"{match[2]}"{MASK}"'
+
+    def form(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
+            return match[0]
+        return f"{match[1]}{match[2]}={MASK}"
+
+    return _FORM_PAIR.sub(form, _QUOTED_PAIR.sub(quoted, text))
+
+
 class DeliveryAnswer(BaseModel):
     """What the route answered, and what it learned of the delivery on the way."""
 

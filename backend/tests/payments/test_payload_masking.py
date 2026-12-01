@@ -11,6 +11,7 @@ from scadbuddy.payments.deliveries import (
     TOO_DEEP,
     masked_headers,
     masked_json,
+    masked_text,
 )
 
 
@@ -72,3 +73,15 @@ def test_json_to_the_depth_bound_is_masked_and_deeper_json_is_replaced() -> None
         "id": "a",
         "nested": nested(JSON_DEPTH_MAX - 1, [TOO_DEEP]),
     }
+
+
+def test_a_body_that_is_not_json_has_its_secret_pairs_masked() -> None:
+    """#9223: a body shown as text (JSON that does not parse, or a form) never shows the
+    value of a secret-named pair; the other pairs stay as they came."""
+    broken = '{"id": "a", "client_secret": "cs_1", "api_key": 42, "note": "token=t1",'
+    assert masked_text(broken) == (
+        f'{{"id": "a", "client_secret": "{MASK}", "api_key": "{MASK}", "note": "token={MASK}",'
+    )
+    form = "amount=5&access_token=t2&id=b;signature=s3"
+    assert masked_text(form) == f"amount=5&access_token={MASK}&id=b;signature={MASK}"
+    assert masked_text("plain text, no pairs") == "plain text, no pairs"
