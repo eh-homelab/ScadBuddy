@@ -13,6 +13,8 @@ expect false backend/scadbuddy/migrationsx/a.sql
 expect true  backend/scadbuddy/crud/shared/crud_requests_insert.sql
 expect true  backend/scadbuddy/entities/shared/ensure_entity.sql
 expect false backend/scadbuddy/crud/idempotency.py
+expect true  backend/scadbuddy/filament/shopping.py
+expect false backend/scadbuddy/filament/shopping.pyx
 expect true  docs/inventory-model/kinds.yaml
 expect true  backend/tests/fixtures/blob-upload-vectors.json
 expect true  backend/tests/fixtures/pack-dir-vectors.json

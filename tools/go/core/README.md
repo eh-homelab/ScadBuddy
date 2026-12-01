@@ -845,7 +845,11 @@ invoice holds; 1 to `routes/invoices.go` `LineInvoicesMax` ids, else 422) and
 `/entities/{kind:ref}/invoice-lines`. The shopping list's writes are `…ShoppingAdd` (a row
 of an item, an offer or free text; an item fills the text the body leaves out),
 `…ShoppingUpdate`, `…ShoppingRemove` and `…ShoppingClear` (with `kind_id`, only the free text
-rows and that kind's), over `store/shopping.go`, and its read is `GET /shopping-list`
+rows and that kind's), over `store/shopping.go`. With `spool_types_only` in the body (the
+`/filament/shopping-list` forwarder's), each of these writes keeps to the free text rows and the
+rows of an item with a spool type: an add of another item is 422 `bad_shopping_ref`, a change
+or a removal of its row 404 `shopping_item_not_found`, and a clear leaves its rows. The read
+is `GET /shopping-list`
 (`?status=`). A use, a retire or a count (`flow.Flow` `Consume`, `Count`, `Retire`) that
 leaves an item with `shopping_auto_add` at or under its `low_stock` adds one pending row in
 the same transaction, under a transaction lock of the item, unless a pending row of the item
