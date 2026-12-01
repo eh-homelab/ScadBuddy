@@ -1402,6 +1402,36 @@ def test_the_link_reads_are_gos(client: TestClient, go: Go) -> None:
     assert go.temporal.starts == []
 
 
+def test_the_batch_line_invoice_read_forwards_every_id(client: TestClient, go: Go) -> None:
+    invoice = answer("Invoice")
+    line = invoice["lines"][0]["id"]
+    go.reads["/invoice-lines/invoices"] = (
+        200,
+        {"lines": [{"line_id": line, "invoice": invoice}, {"line_id": MISSING, "invoice": None}]},
+    )
+
+    read = client.get(f"{INVENTORY}/invoice-lines/invoices", params={"ids": [line, MISSING]})
+
+    assert read.status_code == 200, read.text
+    assert [
+        (one["line_id"], one["invoice"] and one["invoice"]["id"]) for one in read.json()["lines"]
+    ] == [
+        (line, invoice["id"]),
+        (MISSING, None),
+    ]
+    assert go.seen[-1].url.params.get_list("ids") == [line, MISSING]
+
+
+@pytest.mark.parametrize("ids", [[], [MISSING] * 201, ["nope"]])
+def test_the_batch_line_invoice_read_refuses_ids_out_of_shape(
+    client: TestClient, go: Go, ids: list[str]
+) -> None:
+    refused = client.get(f"{INVENTORY}/invoice-lines/invoices", params={"ids": ids})
+
+    assert refused.status_code == 422, refused.text
+    assert go.seen == []
+
+
 @pytest.mark.parametrize("prefix", [URL, INVENTORY])
 def test_an_amend_without_tax_or_shipping_sends_their_defaults(
     client: TestClient, go: Go, prefix: str

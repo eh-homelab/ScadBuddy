@@ -332,6 +332,14 @@ def test_the_nozzle_is_the_one_of_the_extruder_the_ams_rests_on(
     assert nozzle_of(status, ams_id, 0) == nozzle
 
 
+def test_override_bound_reads_nothing_for_no_spools() -> None:
+    def execute(*_args: object) -> None:
+        raise AssertionError("override_bound queried for an empty list")
+
+    conn = cast(Any, SimpleNamespace(execute=execute))
+    assert rfid_slots.override_bound(conn, []) == set()
+
+
 async def test_an_override_tag_resolves_through_trays(pg_pool: PgPool) -> None:
     w = World(pg_pool)
     row = w.printers.require(str(w.printer))

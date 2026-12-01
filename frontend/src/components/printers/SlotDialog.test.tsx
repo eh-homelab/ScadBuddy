@@ -620,3 +620,26 @@ it('fills the temperatures from an older version of a ScadBuddy preset', async (
   expect(within(form).getByRole('spinbutton', { name: 'Nozzle min (°C)' })).toHaveValue(200)
   expect(within(form).getByRole('link', { name: 'Compare the versions' })).toHaveAttribute('href', '/filament/presets/1')
 })
+
+it('drops the mismatch once the spool remembers the sent preset', async () => {
+  setMockSuggested(BASIC)
+  await withSlot(2, { spool_id: S3, spool_number: 3, spool_preset_id: 'GFA00', preset_mismatch: true })
+  const { user } = renderPage(<PrintersPage />)
+  const third = await swatch('AMS-A slot 3')
+  expect(within(third).getByRole('img', { name: 'Preset does not match the spool' })).toBeInTheDocument()
+  await user.click(third)
+  const dialog = await screen.findByRole('dialog', { name: `AMS-A slot 3 on ${H2C_NAME}` })
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  const releaseReads = holdReads()
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  await waitFor(() => expect(bodies('PUT', `/spools/${S3}/presets`)).toHaveLength(1))
+  expect(bodies('POST', '/trays/0/2/configure')).toEqual([{ spool_id: S3, preset_id: 'GFA01', preset_name: MATTE }])
+  // A confirmed set closes the dialog; its toast says what the spool now suggests.
+  await waitFor(() => expect(dialog).not.toBeInTheDocument())
+  expect(getToasts().map((one) => one.title)).toContainEqual(expect.stringMatching(/now suggests/))
+  expect(within(third).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
+  releaseReads()
+})

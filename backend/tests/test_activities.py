@@ -1129,6 +1129,31 @@ async def test_an_upload_whose_local_copy_vanished_is_not_called_absent_from_the
     assert meta.id in str(raised.value) and "not in the blob store" not in str(raised.value)
 
 
+async def test_a_worker_brings_in_the_upload_a_templates_default_names(
+    tmp_path: Path,
+) -> None:
+    """A `file` parameter's default can be an upload's id: a render at the defaults
+    (params ``{}``) still brings it onto the worker."""
+    default, chosen = "a" * 64, "b" * 64
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "model.scad").write_text(f'overlay = "{default}"; // file:svg\n')
+    asked: list[set[str]] = []
+
+    class _Remote:
+        async def ensure(self, _store: object, ids: set[str]) -> list[str]:
+            asked.append(set(ids))
+            return []
+
+    deps = dataclasses.replace(
+        worker_deps(tmp_path, demo_paths(tmp_path)),
+        remote_assets=_Remote(),  # type: ignore[arg-type]
+    )
+    assert await activities_module._ensure_assets(deps, {}, source) == set()
+    assert await activities_module._ensure_assets(deps, {"o": chosen}, source) == set()
+    assert asked == [{default}, {default, chosen}]
+
+
 class _BlipError(Exception):
     pass
 

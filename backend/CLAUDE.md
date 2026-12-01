@@ -1349,7 +1349,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   adds a fleet login through core's `POST /api/v1/fleet/logins`, which calls Go's own `agent=False`
   insert. fleetd captures a machine's login with core's `POST …/fleet-rotator/machines/{machine_id}/logins`
   (#9063) while the stored setting `fleet_capture_logins` is on, bound to that machine by a row of
-  `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`).
+  `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`). A person forgets a
+  machine with core's `DELETE /api/v1/fleet/machines/{machine_id}` (#8450); the stored setting
+  `fleet_forget_any_machine` (off by default) lets every person forget any machine.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
   (identity, never reused; its code is `L-<n>`; migration `20261122T0603Z_filament_location_numbers.sql`).
@@ -3487,10 +3489,15 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `payment_provider_answers` (`WebhookDeliveries.keep_answer`, AAD
   `payment_provider_answers:<id>:<provider>`, held `(payment_provider_answer, <id>)`, pruned
   with the deliveries), and its details go on the request (`payment_requests.provider_details`,
-  `store.add_request_details`) and its payment; the payment that pays a request starts from
-  them. `GET /payments/order-payments/{id}/payloads` (gated as the deliveries are) opens the
-  capture answers and the deliveries behind one payment (`for_payment`), headers and JSON keys
-  that name a credential or a signature masked (`SECRET_NAME`).
+  `store.add_request_details`) and the request's own provider payment (found by its provider,
+  request and reference, never by `payment_id`, which may name a payment by hand); the payment
+  that pays a request starts from them. `GET /payments/order-payments/{id}/payloads` (gated as
+  the deliveries are) opens the capture answers and the deliveries behind one payment
+  (`for_payment`), headers and JSON keys that name a credential or a signature masked
+  (`SECRET_NAME`); a body that is not JSON is shown as text with its secret-named `"name": value` and
+  `name=value` pairs masked (`masked_text`), a JSON subtree deeper than
+  `deliveries.py` `JSON_DEPTH_MAX` is replaced with `TOO_DEEP`, and a body too deep to parse
+  is not shown (`unavailable` `too_deep`).
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by

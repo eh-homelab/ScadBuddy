@@ -490,6 +490,10 @@ describe('OrderPage provider payment details (#8685)', () => {
     expect(row('Order')).toBe('5O190127TN364715T')
     expect(row('Invoice id')).toBe('ORD-2026-26-req-1')
     expect(within(details).queryByText('Refund')).not.toBeInTheDocument()
+    const receipt = within(details).getByRole('link', { name: "Open the provider's receipt" })
+    expect(receipt).toHaveAttribute('href', 'https://pay.stripe.com/receipts/payment/mock-receipt')
+    expect(receipt).toHaveAttribute('target', '_blank')
+    expect(receipt).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
   it('in Advanced mode opens the raw payloads, masked, in a dialog', async () => {

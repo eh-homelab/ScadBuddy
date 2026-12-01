@@ -5,7 +5,14 @@ from __future__ import annotations
 
 from pydantic import JsonValue
 
-from scadbuddy.payments.deliveries import MASK, masked_headers, masked_json
+from scadbuddy.payments.deliveries import (
+    JSON_DEPTH_MAX,
+    MASK,
+    TOO_DEEP,
+    masked_headers,
+    masked_json,
+    masked_text,
+)
 
 
 def test_signature_and_credential_headers_are_masked() -> None:
@@ -46,3 +53,37 @@ def test_secret_keys_are_masked_at_any_depth() -> None:
         "payer": {"email_address": "customer@example.com", "access_token": MASK},
         "items": [{"transmission_sig": MASK, "api_key": MASK, "amount": {"value": "7.00"}}],
     }
+
+
+def nested(levels: int, inner: JsonValue) -> JsonValue:
+    value: JsonValue = inner
+    for _ in range(levels - 1):
+        value = [value]
+    return value
+
+
+def test_json_to_the_depth_bound_is_masked_and_deeper_json_is_replaced() -> None:
+    """#9223: the walk stops at `JSON_DEPTH_MAX` levels, so a deep body never reaches the
+    recursion limit. A deeper subtree is replaced, and the secrets above it stay masked."""
+    deepest = nested(JSON_DEPTH_MAX, {"client_secret": "x"})
+    assert masked_json(deepest) == nested(JSON_DEPTH_MAX, {"client_secret": MASK})
+    deeper = {"api_key": "k", "id": "a", "nested": nested(JSON_DEPTH_MAX, {"client_secret": "x"})}
+    assert masked_json(deeper) == {
+        "api_key": MASK,
+        "id": "a",
+        "nested": nested(JSON_DEPTH_MAX - 1, [TOO_DEEP]),
+    }
+
+
+def test_a_body_that_is_not_json_has_its_secret_pairs_masked() -> None:
+    """#9223: a body shown as text (JSON that does not parse, or a form) never shows the
+    value of a secret-named pair; the other pairs stay as they came."""
+    broken = '{"id": "a", "client_secret": "cs_1", "api_key": 42, "note": "token=t1",'
+    assert masked_text(broken) == (
+        f'{{"id": "a", "client_secret": "{MASK}", "api_key": "{MASK}", "note": "token={MASK}",'
+    )
+    form = "amount=5&access_token=t2&id=b;signature=s3"
+    assert masked_text(form) == f"amount=5&access_token={MASK}&id=b;signature={MASK}"
+    assert masked_text("plain text, no pairs") == "plain text, no pairs"
+    cut = '{"id": "a", "client_secret": "ab cd ef'
+    assert masked_text(cut) == f'{{"id": "a", "client_secret": "{MASK}"'

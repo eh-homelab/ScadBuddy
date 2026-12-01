@@ -281,6 +281,64 @@ def test_a_tagged_slot_shows_no_mismatch(client: TestClient, catalogue: list[Pre
     )
 
 
+def test_an_override_tag_slot_shows_a_mismatch(
+    client: TestClient, catalogue: list[PresetChoice]
+) -> None:
+    # An override binding: ScadBuddy configures the slot from the spool's own preset
+    # (`rfid_slots.reconcile_slots`), so the tag does not set it.
+    key = {"tray_uuid": "A" * 32, "tag_uid": "B" * 16}
+    report = tagged(idle(), 0, tray_type="PLA", tray_info_idx="GFG00", **key)
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    filament(client).spools.bind_tag(
+        spool, tray_uuid="A" * 32, tag_uid="B" * 16, kind="bambu_mifare", override=True, actor="ann"
+    )
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    first = client.get(f"/api/v1/printers/{pid}/ams").json()["units"][0]["slots"][0]
+
+    assert (first["rfid"], first["spool_preset_id"], first["preset_mismatch"]) == (
+        False,
+        "GFA00",
+        True,
+    )
+
+
+def test_a_catalogue_error_leaves_the_spool_presets_out(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def broken(slicing: Slicing) -> Catalogue:
+        raise RuntimeError("the own presets could not be read")
+
+    monkeypatch.setattr(slot_routes, "_catalogue", broken)
+    report = tagged(idle(), 0, tray_color="112233FF", tray_type="PLA", tray_info_idx="GFG00")
+    pid = lan_printer(client, report)
+    spool = preset_spool(client, BASIC)
+    linked = client.put(f"{slot(pid, 0, 0)}/spool", json={"spool_id": str(spool)})
+    assert linked.status_code == 200, linked.text
+
+    with caplog.at_level("WARNING"):
+        answer = client.get(f"/api/v1/printers/{pid}/ams")
+
+    assert answer.status_code == 200, answer.text
+    first = answer.json()["units"][0]["slots"][0]
+    assert (first["spool_id"], first["material"]) == (str(spool), "PLA")
+    assert (first["spool_preset_id"], first["preset_mismatch"]) == (None, False)
+    assert "could not read the catalogue for the AMS view" in caplog.text
+    record = next(r for r in caplog.records if "catalogue for the AMS view" in r.getMessage())
+    assert record.exc_info is not None
+
+
+def test_a_printer_with_no_linked_spools_shows_no_spool_in_any_slot(client: TestClient) -> None:
+    pid = lan_printer(client, idle())
+    answer = client.get(f"/api/v1/printers/{pid}/ams")
+    assert answer.status_code == 200, answer.text
+    slots = [s for unit in answer.json()["units"] for s in unit["slots"]]
+    assert slots
+    assert all(s["rfid"] is False and s["spool_id"] is None for s in slots)
+
+
 def test_a_printer_with_no_report_is_offline_with_no_units(
     client: TestClient, scripted: Scripted
 ) -> None:
@@ -843,6 +901,52 @@ def test_a_slot_the_report_does_not_show_is_refused(client: TestClient, scripted
     response = client.post(f"{slot(pid, 3, 0)}/reset")
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "no_slot"
+
+
+def drying_ht(minutes: str) -> dict[str, Any]:
+    """``idle()`` with HT-A drying, as the H2C reported it on 2026-12-01 (#9245): the unit's
+    ``dry_time`` is the minutes left, sent as text."""
+    report = idle()
+    [unit] = [u for u in report["ams"]["ams"] if str(u["id"]) == "128"]
+    unit.update(
+        dry_time=minutes,
+        dry_setting={"dry_duration": 18, "dry_filament": "TPU", "dry_temperature": 75},
+        dry_sf_reason=[6],
+    )
+    return report
+
+
+@pytest.mark.parametrize("action", ["configure", "reset"])
+def test_a_drying_unit_refuses_a_slot_setting_and_sends_nothing(
+    client: TestClient, scripted: Scripted, action: str
+) -> None:
+    pid = lan_printer(client, drying_ht("137"))
+    response = client.post(
+        f"{slot(pid, 128, 0)}/{action}", json=BODY if action == "configure" else None
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "unit_drying"
+    assert response.json()["detail"] == (
+        "HT-A is drying (137 min left). Set the slot when drying ends, or stop the drying first."
+    )
+    assert scripted.published == []
+
+
+def test_a_drying_unit_leaves_the_printers_other_units_alone(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, drying_ht("137"))
+    response = client.post(f"{slot(pid)}/configure", json=BODY)
+    assert response.status_code == 200, response.text
+    assert names(scripted)[0] == "ams_filament_setting"
+    assert scripted.published[0]["ams_id"] == 0
+
+
+def test_a_unit_done_drying_takes_a_slot_setting(client: TestClient, scripted: Scripted) -> None:
+    pid = lan_printer(client, drying_ht("0"))
+    response = client.post(f"{slot(pid, 128, 0)}/configure", json=BODY)
+    assert response.status_code == 200, response.text
+    assert scripted.published[0]["ams_id"] == 128
 
 
 def test_slots_no_printer_has_are_422(client: TestClient, scripted: Scripted, pid: str) -> None:

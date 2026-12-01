@@ -39,6 +39,10 @@ func (closed) Closed(context.Context, string, string) (store.Closure, error) {
 	return store.Closure{State: store.Failed, Detail: "activity timed out"}, nil
 }
 
+func (closed) Find(context.Context, string) (store.Closure, bool, error) {
+	return store.Closure{}, false, nil
+}
+
 func get(t *testing.T, pool *pgxpool.Pool, path string) (int, map[string]any) {
 	t.Helper()
 	router := &crud.Router{Resolver: anyone{}, Next: http.NotFoundHandler()}
@@ -90,8 +94,11 @@ func TestAQueryOrAPathOutOfShapeIsA422WithItsLoc(t *testing.T) {
 		"/moves?limit=1001":                    "query.limit",
 		"/moves?order_item_id=" + nul:          "query.order_item_id",
 		"/operations/one":                      "query.id",
-		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/estimate":          "query.qty",
-		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/units?status=lost": "query.status",
+		"/invoice-lines/invoices":              "query.ids",
+		"/invoice-lines/invoices?ids=nope":     "query.ids.0",
+		"/invoice-lines/invoices?" + strings.Repeat("ids=0b7f6a4e-5d3c-4b2a-9e1f-123456789abc&", LineInvoicesMax+1): "query.ids",
+		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/estimate":                                                      "query.qty",
+		"/items/0b7f6a4e-5d3c-4b2a-9e1f-123456789abc/units?status=lost":                                             "query.status",
 	} {
 		status, body := get(t, pool, path)
 		if status != 422 {

@@ -44,7 +44,12 @@ is the request's `Idempotency-Key`. Go keeps it in `crud_requests` under the cal
 `inventory`, so an activity that runs twice writes once (R-K1-2). A route waits 15 s for the
 activity. If it is not done, the route answers 202 with `OperationAccepted`, and the
 frontend follows `GET /api/v1/inventory/operations/{id}` (R-K1-24; the agent tool is
-`inventory_operation_get`). A repeat with the same key is never an error. If Temporal
+`inventory_operation_get`). The 202's `id` is the scoped key, not the activity id. The
+activity writes its `inventory_operations` row only when a worker starts it. With no row,
+the read (`store.ReadOperation`) asks Temporal for the activity of that key under each
+activity type (`temporalx.Checker.Find`, #9259). An activity that is scheduled or started
+reads `running`, and a closed one reads its end, as a stale row does. A key that
+Temporal does not know reads 404 `operation_not_found`, as does any key with no row while Temporal is out of reach or not configured. A repeat with the same key is never an error. If Temporal
 cannot start the activity, the route answers 503 and nothing was written.
 
 An offer write is an activity too (#9006 K3): `inventory.OfferCreate`, `OfferUpdate`,
@@ -235,7 +240,8 @@ rows (ruling 3): a printer, or a unit that is a printer, gets a maintenance even
 an order item gets a material cost entry, a closed order's too, with an `order_events` row. A
 link change replaces the row it wrote in the same transaction. A stock or asset line's links
 are references only. `GET /inventory/entities/{ref}/invoice-lines` is an entity's "Bought on"
-list. A purchase recorded with an invoice line points at that line's cost entry and writes no
+list. The "Bought on" column of an item's lots, and a unit's page, read the invoice of each
+line in one request, `GET /inventory/invoice-lines/invoices?ids=…` (#9222). A purchase recorded with an invoice line points at that line's cost entry and writes no
 second one.
 
 ### The shopping list

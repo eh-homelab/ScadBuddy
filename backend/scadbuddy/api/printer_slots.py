@@ -19,6 +19,7 @@ sync sends (the unit's place), so only they nudge it; the rest are in `api/filam
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any
@@ -49,6 +50,7 @@ from scadbuddy.filament.presets import (
     effective_presets,
     effective_presets_of,
 )
+from scadbuddy.filament.rfid_slots import override_bound
 from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.component import LanCommandsDep, PrintersDep
 from scadbuddy.printers.lan_command_models import (
@@ -72,6 +74,8 @@ from scadbuddy.slicing.catalogue import catalogue_for
 from scadbuddy.slicing.component import SlicingDep
 from scadbuddy.workflows.lan_command import LanCommandAnswer, LanCommandKind
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/printers", tags=["printers"], dependencies=[Depends(nudge_after_write)])
 
 AmsId = Annotated[int, Path(ge=0, le=255)]
@@ -83,6 +87,10 @@ STATE_FIRST = (
     " It reads the printer's latest LAN report first and refuses with a 409 and a `code`:"
     " `printer_offline` (no fresh report), `printer_busy` (a print is active), `ams_busy`"
     " (the AMS changes filament or reads a tag), `no_slot`."
+)
+DRYING = (
+    " Also 409 `unit_drying` while the slot's unit dries (its report gives `dry_time`, the"
+    " minutes left): a drying unit refuses the setting, so nothing is sent."
 )
 PRINTER = (
     " ScadBuddy reaches the printer over its own LAN link: 404 for an unknown printer; 409"
@@ -206,11 +214,12 @@ def _sent(ams_id: int, tray_id: int, action: sc.Action) -> sc.SlotCommandSent:
         " label, and the printer's state (`connected` false with no fresh report, `printing`,"
         " `ams_busy`), so a client can tell what a write would refuse. Each slot also names"
         " `extruder` (0 the right, 1 the left) and `nozzle_diameter`; `rfid` (the report gives"
-        " the tray a tag key); `remain` (the AMS's percent left for a tagged tray); the linked"
-        " ScadBuddy spool (`spool_id`, `spool_number`, `spool_grams_left`); `spool_preset_id`"
-        " (the tray id of that spool's preset for the printer's model and the slot's nozzle,"
-        " empty with no slicer profiles); and `preset_mismatch` (that preset is not the slot's"
-        " `preset_id`). `printer_model` is the model key presets are read by, and `nozzles`"
+        " the tray a tag key, and its spool has no override binding); `remain` (the AMS's"
+        " percent left for a tagged tray); the linked ScadBuddy spool (`spool_id`,"
+        " `spool_number`, `spool_grams_left`); `spool_preset_id` (the tray id of that spool's"
+        " preset for the printer's model and the slot's nozzle, empty with no slicer profiles"
+        " or when the catalogue cannot be read); and `preset_mismatch` (that preset is not the"
+        " slot's `preset_id`). `printer_model` is the model key presets are read by, and `nozzles`"
         " lists each extruder's nozzle. No command is sent."
         " 404 for an unknown printer; 409 `not_lan_linked` for a printer not linked over the"
         " LAN."
@@ -228,14 +237,24 @@ async def get_printer_ams(
         asyncio.to_thread(filament.locations.ams_units, owner),
         asyncio.to_thread(filament.inventory.holders, owner, seen),
     )
-    presets = await asyncio.to_thread(_presets_of, filament, [s.id for s in linked.values()])
+    presets, overridden = await asyncio.to_thread(
+        _presets_of, filament, [s.id for s in linked.values()]
+    )
     nozzles = {(a, t.id): sc.nozzle_of(status, a, t.id) for a, t in every_tray(status)}
     catalogue = None
     if any(
         sc.spool_preset_for(presets[spool.id], model, nozzles.get(slot)) is not None
         for slot, spool in linked.items()
     ):
-        catalogue = await _catalogue(slicing)
+        try:
+            catalogue = await _catalogue(slicing)
+        except Exception as exc:
+            # The slots still show; only the spool presets and their mismatches are left out.
+            logger.warning(
+                "could not read the catalogue for the AMS view",
+                extra={"printer_id": row.id, "error": type(exc).__name__},
+                exc_info=True,
+            )
     held = {(t.ams_id, t.tray_id) for t in seen}
     tags = {(t.ams_id, t.tray_id): t for t in seen}
     units: dict[int, list[sc.SlotView]] = {}
@@ -244,8 +263,12 @@ async def get_printer_ams(
         nozzle = nozzles[ams_id, tray.id]
         spool = linked.get((ams_id, tray.id))
         seen_tray = tags.get((ams_id, tray.id))
-        tagged = seen_tray is not None and (
-            seen_tray.tray_uuid is not None or seen_tray.tag_uid is not None
+        # An override tag's slot takes the spool's own preset (`rfid_slots.reconcile_slots`),
+        # not the tag's, so it is not counted as tagged.
+        tagged = (
+            seen_tray is not None
+            and (seen_tray.tray_uuid is not None or seen_tray.tag_uid is not None)
+            and (spool is None or spool.id not in overridden)
         )
         slot_preset = (tray.tray_info_idx or "").strip() or None
         spool_preset = (
@@ -426,7 +449,7 @@ def _material_temps(
         " neither). 404 for an unknown spool; 409 `no_preset` for a spool preset with no"
         " filament id ScadBuddy knows; 422 naming what is still missing, and"
         " `unsupported_unit` for a K value on an AMS past 3. It links no spool to the tray."
-        " Answers what was sent." + STATE_FIRST + PRINTER
+        " Answers what was sent." + STATE_FIRST + DRYING + PRINTER
     ),
 )
 async def configure_printer_slot(
@@ -486,9 +509,10 @@ async def configure_printer_slot(
 
 def _presets_of(
     filament: FilamentDep, spool_ids: list[UUID]
-) -> dict[UUID, list[m.EffectivePreset]]:
+) -> tuple[dict[UUID, list[m.EffectivePreset]], set[UUID]]:
+    """The effective presets of each of ``spool_ids``, and those with an override binding."""
     with filament.spools.transaction() as conn:
-        return effective_presets_of(conn, spool_ids)
+        return effective_presets_of(conn, spool_ids), override_bound(conn, spool_ids)
 
 
 def _spool_presets(
@@ -507,7 +531,7 @@ def _spool_presets(
         "Clears the slot's filament setting on the printer (an empty `ams_filament_setting`)."
         " ScadBuddy's saved slot preset is cleared only when the printer acknowledged the"
         " reset in this answer: a 202, or a `message` that says the printer did not"
-        " acknowledge it, keeps the preset." + STATE_FIRST + PRINTER
+        " acknowledge it, keeps the preset." + STATE_FIRST + DRYING + PRINTER
     ),
 )
 async def reset_printer_slot(

@@ -84,6 +84,9 @@ type Options struct {
 	CaptureLogins bool
 	// Hostname names a captured login: "<display name or email> on <hostname>".
 	Hostname string
+	// Profiles learns the account of a login that does not name it (profile.go). With none, such
+	// a login is not captured or written back.
+	Profiles Profiles
 	// Now is time.Now unless a test sets it.
 	Now func() time.Time
 }
@@ -149,6 +152,8 @@ type Rotator struct {
 	captureOff bool
 	// captureOn is Options.CaptureLogins, then each SetCaptureLogins.
 	captureOn atomic.Bool
+	// profiles are the profile endpoint's answers, by the SHA-256 of the access token.
+	profiles map[string]profileMemo
 }
 
 // SetCaptureLogins turns the login capture on or off. It is safe to call from any goroutine,
@@ -165,7 +170,7 @@ func New(o Options) (*Rotator, error) {
 	if err := os.MkdirAll(o.StateDir, 0o700); err != nil {
 		return nil, err
 	}
-	r := &Rotator{o: o}
+	r := &Rotator{o: o, profiles: map[string]profileMemo{}}
 	r.captureOn.Store(o.CaptureLogins)
 	for _, p := range o.ConfigDirs {
 		d := &dir{path: p, statePath: statePath(o.StateDir, p), pendingPath: pendingPath(o.StateDir, p),
@@ -491,6 +496,13 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage, 
 	if d.st.Lease.Shared && d.st.Lease.StoredSHA == "" {
 		// fleetd does not know the stored login (an older state file): fetch it first.
 		return r.newerLogin(ctx, d, login, stamp, "the stored login was not known")
+	}
+	// A login that names no account gets the account its access token is of (profile.go): core
+	// takes a write-back of a row with an account only with that account in the login.
+	login, _, err := r.withAccount(ctx, login)
+	if err != nil {
+		r.noAccount(d, "writing back", err)
+		return false
 	}
 	c, cancel := context.WithTimeout(ctx, WriteBackTimeout)
 	epoch, err := r.o.Core.WriteBack(c, d.st.Lease.Held, login, d.st.Lease.StoredSHA)
@@ -1151,6 +1163,13 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	stamp, err := claudecreds.Rotate(ctx, d.path, func(live json.RawMessage) error {
 		c, cancel := context.WithTimeout(ctx, WriteBackTimeout)
 		defer cancel()
+		// A live login that names no account gets its token's account (profile.go); without
+		// it the write-back is not sent, and the rotation does not happen.
+		live, _, err := r.withAccount(c, live)
+		if err != nil {
+			wbErr = err
+			return err
+		}
 		epoch, err := r.o.Core.WriteBack(c, old.Held, live, old.StoredSHA)
 		if reasonOf(err) == "older-login" || reasonOf(err) == "leased-elsewhere" {
 			// The row holds a newer login (another machine refreshed it), or a machine leases it

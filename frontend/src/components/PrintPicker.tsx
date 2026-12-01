@@ -734,6 +734,12 @@ export function PrintPicker({
         : null
   /** #9230 — what Simple's notice names: the slots this output prints only. */
   const shownFilament = printedFilamentSettings(simpleFilament, filaments?.slots)
+  /**
+   * #9294 — an order item's print on Bambuddy's slicer whose quote has filament settings
+   * for the slots it prints. The backend refuses it until the item is quoted again, so
+   * Print is held, and Simple's notice says why.
+   */
+  const quoteFilamentRefused = itemPrint !== undefined && leftOutFilament !== null && shownFilament !== null
   /** #2998 — the "Slicer settings" list was opened: from then on the process's values are read. */
   const [slicerOpened, setSlicerOpened] = useState(false)
   // #1899 — this print's supports; `null` leaves them to the template and the process.
@@ -2058,7 +2064,14 @@ export function PrintPicker({
               type="button"
               onClick={() => void runItemPrint()}
               disabled={
-                handingBusy || loading || !choices || !planReady || !printChoices || Boolean(sliced) || partsUnquoted
+                handingBusy ||
+                loading ||
+                !choices ||
+                !planReady ||
+                !printChoices ||
+                Boolean(sliced) ||
+                partsUnquoted ||
+                quoteFilamentRefused
               }
               data-testid="run-item-print"
               {...USER_ONLY}
@@ -2551,13 +2564,21 @@ export function PrintPicker({
                   {/* #9179 — Simple sets no filament setting, but never hides remembered
                       ones it sends. */}
                   {/* #9230 — it names only the slots this output prints. */}
-                  {!handing && !picker.advanced && shownFilament !== null && (
-                    <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
-                      {leftOutFilament === null
-                        ? `This print has filament settings you chose before: ${filamentSettingsText(shownFilament)}. Switch on Advanced to change them.`
-                        : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
-                    </p>
-                  )}
+                  {/* #9243 — an order item's print shows it only when Bambuddy's slicer
+                      cannot take its quote's settings. Advanced cannot help there: a print
+                      without the quote's settings is refused until the item is quoted again,
+                      so Print is held there (#9294). */}
+                  {(!handing || quoteFilamentRefused) &&
+                    !picker.advanced &&
+                    shownFilament !== null && (
+                      <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
+                        {leftOutFilament === null
+                          ? `This print has filament settings you chose before: ${filamentSettingsText(shownFilament)}. Switch on Advanced to change them.`
+                          : itemPrint !== undefined
+                            ? `The quote of this line item has filament settings: ${filamentSettingsText(shownFilament)}. Bambuddy's slicer takes no filament settings. Quote the item again without them, or use the native slicer.`
+                            : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
+                      </p>
+                    )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
                       heldOnly

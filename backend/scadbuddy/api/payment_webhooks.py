@@ -35,6 +35,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.payments.component import PaymentsDep
 from scadbuddy.payments.credentials import CredentialUnreadableError, KekMissingError
 from scadbuddy.payments.deliveries import (
+    JSON_DEPTH_MAX,
     Delivery,
     DeliveryAnswer,
     DeliveryNotFoundError,
@@ -43,6 +44,7 @@ from scadbuddy.payments.deliveries import (
     PayloadUnavailableError,
     masked_headers,
     masked_json,
+    masked_text,
 )
 from scadbuddy.payments.provider import (
     BadSignatureError,
@@ -330,22 +332,32 @@ class ProviderPayload(BaseModel):
     signature: str | None = None
     event_id: str | None = None
     headers: list[tuple[str, str]] = []
-    #: The body as JSON, masked; None when it is not JSON or not kept.
+    #: The body as JSON, masked; None when it is not JSON, cannot be parsed, or is not kept.
     body: JsonValue = None
-    #: The body as text when it is not JSON, at most `BODY_TEXT_MAX` characters.
+    #: The body as text when it is not JSON, its secret-named pairs masked, at most
+    #: `BODY_TEXT_MAX` characters.
     body_text: str | None = None
-    #: Why the payload cannot be shown (`PayloadUnavailableError`'s reason); None when it is.
+    #: Why the payload cannot be shown (`PayloadUnavailableError`'s reason, or `too_deep` for
+    #: a body too deep to parse); None when it is.
     unavailable: str | None = None
 
 
 def _shown(headers: list[tuple[str, str]], body: bytes) -> dict[str, object]:
+    """The headers masked, and the body as masked JSON (`masked_json`). A body that is not
+    JSON is shown as text, its secret-named pairs masked (`masked_text`). A body that nests
+    too deep for the parser (its `RecursionError`) is JSON that cannot be masked, so it is
+    not shown: `unavailable` is `too_deep`."""
+    shown = masked_headers(headers)
     try:
-        return {"headers": masked_headers(headers), "body": masked_json(json.loads(body))}
+        parsed = json.loads(body)
+    except RecursionError:
+        return {"headers": shown, "unavailable": "too_deep"}
     except ValueError:
         return {
-            "headers": masked_headers(headers),
-            "body_text": body.decode("utf-8", "replace")[:BODY_TEXT_MAX],
+            "headers": shown,
+            "body_text": masked_text(body.decode("utf-8", "replace"))[:BODY_TEXT_MAX],
         }
+    return {"headers": shown, "body": masked_json(parsed)}
 
 
 async def _answer_payload(payments: PaymentsDep, kept: KeptAnswer) -> ProviderPayload:
@@ -395,8 +407,10 @@ async def _delivery_payload(payments: PaymentsDep, kept: Delivery) -> ProviderPa
         " `payment_webhook_readers` is `people_and_agents`, else 403 `person_only`): the"
         " provider's answers to the captures made for the payment's request, and the webhook"
         " deliveries whose event names its request or the payment, oldest first, each with"
-        " its headers and its body as JSON (or text), opened with the KEK. Headers and JSON"
-        " keys that name a credential or a signature are masked. A payload not kept, or"
+        " its headers and its body as JSON (or as text, when it is not JSON), opened"
+        f" with the KEK. Headers and JSON keys that name a credential or a signature are"
+        f" masked; an object or array deeper than {JSON_DEPTH_MAX} levels is replaced, and a"
+        " body too deep to parse is listed with `unavailable` `too_deep`. A payload not kept, or"
         " past `payment_webhook_retention_days`, is listed with `unavailable` or not at all."
         " 404 `payment_not_found` for no such payment."
     ),

@@ -114,6 +114,21 @@ func captureName(display, email, host string) string {
 	return cut(who, room) + tail
 }
 
+// noAccount logs that fleetd did not learn the account of the dir's login, which names none,
+// before what (capturing, or writing it back). A transient failure is logged each time, as
+// failed does. A final one (the profile endpoint refused the access token, or no client of it)
+// is logged once a run: fleetd asks again when Claude Code refreshes the login.
+func (r *Rotator) noAccount(d *dir, what string, err error) {
+	if profileTransient(err) {
+		r.failed(d, "learning the account of the config dir's login (it names none) before "+what+" it", err)
+		return
+	}
+	d.once("no-account-"+what, func() {
+		slog.Warn("fleetd: the config dir's Claude login names no account, and Anthropic's OAuth profile endpoint did not name its access token's account; fleetd tries again with the next access token Claude Code refreshes",
+			"config_dir", d.path, "while", what, "err", err)
+	})
+}
+
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
 // now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
 // off for the run. A dir's login is sent at most once a run: an answer "kept" means the row of
@@ -127,18 +142,21 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false
 	}
-	var own loginAccount
-	_ = json.Unmarshal(login, &own)
-	if own.AccountUUID == "" {
-		d.once("capture-no-account", func() {
-			slog.Info("fleetd: the config dir's Claude login names no account; fleetd does not capture it",
-				"config_dir", d.path)
-		})
+	// A login that names no account gets the account its access token is of (profile.go).
+	login, learned, err := r.withAccount(ctx, login)
+	if err != nil {
+		r.noAccount(d, "capturing", err)
 		return false
 	}
+	var own loginAccount
+	_ = json.Unmarshal(login, &own)
 	acct := readOAuthAccount(d.homeJSON)
 	body := CaptureBody{ConfigDir: d.path, Login: login, AccountUUID: own.AccountUUID}
-	if strings.EqualFold(acct.AccountUUID, own.AccountUUID) {
+	if learned.AccountUUID != "" {
+		// The profile endpoint named the token's account: name the login after it.
+		body.Name = captureName(learned.DisplayName, learned.Email, r.o.Hostname)
+		body.Email = plain(learned.Email)
+	} else if strings.EqualFold(acct.AccountUUID, own.AccountUUID) {
 		body.Name = captureName(acct.DisplayName, acct.EmailAddress, r.o.Hostname)
 		body.Email = plain(acct.EmailAddress)
 	} else {

@@ -157,8 +157,8 @@ name, its description and its reject message. It starts with `rotator`, the logi
   A token's row moves to a new token of the same person only when the old token is dead (403
   `machine-token-live` while it lives). A proof's row never moves to another proof, even a
   dead one (403 `machine-of-another-proof`): nothing links two proofs. A machine provisioned
-  again under a new proof name needs an admin to delete its old `fleet_machines` row, or it
-  keeps its old proof file name. One session id can
+  again under a new proof name is forgotten first (core's `DELETE
+  /api/v1/fleet/machines/{machine_id}`, #8450), or it keeps its old proof file name. One session id can
   run on several machines at once: each machine writes its own row, and a read gives the
   session once with a `hosts` array, one entry per machine.
 - `tools/go/fleetchat/registry.go`: the registry's view (`Registry`, `ListSessions`,

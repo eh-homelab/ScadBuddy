@@ -188,8 +188,8 @@ HEARTBEAT = timedelta(seconds=30)
 PREPARE_TIMEOUT = timedelta(minutes=10)
 #: A preview on a worker without the API's volume first brings in what `prepare` does
 #: for a piece: the revision's snapshot and the font families it names, one transfer
-#: each. (Its default parameters name no upload: `file_assets` skips a file
-#: parameter's own default, so there is no assets transfer.)
+#: each, then the uploads its `file` parameters' defaults name (`_ensure_assets`), a
+#: transfer per upload, small next to the snapshot (`MAX_ASSET_BYTES`).
 #: Not in it: the first clone of a library pinned outside the image (a piece has
 #: `PREPARE_TIMEOUT` for that). Such a template's first preview on a fresh worker may
 #: time out; the clone lands anyway, and the next pass renders the preview.

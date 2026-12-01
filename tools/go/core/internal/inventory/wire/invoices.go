@@ -266,6 +266,19 @@ type LineLinkList struct {
 	Links []LineLink `json:"links"`
 }
 
+// LineInvoice is one line's answer in LineInvoices: the invoice that holds the line, with
+// its lines, as GET /invoice-lines/{id}/invoice answers it, or null for a line that no
+// invoice holds.
+type LineInvoice struct {
+	LineID  string         `json:"line_id"`
+	Invoice *InvoiceDetail `json:"invoice"`
+}
+
+// LineInvoices is GET /invoice-lines/invoices: each line asked for, in the order asked.
+type LineInvoices struct {
+	Lines []LineInvoice `json:"lines"`
+}
+
 // EntityLine is an invoice line an entity is linked to (its "bought on" list): the link,
 // the line and its invoice.
 type EntityLine struct {

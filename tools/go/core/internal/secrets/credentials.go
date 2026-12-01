@@ -872,15 +872,21 @@ func (s *Store) deleteRow(ctx context.Context, id *string, agent bool) (bool, er
 			}
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE ai_credentials c SET priority = n.rn - 1 FROM (SELECT id,
-			row_number() OVER (ORDER BY priority) AS rn FROM ai_credentials) n
-			WHERE c.id = n.id AND c.priority <> n.rn - 1`); err != nil {
+		if err := renumber(ctx, tx); err != nil {
 			return err
 		}
 		deleted = true
 		return evict(ctx, tx)
 	})
 	return deleted, err
+}
+
+// renumber closes the gaps in the rows' priority order that a delete leaves.
+func renumber(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `UPDATE ai_credentials c SET priority = n.rn - 1 FROM (SELECT id,
+		row_number() OVER (ORDER BY priority) AS rn FROM ai_credentials) n
+		WHERE c.id = n.id AND c.priority <> n.rn - 1`)
+	return err
 }
 
 func (s *Store) order(r *http.Request, _ crud.Params) (any, error) {

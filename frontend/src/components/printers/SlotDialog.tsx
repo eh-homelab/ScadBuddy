@@ -118,8 +118,23 @@ function keyOf(choices: SlotPresetChoices | null): PresetKey | null {
     : null
 }
 
-/** `view` with the sent values in the slot, and its saved preset as it now is. */
-function viewWith(view: AmsView, amsId: number, trayId: number, sent: SlotConfigured, saved: SavedSlotPreset | null): AmsView {
+/** As the server's `slot_mismatch`: the spool's preset is set and is not the slot's, and the slot has no tag. */
+const mismatch = (rfid: boolean, spoolPreset: string | null | undefined, slotPreset: string) =>
+  !rfid && spoolPreset ? spoolPreset !== slotPreset : false
+
+/**
+ * `view` with the sent values in the slot, and its saved preset as it now is. `remembered` is the
+ * preset id the sent spool now keeps as its own ("Remember for this spool"): the slot's spool preset
+ * becomes it, so the mismatch is computed against it.
+ */
+function viewWith(
+  view: AmsView,
+  amsId: number,
+  trayId: number,
+  sent: SlotConfigured,
+  saved: SavedSlotPreset | null,
+  remembered: string | null = null,
+): AmsView {
   return {
     ...view,
     units: view.units.map((unit) =>
@@ -144,8 +159,8 @@ function viewWith(view: AmsView, amsId: number, trayId: number, sent: SlotConfig
                       ? // Another spool: the next read says which spool the slot holds and whether its preset matches.
                         { spool_id: null, spool_number: null, spool_grams_left: null, spool_preset_id: null, preset_mismatch: false }
                       : {
-                          // As the server: the linked spool's preset is set and is not the slot's, and the slot has no tag.
-                          preset_mismatch: !slot.rfid && slot.spool_preset_id ? slot.spool_preset_id !== sent.preset_id : false,
+                          spool_preset_id: remembered ?? slot.spool_preset_id,
+                          preset_mismatch: mismatch(slot.rfid, remembered ?? slot.spool_preset_id, sent.preset_id),
                         }),
                   },
             ),
@@ -302,6 +317,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
         try {
           await rememberSpoolPreset(named.id, key, row)
           setRemembered((n) => n + 1)
+          if (row.preset_id) onWrote(viewWith(latestView.current, unit.ams_id, slot.tray_id, sent, saved, row.preset_id))
           text += ` ${spoolCode(named)} now suggests ${row.name} on this printer and nozzle.`
         } catch (cause) {
           warn = true

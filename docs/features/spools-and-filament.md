@@ -276,7 +276,8 @@ with its message. A named spool's own preset for the model and nozzle comes firs
 marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
 `GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
 fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
-preset. When the person picks a preset other than the suggested one, "Remember for this
+preset. A slot whose spool has an override tag is not `rfid`: ScadBuddy sets that slot from the
+spool's own preset (see the override tag below), so it can show the warning. When the person picks a preset other than the suggested one, "Remember for this
 spool" (on each time) stores it as the spool's own preset for that model and nozzle after the configure answers
 (`frontend/src/components/printers/presetMemory.ts`). The slot's commands are in
 `frontend/src/components/printers/SlotActions.tsx`.
@@ -293,8 +294,10 @@ same LAN link (`backend/scadbuddy/api/printer_slots.py`), sent under an `Idempot
 above. Before it sends, ScadBuddy's own guard (`backend/scadbuddy/printers/ams_slots.py`
 `guard`) reads that report and refuses with a 409 and a `code`: `printer_offline` (no fresh
 report), `printer_busy` (a print is active), `ams_busy`, `no_slot`; load also refuses an empty
-slot (`tray_empty`) or the one already feeding (`already_loaded`), and refresh refuses while
-filament is loaded (`filament_loaded`). Configure takes any SB spool (its values and its type's
+slot (`tray_empty`) or the one already feeding (`already_loaded`), refresh refuses while
+filament is loaded (`filament_loaded`), and configure and reset refuse a unit that dries
+(`unit_drying`: its report's `dry_time` is above 0, and a drying unit fails the setting with
+no reason, #9245). Configure takes any SB spool (its values and its type's
 preset and K value for the slot's nozzle) or the values by hand. A slot's saved preset is
 ScadBuddy's own (`printers/command_data.py`), and an AMS unit's label is the name of
 ScadBuddy's place of the unit; neither is sent to the printer or to Bambuddy. A reset clears
@@ -525,7 +528,10 @@ outcome is always known: a hung save makes a forget wait until that save ends.
   changes made meanwhile are saved once.
 - A forget in Settings (`forgetSpoolPickerChoice`) runs its delete after the read and saves asked
   for before it. When the delete succeeds, each field not changed since the forget goes back to
-  its default, and a change made after the forget stays and is saved after the delete. A failed
+  its default, and a change made after the forget stays and is saved after the delete. A style or way
+  change made while a forget is pending is kept after the delete and saved with remember on,
+  even if remember was off when it was made, unless remember itself was switched off while
+  the forget was pending: then remember stays off and the off row is saved. A failed
   delete changes nothing, and Settings shows the error. A forget made before any read also
   counts as the read: the pickers that open later start on the defaults, and read nothing.
 - A failed write keeps the choice on this screen. The pickers show no message for a failure.

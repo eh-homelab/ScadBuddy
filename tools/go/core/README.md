@@ -15,7 +15,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `SCADBUDDY_AUTH_MODE` | `off` | Only `enforce` changes a refusal's words |
 | `SCADBUDDY_SECRET_KEY_FILE` | none | The KEK, read as Python reads it. A sealed area (†) does not start without it; a file that is set and cannot be read stops the start |
 | `SCADBUDDY_SECRET_KEY_PREVIOUS_FILE` | none | The KEK before it, during a rotation: what it sealed still opens |
-| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
+| `SCADBUDDY_TEMPORAL_ADDRESS` | required with area `inventory` | Temporal's frontend (`host:port`, no TLS, as the Python client). Without it, a start that names `inventory` stops. With only `inventory:read`, it is optional: the operation read then asks Temporal about a stale row, and about an id with no row. With `devices`, it is optional too: without it the device calls' retention does not run. With `filament-presets`, it is optional too: without it the reads serve and each write answers 503 `writes_not_configured` ("The preset writes"). Naming the area does not set it: the container needs the variable as well |
 | `SCADBUDDY_TEMPORAL_NAMESPACE` | `scadbuddy` | As `core/config.py` `DEFAULT_TEMPORAL_NAMESPACE` |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_INVENTORY` | `inventory` | The task queue the inventory worker polls |
 | `SCADBUDDY_TEMPORAL_TASK_QUEUE_FILAMENT_PRESETS` | `filament-presets` | The task queue of the preset writes' workflow, which core's own worker polls when the area `filament-presets` is named and `SCADBUDDY_TEMPORAL_ADDRESS` is set |
@@ -315,8 +315,8 @@ first `PUT /machines/{id}` records the caller's proof name in `fleet_machines.pr
 `machine-of-another-proof`), and so is a session `PUT` whose machine is registered to
 another proof. This holds when the old proof is dead too (no file, no live credential):
 nothing links two proofs, so taking a dead proof's row would let any machine's proof take
-it. A machine provisioned again under a new proof name (#8003) needs an admin to delete its
-old `fleet_machines` row first, or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
+it. A machine provisioned again under a new proof name (#8003) is forgotten first (`DELETE
+/api/v1/fleet/machines/{machine_id}`, area `fleet-logins`), or it keeps its old proof file name. So two machines of different proofs each hold a row of the same session id,
 and neither changes the other's. A `fleet-rotator` credential with no machine writes
 nothing (403 `no-machine`). Core reads Python's `SCADBUDDY_SERVICE_BOOTSTRAP_DIR` (#8172): a
 credential that names a machine passes only while `fleet-rotator.<machine>` is a regular file
@@ -345,11 +345,13 @@ caller does not own is 403 `machine-of-another-proof`. Each row names exactly on
 that locks the row (`FOR UPDATE`) while it decides: a token's machine moves to a new `fleet`
 token of the same person (`personal_access_tokens.principal`) once the old token is revoked or
 expired. A token never takes a machine a bootstrap proof registered (403 `machine-of-a-proof`):
-a proof has no person to match, so an admin deletes the row first (#8450). A token of another
+a proof has no person to match, so a person forgets the machine first (`DELETE
+/api/v1/fleet/machines/{machine_id}`, area `fleet-logins`, #8450). A token of another
 person never takes a machine (403 `machine-of-another-person`), and a proof never takes a
 token's machine. A row deleted while a `PUT` writes it is inserted again once; a second miss is
 409 `machine-changed`. When the old token's row is gone, its person is unknown and every token is refused
-(403 `machine-of-unknown-owner`); no route deletes a machine row yet (#8450), so an admin deletes it. A
+(403 `machine-of-unknown-owner`, whose detail names the route): a person forgets the machine, and
+fleetd registers it again. A
 session `PUT` takes only the row's current owner, so fleetd's machine `PUT` moves the row
 first. A revoked, expired or unknown `sbpat_` token on these routes is 401 `no_credential`, so
 a person stops a machine's writes by revoking its token in Settings, with no restart; a new
@@ -559,6 +561,28 @@ person signed in themselves (a `login` or `break_glass` session cookie with `X-S
 one is refused with the gate's problem. Settings → Assistant offers it as "Add a Claude login for
 the fleet" (`frontend/src/components/assistant/FleetLoginForm.tsx`). The agent's reveal still
 opens no `claude_login` and no `fleet` row (`agentsOwn`).
+
+A person forgets a fleet machine with `DELETE /api/v1/fleet/machines/{machine_id}` (class
+`person`, `internal/secrets/fleet_forget.go`, #8450), so that fleetd registers it again with a
+new token. It is guarded as `POST /api/v1/fleet/logins` is: a person signed in themselves, in
+every `SCADBUDDY_AUTH_MODE`. The person whose token registered the machine (its
+`personal_access_tokens.principal`, live or dead) may forget it. A proof's machine, or one whose
+token row is gone, has no person, so only the setting `fleet_forget_any_machine` (Settings →
+Administration; off by default) lets a person forget it; while it is on, every person may forget
+any machine. Anyone else is 403 `forget-not-allowed`, an unknown id 404 `unknown-machine`. It
+answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
+
+- `fleet_session_hosts`, `fleet_session_files` (and their chunks), `fleet_credential_events`,
+  `fleet_rotations` and `fleet_login_uses` (its shared uses) go by `ON DELETE CASCADE`. The
+  files' bytes stay in the bucket under each session's prefix; fleetd uploads again what its
+  machine still holds, and a commit of bytes core holds at that key writes nothing new.
+- A lease the machine holds (`ai_credentials.leased_to`) is released as a release does: its
+  `lease_epoch` moves on, so the login is free to every machine.
+- A login captured on the machine is deleted with its `fleet_login_machines` row. A machine id is
+  not a secret, so a token that registers the id again gets no login of the forgotten machine;
+  fleetd captures the config dir's own login again.
+- `fleet_session_owners`, `fleet_agents` and `fleet_continue_limits` stay: they are a session's
+  or a target's, not the machine's.
 
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
@@ -779,7 +803,9 @@ spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&statu
 (`store/line_links.go`); a confirmed expense line's links write their consumer rows in the
 same transaction (a printer's maintenance event, an order's material cost entry with source
 `invoice_line:<line id>`, logged on a closed order), and the confirm and the amend write them
-again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links`, `/invoice-lines/{id}/invoice` (the invoice that holds the line) and
+again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links`, `/invoice-lines/{id}/invoice` (the invoice that holds the line),
+`/invoice-lines/invoices?ids=…` (each line's invoice in one read, or null for a line that no
+invoice holds; 1 to `routes/invoices.go` `LineInvoicesMax` ids, else 422) and
 `/entities/{kind:ref}/invoice-lines`. The shopping list's writes are `…ShoppingAdd` (a row
 of an item, an offer or free text; an item fills the text the body leaves out),
 `…ShoppingUpdate`, `…ShoppingRemove` and `…ShoppingClear` (with `kind_id`, only the free text
@@ -819,7 +845,10 @@ Their recorded answers are in `activities/testdata/answers/purchasing/`.
   Describe, or the workflow's): one that Temporal closed without a result answers `failed` with
   the problem `inventory_activity_failed`. One that completed answers from its answer in
   `crud_requests` (`succeeded` with the result, or `failed` with the problem), or `failed` when
-  there is none. The read writes nothing.
+  there is none. The read writes nothing. An id with no row (its worker has not started the
+  activity yet) is asked of Temporal under each activity type (`temporalx.Checker.Find`):
+  scheduled or started reads `running`, closed reads its end as above, and an id Temporal does
+  not know, or a Temporal out of reach, is 404 `operation_not_found`.
 - The SDK is `go.temporal.io/sdk` v1.52.0 (Standalone Activities on the client side,
   [`internal/internal_activity_client.go`](https://github.com/temporalio/sdk-go/blob/v1.52.0/internal/internal_activity_client.go)),
   with its OpenTelemetry tracing interceptor (`contrib/opentelemetry` v0.9.0) when traces are on.

@@ -251,7 +251,8 @@ function putSettings(body: Record<string, unknown>) {
     }
     // #8612 — stored only, off by default; a null puts the default back.
     // #9063 — the same for fleetd's login capture.
-    if (name === 'fleet_session_files_upload' || name === 'fleet_capture_logins') {
+    // #8450 — and for who may forget a fleet machine.
+    if (name === 'fleet_session_files_upload' || name === 'fleet_capture_logins' || name === 'fleet_forget_any_machine') {
       next[name] = value ?? false
       continue
     }

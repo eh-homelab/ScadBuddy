@@ -59,6 +59,7 @@ from scadbuddy.inventory.purchasing_models import (
     InvoiceLines,
     InvoiceList,
     ItemPriceList,
+    LineInvoiceList,
     LineLinkList,
     LineLinksInput,
     PriceSheet,
@@ -362,6 +363,32 @@ async def get_invoice_line_links(line_id: UUID, inventory: InventoryDep) -> Line
 async def get_invoice_line_invoice(line_id: UUID, inventory: InventoryDep) -> InventoryInvoice:
     return InventoryInvoice.model_validate(
         await inventory.core.read(f"/invoice-lines/{line_id}/invoice")
+    )
+
+
+#: The most ids one batch read takes. Go's route (`routes/invoices.go` `LineInvoicesMax`)
+#: has the same bound.
+LINE_INVOICES_MAX = 200
+
+
+@router.get(
+    "/invoice-lines/invoices",
+    response_model=LineInvoiceList,
+    summary="The invoices that hold some lines",
+    description=(
+        "For each line in `ids` (a repeated parameter, at most "
+        f"{LINE_INVOICES_MAX}), the invoice with its lines, as "
+        "`GET /invoice-lines/{line_id}/invoice` answers it, or `null` for a line that no "
+        "invoice holds. The lines come in the order asked, each id once."
+    ),
+    responses=codes(_UNAVAILABLE),
+)
+async def get_invoice_lines_invoices(
+    ids: Annotated[list[UUID], Query(min_length=1, max_length=LINE_INVOICES_MAX)],
+    inventory: InventoryDep,
+) -> LineInvoiceList:
+    return LineInvoiceList.model_validate(
+        await inventory.core.read("/invoice-lines/invoices", params={"ids": ids})
     )
 
 

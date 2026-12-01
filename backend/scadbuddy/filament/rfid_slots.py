@@ -26,7 +26,7 @@ from scadbuddy.bambuddy.trays import seen_trays, tray_at
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
 from scadbuddy.filament.component import Filament
-from scadbuddy.filament.presets import effective_k_values, effective_presets, preset_for
+from scadbuddy.filament.presets import Conn, effective_k_values, effective_presets, preset_for
 from scadbuddy.filament.rfid_push import acquire_lock, error_label, failure_label
 from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.lan_command_models import LanCommandPending, LanCommandRun
@@ -94,17 +94,26 @@ def _label(exc: ApiError) -> str:
     return code if isinstance(code, str) else error_label(exc)
 
 
+def override_bound(conn: Conn, spool_ids: Sequence[UUID]) -> set[UUID]:
+    """The spools of ``spool_ids`` with an open binding with ``override=True``: the spool's
+    own values stand over its tag's, and `reconcile_slots` configures its slot."""
+    if not spool_ids:
+        return set()
+    rows = conn.execute(
+        "SELECT DISTINCT spool_id FROM filament_tag_bindings"
+        " WHERE spool_id = ANY(%s) AND unbound_at IS NULL AND override",
+        (list(spool_ids),),
+    ).fetchall()
+    return {row["spool_id"] for row in rows}
+
+
 def _read(
     store: Filament, printer_id: UUID, ams_id: int, tray_id: int, spool_id: UUID
 ) -> tuple[bool, list[m.EffectivePreset], list[m.EffectiveKValue], dict[str, Any] | None]:
     """Whether the spool has an open override binding, its effective presets and K values,
     and the slot's row."""
     with store.spools.transaction() as conn:
-        override = conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM filament_tag_bindings"
-            " WHERE spool_id = %s AND unbound_at IS NULL AND override) AS held",
-            (spool_id,),
-        ).fetchone()
+        override = spool_id in override_bound(conn, [spool_id])
         slot = conn.execute(
             "SELECT spool_id, params_hash, last_error, run_key, configured_at"
             " FROM filament_override_slots"
@@ -112,7 +121,7 @@ def _read(
             (printer_id, ams_id, tray_id),
         ).fetchone()
         return (
-            bool(override and override["held"]),
+            override,
             effective_presets(conn, spool_id),
             effective_k_values(conn, spool_id),
             slot,

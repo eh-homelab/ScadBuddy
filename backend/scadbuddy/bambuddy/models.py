@@ -679,7 +679,15 @@ class AmsUnit(BambuddyModel):
     temp: float | None = None
     is_ams_ht: bool = False
     module_type: str = ""
+    #: Minutes of drying left; 0 or absent when the unit is not drying. An AMS-HT that
+    #: dries refuses ``ams_filament_setting`` (#9245, `ams_slots.guard`).
+    dry_time: int | None = None
     tray: list[AmsTray] = Field(default_factory=list)
+
+    @field_validator("dry_time", mode="before")
+    @classmethod
+    def _dry_time(cls, value: Any) -> Any:
+        return _number(value, int)
 
     @field_validator("humidity", mode="before")
     @classmethod

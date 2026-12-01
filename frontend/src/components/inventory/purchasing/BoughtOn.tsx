@@ -1,30 +1,21 @@
 import { Link } from 'react-router'
-import { readLineInvoice, type Invoice, type InvoiceLine } from '../../../api/purchasing'
+import type { LineInvoices } from '../../../api/purchasing'
 import { formatCost } from '../../../lib/decimal'
 import { inventoryPaths } from '../../../lib/inventoryLinks'
-import { useAsync } from '../../../lib/useAsync'
-
-interface FoundLine {
-  invoice: Invoice
-  line: InvoiceLine
-}
-
-/** The invoice that holds the line (`readLineInvoice`), or `null` for no such line. */
-async function findInvoiceLine(lineId: string): Promise<FoundLine | null> {
-  const invoice = await readLineInvoice(lineId)
-  const line = invoice?.lines.find((one) => one.id === lineId)
-  return invoice && line ? { invoice, line } : null
-}
+import type { AsyncState } from '../../../lib/useAsync'
 
 /**
  * #9006 K3 — "Bought on" for a lot or a unit an invoice line received or adopted: the invoice's
- * number and date, linked to its line, and the line's unit cost.
+ * number and date, linked to its line, and the line's unit cost. `invoices` is the batch read
+ * (`useLineInvoices`) that holds the line: "…" while it runs, "an invoice line" when it failed or
+ * no invoice holds the line.
  */
-export function BoughtOn({ lineId }: { lineId: string }) {
-  const found = useAsync(() => findInvoiceLine(lineId), [lineId])
-  if (found.error) return <span className="text-muted-foreground">an invoice line</span>
-  if (!found.data) return <span className="text-muted-foreground">{found.data === null ? 'an invoice line' : '…'}</span>
-  const { invoice, line } = found.data
+export function BoughtOn({ lineId, invoices }: { lineId: string; invoices: AsyncState<LineInvoices> }) {
+  if (invoices.error) return <span className="text-muted-foreground">an invoice line</span>
+  if (!invoices.data) return <span className="text-muted-foreground">…</span>
+  const invoice = invoices.data.get(lineId)
+  const line = invoice?.lines.find((one) => one.id === lineId)
+  if (!invoice || !line) return <span className="text-muted-foreground">an invoice line</span>
   return (
     <span>
       <Link to={inventoryPaths.invoiceLine(invoice.id, line.id)} className="underline underline-offset-4">

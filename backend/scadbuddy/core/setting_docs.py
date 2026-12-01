@@ -436,6 +436,13 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             " every capture at once. Delete a captured login as any fleet login. The fleet"
             " service reads this when it starts.",
         ),
+        "fleet_forget_any_machine": SettingDoc(
+            "Let anyone forget any fleet machine",
+            "On, every person signed in may forget any fleet machine, so that its fleet service"
+            " registers it again with a new token. Off, a person forgets only a machine their"
+            " own token registered. A machine whose token was deleted, or that a bootstrap proof"
+            " registered, has no person, so only this lets anyone forget it.",
+        ),
         "temporal_ui_url": SettingDoc(
             "Temporal UI URL",
             "The Temporal web UI, where render workflows can be inspected. Empty shows no link.",

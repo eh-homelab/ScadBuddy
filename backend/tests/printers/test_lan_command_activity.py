@@ -189,6 +189,19 @@ async def test_a_fail_reply_is_refused_with_its_reason(pg_pool: PgPool) -> None:
     assert "ERROR STATE" in raised.value.message
 
 
+async def test_a_cali_get_that_found_nothing_answers_its_reply(pg_pool: PgPool) -> None:
+    found_none = {
+        "command": "extrusion_cali_get",
+        "sequence_id": SEQ,
+        "result": "fail",
+        "reason": "Cann't find.",
+    }
+    with _fixed_seq():
+        reply = await _run(pg_pool, Scripted(replies=[found_none]), read_input())
+    assert reply.confirmed
+    assert reply.reply == found_none
+
+
 async def test_a_read_with_no_reply_is_no_answer(pg_pool: PgPool) -> None:
     lan = Scripted()
     with pytest.raises(ApplicationError) as raised:

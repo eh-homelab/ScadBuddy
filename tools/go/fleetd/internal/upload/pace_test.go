@@ -351,3 +351,35 @@ func TestAnOverTurnOpensNoEndedFile(t *testing.T) {
 		t.Fatal("the live file was not sent")
 	}
 }
+
+// The other half of turnOver: the pass's own turn has run out while core is calm.
+func TestAPassPastItsTurnOpensNoEndedFile(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	at, slept := clocked(u, core)
+	u.o.BackfillTurn = time.Minute
+	// Each read of the clock moves it past the turn the pass set at its start.
+	u.now = func() time.Time {
+		now := *at
+		*at = at.Add(2 * time.Minute)
+		return now
+	}
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	live := file(t, dir, "live.txt", "l", true, 0)
+	if !u.calm.IsZero() {
+		t.Fatalf("core is not calm: %v", u.calm)
+	}
+	if err := u.Pass(context.Background(), []discover.File{a, live}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := core.states["a.txt"]; ok {
+		t.Fatal("an ended file was sent after the turn ran out")
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the pass waited %v", *slept)
+	}
+	if _, ok := core.states["live.txt"]; !ok {
+		t.Fatal("the live file was not sent")
+	}
+}
