@@ -48,11 +48,13 @@ class FakeTemporal:
     exception the handle's `result` raises. `done` holds the ids that succeeded before:
     a start of one raises `ActivityAlreadyStartedError` (Allow Duplicate Failed Only),
     and its handle answers `done[id]`. `refuse` makes every start fail as Temporal out of
-    reach does."""
+    reach does. `respond`, when set, answers each start from its activity's name and
+    input instead of `answers`."""
 
     answers: list[Any] = field(default_factory=list)
     done: dict[str, Any] = field(default_factory=dict)
     refuse: bool = False
+    respond: Callable[[str, Any], Any] | None = None
     starts: list[Start] = field(default_factory=list)
     handles: list[str] = field(default_factory=list)
 
@@ -63,6 +65,8 @@ class FakeTemporal:
         key = options["id"]
         if key in self.done:
             raise ActivityAlreadyStartedError(key, activity)
+        if self.respond is not None:
+            return FakeHandle(key, self.respond(activity, arg))
         answer = self.answers.pop(0) if self.answers else HANG
         return FakeHandle(key, answer)
 

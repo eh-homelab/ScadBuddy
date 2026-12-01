@@ -41,6 +41,7 @@ from scadbuddy.orders.spools import (
 from scadbuddy.orders.store import OrderStore, SpoolLink
 from tests.conftest import PgPool
 from tests.orders.test_lifecycle import BY, Shop
+from tests.support.costing import newest_answers
 from tests.support.purchasing import Shop as _PurchasingShop
 from tests.support.sb_rows import sb_spool
 
@@ -682,7 +683,8 @@ def test_a_group_carries_what_gives_its_density() -> None:
 
 
 def _import(store: OrderStore, rows: Sequence[FilamentInventorySpool]) -> list[dict[str, Any]]:
-    return [r.model_dump() for r in import_spools(store, spool_groups(rows)).rows]
+    groups = spool_groups(rows)
+    return [r.model_dump() for r in import_spools(store, groups, newest_answers(groups)).rows]
 
 
 @pytest.mark.requires_postgres
@@ -694,8 +696,9 @@ def test_import_by_colour_keeps_alpha_apart(rows: OrderStore) -> None:
 
     [imported] = _import(rows, [priced(41, "#FFFFFFFF", "24")])
 
+    # The record's cost is a person's (`book_row`), so only its link changes (#9301).
     assert (imported["action"], imported["filament_id"], imported["spool_ids"]) == (
-        "updated",
+        "unchanged",
         opaque,
         [41],
     )
@@ -770,7 +773,7 @@ def test_an_invoiced_spools_cost_reaches_the_price_book(pool: PgPool, rows: Orde
     shop.confirmed(shop.type_id())
 
     groups = spool_groups(FilamentInventory(pool).rows())
-    [imported] = [r.model_dump() for r in import_spools(rows, groups).rows]
+    [imported] = [r.model_dump() for r in import_spools(rows, groups, newest_answers(groups)).rows]
 
     assert imported["action"] == "created"
     record = rows.filament(imported["filament_id"])

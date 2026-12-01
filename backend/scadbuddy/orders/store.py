@@ -54,6 +54,7 @@ from scadbuddy.orders.models import (
     ContactInput,
     CostEntry,
     CostEntryInput,
+    CostSource,
     Customer,
     Filament,
     FilamentEffect,
@@ -190,7 +191,8 @@ class FilamentExistsError(ValueError):
 _CUSTOMER = "id, display_name, company, notes, tags, created_at, updated_at, archived_at"
 _FILAMENT = (
     "id, material, subtype, brand, colour_name, colour, cost_per_kg, density_g_cm3,"
-    " density_profile, alpha, extra_colours, effect, colour_source, archived_at, created_at,"
+    " density_profile, alpha, extra_colours, effect, colour_source, cost_source, archived_at,"
+    " created_at,"
     " updated_at, (spool_colour IS NOT NULL OR cardinality(spool_ids) > 0) AS spool_linked"
 )
 #: What a filament's colour is, as a person or the spool import sets it (#6209).
@@ -907,14 +909,16 @@ class OrderStore:
         conn: Conn | None = None,
         density_profile: str | None = None,
         colour_source: ColourSource = "manual",
+        cost_source: CostSource = "manual",
         spool_colour: str | None = None,
         spool_ids: Sequence[int] = (),
     ) -> Filament:
         """A new record; :class:`FilamentExistsError` for an identity a record in the book
         holds (an archived one frees its identity: the index is partial).
         ``density_profile`` names the slicer preset its density was read from (#6136).
-        ``colour_source`` says who set its colour, and ``spool_colour`` and ``spool_ids``
-        link a record the import made to its spools (#6209)."""
+        ``colour_source`` says who set its colour and ``cost_source`` who set its cost
+        (#9301), and ``spool_colour`` and ``spool_ids`` link a record the import made to
+        its spools (#6209)."""
         values = (
             body.material,
             body.subtype,
@@ -928,6 +932,7 @@ class OrderStore:
             body.extra_colours,
             body.effect,
             colour_source,
+            cost_source,
             spool_colour,
             list(spool_ids),
         )
@@ -936,8 +941,8 @@ class OrderStore:
                 row = c.execute(
                     "INSERT INTO filaments (material, subtype, brand, colour_name, colour,"
                     " cost_per_kg, density_g_cm3, density_profile, alpha, extra_colours,"
-                    " effect, colour_source, spool_colour, spool_ids)"
-                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+                    " effect, colour_source, cost_source, spool_colour, spool_ids)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
                     f" RETURNING {_FILAMENT}",
                     values,
                 ).fetchone()
@@ -966,7 +971,9 @@ class OrderStore:
         ``density_profile`` names the slicer preset it was read from (#6136); the same
         density sent back, as the editor's save does, keeps its preset. In the same way a
         colour, alpha, stops or effect sent that differs from the record's makes its colour
-        ``manual`` (#6209), unless ``colour_source`` is sent."""
+        ``manual`` (#6209), unless ``colour_source`` is sent, and a ``cost_per_kg`` sent
+        that differs from the record's makes its cost ``manual`` (#9301), unless
+        ``cost_source`` is sent."""
         sent = patch.model_fields_set
         fields: dict[str, Any] = {}
         for name in ("material", "colour", "cost_per_kg", "alpha", "extra_colours"):
@@ -981,6 +988,8 @@ class OrderStore:
                 )
         if patch.colour_source is not None:
             fields["colour_source"] = patch.colour_source
+        if patch.cost_source is not None:
+            fields["cost_source"] = patch.cost_source
         try:
             with self._write(conn) as c:
                 look = {name: fields[name] for name in _LOOK if name in fields}
@@ -994,6 +1003,13 @@ class OrderStore:
                         _differs(name, was[name], value) for name, value in look.items()
                     ):
                         fields["colour_source"] = "manual"
+                if "cost_per_kg" in fields and patch.cost_source is None:
+                    was = c.execute(
+                        "SELECT cost_per_kg FROM filaments WHERE id = %s FOR UPDATE",
+                        (filament_id,),
+                    ).fetchone()
+                    if was is not None and was["cost_per_kg"] != fields["cost_per_kg"]:
+                        fields["cost_source"] = "manual"
                 if "density_g_cm3" in sent:
                     density = fields["density_g_cm3"]
                     fields["density_profile"] = None if density is None else density_profile

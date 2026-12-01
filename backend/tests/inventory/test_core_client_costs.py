@@ -1,0 +1,77 @@
+"""`InventoryCore.costs` (#9301, costing design §2): each call starts Go's read-only
+`inventory.Cost` as a standalone activity with an id of its own, and gives its answers in
+the order of the queries. Temporal is a fake (`tests/support/inventory_core.py`)."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from decimal import Decimal
+from uuid import UUID
+
+import pytest
+from temporalio.common import ActivityIDReusePolicy
+
+from scadbuddy.core.problems import ApiError
+from scadbuddy.inventory.core_client import CostAnswer, CostQuery
+from tests.support.inventory_core import FakeTemporal, core
+
+A = UUID("00000000-0000-4000-8000-00000000000a")
+B = UUID("00000000-0000-4000-8000-00000000000b")
+
+
+def _answer(cost: str | None, source: str = "spools", priced: int = 2) -> dict[str, object]:
+    return {
+        "cost_per_kg": cost,
+        "currency": "USD",
+        "method": "average",
+        "source": source,
+        "priced": priced,
+    }
+
+
+async def test_costs_starts_inventory_cost_with_a_fresh_id() -> None:
+    temporal = FakeTemporal(
+        answers=[
+            {"answers": [_answer("12.3456"), _answer(None, "none", 0)]},
+            {"answers": [_answer("20.0000", "spool", 1)]},
+        ]
+    )
+    inventory = core(temporal)
+
+    first = await inventory.costs([CostQuery(spool_ids=[A, B]), CostQuery(spool_ids=[B])])
+    second = await inventory.costs([CostQuery(spool_ids=[A], method="newest")])
+
+    assert first == [
+        CostAnswer(
+            cost_per_kg=Decimal("12.3456"),
+            currency="USD",
+            method="average",
+            source="spools",
+            priced=2,
+        ),
+        CostAnswer(cost_per_kg=None, currency="USD", method="average", source="none", priced=0),
+    ]
+    assert [a.cost_per_kg for a in second] == [Decimal("20.0000")]
+    ids = [s.options["id"] for s in temporal.starts]
+    assert all(i.startswith("inventory.Cost:") for i in ids)
+    assert len(set(ids)) == 2
+    [one, two] = temporal.starts
+    assert one.name == "inventory.Cost"
+    # No method unless the caller asks: Go reads the setting.
+    assert one.arg == {"queries": [{"spool_ids": [str(A), str(B)]}, {"spool_ids": [str(B)]}]}
+    assert two.arg == {"queries": [{"spool_ids": [str(A)], "method": "newest"}]}
+    options = one.options
+    assert options["task_queue"] == "inventory"
+    assert options["id_reuse_policy"] == ActivityIDReusePolicy.ALLOW_DUPLICATE
+    assert options["start_to_close_timeout"] == timedelta(seconds=10)
+    assert options["schedule_to_close_timeout"] == timedelta(seconds=30)
+
+
+async def test_costs_out_of_reach_is_503() -> None:
+    temporal = FakeTemporal(refuse=True)
+
+    with pytest.raises(ApiError) as refused:
+        await core(temporal).costs([CostQuery(spool_ids=[A])])
+
+    assert refused.value.status == 503
+    assert refused.value.extensions["code"] == "inventory_unavailable"

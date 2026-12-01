@@ -61,6 +61,7 @@ from scadbuddy.api.operations import (
 from scadbuddy.api.runtime import apply_runtime
 from scadbuddy.bambuddy.print_source import printable
 from scadbuddy.core.problems import DATABASE_ERRORS, ApiError
+from scadbuddy.inventory.component import InventoryDep
 from scadbuddy.library.outputs import OutputStore, require_output
 from scadbuddy.library.settings_store import SettingsPatch, SettingsStore
 from scadbuddy.operations.component import OperationsDep
@@ -76,7 +77,7 @@ from scadbuddy.orders.costs import (
     order_costs,
     order_margins,
 )
-from scadbuddy.orders.density import DensityTable, ProfileDensity, used_density
+from scadbuddy.orders.density import ProfileDensity, used_density
 from scadbuddy.orders.estimate import EstimatedPart, OrderEstimate, filament_estimate
 from scadbuddy.orders.history import UnitCostHistory, unit_cost_history
 from scadbuddy.orders.integrations import SpoolGroup
@@ -145,6 +146,11 @@ from scadbuddy.orders.operations import (
     ORDER_ITEM_RENDER,
 )
 from scadbuddy.orders.past_prints import NativeArchiveCopies, copied_file, quote_from_archive
+from scadbuddy.orders.price_book_activity import (
+    SpoolsUnreadableError,
+    run_price_book_import,
+    vendor_densities,
+)
 from scadbuddy.orders.printing import ItemPrintRequest, print_request_id
 from scadbuddy.orders.problems import PROBLEMS, refused
 from scadbuddy.orders.projects import ensure_projects
@@ -167,7 +173,6 @@ from scadbuddy.orders.revisions import RevisionAnswerInput, RevisionInput
 from scadbuddy.orders.served_library import ServedLibrary
 from scadbuddy.orders.spool_import import density_for, inventory_groups
 from scadbuddy.orders.spool_import import fill_densities as fill_densities_in
-from scadbuddy.orders.spool_import import import_spools as import_spools_into
 from scadbuddy.orders.stock_start import WorkflowAccepted, accepted_response
 from scadbuddy.orders.store import (
     UNSET,
@@ -188,7 +193,6 @@ from scadbuddy.payments.models import PaymentRequestView
 from scadbuddy.payments.store import requests_for_order
 from scadbuddy.print_library.component import PrintLibrary, PrintLibraryDep
 from scadbuddy.print_library.ids import is_native_id
-from scadbuddy.slicing.profiles import ProfileError
 
 logger = logging.getLogger(__name__)
 
@@ -944,17 +948,6 @@ async def put_price_book(
 DENSITY_LOOKUP_TIMEOUT = 10.0
 
 
-async def _vendor_densities(orders: OrdersComponent) -> DensityTable | None:
-    """The image's vendor densities; ``None``, logged, when the image's tree cannot be
-    read (a :class:`ProfileError`, or an ``OSError`` such as a tree with no ``VERSION``
-    file), so the add, the import and the fill go on with the spools' other sources."""
-    try:
-        return await asyncio.to_thread(orders.densities)
-    except (ProfileError, OSError) as error:
-        logger.warning("no densities from the image's vendor presets: %s", error)
-        return None
-
-
 async def _hand_density(body: FilamentInput, orders: OrdersComponent) -> ProfileDensity | None:
     """The density ScadBuddy's spools of ``body``'s identity give (its colour at its
     alpha); ``None`` when they cannot be read."""
@@ -963,7 +956,7 @@ async def _hand_density(body: FilamentInput, orders: OrdersComponent) -> Profile
     except DATABASE_ERRORS as error:
         logger.warning("a filament was added with no density: %s", type(error).__name__)
         return None
-    densities = await _vendor_densities(orders)
+    densities = await vendor_densities(orders)
     return density_for(
         groups, densities, body.material, body.subtype, body.brand, body.colour, body.alpha
     )
@@ -1063,22 +1056,29 @@ async def unarchive_filament(filament_id: str, orders: OrdersDep) -> Filament:
         " every unarchived spool of the same effective material, subtype, brand and"
         " `#RRGGBBAA`, so an opaque and a translucent spool of one hue are two records"
         " (#6316). A record is made when the book has none of that identity, else given the"
-        " most recent priced spool's `cost_per_kg` (the highest number); a row's"
-        " `min_cost_per_kg` and `max_cost_per_kg` show the spread when its spools' prices"
-        " differ, and its `spool_ids` are SB spool numbers. A filament known only by its"
-        " colour's name, or with no priced spool, is `skipped` with its `reason`. Run on"
-        " click only: no quote reads the spools (Ruling 3). A record with no density gets"
+        " cost per kg scadbuddy-core answers for the group's spools by the method of the"
+        " setting `price_book_spool_cost` (#9301; `method` names it). A record whose cost a"
+        " person set (`cost_source` `manual`) keeps it (`cost_kept` `kept_manual`), as does"
+        " one core gives no cost for (`no_answer`). A row's `min_cost_per_kg` and"
+        " `max_cost_per_kg` show the spread when its spools' own prices differ, and its"
+        " `spool_ids` are SB spool numbers. A filament known only by its colour's name, or"
+        " with no priced spool, is `skipped` with its `reason`. No quote reads the spools"
+        " (Ruling 3). A record with no density gets"
         " the newest spool's own density, else the one its slicer preset gives, else the"
         " one its tray's reported preset gives (#6136, `orders/density.py`); a density a"
         " record has is never changed. Needs no Bambuddy. 503 when ScadBuddy's spools"
-        " cannot be read."
+        " cannot be read, and 503 `inventory_unavailable` when scadbuddy-core does not"
+        " answer; then nothing is written."
     ),
 )
-async def import_spools(orders: OrdersDep) -> SpoolImport:
-    groups = await _spool_groups(orders)
-    densities = await _vendor_densities(orders)
+async def import_spools(orders: OrdersDep, inventory: InventoryDep) -> SpoolImport:
     try:
-        return await asyncio.to_thread(import_spools_into, orders.store, groups, densities)
+        return await run_price_book_import(orders, inventory.core)
+    except SpoolsUnreadableError as error:
+        raise ApiError(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "ScadBuddy's spools could not be read; try again",
+        ) from error
     except FilamentExistsError as error:
         raise _filament_exists(error) from None
 
@@ -1111,7 +1111,7 @@ async def _spool_groups(orders: OrdersComponent) -> list[SpoolGroup]:
 )
 async def fill_densities(orders: OrdersDep) -> DensityFill:
     groups = await _spool_groups(orders)
-    densities = await _vendor_densities(orders)
+    densities = await vendor_densities(orders)
     return await asyncio.to_thread(fill_densities_in, orders.store, densities, groups)
 
 

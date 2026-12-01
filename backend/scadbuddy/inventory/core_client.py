@@ -19,18 +19,23 @@ A problem Go answers passes through unchanged: its status, type, detail and ``co
 its other members; the API adds ``instance``. Go or Temporal out of reach is 503
 ``inventory_unavailable``; when a start fails, nothing was started, so the client may send
 the same key again. Workflows that call Go (Task 16) run ``inventory.<Name>`` as a step
-and do not use `InventoryCore.write`."""
+and do not use `InventoryCore.write`.
+
+`InventoryCore.costs` (#9301, costing design §2) starts Go's read-only ``inventory.Cost``
+with an id of its own per call, so it never attaches to another call's run, and waits for
+its answers. It is the one way Python reads a cost per kg."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Protocol
+from decimal import Decimal
+from typing import Any, Literal, Protocol
 from urllib.parse import urlencode
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import status
@@ -38,6 +43,7 @@ from pydantic import BaseModel
 from temporalio.client import ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy, RetryPolicy
 from temporalio.exceptions import ActivityAlreadyStartedError
+from temporalio.exceptions import TimeoutError as ActivityTimeout
 from temporalio.service import RPCError
 
 from scadbuddy.auth.service_auth import ServiceAuth
@@ -57,6 +63,10 @@ READ_BUDGET = 5.0
 SCHEDULE_TO_CLOSE = timedelta(hours=24)
 START_TO_CLOSE = timedelta(seconds=30)
 RETRY_MAX_INTERVAL = timedelta(seconds=30)
+#: ``inventory.Cost`` only reads, and a person or the price book waits on it.
+COST_ACTIVITY = "inventory.Cost"
+COST_START_TO_CLOSE = timedelta(seconds=10)
+COST_SCHEDULE_TO_CLOSE = timedelta(seconds=30)
 #: The members of a problem that `ApiError` holds itself; Go's others are its extensions.
 _OWN = frozenset({"type", "title", "status", "detail", "instance"})
 
@@ -71,6 +81,25 @@ class ActivityStarter(Protocol):
     async def start_activity(self, activity: str, arg: Any, **options: Any) -> Any: ...
 
     def get_activity_handle(self, activity_id: str) -> Any: ...
+
+
+class CostQuery(BaseModel):
+    """One group of spools to cost (Go's ``costing.Query``). With no ``method``, Go uses
+    the setting ``price_book_spool_cost``."""
+
+    spool_ids: list[UUID]
+    method: Literal["average", "newest"] | None = None
+
+
+class CostAnswer(BaseModel):
+    """Go's ``costing.Answer``: ``cost_per_kg`` is ``None`` when no spool, type or default
+    gives a cost."""
+
+    cost_per_kg: Decimal | None
+    currency: str
+    method: str
+    source: str
+    priced: int
 
 
 @dataclass(frozen=True)
@@ -246,3 +275,44 @@ class InventoryCore:
         if code >= status.HTTP_400_BAD_REQUEST:
             raise passed_through(code, answer["body"] or {})
         return Done(answer["body"], code)
+
+    async def costs(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
+        """Go's answer for each of ``queries``, in their order. Go or Temporal out of reach,
+        or no answer within ``COST_SCHEDULE_TO_CLOSE``, is 503 ``inventory_unavailable``."""
+        arg = {"queries": [q.model_dump(mode="json", exclude_none=True) for q in queries]}
+        try:
+            handle = await self._temporal.start_activity(
+                COST_ACTIVITY,
+                arg,
+                id=f"{COST_ACTIVITY}:{uuid4()}",
+                task_queue=self._queue,
+                schedule_to_close_timeout=COST_SCHEDULE_TO_CLOSE,
+                start_to_close_timeout=COST_START_TO_CLOSE,
+                id_reuse_policy=ActivityIDReusePolicy.ALLOW_DUPLICATE,
+                summary=f"cost {len(queries)} groups",
+            )
+            answer = await asyncio.wait_for(handle.result(), COST_SCHEDULE_TO_CLOSE.total_seconds())
+        except (RPCError, RuntimeError, OSError, TimeoutError) as error:
+            logger.warning("%s did not answer: %s", COST_ACTIVITY, error)
+            raise unavailable("ScadBuddy's costing service did not answer. Try again.") from None
+        except ActivityFailureError as failed:
+            if isinstance(failed.__cause__, ActivityTimeout):
+                logger.warning("%s timed out: %s", COST_ACTIVITY, failed.__cause__)
+                raise unavailable(
+                    "ScadBuddy's costing service did not answer. Try again."
+                ) from None
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"the inventory activity failed: {failed.__cause__ or failed}",
+                type_=PROBLEMS + "inventory_activity_failed",
+                code="inventory_activity_failed",
+            ) from None
+        answers = [CostAnswer.model_validate(a) for a in answer["answers"]]
+        if len(answers) != len(queries):
+            raise ApiError(
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+                f"{COST_ACTIVITY} gave {len(answers)} answers for {len(queries)} queries",
+                type_=PROBLEMS + "inventory_activity_failed",
+                code="inventory_activity_failed",
+            )
+        return answers

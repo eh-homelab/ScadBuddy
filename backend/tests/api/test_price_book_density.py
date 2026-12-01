@@ -35,6 +35,7 @@ from tests.api.test_price_book import BOOK, add_filament
 from tests.api.test_price_book_spools import IMPORT, OFFSET, _ids, _inventory, spool
 from tests.api.test_send import API, configure
 from tests.orders.test_density import PROFILES
+from tests.support.costing import install_newest_costs
 
 FILL = f"{BOOK}/fill-densities"
 SILK = "Bambu PLA Silk @base (spool preset GFA05)"
@@ -44,6 +45,12 @@ BASIC = "Bambu PLA Basic @base (spool preset GFA00)"
 @pytest.fixture
 def settings(settings: Settings) -> Settings:
     return settings.model_copy(update={"slicer_profiles_dir": PROFILES})
+
+
+@pytest.fixture(autouse=True)
+def _go_costs(client: TestClient) -> None:
+    """Go's `inventory.Cost`, by the newest priced spool (`tests/support/costing.py`)."""
+    install_newest_costs(client)
 
 
 def _filament(client: TestClient) -> Filament:
@@ -387,6 +394,8 @@ def test_an_import_that_fills_only_the_density_is_an_update(client: TestClient) 
     """#6148 review: an unchanged price with an empty density filled is ``updated``,
     with only the density written; a later price change keeps where it came from."""
     empty = add_filament(client, cost_per_kg="20", density_g_cm3=None)
+    # Handed to the import (#9301): a cost a person set stays.
+    client.patch(f"{BOOK}/filaments/{empty['id']}", json={"cost_source": "import"})
     _inventory(client, spool(1, cost_per_kg=20, slicer_filament="GFA00"))
 
     [filled] = client.post(IMPORT).json()["rows"]

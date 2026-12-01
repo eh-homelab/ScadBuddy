@@ -652,6 +652,10 @@ const filamentFields = {
     .literal('import')
     .optional()
     .describe('Edit only: hand the colour back to the spool import, which sets it at its next run. A colour, alpha, stops or effect changed here marks it set by hand'),
+  cost_source: z
+    .literal('import')
+    .optional()
+    .describe('Edit only: hand the cost back to the spool import, which prices it from its spools at its next run. A cost_per_kg changed here marks it set by hand'),
 }
 /** The print dialog's choices (`PrintChoices`): what the item is sliced with. */
 const printChoices = z
@@ -2704,7 +2708,8 @@ export const orderTools: Tool[] = [
       "`rough_estimate_factor`, and `filament`: a new record (no `filament_id`; material, colour and cost_per_kg), " +
       'an edit of one (`filament_id` with the fields to change), `archive: true` to hide it from the book, or ' +
       '`unarchive: true` to put an archived one back with its id (`filament_exists` when the same filament was added ' +
-      'again since). A recorded quote keeps the rates it was priced at.',
+      'again since). A cost_per_kg set here is kept by the spool import (`cost_source` `manual`) until an edit ' +
+      'sends `cost_source: "import"`. A recorded quote keeps the rates it was priced at.',
     input: z.object({
       policy: policyFields.optional(),
       rough_estimate_factor: decimal.optional(),
@@ -2756,6 +2761,7 @@ export const orderTools: Tool[] = [
         if (filament_id === undefined) {
           if (archive || unarchive) throw new ToolError(`${archive ? 'archive' : 'unarchive'} needs a filament_id`)
           if (fields.colour_source !== undefined) throw new ToolError('colour_source needs a filament_id: a new filament\'s colour is set by hand')
+          if (fields.cost_source !== undefined) throw new ToolError('cost_source needs a filament_id: a new filament\'s cost is set by hand')
           answer.filament = await ok(backend.POST('/api/v1/orders/price-book/filaments', { body: body as never }), 'add a filament')
         } else {
           const path = { filament_id }
@@ -3027,8 +3033,9 @@ export const orderTools: Tool[] = [
     description:
       "Make or update the price book's filament records from ScadBuddy's own spools: one record per filament " +
       '(effective material, subtype, brand and `#RRGGBBAA`, so an opaque and a translucent spool of one hue are ' +
-      'two records), made when the book has none, else given the most recent priced spool\'s cost per kilogram ' +
-      "(the highest spool number); `spool_ids` are spool numbers; `min_cost_per_kg`/`max_cost_per_kg` show the spread when the spools' prices " +
+      'two records), made when the book has none, else given the cost per kilogram of its spools by the configured ' +
+      "method (setting `price_book_spool_cost`, named in `method`); a cost set by hand stays (`cost_kept` `kept_manual`). " +
+      "`spool_ids` are spool numbers; `min_cost_per_kg`/`max_cost_per_kg` show the spread when the spools' prices " +
       'differ. A record keeps its link to its spools, so a colour set by hand makes no second record; the import sets ' +
       "a record's colour, alpha, stops and effect only while its `colour_source` is `import`. " +
       'A filament known only by its colour name, with no priced spool, or whose colour and alpha another record ' +

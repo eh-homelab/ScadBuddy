@@ -24,6 +24,7 @@ from tests.conftest import PgPool
 from tests.inventory.test_purchasing_migration import _apply, _before, _one
 from tests.orders.test_costs import USD, attempt, sliced_order
 from tests.orders.test_lifecycle import Shop
+from tests.support.costing import newest_answers
 
 pytestmark = [pytest.mark.requires_postgres, pytest.mark.pg_empty]
 
@@ -87,12 +88,19 @@ def _figures(costs: Any) -> list[tuple[Any, ...]]:
 async def test_job_costs_are_the_same_after_the_migration(pg_conninfo: str) -> None:
     conn = psycopg.connect(pg_conninfo, row_factory=dict_row, autocommit=True)
     _before(conn)
+    # The orders code reads `filaments.cost_source`, a later file's column
+    # (`20261201T1514Z_costing_bus.sql`) that no K3 table depends on.
+    conn.execute(
+        "ALTER TABLE filaments ADD COLUMN cost_source text NOT NULL DEFAULT 'import'"
+        " CHECK (cost_source IN ('import', 'manual'))"
+    )
     _invoiced_spool(conn)
     pool = _unmigrated_pool(pg_conninfo)
     try:
         rows = OrderStore(pool)
         shop = Shop(rows, BlobRefs(pool))
-        [imported] = import_spools(rows, spool_groups(FilamentInventory(pool).rows())).rows
+        groups = spool_groups(FilamentInventory(pool).rows())
+        [imported] = import_spools(rows, groups, newest_answers(groups)).rows
         assert imported.action == "created" and imported.filament_id is not None
         record = rows.filament(imported.filament_id)
         assert record is not None

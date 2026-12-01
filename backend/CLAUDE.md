@@ -2738,11 +2738,13 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   answers no JSON or does not answer within `ASSIGNMENTS_TIMEOUT` (2.5 s, inside an item
   print check's 6 s `CHECK_BUDGET_SECONDS`; the read is a `waiting_on_bambuddy` wait, so a
   check cut short in it names Bambuddy)). `POST /orders/price-book/import-spools`
-  (`orders/spool_import.py` `inventory_groups`) makes or updates filament records from the
-  SB spools, on click only, with or without Bambuddy (`PriceBook.spool_import` is always
+  (`orders/price_book_activity.py` `run_price_book_import`, also the `library` activity
+  `price_book_import` that core's `price_book` subscriber starts) makes or updates filament
+  records from the SB spools, with or without Bambuddy (`PriceBook.spool_import` is always
   true); a group is the spools' effective names and `#RRGGBBAA` (#6316: an opaque and a
-  translucent spool of one hue are two records), its `spool_ids` are spool numbers, and the
-  newest priced spool (highest number) prices it. `GET /filament/inventory` and
+  translucent spool of one hue are two records), its `spool_ids` are spool numbers, and Go's
+  `inventory.Cost` prices it (`InventoryCore.costs`, #9301), unless a person set the
+  record's cost (`filaments.cost_source` `manual`). `GET /filament/inventory` and
   `GET /filament/spools/{spool_id}/summary` (`api/filament.py`, `filament/inventory.py`
   `view`, `summary`) replace the removed `/farm/inventory` and `/farm/spools/{id}/summary`;
   they, and an item print's fill on the Bambuddy path, place a spool by the tray a
