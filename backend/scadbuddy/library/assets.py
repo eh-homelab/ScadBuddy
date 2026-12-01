@@ -63,6 +63,7 @@ from scadbuddy.render.schema import FILE_KINDS, CustomizerSchema, ParamValue, is
 from scadbuddy.render.solids import WRAPPER_PREFIX
 
 if TYPE_CHECKING:
+    from scadbuddy.library.history import ModelHistory
     from scadbuddy.library.output_rows import OutputRows
     from scadbuddy.library.outputs import OutputStore
 
@@ -1224,6 +1225,7 @@ async def referenced_asset_ids(
     paths: DataPaths,
     records: Iterable[Mapping[str, Any]],
     outputs: OutputStore,
+    history: ModelHistory | None = None,
 ) -> set[str]:
     """Every asset id something keeps (#296): the sweep removes nothing in here.
 
@@ -1241,6 +1243,9 @@ async def referenced_asset_ids(
     - every template's shipped ``presets.json`` and ``model.json``, and its `.scad`
       sources (a `file` parameter's default), current and in every exported revision,
       mine and built-in;
+    - with a ``history``, the `.scad` sources of every revision it holds
+      (`history_asset_ids`), since "Customize this version" exports a revision again
+      after its export is pruned;
 
     A source that exists but cannot be read raises OSError, a lost model blob
     (`OutputBytesLostError`, #7257) and a blob store that does not answer now (an S3
@@ -1262,6 +1267,8 @@ async def referenced_asset_ids(
     # One span for the scan, with what it read (#7245).
     with span("assets.referenced") as current:
         found, read, bare = await asyncio.to_thread(_referenced_in_rows, paths, records, rows)
+        if history is not None:
+            found.update(await asyncio.to_thread(history_asset_ids, history))
         kept: list[tuple[str, list[str], str | None]] = []
         try:
             for output_id in bare:
@@ -1340,6 +1347,25 @@ def _template_ids(paths: DataPaths, read: dict[str, int]) -> set[str]:
         with suppress(FileNotFoundError):
             found.update(_ids_in(template_file.read_bytes()))
     return found
+
+
+def history_asset_ids(history: ModelHistory) -> set[str]:
+    """The ids that any revision of any `.scad` file in ``history`` names, mine and
+    built-in, deleted templates included. `render/jobs.py` `export_revision` writes an
+    old revision's sources from this history again after `prune_revision_exports` took
+    its export, so a `file` parameter's default there must stay in the store. One
+    `git log -p` (`ModelHistory.object_ids_in`), not a read per revision. Empty without
+    a repository. A git failure raises OSError, so the sweep removes nothing. Blocking.
+    """
+    from scadbuddy.core.gitrepo import GitError
+
+    if not history.available:
+        return set()
+    try:
+        named = history.object_ids_in(":(glob)**/*.scad")
+    except GitError as error:
+        raise OSError(str(error)) from error
+    return {found for found in named if ASSET_ID_RE.fullmatch(found)}
 
 
 def _scad_files(source: Path) -> list[Path]:
