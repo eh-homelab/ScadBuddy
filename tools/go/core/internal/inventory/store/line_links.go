@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -506,8 +505,10 @@ func LineInvoices(ctx context.Context, q Querier, lineIDs []string) (wire.LineIn
 	}
 	invoiceOf := make(map[string]string, len(found))
 	invoiceIDs := []string{}
+	seen := make(map[string]bool, len(found))
 	for _, h := range found {
-		if !slices.Contains(invoiceIDs, h.invoice) {
+		if !seen[h.invoice] {
+			seen[h.invoice] = true
 			invoiceIDs = append(invoiceIDs, h.invoice)
 		}
 		invoiceOf[h.line] = h.invoice
