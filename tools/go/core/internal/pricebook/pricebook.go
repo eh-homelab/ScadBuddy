@@ -9,7 +9,12 @@
 //
 // The transaction that holds the cursor's row lock while the import runs reads only the
 // event log and the settings, with no lock but the cursor's: the import writes filaments
-// and reads the spools in other connections, and must not wait for it.
+// and reads the spools in other connections, and must not wait for it. The subscriber holds
+// one pool connection and its cursor transaction for the length of the import.
+//
+// Two imports can overlap after a wait timeout: an activity started late can still run while
+// the next batch starts a new workflow id. Each import reads the spools as they are when it
+// runs, so the next event corrects the book.
 package pricebook
 
 import (
@@ -252,7 +257,8 @@ func (n *noSubscriber) Error() string {
 // the API's migrations have made the cursor, it logs that once, at warn, until an Apply ends
 // any other way. A failed import is logged once per batch (its last seq), at error, until an
 // Apply ends any other way; Apply runs the batch again after Poll. Any other error is logged
-// each time. Every replica runs it; the cursor's row lock lets one apply at a time.
+// each time. Every replica that has the library run's starter runs it (main.go starts it only
+// there); the cursor's row lock lets one apply at a time.
 func Run(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Options) {
 	o = o.withDefaults()
 	waiting := false

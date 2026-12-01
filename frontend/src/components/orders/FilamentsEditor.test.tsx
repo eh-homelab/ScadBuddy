@@ -40,6 +40,35 @@ describe('FilamentsEditor (#4250)', () => {
     await waitFor(() => expect(screen.queryByTestId(`filament-${FILAMENT_PLA}`)).toBeNull())
   })
 
+  // #9301: the import may change a cost while the editor is open; a save of another field keeps it.
+  it('sends no cost when another field is edited, and sends it when the cost is edited (#9301)', async () => {
+    const bodies: Record<string, unknown>[] = []
+    server.use(
+      http.patch('/api/v1/orders/price-book/filaments/:id', async ({ request }) => {
+        bodies.push((await request.json()) as Record<string, unknown>)
+        return HttpResponse.json(orders.filaments.find((f) => f.id === FILAMENT_PLA)!)
+      }),
+    )
+    const { user } = renderPage(<FilamentsEditor />)
+    await screen.findByRole('table', { name: 'Filaments' })
+    const open = async () => {
+      await user.click(within(await screen.findByTestId(`filament-${FILAMENT_PLA}`)).getByRole('button', { name: 'Edit' }))
+      return screen.getByRole('form', { name: 'Edit filament' })
+    }
+    let edit = await open()
+    await user.type(within(edit).getByLabelText('Brand'), 'X')
+    await user.click(within(edit).getByRole('button', { name: 'Save filament' }))
+    await waitFor(() => expect(bodies).toHaveLength(1))
+    expect(bodies[0]).not.toHaveProperty('cost_per_kg')
+
+    edit = await open()
+    await user.clear(within(edit).getByLabelText('Cost per kg'))
+    await user.type(within(edit).getByLabelText('Cost per kg'), '31')
+    await user.click(within(edit).getByRole('button', { name: 'Save filament' }))
+    await waitFor(() => expect(bodies).toHaveLength(2))
+    expect(bodies[1]).toHaveProperty('cost_per_kg', '31')
+  })
+
   // #4977 — an archived record comes back with its id, so its quotes keep naming it.
   it('shows the archived filaments and unarchives one', async () => {
     await api.archiveFilament(FILAMENT_PLA)

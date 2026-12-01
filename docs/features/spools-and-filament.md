@@ -40,10 +40,12 @@ from the spools (#9301).
   `price_book_spool_cost` selects the rule:
   - `average` (the default): the average of the spool costs, weighted by the grams left on
     each spool. When no spool has grams left, the plain average.
-  - `newest`: the cost of the spool with the highest number.
+  - `newest`: the cost of the highest-numbered spool that has a cost.
 - **A cost you set by hand stays.** The import does not change it. To give the row back to
-  the import, send `cost_source: "import"` in an edit of the row (`FilamentPatch` in
-  `backend/scadbuddy/orders/models.py`).
+  the import, send `cost_source: "import"` in `PATCH /api/v1/orders/price-book/filaments/{id}`,
+  or call the assistant's `price_book_set` tool with `filament` holding the row's `filament_id` and
+  `cost_source: "import"`. Filament → Types does not show or change `cost_source`. The
+  import report's `kept_manual` lists the rows it held.
 - **To stop the updates,** turn off the setting `price_book_auto_update`. Turn it on again
   and ScadBuddy imports once.
 

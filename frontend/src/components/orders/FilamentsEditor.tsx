@@ -82,7 +82,7 @@ function importLine(row: SpoolImportRow): string {
   const name = filamentLabel(row) || row.material
   if (row.action === 'skipped') return `${name}: skipped, ${row.reason ? REASONS[row.reason] : 'nothing to import'}`
   const price = row.action === 'updated' ? `${row.previous_cost_per_kg} → ${row.cost_per_kg}` : row.cost_per_kg
-  const spread = row.min_cost_per_kg && row.max_cost_per_kg ? ` (spools priced ${row.min_cost_per_kg} to ${row.max_cost_per_kg}; the newest spool's price)` : ''
+  const spread = row.min_cost_per_kg && row.max_cost_per_kg ? ` (spools priced ${row.min_cost_per_kg} to ${row.max_cost_per_kg}; the cost follows the spool cost setting)` : ''
   const density = row.density_profile ? `; density ${row.density_g_cm3} g/cm³ from ${row.density_profile}` : ''
   const kept = row.reason === 'colour_taken' ? `; colour kept at ${row.colour}, as another filament of it already has its spools' colour` : ''
   return `${name}: ${ACTIONS[row.action]} at ${price} per kg${spread}${density}${kept}`
@@ -131,6 +131,8 @@ export function FilamentsEditor({
   const book = useAsync(() => api.priceBook(showArchived), [showArchived])
   const [draft, setDraft] = useState<Draft>(EMPTY)
   const [editing, setEditing] = useState<string | null>(null)
+  /** The cost the open edit started with: a save sends `cost_per_kg` only when the person changed it. */
+  const [openedCost, setOpenedCost] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [imported, setImported] = useState<SpoolImportRow[] | null>(null)
@@ -169,6 +171,7 @@ export function FilamentsEditor({
       await action()
       setDraft(EMPTY)
       setEditing(null)
+      setOpenedCost(null)
       book.refresh()
     } catch (err) {
       setError(refusalText(err))
@@ -279,7 +282,14 @@ export function FilamentsEditor({
       setError(body)
       return
     }
-    void act(() => (editing ? api.updateFilament(editing, body) : api.createFilament(body)))
+    if (!editing) {
+      void act(() => api.createFilament(body))
+      return
+    }
+    // A cost sent back unchanged would mark the row as set by hand and keep a stale price over an import's.
+    const { cost_per_kg, ...rest } = body
+    const patch = cost_per_kg === openedCost ? rest : body
+    void act(() => api.updateFilament(editing, patch))
   }
 
   const field = (name: keyof Draft, label: string, extra: { width?: string; placeholder?: string; inputMode?: 'decimal' } = {}) => (
@@ -373,6 +383,7 @@ export function FilamentsEditor({
               disabled={busy}
               onClick={() => {
                 setEditing(f.id)
+                setOpenedCost(f.cost_per_kg)
                 setDraft(draftOf(f))
                 clearNotices()
               }}
@@ -488,6 +499,7 @@ export function FilamentsEditor({
             disabled={busy}
             onClick={() => {
               setEditing(null)
+              setOpenedCost(null)
               setDraft(EMPTY)
             }}
           >
