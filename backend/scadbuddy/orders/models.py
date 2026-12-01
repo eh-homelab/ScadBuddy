@@ -1302,11 +1302,12 @@ class SpoolImportRow(BaseModel):
 
     action: SpoolImportAction
     #: Why a group was skipped: ``no_colour`` (its spools carry only a colour's name,
-    #: and a record's colour is ``#RRGGBB``), ``no_price`` (no spool has a price),
-    #: ``too_long`` (a name past a record's 100 characters) or ``colour_taken`` (another
-    #: record of its material, subtype and brand already has its colour and alpha,
-    #: #6209, #6316). On a matched record, ``colour_taken`` says its colour, alpha, stops
-    #: and effect were kept: another record of its names has the spools' colour and alpha.
+    #: and a record's colour is ``#RRGGBB``), ``no_price`` (Go's answer for
+    #: a new record has no cost), ``too_long`` (a name past a record's 100 characters)
+    #: or ``colour_taken`` (another record of its material, subtype and brand already has
+    #: its colour and alpha, #6209, #6316). On a matched record, ``colour_taken`` says its
+    #: colour, alpha, stops and effect were kept: another record of its names has the
+    #: spools' colour and alpha.
     reason: Literal["no_colour", "no_price", "too_long", "colour_taken"] | None = None
     #: The newest spool's names. A matched record keeps its own: only its price changes.
     material: str

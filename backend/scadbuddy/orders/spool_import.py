@@ -57,7 +57,7 @@ from scadbuddy.orders.spools import link_rgba
 from scadbuddy.orders.store import ImportRecord, OrderStore
 from scadbuddy.slicing.own_presets import OwnPresets, sb_id, sb_ref
 
-SkipReason = Literal["no_colour", "no_price", "too_long"]
+SkipReason = Literal["no_colour", "too_long"]
 
 #: ``filaments.cost_per_kg``'s ``numeric(12,4)``.
 PLACES = Decimal("0.0001")
@@ -295,8 +295,6 @@ def _skip_reason(group: SpoolGroup) -> SkipReason | None:
     """Why the import leaves ``group`` alone, before any record is matched."""
     if group.colour is None:
         return "no_colour"
-    if all(_price(raw) is None for _, raw in group.spools):
-        return "no_price"
     names = (group.material, group.subtype, group.brand, group.colour_name)
     if any(name is not None and len(name) > MAX_NAME for name in names):
         return "too_long"

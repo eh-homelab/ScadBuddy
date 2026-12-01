@@ -124,7 +124,7 @@ def test_spools_make_and_update_the_records(client: TestClient) -> None:
         spool(4, material="PETG", color_name="Green", rgba="00ae42ff", cost_per_kg=20),
         # Only a colour's name: no record can carry it.
         spool(6, color_name="Grey", rgba=None, cost_per_kg=18),
-        # No price anywhere.
+        # No price anywhere, and the fake Go has no default: no answer.
         spool(7, rgba="000000FF", color_name="Black"),
     )
 

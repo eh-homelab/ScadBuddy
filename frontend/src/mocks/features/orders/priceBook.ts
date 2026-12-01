@@ -134,10 +134,11 @@ function importSpools(): SpoolImportRow[] {
       max_cost_per_kg: prices.length > 1 ? String(Math.max(...prices)) : null,
     }
     if (!colour) return [{ ...row, reason: 'no_colour' }]
-    if (priced.length === 0) return [{ ...row, reason: 'no_price' }]
+    // The mock has no Go: a group with no spool cost has no answer.
     const cost = String(priced.at(-1)?.effective?.cost_per_kg)
     const found = state.filaments.find((f) => !f.archived_at && identity(f) === identity({ material: row.material, subtype: row.subtype ?? null, brand: row.brand ?? null, colour, alpha }))
     const profile = mockDensity({ ...row, colour, alpha })
+    if (!found && priced.length === 0) return [{ ...row, reason: 'no_price' }]
     if (!found) {
       const made: Filament = {
         id: newId('f'),
@@ -165,14 +166,14 @@ function importSpools(): SpoolImportRow[] {
     const previous = found.cost_per_kg
     const fill = found.density_g_cm3 ? null : profile
     // #9301: a record whose cost a person set keeps it.
-    const kept = found.cost_source === 'manual'
+    const kept = found.cost_source === 'manual' || priced.length === 0
     const priceChanged = !kept && Number(previous) !== Number(cost)
     const action = !priceChanged && !fill ? 'unchanged' : 'updated'
     if (priceChanged) Object.assign(found, { cost_per_kg: cost, updated_at: now() })
     if (fill) Object.assign(found, { density_g_cm3: fill.density_g_cm3, density_profile: fill.profile })
     // A matched record is linked to its spools, so "Use spool colour" can recolour it.
     found.spool_linked = true
-    return [{ ...row, action, filament_id: found.id, colour: found.colour, alpha: found.alpha, colour_source: found.colour_source, cost_source: found.cost_source, cost_kept: kept ? 'kept_manual' : null, cost_per_kg: kept ? found.cost_per_kg : cost, previous_cost_per_kg: previous, density_g_cm3: found.density_g_cm3, density_profile: found.density_profile ?? null }]
+    return [{ ...row, action, filament_id: found.id, colour: found.colour, alpha: found.alpha, colour_source: found.colour_source, cost_source: found.cost_source, cost_kept: found.cost_source === 'manual' ? 'kept_manual' : priced.length === 0 ? 'no_answer' : null, cost_per_kg: kept ? found.cost_per_kg : cost, previous_cost_per_kg: previous, density_g_cm3: found.density_g_cm3, density_profile: found.density_profile ?? null }]
   })
 }
 

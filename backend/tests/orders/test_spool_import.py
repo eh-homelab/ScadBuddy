@@ -18,12 +18,12 @@ from tests.orders.test_spools import book_row, priced
 pytestmark = pytest.mark.requires_postgres
 
 
-def answer(cost: str | None, method: str = "average") -> CostAnswer:
+def answer(cost: str | None, method: str = "average", source: str = "spools") -> CostAnswer:
     return CostAnswer(
         cost_per_kg=None if cost is None else Decimal(cost),
         currency="USD",
         method=method,
-        source="spools" if cost is not None else "none",
+        source=source if cost is not None else "none",
         priced=0 if cost is None else 1,
     )
 
@@ -72,6 +72,33 @@ def test_a_nil_answer_keeps_the_rows_cost(rows: OrderStore) -> None:
     assert (kept.action, kept.cost_per_kg, kept.cost_kept) == ("unchanged", "20", "no_answer")
     record = rows.filament(made.filament_id)
     assert record is not None and record.cost_per_kg == "20"
+
+
+def test_a_group_without_a_cost_of_its_own_takes_the_default_from_go(rows: OrderStore) -> None:
+    groups = white(None)
+
+    [row] = import_spools(rows, groups, [answer("18.0000", source="default")]).rows
+
+    assert (row.action, row.reason, row.cost_per_kg) == ("created", None, "18")
+    assert row.filament_id is not None
+    record = rows.filament(row.filament_id)
+    assert record is not None and (record.cost_per_kg, record.cost_source) == ("18", "import")
+
+
+def test_a_matched_row_of_a_group_without_a_cost_moves_to_the_default(rows: OrderStore) -> None:
+    [made] = _run(rows, white("20"), "20").rows
+    assert made.filament_id is not None
+
+    [moved] = import_spools(rows, white(None), [answer("18.0000", source="default")]).rows
+
+    assert (moved.filament_id, moved.action, moved.cost_per_kg) == (
+        made.filament_id,
+        "updated",
+        "18",
+    )
+    assert moved.previous_cost_per_kg == "20"
+    record = rows.filament(made.filament_id)
+    assert record is not None and record.cost_per_kg == "18"
 
 
 def test_a_nil_answer_makes_no_new_row(rows: OrderStore) -> None:
