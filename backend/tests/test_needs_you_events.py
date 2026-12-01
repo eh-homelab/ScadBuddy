@@ -330,3 +330,15 @@ async def test_a_trigger_write_that_changes_nothing_listed_publishes_nothing(
     with pg_pool.connection() as conn:
         conn.execute("UPDATE flow_triggers SET notice = 'newer flow' WHERE id = %s", (trigger.id,))
     assert _published(pg_pool, before) == ["flow_grants"]
+    # So do a pause, a resume, another flow, and new timing.
+    for change in (
+        "paused = true, paused_at = now()",
+        "paused = false, paused_at = NULL",
+        "definition_id = 'another-flow'",
+        """schedule = '{"interval_s": 7200}'::jsonb""",
+        "approval_timeout_s = 600",
+    ):
+        before = _newest(pg_pool)
+        with pg_pool.connection() as conn:
+            conn.execute(f"UPDATE flow_triggers SET {change} WHERE id = %s", (trigger.id,))
+        assert _published(pg_pool, before) == ["flow_grants"], change
