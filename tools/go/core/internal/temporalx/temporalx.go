@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/propagation"
@@ -104,8 +105,12 @@ func Client(c Config, tracer trace.TracerProvider) (client.Client, error) {
 	return client.NewLazyClient(opts)
 }
 
-// Checker answers the operations read's question (store.Temporal) with a client.
-type Checker struct{ Client client.Client }
+// Checker answers the operations read's question (store.Temporal) with a client. Kinds are the
+// inventory activities' types (inventory.<Name>), which Find asks for.
+type Checker struct {
+	Client client.Client
+	Kinds  []string
+}
 
 // Closed tells the state of the activity id (a standalone one, store.ActivityID) or of the workflow
 // workflowID (one that runs it as a step). Failed, timed out, cancelled or terminated is
@@ -135,24 +140,76 @@ func (c Checker) Closed(ctx context.Context, id, workflowID string) (store.Closu
 		}
 		return store.Closure{State: store.Open}, nil
 	}
+	closure, found, err := c.activity(ctx, id)
+	if err == nil && !found {
+		return store.Closure{State: store.Failed, Detail: "Temporal has no activity " + id}, nil
+	}
+	return closure, err
+}
+
+// Find tells the state of the standalone activity of the operation operationID. Its kind is
+// not known, so Find describes the activity id (store.ActivityID) of each of c.Kinds at once.
+// An open activity comes before a closed one; else the first kind in c.Kinds that Temporal
+// knows. It is false when Temporal knows none of them. It returns an error only when it found
+// no kind and a describe failed with an error other than NotFound.
+func (c Checker) Find(ctx context.Context, operationID string) (store.Closure, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	type answer struct {
+		closure store.Closure
+		found   bool
+		err     error
+	}
+	answers := make([]answer, len(c.Kinds))
+	var wg sync.WaitGroup
+	for i, kind := range c.Kinds {
+		wg.Go(func() {
+			a := &answers[i]
+			a.closure, a.found, a.err = c.activity(ctx, store.ActivityID(kind, operationID))
+			a.closure.Kind = kind
+		})
+	}
+	wg.Wait()
+	var chosen *answer
+	var failed error
+	for i := range answers {
+		a := &answers[i]
+		switch {
+		case a.err != nil:
+			failed = a.err
+		case !a.found:
+		case chosen == nil || (a.closure.State == store.Open && chosen.closure.State != store.Open):
+			chosen = a
+		}
+	}
+	if chosen != nil {
+		return chosen.closure, true, nil
+	}
+	return store.Closure{}, false, failed
+}
+
+// activity describes the standalone activity id: its state, as Closed tells it, and when it
+// was scheduled. It is false when Temporal does not know the id.
+func (c Checker) activity(ctx context.Context, id string) (store.Closure, bool, error) {
+	var notFound *serviceerror.NotFound
 	d, err := c.Client.GetActivityHandle(client.GetActivityHandleOptions{ActivityID: id}).
 		Describe(ctx, client.DescribeActivityOptions{})
 	if errors.As(err, &notFound) {
-		return store.Closure{State: store.Failed, Detail: "Temporal has no activity " + id}, nil
+		return store.Closure{}, false, nil
 	}
 	if err != nil {
-		return store.Closure{}, err
+		return store.Closure{}, false, err
 	}
 	switch d.Status {
 	case enumspb.ACTIVITY_EXECUTION_STATUS_COMPLETED:
-		return store.Closure{State: store.Completed, At: d.CloseTime}, nil
+		return store.Closure{State: store.Completed, At: d.CloseTime, Scheduled: d.ScheduleTime}, true, nil
 	case enumspb.ACTIVITY_EXECUTION_STATUS_FAILED, enumspb.ACTIVITY_EXECUTION_STATUS_TIMED_OUT,
 		enumspb.ACTIVITY_EXECUTION_STATUS_CANCELED, enumspb.ACTIVITY_EXECUTION_STATUS_TERMINATED:
 		detail := d.RawResponse.GetInfo().GetLastFailure().GetMessage()
 		if detail == "" {
 			detail = "the activity ended " + d.Status.String()
 		}
-		return store.Closure{State: store.Failed, Detail: detail, At: d.CloseTime}, nil
+		return store.Closure{State: store.Failed, Detail: detail, At: d.CloseTime, Scheduled: d.ScheduleTime}, true, nil
 	}
-	return store.Closure{State: store.Open}, nil
+	return store.Closure{State: store.Open, Scheduled: d.ScheduleTime}, true, nil
 }

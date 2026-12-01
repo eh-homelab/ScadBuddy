@@ -44,7 +44,12 @@ is the request's `Idempotency-Key`. Go keeps it in `crud_requests` under the cal
 `inventory`, so an activity that runs twice writes once (R-K1-2). A route waits 15 s for the
 activity. If it is not done, the route answers 202 with `OperationAccepted`, and the
 frontend follows `GET /api/v1/inventory/operations/{id}` (R-K1-24; the agent tool is
-`inventory_operation_get`). A repeat with the same key is never an error. If Temporal
+`inventory_operation_get`). The 202's `id` is the scoped key, not the activity id. The
+activity writes its `inventory_operations` row only when a worker starts it. With no row,
+the read (`store.ReadOperation`) asks Temporal for the activity of that key under each
+activity type (`temporalx.Checker.Find`, #9259). An activity that is scheduled or started
+reads `running`, and a closed one reads its end, as a stale row does. A key that
+Temporal does not know reads 404 `operation_not_found`, as does any key with no row while Temporal is out of reach or not configured. A repeat with the same key is never an error. If Temporal
 cannot start the activity, the route answers 503 and nothing was written.
 
 An offer write is an activity too (#9006 K3): `inventory.OfferCreate`, `OfferUpdate`,

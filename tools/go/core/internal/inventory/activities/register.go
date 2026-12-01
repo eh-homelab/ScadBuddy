@@ -1,6 +1,9 @@
 package activities
 
 import (
+	"maps"
+	"slices"
+
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/worker"
 )
@@ -8,7 +11,21 @@ import (
 // Register registers each activity of a by its name, inventory.<Name>, one by one, so a
 // method added to Activities is never registered by accident.
 func Register(w worker.ActivityRegistry, a *Activities) {
-	for name, fn := range map[string]any{
+	for name, fn := range byName(a) {
+		w.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
+	}
+}
+
+// Names are the names that Register registers, sorted. The operations read asks Temporal
+// for an activity of each (temporalx.Checker.Find).
+func Names() []string {
+	return slices.Sorted(maps.Keys(byName(nil)))
+}
+
+// byName is each activity of a by its name. With a nil a it gives the names: each method has
+// a pointer receiver, so a method value of nil is not called here.
+func byName(a *Activities) map[string]any {
+	return map[string]any{
 		"inventory.KindCreate":   a.KindCreate,
 		"inventory.KindUpdate":   a.KindUpdate,
 		"inventory.KindArchive":  a.KindArchive,
@@ -53,7 +70,5 @@ func Register(w worker.ActivityRegistry, a *Activities) {
 		"inventory.ShoppingUpdate": a.ShoppingUpdate,
 		"inventory.ShoppingRemove": a.ShoppingRemove,
 		"inventory.ShoppingClear":  a.ShoppingClear,
-	} {
-		w.RegisterActivityWithOptions(fn, activity.RegisterOptions{Name: name})
 	}
 }

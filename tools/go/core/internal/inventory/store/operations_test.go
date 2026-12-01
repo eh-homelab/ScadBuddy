@@ -21,6 +21,9 @@ type fakeTemporal struct {
 	err       error
 	calls     int
 	asked     [2]string
+	// found is what Find answers for an id with no row: nil when Temporal knows no
+	// activity of it.
+	found *Closure
 }
 
 func (f *fakeTemporal) Closed(_ context.Context, id, workflowID string) (Closure, error) {
@@ -35,6 +38,15 @@ func (f *fakeTemporal) Closed(_ context.Context, id, workflowID string) (Closure
 	}
 	c.Detail, c.At = f.detail, time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	return c, f.err
+}
+
+func (f *fakeTemporal) Find(_ context.Context, operationID string) (Closure, bool, error) {
+	f.calls++
+	f.asked = [2]string{operationID, ""}
+	if f.err != nil || f.found == nil {
+		return Closure{}, false, f.err
+	}
+	return *f.found, true, nil
 }
 
 func TestAnOperationStartsRunsAndSucceedsWithItsWrite(t *testing.T) {
@@ -103,6 +115,74 @@ func TestAnUnknownOperationIsNotFound(t *testing.T) {
 	pool := setup(t)
 	if _, found, err := ReadOperation(context.Background(), pool, "nope", nil); found || err != nil {
 		t.Fatal(found, err)
+	}
+}
+
+// An activity that Temporal knows but that has not written its row yet (its worker has not
+// started it) is followed from Temporal (#9259).
+func TestAnOperationWithNoRowReadsTemporal(t *testing.T) {
+	pool := setup(t)
+	ctx := context.Background()
+	scheduled := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	// Scheduled or started: running.
+	open := &fakeTemporal{found: &Closure{State: Open, Kind: "inventory.InvoiceCreate", Scheduled: scheduled}}
+	got, found, err := ReadOperation(ctx, pool, "browser::slow", open)
+	if err != nil || !found {
+		t.Fatal(found, err)
+	}
+	if open.asked[0] != "browser::slow" {
+		t.Fatalf("asked %v", open.asked)
+	}
+	if got.ID != "browser::slow" || got.Status != "running" || got.Kind != "inventory.InvoiceCreate" ||
+		!got.CreatedAt.Equal(scheduled) || got.FinishedAt != nil || got.Error != nil || got.Result != nil {
+		t.Fatalf("%+v", got)
+	}
+
+	// Not known to Temporal, or Temporal out of reach: not found.
+	for _, f := range []*fakeTemporal{{}, {err: errors.New("unavailable")}} {
+		if _, found, err := ReadOperation(ctx, pool, "browser::slow", f); found || err != nil {
+			t.Fatal(found, err)
+		}
+	}
+
+	// Closed without a result: failed.
+	at := scheduled.Add(time.Minute)
+	failed := &fakeTemporal{found: &Closure{State: Failed, Kind: "inventory.Take", Detail: "activity timed out", At: at}}
+	got, found, err = ReadOperation(ctx, pool, "browser::lost", failed)
+	if err != nil || !found || got.Status != "failed" || got.Error == nil ||
+		got.Error.Extensions["code"] != "inventory_activity_failed" || got.Error.Detail != "activity timed out" ||
+		got.FinishedAt == nil || !got.FinishedAt.Equal(at) {
+		t.Fatalf("%+v %v %v", got, found, err)
+	}
+
+	// Completed: the answer in the ledger.
+	completed := &fakeTemporal{found: &Closure{State: Completed, Kind: "inventory.Test", At: at}}
+	runs := 0
+	if _, err := Write(ctx, pool, req("browser::done", `{}`), insert(ctx, &runs)); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err = ReadOperation(ctx, pool, "browser::done", completed)
+	if err != nil || !found || got.Status != "succeeded" || got.Result == nil || got.Error != nil {
+		t.Fatalf("%+v %v %v", got, found, err)
+	}
+	if _, err := Write(ctx, pool, req("browser::refused", `{}`), func(pgx.Tx) (int, any, error) {
+		return 0, nil, &Refused{Status: 409, Code: "lot_empty", Detail: "no stock"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got, _, err = ReadOperation(ctx, pool, "browser::refused", completed)
+	if err != nil || got.Status != "failed" || got.Error == nil || got.Error.Extensions["code"] != "lot_empty" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	got, _, err = ReadOperation(ctx, pool, "browser::nothing", completed)
+	if err != nil || got.Status != "failed" || got.Error.Extensions["code"] != "inventory_activity_failed" {
+		t.Fatalf("%+v %v", got, err)
+	}
+
+	// The read writes nothing.
+	if n := count(t, pool, `SELECT count(*) FROM inventory_operations`); n != 0 {
+		t.Fatalf("%d rows", n)
 	}
 }
 
