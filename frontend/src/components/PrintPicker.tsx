@@ -2577,7 +2577,7 @@ export function PrintPicker({
                       so Print is held there, and the notice shows, in Simple and in Advanced
                       (#9294, #9305). */}
                   {quoteFilamentRefused && quoteFilament !== null ? (
-                    <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
+                    <p className="text-xs text-muted-foreground" data-testid="item-quote-filament-settings">
                       {`The quote of this line item has filament settings: ${filamentSettingsText(quoteFilament)}. Bambuddy's slicer takes no filament settings. Quote the item again without them, or use the native slicer.`}
                     </p>
                   ) : (
