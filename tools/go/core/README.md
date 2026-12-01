@@ -537,12 +537,16 @@ machine leases, writes back, records and rotates only for its own machines:
   `20261201T0725Z_fleet_login_machines_organization.sql`), one per (machine, account,
   organization), the organization being the login's own `organizationUuid`, never the email. A
   login that names no organization binds to the machine's row of the account that names none,
-  never to one that names one. A second capture of the same login on that machine seals it
+  never to one that names one. A login that names one binds to the machine's row of that
+  organization, else to its row of the account that names none: an `updated` capture records the
+  organization on that row and its binding, so no second row is made. A second capture of the same login on that machine seals it
   over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
   24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
   the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A
   row a person disabled takes no new login: 409 `login-disabled` (a person enables the row, or
-  deletes it in Settings so that the next capture makes a new one). A first capture is `outcome: "created"`, and so is one after a
+  deletes it in Settings so that the next capture makes a new one). This is also so when the
+  disabled row names no organization and the login names one: the capture makes no second row,
+  and the detail says the row names no organization. A first capture is `outcome: "created"`, and so is one after a
   person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
   secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
@@ -609,6 +613,25 @@ answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
   fleetd captures the config dir's own login again.
 - `fleet_session_owners`, `fleet_agents` and `fleet_continue_limits` stay: they are a session's
   or a target's, not the machine's.
+
+A person asks a fleet machine's fleetd to check its config dirs' logins again, with no restart,
+with `POST /api/v1/fleet/machines/{machine_id}/rescan` (class `person`,
+`internal/fleet/rescan.go`, #9297; migration `20261201T0658Z_fleet_machine_rescans.sql`). It is
+guarded as the forget is: a person signed in themselves, and the person whose token registered
+the machine, or every person while the setting `fleet_rescan_any_machine` (Settings →
+Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
+404 `unknown-machine`. A request moves the row's `rescan_seq` on and writes the audit
+`fleet.rescan-machine`; a request while one is pending (`rescan_seq` > `rescan_done_seq`) joins
+it and writes nothing. It answers the machine's rescan: `{machine_id, hostname, seq, done_seq,
+requested_at, ran_at, pending}`. `GET /api/v1/fleet/rescans` (class `person`) answers
+`{rescans}`, that object for each machine that was ever asked, which the Fleet page reads.
+
+The machine's own fleet token or proof reads its request with `GET
+…/fleet-rotator/machines/{machine_id}/rescan` (the same object; a read with no row lock, as
+fleetd sends it every `--interval`) and records that it ran it with `POST
+…/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
+`rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
+`unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
 
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its

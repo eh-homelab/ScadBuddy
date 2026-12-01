@@ -27,6 +27,8 @@ import {
 } from '../components/fleet/fleetView'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
 import { SessionSummary } from '../components/fleet/SessionSummary'
+import { RescanControl } from '../components/fleet/RescanControl'
+import { readFleetRescans, type FleetRescan } from '../api/fleetRescan'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -45,10 +47,11 @@ export const FLEET_POLL_MS = 30_000
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
  * tab is shown. It sends the continue (all live sessions, one machine's or one
- * session), which `ContinueDialog` confirms first. A continue shows only where a session is
- * live, because the fleet tells no session that is not live. Each session's summary shows on its
- * row, and its person edits or clears it there (`SessionSummary`, #8613). Every text from the
- * fleet is rendered as text.
+ * session), which `ContinueDialog` confirms first. Each machine has "Check logins"
+ * (`RescanControl`, #9297), core's request that the machine's fleetd look at its logins again.
+ * A continue shows only where a session is live, because the fleet tells no session that is not
+ * live. Each session's summary shows on its row, and its person edits or clears it there
+ * (`SessionSummary`, #8613). Every text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -121,6 +124,8 @@ export function FleetPage() {
                 loadingMore={fleet.sessionsBusy}
                 onContinue={setAsk}
                 onSummary={fleet.patchSummary}
+                rescans={fleet.rescans}
+                onRescan={fleet.setRescan}
               />
             )}
             <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
@@ -160,6 +165,8 @@ function SessionsArea({
   loadingMore,
   onContinue,
   onSummary,
+  rescans,
+  onRescan,
 }: {
   page: SessionsPage
   limit: number
@@ -169,6 +176,8 @@ function SessionsArea({
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
   onSummary: (saved: SavedSummary) => void
+  rescans: ReadonlyMap<string, FleetRescan>
+  onRescan: (rescan: FleetRescan) => void
 }) {
   // From the loaded page only, so a machine's live count leaves out sessions past `limit`.
   const machines = machinesOf(page.sessions)
@@ -198,14 +207,17 @@ function SessionsArea({
                 <MachineButton pressed={chosen === machine.id} onClick={() => pick(chosen === machine.id ? null : machine.id)}>
                   <MachineFacts machine={machine} />
                 </MachineButton>
-                {machine.live > 0 && (
-                  <ContinueButton
-                    name={`Continue the sessions on ${machine.hostname}`}
-                    onClick={() =>
-                      onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
-                    }
-                  />
-                )}
+                <div className="flex flex-wrap items-start gap-x-1">
+                  {machine.live > 0 && (
+                    <ContinueButton
+                      name={`Continue the sessions on ${machine.hostname}`}
+                      onClick={() =>
+                        onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
+                      }
+                    />
+                  )}
+                  <RescanControl hostname={machine.hostname} machineId={machine.id} rescan={rescans.get(machine.id)} onRescan={onRescan} />
+                </div>
               </div>
             ))}
           </div>
@@ -480,6 +492,8 @@ function useFleet() {
   const [refreshing, setRefreshing] = useState(false)
   const [sessionsBusy, setSessionsBusy] = useState(false)
   const [rotationsBusy, setRotationsBusy] = useState(false)
+  // #9297 — each machine's rescan, by machine id, from core (not the fleet server).
+  const [rescans, setRescans] = useState<ReadonlyMap<string, FleetRescan>>(new Map())
   const limitRef = useRef(SESSIONS_PAGE)
   // The last limit a sessions read answered for: a failed read puts `limitRef` back to it.
   const readLimitRef = useRef(SESSIONS_PAGE)
@@ -527,11 +541,23 @@ function useFleet() {
     }
   }, [])
 
+  // A failed read keeps the rescans on screen: they are a note beside each machine, not the page.
+  const loadRescans = useCallback(async () => {
+    try {
+      const { rescans: list } = await readFleetRescans()
+      setRescans(new Map(list.map((rescan) => [rescan.machine_id, rescan])))
+    } catch {
+      // Kept as they were.
+    }
+  }, [])
+
+  const setRescan = useCallback((rescan: FleetRescan) => setRescans((shown) => new Map(shown).set(rescan.machine_id, rescan)), [])
+
   const refresh = useCallback(async () => {
-    const outcomes = await Promise.all([loadSessions(limitRef.current), loadRotations()])
+    const [outcomes] = await Promise.all([Promise.all([loadSessions(limitRef.current), loadRotations()]), loadRescans()])
     // The read time names a read that gave the page its data, never one that failed.
     if (outcomes.includes('read')) setReadAt(Date.now())
-  }, [loadSessions, loadRotations])
+  }, [loadSessions, loadRotations, loadRescans])
 
   useEffect(() => {
     void refresh()
@@ -591,6 +617,8 @@ function useFleet() {
     refreshing,
     sessionsBusy,
     rotationsBusy,
+    rescans,
+    setRescan,
     refreshNow,
     moreSessions,
     olderRotations,

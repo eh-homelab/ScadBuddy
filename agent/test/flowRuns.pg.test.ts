@@ -1,6 +1,4 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { ApplicationFailure } from '@temporalio/common'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -13,19 +11,19 @@ import { SqlFlowRunReads } from './support/sqlFlowRunReads.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase, type Throwaway } from './support/postgres.js'
 import { PgSessionRows } from './support/sql/sessionRows.js'
 import { turnToolEnv } from './support/turnToolEnv.js'
+import { applyBackendFlowMigrations } from './support/backendFlowMigrations.js'
 
 // A flow run's starter and decisions, read from the backend's own tables (#1057, plan
 // 2026-10-09 Task D1). The tables come from the backend's migration files, copied into
 // fixtures/backend-flow-migrations: the agent never migrates them.
 
-const MIGRATIONS = fileURLToPath(new URL('./fixtures/backend-flow-migrations/', import.meta.url))
 
 describe.skipIf(!TEST_DATABASE_URL)(`CrudFlowRuns${TEST_DATABASE_URL ? '' : ` (set ${TEST_DATABASE_URL_ENV})`}`, () => {
   let t: Throwaway
   let flows: CrudFlowRuns
   beforeEach(async () => {
     t = await throwawayDatabase()
-    for (const file of readdirSync(MIGRATIONS).sort()) await t.db.sql.unsafe(readFileSync(`${MIGRATIONS}${file}`, 'utf8'))
+    await applyBackendFlowMigrations(t.db.sql)
     await t.db.sql`
       INSERT INTO workflow_definitions (id, name, version, commit, created_by)
       VALUES ('d1', 'swap', 1, 'c1', '{"kind": "browser"}')`

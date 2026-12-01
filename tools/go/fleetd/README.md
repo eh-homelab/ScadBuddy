@@ -369,23 +369,24 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
   `recovers_at` passes the dir keeps its own.
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
-  `fleet_capture_logins` read on at start (below). Otherwise, or when the capture fails, it is
+  `fleet_capture_logins` read on at start or at the last rescan (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
   pool later is adopted.
 
-**Capture** (#9063). With `capture_logins` true at start, a dir whose login core answers 409
+**Capture** (#9063). With `capture_logins` true at start or at the last rescan, a dir whose login core answers 409
 `not-held` sends that login to `POST …/machines/{machine_id}/logins {config_dir, login, name,
 email, account_uuid, organization_uuid}` and then adopts it by its hash as above. Core keeps one
 row per machine, account and organization, never per email: one account can sign in to a Team
 seat and to a personal Max plan, and each sign-in is a login of its own. Core stores it as a fleet login
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
 `fleet-logins`"). Capture is off until the settings read ends, so the rotator never waits for
-it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
+it. When a rescan reads the settings before the start read ends, fleetd keeps the rescan's
+answer and does not use the start read's (#9372). A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
 So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs it as the
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
-machine), and it is final. Once core answers anything else, the dir's login is not sent again this run. When core answers `outcome: "kept"`
+machine), and it is final. Once core answers anything else, the dir's login is not sent again until fleetd restarts or a person asks for a rescan. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
-adopts nothing and leaves the dir as it is until it restarts. Core's final refusal of the login
+adopts nothing and leaves the dir as it is until it restarts or a person asks for a rescan. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
 24 hours on), 409 `login-disabled` (a person disabled this machine's row of the account), or
 another 4xx, such as a 400 for an `email` core refuses. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
@@ -400,9 +401,32 @@ one, then " on <hostname>", at most 60 characters (the person's part is cut firs
 person's Team and Max logins read apart: "Ann (team) on devbox" and "Ann (max) on devbox".
 fleetd writes neither file. Core's 409 `capture-off` (the setting went off
 since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
-404 (a core with no such route) stops captures for the run, logged once.
+404 (a core with no such route) stops captures until fleetd restarts or a person asks for a rescan, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
-turned on, restart fleetd.
+turned on, ask the machine for a rescan (below), or restart fleetd.
+
+**Rescan** (#9297). A person asks one machine to look at its logins again with "Check logins"
+on the Fleet page (core's `POST /api/v1/fleet/machines/{machine_id}/rescan`; core's README,
+"Area `fleet-logins`"). fleetd reads the machine's request every `--interval` (`GET
+…/machines/{machine_id}/rescan`, a read that writes nothing). For a pending request it:
+
+1. Reads core's settings again (`GET …/settings`) and takes `capture_logins` from that read.
+   A failed read leaves the request pending, and fleetd tries it again at the next interval.
+2. Forgets, for each config dir, what the run learned about its login: that its login was
+   sent to the capture route, that core refused fleetd's token on it, core's `capture-off` or
+   `capture-cap` for the run, the wait after a 409 `not-held` or a no-lease answer (only for
+   a dir that holds nothing), and the logs it writes once a run. A dir that holds a lease or
+   a shared use writes its login back at the next step, so a `/login` to another account is
+   seen at once (409 `another-account`). It keeps every lease, shared use, pending release and
+   rotation as they are, and so keeps the locks and leases as above.
+3. Steps the rotator at once: a dir with no holding asks core to adopt its login, and captures
+   it while `capture_logins` is on.
+4. Tells core it ran the request (`POST …/machines/{machine_id}/rescan {seq}`). Core takes
+   each `seq` once. When that call fails, fleetd sends it again at the next interval and does
+   not run the rescan again.
+
+A request made while one is pending joins it. A core with no such route answers 404, which
+fleetd logs once and asks again at each interval.
 
 **A login that names no account** (#9293). An older Claude Code writes a login with no
 `claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose
@@ -501,7 +525,7 @@ within 24 hours. Before any write-back fleetd checks the dir's login against the
 organization it holds (the state file's `account_uuid` and `organization_uuid`, as core
 answered them): a login of another account or organization, or one that names no organization
 for a row that names one, is never sent. fleetd releases the lease or use as for 409
-`another-account` below, and the next step captures that login as its own row.
+`another-account` below, and the next step adopts that login, or, with captures on, captures it as its own row.
 
 **Core's answers.**
 

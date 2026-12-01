@@ -192,6 +192,20 @@ describe('Administration activity settings', () => {
     expect(put.mock.calls[1]?.[0]).toMatchObject({ fleet_forget_any_machine: false })
   })
 
+  it('lets anyone rescan any fleet machine only when switched on; off by default (#9297)', async () => {
+    const put = vi.spyOn(api, 'putSettings')
+    const { user } = renderSettingsSection(<Administration />)
+    await loaded()
+    const rescan = within(region()).getByRole('switch', { name: /rescan any fleet machine/ })
+    expect(rescan).not.toBeChecked()
+
+    await user.click(rescan)
+    await user.click(save())
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+    expect(put.mock.calls[0]?.[0]).toMatchObject({ fleet_rescan_any_machine: true })
+    await waitFor(async () => expect((await api.getSettings()).fleet_rescan_any_machine).toBe(true))
+  })
+
   it('keeps the retention fields under Advanced', async () => {
     renderSettingsSection(<Administration />)
     await loaded()

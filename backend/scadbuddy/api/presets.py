@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Annotated
+from typing import Annotated, Any
 
 import psycopg
 from fastapi import APIRouter, Path, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
+from scadbuddy.api.attachment_files import AttachmentFiles
 from scadbuddy.api.deps import (
     AppState,
     CatalogueDep,
@@ -77,10 +78,12 @@ async def _require_valid(
     assets: AssetStore,
     fetcher: CheckoutFetcher,
     fonts: FontService,
-) -> None:
+    files: AttachmentFiles | None,
+) -> dict[str, ParamValue]:
     """422 unless ``params`` would render the template as it is now -- the same check
-    a render makes, so a preset saved here never fails the render it is applied to."""
-    await require_valid_presets(
+    a render makes, so a preset saved here never fails the render it is applied to.
+    The params to keep: with ``files``, an attachment id is an asset id in them."""
+    [checked] = await require_valid_presets(
         slug,
         [params],
         paths=paths,
@@ -89,7 +92,9 @@ async def _require_valid(
         assets=assets,
         fetcher=fetcher,
         fonts=fonts,
+        files=files,
     )
+    return checked
 
 
 # #357: problems are shown as they are, so they are written for people: no template
@@ -213,8 +218,12 @@ async def create_preset(
     return operation_answer(result, ParamPreset)
 
 
-async def _validated(slug: str, params: dict[str, ParamValue], state: AppState) -> None:
-    await _require_valid(
+async def _validated(
+    slug: str, params: dict[str, ParamValue], state: AppState, *, attachments: bool = True
+) -> dict[str, ParamValue]:
+    """The params to keep. With ``attachments``, a `file` value that names an entity
+    attachment becomes an asset id first (`api/attachment_files.py`)."""
+    return await _require_valid(
         slug,
         params,
         paths=state.paths,
@@ -223,12 +232,25 @@ async def _validated(slug: str, params: dict[str, ParamValue], state: AppState) 
         assets=state.assets,
         fetcher=CheckoutFetcher(state.libraries, state.installs, state.checkouts),
         fonts=state.fonts,
+        files=AttachmentFiles(state) if attachments else None,
     )
+
+
+def _with_params[B: (ParamPresetCreate, ParamPresetUpdate)](
+    body: B, params: dict[str, ParamValue]
+) -> B:
+    """``body`` with ``params`` as its values, in its inputs too."""
+    if params == body.params:
+        return body
+    update: dict[str, Any] = {"params": params}
+    if body.inputs is not None and "params" in body.inputs:
+        update["inputs"] = {**body.inputs, "params": params}
+    return body.model_copy(update=update)
 
 
 async def create_run(slug: str, body: ParamPresetCreate, state: AppState) -> ParamPreset:
     """The ``preset_create`` operation's run (#1054)."""
-    await _validated(slug, body.params, state)
+    body = _with_params(body, await _validated(slug, body.params, state))
     try:
         created = await asyncio.to_thread(state.presets.create, slug, body)
     except PresetExistsError as error:
@@ -280,7 +302,8 @@ async def duplicate_run(
         source = await asyncio.to_thread(state.presets.find, slug, preset_id)
     except PresetNotFoundError:
         raise _missing(preset_id) from None
-    await _validated(slug, source.params, state)
+    # A kept preset holds asset ids only: it names no attachment to turn into one.
+    await _validated(slug, source.params, state, attachments=False)
     # The original's details come along too (#327): only the name is the copy's own.
     # Every write path checks inputs before storing them, so this should not fail; a
     # stored value that slipped past those checks is a 422 here, never a 500.
@@ -344,7 +367,7 @@ async def update_run(
     """The ``preset_update`` operation's run (#1054); without ``params`` nothing is
     validated against the template, as before."""
     if body.params is not None:
-        await _validated(slug, body.params, state)
+        body = _with_params(body, await _validated(slug, body.params, state))
     try:
         updated = await asyncio.to_thread(state.presets.update, slug, preset_id, body)
     except InputsError as error:

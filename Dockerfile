@@ -1139,11 +1139,13 @@ ENV OPENSCAD_VERSION=${OPENSCAD_VERSION}
 #   2.37    http.curloptResolve     (libraries.py holds a library clone to the
 #                                    addresses it vetted; older git ignores the
 #                                    key and would resolve the host again)
+#   2.43    show-ref --exists       (GitRepo.empty: the asset sweep tells an
+#                                    empty history from one git cannot read)
 #
 # No pipes, for the same reason the OpenSCAD check above uses a temp file: every
 # pipe in a RUN trips hadolint's DL4006, and `SHELL -o pipefail` for one command
 # is the worse trade. `sort -V` reads and writes files here instead.
-ARG MIN_GIT_VERSION=2.37
+ARG MIN_GIT_VERSION=2.43
 # The models repository's meshes (#7314): without it every mesh commit and export fails.
 RUN git lfs version
 RUN git --version > /tmp/git-version \
@@ -1154,7 +1156,7 @@ RUN git --version > /tmp/git-version \
     && lowest="$(sed -n 1p /tmp/git-sorted)" \
     && rm -f /tmp/git-version /tmp/git-versions /tmp/git-sorted \
     && if [ "$lowest" != "$MIN_GIT_VERSION" ]; then \
-         echo "ERROR: base image carries git '${actual}'; history.py and libraries.py need >= ${MIN_GIT_VERSION}." >&2; \
+         echo "ERROR: base image carries git '${actual}'; history.py, libraries.py and gitrepo.py need >= ${MIN_GIT_VERSION}." >&2; \
          echo "       See the version floors listed above this check." >&2; \
          exit 1; \
        fi

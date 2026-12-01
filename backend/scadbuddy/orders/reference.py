@@ -20,7 +20,7 @@ import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from scadbuddy.core.config import Config
 from scadbuddy.core.gitrepo import COMMIT_ID_PATTERN, RevisionNotFoundError
@@ -42,6 +42,9 @@ from scadbuddy.render.runner import (
     with_defaults,
 )
 from scadbuddy.render.schema import CustomizerSchema
+
+if TYPE_CHECKING:
+    from scadbuddy.api.attachment_files import AttachmentFiles
 
 _COMMIT = re.compile(COMMIT_ID_PATTERN)
 
@@ -164,12 +167,16 @@ async def resolve_reference(
     commit: str | None,
     inputs: Mapping[str, Any] | None,
     output_id: str | None,
+    files: AttachmentFiles | None = None,
 ) -> ResolvedReference:
     """The checked reference, and its colours.
 
     With ``output_id``, the output's own slug, commit and inputs stand in for any the
     caller leaves ``None``, and one the caller does give must agree with the output's:
     the item keeps the output's colours and pointer, which describe that render only.
+    With ``files``, a `file` value of inputs the caller gives without an output that
+    names an entity attachment is made an asset id (`api/attachment_files.py`) before
+    the reference is keyed.
     """
     facts: OutputFacts | None = None
     given_commit = commit if output_id is not None else None
@@ -267,10 +274,20 @@ async def resolve_reference(
         raise ReferenceError("inputs", str(error)) from None
     pipeline = await asyncio.to_thread(declares_pipeline, source.scad.parent, slug)
     schema: CustomizerSchema | None = None
-    if not pipeline:
-        schema = await cached_schema(
+    if not pipeline or (files is not None and facts is None):
+        loaded = await cached_schema(
             source.scad, source.schema_cache, config=source.configure(config)
         )
+        if not pipeline:
+            schema = loaded
+        if files is not None and facts is None:
+            try:
+                params = await files.resolve(slug, loaded, normalized.params)
+            except ValueError as error:
+                raise ReferenceError("inputs", str(error)) from None
+            if params != normalized.params:
+                normalized = normalize_inputs({**normalized.data, "params": params}, None)
+    if schema is not None:
         try:
             build_defines(schema, normalized.params)
         except (UnknownParameterError, ParameterValueError, ValueError) as error:

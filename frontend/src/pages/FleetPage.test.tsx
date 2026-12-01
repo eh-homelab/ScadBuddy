@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { FleetRotation, FleetSession } from '../api/fleet'
 import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP, reset as resetFleet, setFleetAbsent, setFleetRotations, setFleetSessions, setRotationsAbsent } from '../mocks/features/fleet'
+import { ranFleetRescan, refuseFleetRescans } from '../mocks/features/fleetRescans'
 import { server } from '../mocks/server'
 import { renderPage } from '../test/utils'
 import { FLEET_POLL_MS, FleetPage, ROTATIONS_PAGE, SESSIONS_PAGE } from './FleetPage'
@@ -476,4 +477,30 @@ it('holds back a summary over the limit and says why another person’s is refus
   await user.click(within(theirs()).getByRole('button', { name: 'Save summary' }))
   expect(await within(theirs()).findByRole('alert')).toHaveTextContent('Only the person whose machine runs this session can change its summary.')
   expect(within(theirs()).getByRole('textbox')).toBeInTheDocument()
+})
+
+it('asks a machine to check its logins again and says when fleetd ran it (#9297)', async () => {
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  const check = screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` })
+  await user.click(check)
+  expect(await screen.findByText(/^Asked /)).toBeInTheDocument()
+  expect(screen.getByText(/waiting for fleetd$/)).toBeInTheDocument()
+  // A pending request is not asked again.
+  expect(check).toBeDisabled()
+
+  ranFleetRescan(LAPTOP.id)
+  await user.click(screen.getByRole('button', { name: 'Refresh' }))
+  expect(await screen.findByText(/^Logins checked /)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: `Check the logins on ${LAPTOP.hostname}` })).toBeEnabled()
+  // The other machine was never asked.
+  expect(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` })).toBeEnabled()
+})
+
+it('says why core refused a check of the logins (#9297)', async () => {
+  refuseFleetRescans()
+  const { user } = renderPage(<FleetPage />)
+  await sessionList()
+  await user.click(screen.getByRole('button', { name: `Check the logins on ${BUILDER.hostname}` }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/fleet_rescan_any_machine/)
 })

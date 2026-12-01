@@ -3,6 +3,7 @@ import { Route, Routes } from 'react-router'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { lazyRetry } from '../lib/lazyRetry'
 import { getToasts } from '../lib/toast'
+import { emitRealtime } from '../mocks/realtime'
 import { renderPage } from '../test/utils'
 import { http, HttpResponse } from 'msw'
 import type { AwaitedTray } from '../api/filament'
@@ -153,12 +154,13 @@ describe('Needs you in the shell (#6399)', () => {
     // The first trays read answers no wait; the spools read fails.
     await waitFor(() => expect(trayReads).toBeGreaterThan(0))
     trays = [{ run_id: 'r1', printer_id: 'p1', printer_name: 'H2C', slot_id: 2, label: 'PLA red', side: 'L', since: new Date().toISOString() }]
-    window.dispatchEvent(new Event('focus'))
+    // #9258: a run's change is what reads the waits again.
+    emitRealtime('print.run', ['print-runs'], { output_id: 'o1', slug: 'demo', run_id: 'r1' })
     await waitFor(() => expect(details()).toContain(trayTitle))
     await waitFor(() => expect(document.title).toBe('(1) Models · ScadBuddy'))
     // The spools read answers: S-7 waited all along, so the bell lists it and no toast announces it.
     spoolsAnswer = true
-    window.dispatchEvent(new Event('focus'))
+    emitRealtime('print.run', ['print-runs'], { output_id: 'o1', slug: 'demo', run_id: 'r1' })
     await waitFor(() => expect(document.title).toBe('(2) Models · ScadBuddy'))
     expect(details().filter((detail) => detail === trayTitle)).toHaveLength(1)
     expect(details()).not.toContain(spoolTitle)

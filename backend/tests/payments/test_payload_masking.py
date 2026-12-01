@@ -3,8 +3,12 @@ names a credential or a signature is masked, at any depth; the rest is as it cam
 
 from __future__ import annotations
 
+import re
+
+import pytest
 from pydantic import JsonValue
 
+from scadbuddy.payments import deliveries
 from scadbuddy.payments.deliveries import (
     JSON_DEPTH_MAX,
     MASK,
@@ -13,6 +17,10 @@ from scadbuddy.payments.deliveries import (
     masked_json,
     masked_text,
 )
+
+VALUE = deliveries._COLON_VALUE
+NAME = deliveries._COLON_NAME
+NAME_AT_VALUE = deliveries._COLON_NAME_AT_VALUE
 
 
 def test_signature_and_credential_headers_are_masked() -> None:
@@ -131,15 +139,58 @@ def test_many_pairs_that_are_not_secret_are_read_without_recursion() -> None:
     assert masked_text("a:b, password: p1 q") == f"a:b, password: {MASK}"
 
 
-def test_a_long_body_of_plain_pairs_is_read_once() -> None:
-    """#9327: a value is read only when its name is secret, so a body of plain pairs at the
-    shown bound is read in one pass."""
-    import time
+def test_a_long_body_of_plain_pairs_is_read_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9327, #9342: a value is read only when its name is secret, so a body of plain pairs
+    reads one value: the secret one's."""
+    reads: list[int] = []
 
-    for body in ("a: " * 21845, "".join(f"  k{i}: v\n" for i in range(9000))):
-        started = time.monotonic()
+    class Counted:
+        def match(self, text: str, pos: int) -> re.Match[str] | None:
+            reads.append(pos)
+            return VALUE.match(text, pos)
+
+    monkeypatch.setattr(deliveries, "_COLON_VALUE", Counted())
+    for body in ("a: " * 2000, "".join(f"  k{i}: v\n" for i in range(2000))):
+        reads.clear()
         assert masked_text(body + "token: abc").endswith(f"token: {MASK}")
-        assert time.monotonic() - started < 1
+        assert len(reads) == 1
+
+
+def test_a_long_body_of_plain_pairs_scans_each_name_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9368: the name scan moves forward only, and tries each pair at most twice (once where
+    a value starts, once by search), so a body of plain pairs is scanned in one pass."""
+    starts: list[int] = []
+
+    class Counted:
+        def __init__(self, pattern: re.Pattern[str]) -> None:
+            self.pattern = pattern
+
+        def match(self, text: str, pos: int) -> re.Match[str] | None:
+            starts.append(pos)
+            return self.pattern.match(text, pos)
+
+        def search(self, text: str, pos: int) -> re.Match[str] | None:
+            starts.append(pos)
+            return self.pattern.search(text, pos)
+
+    monkeypatch.setattr(deliveries, "_COLON_NAME", Counted(NAME))
+    monkeypatch.setattr(deliveries, "_COLON_NAME_AT_VALUE", Counted(NAME_AT_VALUE))
+    pairs = 2000
+    for body in ("a: " * pairs, "".join(f"  k{i}: v\n" for i in range(pairs))):
+        starts.clear()
+        assert masked_text(body + "token: abc").endswith(f"token: {MASK}")
+        assert starts == sorted(starts)
+        assert len(starts) <= 2 * (pairs + 2)
+
+
+def test_cdata_outside_a_secret_element_masks_more_never_less() -> None:
+    """#9342: CDATA is skipped only when the end of a secret element is looked for. A secret
+    name inside another element's CDATA, or a CDATA left open, masks more of the text, never
+    less: no secret value is shown."""
+    inside = "<r><note><![CDATA[<token>]]></note><token>sk_live_a</token></r>"
+    assert "sk_live_a" not in masked_text(inside)
+    left_open = '<r a="<![CDATA["><token>sk_live_b</token></r>'
+    assert "sk_live_b" not in masked_text(left_open)
 
 
 def test_a_closing_tag_inside_cdata_does_not_end_a_secret_element() -> None:

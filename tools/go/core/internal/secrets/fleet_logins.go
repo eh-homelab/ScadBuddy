@@ -1608,10 +1608,14 @@ type captured struct {
 // email: one account can sign in to more than one organization (a Team seat and a personal Max
 // plan), and each is a login of its own. A login that names no organization binds to the
 // machine's row of the account that names none, never to one that names one (fail closed). A
+// login that names one binds to the machine's row of that organization, else to its row of the
+// account that names none (sameLogin): an update records the organization on that row and its
+// binding, so the capture makes no second row. A
 // later capture of the same login on the machine seals it over the row only when it is newer (laterLogin, the
 // shared write-back's rule), and is otherwise answered the stored row (kept); a login that ends
 // more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
-// login-disabled). A row a person deleted
+// login-disabled), also when it is the row that names no organization and the login names one:
+// the capture makes no second row past the disable. A row a person deleted
 // binds nothing, and the capture makes a new one, within CaptureMachineMax and CapturePoolMax
 // (else 409 capture-cap). It answers the row, never the secret, and
 // audits fleet.capture.
@@ -1675,24 +1679,32 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		var (
-			id                string
-			present, disabled bool
+			id                          string
+			present, disabled, bindNone bool
 		)
-		err = tx.QueryRow(ctx, `SELECT b.credential_id, EXISTS (SELECT 1 FROM ai_credentials c
+		err = tx.QueryRow(ctx, `SELECT b.credential_id, b.organization_uuid IS NULL, EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+`), EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
 			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2
-				AND b.organization_uuid IS NOT DISTINCT FROM $3 FOR UPDATE`,
-			machine, account, org).Scan(&id, &present, &disabled)
+				AND (b.organization_uuid IS NOT DISTINCT FROM $3
+					OR ($3::text IS NOT NULL AND b.organization_uuid IS NULL
+						AND NOT EXISTS (SELECT 1 FROM ai_credentials c WHERE c.id = b.credential_id
+							AND c.organization_uuid IS NOT NULL AND lower(c.organization_uuid) <> $3)))
+			ORDER BY b.organization_uuid IS NULL LIMIT 1 FOR UPDATE`,
+			machine, account, org).Scan(&id, &bindNone, &present, &disabled)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if found && present && disabled {
-			// A person disabled the row: it takes no new secret until a person enables it.
+			// A person disabled the row: it takes no new secret until a person enables it. The
+			// detail names the row that was found, which can be one that names no organization.
+			what := "the machine's captured login of that account and organization is disabled"
+			if bindNone {
+				what = "the machine's captured login of that account is disabled (it names no organization)"
+			}
 			return httpx.WithReason(http.StatusConflict,
-				"the machine's captured login of that account and organization is disabled: a person must enable it first, "+
-					"or delete it in Settings so that the next capture makes a new one",
+				what+": a person must enable it first, or delete it in Settings so that the next capture makes a new one",
 				"login-disabled")
 		}
 		if found && present {
@@ -1715,6 +1727,14 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 					id, envelope.SecretSealed, envelope.DEKSealed, envelope.KEKID, tail,
 					acct.OrganizationUUID, acct.SubscriptionType, acct.RateLimitTier); err != nil {
 					return err
+				}
+				// A binding with no organization takes the login's organization with it, as
+				// the row does. A kept login leaves the binding as it is.
+				if org != nil {
+					if _, err := tx.Exec(ctx, `UPDATE fleet_login_machines SET organization_uuid = $2
+						WHERE credential_id = $1 AND organization_uuid IS NULL`, id, *org); err != nil {
+						return err
+					}
 				}
 				if err := evict(ctx, tx); err != nil {
 					return err

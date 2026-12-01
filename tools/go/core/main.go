@@ -760,8 +760,12 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.ContinueRoutes(pool)...)
 			// The fleet chat server reads the rotations (#8693): no secret column, service only.
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
-			// A person forgets a machine (#8450): its row, its lease and its bound logins.
-			for _, p := range append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...) {
+			// fleetd reads and acknowledges its machine's rescan (#9297).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
+			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
+			// person asks a machine for a rescan, and the Fleet page reads them (#9297).
+			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
 			}

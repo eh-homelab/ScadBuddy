@@ -225,6 +225,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const [way, setWay] = useState<Way>('spool')
   const [spool, setSpool] = useState<Spool | null>(null)
   const [spoolRow, setSpoolRow] = useState<string | null>(null)
+  /** The spool row the form is keyed on: a pick of the row the form's values already came from keeps it. */
+  const [spoolFormRow, setSpoolFormRow] = useState<string | null>(null)
   const [everyMaterial, setEveryMaterial] = useState(false)
   const [presetRow, setPresetRow] = useState<string | null>(null)
   const [colour, setColour] = useState('')
@@ -472,6 +474,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
               onIdentified={(next) => {
                 setSpool(next)
                 setSpoolRow(null)
+                setSpoolFormRow(null)
               }}
             />
             {spool && (
@@ -489,7 +492,16 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
                 )}
                 {forSpool.choices === null && !forSpool.error && <p className="text-[13px] text-muted-foreground">Reading the presets…</p>}
                 {forSpool.choices && !reason && (
-                  <PresetRows label={`Preset for ${spoolCode(spool)}`} rows={spoolRows} value={spoolRow} onChange={setSpoolRow} />
+                  <PresetRows
+                    label={`Preset for ${spoolCode(spool)}`}
+                    rows={spoolRows}
+                    value={spoolRow}
+                    onChange={(next) => {
+                      // The suggested row, picked while no row was chosen, is the row the form already shows.
+                      if (next !== start.presetRef) setSpoolFormRow(next)
+                      setSpoolRow(next)
+                    }}
+                  />
                 )}
                 {offersRemember && (
                   <div className="flex items-center gap-2 pt-1">
@@ -561,8 +573,10 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
             <CollapsibleContent>
               {advancedOpen && (
                 <ConfigureForm
-                  // A new start (another spool or preset) fills the form again.
-                  key={JSON.stringify(start)}
+                  // Another spool, another way or the user's own pick of a row fills the form again.
+                  // A pick of the row the values already came from keeps the form and its edits.
+                  // New values from the same source (a slot read, the spool's suggestion) go through the form.
+                  key={JSON.stringify([start.spoolId ?? (start.from ? 'preset' : 'slot'), way === 'spool' ? spoolFormRow : presetRow])}
                   start={start}
                   choices={everyPreset.choices && !listReason(everyPreset.choices) ? rowsOf(everyPreset.choices).map((row) => ({ ...row, suggested: false })) : null}
                   choicesError={everyPreset.error}
@@ -821,6 +835,8 @@ function ConfigureForm({
   disabled: boolean
   onSubmit: (body: SlotConfigureBody, presetSource: PresetSource) => void
 }) {
+  /** The start the values came from: a new start replaces it only while nothing is changed. */
+  const [base, setBase] = useState(start)
   const [material, setMaterial] = useState(start.material)
   const [colour, setColour] = useState(start.colour)
   const [presetId, setPresetId] = useState(start.presetId)
@@ -842,29 +858,42 @@ function ConfigureForm({
   const matches = choices && query.trim() ? choices.filter((row) => found(row, query)) : []
   const changes = (
     [
-      ['material', start.material, material],
-      ['colour', start.colour, colour],
-      ['preset id', start.presetId, presetId],
-      ['preset name', start.presetName, presetName],
-      ['nozzle min', start.low, low],
-      ['nozzle max', start.high, high],
+      ['material', base.material, material],
+      ['colour', base.colour, colour],
+      ['preset id', base.presetId, presetId],
+      ['preset name', base.presetName, presetName],
+      ['nozzle min', base.low, low],
+      ['nozzle max', base.high, high],
     ] as const
   )
     .filter(([, before, after]) => before.trim() !== after.trim())
     .map(([label]) => label)
+  const edited = changes.length > 0 || picked !== null || version !== '' || nozzle !== '' || presetSource !== 'cloud'
+  const drifted = JSON.stringify(start) !== JSON.stringify(base)
+  // New values with nothing changed fill the form. After a change, the form keeps the changes and says so.
+  if (drifted && !edited) take(start)
+  const moved = drifted && edited
+
+  /** Fills the form from `next`. */
+  function take(next: SlotStart) {
+    setBase(next)
+    setMaterial(next.material)
+    setColour(next.colour)
+    setPresetId(next.presetId)
+    setPresetName(next.presetName)
+    setPresetRef(next.presetRef)
+    setLow(next.low)
+    setHigh(next.high)
+  }
 
   function reset() {
     versionRound.current += 1
-    setMaterial(start.material)
-    setColour(start.colour)
-    setPresetId(start.presetId)
-    setPresetName(start.presetName)
-    setPresetRef(start.presetRef)
-    setLow(start.low)
-    setHigh(start.high)
+    take(start)
     setPicked(null)
     setVersion('')
     setVersionError(null)
+    setNozzle('')
+    setPresetSource('cloud')
   }
 
   function pick(ref: string) {
@@ -912,7 +941,7 @@ function ConfigureForm({
   function submit(event: FormEvent) {
     event.preventDefault()
     const body: SlotConfigureBody = {
-      ...(start.spoolId ? { spool_id: start.spoolId } : {}),
+      ...(base.spoolId ? { spool_id: base.spoolId } : {}),
       material: material.trim(),
       colour,
       preset_id: presetId.trim() || null,
@@ -928,7 +957,7 @@ function ConfigureForm({
   return (
     <form onSubmit={submit} aria-label="Values to send" className="mt-1 grid gap-2 rounded-md border p-3 sm:grid-cols-2">
       <p className="text-xs text-muted-foreground sm:col-span-2">
-        {start.from ? `These are the values of ${start.from}.` : 'These are the slot’s values.'} Change any of them to send your own.
+        {base.from ? `These are the values of ${base.from}.` : 'These are the slot’s values.'} Change any of them to send your own.
       </p>
 
       <div className="flex flex-col gap-1.5 sm:col-span-2">
@@ -954,7 +983,7 @@ function ConfigureForm({
         label="Preset id"
         value={presetId}
         maxLength={64}
-        placeholder={start.spoolId ? 'The spool’s own' : 'GFA00'}
+        placeholder={base.spoolId ? 'The spool’s own' : 'GFA00'}
         onChange={(e) => {
           setPresetId(e.target.value)
           setPresetRef(null)
@@ -1011,16 +1040,23 @@ function ConfigureForm({
 
       {/* Mounted always, so a change is announced. */}
       <p role="status" className="text-xs text-muted-foreground empty:sr-only sm:col-span-2">
-        {changes.length > 0 ? `You changed the ${changes.join(', ')}.` : ''}
+        {changes.length > 0 ? `You changed the ${changes.join(', ')}. ` : ''}
+        {moved && <span className="text-warn">New values came in while you made changes. Your changes stay.</span>}
       </p>
       <div className="flex flex-wrap gap-2 sm:col-span-2">
         <Button size="sm" type="submit" variant="outline" disabled={disabled}>
           Set slot with these values
         </Button>
-        {changes.length > 0 && (
+        {moved ? (
           <Button size="sm" type="button" variant="ghost" onClick={reset}>
-            Undo my changes
+            Use the new values
           </Button>
+        ) : (
+          changes.length > 0 && (
+            <Button size="sm" type="button" variant="ghost" onClick={reset}>
+              Undo my changes
+            </Button>
+          )
         )}
       </div>
     </form>

@@ -155,9 +155,10 @@ def test_two_reports_with_one_view_read_alike() -> None:
         lan = LanReport(serial=recorded["serial"], received_at=now, print=report)
         return status_from_report(row, lan, now=now)
 
-    # The live readings (`status.printer_sensors`: heaters, fans, the filament path) are
-    # left out of `read_view`, so they are at most `REFRESH_EVERY` old, as the nozzle
-    # temperatures are.
+    # Most live readings of `status.printer_sensors` (the bed and chamber heaters, the
+    # fans, the lights, the air duct, the track switch, `hw_switch_state`, each
+    # extruder's `spre`, `star` and `stat`) are left out of `read_view`, so they are at
+    # most `REFRESH_EVERY` old, as the nozzle temperatures are.
     def without_readings(report: dict[str, Any]) -> Any:
         return status(report).model_copy(update={"sensors": None})
 
@@ -257,6 +258,23 @@ def test_a_camera_change_is_written_at_once(
     assert reports.advance(pid, _report(nozzle=230.0), _at(2)) == Advance()
     assert _versions(pg_pool, pid) == written
     assert reports.get(pid) == (_report(ipcam=camera_b), _at(1))
+
+
+def test_an_ams_unit_reading_is_written_at_once(
+    printers_with_kek: PrinterStore, pg_pool: PgPool
+) -> None:
+    """The AMS units' drying and humidity are in ``ams`` (`READ_FIELDS`), so a report that
+    changes only one of them is written, and the card never shows them `REFRESH_EVERY` old."""
+    pid = _linked(printers_with_kek)
+    reports = PrinterReportStore(pg_pool)
+    unit = {"id": "0", "humidity": "3", "humidity_raw": "29", "temp": "22.7", "dry_time": 0}
+    reports.advance(pid, _report(ams={"ams": [unit]}), _at(0))
+    drying = _report(ams={"ams": [{**unit, "dry_time": 240}]})
+    assert reports.advance(pid, drying, _at(1)) == Advance()
+    assert reports.get(pid) == (drying, _at(1))
+    damper = _report(ams={"ams": [{**unit, "dry_time": 240, "humidity_raw": "41"}]})
+    assert reports.advance(pid, damper, _at(2)) == Advance()
+    assert reports.get(pid) == (damper, _at(2))
 
 
 def test_skipped_reports_count_the_same_hours(

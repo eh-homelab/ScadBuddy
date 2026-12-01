@@ -558,7 +558,8 @@ export const customizerTools: Tool[] = [
     description:
       'Upload an SVG, PNG, STL, 3MF or OBJ for a `// file` parameter (one whose `accept` names the kind). ' +
       'Returns its asset id, the value to pass for that parameter. SVGs are sanitised, PNGs downscaled, and ' +
-      'a mesh is stored as its triangles alone (at most 500,000; a 3MF of exactly one object).' +
+      'a mesh is stored as its triangles alone (at most 500,000; a 3MF of exactly one object). ' +
+      'A file already attached to an entity needs no upload: pass its attachment `id` as the value.' +
       FROM_WORKSPACE_ONLY,
     input: z
       .object({

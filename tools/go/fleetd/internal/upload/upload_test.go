@@ -484,7 +484,7 @@ func TestUploadsOnAfterATransientErrorThenTrue(t *testing.T) {
 	}
 }
 
-// #9063: fleetd reads the settings once at start for the uploads and the login capture; a
+// #9063: fleetd reads the settings at start for the uploads and the login capture, and again at each rescan for the capture (#9297); a
 // transient failure is tried again, and the answer's capture_logins comes back as read.
 func TestReadSettingsKeepsTheCaptureSetting(t *testing.T) {
 	var calls int

@@ -1,4 +1,5 @@
 import { ws } from 'msw'
+import type { NeedsYouSource } from '../lib/followedRead'
 
 /**
  * #266 — the mock `WS /api/v1/ws`: it confirms subscriptions the way the backend
@@ -49,4 +50,12 @@ export const PREVIEW_FOLLOW_MS = 2000
 
 export function announcePreviewSlice(slicer: 'bambuddy' | 'native', jobId: number) {
   setTimeout(() => emitRealtime('preview_slice.progress', [`preview-slice:${slicer}:${jobId}`]), PREVIEW_FOLLOW_MS)
+}
+
+/**
+ * #9258 — as the backend's triggers (`migrations/*_needs_you_*_events.sql`): a write that may
+ * change a "Needs you" list announces it on `needs-you:<source>`.
+ */
+export function announceNeedsYou(source: NeedsYouSource) {
+  emitRealtime('needs_you.changed', [`needs-you:${source}`], { source })
 }

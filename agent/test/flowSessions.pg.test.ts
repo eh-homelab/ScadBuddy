@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { ApplicationFailure } from '@temporalio/common'
 import { MockActivityEnvironment } from '@temporalio/testing'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -20,11 +18,11 @@ import { SqlFlowRunReads } from './support/sqlFlowRunReads.js'
 import { TEST_DATABASE_URL, TEST_DATABASE_URL_ENV, throwawayDatabase, type Throwaway } from './support/postgres.js'
 import { PgEventRows } from './support/sql/eventRows.js'
 import { PgSessionRows } from './support/sql/sessionRows.js'
+import { applyBackendFlowMigrations } from './support/backendFlowMigrations.js'
 
 // A flow's `agent(...)` and `ask_session(...)` (#1057, phase 6g): the activities on
 // `agent-tools` that check a flow may talk to a session and wait for its turn's answer.
 
-const MIGRATIONS = fileURLToPath(new URL('./fixtures/backend-flow-migrations/', import.meta.url))
 
 describe.skipIf(!TEST_DATABASE_URL)(`flow session activities${TEST_DATABASE_URL ? '' : ` (set ${TEST_DATABASE_URL_ENV})`}`, () => {
   let t: Throwaway
@@ -35,7 +33,7 @@ describe.skipIf(!TEST_DATABASE_URL)(`flow session activities${TEST_DATABASE_URL 
   beforeEach(async () => {
     t = await throwawayDatabase()
     expect(await t.db.ready()).toBe(true)
-    for (const file of readdirSync(MIGRATIONS).sort()) await t.db.sql.unsafe(readFileSync(`${MIGRATIONS}${file}`, 'utf8'))
+    await applyBackendFlowMigrations(t.db.sql)
     await t.db.sql`
       INSERT INTO workflow_definitions (id, name, version, commit, created_by)
       VALUES ('d1', 'swap', 1, 'c1', '{"kind": "browser"}')`

@@ -1357,7 +1357,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   `20261201T0725Z_fleet_login_machines_organization.sql`: one per machine, account and
   organization). A person forgets a
   machine with core's `DELETE /api/v1/fleet/machines/{machine_id}` (#8450); the stored setting
-  `fleet_forget_any_machine` (off by default) lets every person forget any machine.
+  `fleet_forget_any_machine` (off by default) lets every person forget any machine. A person asks
+  a machine's fleetd to check its logins again with core's `POST
+  /api/v1/fleet/machines/{machine_id}/rescan` (#9297, migration
+  `20261201T0658Z_fleet_machine_rescans.sql`); the stored setting `fleet_rescan_any_machine` (off
+  by default) lets every person ask any machine.
 - `backend/scadbuddy/filament/` labels and printer places (#6955, plan
   `docs/superpowers/plans/2026-11-22-printer-location-labels.md`). A location has a `number`
   (identity, never reused; its code is `L-<n>`; migration `20261122T0603Z_filament_location_numbers.sql`).
