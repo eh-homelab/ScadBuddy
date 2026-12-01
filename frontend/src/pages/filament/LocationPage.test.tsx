@@ -123,7 +123,7 @@ describe('the location page', () => {
     // jsdom has no layout, so a real 390 px check is not possible here: the root must be fluid and its long text must wrap or truncate.
     const { container } = open(L.AMS_A1)
     await screen.findByRole('heading', { level: 1 })
-    const root = container.firstElementChild as HTMLElement
+    const root = container.firstElementChild!.firstElementChild as HTMLElement
     expect(root.className).toMatch(/\bmax-w-/)
     expect(root.className).not.toMatch(/(^|\s)(min-)?w-\[?[1-9]/)
     expect(screen.getByRole('heading', { level: 1 }).className).toMatch(/break-words|truncate/)

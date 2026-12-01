@@ -243,163 +243,165 @@ export function SwapPage() {
   const described = phase.kind === 'stale' || phase.kind === 'full' || phase.kind === 'conflict' || phase.kind === 'failed'
 
   return (
-    <div className="mx-auto flex min-h-full w-full max-w-md min-w-0 flex-col gap-5 px-4 pt-4 pb-8">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-lg font-semibold tracking-tight">Swap spools</h1>
-        <p className="text-sm text-muted-foreground">Name a spool, then the place it goes to. Then the next spool.</p>
-      </div>
-
-      {nfc === 'embedded' && (
-        <div className="flex flex-col gap-2 rounded-lg bg-muted px-3 py-2.5">
-          <p>Inside Bambuddy the page cannot use tags or the camera. Its own tab can.</p>
-          <Button type="button" variant="outline" className="h-11 self-start" onClick={() => openExternal(window.location.href)}>
-            <ExternalLinkIcon /> Open the swap page in its own tab
-          </Button>
+    <div className="h-full overflow-y-auto" data-testid="swap-page">
+      <div className="mx-auto flex min-h-full w-full max-w-md min-w-0 flex-col gap-5 px-4 pt-4 pb-8">
+        <div className="flex flex-col gap-1">
+          <h1 className="text-lg font-semibold tracking-tight">Swap spools</h1>
+          <p className="text-sm text-muted-foreground">Name a spool, then the place it goes to. Then the next spool.</p>
         </div>
-      )}
-      {nfc === 'no_api' && <p className="text-sm text-muted-foreground">Tags need Chrome on Android or the ScadBuddy app.</p>}
 
-      <section aria-labelledby="swap-step" className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-xs">
-        <Ticket spool={subject?.spool ?? null} readIn={subject ? placeName(subject.readIn, subject.spool.names?.location) : null} place={phase.kind === 'place' ? (place?.name ?? null) : null} />
-        <h2 id="swap-step" ref={heading} tabIndex={-1} aria-describedby={described ? 'swap-said' : undefined} className="text-xl font-semibold tracking-tight text-balance outline-none">
-          {HEADINGS[phase.kind]}
-        </h2>
-        {notice && (
-          <p role="status" className="border-l-[3px] border-warn py-0.5 pl-3 text-warn">
-            {notice}
-          </p>
+        {nfc === 'embedded' && (
+          <div className="flex flex-col gap-2 rounded-lg bg-muted px-3 py-2.5">
+            <p>Inside Bambuddy the page cannot use tags or the camera. Its own tab can.</p>
+            <Button type="button" variant="outline" className="h-11 self-start" onClick={() => openExternal(window.location.href)}>
+              <ExternalLinkIcon /> Open the swap page in its own tab
+            </Button>
+          </div>
         )}
+        {nfc === 'no_api' && <p className="text-sm text-muted-foreground">Tags need Chrome on Android or the ScadBuddy app.</p>}
 
-        {phase.kind === 'spool' && <IdentifySpool nfc={nfc} onIdentified={spoolNamed} />}
+        <section aria-labelledby="swap-step" className="flex flex-col gap-4 rounded-xl border bg-card p-4 shadow-xs">
+          <Ticket spool={subject?.spool ?? null} readIn={subject ? placeName(subject.readIn, subject.spool.names?.location) : null} place={phase.kind === 'place' ? (place?.name ?? null) : null} />
+          <h2 id="swap-step" ref={heading} tabIndex={-1} aria-describedby={described ? 'swap-said' : undefined} className="text-xl font-semibold tracking-tight text-balance outline-none">
+            {HEADINGS[phase.kind]}
+          </h2>
+          {notice && (
+            <p role="status" className="border-l-[3px] border-warn py-0.5 pl-3 text-warn">
+              {notice}
+            </p>
+          )}
 
-        {phase.kind === 'place' && subject && (
-          <>
-            <div className="flex flex-wrap gap-2">
-              {session && (
-                <Button type="button" variant="outline" className="h-11" aria-label={`Write tag for ${spoolCode(subject.spool)}`} disabled={writing !== null} onClick={() => setWriting('spool')}>
-                  <NfcIcon /> Write tag
-                </Button>
-              )}
-              {chain.waiting.length === 0 && (
-                <Button type="button" variant="ghost" className="h-11" disabled={writing !== null} onClick={clear}>
-                  Change spool
-                </Button>
-              )}
-            </div>
-            {session && writing === 'spool' && <WriteTag session={session} spool={subject.spool} onClose={() => setWriting(null)} />}
-            {writing === null && !place && <IdentifyPlace nfc={nfc} onIdentified={placeNamed} />}
-            {place && (
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center gap-2">
-                  <PackageIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <span className="font-medium tabular-nums">{place.code}</span>
-                  <span>{place.name}</span>
-                  <Button type="button" variant="link" className="ml-auto h-11 px-0" disabled={writing !== null} onClick={() => setPlace(null)}>
-                    Change place
-                  </Button>
-                </div>
-                {session && writing === null && (
-                  <Button type="button" variant="outline" className="h-11" aria-label={`Write tag for ${place.name}`} onClick={() => setWriting('place')}>
+          {phase.kind === 'spool' && <IdentifySpool nfc={nfc} onIdentified={spoolNamed} />}
+
+          {phase.kind === 'place' && subject && (
+            <>
+              <div className="flex flex-wrap gap-2">
+                {session && (
+                  <Button type="button" variant="outline" className="h-11" aria-label={`Write tag for ${spoolCode(subject.spool)}`} disabled={writing !== null} onClick={() => setWriting('spool')}>
                     <NfcIcon /> Write tag
                   </Button>
                 )}
-                {session && writing === 'place' && <WritePlaceTag session={session} place={place} onClose={() => setWriting(null)} />}
-                <Button type="button" className="h-12 text-base" disabled={writing !== null} onClick={() => moveTo(place)}>
-                  Move
-                </Button>
+                {chain.waiting.length === 0 && (
+                  <Button type="button" variant="ghost" className="h-11" disabled={writing !== null} onClick={clear}>
+                    Change spool
+                  </Button>
+                )}
               </div>
-            )}
-          </>
-        )}
+              {session && writing === 'spool' && <WriteTag session={session} spool={subject.spool} onClose={() => setWriting(null)} />}
+              {writing === null && !place && <IdentifyPlace nfc={nfc} onIdentified={placeNamed} />}
+              {place && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <PackageIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+                    <span className="font-medium tabular-nums">{place.code}</span>
+                    <span>{place.name}</span>
+                    <Button type="button" variant="link" className="ml-auto h-11 px-0" disabled={writing !== null} onClick={() => setPlace(null)}>
+                      Change place
+                    </Button>
+                  </div>
+                  {session && writing === null && (
+                    <Button type="button" variant="outline" className="h-11" aria-label={`Write tag for ${place.name}`} onClick={() => setWriting('place')}>
+                      <NfcIcon /> Write tag
+                    </Button>
+                  )}
+                  {session && writing === 'place' && <WritePlaceTag session={session} place={place} onClose={() => setWriting(null)} />}
+                  <Button type="button" className="h-12 text-base" disabled={writing !== null} onClick={() => moveTo(place)}>
+                    Move
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
 
-        {busy && <p role="status" className="text-sm text-muted-foreground">Sending the move…</p>}
+          {busy && <p role="status" className="text-sm text-muted-foreground">Sending the move…</p>}
 
-        {phase.kind === 'stale' && (
-          <div className="flex flex-col gap-3">
-            <p id="swap-said">{phase.said}</p>
-            <p className="text-sm text-muted-foreground">Check the spool, then move it again.</p>
-            <Actions>
-              <Button type="button" className="h-12 text-base" onClick={() => void send(phase.next)}>
-                Move {spoolCode(heldOf(chain, phase.next.spoolId) ?? { number: 0 })} to {placeName(phase.next.target)}
-              </Button>
-              <Button type="button" variant="outline" className="h-11" onClick={() => chooseAnother(phase.next.spoolId)}>
-                Choose another place
-              </Button>
-            </Actions>
-          </div>
-        )}
+          {phase.kind === 'stale' && (
+            <div className="flex flex-col gap-3">
+              <p id="swap-said">{phase.said}</p>
+              <p className="text-sm text-muted-foreground">Check the spool, then move it again.</p>
+              <Actions>
+                <Button type="button" className="h-12 text-base" onClick={() => void send(phase.next)}>
+                  Move {spoolCode(heldOf(chain, phase.next.spoolId) ?? { number: 0 })} to {placeName(phase.next.target)}
+                </Button>
+                <Button type="button" variant="outline" className="h-11" onClick={() => chooseAnother(phase.next.spoolId)}>
+                  Choose another place
+                </Button>
+              </Actions>
+            </div>
+          )}
 
-        {phase.kind === 'full' && <FullBox phase={phase} box={placeName(phase.next.target)} chain={chain} send={(next, archives) => void send(next, archives)} setChain={setChain} onMoveFirst={() => toStep({ kind: 'name_target' })} onAnother={() => chooseAnother(phase.next.spoolId)} />}
+          {phase.kind === 'full' && <FullBox phase={phase} box={placeName(phase.next.target)} chain={chain} send={(next, archives) => void send(next, archives)} setChain={setChain} onMoveFirst={() => toStep({ kind: 'name_target' })} onAnother={() => chooseAnother(phase.next.spoolId)} />}
 
-        {phase.kind === 'conflict' && (
-          <div className="flex flex-col gap-3">
-            <p id="swap-said">Another move changed the same spools at the same time. Nothing moved.</p>
-            <Actions>
-              <Button type="button" className="h-12 text-base" onClick={() => void send(phase.next, phase.archives)}>
-                Try again
-              </Button>
-              <Button type="button" variant="outline" className="h-11" onClick={() => chooseAnother(phase.next.spoolId)}>
-                Choose another place
-              </Button>
-            </Actions>
-          </div>
-        )}
-
-        {phase.kind === 'failed' && (
-          <div className="flex flex-col gap-3">
-            <p id="swap-said" role="alert" className="text-warn">
-              {phase.said}
-            </p>
-            <Actions>
-              {phase.retry && (
+          {phase.kind === 'conflict' && (
+            <div className="flex flex-col gap-3">
+              <p id="swap-said">Another move changed the same spools at the same time. Nothing moved.</p>
+              <Actions>
                 <Button type="button" className="h-12 text-base" onClick={() => void send(phase.next, phase.archives)}>
                   Try again
                 </Button>
-              )}
-              <Button type="button" variant="outline" className="h-11" onClick={() => chooseAnother(phase.next.spoolId)}>
-                Choose another place
-              </Button>
-            </Actions>
-          </div>
-        )}
-      </section>
+                <Button type="button" variant="outline" className="h-11" onClick={() => chooseAnother(phase.next.spoolId)}>
+                  Choose another place
+                </Button>
+              </Actions>
+            </div>
+          )}
 
-      {chain.waiting.length > 0 && (
-        <section aria-labelledby="swap-waiting" className="flex flex-col gap-2">
-          <div className="flex items-center justify-between">
-            <h2 id="swap-waiting" className="text-sm font-semibold">
-              Waiting
-            </h2>
-            <Button type="button" variant="ghost" className="h-11" disabled={busy} onClick={clear}>
-              Clear
-            </Button>
-          </div>
-          <ol aria-label="Waiting moves" className="flex flex-col gap-1">
-            {[...chain.waiting].reverse().map((one) => (
-              <li key={one.spool.id} className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
-                {(one.spool.effective?.rgba ?? one.spool.rgba) && <RgbaSwatch rgba={(one.spool.effective?.rgba ?? one.spool.rgba)!} size="sm" />}
-                <span>
-                  {spoolCode(one.spool)} waits for {placeName(one.target)}
-                </span>
+          {phase.kind === 'failed' && (
+            <div className="flex flex-col gap-3">
+              <p id="swap-said" role="alert" className="text-warn">
+                {phase.said}
+              </p>
+              <Actions>
+                {phase.retry && (
+                  <Button type="button" className="h-12 text-base" onClick={() => void send(phase.next, phase.archives)}>
+                    Try again
+                  </Button>
+                )}
+                <Button type="button" variant="outline" className="h-11" onClick={() => chooseAnother(phase.next.spoolId)}>
+                  Choose another place
+                </Button>
+              </Actions>
+            </div>
+          )}
+        </section>
+
+        {chain.waiting.length > 0 && (
+          <section aria-labelledby="swap-waiting" className="flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <h2 id="swap-waiting" className="text-sm font-semibold">
+                Waiting
+              </h2>
+              <Button type="button" variant="ghost" className="h-11" disabled={busy} onClick={clear}>
+                Clear
+              </Button>
+            </div>
+            <ol aria-label="Waiting moves" className="flex flex-col gap-1">
+              {[...chain.waiting].reverse().map((one) => (
+                <li key={one.spool.id} className="flex items-center gap-2 rounded-md bg-muted px-3 py-2">
+                  {(one.spool.effective?.rgba ?? one.spool.rgba) && <RgbaSwatch rgba={(one.spool.effective?.rgba ?? one.spool.rgba)!} size="sm" />}
+                  <span>
+                    {spoolCode(one.spool)} waits for {placeName(one.target)}
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+
+        <section aria-labelledby="swap-log" className="flex flex-col gap-2">
+          <h2 id="swap-log" className="text-sm font-semibold">
+            Done this visit
+          </h2>
+          {log.length === 0 && <p className="text-sm text-muted-foreground">No spool moved yet.</p>}
+          <ul aria-label="Moves done" className="flex flex-col divide-y">
+            {log.map((row) => (
+              <li key={row.key} className="py-1.5 tabular-nums">
+                {row.text}
               </li>
             ))}
-          </ol>
+          </ul>
         </section>
-      )}
-
-      <section aria-labelledby="swap-log" className="flex flex-col gap-2">
-        <h2 id="swap-log" className="text-sm font-semibold">
-          Done this visit
-        </h2>
-        {log.length === 0 && <p className="text-sm text-muted-foreground">No spool moved yet.</p>}
-        <ul aria-label="Moves done" className="flex flex-col divide-y">
-          {log.map((row) => (
-            <li key={row.key} className="py-1.5 tabular-nums">
-              {row.text}
-            </li>
-          ))}
-        </ul>
-      </section>
+      </div>
     </div>
   )
 }
