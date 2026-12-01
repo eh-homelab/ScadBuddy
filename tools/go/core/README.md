@@ -861,7 +861,8 @@ Their recorded answers are in `activities/testdata/answers/purchasing/`.
   there is none. The read writes nothing. An id with no row (its worker has not started the
   activity yet) is asked of Temporal under each activity type (`temporalx.Checker.Find`):
   scheduled or started reads `running`, closed reads its end as above, and an id Temporal does
-  not know, or a Temporal out of reach, is 404 `operation_not_found`.
+  not know is 404 `operation_not_found`. A Temporal out of reach is 503 `inventory_unavailable`
+  (`store.ErrTemporalUnavailable`), since the activity may still run.
 - The SDK is `go.temporal.io/sdk` v1.52.0 (Standalone Activities on the client side,
   [`internal/internal_activity_client.go`](https://github.com/temporalio/sdk-go/blob/v1.52.0/internal/internal_activity_client.go)),
   with its OpenTelemetry tracing interceptor (`contrib/opentelemetry` v0.9.0) when traces are on.

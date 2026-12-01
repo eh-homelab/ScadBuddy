@@ -57,6 +57,9 @@ var Codes = map[string]int{
 	"invoice_out_of_range": 422, "link_consumer_twice": 422, "bad_shopping_ref": 422, "cost_too_high": 422,
 	// 500: an activity that Temporal closed without an answer (an operation's error only).
 	"inventory_activity_failed": 500,
+	// 503: a read of an operation with no row that could not ask Temporal
+	// (store.ErrTemporalUnavailable), as core_client.py unavailable writes it.
+	"inventory_unavailable": 503,
 }
 
 // problemOf is a read's error as the route answers it: a refusal as its problem document,

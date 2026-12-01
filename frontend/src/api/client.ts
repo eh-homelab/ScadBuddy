@@ -1134,7 +1134,12 @@ async function followOperation<T>(
   return followRunning<T>(first.body as OperationAccepted, signal, operations)
 }
 
-/** An operation from as it stands to its result, or to the problem it ended with. */
+/**
+ * An operation from as it stands to its result, or to the problem it ended with. A read
+ * that answers 503 (the server could not tell the operation's state, such as an inventory
+ * read while Temporal is out of reach) says nothing of the operation: the follow keeps it
+ * as it stands and reads again, within `operationFollowMs`.
+ */
 async function followRunning<T>(start: Operation, signal?: AbortSignal, operations = '/operations'): Promise<T> {
   let op = start
   const began = performance.now()
@@ -1149,7 +1154,11 @@ async function followRunning<T>(start: Operation, signal?: AbortSignal, operatio
     }
     await wait(printRunPoll.intervalMs, signal)
     const id = op.id
-    op = await reattach(() => request<Operation>(`${operations}/${seg(id)}`, { signal }), signal)
+    try {
+      op = await reattach(() => request<Operation>(`${operations}/${seg(id)}`, { signal }), signal)
+    } catch (caught) {
+      if (!(caught instanceof ApiError && caught.status === 503)) throw caught
+    }
   }
   if (op.status === 'failed') {
     const error = op.error

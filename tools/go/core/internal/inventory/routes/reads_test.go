@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -43,10 +44,33 @@ func (closed) Find(context.Context, string) (store.Closure, bool, error) {
 	return store.Closure{}, false, nil
 }
 
+// found is a Temporal whose Find answers c for every id, or err when err is not nil.
+type found struct {
+	c   store.Closure
+	err error
+}
+
+func (found) Closed(context.Context, string, string) (store.Closure, error) {
+	return store.Closure{State: store.Open}, nil
+}
+
+func (f found) Find(context.Context, string) (store.Closure, bool, error) {
+	if f.err != nil {
+		return store.Closure{}, false, f.err
+	}
+	return f.c, true, nil
+}
+
 func get(t *testing.T, pool *pgxpool.Pool, path string) (int, map[string]any) {
 	t.Helper()
+	return getWith(t, pool, closed{}, path)
+}
+
+// getWith is get with temporal as the routes' Temporal.
+func getWith(t *testing.T, pool *pgxpool.Pool, temporal store.Temporal, path string) (int, map[string]any) {
+	t.Helper()
 	router := &crud.Router{Resolver: anyone{}, Next: http.NotFoundHandler()}
-	router.Add("inventory", Reads(pool, closed{})...)
+	router.Add("inventory", Reads(pool, temporal)...)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest("GET", crud.Prefix+"inventory"+path, nil))
 	var out map[string]any
@@ -158,6 +182,29 @@ func TestAnOperationIsReadByItsQueryID(t *testing.T) {
 	e, _ := body["error"].(map[string]any)
 	if body["status"] != "failed" || e == nil || e["extensions"].(map[string]any)["code"] != "inventory_activity_failed" {
 		t.Fatalf("%v", body)
+	}
+}
+
+// An operation with no row yet is read from Temporal (#9259), and a Temporal out of reach is
+// 503 inventory_unavailable, so the client keeps following it (#9306).
+func TestAnOperationWithNoRowIsReadFromTemporal(t *testing.T) {
+	pool := testdb.New(t)
+	scheduled := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	open := found{c: store.Closure{State: store.Open, Kind: "inventory.InvoiceCreate", Scheduled: scheduled}}
+	status, body := getWith(t, pool, open, "/operations/one?id=browser::slow")
+	if status != 200 || body["id"] != "browser::slow" || body["status"] != "running" ||
+		body["kind"] != "inventory.InvoiceCreate" || body["error"] != nil || body["result"] != nil {
+		t.Fatalf("%d %v", status, body)
+	}
+	created, _ := body["created_at"].(string)
+	if at, err := time.Parse(time.RFC3339Nano, created); err != nil || !at.Equal(scheduled) {
+		t.Fatalf("created_at %q %v", created, err)
+	}
+
+	status, body = getWith(t, pool, found{err: errors.New("deadline exceeded")}, "/operations/one?id=browser::slow")
+	if status != 503 || body["code"] != "inventory_unavailable" ||
+		body["type"] != "https://scadbuddy.dev/problems/inventory/inventory_unavailable" {
+		t.Fatalf("%d %v", status, body)
 	}
 }
 

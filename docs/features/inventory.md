@@ -49,7 +49,7 @@ activity writes its `inventory_operations` row only when a worker starts it. Wit
 the read (`store.ReadOperation`) asks Temporal for the activity of that key under each
 activity type (`temporalx.Checker.Find`, #9259). An activity that is scheduled or started
 reads `running`, and a closed one reads its end, as a stale row does. A key that
-Temporal does not know reads 404 `operation_not_found`, as does any key with no row while Temporal is out of reach or not configured. A repeat with the same key is never an error. If Temporal
+Temporal does not know reads 404 `operation_not_found`, as does any key with no row while Temporal is not configured. A key with no row while Temporal is out of reach reads 503 `inventory_unavailable`, because the activity may still run, and the frontend's follow reads it again. A repeat with the same key is never an error. If Temporal
 cannot start the activity, the route answers 503 and nothing was written.
 
 An offer write is an activity too (#9006 K3): `inventory.OfferCreate`, `OfferUpdate`,
