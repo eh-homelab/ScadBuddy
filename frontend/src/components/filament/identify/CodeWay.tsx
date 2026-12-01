@@ -5,7 +5,7 @@ import { decodeScan, storeScanImage, type CodeScan } from '../../../api/scan'
 import { scanSearchQuery, searchesSpools } from '../../../lib/scanSearch'
 import { detectorClass, jpegOf, QR_FORMATS } from './camera'
 import { CameraReader } from './CameraReader'
-import { reasonOf } from './reason'
+import { reasonOf, withDetail } from './reason'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -179,7 +179,7 @@ export function CodeWay<T extends object>({
       if (cause instanceof ApiError && cause.status === 404) {
         setPhotosOff(true)
         answer('This server reads no photos. Type the code from the label.', mine)
-      } else answer(cause instanceof ApiError ? `The photo did not go through: ${cause.detail}.` : reasonOf(cause, 'The photo did not go through. Try again.'), mine)
+      } else answer(cause instanceof ApiError ? withDetail('The photo did not go through', cause.detail) : reasonOf(cause, 'The photo did not go through. Try again.'), mine)
     } finally {
       if (mounted.current) setPhotoBusy(false)
     }
