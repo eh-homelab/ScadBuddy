@@ -1088,6 +1088,32 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     expect(reads).toBe(3)
   })
 
+  // #9335 — the same holds for a 503 that is not inventory's: the read is a GET, so it is read again.
+  it("keeps following through a 503 that is not inventory's on the operation read", async () => {
+    printRunPoll.intervalMs = 1
+    let reads = 0
+    server.use(
+      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.get('/api/v1/operations/op-1', () => {
+        reads += 1
+        return reads < 2
+          ? HttpResponse.json(
+              {
+                type: 'https://scadbuddy.dev/problems/temporal-unavailable',
+                title: 'Service Unavailable',
+                status: 503,
+                detail: 'Temporal did not answer.',
+              },
+              { status: 503 },
+            )
+          : HttpResponse.json({ ...operation, status: 'succeeded', result: again })
+      }),
+    )
+
+    await expect(api.reprint(35)).resolves.toEqual(again)
+    expect(reads).toBe(2)
+  })
+
   it('stops following an operation whose read only answers 503, naming it (#9306)', async () => {
     printRunPoll.intervalMs = 1
     printRunPoll.operationFollowMs = 20
