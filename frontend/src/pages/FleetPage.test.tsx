@@ -315,10 +315,33 @@ it('continues every live session, one machine’s or one session, and says how m
   expect(await send(screen.getByRole('button', { name: 'Continue all live sessions' }))).toBe('Told 3 sessions.')
   expect(await send(screen.getByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` }))).toBe('Told 1 session.')
   expect(await send(within(list).getByRole('button', { name: 'Continue session c8b24e1d' }))).toBe('Told 1 session.')
-  // The stale session is not live, so nothing is told: that is an answer, not a failure.
-  expect(await send(within(list).getByRole('button', { name: 'Continue session 5d1e9a04' }))).toBe('No session was live, so none was told.')
 
-  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }, { session_id: '5d1e9a04-0b7c-4c55-9e1f-2a3b4c5d6e7f' }])
+  expect(bodies).toEqual([{ all: true }, { machine_id: BUILDER.id }, { session_id: 'c8b24e1d-2d5f-4b20-a63e-32f21dc29980' }])
+})
+
+it('offers no continue on a session that is not live', async () => {
+  renderPage(<FleetPage />)
+  const list = await sessionList()
+  const stale = rows(list).find((row) => within(row).queryByText('Not seen lately'))!
+  expect(within(stale).queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
+  expect(within(list).getByRole('button', { name: 'Continue session c8b24e1d' })).toBeInTheDocument()
+})
+
+it('offers no continue on a machine with no live session, and none for all when no session is live', async () => {
+  const stale = FLEET_SESSIONS.find((session) => session.hosts.every((host) => host.stale))!
+  const live = FLEET_SESSIONS.find((session) => session.hosts.every((host) => host.machine.id === LAPTOP.id && !host.stale))!
+  setFleetSessions([live, stale])
+  const { unmount } = renderPage(<FleetPage />)
+  await sessionList()
+  expect(screen.getByRole('button', { name: `Continue the sessions on ${LAPTOP.hostname}` })).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: `Continue the sessions on ${BUILDER.hostname}` })).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Continue all live sessions' })).toBeInTheDocument()
+  unmount()
+
+  setFleetSessions([stale])
+  renderPage(<FleetPage />)
+  await sessionList()
+  expect(screen.queryByRole('button', { name: /continue/i })).not.toBeInTheDocument()
 })
 
 it('says when a target continued less than a minute ago can be sent again', async () => {

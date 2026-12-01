@@ -377,3 +377,19 @@ func transient(err error) bool {
 	}
 	return true
 }
+
+// mayHaveReached tells whether a failed call may have reached core and changed what it holds:
+// a 5xx, 408 or 429, a request sent with no reply, or a 2xx whose answer does not decode. A
+// call that failed before it was sent (registry.ErrNotSent, such as a token file that does not
+// read), unknown-machine, a route that is not there and core's refusal did not.
+func mayHaveReached(err error) bool {
+	if err == nil || errors.Is(err, registry.ErrNotSent) || errors.Is(err, registry.ErrUnknownMachine) ||
+		errors.Is(err, registry.ErrRouteMissing) {
+		return false
+	}
+	var pe *registry.ProblemError
+	if errors.As(err, &pe) {
+		return pe.Status >= 500 || pe.Status == http.StatusRequestTimeout || pe.Status == http.StatusTooManyRequests
+	}
+	return true
+}

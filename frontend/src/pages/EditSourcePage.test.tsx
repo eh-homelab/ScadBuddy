@@ -186,6 +186,46 @@ describe('EditSourcePage', () => {
     replace.mockRestore()
   })
 
+  it('says why a pin failed, and neither moves the save base nor checks again (#9140)', async () => {
+    const { version } = await api.replaceSource('name-keychain', keychainSource)
+    server.use(
+      http.put('/api/v1/models/:slug/libraries/:name', () =>
+        HttpResponse.json(
+          { title: 'Unprocessable Content', status: 422, detail: 'BOSL2 has no ref v2.0.761' },
+          { status: 422 },
+        ),
+      ),
+    )
+    const pin = vi.spyOn(api, 'pinModelLibrary')
+    const check = vi.spyOn(api, 'checkSource')
+    const replace = vi.spyOn(api, 'replaceSource')
+    const { user } = renderEdit()
+    const editor = await screen.findByLabelText('OpenSCAD source')
+    await user.clear(editor)
+    await user.click(editor)
+    await user.paste('include <BOSL2/std.scad>\ncuboid(10);\n')
+    const fix = await screen.findByRole('button', { name: 'Pin BOSL2 v2.0.761 to this model' })
+    const checks = check.mock.calls.length
+
+    await user.click(fix)
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('BOSL2 has no ref v2.0.761')
+    expect(pin).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('Pinned BOSL2 to this model.')).not.toBeInTheDocument()
+    // No pin landed, so OpenSCAD is not asked again and the fix stays.
+    expect(check.mock.calls.length).toBe(checks)
+    expect(screen.getByRole('button', { name: 'Pin BOSL2 v2.0.761 to this model' })).toBeInTheDocument()
+    // The page's onPinned did not run: the save still goes on from the version it loaded.
+    const save = screen.getByRole('button', { name: 'Save source' })
+    await waitFor(() => expect(save).toBeEnabled())
+    await user.click(save)
+    await waitFor(() => expect(replace).toHaveBeenCalled())
+    expect(replace.mock.calls.at(-1)?.[4]).toBe(version)
+    pin.mockRestore()
+    check.mockRestore()
+    replace.mockRestore()
+  })
+
   it('keeps the save base when another revision landed before the pin (#8638)', async () => {
     const { version } = await api.replaceSource('name-keychain', keychainSource)
     const pinLibrary = api.pinModelLibrary

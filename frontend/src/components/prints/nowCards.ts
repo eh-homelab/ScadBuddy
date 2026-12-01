@@ -1,5 +1,19 @@
 import type { PrinterNow } from '../../api/types'
 
+/** Each activity's badge: its label and its colours. */
+export const ACTIVITY: Record<PrinterNow['activity'], { label: string; tone: string }> = {
+  printing: { label: 'Printing', tone: 'border-primary/30 bg-muted' },
+  paused: { label: 'Paused', tone: 'border-warn/40 bg-warn/10 text-warn' },
+  idle: { label: 'Idle', tone: 'text-muted-foreground' },
+  finished: { label: 'Finished', tone: 'border-ok/40 bg-ok/10 text-ok' },
+  failed: { label: 'Failed', tone: 'border-warn/40 bg-warn/10 text-warn' },
+  offline: { label: 'Offline', tone: 'border-dashed text-muted-foreground' },
+  unknown: { label: 'Unknown', tone: 'text-muted-foreground' },
+}
+
+/** Which link answered for a card (`PrinterNow.path`); a printer never heard from has none. */
+export const PATH_LABEL: Record<PrinterNow['path'], string | null> = { native: 'LAN', bambuddy: 'Bambuddy', none: null }
+
 /** One printer's card as shown: its last good read, and why that is not this read. */
 export interface NowCard {
   printer: PrinterNow

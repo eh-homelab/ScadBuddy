@@ -79,7 +79,7 @@ func isAdoptCheck(err error) bool {
 
 // unnamedOverAdopted is the detail of overAdopted when the caller cannot name the line.
 // A person reads it, so it holds no SQL. The API logs each such line at start
-// (backend render/pg_store.py validate_pending).
+// (backend render/pg_store.py validate_adopt_check).
 const unnamedOverAdopted = "The API's start-up log names each such line."
 
 // overAdopted is a line that adopts more stock rows than it received, so no update of it

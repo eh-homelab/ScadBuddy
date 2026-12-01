@@ -19,6 +19,8 @@ const PAGES = [
   '/m/name-keychain/versions',
   '/m/name-keychain/prints',
   '/prints',
+  // The printers and their slots (#8948).
+  '/printers',
   '/prints/35',
   // One queue item (#3744), from src/mocks/features/printQueue.ts: "Bracket.gcode.3mf · ScadBuddy".
   '/prints/queue/260',

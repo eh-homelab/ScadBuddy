@@ -44,7 +44,11 @@ from scadbuddy.filament import models as m
 from scadbuddy.filament.catalog import CatalogRefError
 from scadbuddy.filament.component import FilamentDep
 from scadbuddy.filament.locations import NoAmsKindError
-from scadbuddy.filament.presets import effective_k_values, effective_presets
+from scadbuddy.filament.presets import (
+    effective_k_values,
+    effective_presets,
+    effective_presets_of,
+)
 from scadbuddy.printers import ams_slots as sc
 from scadbuddy.printers.component import LanCommandsDep, PrintersDep
 from scadbuddy.printers.lan_command_models import (
@@ -200,24 +204,55 @@ def _sent(ams_id: int, tray_id: int, action: sc.Action) -> sc.SlotCommandSent:
         " material, colour, preset, temperatures, whether it holds a spool and whether the"
         " printer is loaded from it, ScadBuddy's saved slot preset, each unit's place and"
         " label, and the printer's state (`connected` false with no fresh report, `printing`,"
-        " `ams_busy`), so a client can tell what a write would refuse. No command is sent."
+        " `ams_busy`), so a client can tell what a write would refuse. Each slot also names"
+        " `extruder` (0 the right, 1 the left) and `nozzle_diameter`; `rfid` (the report gives"
+        " the tray a tag key); `remain` (the AMS's percent left for a tagged tray); the linked"
+        " ScadBuddy spool (`spool_id`, `spool_number`, `spool_grams_left`); `spool_preset_id`"
+        " (the tray id of that spool's preset for the printer's model and the slot's nozzle,"
+        " empty with no slicer profiles); and `preset_mismatch` (that preset is not the slot's"
+        " `preset_id`). `printer_model` is the model key presets are read by, and `nozzles`"
+        " lists each extruder's nozzle. No command is sent."
         " 404 for an unknown printer; 409 `not_lan_linked` for a printer not linked over the"
         " LAN."
     ),
 )
 async def get_printer_ams(
-    printers: PrintersDep, filament: FilamentDep, printer_id: str
+    printers: PrintersDep, filament: FilamentDep, slicing: SlicingDep, printer_id: str
 ) -> sc.AmsView:
     row, status = await _reach(printers, printer_id)
     owner = UUID(row.id)
-    saved, places = await asyncio.gather(
+    model = sc.preset_model(row)
+    seen = seen_trays(status)
+    saved, places, linked = await asyncio.gather(
         asyncio.to_thread(printers.command_data.slot_presets, owner),
         asyncio.to_thread(filament.locations.ams_units, owner),
+        asyncio.to_thread(filament.inventory.holders, owner, seen),
     )
-    held = {(t.ams_id, t.tray_id) for t in seen_trays(status)}
+    presets = await asyncio.to_thread(_presets_of, filament, [s.id for s in linked.values()])
+    nozzles = {(a, t.id): sc.nozzle_of(status, a, t.id) for a, t in every_tray(status)}
+    catalogue = None
+    if any(
+        sc.spool_preset_for(presets[spool.id], model, nozzles.get(slot)) is not None
+        for slot, spool in linked.items()
+    ):
+        catalogue = await _catalogue(slicing)
+    held = {(t.ams_id, t.tray_id) for t in seen}
+    tags = {(t.ams_id, t.tray_id): t for t in seen}
     units: dict[int, list[sc.SlotView]] = {}
     for ams_id, tray in every_tray(status):
         global_id = sc.global_tray(ams_id, tray.id)
+        nozzle = nozzles[ams_id, tray.id]
+        spool = linked.get((ams_id, tray.id))
+        seen_tray = tags.get((ams_id, tray.id))
+        tagged = seen_tray is not None and (
+            seen_tray.tray_uuid is not None or seen_tray.tag_uid is not None
+        )
+        slot_preset = (tray.tray_info_idx or "").strip() or None
+        spool_preset = (
+            None
+            if spool is None
+            else sc.spool_preset_id(presets[spool.id], model, nozzle, catalogue)
+        )
         units.setdefault(ams_id, []).append(
             sc.SlotView(
                 tray_id=tray.id,
@@ -233,6 +268,15 @@ async def get_printer_ams(
                 saved_preset=saved.get((ams_id, tray.id)),
                 loadable=global_id is not None,
                 refreshable=ams_id != EXTERNAL,
+                extruder=sc.slot_extruder(status, ams_id, tray.id),
+                nozzle_diameter=nozzle,
+                rfid=tagged,
+                remain=None if seen_tray is None else seen_tray.remain,
+                spool_id=None if spool is None else spool.id,
+                spool_number=None if spool is None else spool.number,
+                spool_grams_left=None if spool is None else spool.grams_left,
+                spool_preset_id=spool_preset,
+                preset_mismatch=sc.slot_mismatch(slot_preset, spool_preset, rfid=tagged),
             )
         )
 
@@ -249,6 +293,8 @@ async def get_printer_ams(
         printing=status.state in BUSY_STATES,
         ams_busy=sc.ams_busy(status),
         tray_now=status.tray_now,
+        printer_model=model,
+        nozzles=sc.nozzle_views(status),
         units=[
             sc.AmsUnitView(
                 ams_id=ams_id,
@@ -268,6 +314,99 @@ async def _catalogue(slicing: SlicingDep) -> Catalogue | None:
     presets; ``None`` without the image's slicer profiles."""
     profiles = slicing.profiles
     return None if profiles is None else await catalogue_for(None, native=profiles)
+
+
+@router.get(
+    f"{SLOT}/preset-choices",
+    response_model=sc.SlotPresetChoices,
+    summary="The presets that fit an AMS slot",
+    description=(
+        "The filament presets the slicer offers for the slot: those that fit the printer's"
+        " model and the nozzle the report names for the slot, ScadBuddy's own first, then the"
+        " system's, each by name. Each has the `preset_id` the slot takes, its material and"
+        " nozzle temperatures (the preset's, else the material's). `material` keeps one"
+        " material. With a `spool_id`, `suggested` is that spool's preset for this model and"
+        " nozzle, listed first whatever `material` says. `available` is false, with no"
+        " choices, when the image has no slicer profiles. The choices are empty when the"
+        " printer has no model or the slot no nozzle. Presets with no filament id are left"
+        " out. Nothing is sent to the printer. 404 for an unknown printer or spool; 409"
+        " `not_lan_linked` for a printer not linked over the LAN; 422 for a unit or slot no"
+        " printer has."
+    ),
+)
+async def get_printer_slot_preset_choices(
+    printers: PrintersDep,
+    filament: FilamentDep,
+    slicing: SlicingDep,
+    printer_id: str,
+    ams_id: AmsId,
+    tray_id: TrayId,
+    spool_id: UUID | None = None,
+    material: sc.Material | None = None,
+) -> sc.SlotPresetChoices:
+    sc.known_slot(ams_id, tray_id)
+    row, status = await _reach(printers, printer_id)
+    model = sc.preset_model(row)
+    nozzle = sc.nozzle_of(status, ams_id, tray_id)
+    extruder = sc.slot_extruder(status, ams_id, tray_id)
+    spool_preset: m.EffectivePreset | None = None
+    if spool_id is not None:
+        if await asyncio.to_thread(filament.spools.get, spool_id) is None:
+            raise ApiError(http.HTTP_404_NOT_FOUND, f"no spool {spool_id}")
+        presets, _ = await asyncio.to_thread(_spool_presets, filament, spool_id)
+        spool_preset = sc.spool_preset_for(presets, model, nozzle)
+    catalogue = await _catalogue(slicing)
+    if catalogue is None:
+        return sc.SlotPresetChoices(
+            printer_model=model,
+            nozzle_diameter=nozzle,
+            extruder=extruder,
+            available=False,
+            choices=[],
+        )
+    suggested, choices = sc.preset_choices(
+        catalogue,
+        model=model,
+        nozzle=nozzle,
+        material=material,
+        spool_preset=spool_preset,
+        material_temps={},
+    )
+    kinds = {
+        (c.material or "").upper()
+        for c in choices
+        if c.material and c.nozzle_temp_min is None and c.nozzle_temp_max is None
+    }
+    if kinds:
+        temps = await asyncio.to_thread(_material_temps, filament, kinds)
+        suggested, choices = sc.preset_choices(
+            catalogue,
+            model=model,
+            nozzle=nozzle,
+            material=material,
+            spool_preset=spool_preset,
+            material_temps=temps,
+        )
+    return sc.SlotPresetChoices(
+        printer_model=model,
+        nozzle_diameter=nozzle,
+        extruder=extruder,
+        available=True,
+        suggested=suggested,
+        choices=choices,
+    )
+
+
+def _material_temps(
+    filament: FilamentDep, kinds: set[str]
+) -> dict[str, tuple[int | None, int | None]]:
+    """Each material's nozzle temperatures from the material catalogue."""
+    found: dict[str, tuple[int | None, int | None]] = {}
+    for kind in kinds:
+        row = filament.catalog.resolve("materials", kind)
+        if isinstance(row, m.Material):
+            found[kind] = (row.nozzle_temp_min, row.nozzle_temp_max)
+    return found
 
 
 @router.post(
@@ -325,6 +464,7 @@ async def configure_printer_slot(
             ams_id,
             tray_id,
             printer=UUID(row.id),
+            printer_model=sc.preset_model(row),
             spool=spool,
             presets=presets,
             k_values=k_values,
@@ -342,6 +482,13 @@ async def configure_printer_slot(
         return LanCommandRun(commands=configure, answer=sent.model_dump(mode="json"))
 
     return await _send(commands, row, status, "configure", ams_id, tray_id, idempotency_key, build)
+
+
+def _presets_of(
+    filament: FilamentDep, spool_ids: list[UUID]
+) -> dict[UUID, list[m.EffectivePreset]]:
+    with filament.spools.transaction() as conn:
+        return effective_presets_of(conn, spool_ids)
 
 
 def _spool_presets(
