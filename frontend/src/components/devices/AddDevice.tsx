@@ -14,7 +14,7 @@ const timeOf = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: '2-
  * the phone itself. The code works once and for 10 minutes. The devices are read just before the
  * code is made; a device in `devices` (the list the parent reads again) that was not in that read
  * is the one that paired. `onPairing` says whether a code is on screen, and says `false` when the
- * block goes away with a code still shown, so the parent never keeps its fast poll.
+ * block goes away after it said `true`, so the parent never keeps its fast poll.
  *
  * The link holds a one-time pairing code, a credential: the button and the link are
  * `USER_ONLY`, so the browser agent can neither make a code nor read one.
@@ -38,15 +38,25 @@ export function AddDevice({
   useEffect(() => {
     latestOnPairing.current = onPairing
   })
+  // Whether the parent was last told that a code is open. The unmount cleanup reads this, not
+  // the `pairing` state: a code can tell the parent before React commits its `setPairing`, or
+  // in the same render that drops the block.
+  const told = useRef(false)
+  const tell = useCallback((open: boolean) => {
+    told.current = open
+    latestOnPairing.current?.(open)
+  }, [])
   // A code that comes back after the block went away (the Scan page drops it once a phone is
-  // online) is never shown and never tells the parent it is open.
+  // online) is never shown and never tells the parent it is open. Unmounted after it told the
+  // parent, the block takes that back, so the parent never keeps its fast poll.
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
+      if (told.current) tell(false)
     }
-  }, [])
+  }, [tell])
 
   async function start() {
     setBusy(true)
@@ -62,7 +72,7 @@ export function AddDevice({
       if (!mounted.current) return
       known.current = new Set(before.map((one) => one.id))
       setPairing({ link, expiresAt: made.expires_at, svg })
-      latestOnPairing.current?.(true)
+      tell(true)
     } catch (cause) {
       setError(`Could not make a pairing code: ${cause instanceof Error ? cause.message : String(cause)}`)
     } finally {
@@ -73,8 +83,8 @@ export function AddDevice({
   const close = useCallback(() => {
     setPairing(null)
     known.current = null
-    latestOnPairing.current?.(false)
-  }, [])
+    tell(false)
+  }, [tell])
 
   // The code is spent once a new device shows in the list.
   useEffect(() => {
@@ -94,14 +104,6 @@ export function AddDevice({
     }, Math.min(Math.max(0, new Date(pairing.expiresAt).getTime() - Date.now()), 2 ** 31 - 1))
     return () => clearTimeout(timer)
   }, [pairing, close])
-
-  // Unmounted with a code on screen (the Scan page drops this block once a phone is online):
-  // the parent's fast poll must stop too.
-  const open = pairing !== null
-  useEffect(() => {
-    if (!open) return
-    return () => latestOnPairing.current?.(false)
-  }, [open])
 
   if (!pairing) {
     return (
