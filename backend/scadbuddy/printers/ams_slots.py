@@ -27,7 +27,7 @@ from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
 from scadbuddy.bambuddy.extruders import LEFT, RIGHT, extruder_of, two_nozzles
 from scadbuddy.bambuddy.filaments3mf import model_key
 from scadbuddy.bambuddy.models import AmsTray, PresetRef, PrinterStatus
-from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label
+from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label, unit_label
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
 from scadbuddy.filament.presets import preset_for
@@ -358,6 +358,18 @@ def any_loaded(status: PrinterStatus) -> bool:
     )
 
 
+def drying(status: PrinterStatus, ams_id: int) -> int:
+    """The minutes of drying the unit's report says are left, 0 when it is not drying.
+    A drying unit answers ``ams_filament_setting`` with ``result: fail`` and no reason,
+    while other units of the printer take it (#9245: measured 2026-12-01 on the H2C,
+    firmware 01.03.00.00, from Temporal's history of the refused and the accepted
+    configures and an MQTT ``pushall``)."""
+    for unit in status.ams:
+        if unit.id == ams_id:
+            return max(unit.dry_time or 0, 0)
+    return 0
+
+
 def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> AmsTray:
     """The slot, once the stored report says ``action`` is safe now (R-7276-12); else a
     409 with a ``code``."""
@@ -378,6 +390,12 @@ def guard(status: PrinterStatus, action: Action, ams_id: int, tray_id: int) -> A
     tray = tray_at(status, ams_id, tray_id)
     if tray is None:
         raise refused("no_slot", f"{name} reports no {slot}")
+    if action in ("configure", "reset") and (left := drying(status, ams_id)):
+        raise refused(
+            "unit_drying",
+            f"{unit_label(ams_id)} is drying ({left} min left). Set the slot when drying"
+            " ends, or stop the drying first.",
+        )
     here = is_loaded(status, ams_id, tray_id)
     if action == "load":
         if not filled(status, ams_id, tray_id):

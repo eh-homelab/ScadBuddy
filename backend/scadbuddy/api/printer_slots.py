@@ -88,6 +88,10 @@ STATE_FIRST = (
     " `printer_offline` (no fresh report), `printer_busy` (a print is active), `ams_busy`"
     " (the AMS changes filament or reads a tag), `no_slot`."
 )
+DRYING = (
+    " Also 409 `unit_drying` while the slot's unit dries (its report gives `dry_time`, the"
+    " minutes left): a drying unit refuses the setting, so nothing is sent."
+)
 PRINTER = (
     " ScadBuddy reaches the printer over its own LAN link: 404 for an unknown printer; 409"
     " `not_lan_linked` for a printer not linked over the LAN; 422 for a unit or slot no"
@@ -445,7 +449,7 @@ def _material_temps(
         " neither). 404 for an unknown spool; 409 `no_preset` for a spool preset with no"
         " filament id ScadBuddy knows; 422 naming what is still missing, and"
         " `unsupported_unit` for a K value on an AMS past 3. It links no spool to the tray."
-        " Answers what was sent." + STATE_FIRST + PRINTER
+        " Answers what was sent." + STATE_FIRST + DRYING + PRINTER
     ),
 )
 async def configure_printer_slot(
@@ -527,7 +531,7 @@ def _spool_presets(
         "Clears the slot's filament setting on the printer (an empty `ams_filament_setting`)."
         " ScadBuddy's saved slot preset is cleared only when the printer acknowledged the"
         " reset in this answer: a 202, or a `message` that says the printer did not"
-        " acknowledge it, keeps the preset." + STATE_FIRST + PRINTER
+        " acknowledge it, keeps the preset." + STATE_FIRST + DRYING + PRINTER
     ),
 )
 async def reset_printer_slot(

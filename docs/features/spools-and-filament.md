@@ -285,8 +285,10 @@ same LAN link (`backend/scadbuddy/api/printer_slots.py`), sent under an `Idempot
 above. Before it sends, ScadBuddy's own guard (`backend/scadbuddy/printers/ams_slots.py`
 `guard`) reads that report and refuses with a 409 and a `code`: `printer_offline` (no fresh
 report), `printer_busy` (a print is active), `ams_busy`, `no_slot`; load also refuses an empty
-slot (`tray_empty`) or the one already feeding (`already_loaded`), and refresh refuses while
-filament is loaded (`filament_loaded`). Configure takes any SB spool (its values and its type's
+slot (`tray_empty`) or the one already feeding (`already_loaded`), refresh refuses while
+filament is loaded (`filament_loaded`), and configure and reset refuse a unit that dries
+(`unit_drying`: its report's `dry_time` is above 0, and a drying unit fails the setting with
+no reason, #9245). Configure takes any SB spool (its values and its type's
 preset and K value for the slot's nozzle) or the values by hand. A slot's saved preset is
 ScadBuddy's own (`printers/command_data.py`), and an AMS unit's label is the name of
 ScadBuddy's place of the unit; neither is sent to the printer or to Bambuddy. A reset clears
