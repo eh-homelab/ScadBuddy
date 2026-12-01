@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -410,7 +411,8 @@ func (r *Rotator) resumeShared(ctx context.Context, d *dir) {
 // take makes l the dir's lease or shared use, with its login already in the dir; stored is the
 // SHA-256 of the refresh token core stores for the row.
 func (r *Rotator) take(d *dir, l *Lease, stored string) {
-	h := heldLease{Held: l.Held, Epoch: l.Epoch, Since: r.now(), AccountUUID: accountOf(l), StoredSHA: stored}
+	h := heldLease{Held: l.Held, Epoch: l.Epoch, Since: r.now(), AccountUUID: accountOf(l),
+		OrganizationUUID: orgOf(l), StoredSHA: stored}
 	if d.st.Lease != nil && d.st.Lease.CredentialID == h.CredentialID {
 		h.Since = d.st.Lease.Since
 	}
@@ -441,17 +443,6 @@ func (r *Rotator) leaseLost(d *dir) {
 	// Held authentication failures stay: checkAuth sends them now that the dir holds no lease.
 	d.st.Lease, d.verified, d.history, d.wantRotate = nil, false, nil, false
 	d.save()
-}
-
-// fileAccount is the dir's claudeAiOauth.accountUuid, or "".
-func fileAccount(dir string) string {
-	login, err := claudecreds.ReadLogin(dir)
-	if err != nil {
-		return ""
-	}
-	var a loginAccount
-	_ = json.Unmarshal(login, &a)
-	return a.AccountUUID
 }
 
 // upkeep writes the login back after each refresh by Claude Code and renews the lease.
@@ -504,6 +495,14 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage, 
 		r.noAccount(d, "writing back", err)
 		return false
 	}
+	var own loginAccount
+	_ = json.Unmarshal(login, &own)
+	if l := d.st.Lease; l.AccountUUID != "" && !sameLogin(l.AccountUUID, l.OrganizationUUID, own) {
+		// A person logged the dir in to another account or organization (a Team seat and a Max
+		// plan of one account are two logins): never write it back over the held row.
+		r.anotherLogin(ctx, d)
+		return false
+	}
 	c, cancel := context.WithTimeout(ctx, WriteBackTimeout)
 	epoch, err := r.o.Core.WriteBack(c, d.st.Lease.Held, login, d.st.Lease.StoredSHA)
 	cancel()
@@ -533,17 +532,23 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage, 
 		d.stamp = stamp
 		return true
 	case reasonOf(err) == "another-account", reasonOf(err) == "account-changed":
-		// A person logged the dir in to another account: that login is theirs.
-		slog.Warn("fleetd: the config dir now holds a login of another account; fleetd releases its lease and leaves the login as it is",
-			"config_dir", d.path, "credential", d.st.Lease.CredentialID)
-		h := d.st.Lease.Held
-		d.st.Lease, d.verified, d.history, d.wantRotate = nil, false, nil, false
-		d.save()
-		r.release(ctx, d, h)
+		r.anotherLogin(ctx, d)
 	default:
 		r.failed(d, "writing the login back", err)
 	}
 	return false
+}
+
+// anotherLogin releases the dir's lease or shared use when the dir holds a login of another
+// account or organization: a person logged the dir in to it, and that login is theirs. The dir
+// keeps it; the next step finds it not held and captures it as its own row.
+func (r *Rotator) anotherLogin(ctx context.Context, d *dir) {
+	slog.Warn("fleetd: the config dir now holds a login of another account or organization; fleetd releases its lease and leaves the login as it is",
+		"config_dir", d.path, "credential", d.st.Lease.CredentialID)
+	h := d.st.Lease.Held
+	d.st.Lease, d.verified, d.history, d.wantRotate = nil, false, nil, false
+	d.save()
+	r.release(ctx, d, h)
 }
 
 // newerLogin fetches the row's stored login for a write-back that core did not take. With
@@ -992,7 +997,8 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 		return
 	}
 	n := ans.Lease
-	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), StoredSHA: refreshSHA(n.Login)}
+	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), OrganizationUUID: orgOf(n),
+		StoredSHA: refreshSHA(n.Login)}
 	d.st.Next, d.st.NextLogin = &next, loginHash(n.Login)
 	d.save()
 	var stamp claudecreds.LoginStamp
@@ -1156,7 +1162,8 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 		return
 	}
 	n := ans.Lease
-	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), StoredSHA: refreshSHA(n.Login)}
+	next := heldLease{Held: n.Held, Epoch: n.Epoch, AccountUUID: accountOf(n), OrganizationUUID: orgOf(n),
+		StoredSHA: refreshSHA(n.Login)}
 	d.st.Next, d.st.NextLogin = &next, loginHash(n.Login)
 	d.save()
 	var wbErr error
@@ -1254,9 +1261,11 @@ func fileToken(dir string) string {
 	return refreshSHA(got)
 }
 
+// loginAccount is a claudeAiOauth login's account, organization and subscription.
 type loginAccount struct {
 	AccountUUID      string `json:"accountUuid"`
 	OrganizationUUID string `json:"organizationUuid"`
+	SubscriptionType string `json:"subscriptionType"`
 }
 
 func accountOf(l *Lease) string {
@@ -1266,6 +1275,27 @@ func accountOf(l *Lease) string {
 	var a loginAccount
 	_ = json.Unmarshal(l.Login, &a)
 	return a.AccountUUID
+}
+
+// orgOf is the lease's organization: its row's, else its login's, else "".
+func orgOf(l *Lease) string {
+	if l.OrganizationUUID != nil {
+		return *l.OrganizationUUID
+	}
+	var a loginAccount
+	_ = json.Unmarshal(l.Login, &a)
+	return a.OrganizationUUID
+}
+
+// sameLogin tells whether login is the login of a row of account acct and organization org, as
+// core's write-back decides it (tools/go/core/internal/secrets sameLogin): the accounts match,
+// and the organizations match too unless the row names none. A login that names no
+// organization never matches a row that names one.
+func sameLogin(acct, org string, login loginAccount) bool {
+	if !strings.EqualFold(acct, login.AccountUUID) {
+		return false
+	}
+	return org == "" || (login.OrganizationUUID != "" && strings.EqualFold(org, login.OrganizationUUID))
 }
 
 // oauthAccount sets oauthAccount in the dir's .claude.json, best effort (spec §6.6 step 6):

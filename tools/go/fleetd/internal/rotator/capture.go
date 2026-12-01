@@ -30,6 +30,9 @@ type CaptureBody struct {
 	Name        string          `json:"name"`
 	Email       string          `json:"email,omitempty"`
 	AccountUUID string          `json:"account_uuid"`
+	// OrganizationUUID is the login's own organizationUuid, or empty when it names none: core
+	// keeps one row per machine, account and organization.
+	OrganizationUUID string `json:"organization_uuid,omitempty"`
 }
 
 // Capture stores the dir's login in the pool, bound to the machine, and answers its id and what
@@ -92,9 +95,10 @@ func cut(s string, n int) string {
 }
 
 // captureName is a captured login's name: the account's display name, else its email, else
-// "Claude login", then " on <hostname>", at most nameMax characters (the person's part is cut
-// first).
-func captureName(display, email, host string) string {
+// "Claude login", then " (<subscription>)" when the login names its subscriptionType, so a
+// person's Team and Max logins read apart, then " on <hostname>", at most nameMax characters
+// (the person's part is cut first).
+func captureName(display, email, sub, host string) string {
 	who := plain(display)
 	if who == "" {
 		who = plain(email)
@@ -102,11 +106,15 @@ func captureName(display, email, host string) string {
 	if who == "" {
 		who = "Claude login"
 	}
+	plan := ""
+	if sub = plain(sub); sub != "" {
+		plan = " (" + cut(sub, 20) + ")"
+	}
 	host = plain(host)
 	if host == "" {
-		return cut(who, nameMax)
+		return cut(cut(who, nameMax-len([]rune(plan)))+plan, nameMax)
 	}
-	tail := " on " + host
+	tail := plan + " on " + host
 	room := nameMax - len([]rune(tail))
 	if room < 1 {
 		return cut(host, nameMax)
@@ -151,17 +159,18 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 	var own loginAccount
 	_ = json.Unmarshal(login, &own)
 	acct := readOAuthAccount(d.homeJSON)
-	body := CaptureBody{ConfigDir: d.path, Login: login, AccountUUID: own.AccountUUID}
+	body := CaptureBody{ConfigDir: d.path, Login: login, AccountUUID: own.AccountUUID,
+		OrganizationUUID: own.OrganizationUUID}
 	if learned.AccountUUID != "" {
 		// The profile endpoint named the token's account: name the login after it.
-		body.Name = captureName(learned.DisplayName, learned.Email, r.o.Hostname)
+		body.Name = captureName(learned.DisplayName, learned.Email, own.SubscriptionType, r.o.Hostname)
 		body.Email = plain(learned.Email)
 	} else if strings.EqualFold(acct.AccountUUID, own.AccountUUID) {
-		body.Name = captureName(acct.DisplayName, acct.EmailAddress, r.o.Hostname)
+		body.Name = captureName(acct.DisplayName, acct.EmailAddress, own.SubscriptionType, r.o.Hostname)
 		body.Email = plain(acct.EmailAddress)
 	} else {
 		// .claude.json names another account (or none): name nothing after it.
-		body.Name = captureName("", "", r.o.Hostname)
+		body.Name = captureName("", "", own.SubscriptionType, r.o.Hostname)
 	}
 	id, outcome, err := r.o.Core.Capture(ctx, body)
 	switch {

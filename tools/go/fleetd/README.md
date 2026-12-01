@@ -373,7 +373,9 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
 
 **Capture** (#9063). With `capture_logins` true at start, a dir whose login core answers 409
 `not-held` sends that login to `POST …/machines/{machine_id}/logins {config_dir, login, name,
-email, account_uuid}` and then adopts it by its hash as above. Core stores it as a fleet login
+email, account_uuid, organization_uuid}` and then adopts it by its hash as above. Core keeps one
+row per machine, account and organization, never per email: one account can sign in to a Team
+seat and to a personal Max plan, and each sign-in is a login of its own. Core stores it as a fleet login
 bound to this machine: no other machine leases, shares or adopts it (core's README, "Area
 `fleet-logins`"). Capture is off until the settings read ends, so the rotator never waits for
 it. A transient failure (no answer, a 5xx, 408 or 429) is sent again at the next due adoption.
@@ -385,12 +387,16 @@ adopts nothing and leaves the dir as it is until it restarts. Core's final refus
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
 24 hours on), 409 `login-disabled` (a person disabled this machine's row of the account), or
 another 4xx, such as a 400 for an `email` core refuses. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
-as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid`. A
+as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid`, and
+`organization_uuid` its own `organizationUuid` (left out when it names none). A
 login with none gets its access token's account first (below), and then the profile endpoint's
-`display_name`, else its `email`, names it. Otherwise the name is the dir's `.claude.json`
-`oauthAccount` `displayName`, else its `emailAddress`, else "Claude login", then " on
-<hostname>", at most 60 characters, and `email` is that `emailAddress`; both only when that
-`oauthAccount` is of the login's account. fleetd writes neither file. Core's 409 `capture-off` (the setting went off
+`display_name`, else its `email`, names the person. Otherwise the dir's `.claude.json`
+`oauthAccount` `displayName`, else its `emailAddress`, names the person, and `email` is that
+`emailAddress`; both only when that `oauthAccount` is of the login's account. Else the person
+is "Claude login". The name is the person, then " (<subscriptionType>)" when the login names
+one, then " on <hostname>", at most 60 characters (the person's part is cut first). So a
+person's Team and Max logins read apart: "Ann (team) on devbox" and "Ann (max) on devbox".
+fleetd writes neither file. Core's 409 `capture-off` (the setting went off
 since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
 404 (a core with no such route) stops captures for the run, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
@@ -483,7 +489,12 @@ renews a lease every hour (`POST /leases/{credential}/renew`; core ends a lease 
 with neither). A shared use's write-back is `{machine_id, config_dir, previous_sha256, login}`:
 `previous_sha256` is the SHA-256 of the refresh token core stores, as fleetd last knew it (the
 state file keeps it as `stored_sha256`, never the token). Core takes it only when that is the
-stored login, the new login is of the same account, ends later, and ends within 24 hours.
+stored login, the new login is of the same account and organization, ends later, and ends
+within 24 hours. Before any write-back fleetd checks the dir's login against the account and
+organization it holds (the state file's `account_uuid` and `organization_uuid`, as core
+answered them): a login of another account or organization, or one that names no organization
+for a row that names one, is never sent. fleetd releases the lease or use as for 409
+`another-account` below, and the next step captures that login as its own row.
 
 **Core's answers.**
 
@@ -506,7 +517,8 @@ stored login, the new login is of the same account, ends later, and ends within 
 - **409 `leased-elsewhere`** on a shared write-back: a machine leases the row now, and only its
   write-backs count. fleetd logs it once and keeps the dir's login.
 - **409 `another-account`** or **422 `account-changed`** on a write-back: a person logged the dir
-  in to another account. fleetd releases its lease or use and leaves the login as it is.
+  in to another account or organization (such as a Team seat to a Max plan of one account).
+  fleetd releases its lease or use and leaves the login as it is.
 - **Any other failure**: logged, and tried again at the next scan.
 
 ## What it writes
@@ -515,7 +527,7 @@ In `--state-dir` (mode 0700), per config dir, named by the first 16 hex of the S
 the dir's path. No file holds a token or a login.
 
 - `<key>.json` (0600): the dir's lease (`credential_id`, `lease_epoch`, the row's `epoch`,
-  when its login went in, its `accountUuid`, `stored_sha256`). After a lease or use ended, the
+  when its login went in, its `account_uuid` and `organization_uuid`, `stored_sha256`). After a lease or use ended, the
   `stored_sha256` it had (`lost_stored_sha256`), until the dir holds a row again. The
   authentication failures that wait for the pool's login to be fetched again (`auth_held`,
   `auth_since`), so a restart does not drop them. During a rotation it also holds the successor

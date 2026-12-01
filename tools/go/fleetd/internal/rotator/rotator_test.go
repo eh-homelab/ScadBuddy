@@ -36,8 +36,8 @@ const (
 var (
 	oldLogin       = `{"accessToken":"old-access-tok","refreshToken":"old-refresh-tok","accountUuid":"acct-a"}`
 	oldRefreshed   = `{"accessToken":"old-access-tok2","refreshToken":"old-refresh-tok2","accountUuid":"acct-a"}`
-	newLogin       = `{"accessToken":"new-access-tok","refreshToken":"new-refresh-tok","accountUuid":"acct-b"}`
-	newRefreshed   = `{"accessToken":"new-access-tok2","refreshToken":"new-refresh-tok2","accountUuid":"acct-b"}`
+	newLogin       = `{"accessToken":"new-access-tok","refreshToken":"new-refresh-tok","accountUuid":"acct-b","organizationUuid":"org-new"}`
+	newRefreshed   = `{"accessToken":"new-access-tok2","refreshToken":"new-refresh-tok2","accountUuid":"acct-b","organizationUuid":"org-new"}`
 	thirdLogin     = `{"accessToken":"third-access-tok","refreshToken":"third-refresh-tok","accountUuid":"acct-c"}`
 	secretMarkers  = []string{"access-tok", "refresh-tok"}
 	clockStart     = time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC) // the fixture's limit resets 23:30Z
@@ -279,8 +279,15 @@ func (f *fakeCore) loginOf(id string) string {
 
 // answer writes POST /leases's answer for id: a lease, or a shared use when f.shared says so.
 func (f *fakeCore) answer(w io.Writer, id, login string) {
-	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":"org-%s","email":"%s@example.com"}`,
-		id, accounts[id], id, id)
+	// The row's organization is its stored login's, as core records it.
+	var stored loginAccount
+	_ = json.Unmarshal([]byte(f.loginOf(id)), &stored)
+	org := "null"
+	if stored.OrganizationUUID != "" {
+		org = fmt.Sprintf("%q", stored.OrganizationUUID)
+	}
+	cred := fmt.Sprintf(`{"id":%q,"epoch":3,"account_uuid":%q,"organization_uuid":%s,"email":"%s@example.com"}`,
+		id, accounts[id], org, id)
 	if f.shared[id] {
 		_, _ = fmt.Fprintf(w, `{"mode":"shared","lease":null,"shared":{"credential":%s,"epoch":3,"login":%s},"recovers_at":null}`,
 			cred, login)
@@ -1041,7 +1048,7 @@ func TestAnOlderSharedLoginGetsTheStoredOne(t *testing.T) {
 	e.core.leases = []string{"new"}
 	e.core.stored["new"] = newRefreshed
 	time.Sleep(10 * time.Millisecond)
-	e.setLogin(`{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b"}`)
+	e.setLogin(`{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b","organizationUuid":"org-new"}`)
 	r.Step(context.Background(), e.rows())
 	equalKeys(t, e.core.keys(), []string{"PUT /leases/new", "POST /leases"})
 	if e.login() != newRefreshed {
@@ -1065,7 +1072,7 @@ func TestNoRotateOlderSharedLoginIsSentOnce(t *testing.T) {
 	e.start(r)
 	e.core.queue("PUT /leases/new", answer{status: 409, reason: "older-login"}, answer{status: 409, reason: "older-login"})
 	time.Sleep(10 * time.Millisecond)
-	refreshed := `{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b"}`
+	refreshed := `{"accessToken":"new-access-tok3","refreshToken":"new-refresh-tok3","accountUuid":"acct-b","organizationUuid":"org-new"}`
 	e.setLogin(refreshed)
 	r.Step(context.Background(), e.rows())
 	r.Step(context.Background(), e.rows())

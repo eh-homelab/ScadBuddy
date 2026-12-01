@@ -313,7 +313,7 @@ func TestCaptureName(t *testing.T) {
 		{long, "", "box", strings.Repeat("x", 53) + " on box"},
 		{"Elan", "", long, strings.Repeat("x", 60)},
 	} {
-		if got := captureName(c.display, c.email, c.host); got != c.want {
+		if got := captureName(c.display, c.email, "", c.host); got != c.want {
 			t.Errorf("captureName(%q, %q, %q) = %q, want %q", c.display, c.email, c.host, got, c.want)
 		}
 	}

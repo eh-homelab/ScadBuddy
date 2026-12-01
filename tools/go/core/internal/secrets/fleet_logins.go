@@ -53,10 +53,29 @@ var (
 // fleetLogin is a row the rotator may lease: a claude_login the fleet uses.
 const fleetLogin = "kind = 'claude_login' AND scope IN ('fleet', 'both')"
 
-// accountCooling is a cooldown of any login of the row's account (alias c): a usage limit is
-// the account's, so every login of it waits (#7995 §6.1).
-const accountCooling = `EXISTS (SELECT 1 FROM ai_credentials s WHERE s.kind = 'claude_login'
-	AND s.account_uuid = c.account_uuid AND s.status = 'cooling_down' AND s.cooldown_until > now())`
+// sameOrg is a login (alias s) of the account and organization of the row (alias c): a usage
+// limit is the subscription's, and each organization of an account has its own (a Team seat and
+// a personal Max plan of one person). Logins that name no organization are one group.
+const sameOrg = `s.kind = 'claude_login' AND s.account_uuid = c.account_uuid
+	AND s.organization_uuid IS NOT DISTINCT FROM c.organization_uuid`
+
+// accountCooling is a cooldown of any login of the row's account and organization (alias c): a
+// usage limit is theirs, so every login of them waits (#7995 §6.1).
+const accountCooling = `EXISTS (SELECT 1 FROM ai_credentials s WHERE ` + sameOrg + `
+	AND s.status = 'cooling_down' AND s.cooldown_until > now())`
+
+// sameLogin tells whether a login of account acct and organization org may go into a row of
+// account rowAcct and organization rowOrg: a login's identity is its account and its
+// organization, never its email. Accounts and organizations compare without case. A login that
+// names no organization never goes into a row that names one (fail closed). A row that names no
+// organization (one added before logins named it) takes a login of its account, and the
+// write-back records the login's organization on it.
+func sameLogin(rowAcct, rowOrg, acct, org *string) bool {
+	if rowAcct == nil || acct == nil || !strings.EqualFold(*rowAcct, *acct) {
+		return false
+	}
+	return rowOrg == nil || (org != nil && strings.EqualFold(*rowOrg, *org))
+}
 
 // RotatorRoutes are caller fleet-rotator's lease, event and rotation routes, under
 // /api/v1/internal/crud/fleet-rotator. main mounts them for the service credential and for a
@@ -159,14 +178,15 @@ const useLive = `GREATEST(u.last_seen, (SELECT m.last_seen FROM fleet_machines m
 // usedNow is a live shared use of the row (alias c) by any machine.
 const usedNow = `EXISTS (SELECT 1 FROM fleet_login_uses u WHERE u.credential_id = c.id AND ` + useLive + `)`
 
-// recoversAt is when the row (alias c) and its account are no longer cooling down, or NULL.
+// recoversAt is when the row (alias c) and its account's logins of its organization are no
+// longer cooling down, or NULL.
 const recoversAt = `GREATEST(
 	CASE WHEN c.status = 'cooling_down' AND c.cooldown_until > now() THEN c.cooldown_until END,
-	(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE s.kind = 'claude_login'
-	 AND s.account_uuid = c.account_uuid AND s.status = 'cooling_down' AND s.cooldown_until > now()))`
+	(SELECT max(s.cooldown_until) FROM ai_credentials s WHERE ` + sameOrg + `
+	 AND s.status = 'cooling_down' AND s.cooldown_until > now()))`
 
 // usable is a fleet login (alias c) a machine may use now: not disabled, not cooling down, no
-// login of its account cooling down, and sealed under the current KEK ($1; $2 is seal.V1).
+// login of its account and organization cooling down, and sealed under the current KEK ($1; $2 is seal.V1).
 const usable = fleetLogin + ` AND status <> 'disabled' AND NOT (status = 'cooling_down' AND cooldown_until > now())
 	AND NOT ` + accountCooling + ` AND kek_id = $1 AND get_byte(secret_sealed, 0) <> $2`
 
@@ -702,13 +722,15 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		// The row's account is a person's to set (the add): a write-back never sets or changes
-		// it. A row with one takes only a login that names the same one; a row with none keeps
-		// none, and its other account fields stay as they are.
+		// it. A row with one takes only a login of the same account and organization (sameLogin);
+		// a row with none keeps none, and its other account fields stay as they are.
 		matched := current.AccountUUID != nil
 		// A shared use's account check is sharedWriteBack's, so its refusal is audited too.
-		if epoch != nil && matched && (acct.AccountUUID == nil || *acct.AccountUUID != *current.AccountUUID) {
+		if epoch != nil && matched && !sameLogin(current.AccountUUID, current.OrganizationUUID,
+			acct.AccountUUID, acct.OrganizationUUID) {
 			return httpx.WithReason(http.StatusConflict,
-				"that login is not of the row's account: add it as a login of its own", "another-account")
+				"that login is not of the row's account and organization: add it as a login of its own",
+				"another-account")
 		}
 		if epoch == nil {
 			// Every shared write-back is audited, a refusal too: the refusal is answered after the
@@ -730,9 +752,9 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 					return err
 				}
 				if current.AccountUUID == nil && was.account != nil &&
-					(acct.AccountUUID == nil || !strings.EqualFold(*acct.AccountUUID, *was.account)) {
+					!sameLogin(was.account, was.org, acct.AccountUUID, acct.OrganizationUUID) {
 					return httpx.WithReason(http.StatusConflict,
-						"that login is not of the stored login's account", "another-account")
+						"that login is not of the stored login's account and organization", "another-account")
 				}
 				if err := laterLogin(secret, was); err != nil {
 					return err
@@ -777,7 +799,8 @@ func (s *Store) writeBack(r *http.Request, p crud.Params) (any, error) {
 // security rules, 2026-11-28). The row has no live lease (409 leased-elsewhere: the lessee's
 // write-backs keep it). previous, the SHA-256 of the refresh token the caller replaced, is the
 // stored login's (409 older-login: the caller fetches the stored one): the caller held the
-// stored login. Both logins name one account (422 account-changed, also when either names none).
+// stored login. Both logins name one account and organization (sameLogin; 422 account-changed,
+// also when either names no account).
 // The new expiresAt is later than the stored one (409 older-login) and at most 24 hours on (422
 // expires-too-late).
 func (s *Store) sharedWriteBack(ctx context.Context, tx pgx.Tx, current *row, secret string, acct account,
@@ -799,13 +822,13 @@ func (s *Store) sharedWriteBack(ctx context.Context, tx pgx.Tx, current *row, se
 		return httpx.WithReason(http.StatusConflict,
 			"the stored login is not the one this login replaced: fetch it with POST /leases", "older-login")
 	}
-	stored := current.AccountUUID
+	stored, org := current.AccountUUID, current.OrganizationUUID
 	if stored == nil {
-		stored = was.account
+		stored, org = was.account, was.org
 	}
-	if stored == nil || acct.AccountUUID == nil || !strings.EqualFold(*stored, *acct.AccountUUID) {
+	if !sameLogin(stored, org, acct.AccountUUID, acct.OrganizationUUID) {
 		return httpx.WithReason(http.StatusUnprocessableEntity,
-			"the stored login and that login must name one account", "account-changed")
+			"the stored login and that login must name one account and organization", "account-changed")
 	}
 	return laterLogin(secret, was)
 }
@@ -866,17 +889,20 @@ func lockedLogin(ctx context.Context, tx pgx.Tx, id string) (*row, error) {
 	return &rows[0], nil
 }
 
-// oauthLogin is what newer reads of a claudeAiOauth login: its end and its account.
+// oauthLogin is what newer reads of a claudeAiOauth login: its end, its account and its
+// organization.
 type oauthLogin struct {
-	ExpiresAt   float64 `json:"expiresAt"`
-	AccountUUID *string `json:"accountUuid"`
+	ExpiresAt        float64 `json:"expiresAt"`
+	AccountUUID      *string `json:"accountUuid"`
+	OrganizationUUID *string `json:"organizationUuid"`
 }
 
-// storedOAuth is the row's stored login, opened: its end, its account and its refresh token's
-// SHA-256.
+// storedOAuth is the row's stored login, opened: its end, its account and organization, and its
+// refresh token's SHA-256.
 type storedOAuth struct {
 	expiresAt float64
 	account   *string
+	org       *string
 	refresh   string
 }
 
@@ -895,11 +921,11 @@ func (s *Store) storedLogin(ctx context.Context, tx pgx.Tx, id string) (*storedO
 	if json.Unmarshal([]byte(o.Secret), &was) != nil || was.ExpiresAt <= 0 || refreshSHA(o.Secret) == "" {
 		return nil, httpx.WithReason(http.StatusConflict, "the stored login does not read", credentialSealed)
 	}
-	account := got.AccountUUID
+	account, org := got.AccountUUID, got.OrganizationUUID
 	if account == nil {
-		account = was.AccountUUID
+		account, org = was.AccountUUID, was.OrganizationUUID
 	}
-	return &storedOAuth{expiresAt: was.ExpiresAt, account: account, refresh: refreshSHA(o.Secret)}, nil
+	return &storedOAuth{expiresAt: was.ExpiresAt, account: account, org: org, refresh: refreshSHA(o.Secret)}, nil
 }
 
 // renew moves the end of the machine's lease at lease_epoch to now + leaseTTL. It reveals
@@ -1029,8 +1055,9 @@ var fleetKinds = map[string]string{
 // fleetEvent records a credential event a machine read in a transcript, once per entry uuid,
 // with the agent's health-write rules (recordIn: keyed by the row's epoch, a later cooldown
 // wins). The row must be a fleet login the machine leases (a lease that has not ended) or uses
-// (a live shared use). A rate limit cools every other login of the row's account too, by the
-// same later-wins rule: from a shared use too, since a usage limit is the account's. A shared
+// (a live shared use). A rate limit cools every other login of the row's account and
+// organization too (sameOrg), by the same later-wins rule: from a shared use too, since a usage
+// limit is theirs. A shared
 // use's permanent failure disables the row only from the stored login (else 409 stale-copy).
 // A machine may lease a row in one config dir and share it in another (#8611), so the body
 // names its config_dir: that dir's lease takes the lease rules, its live use the shared rules,
@@ -1060,7 +1087,8 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 	case kind == "rate_limit" && until == nil:
 		return nil, httpx.WithReason(422, "a rate_limit event needs until", credentialRefused)
 	case kind == "rate_limit" && (until.Before(time.Now()) || until.After(time.Now().Add(cooldownMax))):
-		// The cooldown cools every login of the account, so a caller may not push it far out.
+		// The cooldown cools every login of the account and organization, so a caller may not push
+		// it far out.
 		return nil, httpx.WithReason(422, "a rate_limit event's until is from now to 7 days on", credentialRefused)
 	case (kind == "permanent" || kind == "transient") && reason == nil:
 		return nil, httpx.WithReason(422, fmt.Sprintf("a %s event needs a reason", kind), credentialRefused)
@@ -1088,11 +1116,10 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 			return err
 		}
 		if kind == "rate_limit" {
-			// The cooling below writes every login of the row's account: lock them all in id order
-			// first, so two machines' rate limits on two logins of one account never deadlock.
-			if _, err := tx.Exec(ctx, `SELECT 1 FROM ai_credentials WHERE kind = 'claude_login'
-				AND account_uuid = (SELECT account_uuid FROM ai_credentials WHERE id = $1)
-				ORDER BY id FOR UPDATE`, id); err != nil {
+			// The cooling below writes every login of the row's account and organization: lock them
+			// all in id order first, so two machines' rate limits on two of them never deadlock.
+			if _, err := tx.Exec(ctx, `SELECT 1 FROM ai_credentials s, ai_credentials c
+				WHERE c.id = $1 AND `+sameOrg+` ORDER BY s.id FOR UPDATE OF s`, id); err != nil {
 				return err
 			}
 		}
@@ -1163,7 +1190,8 @@ func (s *Store) fleetEvent(r *http.Request, _ crud.Params) (any, error) {
 				cooldown_until = CASE WHEN c.status = 'disabled' THEN NULL ELSE GREATEST($3::timestamptz,
 					CASE WHEN c.status = 'cooling_down' AND c.cooldown_until > now() THEN c.cooldown_until END) END,
 				last_error = $4, last_error_at = now()
-			WHERE c.kind = 'claude_login' AND c.account_uuid = $2 AND c.id <> $1
+			FROM ai_credentials s WHERE s.id = $1 AND c.kind = 'claude_login' AND c.account_uuid = $2
+				AND c.organization_uuid IS NOT DISTINCT FROM s.organization_uuid AND c.id <> $1
 			RETURNING c.id`, id, *account, until, reason)
 		if err != nil {
 			return err
@@ -1575,8 +1603,12 @@ type captured struct {
 // (#9063). fleetd sends it when an adoption answers not-held and core's setting
 // fleet_capture_logins is on (else 409 capture-off). The caller's token or proof must own the
 // machine. Only a claude_login of scope fleet is made, and the login's accountUuid must be
-// account_uuid (422 account-mismatch). One row per (machine, account): a later capture of the
-// account on the machine seals its login over the row only when it is newer (laterLogin, the
+// account_uuid (422 account-mismatch), and its organizationUuid organization_uuid when the body
+// gives one (422 account-mismatch too). One row per (machine, account, organization), never per
+// email: one account can sign in to more than one organization (a Team seat and a personal Max
+// plan), and each is a login of its own. A login that names no organization binds to the
+// machine's row of the account that names none, never to one that names one (fail closed). A
+// later capture of the same login on the machine seals it over the row only when it is newer (laterLogin, the
 // shared write-back's rule), and is otherwise answered the stored row (kept); a login that ends
 // more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
 // login-disabled). A row a person deleted
@@ -1588,7 +1620,7 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := crud.ReadBody(r, "config_dir", "login", "name", "email", "account_uuid")
+	b, err := crud.ReadBody(r, "config_dir", "login", "name", "email", "account_uuid", "organization_uuid")
 	if err != nil {
 		return nil, err
 	}
@@ -1597,6 +1629,7 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 	name := b.Text("name", 1, 1024)
 	email := b.OptText("email", 0, 1024, nil)
 	account := strings.ToLower(b.UUID("account_uuid"))
+	given := b.OptUUID("organization_uuid")
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -1608,6 +1641,16 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 	if acct.AccountUUID == nil || !strings.EqualFold(*acct.AccountUUID, account) {
 		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
 			"the login's accountUuid is not account_uuid", "account-mismatch")
+	}
+	// The binding's organization is the login's own, lower case, or none.
+	var org *string
+	if acct.OrganizationUUID != nil {
+		lower := strings.ToLower(*acct.OrganizationUUID)
+		org = &lower
+	}
+	if given != nil && (org == nil || !strings.EqualFold(*given, *org)) {
+		return nil, httpx.WithReason(http.StatusUnprocessableEntity,
+			"the login's organizationUuid is not organization_uuid", "account-mismatch")
 	}
 	ctx := r.Context()
 	var (
@@ -1627,7 +1670,7 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 				"capturing logins is off: the setting fleet_capture_logins is not on", "capture-off")
 		}
 		// The table lock serialises captures (and the cap on rows), so two captures of one
-		// account on one machine make one row.
+		// login (account and organization) on one machine make one row.
 		if err := lock(ctx, tx); err != nil {
 			return err
 		}
@@ -1638,8 +1681,9 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 		err = tx.QueryRow(ctx, `SELECT b.credential_id, EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+`), EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
-			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2 FOR UPDATE`,
-			machine, account).Scan(&id, &present, &disabled)
+			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2
+				AND b.organization_uuid IS NOT DISTINCT FROM $3 FOR UPDATE`,
+			machine, account, org).Scan(&id, &present, &disabled)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -1647,7 +1691,7 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 		if found && present && disabled {
 			// A person disabled the row: it takes no new secret until a person enables it.
 			return httpx.WithReason(http.StatusConflict,
-				"the machine's captured login of that account is disabled: a person must enable it first, "+
+				"the machine's captured login of that account and organization is disabled: a person must enable it first, "+
 					"or delete it in Settings so that the next capture makes a new one",
 				"login-disabled")
 		}
@@ -1702,8 +1746,8 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 			if out, err = s.insert(ctx, tx, u, false); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO fleet_login_machines (credential_id, machine_id, account_uuid)
-				VALUES ($1, $2, $3)`, out.ID, machine, account); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO fleet_login_machines (credential_id, machine_id, account_uuid,
+				organization_uuid) VALUES ($1, $2, $3, $4)`, out.ID, machine, account, org); err != nil {
 				return err
 			}
 			outcome = "created"
