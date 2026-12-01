@@ -2551,13 +2551,20 @@ export function PrintPicker({
                   {/* #9179 — Simple sets no filament setting, but never hides remembered
                       ones it sends. */}
                   {/* #9230 — it names only the slots this output prints. */}
-                  {!handing && !picker.advanced && shownFilament !== null && (
-                    <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
-                      {leftOutFilament === null
-                        ? `This print has filament settings you chose before: ${filamentSettingsText(shownFilament)}. Switch on Advanced to change them.`
-                        : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
-                    </p>
-                  )}
+                  {/* #9243 — an order item's print shows it only when Bambuddy's slicer
+                      cannot take its quote's settings. Advanced cannot help there: a print
+                      without the quote's settings is refused until the item is quoted again. */}
+                  {(!handing || (itemPrint !== undefined && leftOutFilament !== null)) &&
+                    !picker.advanced &&
+                    shownFilament !== null && (
+                      <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
+                        {leftOutFilament === null
+                          ? `This print has filament settings you chose before: ${filamentSettingsText(shownFilament)}. Switch on Advanced to change them.`
+                          : itemPrint !== undefined
+                            ? `The quote of this line item has filament settings: ${filamentSettingsText(shownFilament)}. Bambuddy's slicer takes no filament settings. Quote the item again without them, or use the native slicer.`
+                            : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
+                      </p>
+                    )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
                       heldOnly
