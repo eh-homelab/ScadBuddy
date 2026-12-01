@@ -20,7 +20,7 @@ type CostOutput struct {
 }
 
 // Cost answers each query's cost per kg (package costing). It only reads. An empty list,
-// a query with no id, a bad id or an unknown method is the caller's fault and is not
+// a query with no id, a bad id, an unknown method or a bad keep is the caller's fault and is not
 // retried; a database error is retried.
 func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error) {
 	if len(in.Queries) == 0 {
@@ -28,7 +28,8 @@ func (a *Activities) Cost(ctx context.Context, in CostInput) (CostOutput, error)
 	}
 	answers, err := costing.Costs(ctx, a.Flow.Pool, costing.Defaults{Shop: a.Shop, DefaultCostPerKg: a.DefaultCostPerKg,
 		Method: a.SpoolCostMethod}, in.Queries)
-	if errors.Is(err, costing.ErrNoSpools) || errors.Is(err, costing.ErrBadSpoolID) || errors.Is(err, costing.ErrMethod) {
+	if errors.Is(err, costing.ErrNoSpools) || errors.Is(err, costing.ErrBadSpoolID) || errors.Is(err, costing.ErrMethod) ||
+		errors.Is(err, costing.ErrBadKeep) {
 		return CostOutput{}, temporal.NewNonRetryableApplicationError(err.Error(), "invalid_input", err)
 	}
 	if err != nil {

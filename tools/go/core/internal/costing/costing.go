@@ -11,7 +11,10 @@
 // method, is ignored with a logged warning, and the environment's value stands. Archived spools are left
 // out. A group's cost is the average weighted by grams_left (the plain mean when every
 // weight is 0), or the cost of its highest-numbered priced spool, rounded once to 4 places,
-// half to even.
+// half to even. A Query's Keep is the book's cost: a computed cost less than KeepTolerance
+// from it answers Keep unchanged, so a print's few grams never reprice a colour. The
+// currency is the setting orders_currency; with no row holding a string, Defaults.Shop,
+// else USD.
 package costing
 
 import (
@@ -23,6 +26,7 @@ import (
 	"log/slog"
 	"math"
 	"math/big"
+	"regexp"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -43,6 +47,18 @@ const SettingMethod = "price_book_spool_cost"
 
 // SettingDefaultCost names the setting that prices a spool with no cost of its own or its type's.
 const SettingDefaultCost = "filament_default_cost_per_kg"
+
+// SettingCurrency names the setting that holds the shop's currency.
+const SettingCurrency = "orders_currency"
+
+// KeepTolerance is how far, per kg, a computed cost may be from a Query's Keep and still
+// answer Keep: less than one cent.
+const KeepTolerance = "0.01"
+
+var keepTolerance, _ = new(big.Rat).SetString(KeepTolerance)
+
+// plainDecimal is a decimal of 0 or more with no sign, exponent or fraction bar.
+var plainDecimal = regexp.MustCompile(`^\d+(\.\d+)?$`)
 
 // Source values: no spool gave a value, several did, or where the one spool's value came
 // from.
@@ -70,6 +86,9 @@ type Defaults struct {
 type Query struct {
 	SpoolIDs []string `json:"spool_ids"`
 	Method   Method   `json:"method,omitempty"`
+	// Keep is the book's cost per kg for this group, a plain decimal; nil is none. A
+	// computed cost less than KeepTolerance from it answers Keep unchanged.
+	Keep *string `json:"keep,omitempty"`
 }
 
 // Answer is one Query's cost. CostPerKg is a decimal string with 4 places, nil when no
@@ -99,6 +118,9 @@ var ErrMethod = errors.New("costing: unknown method")
 // ErrBadSpoolID is a spool id that is no UUID.
 var ErrBadSpoolID = errors.New("costing: a spool id is no UUID")
 
+// ErrBadKeep is a Keep that is no plain decimal.
+var ErrBadKeep = errors.New("costing: keep is no plain decimal")
+
 type spool struct {
 	number int64
 	cost   *big.Rat // nil: no value
@@ -124,7 +146,15 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 	ids := []string{}
 	seen := map[string]bool{}
 	named := make([][]string, len(qs))
+	keeps := make([]*big.Rat, len(qs))
 	for i, q := range qs {
+		if q.Keep != nil {
+			r, ok := plainRat(*q.Keep)
+			if !ok {
+				return nil, fmt.Errorf("query %d: %w: %q", i, ErrBadKeep, truncate(*q.Keep))
+			}
+			keeps[i] = r
+		}
 		if len(q.SpoolIDs) == 0 {
 			return nil, fmt.Errorf("query %d: %w", i, ErrNoSpools)
 		}
@@ -143,7 +173,11 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 			}
 		}
 	}
-	method, fallback, err := readSettings(ctx, db, envMethod, envDefault)
+	shop := d.Shop
+	if shop == "" {
+		shop = "USD"
+	}
+	method, fallback, currency, err := readSettings(ctx, db, envMethod, envDefault, shop)
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +191,14 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 		if m == "" {
 			m = method
 		}
-		answers[i] = answer(named[i], m, d.Shop, spools)
+		answers[i] = answer(named[i], m, currency, spools)
+		if keeps[i] != nil && answers[i].CostPerKg != nil {
+			computed, _ := new(big.Rat).SetString(*answers[i].CostPerKg)
+			if computed.Sub(computed, keeps[i]).Abs(computed).Cmp(keepTolerance) < 0 {
+				kept := *q.Keep
+				answers[i].CostPerKg = &kept
+			}
+		}
 	}
 	return answers, nil
 }
@@ -165,7 +206,7 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 func valid(m Method) bool { return m == Average || m == Newest }
 
 // ValidateDefaultCost reports whether text is an acceptable SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG:
-// empty, or a decimal. Core checks it at its start so that Costs never meets a malformed one.
+// empty, or a plain decimal of 0 or more (digits, an optional fraction). Core checks it at its start so that Costs never meets a malformed one.
 func ValidateDefaultCost(text string) error {
 	_, err := envCost(text)
 	return err
@@ -181,30 +222,42 @@ func ValidateMethod(text string) error {
 	return nil
 }
 
-// envCost is the environment's default cost, nil when it is empty or not above 0.
+// envCost is the environment's default cost, nil when it is empty or 0. Anything but a
+// plain decimal (a sign, an exponent, a fraction such as 1/2) is an error, as pydantic's
+// ge=0 refuses a negative.
 func envCost(text string) (*big.Rat, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, nil
 	}
-	r, ok := new(big.Rat).SetString(text)
+	r, ok := plainRat(text)
 	if !ok {
-		return nil, fmt.Errorf("costing: default cost per kg %q is not a decimal", text)
+		return nil, fmt.Errorf("costing: default cost per kg %q is not a plain decimal of 0 or more", truncate(text))
 	}
-	if r.Sign() <= 0 {
+	if r.Sign() == 0 {
 		return nil, nil
 	}
 	return r, nil
 }
 
-// readSettings gives the method a Query with none uses, and the default cost: each row's
-// value, else envMethod or envDefault when there is no row. A row that cannot be decoded is
-// logged and ignored, as SettingsStore.read ignores one: the environment's value stands.
-func readSettings(ctx context.Context, db Querier, envMethod Method, envDefault *big.Rat) (Method, *big.Rat, error) {
+// plainRat reads a plain decimal of 0 or more.
+func plainRat(text string) (*big.Rat, bool) {
+	if !plainDecimal.MatchString(text) {
+		return nil, false
+	}
+	return new(big.Rat).SetString(text)
+}
+
+// readSettings gives the method a Query with none uses, the default cost and the
+// currency: each row's value, else envMethod, envDefault or shop when there is no row. A
+// row that cannot be decoded is logged and ignored, as SettingsStore.read ignores one: the
+// environment's value stands. The currency row counts only when it holds a non-empty
+// string, as store.ShopCurrency reads it.
+func readSettings(ctx context.Context, db Querier, envMethod Method, envDefault *big.Rat, shop string) (Method, *big.Rat, string, error) {
 	rows, err := db.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
-		[]string{SettingMethod, SettingDefaultCost})
+		[]string{SettingMethod, SettingDefaultCost, SettingCurrency})
 	if err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 	defer rows.Close()
 	values := map[string][]byte{}
@@ -212,12 +265,21 @@ func readSettings(ctx context.Context, db Querier, envMethod Method, envDefault 
 		var name string
 		var value []byte
 		if err := rows.Scan(&name, &value); err != nil {
-			return "", nil, err
+			return "", nil, "", err
 		}
 		values[name] = value
 	}
 	if err := rows.Err(); err != nil {
-		return "", nil, err
+		return "", nil, "", err
+	}
+	currency := shop
+	if raw, ok := values[SettingCurrency]; ok {
+		var code any
+		if json.Unmarshal(raw, &code) == nil {
+			if text, ok := code.(string); ok && text != "" {
+				currency = text
+			}
+		}
 	}
 	method := envMethod
 	if raw, ok := values[SettingMethod]; ok {
@@ -250,7 +312,7 @@ func readSettings(ctx context.Context, db Querier, envMethod Method, envDefault 
 			}
 		}
 	}
-	return method, fallback, nil
+	return method, fallback, currency, nil
 }
 
 // truncate cuts a stored value short for a log line.

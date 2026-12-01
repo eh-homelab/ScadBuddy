@@ -395,12 +395,13 @@ func TestAnUnknownMethodIsAnError(t *testing.T) {
 }
 
 func TestValidateDefaultCost(t *testing.T) {
-	for _, ok := range []string{"", " ", "0", "-3", "19.5", " 22.25 "} {
+	for _, ok := range []string{"", " ", "0", "19.5", " 22.25 "} {
 		if err := ValidateDefaultCost(ok); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}
 	}
-	for _, bad := range []string{"abc", "12,5", "1e"} {
+	// Only a plain decimal of 0 or more, as pydantic's ge=0 refuses a negative.
+	for _, bad := range []string{"abc", "12,5", "1e", "-3", "-0.5", "1/2", "1e3", "+5", ".5", "5."} {
 		if err := ValidateDefaultCost(bad); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
@@ -448,6 +449,89 @@ func TestABadEnvironmentMethodIsAnError(t *testing.T) {
 	if _, err := Costs(context.Background(), f.pool, Defaults{Shop: "USD", Method: "median"},
 		[]Query{{SpoolIDs: []string{id}}}); err == nil {
 		t.Fatal("no error for an environment method that is neither average nor newest")
+	}
+}
+
+func TestAKeepWithinTheToleranceAnswersKeep(t *testing.T) {
+	f := newFixture(t)
+	typ := f.spoolType(nil)
+	ids := []string{f.spool(typ, "20", 800.5), f.spool(typ, "10", 199.5)}
+	// The computed cost is 18.0050.
+	for _, keep := range []string{"18.0000", "18.0149", "18.00", "17.9951"} {
+		k := keep
+		a := f.cost(Query{SpoolIDs: ids, Method: Average, Keep: &k})
+		want(t, a, keep, "spools", 2)
+	}
+}
+
+func TestAKeepAtOrPastTheToleranceMoves(t *testing.T) {
+	f := newFixture(t)
+	typ := f.spoolType(nil)
+	ids := []string{f.spool(typ, "20", 800.5), f.spool(typ, "10", 199.5)}
+	for _, keep := range []string{"17.9950", "18.0150", "20"} {
+		k := keep
+		a := f.cost(Query{SpoolIDs: ids, Method: Average, Keep: &k})
+		want(t, a, "18.0050", "spools", 2)
+	}
+}
+
+func TestNoKeepAnswersTheComputedCost(t *testing.T) {
+	f := newFixture(t)
+	typ := f.spoolType(nil)
+	a := f.cost(Query{SpoolIDs: []string{f.spool(typ, "20", 800.5), f.spool(typ, "10", 199.5)}, Method: Average})
+	want(t, a, "18.0050", "spools", 2)
+}
+
+func TestAKeepWithNoCostIsNil(t *testing.T) {
+	f := newFixture(t)
+	k := "18"
+	wantNil(t, f.cost(Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 1000)}, Keep: &k}))
+}
+
+func TestABadKeepIsAnError(t *testing.T) {
+	f := newFixture(t)
+	id := f.spool(f.spoolType(nil), "11", 1000)
+	for _, keep := range []string{"-1", "1/2", "abc"} {
+		k := keep
+		if _, err := Costs(context.Background(), f.pool, usd, []Query{{SpoolIDs: []string{id}, Keep: &k}}); !errors.Is(err, ErrBadKeep) {
+			t.Errorf("keep %q: %v, want ErrBadKeep", keep, err)
+		}
+	}
+}
+
+func TestTheCurrencyIsTheSetting(t *testing.T) {
+	f := newFixture(t)
+	id := f.spool(f.spoolType(nil), "11", 1000)
+	f.setting(SettingCurrency, `"EUR"`)
+	if a := f.cost(Query{SpoolIDs: []string{id}}); a.Currency != "EUR" {
+		t.Errorf("Currency = %q, want EUR", a.Currency)
+	}
+}
+
+func TestACurrencyRowThatIsNoStringTakesTheShop(t *testing.T) {
+	for _, row := range []string{`null`, `""`, `5`} {
+		f := newFixture(t)
+		id := f.spool(f.spoolType(nil), "11", 1000)
+		f.setting(SettingCurrency, row)
+		answers, err := Costs(context.Background(), f.pool, Defaults{Shop: "CAD"}, []Query{{SpoolIDs: []string{id}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answers[0].Currency != "CAD" {
+			t.Errorf("row %s: Currency = %q, want CAD", row, answers[0].Currency)
+		}
+	}
+}
+
+func TestNoShopIsUSD(t *testing.T) {
+	f := newFixture(t)
+	id := f.spool(f.spoolType(nil), "11", 1000)
+	answers, err := Costs(context.Background(), f.pool, Defaults{}, []Query{{SpoolIDs: []string{id}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answers[0].Currency != "USD" {
+		t.Errorf("Currency = %q, want USD", answers[0].Currency)
 	}
 }
 

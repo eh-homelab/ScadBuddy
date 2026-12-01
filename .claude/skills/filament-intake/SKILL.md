@@ -69,11 +69,12 @@ Write endpoints need no API key on this instance. Printer model string is `H2C`.
    `price_book_import_spools`, or `POST /api/v1/orders/price-book/import-spools`
    (`backend/scadbuddy/api/orders.py`). It groups SB spools by material,
    subtype, brand and `#RRGGBBAA` (an opaque and a translucent spool are two
-   filaments) and takes the newest priced spool's `cost_per_kg`
+   filaments) and takes the cost per kg scadbuddy-core's costing gives by the
+   setting `price_book_spool_cost`
    (`backend/scadbuddy/orders/spool_import.py`). Read its report: a filament
-   whose spools have different prices shows the min and max, and the newest
-   one wins. A group with no colour or no priced spool is reported
-   and skipped: fix the spool in SB (or in BB, then pull again) and run it again.
+   whose spools have different prices shows the min and max. A group with no
+   colour, or with no cost from its spools, their types or the default cost
+   per kg, is reported and skipped: fix the spool in SB (or in BB, then pull again) and run it again.
 
 ## Traps
 

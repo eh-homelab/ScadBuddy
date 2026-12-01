@@ -2,7 +2,8 @@
 activity ``price_book_import`` (#9301, costing design §4 and §5).
 
 `run_price_book_import` reads the spool groups, asks Go for every group's cost in one
-`InventoryCore.costs` call, then runs `spool_import.import_spools` in a thread. The route
+`InventoryCore.costs` call, each with its matched record's cost as ``keep``
+(`spool_import.book_costs`), then runs `spool_import.import_spools` in a thread. The route
 ``POST /orders/price-book/import-spools`` and the activity both call it. Core's
 ``price_book`` subscriber starts the activity on the ``library`` queue through its
 workflow ``LibraryRun`` when spools, types or settings change; the API process serves it,
@@ -23,10 +24,10 @@ from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.authorship import AgentAuthor, authored_as
 from scadbuddy.core.problems import DATABASE_ERRORS
-from scadbuddy.inventory.core_client import CostQuery, InventoryCore
+from scadbuddy.inventory.core_client import CostAnswer, CostQuery, InventoryCore
 from scadbuddy.orders.density import DensityTable
 from scadbuddy.orders.models import SpoolImport
-from scadbuddy.orders.spool_import import import_spools, inventory_groups
+from scadbuddy.orders.spool_import import book_costs, import_spools, inventory_groups
 from scadbuddy.slicing.profiles import ProfileError
 
 if TYPE_CHECKING:
@@ -66,11 +67,15 @@ async def run_price_book_import(orders: OrdersComponent, inventory: InventoryCor
     except DATABASE_ERRORS as error:
         raise SpoolsUnreadableError(type(error).__name__) from error
     # Go refuses an empty list of queries.
-    costs = (
-        await inventory.costs([CostQuery(spool_ids=g.spool_uuids) for g in groups])
-        if groups
-        else []
-    )
+    costs: list[CostAnswer] = []
+    if groups:
+        keeps = await asyncio.to_thread(book_costs, orders.store, groups)
+        costs = await inventory.costs(
+            [
+                CostQuery(spool_ids=g.spool_uuids, keep=keep)
+                for g, keep in zip(groups, keeps, strict=True)
+            ]
+        )
     densities = await vendor_densities(orders)
     return await asyncio.to_thread(import_spools, orders.store, groups, costs, densities)
 

@@ -11,7 +11,7 @@ import pytest
 from scadbuddy.inventory.core_client import CostAnswer
 from scadbuddy.orders.integrations import SpoolGroup
 from scadbuddy.orders.models import FilamentPatch, SpoolImport
-from scadbuddy.orders.spool_import import import_spools, spool_groups
+from scadbuddy.orders.spool_import import book_costs, import_spools, spool_groups
 from scadbuddy.orders.store import OrderStore
 from tests.orders.test_spools import book_row, priced
 
@@ -60,6 +60,19 @@ def test_import_takes_each_groups_cost_from_go(rows: OrderStore) -> None:
         record = rows.filament(row.filament_id)
         assert record is not None
         assert (record.cost_per_kg, record.cost_source) == (row.cost_per_kg, "import")
+
+
+def test_book_costs_gives_each_matched_records_cost(rows: OrderStore) -> None:
+    """#9301: the ``keep`` each group's query sends Go."""
+    [made] = _run(rows, white("20"), "20.5").rows
+    assert made.filament_id is not None
+    groups = spool_groups([priced(41, "#FFFFFFFF", "20"), priced(51, "#00AE42FF", "24")])
+    by_colour = {g.colour: i for i, g in enumerate(groups)}
+
+    keeps = book_costs(rows, groups)
+
+    assert keeps[by_colour["#FFFFFF"]] == Decimal("20.5")
+    assert keeps[by_colour["#00AE42"]] is None
 
 
 def test_a_nil_answer_keeps_the_rows_cost(rows: OrderStore) -> None:

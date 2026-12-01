@@ -23,7 +23,7 @@ and do not use `InventoryCore.write`.
 
 `InventoryCore.costs` (#9301, costing design §2) starts Go's read-only ``inventory.Cost``
 with an id of its own per call, so it never attaches to another call's run, and waits for
-its answers. It is the one way Python reads a cost per kg."""
+its answers. The price-book import reads each group's cost per kg through it."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from temporalio.client import ActivityFailureError, Client
 from temporalio.common import ActivityIDConflictPolicy, ActivityIDReusePolicy, RetryPolicy
 from temporalio.exceptions import ActivityAlreadyStartedError
@@ -85,10 +85,13 @@ class ActivityStarter(Protocol):
 
 class CostQuery(BaseModel):
     """One group of spools to cost (Go's ``costing.Query``). With no ``method``, Go uses
-    the setting ``price_book_spool_cost``."""
+    the setting ``price_book_spool_cost``. ``keep`` is the book's cost for the group: Go
+    answers it unchanged when its own answer is less than ``costing.KeepTolerance`` per kg
+    from it. Sent as a string, and left out when ``None``."""
 
     spool_ids: list[UUID]
     method: Literal["average", "newest"] | None = None
+    keep: Decimal | None = Field(default=None, ge=0)
 
 
 class CostAnswer(BaseModel):

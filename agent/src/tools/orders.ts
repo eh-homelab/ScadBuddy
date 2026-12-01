@@ -3038,7 +3038,8 @@ export const orderTools: Tool[] = [
       "`spool_ids` are spool numbers; `min_cost_per_kg`/`max_cost_per_kg` show the spread when the spools' prices " +
       'differ. A record keeps its link to its spools, so a colour set by hand makes no second record; the import sets ' +
       "a record's colour, alpha, stops and effect only while its `colour_source` is `import`. " +
-      'A filament known only by its colour name, with no priced spool, or whose colour and alpha another record ' +
+      'A filament known only by its colour name, with no cost from its spools, their types or the default cost per kg, ' +
+      'or whose colour and alpha another record ' +
       'of its material, subtype and brand already has (`colour_taken`), is `skipped` with its `reason`. A matched ' +
       "record whose spools' colour another record of its names holds keeps its own colour, alpha, stops and " +
       'effect, and comes back `updated` or `unchanged` with `reason` `colour_taken`. Needs no Bambuddy. Quotes ' +

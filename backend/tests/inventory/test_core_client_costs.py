@@ -67,6 +67,14 @@ async def test_costs_starts_inventory_cost_with_a_fresh_id() -> None:
     assert options["schedule_to_close_timeout"] == timedelta(seconds=30)
 
 
+async def test_a_keep_is_sent_as_a_string() -> None:
+    temporal = FakeTemporal(answers=[{"answers": [_answer("24.0000")]}])
+
+    await core(temporal).costs([CostQuery(spool_ids=[A], keep=Decimal("24.0000"))])
+
+    assert temporal.starts[0].arg == {"queries": [{"spool_ids": [str(A)], "keep": "24.0000"}]}
+
+
 async def test_costs_out_of_reach_is_503() -> None:
     temporal = FakeTemporal(refuse=True)
 

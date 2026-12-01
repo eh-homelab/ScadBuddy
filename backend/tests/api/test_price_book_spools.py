@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import itertools
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import httpx
 import psycopg
@@ -24,7 +26,7 @@ from scadbuddy.orders.component import ORDERS
 from scadbuddy.orders.spools import fill_plan, shelf_spools
 from tests.api.test_price_book import BOOK, add_filament
 from tests.api.test_send import API, configure
-from tests.support.costing import install_newest_costs
+from tests.support.costing import install_newest_costs, newest
 from tests.support.inventory_core import FakeTemporal, install_go
 from tests.support.sb_rows import seed_sb_spools
 
@@ -157,6 +159,53 @@ def test_spools_make_and_update_the_records(client: TestClient) -> None:
 
     again = client.post(IMPORT).json()["rows"]
     assert {row["action"] for row in again if row["reason"] is None} == {"unchanged"}
+
+
+def test_a_cost_that_moves_by_less_than_a_cent_is_not_rewritten(client: TestClient) -> None:
+    """#9301: the import sends each matched record's cost as its group's ``keep``, and Go
+    answers it unchanged when its own answer is less than a cent per kg from it
+    (`costing.KeepTolerance`, tested in Go); the record is then left alone."""
+    _inventory(client, spool(3, cost_per_kg=24.0))
+    [made] = client.post(IMPORT).json()["rows"]
+    assert (made["action"], made["cost_per_kg"]) == ("created", "24")
+    before = {f["id"]: f for f in client.get(BOOK).json()["filaments"]}[made["filament_id"]]
+
+    state: AppState = getattr(client.app.state, STATE_ATTR)  # type: ignore[attr-defined]
+    queries: list[dict[str, Any]] = []
+
+    def respond(activity: str, arg: Any) -> Any:
+        assert activity == "inventory.Cost", activity
+        queries.extend(arg["queries"])
+        spools = {
+            row.spool.id: (row.spool.number, row.spool.effective.cost_per_kg)
+            for row in state.components.get(FILAMENT).inventory.rows()
+        }
+        answers = []
+        for query in arg["queries"]:
+            got = newest(spools[UUID(i)] for i in query["spool_ids"])
+            keep = query.get("keep")
+            if (
+                keep is not None
+                and got.cost_per_kg is not None
+                and abs(got.cost_per_kg - Decimal(keep)) < Decimal("0.01")
+            ):
+                got = got.model_copy(update={"cost_per_kg": Decimal(keep)})
+            answers.append(got.model_dump(mode="json"))
+        return {"answers": answers}
+
+    install_go(client, FakeTemporal(respond=respond))
+    _inventory(client, spool(3, cost_per_kg=24.004))
+
+    [row] = client.post(IMPORT).json()["rows"]
+
+    assert [q.get("keep") for q in queries] == ["24.0000"]
+    assert (row["action"], row["cost_per_kg"], row["previous_cost_per_kg"]) == (
+        "unchanged",
+        "24",
+        "24",
+    )
+    after = {f["id"]: f for f in client.get(BOOK).json()["filaments"]}[made["filament_id"]]
+    assert (after["cost_per_kg"], after["updated_at"]) == ("24", before["updated_at"])
 
 
 def test_two_alphas_of_one_colour_are_two_records(client: TestClient) -> None:

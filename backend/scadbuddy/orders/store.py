@@ -551,6 +551,8 @@ class ImportRecord:
     #: numbers at the last import; ``None`` and empty before one.
     spool_colour: str | None
     spool_ids: list[int]
+    #: The record's cost, which `spool_import.book_costs` sends Go as the group's ``keep``.
+    cost_per_kg: Decimal
 
 
 @dataclass(frozen=True)
@@ -1037,7 +1039,7 @@ class OrderStore:
         spool import to match (#6209)."""
         rows = conn.execute(
             "SELECT id, material, subtype, brand, colour, alpha, extra_colours, effect,"
-            " colour_source, spool_colour, spool_ids FROM filaments"
+            " colour_source, spool_colour, spool_ids, cost_per_kg FROM filaments"
             " WHERE archived_at IS NULL ORDER BY id FOR UPDATE"
         ).fetchall()
         return [ImportRecord(**row) for row in rows]

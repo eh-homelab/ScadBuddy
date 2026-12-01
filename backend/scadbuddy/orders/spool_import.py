@@ -7,14 +7,17 @@ book by its link to the group's spools, else by material, subtype, brand and the
 ``#RRGGBBAA`` (#6209, :func:`_matches`; the colour alone would make a second record of
 one a person recoloured): a new record when the book has none, else its ``cost_per_kg``
 set to Go's answer for the group's spools (#9301, `InventoryCore.costs`, by the method of
-the setting ``price_book_spool_cost``). A record whose cost a person set (``cost_source``
+the setting ``price_book_spool_cost``). Each matched record's cost goes to Go as its
+group's ``keep`` (:func:`book_costs`), and Go answers it unchanged when its own answer is
+less than a cent per kg from it (`costing.KeepTolerance`), so a print's few grams never
+reprice a colour. A record whose cost a person set (``cost_source``
 ``manual``) keeps it, and so does one Go gives no cost for. Every colour compare holds
 the alpha byte, so an opaque and a translucent spool of one hue are two records, and a
 translucent record never takes an opaque group (#6316). A record takes the spools'
 colour, alpha, stops and effect unless a person set them (``colour_source``
 ``manual``). A quote reads the book, never the spools. A group known only by its colour's
-name, or with no priced spool, is reported and left alone: a record needs a ``#RRGGBB``
-and a price.
+name, or with no cost from its spools, their types or the default cost per kg, is reported
+and left alone: a record needs a ``#RRGGBB`` and a price.
 
 A record with no density gets the one its spools give (#6136, `orders/density.py`
 `resolve`). A density a record has is never changed. :func:`fill_densities` does the
@@ -368,6 +371,15 @@ def _look(group: SpoolGroup, colour: str) -> dict[str, object]:
         "extra_colours": group.extra_colours,
         "effect": group.effect,
     }
+
+
+def book_costs(store: OrderStore, groups: list[SpoolGroup]) -> list[Decimal | None]:
+    """Each group's matched record's ``cost_per_kg`` (:func:`_matches`), ``None`` for a
+    group no record matches: the ``keep`` each group's `CostQuery` sends Go (#9301).
+    Blocking: call it in a thread."""
+    with store.transaction() as conn:
+        matched = _matches(groups, store.import_records(conn))
+    return [None if (r := matched.get(i)) is None else r.cost_per_kg for i in range(len(groups))]
 
 
 def import_spools(
