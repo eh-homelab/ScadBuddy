@@ -400,6 +400,20 @@ class FilamentInventory:
         )
         return moved
 
+    def holders(self, printer_id: UUID, seen: Sequence[SeenTray]) -> dict[tuple[int, int], m.Spool]:
+        """The SB spool each tray of ``seen`` (``printer_id``'s reported trays) holds, by
+        ``(ams_id, tray_id)``; a tray that holds none is left out. `trays` without the shelf:
+        it reads no other printer and only the spools found (the slots view, #8948)."""
+        with self._pool.connection() as conn:
+            found = {(t.ams_id, t.tray_id): self.holder_on(conn, printer_id, t)[0] for t in seen}
+            ids = {spool_id for spool_id in found.values() if spool_id is not None}
+            spools = FilamentSpoolStore.read_many(conn, ids) if ids else {}
+        return {
+            slot: spools[spool_id]
+            for slot, spool_id in found.items()
+            if spool_id is not None and spool_id in spools
+        }
+
     def trays(self, printer_id: UUID, seen: Sequence[SeenTray]) -> TrayView:
         """``seen`` (``printer_id``'s reported trays) with the SB spool each holds, and
         the shelf. Every registry printer's latest report is resolved too, so a spool

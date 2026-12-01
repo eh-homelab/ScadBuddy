@@ -73,6 +73,8 @@ describe('Preview', () => {
       'None',
       '3DP-31B-598 (H2C)',
       'Garage (H2C)',
+      '3DP-77A-114 (H2C)',
+      'Spare (H2C)',
     ])
     // #312: printing is the Print dialog's, which derives its own presets.
     expect(screen.queryByLabelText('Slicer pipeline')).not.toBeInTheDocument()

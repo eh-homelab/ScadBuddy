@@ -207,7 +207,7 @@ def _report(*more: dict[str, Any], **tray: object) -> dict[str, Any]:
 
 
 class World:
-    def __init__(self, pool: PgPool, *, temps: bool = True) -> None:
+    def __init__(self, pool: PgPool, *, temps: bool = True, model: str | None = "H2C") -> None:
         self.pool = pool
         self.filament = _filament(pool)
         self.printers = PrinterStore(pool, None)
@@ -219,11 +219,11 @@ class World:
         # A LAN-linked printer (host, pinned certificate, access code), no Bambuddy link.
         with pool.connection() as conn:
             conn.execute(
-                "INSERT INTO printers (id, serial, name, lan_host, lan_cert_sha256,"
+                "INSERT INTO printers (id, serial, name, model, lan_host, lan_cert_sha256,"
                 " access_code_sealed, access_code_dek_sealed, access_code_kek_id)"
-                " VALUES (%s, %s, 'Garage', '10.0.0.5', %s,"
+                " VALUES (%s, %s, 'Garage', %s, '10.0.0.5', %s,"
                 " decode('00', 'hex'), decode('00', 'hex'), 'k1')",
-                (self.printer, f"SN{self.printer.hex[:8]}", "ab" * 32),
+                (self.printer, f"SN{self.printer.hex[:8]}", model, "ab" * 32),
             )
         material = next(
             r.id
@@ -256,9 +256,9 @@ class World:
         printer = uuid4()
         with self.pool.connection() as conn:
             conn.execute(
-                "INSERT INTO printers (id, serial, name, lan_host, lan_cert_sha256,"
+                "INSERT INTO printers (id, serial, name, model, lan_host, lan_cert_sha256,"
                 " access_code_sealed, access_code_dek_sealed, access_code_kek_id)"
-                " VALUES (%s, %s, 'Shed', '10.0.0.6', %s,"
+                " VALUES (%s, %s, 'Shed', 'H2C', '10.0.0.6', %s,"
                 " decode('00', 'hex'), decode('00', 'hex'), 'k1')",
                 (printer, f"SN{printer.hex[:8]}", "cd" * 32),
             )
@@ -575,6 +575,16 @@ async def test_a_preset_with_no_filament_id_is_no_preset(pg_pool: PgPool, preset
 
     assert w.sender.runs == []
     assert report == SlotReport(no_preset=1)
+
+
+async def test_a_printer_with_no_model_is_no_preset(pg_pool: PgPool) -> None:
+    w = World(pg_pool, model=None)
+
+    report = await w.run()
+
+    assert w.sender.runs == []
+    assert report == SlotReport(no_preset=1)
+    assert w.built == 0  # no slot needed the catalogue
 
 
 async def test_no_preset_for_the_nozzle_sends_nothing(pg_pool: PgPool) -> None:

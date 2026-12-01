@@ -392,6 +392,13 @@ same way, `vite.config.ts`).
   its answer says the print is in Activity (`prints.ts` `lanPrintsActivityPath`), as a
   model's Prints tab does when the model has such a print (`PrintsPage.tsx`
   `LanPrintsNote`).
+- `frontend/src/pages/PrintersPage.tsx` and `components/printers/` — the Printers page (#8948):
+  a card per printer with its nozzles and a swatch per AMS slot. `usePrinterAms` reads a
+  printer's slots, `SlotDialog` sets a slot, `SlotActions` holds its commands and
+  `presetMemory` stores a spool's own preset. Mocks: `mocks/features/printerAmsSlots.ts`
+  (`setMockAms`, `setMockPresetChoices`, `setMockSuggested`, `setMockPresetsUnavailable`). E2e:
+  `e2e/printers-page.spec.ts`. The feature doc is
+  [spools-and-filament.md](../docs/features/spools-and-filament.md).
 - `frontend/src/pages/filament/` and `components/filament/` — the Filament section (#6262, spec
   2026-11-14 §10). `/filament` opens Spools; the tabs are Spools, Types, Presets, Tags, Suppliers, Invoices, Locations,
   Catalog, Metrics, Shopping list and Ledger (`pages/filament/tabs.ts`).

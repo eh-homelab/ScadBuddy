@@ -450,6 +450,10 @@ export type KProfileRemove = Schemas['KProfileRemove']
 /** #7153, #7276: a printer's AMS slots over ScadBuddy's LAN link. */
 export type AmsView = Schemas['AmsView']
 export type AmsUnitView = Schemas['AmsUnitView']
+export type NozzleView = Schemas['NozzleView']
+/** The presets that fit an AMS slot (`GET /printers/{id}/trays/{ams}/{tray}/preset-choices`). */
+export type SlotPresetChoice = Schemas['SlotPresetChoice']
+export type SlotPresetChoices = Schemas['SlotPresetChoices']
 export type SlotView = Schemas['SlotView']
 export type SlotConfigureBody = Schemas['SlotConfigureBody']
 export type SlotConfigured = Schemas['SlotConfigured']

@@ -19,11 +19,12 @@ import { Button } from '@/components/ui/button'
 /**
  * #8758 — "Read the tag again" for an unknown tray whose tag the AMS has not read (`tag_read`
  * false: no tag, or a tag with no material yet, #8818):
- * the AMS slot refresh that Settings, AMS slots sends (`PrinterAmsSlots`), with the same rules.
+ * the AMS slot refresh that the Printers page's slot actions send (`components/printers/SlotActions.tsx`),
+ * with the same rules.
  * It shows only where the printer's AMS view is read over ScadBuddy's LAN link and the slot has an
  * RFID reader (`refreshable`). It is off while the printer is out of touch, prints, or the AMS is
  * busy, and while an extruder is loaded (the route refuses a tag read then). It asks first, as
- * Settings does. After it, the AMS reads the tag; when a Bambu tag is read, capture names the
+ * the slot actions do. After it, the AMS reads the tag; when a Bambu tag is read, capture names the
  * spool on the next report, and the tray leaves the list. A tray with a tag asks for no AMS view.
  * While the dialog is open, the view is read again every 10 s and when the tab shows again, so
  * the line follows a loaded hotend or a print.
