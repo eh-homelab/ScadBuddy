@@ -229,6 +229,21 @@ describe('IdentifySpool (#7167)', () => {
     expect(identified(onIdentified)).toHaveLength(0)
   })
 
+  it('keeps the photo button when the decode answers 404 image_not_found: the photo route is there', async () => {
+    server.use(
+      http.post('/api/v1/scan/codes', () =>
+        HttpResponse.json({ title: 'Not Found', status: 404, detail: 'no such scan photo', reason: 'image_not_found' }, { status: 404 }),
+      ),
+    )
+    const { user, onIdentified } = show()
+    await user.click(screen.getByRole('radio', { name: SCAN }))
+    await user.upload(screen.getByLabelText('Photo of the label'), new File([new Uint8Array([0xff])], 'label.jpg', { type: 'image/jpeg' }))
+    expect(await screen.findByText('The photo did not go through: no such scan photo.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Attach a photo' })).toBeInTheDocument()
+    expect(screen.queryByText('This server reads no photos. Type the code from the label.')).toBeNull()
+    expect(identified(onIdentified)).toHaveLength(0)
+  })
+
   it('picks by hand from the unarchived spools, none selected until a click', async () => {
     const { user, onIdentified } = show()
     await user.click(screen.getByRole('radio', { name: 'Pick by hand' }))
