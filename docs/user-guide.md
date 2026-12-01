@@ -8,6 +8,7 @@ Bambuddy, the day-to-day features, and the AI assistant. For installing it, see 
 - [Multi-colour output](#multi-colour-output)
 - [Connecting Bambuddy](#connecting-bambuddy)
 - [Using ScadBuddy](#using-scadbuddy)
+- [Purchasing](#purchasing)
 - [Assistant](#assistant)
 
 ## Writing a model
@@ -471,6 +472,133 @@ you confirm. It is refused while one of its renders is still running. The source
 stays in the git history. A built-in template (a bundled example, such as the
 name keychain) cannot be deleted or edited; it is refreshed from the image on every
 restart.
+
+## Purchasing
+
+**Inventory → Purchasing** records what you buy, of every kind: filament, parts,
+consumables, tools and printers. Each invoice is the receipt beside what you typed from
+it. A confirmed invoice makes the stock it bought, at what you paid, tax and shipping
+included. The tabs are **Invoices**, **Suppliers**, **Shopping list** and **Metrics**.
+The Filament section's Suppliers, Invoices and Shopping list tabs open these pages.
+
+### Find an invoice
+
+![The Invoices tab](images/purchasing-invoices.png)
+
+The **Invoices** tab lists every invoice, newest first, with its supplier, number,
+status, total and line count. Filter by status (**Draft** or **Confirmed**) and by
+supplier. Turn on **Remember my view** to keep the filters for your next visit.
+
+### Start a draft from a receipt
+
+Drop a PDF or a photo of the receipt on the box at the top of the Invoices tab, paste a
+photo, or click **Choose a file**. Pick the supplier first if you know it. ScadBuddy
+makes a draft and opens it. The receipt shows on the left, and the form shows on the
+right. On a phone the receipt starts folded, so the form comes first.
+
+**Import with the assistant** asks the assistant to read the receipt and type the
+draft for you. Check its lines before you confirm.
+
+### Type the receipt into a draft
+
+![A draft with one line that adopts stock already on hand](images/purchasing-invoice-draft.png)
+
+1. Type the header: supplier, number, date, currency, subtotal, shipping, tax and
+   total, as the receipt prints them. Each field saves when you leave it.
+2. Click **Add line** for each product on the receipt. Type its description, and the
+   supplier's SKU if the receipt shows one.
+3. Set **What it is**:
+   - **Stock** is a thing you keep. Pick its item, or click **New item** to make one
+     (its kind, name and manufacturer). A new item is made only when you confirm.
+   - **Expense** is money with no stock, for example a protection plan or a cable for
+     another use.
+   - **Asset** is a thing you keep but do not track as stock.
+4. Set **Packs** (how many the receipt bills) and the pack size (how many units one
+   pack holds). When fewer or more units came than the receipt bills, type the units
+   received. The line shows the gap as short or free.
+5. Type the unit price of one pack. Leave **Line tax** empty on every line to spread
+   the receipt's tax over the lines by price, or type each line's tax when the receipt
+   prints it.
+6. When the stock is already in ScadBuddy (you added it before you had the receipt),
+   click **Adopts existing stock** and tick the lots or units this line bought. Confirm
+   then gives them the line's cost and makes no new stock. A filament line adopts
+   spools the same way.
+
+The box under the lines compares the lines and shipping with the total you typed.
+**Confirm** stays off until every stock line has an item, the currency is the shop's,
+and the lines and shipping match the total. Confirm makes the stock, the new items, an offer for each
+SKU at this supplier, and a price point for each offer. **Delete draft** removes a
+draft and its lines. It never removes stock.
+
+### Fix a confirmed invoice with Amend
+
+![A confirmed invoice](images/purchasing-invoice-confirmed.png)
+
+A confirmed invoice keeps its amounts. You can still edit its note, its file and each
+line's links. When a receipt has lines the first confirm did not hold (for example, you
+typed only the filament from a large store receipt), click **Amend**.
+
+![The Amend dialog with the rest of a receipt](images/purchasing-amend.png)
+
+1. Type the receipt's real subtotal, tax, shipping and total.
+2. Add a line for each product that is missing, as in a draft.
+3. Choose how the cost is spread:
+   - **Keep confirmed lines**: the lines already confirmed keep their cost, and the
+     new lines take the rest of the total. Use this when the first confirm was right.
+   - **Re-spread over all lines**: tax and shipping are spread again over every line,
+     and the stock the old lines made takes its new cost.
+4. Click **Amend invoice**.
+
+![What the amend changed](images/purchasing-amended.png)
+
+The answer lists each line, kept or new, with its cost, and any stock whose cost
+changed. After a re-spread, **Re-cost past uses** on a lot moves the cost of what that lot
+already gave out. A unit or a spool keeps its new cost, and its past uses stay as they
+were.
+
+### Link an expense
+
+A confirmed line can link to the thing it was for. An expense line linked to a printer
+adds a maintenance event to that printer. One linked to an order adds a material cost
+to that order. A stock line's links are references only.
+
+### Suppliers and their prices
+
+![The Suppliers tab](images/purchasing-suppliers.png)
+
+The **Suppliers** tab lists each supplier with its website, your customer number, its
+offers, what you received from it and what you spent there. **Add supplier** makes
+one. A supplier's page lists its products: each offer is a SKU of one item, with its
+pack and its newest price. **Add product** adds an offer by hand, and **Add price** on a
+row records a price you saw. A confirmed invoice adds both for you.
+
+![A supplier's products](images/purchasing-supplier.png)
+
+### Shopping list
+
+![The Shopping list tab](images/purchasing-shopping-list.png)
+
+The **Shopping list** tab holds what to buy next. Pick an item, or type what to buy
+when it has no item yet, set the packs and a note, and click **Add to list**. Mark a row
+purchased when you buy it; purchased rows sort below the rest. **Clear purchased** and
+**Clear all** ask before they remove rows. When a spool runs out, its spool type goes on
+the list by itself, unless the type is already there. Turn that off in Settings →
+Filament.
+
+### Metrics
+
+![Purchasing metrics](images/purchasing-metrics.png)
+
+The **Metrics** tab shows the price of each item at each supplier over the range you
+pick: per kg for filament, per unit for the rest. It also shows what you spent at each
+supplier per month, and by kind.
+
+### Where a unit came from
+
+![A unit's page with "Bought on"](images/purchasing-bought-on.png)
+
+A lot or a unit that an invoice line made shows **Bought on** on its page: the
+invoice, the line, the date and the cost. Click it to open the invoice at that line.
 
 ## Assistant
 
