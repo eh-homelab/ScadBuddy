@@ -20,7 +20,7 @@ import {
   zeroCostRefusal,
 } from '../../../api/purchasing'
 import { ZeroCostFields } from '../../../components/inventory/purchasing/ZeroCostFields'
-import { useTypeFacts, zeroCostBody, zeroLines, type ZeroCostAsked, type ZeroCostText } from '../../../components/inventory/purchasing/zeroCost'
+import { useTypeFacts, zeroCostBody, zeroCostHints, zeroLines, type ZeroCostAsked, type ZeroCostText } from '../../../components/inventory/purchasing/zeroCost'
 import { AmendDialog } from '../../../components/inventory/purchasing/AmendDialog'
 import { InvoiceFile } from '../../../components/inventory/purchasing/InvoiceFile'
 import { InvoiceImport } from '../../../components/inventory/purchasing/InvoiceImport'
@@ -126,7 +126,7 @@ export function InvoicePage() {
   const focusHeading = useRef(false)
 
   const guard = useLeaveGuard(dirty)
-  const free = invoice?.status === 'draft' ? zeroLines(invoice.lines, items, offers, zeroAsked) : []
+  const free = invoice?.status === 'draft' ? zeroLines(invoice.lines, items, offers, zeroAsked, invoice.minor_exponent) : []
   const typeFacts = useTypeFacts(free)
 
   useEffect(() => {
@@ -310,6 +310,8 @@ export function InvoicePage() {
       // The line ids are learnt from every lines answer: a header save sent after this one
       // carries no row keys, so a later refetch needs this map to place the server figures.
       remember(saved, sending.map((row) => row.key))
+      // A refused confirm named the lines as they were: the saved lines are asked about afresh.
+      setZeroAsked(null)
       if (seq === sent.current) {
         setInvoice(saved)
         setSavedKeys(sending.map((row) => row.key))
@@ -486,6 +488,7 @@ export function InvoicePage() {
                     ? `The total is ${format(invoice.difference ?? '0')} off the lines and shipping. Fix a price, the tax or the shipping.`
                     : null
   const counts = confirmCounts(rows)
+  const zeroHints = zeroCostHints(free, zeroTexts, typeFacts, invoice.minor_exponent)
   const zeroCost = zeroCostBody(free, zeroTexts, typeFacts, invoice.minor_exponent)
 
   return (
@@ -608,7 +611,7 @@ export function InvoicePage() {
               {plural(counts.stock, 'line receives', 'lines receive')} stock ({plural(counts.adopted, 'row', 'rows')} adopted), {plural(counts.proposed, 'new item', 'new items')}, {plural(counts.prices, 'price point', 'price points')}. After this the lines are frozen; the note, the file and the links can change, and Amend adds lines.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {free.length > 0 && <ZeroCostFields lines={free} texts={zeroTexts} facts={typeFacts} currency={invoice.currency} disabled={busy} onChange={setZeroTexts} />}
+          {free.length > 0 && <ZeroCostFields lines={free} texts={zeroTexts} facts={typeFacts} hints={zeroHints} currency={invoice.currency} disabled={busy} onChange={setZeroTexts} />}
           {refusal && (
             <p role="alert" className="text-[13px] text-warn">
               {refusal}

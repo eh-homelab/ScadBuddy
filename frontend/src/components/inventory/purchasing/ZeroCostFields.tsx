@@ -1,4 +1,4 @@
-import { offerShown, perKgShown, type TypeFacts, type ZeroCostText, type ZeroLine } from './zeroCost'
+import { offerShown, perKgShown, type TypeFacts, type ZeroCostHint, type ZeroCostText, type ZeroLine } from './zeroCost'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
 
@@ -12,6 +12,7 @@ export function ZeroCostFields({
   lines,
   texts,
   facts,
+  hints,
   currency,
   disabled,
   onChange,
@@ -19,6 +20,8 @@ export function ZeroCostFields({
   lines: ZeroLine[]
   texts: Record<number, ZeroCostText>
   facts: Record<string, TypeFacts>
+  /** Why a field cannot be sent yet (`zeroCostHints`), shown under it. */
+  hints: Record<number, ZeroCostHint>
   currency: string
   disabled: boolean
   onChange: (texts: Record<number, ZeroCostText>) => void
@@ -34,6 +37,7 @@ export function ZeroCostFields({
       </div>
       {lines.map((line) => {
         const text = texts[line.position]
+        const hint = hints[line.position]
         const base = `zero-${line.position}`
         return (
           <fieldset key={line.position} className="grid gap-2 sm:grid-cols-2">
@@ -45,9 +49,18 @@ export function ZeroCostFields({
                 Worth per pack
               </Label>
               <InputGroup>
-                <InputGroupInput id={`${base}-offer`} inputMode="decimal" disabled={disabled} value={offerShown(line, text)} onChange={(event) => set(line.position, { offer: event.target.value })} />
+                <InputGroupInput
+                  id={`${base}-offer`}
+                  inputMode="decimal"
+                  disabled={disabled}
+                  aria-invalid={hint?.offer ? true : undefined}
+                  aria-describedby={hint?.offer ? `${base}-offer-hint` : undefined}
+                  value={offerShown(line, text)}
+                  onChange={(event) => set(line.position, { offer: event.target.value })}
+                />
                 <InputGroupAddon align="inline-end">{currency}</InputGroupAddon>
               </InputGroup>
+              {hint?.offer && <FieldHint id={`${base}-offer-hint`}>{hint.offer}</FieldHint>}
             </div>
             {line.filament && (
               <div className="flex flex-col gap-1">
@@ -59,16 +72,28 @@ export function ZeroCostFields({
                     id={`${base}-per-kg`}
                     inputMode="decimal"
                     disabled={disabled}
+                    aria-invalid={hint?.perKg ? true : undefined}
+                    aria-describedby={hint?.perKg ? `${base}-per-kg-hint` : undefined}
                     value={perKgShown(line, text, line.typeId ? facts[line.typeId] : undefined)}
                     onChange={(event) => set(line.position, { perKg: event.target.value })}
                   />
                   <InputGroupAddon align="inline-end">{currency}/kg</InputGroupAddon>
                 </InputGroup>
+                {hint?.perKg && <FieldHint id={`${base}-per-kg-hint`}>{hint.perKg}</FieldHint>}
               </div>
             )}
           </fieldset>
         )
       })}
     </section>
+  )
+}
+
+/** The reason under a field whose value cannot be sent yet. */
+function FieldHint({ id, children }: { id: string; children: string }) {
+  return (
+    <p id={id} className="text-[12px] text-muted-foreground">
+      {children}
+    </p>
   )
 }

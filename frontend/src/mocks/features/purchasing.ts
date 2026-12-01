@@ -390,7 +390,7 @@ const FIELDS = {
   invoice: ['supplier_id', 'number', 'invoice_date', 'currency', 'subtotal', 'shipping', 'tax', 'total', 'note', 'import_run_id', 'lines'],
   line: ['description', 'sku', 'quantity', 'unit_price', 'line_subtotal', 'line_tax', 'colour_code', 'kind', 'item_id', 'offer_id', 'pack_size', 'received_units', 'proposed_item', 'adopt_ids', 'received_at'],
   shopping: ['item_id', 'offer_id', 'text', 'subtype', 'brand', 'colour_name', 'quantity_packs', 'note'],
-  amend: ['subtotal', 'tax', 'shipping', 'total', 'lines', 'respread'],
+  amend: ['subtotal', 'tax', 'shipping', 'total', 'lines', 'respread', 'zero_cost'],
 } as const
 
 /** The 422 for a key outside `allowed` (every body model forbids extras), or `null`. */
@@ -598,9 +598,20 @@ function zeroCostValues(lines: Line[], given: S['ZeroCostValue'][]): Map<number,
   for (const value of given) {
     const filament = zero.get(value.position)
     const cost = value.type_cost_per_kg == null ? null : String(value.type_cost_per_kg)
-    const costOk = cost !== null && /^\d+(\.\d{1,4})?$/.test(cost) && cmpDecimals(cost, '0') > 0
+    const costOk = cost !== null && /^\d+(\.\d{1,4})?$/.test(cost) && cmpDecimals(cost, '0') > 0 && cmpDecimals(cost, '100000000') < 0
     if (filament === undefined || out.has(value.position) || !(value.offer_value_minor > 0) || (cost !== null && (!filament || !costOk))) bad.add(value.position)
     else out.set(value.position, value)
+  }
+  // Two lines of one type give it one cost (Go's `disagree`).
+  const byType = new Map<string, number[]>()
+  for (const line of lines) {
+    const value = out.get(line.position)
+    if (!value || value.type_cost_per_kg == null || !line.item_id) continue
+    byType.set(line.item_id, [...(byType.get(line.item_id) ?? []), line.position])
+  }
+  for (const positions of byType.values()) {
+    const first = String(out.get(positions[0]!)!.type_cost_per_kg)
+    if (positions.some((position) => cmpDecimals(String(out.get(position)!.type_cost_per_kg), first) !== 0)) positions.forEach((position) => bad.add(position))
   }
   if (bad.size) {
     const positions = [...bad].sort((a, b) => a - b)
@@ -1029,6 +1040,10 @@ export const handlers = [
     }
     const head = headRefusal(next)
     if (head) return head
+    // The $0 lines the amend adds or whose line total it changes need their values, as a confirm's.
+    const touched = next.lines.filter((line, at) => at >= old.length || cmpDecimals(line.line_total, old[at]!.line_total) !== 0)
+    const zero = zeroCostValues(touched, (body.zero_cost ?? []) as S['ZeroCostValue'][])
+    if (zero instanceof Response) return zero
     const refusedLines = await linesRefusal(next, next.lines.slice(old.length))
     if (refusedLines) return refusedLines
     const changed: S['CostChange'][] = []
@@ -1052,7 +1067,7 @@ export const handlers = [
       })
     }
     const allocations: S['Allocation'][] = next.lines.map((line, at) => ({ line_id: line.id, position: line.position, old: at < old.length ? old[at]!.allocated_cost : null, new: line.allocated_cost }))
-    const newTypes = confirmLines(next, next.lines.slice(old.length))
+    const newTypes = confirmLines(next, next.lines.slice(old.length), zero)
     next.updated_at = now()
     state.invoices[state.invoices.indexOf(row)] = next
     return HttpResponse.json({ ...detailView(next), new_type_ids: newTypes, changed, allocations })
