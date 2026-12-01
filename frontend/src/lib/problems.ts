@@ -117,6 +117,8 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   relation_target_refused: 'A service term covers only a unit or an item. Remove the other entry.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
+  // 503
+  inventory_unavailable: 'ScadBuddy could not reach its inventory service. Try again in a moment.',
 }
 
 /** The codes whose detail names the field or the reason, added to the message. */
