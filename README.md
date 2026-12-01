@@ -38,7 +38,7 @@ multi-colour rules, connecting Bambuddy and each feature.
 - **Print picker**: spool-first — pick spools, nozzle size, a quality tier and a plate,
   and ScadBuddy derives the printer, process and filament presets and slices and queues
   through Bambuddy. No slicer pipeline to pick or maintain; Advanced mode adds per-side
-  nozzle flow, the full process list and a per-slot filament preset override. Also lets
+  nozzle flow and the full process list; each spool slot's panel offers a filament preset override in both modes. Also lets
   you set copies, a project, and print options.
 - **Library**: print any file already in Bambuddy's library through the same print
   picker, printed as an output is: a copy laid out for the nozzle side, flow and

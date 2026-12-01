@@ -14,7 +14,7 @@ type Props = {
  * Simple shows what the user has to choose (#768): the summary row (the printer, the
  * nozzle, the bed plate and the quality, #6885), the spools and Print. Advanced adds the
  * side and rack choices, supports, the prime tower, the print sequence, the print
- * options, the project, copies, a per-slot filament preset override and any slicer
+ * options, the project, copies and any slicer
  * setting, in sections; Simple sends their defaults.
  */
 export function AdvancedSwitch({ value, onToggle, disabled, native = false }: Props) {
