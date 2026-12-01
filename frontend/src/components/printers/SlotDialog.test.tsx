@@ -754,3 +754,74 @@ it('keeps the changes in Advanced when the spool’s suggestion answers late', a
   await user.click(within(form).getByRole('button', { name: 'Use the new values' }))
   expect(presetId).toHaveValue('GFA00')
 })
+
+it('fills Advanced again when the user picks another preset for the spool after a change', async () => {
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  const form = await advanced(user, dialog)
+  expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA00')
+  const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  await user.clear(high)
+  await user.type(high, '235')
+
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  const filled = await within(dialog).findByRole('form', { name: 'Values to send' })
+  await waitFor(() => expect(within(filled).getByText(new RegExp(`values of S-3 and ${MATTE}`))).toBeInTheDocument())
+  expect(within(filled).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFA01')
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).not.toHaveValue(235)
+  expect(within(filled).queryByRole('button', { name: 'Use the new values' })).toBeNull()
+})
+
+it('fills Advanced again when the user picks another preset row after a change', async () => {
+  const row = (name: string, presetId: string, high: number) => ({
+    choice: { slicer_filament: name, name, source: 'scadbuddy' as const, preset_id: presetId, material: 'PLA', nozzle_temp_min: 200, nozzle_temp_max: high, suggested: false },
+  })
+  setMockPresetChoices([row('Shop PLA Warm', 'GFL98', 240), row('Shop PLA Cool', 'GFL99', 220)])
+  const { user, dialog } = await open('AMS-A slot 3')
+  await user.click(within(dialog).getByRole('radio', { name: 'Choose a preset' }))
+  await user.click(await within(dialog).findByRole('radio', { name: /^Shop PLA Warm/ }))
+  const form = await advanced(user, dialog)
+  expect(within(form).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFL98')
+  const low = within(form).getByRole('spinbutton', { name: 'Nozzle min (°C)' })
+  await user.clear(low)
+  await user.type(low, '205')
+
+  await user.click(within(dialog).getByRole('radio', { name: /^Shop PLA Cool/ }))
+  const filled = await within(dialog).findByRole('form', { name: 'Values to send' })
+  await waitFor(() => expect(within(filled).getByText(/values of Shop PLA Cool/)).toBeInTheDocument())
+  expect(within(filled).getByRole('textbox', { name: 'Preset id' })).toHaveValue('GFL99')
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle min (°C)' })).toHaveValue(200)
+  expect(within(filled).getByRole('spinbutton', { name: 'Nozzle max (°C)' })).toHaveValue(220)
+  expect(within(filled).queryByRole('button', { name: 'Use the new values' })).toBeNull()
+})
+
+it('keeps a changed nozzle in Advanced when the slot is read again with new values', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const form = await advanced(user, dialog)
+  const material = within(form).getByRole('textbox', { name: 'Material' })
+  await user.click(within(form).getByRole('combobox', { name: 'Nozzle' }))
+  await user.click(await screen.findByRole('option', { name: '0.6 mm' }))
+  expect(within(form).getByRole('combobox', { name: 'Nozzle' })).toHaveTextContent('0.6 mm')
+
+  await withSlot(2, { material: 'PETG', preset_name: 'Shop PETG' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(form).getByRole('status')).toHaveTextContent('Your changes stay.'))
+  expect(material).toHaveValue('PLA')
+  expect(within(form).getByRole('combobox', { name: 'Nozzle' })).toHaveTextContent('0.6 mm')
+})
+
+it('keeps a changed preset source in Advanced when the slot is read again with new values', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const form = await advanced(user, dialog)
+  const material = within(form).getByRole('textbox', { name: 'Material' })
+  await user.click(within(form).getByRole('combobox', { name: 'Preset source' }))
+  await user.click(await screen.findByRole('option', { name: 'Local' }))
+
+  await withSlot(2, { material: 'PETG', preset_name: 'Shop PETG' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(form).getByRole('status')).toHaveTextContent('Your changes stay.'))
+  expect(material).toHaveValue('PLA')
+  expect(within(form).getByRole('combobox', { name: 'Preset source' })).toHaveTextContent('Local')
+})
