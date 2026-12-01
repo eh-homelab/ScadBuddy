@@ -199,8 +199,15 @@ func TestNoAccountKeysAreOnlyTheCurrentTokens(t *testing.T) {
 		e.clock.add(NoRecoveryWait)
 		r.Step(context.Background(), e.rows())
 	}
+	// A second pass on the current token keeps its keys, so its failure is not logged again.
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
 	if p.calls[tok] != 1 {
 		t.Fatalf("profile calls %v", p.calls)
+	}
+	// Each token's final failure is logged once: the first token and each refreshed one.
+	if n := strings.Count(e.logs.String(), "names no account, and Anthropic's OAuth profile endpoint"); n != 4 {
+		t.Fatalf("logged %d times:\n%s", n, e.logs.String())
 	}
 	want := tokenSHA(tok)
 	n := 0
