@@ -76,7 +76,8 @@ describe('NowPrinting (#977)', () => {
     const idle = screen.getByTestId('printer-now-3')
     expect(idle).toHaveTextContent('Idle')
     expect(within(idle).queryByRole('progressbar')).toBeNull()
-    expect(within(idle).queryByRole('link')).toBeNull()
+    // No job link: its one link opens its slots on the Printers page.
+    expect(within(idle).getAllByRole('link').map((link) => link.getAttribute('aria-label'))).toEqual(['Slots of Spare'])
     expect(screen.queryByTestId('printer-job-3')).toBeNull()
   })
 
@@ -302,6 +303,16 @@ describe('NowPrinting (#977)', () => {
     expect(within(card).getByText('LAN')).toBeInTheDocument()
     expect(within(screen.getByTestId('printer-now-1')).getByText('Bambuddy')).toBeInTheDocument()
     expect(within(screen.getByTestId(`printer-now-${silent.id}`)).queryByText(/^(LAN|Bambuddy)$/)).toBeNull()
+  })
+
+  it('links each printer to its card on the Printers page (#8948)', async () => {
+    renderPage(<NowPrinting />)
+
+    const card = await screen.findByTestId('printer-now-1')
+    expect(within(card).getByRole('link', { name: 'Slots of 3DP-31B-598' })).toHaveAttribute(
+      'href',
+      `/printers#printer-${PRINTERS_NOW[0]!.id}`,
+    )
   })
 
   it('reads the printers again when one changes, without waiting for the poll (#3823)', async () => {

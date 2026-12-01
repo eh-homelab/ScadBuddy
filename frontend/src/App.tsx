@@ -45,6 +45,7 @@ const LibraryPage = lazyRetry(async () => ({ default: (await import('./pages/Lib
 const OrderPage = lazyRetry(async () => ({ default: (await import('./pages/OrderPage')).OrderPage }))
 const OrdersPage = lazyRetry(async () => ({ default: (await import('./pages/OrdersPage')).OrdersPage }))
 const ProfitPage = lazyRetry(async () => ({ default: (await import('./pages/ProfitPage')).ProfitPage }))
+const PrintersPage = lazyRetry(async () => ({ default: (await import('./pages/PrintersPage')).PrintersPage }))
 const PrintDetailPage = lazyRetry(async () => ({ default: (await import('./pages/PrintDetailPage')).PrintDetailPage }))
 const QueueItemPage = lazyRetry(async () => ({ default: (await import('./pages/QueueItemPage')).QueueItemPage }))
 // Two pages of one module, so one chunk.
@@ -127,6 +128,7 @@ export function App() {
         <Route path="m/:slug/versions" element={<VersionsPage />} />
         <Route path="m/:slug/prints" element={<TemplatePrintsPage />} />
         <Route path="prints" element={<PrintsPage />} />
+        <Route path="printers" element={<PrintersPage />} />
         <Route path="scan" element={<ScanPage />} />
         <Route path="devices" element={<DevicesPage />} />
         <Route path="fleet" element={<FleetPage />} />

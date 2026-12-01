@@ -35,6 +35,7 @@ from scadbuddy.slicing.profiles import Kind, ProfileImageError, Profiles, flatte
 from tests.bambuddy.conftest import recording
 from tests.conftest import SLICER_PROFILES_DIR
 from tests.slicing.conftest import PROFILES
+from tests.slicing.test_own_presets import SILK, MemoryOwn
 
 H2C = "Bambu Lab H2C 0.4 nozzle"
 TRAY = tray_spool_id(0, 0)
@@ -103,6 +104,35 @@ def test_a_filament_row_carries_its_inherited_id_type_and_colour(profiles: Profi
     assert row.filament_id == "GFA00"
     assert row.filament_type == "PLA"
     assert row.filament_colour == "#FFFFFF"
+
+
+def test_a_filament_row_carries_its_nozzle_range(profiles: Profiles) -> None:
+    row = next(
+        c for c in native_catalogue(profiles).filament if c.name == "Bambu PLA Basic @BBL H2C"
+    )
+    assert (row.nozzle_temp_min, row.nozzle_temp_max) == (190, 250)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(["190"], 190), (["190", "210"], 190), (None, None), ([], None), ("hot", None)],
+)
+def test_a_temperature_reads_the_first_integer(
+    value: str | list[str] | None, expected: int | None
+) -> None:
+    assert native._temp(value) == expected
+
+
+async def test_an_own_row_carries_its_nozzle_range(profiles: Profiles) -> None:
+    doc = {
+        **SILK,
+        "nozzle_temperature_range_low": ["200"],
+        "nozzle_temperature_range_high": ["240"],
+    }
+    own = MemoryOwn({12: doc})
+    catalogue = await catalogue_for(None, native=Profiles(PROFILES, own=own))
+    (row,) = [c for c in catalogue.filament if c.ref.source == "local"]
+    assert (row.nozzle_temp_min, row.nozzle_temp_max) == (200, 240)
 
 
 def test_a_cloud_ref_maps_to_its_standard_ref(profiles: Profiles) -> None:

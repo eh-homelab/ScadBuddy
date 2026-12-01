@@ -311,6 +311,7 @@ import type {
   KProfileRemove,
   AmsLabelSaved,
   AmsView,
+  SlotPresetChoices,
   SavedSlotPreset,
   SlotCommandSent,
   SlotConfigureBody,
@@ -2666,6 +2667,14 @@ export const api = {
     ),
   slotCommand: (id: string, ams: number, tray: number, action: SlotCommandSent['action'], options?: PrinterCommandOptions) =>
     printerCommand<SlotCommandSent>(id, `/printers/${seg(id)}/trays/${ams}/${tray}/${action}`, { method: 'POST' }, options),
+  /** The presets that fit the slot's printer model and nozzle; `spool_id` adds that spool's preset as `suggested`. */
+  slotPresetChoices: (id: string, ams: number, tray: number, query: { spool_id?: string; material?: string }) => {
+    const params = new URLSearchParams()
+    if (query.spool_id) params.set('spool_id', query.spool_id)
+    if (query.material) params.set('material', query.material)
+    const qs = params.toString()
+    return request<SlotPresetChoices>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset-choices${qs ? `?${qs}` : ''}`)
+  },
   setSlotPreset: (id: string, ams: number, tray: number, body: SlotPresetBody) =>
     request<SavedSlotPreset>(`/printers/${seg(id)}/trays/${ams}/${tray}/preset`, {
       method: 'PUT',

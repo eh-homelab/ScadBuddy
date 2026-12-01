@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from typing import Literal
+from uuid import UUID
+
 import pytest
 
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
-from scadbuddy.bambuddy.models import AmsTray, AmsUnit, PresetRef, PrinterStatus
+from scadbuddy.bambuddy.models import AmsTray, AmsUnit, NozzleInfo, PresetRef, PrinterStatus
 from scadbuddy.core.problems import ApiError
+from scadbuddy.filament import models as m
 from scadbuddy.printers import ams_slots as s
 from scadbuddy.printers.lan_command_models import (
     LanCommandOutcome,
@@ -14,8 +18,10 @@ from scadbuddy.printers.lan_command_models import (
     LanCommandRun,
 )
 from scadbuddy.printers.lan_commands import SlotParams, UnsupportedUnitError
+from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.native import command_view
 from scadbuddy.workflows.print_models import LAN_REPLY_WAIT_AMS
+from tests.support.sb_rows import NOW, sb_spool
 
 BASIC = "Bambu PLA Basic @BBL H2C"
 OWN = "sb-12"
@@ -254,3 +260,334 @@ def test_a_slot_run_answers_its_routes_model() -> None:
     assert command_view(run, unsure) == configured.model_copy(
         update={"message": "sent; the printer did not acknowledge it in time"}
     )
+
+
+PRINTER = UUID("00000000-0000-4000-8000-000000000001")
+
+
+def make_row(**fields: object) -> PrinterRow:
+    base: dict[str, object] = {
+        "id": str(PRINTER),
+        "serial": "SN1",
+        "name": "Printer",
+        "created_at": NOW,
+        "updated_at": NOW,
+    }
+    return PrinterRow.model_validate(base | fields)
+
+
+def status_04() -> PrinterStatus:
+    return status(nozzles=[NozzleInfo(nozzle_type="HS01", nozzle_diameter="0.4")])
+
+
+def make_tray() -> AmsTray:
+    return AmsTray(id=0, tray_type="PLA", state=11)
+
+
+def pla_spool() -> m.Spool:
+    spool = sb_spool(1, rgba="#112233FF")
+    return spool.model_copy(
+        update={
+            "effective": spool.effective.model_copy(
+                update={"nozzle_temp_min": 190, "nozzle_temp_max": 220}
+            )
+        }
+    )
+
+
+def h2c_04_basic() -> m.EffectivePreset:
+    return m.EffectivePreset(
+        printer_model="H2C",
+        nozzle_diameter="0.4",
+        slicer_filament=BASIC,
+        slicer_filament_name="Basic",
+        overridden=True,
+    )
+
+
+def test_preset_model_reads_the_row() -> None:
+    assert s.preset_model(make_row(model="Bambu Lab H2C")) == "H2C"
+    assert s.preset_model(make_row(model="O1C")) == "H2C"
+    assert s.preset_model(make_row(model=None)) is None
+
+
+def test_a_spool_preset_of_the_rows_model_is_taken() -> None:
+    _, sent = s.configure_values(
+        s.SlotConfigureBody(),
+        status_04(),
+        make_tray(),
+        0,
+        0,
+        printer=PRINTER,
+        printer_model="H2C",
+        spool=pla_spool(),
+        presets=[h2c_04_basic()],
+        catalogue=catalogue(),
+    )
+    assert sent.preset_id == "GFA00"
+
+
+def test_a_spool_preset_of_another_model_is_not_taken() -> None:
+    # The spool has a preset for "H2C" 0.4 only; the printer is a "P1S".
+    _, sent = s.configure_values(
+        s.SlotConfigureBody(),
+        status_04(),
+        make_tray(),
+        0,
+        0,
+        printer=PRINTER,
+        printer_model="P1S",
+        spool=pla_spool(),
+        presets=[h2c_04_basic()],
+        catalogue=catalogue(),
+    )
+    assert sent.preset_id == "GFL99"  # the material's generic, not GFA00
+
+
+def test_no_model_takes_no_spool_preset() -> None:
+    _, sent = s.configure_values(
+        s.SlotConfigureBody(),
+        status_04(),
+        make_tray(),
+        0,
+        0,
+        printer=PRINTER,
+        printer_model=None,
+        spool=pla_spool(),
+        presets=[h2c_04_basic()],
+        catalogue=catalogue(),
+    )
+    assert sent.preset_id == "GFL99"
+
+
+def two_nozzle_status(*, right: str, left: str) -> PrinterStatus:
+    return status(
+        nozzles=[
+            NozzleInfo(nozzle_type="HS01", nozzle_diameter=right),
+            NozzleInfo(nozzle_type="HH01", nozzle_diameter=left),
+        ]
+    )
+
+
+def one_nozzle_status(diameter: str) -> PrinterStatus:
+    # A second, empty entry, as Bambuddy reports for a printer with one nozzle.
+    return status(nozzles=[NozzleInfo(nozzle_type="HS01", nozzle_diameter=diameter), NozzleInfo()])
+
+
+def test_a_two_nozzle_printer_has_both_nozzles() -> None:
+    views = s.nozzle_views(two_nozzle_status(right="0.4", left="0.6"))
+    assert [(v.extruder, v.diameter) for v in views] == [(0, "0.4"), (1, "0.6")]
+    assert [v.nozzle_type for v in views] == ["HS01", "HH01"]
+
+
+def test_a_one_nozzle_printer_has_one_nozzle_and_extruder_0() -> None:
+    state = one_nozzle_status("0.4")
+    assert [(v.extruder, v.diameter) for v in s.nozzle_views(state)] == [(0, "0.4")]
+    assert s.slot_extruder(state, 0, 2) == 0 and s.nozzle_of(state, 0, 2) == "0.4"
+
+
+def test_a_blank_nozzle_is_none() -> None:
+    views = s.nozzle_views(status(nozzles=[NozzleInfo()]))
+    assert [(v.extruder, v.diameter, v.nozzle_type) for v in views] == [(0, None, None)]
+
+
+def test_a_slot_mismatch_needs_a_spool_preset() -> None:
+    assert s.slot_mismatch("GFA00", "GFG00") is True
+    assert s.slot_mismatch("GFA00", "GFA00") is False
+    assert s.slot_mismatch("GFA00", None) is False
+    assert s.slot_mismatch(None, "GFA00") is True
+
+
+def test_a_spool_preset_id_needs_model_nozzle_preset_and_catalogue() -> None:
+    cat = catalogue()
+    presets = [h2c_04_basic()]
+    assert s.spool_preset_id(presets, "H2C", "0.4", cat) == "GFA00"
+    assert s.spool_preset_id(presets, "P1S", "0.4", cat) is None
+    assert s.spool_preset_id(presets, "H2C", "0.6", cat) is None
+    assert s.spool_preset_id(presets, None, "0.4", cat) is None
+    assert s.spool_preset_id(presets, "H2C", None, cat) is None
+    assert s.spool_preset_id(presets, "H2C", "0.4", None) is None
+
+
+def _row(
+    ref_id: str,
+    name: str,
+    kind: str,
+    printers: list[str],
+    *,
+    filament_id: str | None = "GFA00",
+    source: Literal["standard", "local"] = "standard",
+) -> PresetChoice:
+    return PresetChoice(
+        ref=PresetRef(source=source, id=ref_id),
+        name=name,
+        filament_type=kind,
+        compatible_printers=printers,
+        filament_id=filament_id,
+    )
+
+
+CHOICES = Catalogue(
+    printer=[],
+    process=[],
+    filament=[
+        _row(
+            "Bambu PLA Basic @BBL H2C",
+            "Bambu PLA Basic @BBL H2C",
+            "PLA",
+            ["Bambu Lab H2C 0.4 nozzle"],
+        ),
+        _row(
+            "Bambu PLA Basic @BBL H2C 0.6 nozzle",
+            "Bambu PLA Basic @BBL H2C 0.6 nozzle",
+            "PLA",
+            ["Bambu Lab H2C 0.6 nozzle"],
+        ),
+        _row(
+            "Bambu PLA Basic @BBL P1S",
+            "Bambu PLA Basic @BBL P1S",
+            "PLA",
+            ["Bambu Lab P1S 0.4 nozzle"],
+        ),
+        _row(
+            "Bambu PETG Basic @BBL H2C",
+            "Bambu PETG Basic @BBL H2C",
+            "PETG",
+            ["Bambu Lab H2C 0.4 nozzle"],
+            filament_id="GFG00",
+        ),
+        _row("sb-12", "My PLA", "PLA", [], filament_id="GFL99", source="local"),
+        _row("No id", "No id", "PLA", [], filament_id=None),
+    ],
+    native_setting_ids={
+        "printer": {},
+        "process": {},
+        "filament": {"GFSA00_02": "Bambu PLA Basic @BBL H2C"},
+    },
+)
+
+
+def _preset(ref: str) -> m.EffectivePreset:
+    return m.EffectivePreset(
+        printer_model="H2C",
+        nozzle_diameter="0.4",
+        slicer_filament=ref,
+        slicer_filament_name=None,
+        overridden=True,
+    )
+
+
+def test_choices_fit_the_printers_model() -> None:
+    _, rows = s.preset_choices(
+        CHOICES, model="P1S", nozzle="0.4", material=None, spool_preset=None, material_temps={}
+    )
+    assert [r.name for r in rows] == ["My PLA", "Bambu PLA Basic @BBL P1S"]
+
+
+def test_choices_fit_the_slots_nozzle() -> None:
+    _, rows = s.preset_choices(
+        CHOICES, model="H2C", nozzle="0.6", material=None, spool_preset=None, material_temps={}
+    )
+    names = [r.name for r in rows]
+    assert "Bambu PLA Basic @BBL H2C 0.6 nozzle" in names
+    assert "Bambu PLA Basic @BBL H2C" not in names
+
+
+def test_choices_take_the_material_and_drop_rows_with_no_filament_id() -> None:
+    _, rows = s.preset_choices(
+        CHOICES, model="H2C", nozzle="0.4", material="petg", spool_preset=None, material_temps={}
+    )
+    assert [r.material for r in rows] == ["PETG"]
+    _, all_rows = s.preset_choices(
+        CHOICES, model="H2C", nozzle="0.4", material=None, spool_preset=None, material_temps={}
+    )
+    assert "No id" not in [r.name for r in all_rows]
+
+
+@pytest.mark.parametrize("ref", ["Bambu PLA Basic @BBL H2C", "GFSA00_02"])
+def test_the_spools_preset_is_suggested_first(ref: str) -> None:
+    suggested, rows = s.preset_choices(
+        CHOICES,
+        model="H2C",
+        nozzle="0.4",
+        material="PETG",
+        spool_preset=_preset(ref),
+        material_temps={},
+    )
+    assert suggested is not None and suggested.suggested and rows[0] == suggested
+    assert [r.name for r in rows].count("Bambu PLA Basic @BBL H2C") == 1
+
+
+def test_a_spool_with_no_preset_for_the_key_has_no_suggestion() -> None:
+    suggested, rows = s.preset_choices(
+        CHOICES, model="P1S", nozzle="0.4", material=None, spool_preset=None, material_temps={}
+    )
+    assert suggested is None and not any(r.suggested for r in rows)
+
+
+def test_no_model_or_no_nozzle_has_no_choices() -> None:
+    assert s.preset_choices(
+        CHOICES, model=None, nozzle="0.4", material=None, spool_preset=None, material_temps={}
+    ) == (None, [])
+    assert s.preset_choices(
+        CHOICES, model="H2C", nozzle=None, material=None, spool_preset=None, material_temps={}
+    ) == (None, [])
+
+
+def test_a_row_with_no_temperatures_takes_the_materials() -> None:
+    _, rows = s.preset_choices(
+        CHOICES,
+        model="H2C",
+        nozzle="0.4",
+        material=None,
+        spool_preset=None,
+        material_temps={"PLA": (190, 230)},
+    )
+    own = next(r for r in rows if r.source == "scadbuddy")
+    assert (own.nozzle_temp_min, own.nozzle_temp_max) == (190, 230)
+
+
+def test_a_spool_preset_the_tray_id_resolves_is_suggested_with_that_id() -> None:
+    for ref in ("Bambu PLA Basic @BBL H2C", "sb-12"):
+        preset = _preset(ref)
+        tray_id = s.spool_preset_id([preset], "H2C", "0.4", CHOICES)
+        suggested, _ = s.preset_choices(
+            CHOICES,
+            model="H2C",
+            nozzle="0.4",
+            material=None,
+            spool_preset=preset,
+            material_temps={},
+        )
+        assert tray_id is not None
+        assert suggested is not None and suggested.preset_id == tray_id
+
+
+def test_the_suggestion_is_offered_though_it_does_not_fit_the_printer() -> None:
+    suggested, rows = s.preset_choices(
+        CHOICES,
+        model="H2C",
+        nozzle="0.4",
+        material=None,
+        spool_preset=_preset("Bambu PLA Basic @BBL P1S"),
+        material_temps={},
+    )
+    assert suggested is not None and rows[0] == suggested
+
+
+def test_a_bare_filament_id_has_no_row_to_suggest() -> None:
+    suggested, _ = s.preset_choices(
+        CHOICES,
+        model="H2C",
+        nozzle="0.4",
+        material=None,
+        spool_preset=_preset("GFA00"),
+        material_temps={},
+    )
+    assert suggested is None
+    assert s.spool_preset_id([_preset("GFA00")], "H2C", "0.4", CHOICES) == "GFA00"
+
+
+def test_a_tagged_slot_never_mismatches() -> None:
+    assert s.slot_mismatch("GFA00", "GFG00", rfid=True) is False
+    assert s.slot_mismatch(None, "GFA00", rfid=True) is False

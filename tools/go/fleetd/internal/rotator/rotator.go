@@ -1246,6 +1246,12 @@ func (r *Rotator) record(d *dir, from *string, to, why string, told []string) {
 		if err == nil && len(told) > 0 && id != "" {
 			r.startCheck(d, id, told)
 		}
+		if reasonOf(err) == "rotated-at-in-future" {
+			// fleetd has no clock but its own, so it does not send another time. The refusal is final.
+			slog.Warn("fleetd: core refused a rotation because its rotated_at is in the future; this machine's "+
+				"clock is probably ahead of core's. The rotation is not recorded and its sessions are not told "+
+				"to continue. Set the machine's clock (NTP).", "config_dir", d.path, "rotated_at", body.RotatedAt)
+		}
 		return err
 	})
 }

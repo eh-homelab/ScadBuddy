@@ -43,7 +43,8 @@ export const FLEET_POLL_MS = 30_000
  * login rotations with their checks, read from the fleet's own HTTP API (`api/fleet.ts`),
  * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
  * tab is shown. It sends the continue (all live sessions, one machine's or one
- * session), which `ContinueDialog` confirms first. Every text from the fleet is rendered as text.
+ * session), which `ContinueDialog` confirms first. A continue shows only where a session is
+ * live, because the fleet tells no session that is not live. Every text from the fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -72,7 +73,8 @@ export function FleetPage() {
               {fleet.refreshing ? <Spinner /> : <RefreshCwIcon aria-hidden="true" />}
               Refresh
             </Button>
-            {fleet.sessions && (
+            {/* The loaded page only: live sessions are the most recently seen, so they come first. */}
+            {fleet.sessions?.sessions.some(isLive) && (
               <Button
                 type="button"
                 variant="outline"
@@ -159,6 +161,7 @@ function SessionsArea({
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
 }) {
+  // From the loaded page only, so a machine's live count leaves out sessions past `limit`.
   const machines = machinesOf(page.sessions)
   // A machine that left the list (its sessions ended) no longer filters.
   const chosen = machines.some((machine) => machine.id === machineId) ? machineId : null
@@ -186,12 +189,14 @@ function SessionsArea({
                 <MachineButton pressed={chosen === machine.id} onClick={() => pick(chosen === machine.id ? null : machine.id)}>
                   <MachineFacts machine={machine} />
                 </MachineButton>
-                <ContinueButton
-                  name={`Continue the sessions on ${machine.hostname}`}
-                  onClick={() =>
-                    onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
-                  }
-                />
+                {machine.live > 0 && (
+                  <ContinueButton
+                    name={`Continue the sessions on ${machine.hostname}`}
+                    onClick={() =>
+                      onContinue({ target: { machine_id: machine.id }, name: `Continue the sessions on ${machine.hostname}`, subject: `The sessions on ${machine.hostname}`, kind: 'machine' })
+                    }
+                  />
+                )}
               </div>
             ))}
           </div>
@@ -297,7 +302,7 @@ function SessionRow({ session, onContinue }: { session: FleetSession; onContinue
           <span className="text-muted-foreground" title={formatFullTime(Date.parse(session.last_seen))}>
             , seen {timeAgo(session.last_seen)}
           </span>
-          <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />
+          {live && <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />}
         </span>
       </div>
       <div className="flex flex-col gap-3">

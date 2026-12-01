@@ -333,7 +333,7 @@ export function InvoicePage() {
     try {
       const saved = await patchInvoice(page, patch)
       if (here.current !== page) return
-      // A lines save sent before this one is in this answer, but its own answer is older and placed none.
+      // A lines save sent before this one may reach the server after it, so this answer can lack those lines; that save then marks the page stale and it is read again once every save is over.
       if (seq === sent.current) {
         setInvoice(saved)
       }

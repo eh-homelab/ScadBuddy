@@ -386,6 +386,9 @@ export const resetSyncLinks = (confirmInstance: string, expectKept: boolean) =>
 export const unbindTag = (tagId: string, reason: 'unbound' | 'cleared' = 'unbound') =>
   request<TagBinding>(`${BASE}/tags/${seg(tagId)}/binding${reason === 'unbound' ? '' : `?reason=${reason}`}`, { method: 'DELETE' })
 
+/** The spool's effective presets: its own rows (`overridden`) and its type's for the keys it has none for. */
+export const getSpoolPresets = (id: string) => request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`)
+
 /** Replaces the spool's own presets; the answer is its effective set. */
 export const setSpoolPresets = (id: string, rows: PresetInput[]) =>
   request<EffectivePreset[]>(`${BASE}/spools/${seg(id)}/presets`, json('PUT', rows))

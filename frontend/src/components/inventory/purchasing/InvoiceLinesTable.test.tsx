@@ -8,6 +8,7 @@ import type { InvoiceLine } from '../../../api/purchasing'
 import { formatCost } from '../../../lib/decimal'
 import { spoolId } from '../../../mocks/features/filament/seed'
 import { INVENTORY } from '../../../mocks/features/inventorySeed'
+import type { Offer } from '../../../pages/inventory/api'
 import { InvoiceLinesTable } from './InvoiceLinesTable'
 import { blankLine, type LineDraft, type LineItem } from './invoiceLines'
 
@@ -22,15 +23,16 @@ const JADE: LineItem = { id: 'type-jade', name: 'Bambu Lab PLA Basic Jade White'
 const ITEMS = [HOOK, NOZZLE, JADE]
 
 /** The editable table with its rows held as the page holds them. */
-function Editing({ first, spools = [] }: { first: LineDraft; spools?: Spool[] }) {
+function Editing({ first, spools = [], offers = [], seen }: { first: LineDraft; spools?: Spool[]; offers?: Offer[]; seen?: (rows: LineDraft[]) => void }) {
   const [rows, setRows] = useState([first])
+  seen?.(rows)
   return (
     <InvoiceLinesTable
       editable
       rows={rows}
       computed={new Map()}
       errors={{}}
-      offers={[]}
+      offers={offers}
       items={ITEMS}
       kinds={[]}
       candidates={new Map()}
@@ -42,12 +44,14 @@ function Editing({ first, spools = [] }: { first: LineDraft; spools?: Spool[] })
   )
 }
 
-const edit = (first: LineDraft, spools?: Spool[]) =>
+const edit = (first: LineDraft, spools?: Spool[], offers?: Offer[], seen?: (rows: LineDraft[]) => void) =>
   render(
     <MemoryRouter>
-      <Editing first={first} spools={spools} />
+      <Editing first={first} spools={spools} offers={offers} seen={seen} />
     </MemoryRouter>,
   )
+
+const offer = (id: string, itemId: string, sku: string) => ({ id, item_id: itemId, sku, archived_at: null, supplier_id: 'sup-1', pack_size: '1', pack_uom: 'each' }) as unknown as Offer
 
 describe('the invoice lines table, for every item (#9006 K3)', () => {
   it('a hardware line picks its item and shows billed 100 for 2 packs of 50', async () => {
@@ -62,6 +66,26 @@ describe('the invoice lines table, for every item (#9006 K3)', () => {
     await user.type(screen.getByLabelText('Pack size, line 1'), '50')
     const row = screen.getByRole('row', { name: /Keychain hooks/ })
     expect(row).toHaveTextContent('Billed 100 each')
+  })
+
+  it("leaving the SKU takes an offer of the line's own item only, and none on a line that proposes an item", async () => {
+    const user = userEvent.setup()
+    let rows: LineDraft[] = []
+    const offers = [offer('offer-nozzle', NOZZLE.id, 'HS-04'), offer('offer-hook', HOOK.id, 'HOOK-50')]
+    const view = edit({ ...blankLine(), description: 'Hooks', unitPrice: '5.99', itemId: HOOK.id }, [], offers, (next) => (rows = next))
+    await user.type(screen.getByLabelText('SKU, line 1'), 'HS-04')
+    await user.tab()
+    expect(rows[0]).toMatchObject({ itemId: HOOK.id, offerId: '' })
+    await user.clear(screen.getByLabelText('SKU, line 1'))
+    await user.type(screen.getByLabelText('SKU, line 1'), 'HOOK-50')
+    await user.tab()
+    expect(rows[0]).toMatchObject({ itemId: HOOK.id, offerId: 'offer-hook' })
+    view.unmount()
+
+    edit({ ...blankLine(), description: 'New nozzle', unitPrice: '9', proposedItem: { kind: 'nozzle', name: 'New nozzle', manufacturer: '' } } as LineDraft, [], offers, (next) => (rows = next))
+    await user.type(screen.getByLabelText('SKU, line 1'), 'HS-04')
+    await user.tab()
+    expect(rows[0]).toMatchObject({ itemId: '', offerId: '' })
   })
 
   it('units received 11 for 10 billed shows 1 free', () => {
