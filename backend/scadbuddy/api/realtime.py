@@ -201,6 +201,8 @@ COLLECTION_TOPICS = frozenset(
         "flows",
         "activity",
         "printers",
+        # Every print run (#9258): "Needs you" reads the spools and trays a run waits for.
+        "print-runs",
         # Orders (#4249, spec 2026-10-18 §4): the list re-reads on any order's change.
         "orders",
         # Tasks (#7364): the list of every task a flow asks.
@@ -266,7 +268,9 @@ def topics_of(event: AnyEvent) -> list[str]:
             return [f"model:{event.slug}"]
         case OutputEvent():
             return ["outputs", f"model:{event.slug}"]
-        case PrintEvent() | PrintRunEvent() | PrintOutcome():
+        case PrintRunEvent():
+            return [f"print:{event.output_id}", "print-runs"]
+        case PrintEvent() | PrintOutcome():
             return [f"print:{event.output_id}"]
         case FlowRunEvent():
             return ["workflow-runs", f"workflow-run:{event.run_id}"]

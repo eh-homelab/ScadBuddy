@@ -1,14 +1,14 @@
 import { createContext, useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../api/client'
 import type { FlowGrantRequests, FlowRunGrantRequest, FlowTrigger } from '../api/types'
-import { ATTENTION_POLL_MS, type AttentionNotice, type WaitingEntry } from '../agent/attention'
+import { type AttentionNotice, type WaitingEntry } from '../agent/attention'
 import type { PairingEntry } from '../agent/linkProtocol'
 import type { AwaitedTray, Spool } from '../api/filament'
 import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { noticeTitle } from '../agent/attentionNotifications'
 import { awaitedSpoolTitle, awaitedTrayTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
-import { getRealtime } from './realtime'
+import { useFollowedRead } from './followedRead'
 import { dismissToast, toast } from './toast'
 import { unknownSpoolTitle } from './unknownSpools'
 
@@ -254,13 +254,14 @@ export function useNeedsYouToasts(items: readonly NeedsYouItem[] | null, known: 
   }, [])
 }
 
-/** How long a burst of `workflow-runs` signals is merged before the grants are read again. */
-const SIGNAL_DEBOUNCE_MS = 500
+/** A run's change (`workflow-runs`) and a flow's (`flows`: its name shows on each request). */
+const GRANT_TOPICS = ['workflow-runs', 'flows']
 
 /**
- * The flow grants waiting for a decision: read at once, every `ATTENTION_POLL_MS` (the badge's
- * own poll), when the tab comes back into view, and shortly after a run moves (`workflow-runs`,
- * which a run that asks for a grant does as it starts). A failed read keeps the last answer.
+ * The flow grants waiting for a decision: read at once and shortly after a run or a flow changes
+ * (a run that asks for a grant changes as it starts; `useFollowedRead`, #9258). A trigger's
+ * standing grant publishes no event, so another tab's request or decision shows at the fallback
+ * read. A failed read keeps the last answer.
  */
 export function useGrantRequests(): { grants: FlowGrantRequests | null; refresh: () => void } {
   const [grants, setGrants] = useState<FlowGrantRequests | null>(null)
@@ -288,27 +289,11 @@ export function useGrantRequests(): { grants: FlowGrantRequests | null; refresh:
 
   useEffect(() => {
     live.current = true
-    refresh()
-    const timer = setInterval(refresh, ATTENTION_POLL_MS)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', refresh)
-    let debounce: ReturnType<typeof setTimeout> | undefined
-    const stop = getRealtime().subscribe('workflow-runs', () => {
-      clearTimeout(debounce)
-      debounce = setTimeout(refresh, SIGNAL_DEBOUNCE_MS)
-    })
     return () => {
       live.current = false
-      stop()
-      clearTimeout(debounce)
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', refresh)
     }
-  }, [refresh])
+  }, [])
+  useFollowedRead(refresh, GRANT_TOPICS)
 
   return { grants, refresh }
 }

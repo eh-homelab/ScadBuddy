@@ -307,7 +307,7 @@ export interface Attention {
   refresh: () => void
 }
 
-/** Polls what is waiting on the user while `enabled`, and again whenever the tab comes back into view. */
+/** Polls what is waiting on the user while `enabled` and the tab is shown, and again whenever the tab comes back into view. */
 export function useAttention(enabled: boolean): Attention {
   const [counts, setCounts] = useState<PendingCounts | null>(null)
   const [running, setRunning] = useState<boolean | null>(null)
@@ -350,7 +350,10 @@ export function useAttention(enabled: boolean): Attention {
       return
     }
     refresh()
-    const timer = setInterval(refresh, ATTENTION_POLL_MS)
+    // #9258: a hidden tab polls nothing; it reads again when it is shown.
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden') refresh()
+    }, ATTENTION_POLL_MS)
     const onVisible = () => {
       if (document.visibilityState === 'visible') refresh()
     }

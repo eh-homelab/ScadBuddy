@@ -198,7 +198,9 @@ func (e *Event) Topics() []string {
 		return []string{"model:" + t("slug")}
 	case "output.created", "output.deleted", "output.updated":
 		return []string{"outputs", "model:" + t("slug")}
-	case "print.progress", "print.settled", "print.run", "print.outcome":
+	case "print.run":
+		return []string{"print:" + t("output_id"), "print-runs"}
+	case "print.progress", "print.settled", "print.outcome":
 		return []string{"print:" + t("output_id")}
 	case "flow_run.changed":
 		return []string{"workflow-runs", "workflow-run:" + t("run_id")}

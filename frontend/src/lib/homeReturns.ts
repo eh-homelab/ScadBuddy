@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ATTENTION_POLL_MS } from '../agent/attention'
 import { listSpools, type Spool } from '../api/filament'
+import { PRINTER_TOPICS, PRINTER_READ_GAP_MS, useFollowedRead } from './followedRead'
 
 /**
  * #7167 — the spools that came out of a tray and whose home dry box waits for the person to say
@@ -15,8 +15,9 @@ export const spoolCode = (spool: Pick<Spool, 'number'>) => `S-${spool.number}`
 export const homeReturnTitle = (spool: Pick<Spool, 'number'>) => `${spoolCode(spool)} came out of its tray. Which spool goes into its dry box?`
 
 /**
- * The waiting spools: read at once, every `ATTENTION_POLL_MS` (as the unknown trays are), and
- * when the tab comes back into view. A failed read keeps the last answer; null until one answered.
+ * The waiting spools: read at once and when a printer's report changes, which a spool that leaves
+ * its tray changes (`useFollowedRead`, #9258). A failed read keeps the last answer; null until
+ * one answered.
  */
 export function useHomeReturns(): { spools: Spool[] | null; refresh: () => void } {
   const [spools, setSpools] = useState<Spool[] | null>(null)
@@ -46,20 +47,11 @@ export function useHomeReturns(): { spools: Spool[] | null; refresh: () => void 
 
   useEffect(() => {
     live.current = true
-    refresh()
-    const timer = setInterval(refresh, ATTENTION_POLL_MS)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') refresh()
-    }
-    document.addEventListener('visibilitychange', onVisible)
-    window.addEventListener('focus', refresh)
     return () => {
       live.current = false
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
-      window.removeEventListener('focus', refresh)
     }
-  }, [refresh])
+  }, [])
+  useFollowedRead(refresh, PRINTER_TOPICS, { minGapMs: PRINTER_READ_GAP_MS })
 
   return { spools, refresh }
 }

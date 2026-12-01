@@ -143,7 +143,14 @@ export function ActivityBell() {
     const principals = new Set(JSON.parse(followKey) as string[])
     let timer: ReturnType<typeof setTimeout> | undefined
     let first = 0
+    // #9258: a hidden tab reads nothing; a signal it hears is read once the tab is shown.
+    let stale = false
     const schedule = () => {
+      if (document.visibilityState === 'hidden') {
+        stale = true
+        return
+      }
+      stale = false
       clearTimeout(timer)
       const now = Date.now()
       if (first === 0) first = now
@@ -173,9 +180,14 @@ export function ActivityBell() {
       schedule()
     })
     activityRead.current = recordRead(refresh, (applied) => applied).record
+    const onVisible = () => {
+      if (stale && document.visibilityState !== 'hidden') schedule()
+    }
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       stop()
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [followKey, refresh])
 

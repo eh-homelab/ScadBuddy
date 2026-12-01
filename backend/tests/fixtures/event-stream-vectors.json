@@ -2501,6 +2501,10 @@
       "valid": true
     },
     {
+      "topic": "print-runs",
+      "valid": true
+    },
+    {
       "topic": "job:0123456789abcdef0123456789abcdef",
       "valid": true
     },

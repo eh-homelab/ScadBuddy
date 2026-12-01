@@ -278,7 +278,7 @@ same way, `vite.config.ts`).
 
 - Unknown spools (#7143): `api/unknownTrays.ts` (the list, resolve and dismiss calls; a 404 on the
   list is an empty list with `served: false`, as the area may be off; `UnknownSpoolButton` then says to link from the slot's page, `UnknownSpoolAreaOff`, and the Needs-you source and callouts stay quiet), `lib/unknownSpools.ts` (`useUnknownSpools`,
-  read at once, every `ATTENTION_POLL_MS` (15 s), and when the tab shows again; `useUnknownTrayList`;
+  read on the realtime topic `printers`, `lib/followedRead.ts` `useFollowedRead`; `useUnknownTrayList`;
   `useTagMadeToasts`, one toast for each new spool in `made_from_tags`; `codeFromScan`, `prefillReading`)
   and `components/filament/UnknownSpoolDialog.tsx` (pick a ranked candidate, `IdentifySpool`'s `pinned`, or
   name the spool through the rest of `IdentifySpool` with `allowArchived`, #8699: an archived spool is restored
@@ -619,7 +619,13 @@ same way, `vite.config.ts`).
   `#needs-you` (`public/push-sw.js`). Tests build the same
   context with `src/test/needsYou.tsx` `NeedsYouHarness`; a Playwright test parks agent
   requests with the `sessionStorage` key `scadbuddy.mock.pending-input`
-  (`mocks/features/pendingInput.ts`). The mocks hold two requested grants by default
+  (`mocks/features/pendingInput.ts`). The sources other than the agent's read on realtime topics,
+  not a timer (#9258, `lib/followedRead.ts` `useFollowedRead`): the awaited spools and trays on
+  `print-runs` (each `print.run`), the home returns and unknown trays on `printers` (at most once
+  per `PRINTER_READ_GAP_MS`), the grants on `workflow-runs` and `flows`; a hidden tab reads
+  nothing until it is shown, and a shown tab reads each `FALLBACK_MS`, or each
+  `UNAVAILABLE_POLL_MS` while the socket is unavailable. A test makes a source read again with
+  `mocks/realtime.ts` `emitRealtime`. The mocks hold two requested grants by default
   (`run-ask`, `trig-render`), so the tab title of the mocked app starts with `(2)`.
 - Hosted plugins (#6937, spec 2026-11-21 §6.2, §6.3): Settings → Tools & plugins → Hosted
   plugins (`pages/settings/sections/hosted-plugins.tsx`, `components/settings/HostedPlugins.tsx`,
