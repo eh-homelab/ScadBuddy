@@ -155,8 +155,8 @@ func (f *Files) refuseWhileOff(ctx context.Context) error {
 	return nil
 }
 
-// settings answers fleetd what it reads at start, and again at each rescan (#9297, rescan.go): {session_files_upload, capture_logins}, and
-// nothing else.
+// settings answers fleetd what it reads at start, and again at each rescan (#9297, rescan.go): {session_files_upload, capture_logins,
+// remote_control_after_rotation (#9413)}, and nothing else.
 func (f *Files) settings(r *http.Request, _ crud.Params) (any, error) {
 	if _, err := ownerOf(r); err != nil {
 		return nil, err
@@ -169,7 +169,12 @@ func (f *Files) settings(r *http.Request, _ crud.Params) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"session_files_upload": on, "capture_logins": capture}, nil
+	remote, err := SettingOn(r.Context(), f.Pool, RemoteControlSetting)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"session_files_upload": on, "capture_logins": capture,
+		"remote_control_after_rotation": remote}, nil
 }
 
 // Writes are caller fleet-rotator's routes, under /api/v1/internal/crud/fleet-rotator. They

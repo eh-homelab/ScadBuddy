@@ -590,6 +590,23 @@ class StoredSettings(BambuddyIds):
     #: ``PersonAnonymousAsSetting``). Never the client's: the settings route stores the
     #: principal of the person who turns ``anonymous`` on (`api/settings.py`).
     person_routes_anonymous_as: str | None = None
+    #: #9413: whether fleetd types /remote-control into a rotated config dir's tmux sessions.
+    #: Off by default. Stored only: fleetd reads it at start and at each rescan
+    #: (`tools/go/core/internal/fleet/files.go` `settings`). Only a person changes it.
+    fleet_remote_control_after_rotation: bool = False
+    #: #9413: whether a person may ask a fleet machine for a new tmux session. Off by default.
+    #: Stored only: core reads the row on every request and claim
+    #: (`tools/go/core/internal/fleet/tmux.go`, 409 `tmux-off` while off). Only a person
+    #: changes it.
+    fleet_tmux_spawn: bool = False
+    #: #9413: whether a person may send text to a fleet machine's tmux session: remote code
+    #: execution on the machine by design. Off by default; stored only, read as
+    #: `fleet_tmux_spawn`. Only a person changes it.
+    fleet_tmux_send: bool = False
+    #: #9413: whether every person may spawn and send on any fleet machine. Off by default: only
+    #: the person whose token registered a machine does (`tmux.go` `mayCommand`, 403
+    #: `tmux-not-allowed`). Only a person changes it.
+    fleet_tmux_any_person: bool = False
     #: The principals whose activity the assistant follows. ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     #: The domains `POST /models/{slug}/assets/fetch` may fetch from (#844), each with
@@ -1001,6 +1018,11 @@ class SettingsPatch(BaseModel):
     person_routes_anonymous_as: (
         Annotated[str, StringConstraints(pattern=r"^[\x21-\x7e]{0,300}$")] | None
     ) = None
+    #: #9413: the fleet's tmux switches; ``null``: the default (off). Only a person sets them.
+    fleet_remote_control_after_rotation: bool | None = None
+    fleet_tmux_spawn: bool | None = None
+    fleet_tmux_send: bool | None = None
+    fleet_tmux_any_person: bool | None = None
     activity_follow: list[Annotated[str, StringConstraints(max_length=256)]] | None = Field(
         default=None, max_length=50
     )

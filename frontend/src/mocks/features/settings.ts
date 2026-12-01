@@ -259,7 +259,11 @@ function putSettings(body: Record<string, unknown>) {
       name === 'fleet_capture_logins' ||
       name === 'fleet_forget_any_machine' ||
       name === 'fleet_rescan_any_machine' ||
-      name === 'front_door_identity'
+      name === 'front_door_identity' ||
+      name === 'fleet_remote_control_after_rotation' ||
+      name === 'fleet_tmux_spawn' ||
+      name === 'fleet_tmux_send' ||
+      name === 'fleet_tmux_any_person'
     ) {
       next[name] = value ?? false
       continue

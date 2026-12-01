@@ -1,0 +1,143 @@
+# Fleet tmux sessions: Remote Control after a rotation, spawn and send
+
+Date: 2026-12-01. Issue: #9413. Builds on
+`2026-11-26-fleet-session-registry-and-rotator-design.md` (§6.6 the rotation, §6.7 the
+continue) and the rescan request of #9297.
+
+## 1. The request
+
+The owner (2026-12-01): "We also need a way to run /rc on each session after a login
+rotation. Should be able to also spawn a new session via the tmux method so it stays and we
+can send text to it directly as a user would."
+
+## 2. Measured facts
+
+- Claude Code 2.1.333 (`readlink -f $(which claude)` is
+  `~/.local/share/claude/versions/2.1.333`; `strings` on that binary, 2026-12-01) defines
+  the slash command `{type:"local-jsx", name:"remote-control", aliases:["rc"],
+  immediate:!0}`. Its description is "Control this session from your phone or
+  claude.ai/code", or "Disconnect Remote Control" while it is connected. The CLI also takes
+  `claude remote-control` and its aliases `rc`, `remote`, `sync` and `bridge`. fleetd types
+  the full name, `/remote-control`, so no other command's typeahead can take the Enter.
+- The claude-conductor plugin's `scripts/conductor.sh` (the "tmux method") starts a session
+  with `tmux new-session -d -s <name> -c <dir>`, then types the `claude` command line into
+  the pane's shell, so the tmux session stays when `claude` exits. It submits text with
+  `tmux load-buffer -b <buffer> -` (the text on stdin), `tmux paste-buffer -b <buffer> -t
+  <target> -d` and `tmux send-keys -t <target> Enter`. It finds `claude` with `command -v
+  claude` on the target.
+- tmux 3.4 on this machine (2026-12-01): a pane's process has `TMUX=<socket>,<server
+  pid>,<session index>` and `TMUX_PANE=%<n>` in `/proc/<pid>/environ`, and `tmux
+  list-panes -a -F '#{pane_id} #{pane_pid}'` names the same pane. Text pasted from a buffer
+  and `send-keys -l -- '/remote-control'` then `send-keys Enter` reach the pane's process
+  as typed (a `cat` pane, read back with `tmux capture-pane -p`). `kill-session -t <name>`
+  ends it, and `has-session` then exits 1.
+
+## 3. The command path
+
+The rescan request (#9297) is a counter on `fleet_machines`. A counter carries no text and
+no directory, so spawn and send need a small per-machine command queue,
+`fleet_machine_commands`. It reuses the rescan's poll: fleetd already reads `GET
+…/fleet-rotator/machines/{machine_id}/rescan` every `--interval`, and that answer now also
+says `commands`, the number of commands waiting. fleetd reads the queue only when it is not
+zero, so a machine with no command sends no extra request.
+
+1. A person asks core (class `person`, signed in themselves):
+   `POST /api/v1/fleet/machines/{machine_id}/tmux-sessions {dir}` (spawn) or
+   `POST /api/v1/fleet/sessions/{session_id}/tmux-send {machine_id, text}` (send). Core
+   checks the setting, the person and the target, writes the command (`pending`) and an
+   `ai_audit` row.
+2. fleetd sees `commands > 0` in its rescan read, then `GET …/machines/{machine_id}/commands`
+   lists the waiting commands with no text.
+3. For each, fleetd claims it: `POST …/commands/{id}/claim`. Core moves it from `pending` to
+   `claimed` and answers it; a send's answer is the only place its text leaves core, and core
+   clears the text in the same statement. A claim that core refuses (another claim took it,
+   or it expired) is skipped. So each command runs at most once.
+4. fleetd runs it, then reports `POST …/commands/{id}/result {result, reason, tmux_session}`
+   (`done` or `failed`). A report that fails is sent again at the next poll, never the run.
+
+A command waits at most 5 minutes (`commandMaxAge`). An older `pending` one reads as
+`expired` and is never claimed; a `claimed` one with no result after that reads as `lost`.
+Core clears the text of every expired command at each command write and list. A machine
+holds at most 20 waiting commands (409 `too-many-commands`).
+
+## 4. Remote Control after a rotation
+
+After fleetd rotates a config dir's login (§6.6), and only while core's setting
+`fleet_remote_control_after_rotation` is on, fleetd types `/remote-control` and Enter into
+each live session of that dir that runs in tmux. It reads the setting at start and at each
+rescan, as `fleet_capture_logins`. For each session it reads `TMUX` and `TMUX_PANE` from
+`/proc/<pid>/environ`, checks with `tmux -S <socket> list-panes -a` that the pane exists and
+that its process is the session's process or one of its parents, and sends the keys. The
+result per session is `sent`, `not-in-tmux` (no keystrokes) or `failed`. fleetd stores them
+on the rotation, `PUT …/rotations/{id}/remote-control`, in the new column
+`fleet_rotations.remote_control` (beside `sessions`, the continue's check, which keeps its
+own rules). The Fleet page shows them on the rotation.
+
+The keys go out before the continue message, which needs core. A session that is busy takes
+the command at once (`immediate`), a session that waits on a dialog may not.
+
+## 5. Spawn and send
+
+- **Spawn.** The person picks a directory from the machine's known directories: each `cwd`
+  and `worktree_root` of the machine's session rows (live or ended), at most 50, the newest
+  first. Core refuses any other path (422 `unknown-dir`); there is no free path from the web.
+  Core names the tmux session `fleet-<8 hex>`. fleetd checks the directory again: absolute,
+  a directory, and under `$HOME` after it resolves every symbolic link (else `failed`
+  `outside-home`). It finds `claude` as the conductor does (`PATH`, then `~/.local/bin/claude`
+  and `~/.claude/local/claude`), runs `tmux new-session -d -s <name> -c <dir>`, with
+  `-e CLAUDE_CONFIG_DIR=<dir>` when fleetd's first `--config-dir` is not `~/.claude`, then
+  pastes the quoted path of `claude` into the pane's shell and sends Enter. The session shows
+  in the registry at fleetd's next scan, with its pane.
+- **Send.** Only a live session of that machine whose row names a pane (`tmux_pane`, which
+  fleetd now reports from the session's environment). The text is 1 to 8000 characters, with
+  no control character but newline and tab, so no escape sequence reaches the terminal.
+  fleetd finds the pane again from the session's live process (never from core's copy),
+  loads the text into a tmux buffer of its own, pastes it with `paste-buffer -p` (bracketed
+  paste, so a newline does not submit early) and sends Enter.
+
+## 6. Settings (all off by default; Settings → Administration)
+
+| Setting | On means |
+|---|---|
+| `fleet_remote_control_after_rotation` | fleetd types `/remote-control` into a rotated dir's tmux sessions |
+| `fleet_tmux_spawn` | a person may ask a machine for a new tmux session |
+| `fleet_tmux_send` | a person may send text to a machine's tmux session |
+| `fleet_tmux_any_person` | any person signed in may spawn or send on any machine, not only the person whose token registered it |
+
+A machine's owner is the person whose `fleet` token registered it, as for the rescan. A
+machine a bootstrap proof registered, or whose token row is gone, has no owner, so only
+`fleet_tmux_any_person` lets anyone spawn or send there. Only a person changes any of the four
+settings: an agent's write is 403 `person_only` (`backend/scadbuddy/api/settings.py`
+`FLEET_TMUX`). `fleetd --no-tmux` refuses every spawn and send on that machine (`failed`
+`tmux-off`) and types no `/remote-control` after a rotation, whatever core says.
+
+## 7. Trust boundary
+
+Send is remote code execution on the machine by design: the text is typed into a Claude Code
+session, which may run tools. The boundary is:
+
+- Only a person signed in themselves (class `person`) asks, never a token, the agent or
+  fleet chat, and only while the setting is on and only on a machine they own (or any, with
+  `fleet_tmux_any_person`).
+- The text travels only core → fleetd, over the machine's own authenticated
+  `…/fleet-rotator/` routes (its `fleet` token or proof), never through fleet chat. Only the
+  machine that owns the command claims it.
+- The text is stored only until the claim or the expiry. `ai_audit` (`fleet.tmux-send`)
+  keeps its length and SHA-256, never the text.
+- fleetd types only into a pane whose process is the named session's live process (or its
+  parent), found from `/proc` at the time of the send.
+- Spawn types no text of the person's: only the quoted path of `claude`, in a directory the
+  registry already knows and fleetd finds under `$HOME`.
+
+## 8. Failure modes
+
+| Case | What happens |
+|---|---|
+| Session not in tmux | rc result `not-in-tmux`; send refused by core (422 `not-in-tmux`), or `failed` `not-in-tmux` when the pane went away |
+| Pane gone, or its process is not the session's | `failed` `pane-gone` |
+| `tmux` or `claude` not found | `failed` `no-tmux` or `no-claude` |
+| A tmux session of that name exists | `failed` `name-taken` |
+| fleetd restarts after a claim | the command reads as `lost`; it is never run again |
+| No fleetd poll in 5 minutes | the command reads as `expired`; its text is cleared |
+| Remote Control was still connected after the rotation | `/remote-control` opens its disconnect choice in that session; a person answers it with Send |
+| Setting turned off while a command waits | core refuses the claim (409 `tmux-off`), the command fails |
