@@ -272,7 +272,7 @@ AMS-wide `tray_now` and `tray_tar`, the fans and the lights
 (`frontend/src/components/printers/PrinterSensors.tsx`). A packed temperature is
 `target << 16 | current` (`status.py` `split_temp`, measured on a recorded printing H2C report).
 A report that changes only the bed or chamber heater, the fans, the lights, the air duct, the
-track switch, or a nozzle's temperature, `spre`, `star` or `stat` is not written
+track switch, `hw_switch_state`, or a nozzle's temperature, `spre`, `star` or `stat` is not written
 (`backend/scadbuddy/printers/reports.py` `read_view`), so those readings are at most
 `REFRESH_EVERY` old. The AMS units' readings, `tray_now`, `tray_tar` and each nozzle's `snow`
 are written as they change.
