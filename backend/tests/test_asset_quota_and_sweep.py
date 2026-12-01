@@ -461,7 +461,7 @@ async def test_sweep_assets_removes_nothing_when_the_history_cannot_be_read(
         assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a)),
     )
     monkeypatch.setattr(main, "_asset_records", lambda state: [])
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="git log failed"):
         await main.sweep_assets(state)  # type: ignore[arg-type]
     assert swept == []
     assert exists(store, meta)
