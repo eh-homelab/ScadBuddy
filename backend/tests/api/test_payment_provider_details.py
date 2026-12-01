@@ -14,6 +14,7 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 
+from scadbuddy.api import payment_webhooks
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.core.settings import Settings
 from scadbuddy.library.settings_store import S3Settings
@@ -272,9 +273,9 @@ def test_a_capture_answer_reaches_the_provider_payment_of_a_request_paid_by_hand
 def test_a_deeply_nested_payload_is_never_shown_unmasked(
     s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#9223: a body nested past what the parser takes (its `RecursionError`) is not shown,
-    and a subtree past `JSON_DEPTH_MAX` is replaced while the keys above it stay masked. A
-    secret in either body never reaches the answer. The payloads route still answers 200."""
+    """#9223: a subtree past `JSON_DEPTH_MAX` is replaced while the keys above it stay
+    masked, in a capture answer and in a delivery. A secret in either body never reaches
+    the answer. The payloads route still answers 200."""
     deep = b'{"client_secret": "cs-deep", "nested": ' + b"[" * 5000 + b"]" * 5000 + b"}"
     monkeypatch.setattr(FAKE, "capture_answer", answered(PAYER).model_copy(update={"body": deep}))
     monkeypatch.setattr(FAKE, "captured", [])
@@ -294,9 +295,8 @@ def test_a_deeply_nested_payload_is_never_shown_unmasked(
         ("webhook", "recorded"),
     ]
     capture, webhook = rows[1], rows[2]
-    assert capture["body"] is None
     assert capture["body_text"] is None
-    assert capture["unavailable"] == "too_deep"
+    assert capture["body"]["client_secret"] == MASK
     assert "cs-deep" not in payloads.text
     assert "k-hook" not in payloads.text
     assert webhook["body_text"] is None
@@ -308,3 +308,15 @@ def test_a_deeply_nested_payload_is_never_shown_unmasked(
     for _ in range(JSON_DEPTH_MAX - 1):
         [shown] = shown
     assert shown == TOO_DEEP
+
+
+def test_a_body_too_deep_to_parse_is_not_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#9223: where the parser gives up (its `RecursionError`), the body is JSON that cannot
+    be masked, so neither it nor its text is shown."""
+
+    def too_deep(_: bytes) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("scadbuddy.api.payment_webhooks.json.loads", too_deep)
+    shown = payment_webhooks._shown([("Authorization", "Bearer t")], b'{"password": "p1"}')
+    assert shown == {"headers": [("Authorization", MASK)], "unavailable": "too_deep"}
