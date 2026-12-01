@@ -2,6 +2,7 @@ package upload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,26 @@ type fakeCore struct {
 	deny    error           // the answer to every begin, when set
 	begins  int
 	begun   []string // the path of each begin, in order
+	// clock, when set, is moved by slow at each begin and commit: core's answer time.
+	clock *time.Time
+	slow  time.Duration
+	// failStatus is the status of the fails answers (503 when 0); retryAfter is their
+	// Retry-After.
+	failStatus int
+	retryAfter time.Duration
+	// beginFails are fails answers to the next begins.
+	beginFails int
+	commits    []time.Time // each commit's time on clock
+}
+
+func (f *fakeCore) answer() {
+	if f.clock != nil {
+		*f.clock = f.clock.Add(f.slow)
+	}
+}
+
+func (f *fakeCore) failure() error {
+	return &registry.ProblemError{Status: cmp.Or(f.failStatus, 503), RetryAfter: f.retryAfter}
 }
 
 func newCore() *fakeCore {
@@ -71,6 +92,11 @@ func kindOf(path string) string {
 func (f *fakeCore) BeginUpload(_ context.Context, _, _ string, b registry.Begin) (registry.Began, error) {
 	f.begins++
 	f.begun = append(f.begun, b.Path)
+	f.answer()
+	if f.beginFails > 0 {
+		f.beginFails--
+		return registry.Began{}, f.failure()
+	}
 	if f.off {
 		return registry.Began{}, &registry.ProblemError{Status: 409, Reason: "uploads-off"}
 	}
@@ -113,9 +139,13 @@ func (f *fakeCore) PutBytes(_ context.Context, up registry.Upload, body []byte) 
 }
 
 func (f *fakeCore) CommitUpload(_ context.Context, _, _ string, c registry.Commit) (registry.FileState, error) {
+	f.answer()
+	if f.clock != nil {
+		f.commits = append(f.commits, *f.clock)
+	}
 	if f.fails > 0 {
 		f.fails--
-		return registry.FileState{}, &registry.ProblemError{Status: 503}
+		return registry.FileState{}, f.failure()
 	}
 	if f.busy > 0 {
 		f.busy--
@@ -486,7 +516,7 @@ func TestUploadsOnAfterARequestTimeoutThenTrue(t *testing.T) {
 func TestRetryTriesATimedOutCallAgain(t *testing.T) {
 	u := newUploader(newCore())
 	var calls int
-	err := u.retry(context.Background(), func() error {
+	err := u.retry(context.Background(), true, func() error {
 		if calls++; calls == 1 {
 			return fmt.Errorf("PUT: %w", context.DeadlineExceeded)
 		}
@@ -498,7 +528,7 @@ func TestRetryTriesATimedOutCallAgain(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	calls = 0
-	_ = u.retry(ctx, func() error { calls++; return fmt.Errorf("PUT: %w", context.DeadlineExceeded) })
+	_ = u.retry(ctx, true, func() error { calls++; return fmt.Errorf("PUT: %w", context.DeadlineExceeded) })
 	if calls != 1 {
 		t.Fatalf("calls %d after fleetd's context ended, want 1", calls)
 	}

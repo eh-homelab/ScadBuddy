@@ -64,6 +64,8 @@ type config struct {
 	Refresh    time.Duration
 	// BackfillRate caps the ended sessions' uploads, in bytes a second; 0 is no cap.
 	BackfillRate int64
+	// BackfillCommits caps the ended sessions' commits, a minute; 0 is no cap.
+	BackfillCommits int
 	// TmpRoot is /tmp/claude-<uid>, the sessions' scratchpads and task outputs.
 	TmpRoot string
 	// NoUpload forces the uploads off, whatever core's setting says.
@@ -72,7 +74,8 @@ type config struct {
 	// UpdateInterval and NoUpdate drive auto-update (#8588).
 	UpdateInterval time.Duration
 	NoUpdate       bool
-	// StateDir and NoRotate drive the login rotator (#7989).
+	// StateDir and NoRotate drive the login rotator (#7989); StateDir also holds the uploaded
+	// files' stats (upload.Options.DoneFile).
 	StateDir string
 	NoRotate bool
 }
@@ -114,7 +117,7 @@ func defaultAPI() string {
 
 const usage = `fleetd keeps ScadBuddy's fleet session registry up to date for this machine.
 
-  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+  fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
   fleetd scan [--config-dir <dir>]...
   fleetd version
 
@@ -124,7 +127,8 @@ run sends the machine and its live sessions every --interval and on each change 
 ended session found under <config dir>/projects once. Uploads are off by default: only when core's setting fleet_session_files_upload is on at start, and
 --no-upload is not given, it uploads every session's transcripts and files (uploads,
 pastes, scratchpad and task outputs, never file-history) to ScadBuddy's blob store, where
-they are kept in plain text: the live sessions' first, then the rest at --backfill-rate.
+they are kept in plain text: the live sessions' first, then the rest at --backfill-rate
+and --backfill-commits, giving way to core when it answers slowly or is overloaded.
 run also replaces itself with the newest signed fleetd release, checked every
 --update-interval, and restarts in place, unless --no-update is given or this is a dev build.
 run also reads each live session's transcript for credential events and sends them to
@@ -142,13 +146,14 @@ func newFlagSet(cmd string, cfg *config, dirs *stringList) *flag.FlagSet {
 		set.DurationVar(&cfg.Interval, "interval", defaultInterval, "how often to scan")
 		set.DurationVar(&cfg.Refresh, "refresh", defaultRefresh, "how often to send every live row again, changed or not, except a row core refused with 422, which waits until it changes")
 		set.Int64Var(&cfg.BackfillRate, "backfill-rate", upload.DefaultRate, "bytes a second for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
+		set.IntVar(&cfg.BackfillCommits, "backfill-commits", upload.DefaultCommitsPerMinute, "commits a minute for uploading ended sessions' files; 0 is no cap (live sessions are never capped)")
 		set.StringVar(&cfg.TmpRoot, "tmp-root", discover.DefaultTmpRoot(), "Claude Code's temporary dir, which holds each session's scratchpad and task outputs")
 		set.BoolVar(&cfg.NoUpload, "no-upload", false, "upload no session files, whatever core's setting fleet_session_files_upload says")
 		set.StringVar(&cfg.Telemetry.Endpoint, "otel-endpoint", "", "OTLP/HTTP collector base URL for traces, metrics and logs (default $OTEL_EXPORTER_OTLP_ENDPOINT, else "+telemetryDefaultEndpoint+")")
 		set.BoolVar(&cfg.Telemetry.Disabled, "no-telemetry", false, "send no traces, metrics or logs")
 		set.DurationVar(&cfg.UpdateInterval, "update-interval", defaultUpdateIntervalFromEnv(), "how often to look for a new signed release (default $FLEETD_UPDATE_INTERVAL, else 15m)")
 		set.BoolVar(&cfg.NoUpdate, "no-update", false, "never replace this binary with a new release")
-		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
+		set.StringVar(&cfg.StateDir, "state-dir", defaultStateDir(), "where the rotator keeps its leases and the leases to release, and the uploads the stats of the files already uploaded (default $XDG_STATE_HOME/fleetd, else ~/.local/state/fleetd)")
 		set.BoolVar(&cfg.NoRotate, "no-rotate", false, "never lease a login or write .credentials.json or .claude.json; events are still sent")
 	}
 	return set
@@ -198,6 +203,9 @@ func parse(args []string, stderr io.Writer) (config, error) {
 		}
 		if cfg.BackfillRate < 0 {
 			return cfg, errors.New("--backfill-rate must not be negative")
+		}
+		if cfg.BackfillCommits < 0 {
+			return cfg, errors.New("--backfill-commits must not be negative")
 		}
 		if _, err := registry.CheckAPI(cfg.API); err != nil {
 			return cfg, err
@@ -371,7 +379,8 @@ func run(cfg config, stderr io.Writer) int {
 	scanner := discover.NewScanner(scanOptions(cfg))
 	// A session's files wait until core took its row (rep.Sent), so the first backfill sends
 	// no begin that core answers 404 unknown-session.
-	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, Known: rep.Sent})
+	up := upload.New(client, m.ID, upload.Options{Rate: cfg.BackfillRate, CommitsPerMinute: cfg.BackfillCommits,
+		DoneFile: filepath.Join(cfg.StateDir, "uploads-done.json"), Known: rep.Sent})
 	// The rotator runs beside the scan, so a rotation that waits on Claude Code's locks never
 	// holds up the registry. It gets each scan's rows, the newest only.
 	rows := make(chan []discover.Row, 1)
