@@ -2,6 +2,8 @@ package rotator
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -249,6 +251,71 @@ func TestAnAnswerBeforeTheRetriedContinueStillPasses(t *testing.T) {
 	e.clock.add(10 * time.Second)
 	r.Step(context.Background(), e.rows())
 	equalKeys(t, e.core.keys(), []string{continueCall, rotationPut})
+	if result, _ := lastResult(t, e); result != "passed" {
+		t.Fatalf("result %s, want passed", result)
+	}
+}
+
+// A continue core refuses (409 rotation-too-old) ends the check with a final result: the named
+// session is written unreachable, never left pending.
+func TestARefusedContinueEndsTheCheckWithAFinalResult(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	e.core.queue(continueCall, answer{status: 409, reason: "rotation-too-old"})
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/new/renew", rotationPut, continueCall, rotationPut})
+	if result, verified := lastResult(t, e); result != "unreachable" || verified != nil {
+		t.Fatalf("result %s, verified_at %v", result, verified)
+	}
+	if len(r.dirs[0].checks) != 0 {
+		t.Fatal("the check still runs")
+	}
+}
+
+// appendLineAs appends a fixture's line whose sessionId is session, not the row's.
+func (e *env) appendLineAs(fixture, uuid, session string, at time.Time) {
+	e.t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(line(e.t, fixture, uuid, at)), &m); err != nil {
+		e.t.Fatal(err)
+	}
+	m["sessionId"] = session
+	out, _ := json.Marshal(m)
+	f, err := os.OpenFile(e.transcript, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(append(out, '\n')); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// A transcript whose entries carry another session's id: the check names and watches the
+// session by its registry row's id, so the told session's answer passes it.
+func TestAToldSessionIsKeyedByItsRegistryRow(t *testing.T) {
+	const other = "44444444-4444-4444-8444-444444444444"
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLineAs(usageLimitLine, limitUUID, other, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	r.Step(context.Background(), e.rows())
+	named := e.core.bodies(rotationPut)[0].body["sessions"].([]any)
+	if len(named) != 1 || named[0].(map[string]any)["session_id"] != sessionID {
+		t.Fatalf("named %v, want the row's %s", named, sessionID)
+	}
+	e.core.reset()
+	e.clock.add(30 * time.Second)
+	e.appendLineAs("testdata/assistant.jsonl", answerUUID, other, e.clock.now())
+	r.Step(context.Background(), e.rows())
 	if result, _ := lastResult(t, e); result != "passed" {
 		t.Fatalf("result %s, want passed", result)
 	}

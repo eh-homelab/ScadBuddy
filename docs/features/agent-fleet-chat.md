@@ -28,7 +28,8 @@ core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential,
 live session, one machine's live sessions or one live session "The Claude login may have
 changed. Continue the task you were doing." from `rotator`: the body names the target alone
 (`{"all": true}`, `{"machine_id"}` or `{"session_id"}`), never text, and core allows each
-target once a minute (429 `continue-too-soon` with `retry_at` otherwise). It calls core's
+target once a minute (429 `continue-too-soon` with `retry_at` otherwise; a continue that told
+no session does not count). It calls core's
 `POST …/fleet/continue` with the same credential (`tools/go/core/README.md`, area `fleet`). The
 Fleet page (`frontend/src/pages/FleetPage.tsx`, #7994) sends the fleet server's `POST /api/continue` after a confirmation. After a rotation, fleetd's continue goes through core (#7990, `tools/go/core/README.md` "Area `fleet-logins`").
 

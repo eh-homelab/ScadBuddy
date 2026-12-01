@@ -26,8 +26,38 @@ import (
 const continueSender = "rotator"
 
 // continueMaxAge is how long after a rotation its sessions may be told: the check waits 10
-// minutes for an answer (§6.7), so an hour bounds a machine that asks again and again.
+// minutes for an answer (§6.7), so an hour bounds a machine that asks again and again. It is
+// measured from rotated_at, which the machine sends, and from created_at, core's own clock.
 const continueMaxAge = time.Hour
+
+// checkGrace is how long a told session's check may still run after continueMaxAge: fleetd's
+// wait for an answer (its rotator NoAnswerAfter, §6.7), and time for its last PUT of the result.
+const checkGrace = 15 * time.Minute
+
+// CloseStale is a rotation's sessions as a reader sees them. Once the rotation was created
+// over continueMaxAge plus checkGrace before now, no continue tells a session and no check
+// still waits, so a session still pending reads as no-answer: fleetd lost its check (it
+// restarted) or never wrote the result. The stored row does not change.
+func CloseStale(raw []byte, created, now time.Time) ([]byte, error) {
+	if now.Sub(created) <= continueMaxAge+checkGrace {
+		return raw, nil
+	}
+	var sessions []toldSession
+	if err := json.Unmarshal(raw, &sessions); err != nil {
+		return nil, err
+	}
+	changed := false
+	for i := range sessions {
+		if sessions[i].Result == "pending" {
+			sessions[i].Result = "no-answer"
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	return json.Marshal(sessions)
+}
 
 // ContinueRoutes are the machine's continue route, under /api/v1/internal/crud/fleet-rotator.
 // main mounts them for the service credential and for a fleet access token.
@@ -116,13 +146,14 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 			owner, hostname string
 			credential      *string
 			rotatedAt       time.Time
+			createdAt       time.Time
 			raw             []byte
 		)
 		// Only a fleet row's name is shown, as the rotations read shows it.
-		err := tx.QueryRow(ctx, `SELECT r.machine_id, m.hostname, c.name, r.rotated_at, r.sessions
+		err := tx.QueryRow(ctx, `SELECT r.machine_id, m.hostname, c.name, r.rotated_at, r.created_at, r.sessions
 			FROM fleet_rotations r JOIN fleet_machines m ON m.id = r.machine_id
 			LEFT JOIN ai_credentials c ON c.id = r.to_credential_id AND c.scope IN ('fleet', 'both')
-			WHERE r.id = $1 FOR UPDATE OF r`, id).Scan(&owner, &hostname, &credential, &rotatedAt, &raw)
+			WHERE r.id = $1 FOR UPDATE OF r`, id).Scan(&owner, &hostname, &credential, &rotatedAt, &createdAt, &raw)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return httpx.WithReason(http.StatusNotFound, "no rotation has that id", "unknown-rotation")
 		}
@@ -132,7 +163,8 @@ func (f *Fleet) continueRotation(r *http.Request, p crud.Params) (any, error) {
 		if owner != machine {
 			return httpx.WithReason(http.StatusForbidden, "the rotation is another machine's", "rotation-of-another-machine")
 		}
-		if time.Since(rotatedAt) > continueMaxAge {
+		// created_at bounds a rotated_at that a machine sent in the future.
+		if time.Since(rotatedAt) > continueMaxAge || time.Since(createdAt) > continueMaxAge {
 			return httpx.WithReason(http.StatusConflict, "the rotation is over an hour old", "rotation-too-old")
 		}
 		var sessions []toldSession

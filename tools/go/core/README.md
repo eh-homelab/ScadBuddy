@@ -249,10 +249,11 @@ doing.") as a DM from `rotator` (`internal/fleet/continue_target.go`, with the s
 machine's continue, `tellFromRotator`), and answers `{told: [{session_id, seq}]}`. An unknown
 machine is a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`; a
 session that is not live is told nothing. Each target (`all`, a machine, a session) is continued
-at most once a minute: the last continue of each is a row of `fleet_continue_limits`, read and
-written under the send lock in the send's transaction, so every fleet server replica shares it,
-and a second request within the minute is a 429 `continue-too-soon` with `retry_at` and
-`Retry-After` that tells no one. Each continue writes the `ai_audit` row
+at most once a minute: the last continue of each that told a session is a row of
+`fleet_continue_limits`, read and written under the send lock in the send's transaction, so
+every fleet server replica shares it, and a second request within the minute is a 429
+`continue-too-soon` with `retry_at` and `Retry-After` that tells no one. A continue that told
+no session writes no row, so it holds the target for no time. Each continue writes the `ai_audit` row
 `fleet.continue-person` naming the target and the count told. The machine's fleet token gets
 none of it (the route takes no token).
 
@@ -462,7 +463,8 @@ machine leases, writes back, records and rotates only for its own machines:
   every other `claude_login` of the row's `account_uuid`, by the same later-wins rule, and
   answers their ids as `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
-  reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
+  reason, rotated_at?}` (a `rotated_at` more than `rotatedAtSkew` after core's clock is 422
+  `rotated-at-in-future`) and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
   verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
   `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
   `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
@@ -479,7 +481,8 @@ machine leases, writes back, records and rotates only for its own machines:
   [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
   not the caller's (403), the rotation is another machine's (403
   `rotation-of-another-machine`), the rotation is over an hour old (409
-  `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
+  `rotation-too-old`), measured from its `rotated_at` and from its `created_at` (core's own
+  clock), so a `rotated_at` in the future keeps no rotation open past the hour. Mounted in area `fleet-logins` for the service credential and a
   `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
   rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
   text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
@@ -500,7 +503,8 @@ machine leases, writes back, records and rotates only for its own machines:
   over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
   24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
   the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A
-  row a person disabled takes no new login: 409 `login-disabled`. A first capture is `outcome: "created"`, and so is one after a
+  row a person disabled takes no new login: 409 `login-disabled` (a person enables the row, or
+  deletes it in Settings so that the next capture makes a new one). A first capture is `outcome: "created"`, and so is one after a
   person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
   secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
@@ -524,7 +528,10 @@ It answers `{rotations, more}`, the newest first (`rotated_at`, then `id`): each
 `machine_id`, `machine: {id, hostname}`, `config_dir`, `from_credential_id`, `to_credential_id`,
 `from_credential` and `to_credential` (`{id, name, kind, last4}`, null when the id is null or
 names a credential that is gone or is not a fleet row: scope `fleet` or `both`), `reason`, `rotated_at`, `sessions` (the check), `verified_at`,
-`created_at` and `updated_at`. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
+`created_at` and `updated_at`. A session still `pending` once the rotation's `created_at` is
+more than `continueMaxAge` plus `checkGrace` ago reads as `no-answer` (`fleet.CloseStale`): no
+continue tells it then and no check still waits, so fleetd lost its check, as on a restart. The
+stored row does not change. It reads only `ai_credentials`' non-secret columns. `limit` is 1 to
 200 (default 50); `after` is the last id of the page before (404 `unknown-rotation` when no
 rotation has it); `machine_id` narrows it to one machine. Every other caller gets 403 (the
 rotator's token and credentials too), and a person's `read` or `write` token 401
