@@ -250,6 +250,7 @@ describe('purchasing tools', () => {
       { invoice_id: INVOICE, lines: [{ description: 'PLA', quantity: 1, unit_price: '20.00', update_spool_ids: [] }] },
       'lines[].update_spool_ids',
     ],
+    ['inventory_offer_upsert', 'offer_upsert', { fields: { type_id: ITEM } }, 'fields.type_id'],
   ] as const)('%s refuses the old field of %s by name', async (alias, target, args, field) => {
     const seen = record()
     await expect(tool(alias).execute(args, ctx())).rejects.toThrow(`${alias} is now \`${target}\`, which does not take \`${field}\`: see its input`)
