@@ -16,6 +16,7 @@ import type {
 } from '../../api/types'
 import { changeFlowTrigger, requestedTriggers } from './flowTriggers'
 import { onTaskAnswered, PROMPT_TASK_ID, taskQuestion } from './tasks'
+import { announceNeedsYou } from '../realtime'
 
 /**
  * #1057 — flow runs (backend `api/flows.py`): the list, one run's view, and a person's
@@ -477,12 +478,14 @@ export function setFlowRunStarting(id: string): void {
 export function clearFlowGrantRequests(): void {
   grants.delete('run-ask')
   changeFlowTrigger('trig-render', { grant: null })
+  announceNeedsYou('flow_grants')
 }
 
 /** Tests: a run's grant, as its view shows it; null for none. */
 export function setFlowRunGrant(id: string, next: FlowGrantView | null): void {
   if (next) grants.set(id, next)
   else grants.delete(id)
+  announceNeedsYou('flow_grants')
 }
 
 /** Tests: the registered flow versions. */
@@ -564,6 +567,7 @@ function decideGrant(allowed: (found: FlowGrantView) => boolean, change: (found:
       )
     }
     change(found, body)
+    announceNeedsYou('flow_grants')
     return HttpResponse.json(found)
   }
 }

@@ -2315,7 +2315,7 @@ approve:
 
 - **The badge.** The shell reads `GET /api/v1/ai/pending-input`. It reads again as soon as
   `GET /api/v1/ai/pending-input/changes` says something changed, and every 15 s
-  regardless. The change stream is fed by `NOTIFY scadbuddy_pending`, which a trigger sends
+  while the tab is shown (a hidden tab reads again when it is shown). The change stream is fed by `NOTIFY scadbuddy_pending`, which a trigger sends
   on every write to `ai_pending_input`, `ai_approvals` and `ai_questions`
   ([`agent/src/gate/changes.ts`](../../agent/src/gate/changes.ts)).
 - **The page's own notification**, while a ScadBuddy tab is open but hidden

@@ -423,7 +423,9 @@ A tray that a printer reports as loaded, with no spool in it, is an unknown spoo
   when that route is missing (G3), so the worker-side block works only once
   `SCADBUDDY_CORE_AREAS` names `unknown-trays`.
 - **The owner is asked** in four places: the "Needs you" list (a source with the agent requests,
-  the flow grants and the pairings, read every 15 s), Filament → Locations, the page of a place,
+  the flow grants and the pairings, read again on each `needs_you.changed` of the unknown trays,
+  which database triggers publish for the writes that change the list,
+  `frontend/src/lib/followedRead.ts`), Filament → Locations, the page of a place,
   and the print dialog's verdict. All four open one dialog. The assistant has two tools:
   `filament_unknown_trays` and `filament_unknown_tray_resolve`.
 - **The dialog's weight** (#8760) is "Weight on the scale (g)": the whole spool as it goes into

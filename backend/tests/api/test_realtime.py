@@ -398,7 +398,7 @@ def test_allowed_origins_env_is_split_on_commas() -> None:
         ),
         (
             PrintRunEvent(output_id="library:89", slug="library-89", run_id="r1"),
-            ["print:library:89"],
+            ["print:library:89", "print-runs"],
         ),
         (LibraryRemoved(name="BOSL2", commits=["c" * 40]), ["libraries"]),
         (SettingsChanged(section="connection"), ["settings"]),
