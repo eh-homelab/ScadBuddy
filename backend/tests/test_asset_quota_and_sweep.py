@@ -37,10 +37,11 @@ from scadbuddy.library.assets import (
     AssetStoreUnavailableError,
     asset_lock_key,
     file_assets,
+    history_asset_ids,
     referenced_asset_ids,
     sanitise_svg,
 )
-from scadbuddy.library.history import ModelHistory
+from scadbuddy.library.history import DEFAULT_BRANCH, GitError, ModelHistory
 from scadbuddy.library.outputs import OutputStore
 from scadbuddy.render.provenance import ROOT_MODEL
 from scadbuddy.render.schema import CustomizerSchema, Parameter
@@ -379,6 +380,7 @@ def test_the_sweep_keeps_the_upload_only_an_exported_revisions_default_names(
     assert exists(store, old) and exists(store, new)
 
 
+@pytest.mark.requires_git
 def test_the_sweep_keeps_the_upload_an_old_revision_in_history_names(
     outputs: OutputStore, paths: DataPaths, store: AssetStore, pg_pool: PgPool
 ) -> None:
@@ -401,6 +403,68 @@ def test_the_sweep_keeps_the_upload_an_old_revision_in_history_names(
 
     assert store.sweep(_referenced(outputs, history=history), grace=GRACE) == [swept.id]
     assert exists(store, old) and exists(store, new)
+
+
+@pytest.mark.requires_git
+def test_object_ids_in_an_empty_repository_is_empty(paths: DataPaths) -> None:
+    """A repository with no commit yet names no id: that is an answer, not a failure."""
+    history = ModelHistory(paths.models, wrapper_prefix=WRAPPER_PREFIX)
+    paths.models.mkdir(parents=True, exist_ok=True)
+    history._run("init", f"--initial-branch={DEFAULT_BRANCH}", ".")
+
+    assert history.head() is None
+    assert history.object_ids_in(":(glob)**/*.scad") == set()
+
+
+@pytest.mark.requires_git
+def test_object_ids_in_raises_when_head_cannot_be_read(paths: DataPaths) -> None:
+    """A branch ref that git cannot read is a git failure, not "no commits", so the
+    sweep keeps every upload."""
+    history = ModelHistory(paths.models, wrapper_prefix=WRAPPER_PREFIX)
+    history.ensure_repo()
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{"a" * 64}"; // file:svg\n')
+    assert history.commit("Create", model_path("demo")) is not None
+    (paths.models / ".git" / "refs" / "heads" / DEFAULT_BRANCH).write_text("not a commit\n")
+
+    assert history.head() is None
+    with pytest.raises(GitError):
+        history.object_ids_in(":(glob)**/*.scad")
+    with pytest.raises(OSError):
+        history_asset_ids(history)
+
+
+async def test_sweep_assets_removes_nothing_when_the_history_cannot_be_read(
+    outputs: OutputStore,
+    paths: DataPaths,
+    store: AssetStore,
+    pg_pool: PgPool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A git failure while the history's ids are read stops the sweep before it
+    removes an upload."""
+    from types import SimpleNamespace
+
+    from scadbuddy import main
+
+    meta = store.put(svg(1), "a.svg")
+    age(pg_pool, meta, 10 * GRACE)
+
+    def unreadable(*pathspecs: str) -> set[str]:
+        raise GitError("git log failed")
+
+    swept: list[Any] = []
+    state = SimpleNamespace(
+        paths=paths,
+        outputs=outputs,
+        history=SimpleNamespace(available=True, object_ids_in=unreadable),
+        assets=SimpleNamespace(sweep=lambda *a, **k: swept.append(a)),
+    )
+    monkeypatch.setattr(main, "_asset_records", lambda state: [])
+    with pytest.raises(OSError):
+        await main.sweep_assets(state)  # type: ignore[arg-type]
+    assert swept == []
+    assert exists(store, meta)
 
 
 def test_an_unreadable_reference_source_fails_the_collection(
