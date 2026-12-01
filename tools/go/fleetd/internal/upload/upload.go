@@ -175,6 +175,9 @@ var (
 	// errAgain is a file to try at the next pass: core does not know its session yet, or its
 	// state moved (the states are read again).
 	errAgain = errors.New("try again at the next pass")
+	// errTurnOver is an ended file's write that waits for a next pass: the pass's backfill
+	// turn ended, or core is slow or overloaded past it (see yield).
+	errTurnOver = errors.New("the backfill turn is over")
 	// ErrUploadsOff is core's 409 uploads-off: its setting fleet_session_files_upload is off.
 	// Nothing more is sent this run.
 	ErrUploadsOff = errors.New("core refuses uploads (409 uploads-off)")
@@ -281,8 +284,11 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 			return fmt.Errorf("reading core's upload states: %w", err)
 		}
 	}
-	u.prune(files)
 	files = append([]discover.File(nil), files...)
+	for i := range files {
+		files[i].SessionID = u.holder(files[i])
+	}
+	u.prune(files)
 	sort.SliceStable(files, func(i, j int) bool { return files[i].Live && !files[j].Live })
 	var first error
 	deadline := u.now().Add(u.o.BackfillTurn)
@@ -307,22 +313,18 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if at, ok := u.refused[k]; ok && !f.Live && u.now().Sub(at) < refusedWait {
 			continue
 		}
-		if !f.Live {
-			if ok, err := u.yield(ctx, deadline); err != nil {
-				return err
-			} else if !ok {
-				break // core is slow or overloaded: the rest at a next pass
-			}
-		}
 		var st stamp
 		var err error
 		if f.Transcript {
 			st, err = u.transcript(ctx, f, deadline)
 		} else {
-			st, err = u.file(ctx, f)
+			st, err = u.file(ctx, f, deadline)
 		}
 		if errors.Is(err, ErrUploadsOff) {
 			return err
+		}
+		if errors.Is(err, errTurnOver) {
+			break // the turn ended, or core is slow or overloaded: the rest at a next pass
 		}
 		switch {
 		case err == nil:
@@ -351,6 +353,17 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		}
 	}
 	return first
+}
+
+// holder is the session f goes up under: the first of f.Sessions that core holds f under, so
+// a paste core holds is not sent again under another session; else f.SessionID.
+func (u *Uploader) holder(f discover.File) string {
+	for _, id := range f.Sessions {
+		if _, ok := u.states[key(id, f.Path)]; ok {
+			return id
+		}
+	}
+	return f.SessionID
 }
 
 func (u *Uploader) load(ctx context.Context) error {
@@ -599,11 +612,6 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 	endedIdle := !f.Live && u.now().Sub(st.mtime) >= u.o.Idle
 	told := false
 	for off < st.size {
-		if !f.Live {
-			if ok, err := u.yield(ctx, deadline); err != nil || !ok {
-				return st, err // the turn is over, or core is slow: the rest at a next pass
-			}
-		}
 		n := min(u.o.ChunkMax, st.size-off)
 		buf, err := readAt(h, off, n)
 		if err != nil {
@@ -620,6 +628,9 @@ func (u *Uploader) transcript(ctx context.Context, f discover.File, deadline tim
 			cut = n // one line longer than a chunk: cut it, rather than never send it
 		case cut == 0:
 			return st, nil // a line not ended yet, sent once it is
+		}
+		if err := u.wait(ctx, f, deadline); err != nil {
+			return st, err // the rest at a next pass
 		}
 		if !told {
 			u.sent(f)
@@ -659,7 +670,7 @@ func lastNewline(b []byte) int {
 	return -1
 }
 
-func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
+func (u *Uploader) file(ctx context.Context, f discover.File, deadline time.Time) (stamp, error) {
 	h, st, ok, err := u.open(f)
 	if !ok || err != nil {
 		return st, err
@@ -677,6 +688,9 @@ func (u *Uploader) file(ctx context.Context, f discover.File) (stamp, error) {
 	if s, known := u.states[k]; known && s.FileSHA256 != nil && *s.FileSHA256 == digest {
 		u.markDone(k, st)
 		return st, nil
+	}
+	if err := u.wait(ctx, f, deadline); err != nil {
+		return st, err
 	}
 	u.sent(f)
 	next, err := u.send(ctx, f, registry.Begin{Path: f.Path, MediaType: f.MediaType,
@@ -873,6 +887,23 @@ func (u *Uploader) answered(d time.Duration, err error) {
 	if d >= slowAnswer && end.Add(slowFactor*d).After(u.calm) {
 		u.calm = end.Add(slowFactor * d)
 	}
+}
+
+// wait is yield for an ended file's next write, which is checked first: a file that needs no
+// write does not wait. It answers errTurnOver when the write waits for a next pass. A live
+// file never waits.
+func (u *Uploader) wait(ctx context.Context, f discover.File, deadline time.Time) error {
+	if f.Live {
+		return nil
+	}
+	ok, err := u.yield(ctx, deadline)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errTurnOver
+	}
+	return nil
 }
 
 // yield waits until the backfill may write again (see answered). It answers false, at once,

@@ -229,3 +229,53 @@ func TestARestartSeedsDoneFromCoresOffsets(t *testing.T) {
 		t.Fatalf("begins %v, want notes.txt only", got)
 	}
 }
+
+// A live commit uses up the backfill's commit budget too: the backfill's next commit waits
+// time.Minute / CommitsPerMinute after it (#9236).
+func TestALiveCommitHoldsTheNextBackfillCommit(t *testing.T) {
+	core := newCore()
+	u := New(core, "m", Options{ChunkMax: 16, Idle: time.Minute, BackfillTurn: time.Hour, CommitsPerMinute: 12})
+	clocked(u, core)
+	dir := t.TempDir()
+	live := file(t, dir, "live.txt", "l", true, 0)
+	ended := file(t, dir, "ended.txt", "e", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{ended, live}); err != nil {
+		t.Fatal(err)
+	}
+	if len(core.commits) != 2 {
+		t.Fatalf("%d commits", len(core.commits))
+	}
+	if gap := core.commits[1].Sub(core.commits[0]); gap < time.Minute/12 {
+		t.Fatalf("the backfill committed %v after a live commit, want %v", gap, time.Minute/12)
+	}
+}
+
+// After a slow answer, an ended file that needs no write is passed over at once; only a file
+// that is written waits for core (#9236).
+func TestTheBackfillWaitsOnlyBeforeAWrite(t *testing.T) {
+	core := newCore()
+	u := newUploader(core)
+	_, slept := clocked(u, core)
+	core.slow = 2 * time.Second
+	u.o.BackfillTurn = time.Hour
+	dir := t.TempDir()
+	a := file(t, dir, "a.txt", "a", false, time.Hour)
+	b := file(t, dir, "b.txt", "b", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	*slept = nil
+	if err := u.Pass(context.Background(), []discover.File{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*slept) != 0 {
+		t.Fatalf("the backfill waited %v before files that need no write", *slept)
+	}
+	c := file(t, dir, "c.txt", "c", false, time.Hour)
+	if err := u.Pass(context.Background(), []discover.File{a, b, c}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*slept, []time.Duration{slowFactor * core.slow}) {
+		t.Fatalf("slept %v, want one wait of %v before c", *slept, slowFactor*core.slow)
+	}
+}
