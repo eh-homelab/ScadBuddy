@@ -89,3 +89,18 @@ def test_a_preset_keeps_the_asset_id_of_an_attachment(client: TestClient) -> Non
     assert saved.json()["inputs"]["params"] == {"label": asset["id"]}
     listed = client.get(f"/api/v1/models/{MODEL_SLUG}/presets").json()
     assert [p["params"] for p in listed if p["name"] == "Heart"] == [{"label": asset["id"]}]
+
+
+def test_a_template_preset_keeps_the_asset_id_of_an_attachment(client: TestClient) -> None:
+    attachment_id = _attached(client, HEART_SVG, "heart.svg")
+    patched = client.patch(
+        f"/api/v1/models/{MODEL_SLUG}",
+        json={"presets": [{"name": "Heart", "params": {"label": attachment_id}}]},
+        headers=press(),
+    )
+    assert patched.status_code == 200, patched.text
+    asset = _upload(client, HEART_SVG)
+    listed = client.get(f"/api/v1/models/{MODEL_SLUG}/presets").json()
+    heart = [p for p in listed if p["name"] == "Heart"]
+    assert [p["params"] for p in heart] == [{"label": asset["id"]}]
+    assert [p["inputs"]["params"] for p in heart] == [{"label": asset["id"]}]

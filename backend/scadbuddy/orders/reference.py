@@ -274,17 +274,20 @@ async def resolve_reference(
         raise ReferenceError("inputs", str(error)) from None
     pipeline = await asyncio.to_thread(declares_pipeline, source.scad.parent, slug)
     schema: CustomizerSchema | None = None
-    if not pipeline:
-        schema = await cached_schema(
+    if not pipeline or (files is not None and facts is None):
+        loaded = await cached_schema(
             source.scad, source.schema_cache, config=source.configure(config)
         )
+        if not pipeline:
+            schema = loaded
         if files is not None and facts is None:
             try:
-                params = await files.resolve(slug, schema, normalized.params)
+                params = await files.resolve(slug, loaded, normalized.params)
             except ValueError as error:
                 raise ReferenceError("inputs", str(error)) from None
             if params != normalized.params:
                 normalized = normalize_inputs({**normalized.data, "params": params}, None)
+    if schema is not None:
         try:
             build_defines(schema, normalized.params)
         except (UnknownParameterError, ParameterValueError, ValueError) as error:
