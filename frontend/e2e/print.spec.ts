@@ -184,6 +184,8 @@ test.describe('print dialog', () => {
     await dialog.getByTestId('filament-settings-1-new-value').fill('1')
     await dialog.getByTestId('filament-settings-1-add').click()
     await expect(dialog.getByTestId('filament-settings-toggle')).toContainText('(1 changed)')
+    // The section's summary shows only while the section is closed.
+    await dialog.getByRole('button', { name: 'Slicer settings', exact: true }).click()
     await expect(dialog.getByTestId('print-section-slicer')).toContainText('1 filament setting')
 
     const run = page.waitForRequest((request) => request.method() === 'POST' && request.url().endsWith('/run'))
