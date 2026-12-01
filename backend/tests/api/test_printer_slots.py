@@ -845,6 +845,52 @@ def test_a_slot_the_report_does_not_show_is_refused(client: TestClient, scripted
     assert response.json()["code"] == "no_slot"
 
 
+def drying_ht(minutes: str) -> dict[str, Any]:
+    """``idle()`` with HT-A drying, as the H2C reported it on 2026-12-01 (#9245): the unit's
+    ``dry_time`` is the minutes left, sent as text."""
+    report = idle()
+    [unit] = [u for u in report["ams"]["ams"] if str(u["id"]) == "128"]
+    unit.update(
+        dry_time=minutes,
+        dry_setting={"dry_duration": 18, "dry_filament": "TPU", "dry_temperature": 75},
+        dry_sf_reason=[6],
+    )
+    return report
+
+
+@pytest.mark.parametrize("action", ["configure", "reset"])
+def test_a_drying_unit_refuses_a_slot_setting_and_sends_nothing(
+    client: TestClient, scripted: Scripted, action: str
+) -> None:
+    pid = lan_printer(client, drying_ht("137"))
+    response = client.post(
+        f"{slot(pid, 128, 0)}/{action}", json=BODY if action == "configure" else None
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "unit_drying"
+    assert response.json()["detail"] == (
+        "HT-A is drying (137 min left). Set the slot when drying ends, or stop the drying first."
+    )
+    assert scripted.published == []
+
+
+def test_a_drying_unit_leaves_the_printers_other_units_alone(
+    client: TestClient, scripted: Scripted
+) -> None:
+    pid = lan_printer(client, drying_ht("137"))
+    response = client.post(f"{slot(pid)}/configure", json=BODY)
+    assert response.status_code == 200, response.text
+    assert names(scripted)[0] == "ams_filament_setting"
+    assert scripted.published[0]["ams_id"] == 0
+
+
+def test_a_unit_done_drying_takes_a_slot_setting(client: TestClient, scripted: Scripted) -> None:
+    pid = lan_printer(client, drying_ht("0"))
+    response = client.post(f"{slot(pid, 128, 0)}/configure", json=BODY)
+    assert response.status_code == 200, response.text
+    assert scripted.published[0]["ams_id"] == 128
+
+
 def test_slots_no_printer_has_are_422(client: TestClient, scripted: Scripted, pid: str) -> None:
     assert client.post(f"{slot(pid, 255, 0)}/refresh").status_code == 422
     assert client.post(f"{slot(pid, 5, 0)}/load").status_code == 422

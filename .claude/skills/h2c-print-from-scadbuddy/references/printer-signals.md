@@ -28,6 +28,18 @@ for mapping and stages).
 | `stg` | the stage ids the job queued; `stg_cur` the current one (`-1` idle) |
 | `subtask_name`, `mc_percent`, `layer_num`, `total_layer_num` | as above |
 | `ams.tray_now` | `255` when no tray is loaded |
+| `ams.ams[].dry_time` | minutes of drying left on that unit; `0` when it is not drying |
+| `ams.ams[].dry_setting` | the drying job: `dry_duration` (hours), `dry_filament`, `dry_temperature` (°C) |
+| `ams.ams[].dry_sf_reason` | a list of codes, meaning not known; `[6]` seen while drying |
+
+A unit that dries refuses `ams_filament_setting` with `result: fail` and no reason, and
+its tray reports only `{"id":"0","state":10}`, with no filament fields. Other units of the
+printer still take the setting. ScadBuddy refuses a slot configure or reset on a drying
+unit with 409 `unit_drying` and sends nothing (#9245). Measured 2026-12-01 on the H2C
+(firmware 01.03.00.00) with an MQTT pushall: HT-A (`id "128"`) had `dry_time 137`,
+`dry_setting {dry_duration 18, dry_filament TPU, dry_temperature 75}` and
+`dry_sf_reason [6]`; two HT-A configures failed in their `lan-command-…-slot-configure-…`
+Temporal workflows, and an AMS-D slot 3 configure succeeded during the same drying.
 
 Stage ids seen on this printer, named from Bambu's public stage table (ha-bambulab's
 `CURRENT_STAGE_IDS`, Bambu Studio's `get_stage_string`; both end at 77):
