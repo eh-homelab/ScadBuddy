@@ -23,7 +23,7 @@ func Areas(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Route {
 }
 
 // AreasWith is Areas whose operation read asks temporal about a row that has run for more
-// than a minute.
+// than a minute, and about an id that has no row.
 func AreasWith(temporal store.Temporal) func(*pgxpool.Pool, *seal.Keys) map[string][]crud.Route {
 	return func(pool *pgxpool.Pool, _ *seal.Keys) map[string][]crud.Route {
 		return map[string][]crud.Route{
