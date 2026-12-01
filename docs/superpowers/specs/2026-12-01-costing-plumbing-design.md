@@ -115,14 +115,17 @@ func Costs(ctx context.Context, db Querier, qs []Query) ([]Answer, error) // one
 The caller names the spools. The grouping stays where it is (Python `spool_groups`), so
 the rule for "which spools are one filament" is not written twice.
 
-- **Each spool's cost:** its own `cost_per_kg`, else its type's. This is the cost part
-  of `filament/types.py` `effective()`, written in Go. Archived spools are left out.
-  Spools with no cost are left out.
+- **Each spool's cost (the owner's rule of 2026-12-01):** its own `cost_per_kg` when it
+  is above 0, else its type's default price (`filament_spool_types.cost_per_kg`), else
+  the setting `filament_default_cost_per_kg`. A $0 spool (a gift) is real on its invoice
+  and its spool row, and costing falls back for it, so a gift never prices a colour at
+  0. Archived spools are left out. Every unarchived spool now has a cost.
 - **`average`:** the mean cost per kg weighted by each spool's `grams_left`. A spool
   with no `grams_left`, or 0, weighs 0. When every weight is 0, the plain mean.
 - **`newest`:** the cost of the highest-numbered spool that has a cost (today's rule).
-- **No priced spool:** for one spool, `filament_default_cost_per_kg` with `Source`
-  `default`; for several, `CostPerKg` nil, and the import leaves that row's cost alone.
+- **`Source`:** `spool`, `type` or `default` for one spool; `spools` for several.
+  `CostPerKg` is nil only when the chain ends with no value (no spool, type or setting
+  cost); the import then leaves that row's cost alone.
 - **Rounding:** 4 places, half-even, once, at the end (the `cost_per_kg` columns are
   `numeric(12,4)`).
 
@@ -224,6 +227,24 @@ Go reads both by name.
 - Python: `InventoryCore.costs` starts `inventory.Cost` with a fresh id and returns the
   answers (a fake Temporal client, as the client's existing tests do). `import_spools`
   uses the answers, leaves a nil answer's row alone, and keeps a `manual` row.
+
+## Zero-cost invoice lines (the owner's rule of 2026-12-01)
+
+An invoice line may cost $0 (a gift, a free sample). It stays $0 on the invoice and on
+its spools, so the invoice adds up to what was paid. The invoice confirm (Go
+`store/confirm.go`, the invoice page in the frontend, the agent's
+`filament_invoice_confirm`) prompts for two values for each $0 line:
+
+- **The offer value**: what the pack is worth. The confirm writes it as the line's offer
+  price point (source `invoice`), not $0, so "newest price" and the purchasing metrics
+  never read a gift as the price.
+- **The type's default price per kg**: prefilled with the offer value over the type's
+  label grams, or the type's current cost when it has one. The confirm sets it on the
+  type. Costing uses it as the spool's fallback.
+
+A confirm of an invoice with a $0 line and no values answers 409
+`zero_cost_line_needs_value`, with each such line's position, so the page and the agent
+know what to ask. This is the first PR of phase 2.
 
 ## Phase 2: move every caller
 
