@@ -264,6 +264,10 @@ once. An empty file is not uploaded.
   With capture on (#9063), a dir's login that is not in the pool is read the same way and sent
   once to core's capture route, with the dir's `.claude.json` `oauthAccount` `displayName`
   and `emailAddress` for its name (see "Login rotation", "Capture").
+- **The account of a login that names none (#9293):** when a login fleetd sends to core has no
+  `claudeAiOauth.accountUuid`, fleetd sends its access token to Anthropic's OAuth profile
+  endpoint and reads the account's `uuid`, `email` and `display_name` and the organization's
+  `uuid` from the answer (see "Login rotation", "A login that names no account").
 
 ## What it never reads or sends
 
@@ -275,6 +279,9 @@ once. An empty file is not uploaded.
   the machine only in a write-back to core's lease route, or in a capture to core's capture
   route while core's setting `fleet_capture_logins` is on (#9063), over https. Apart from a
   capture, it never sends a token from a config dir where it holds no lease or shared use.
+  A login's access token goes to one other place: Anthropic's OAuth profile endpoint
+  (`rotator.ProfileURL`, https, no redirect followed), and only for a login that names no
+  account, just before that login goes to core (#9293).
 - It never sends the raw machine id.
 - It never sends a secret in a git remote. A URL remote loses its user info, query and
   fragment (`https://user:token@host/r.git` becomes `https://host/r.git`). Only http(s),
@@ -378,15 +385,36 @@ adopts nothing and leaves the dir as it is until it restarts. Core's final refus
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
 24 hours on), 409 `login-disabled` (a person disabled this machine's row of the account), or
 another 4xx, such as a 400 for an `email` core refuses. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
-as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid` (a
-login with none is not captured). The name is the dir's `.claude.json` `oauthAccount`
-`displayName`, else its `emailAddress`, else "Claude login", then " on <hostname>", at most 60
-characters, and `email` is that `emailAddress`; both only when that `oauthAccount` is of the
-login's account. fleetd writes neither file. Core's 409 `capture-off` (the setting went off
+as the rotator reads it, and never logged. `account_uuid` is the login's own `accountUuid`. A
+login with none gets its access token's account first (below), and then the profile endpoint's
+`display_name`, else its `email`, names it. Otherwise the name is the dir's `.claude.json`
+`oauthAccount` `displayName`, else its `emailAddress`, else "Claude login", then " on
+<hostname>", at most 60 characters, and `email` is that `emailAddress`; both only when that
+`oauthAccount` is of the login's account. fleetd writes neither file. Core's 409 `capture-off` (the setting went off
 since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
 404 (a core with no such route) stops captures for the run, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
 turned on, restart fleetd.
+
+**A login that names no account** (#9293). An older Claude Code writes a login with no
+`claudeAiOauth.accountUuid` or `organizationUuid` (measured 2026-12-01: a machine whose
+sessions ran Claude Code 2.1.283 to 2.1.330 had neither; 2.1.333 writes both). Core takes a
+capture, and a write-back to a row of an account, only with the account in the login. So before
+fleetd sends such a login (a capture, or a write-back, also the one inside a rotation's locks),
+it asks Anthropic's OAuth profile endpoint which account the login's own access token is of:
+`GET https://api.anthropic.com/api/oauth/profile` with `Authorization: Bearer <accessToken>`,
+the call Claude Code itself makes (read with `strings` from the Claude Code 2.1.333 binary on
+2026-12-01). It adds that `account.uuid` as `accountUuid`, and `organization.uuid` as
+`organizationUuid` when the login has none, to the login it sends. It never takes the account
+from `.claude.json` `oauthAccount`, which can name another account than the token's. A login
+whose `organizationUuid` is not the token's organization is not sent. The answer is kept for
+each access token, so fleetd asks once per token. A transient failure (no answer, a 5xx, 408 or
+429) is asked again after `rotator.ProfileRetry`. Any other answer (a 401 for an expired
+token, or an answer with no account uuid) is not asked again for that token, and is logged
+once: Claude Code's next refresh brings a new token, which fleetd asks about. Until fleetd
+knows the account, it sends no capture and no write-back of that login: a write-back is tried
+again at the next step, and a rotation keeps the old login. The dir's `.credentials.json` is not
+changed.
 
 **On a rate limit** of the dir's current login (spec §6.6, in the order of #8016):
 
