@@ -161,7 +161,7 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
     const sent = await printItem(start)
     expect(sent.filament_settings).toEqual({ '1': { nozzle_temperature: '220' } })
-    expect(screen.queryByTestId('simple-filament-settings')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('item-quote-filament-settings')).not.toBeInTheDocument()
   })
 
   // #9243 — Advanced cannot help: a print without the quote's settings is refused too.
@@ -171,7 +171,7 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
     // The notice names the slots the output prints, so it waits for them, as a print does.
     await screen.findByTestId('filament-slot-1')
-    const notice = await screen.findByTestId('simple-filament-settings')
+    const notice = await screen.findByTestId('item-quote-filament-settings')
     await waitFor(() =>
       expect(notice).toHaveTextContent(
         'The quote of this line item has filament settings: slot 1 nozzle_temperature 220.',
@@ -192,7 +192,7 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeDisabled())
     fireEvent.click(await screen.findByRole('switch', { name: 'Advanced' }))
     await waitFor(() => expect(screen.getByRole('switch', { name: 'Advanced' })).toBeChecked())
-    expect(screen.getByTestId('simple-filament-settings')).toHaveTextContent('Quote the item again without them')
+    expect(screen.getByTestId('item-quote-filament-settings')).toHaveTextContent('Quote the item again without them')
     expect(screen.getByTestId('run-item-print')).toBeDisabled()
     fireEvent.click(screen.getByTestId('run-item-print'))
     expect(start).not.toHaveBeenCalled()
@@ -203,7 +203,7 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
     await screen.findByTestId('filament-slot-1')
     await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
-    expect(screen.queryByTestId('simple-filament-settings')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('item-quote-filament-settings')).not.toBeInTheDocument()
   })
 
   it("shows no notice on Bambuddy's slicer when its quote recorded none", async () => {
@@ -211,6 +211,6 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     renderItemPrint(quoted)
     await screen.findByTestId('filament-slot-1')
     await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
-    expect(screen.queryByTestId('simple-filament-settings')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('item-quote-filament-settings')).not.toBeInTheDocument()
   })
 })
