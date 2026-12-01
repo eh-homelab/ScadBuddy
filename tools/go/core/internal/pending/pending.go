@@ -94,6 +94,9 @@ type entry struct {
 	CreatedAt     jsonv.Time `json:"created_at"`
 	ExpiresAt     jsonv.Time `json:"expires_at"`
 	Expiring      bool       `json:"expiring"`
+	// Gate is the entry as the gate's validator checks a response, or nil when its
+	// workflow holds it: the agent builds the entry's task form from it (#9275).
+	Gate any `json:"gate"`
 }
 
 func parsed(text *string) any {
@@ -127,7 +130,7 @@ func (p *Pending) entries(r *http.Request, _ crud.Params) (any, error) {
 		`SELECT p.request_id, p.kind, p.session_id::text AS session_id, p.tool, p.summary,
 		 p.input_hash, p.prompt, p.requested_by::text, p.responders, p.attention::text,
 		 p.flow_run_id, p.hop, p.outside_reason, p.created_at, p.expires_at,
-		 (p.expires_at <= now()) AS expiring
+		 (p.expires_at <= now()) AS expiring, p.gate::text
 		 FROM ai_pending_input p JOIN ai_sessions s ON s.id = p.session_id
 		 WHERE ($1::text::uuid IS NULL OR p.session_id = $1::text::uuid)
 		 AND ($2::boolean
@@ -145,13 +148,13 @@ func (p *Pending) entries(r *http.Request, _ crud.Params) (any, error) {
 	out := []entry{}
 	for rows.Next() {
 		var e entry
-		var by, attention *string
+		var by, attention, record *string
 		if err := rows.Scan(&e.RequestID, &e.Kind, &e.SessionID, &e.Tool, &e.Summary,
 			&e.InputHash, &e.Prompt, &by, &e.Responders, &attention, &e.FlowRunID, &e.Hop,
-			&e.OutsideReason, &e.CreatedAt, &e.ExpiresAt, &e.Expiring); err != nil {
+			&e.OutsideReason, &e.CreatedAt, &e.ExpiresAt, &e.Expiring, &record); err != nil {
 			return nil, err
 		}
-		e.RequestedBy, e.Attention = parsed(by), parsed(attention)
+		e.RequestedBy, e.Attention, e.Gate = parsed(by), parsed(attention), parsed(record)
 		if e.Responders == nil {
 			e.Responders = []string{}
 		}

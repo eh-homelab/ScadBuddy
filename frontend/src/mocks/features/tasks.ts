@@ -26,6 +26,7 @@ function defaults(): Task[] {
     {
       id: PROMPT_TASK_ID,
       run_id: 'run-prompt',
+      source: 'flow',
       title: 'Where do we send the pickup note?',
       schema: {
         type: 'object',
@@ -74,6 +75,7 @@ function defaults(): Task[] {
     {
       id: STATION_TASK_ID,
       run_id: 'run-station',
+      source: 'flow',
       title: 'Shelve the new spool',
       schema: {
         type: 'object',
@@ -127,6 +129,7 @@ export function setTask(id: string, fields: Partial<Task>): void {
 export function addTask(task: Partial<Task> & Pick<Task, 'id' | 'title'>): Task {
   const made: Task = {
     run_id: 'run-station',
+    source: 'flow',
     schema: { type: 'object', properties: {} },
     context: [],
     place: null,

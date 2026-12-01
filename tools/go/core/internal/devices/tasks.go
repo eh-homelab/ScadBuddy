@@ -32,8 +32,10 @@ const taskListMax = 200
 // DeviceTask is one task as the phone reads it: TaskQuestion's fields (tasks/models.py),
 // whether the app draws it natively, and the web task screen's path for when it does not.
 type DeviceTask struct {
-	ID          string         `json:"id"`
-	RunID       string         `json:"run_id"`
+	ID string `json:"id"`
+	// RunID is nil for a task of an entry the assistant parked on a person (#9275).
+	RunID       *string        `json:"run_id"`
+	Source      string         `json:"source"`
 	Title       string         `json:"title"`
 	Schema      map[string]any `json:"schema"`
 	Context     []any          `json:"context"`
@@ -198,7 +200,7 @@ func (s *Store) guardTasks(ctx context.Context, d Device) error {
 	return nil
 }
 
-const taskColumns = `id, run_id, title, schema, context, place, ui, assignee, expires_at, state, created_at, updated_at`
+const taskColumns = `id, run_id, source, title, schema, context, place, ui, assignee, expires_at, state, created_at, updated_at`
 
 // followed is the SQL rule of the tasks d follows: open, for nobody or its owner, at no
 // place or one of its places (none: every place). $1 is the owner, $2 the places.
@@ -216,7 +218,7 @@ func scanTask(row pgx.Row) (DeviceTask, error) {
 		expires          *time.Time
 		created, updated time.Time
 	)
-	err := row.Scan(&t.ID, &t.RunID, &t.Title, &schema, &context_, &t.Place, &t.UI, &t.Assignee, &expires,
+	err := row.Scan(&t.ID, &t.RunID, &t.Source, &t.Title, &schema, &context_, &t.Place, &t.UI, &t.Assignee, &expires,
 		&t.State, &created, &updated)
 	if err != nil {
 		return t, err

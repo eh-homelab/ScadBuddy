@@ -342,6 +342,27 @@ opens or moves to another state publishes `task.changed` on the realtime topics 
 #8062 (`backend/scadbuddy/api/realtime.py` `topics_of`; Go core's `/api/v1/ws` in
 `tools/go/core/internal/bus/event.go`, checked by the shared event-stream vectors). The station page lists tasks by place. Nothing reads `ui`.
 
+**The assistant's entries (#9275).** An approval, a question or an attention request that the
+assistant parks on a person is a task too, with `source` `pending_input`, `source_id` the
+entry's request id, and no run (`run_id` null; the CHECK `tasks_source_run` allows that for
+this source only). The agent sends the open entries' forms to Go core's area `pending-tasks`
+(`tools/go/core/internal/pendingtasks`), on each pending-input change and once a minute
+(`agent/src/gate/pendingTasks.ts`). Core opens each entry's task once, never again after it
+closed, and closes the task of an entry that is no longer open: expired past its
+`expires_at`, else cancelled. The task's id is a UUID made from the request id
+(`pendingtasks.TaskID`). Its assignee is the session's owner when that is a person, else no one.
+The forms: an approval is `decision` (`approve` or `deny`), with its tool and summary as
+context and its input hash kept on the row; a question is one text field per question, titled
+with the question; an attention request is `reply`, one of its options. An entry whose record
+its workflow holds, an entry past its timer, a `done` summary and a flow run's call that waits
+for its starter session get no task. Only a person answers such a task:
+`POST /api/v1/tasks/{task_id}/answer` checks the answer against the form and keeps it on the
+row with the person (`responder`), and no flow operation runs. The agent then reads the
+answers from the area, gives each to the entry through `POST /api/v1/ai/pending-input/{id}`'s
+own `respond` (`agent/src/routes/pendingInput.ts` `respondFromTask`), and says whether the
+entry took it: taken, the task stays answered; refused, it is cancelled. A respond that answers
+503 is tried again on the next pass.
+
 ## Decisions on an outward call
 
 A person approves or denies a waiting call with `POST /api/v1/workflow-runs/{run_id}/decide`,

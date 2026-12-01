@@ -385,7 +385,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   topics `tasks`, `task:<id>` and `tasks:<place>`. A run's own mark (`final`) wins over the
   operation's. Lock order: the run's row, then the task's, then the event log; a task write
   inside a run's write comes before the run's own event (`cancel_for_run_in`). Nothing logs
-  a schema, a context or an answer.
+  a schema, a context or an answer. A task of `source` `pending_input` (#9275) is an entry the
+  assistant parked on a person, with no run: Go core's area `pending-tasks` opens and closes
+  it for the agent, and `api/tasks.py` `_answer_pending` keeps a person's answer on it
+  (`TaskStore.answer_pending`) for the agent's respond path; `docs/features/flows.md`, "The
+  assistant's entries".
 - `backend/scadbuddy/agent_data/` — the agent's settings, Claude credentials and payload data
   keys behind the CRUD service (#5299 step 4, D5; #5342), for `api/crud_agent_secrets.py`
   (class `crud.agent`, areas `settings`, `credentials`, `payload-keys`): `credentials.py` is

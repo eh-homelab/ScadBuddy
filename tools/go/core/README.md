@@ -44,6 +44,7 @@ unchanged, to the Python API: WebSockets, SSE and large bodies included. On prod
 | `attachments` | those, and `POST /attachments`, `…/resolve`, `…/deletes` and `…/sweeps` |
 | `http-bodies:read` | `GET /http-bodies/meta` and `…/bytes` |
 | `http-bodies` | those, and `POST /http-bodies` |
+| `pending-tasks` | `POST /pending-tasks/sync`, `GET /pending-tasks/answers`, `POST /pending-tasks/relayed`: the tasks of the entries the assistant parks on a person (#9275, `internal/pendingtasks`). Python has no copy: without the area the agent's passes do nothing |
 | `background-tasks:read` | every `GET` under `/background-tasks` |
 | `background-tasks` | every route under `/background-tasks` |
 | `operations:read` | `GET /operations/{id}` and `…/by-key/{key}` |

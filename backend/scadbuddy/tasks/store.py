@@ -21,8 +21,8 @@ from scadbuddy.tasks.models import AnswerProblem, Task, TaskOpen, TaskQuestion, 
 from scadbuddy.tasks.widgets import expects_entries
 
 _QUESTION = (
-    "id, run_id, title, schema, context, place, ui, expires_at, assignee, state, created_at,"
-    " updated_at"
+    "id, run_id, source, source_id, title, schema, context, place, ui, expires_at, assignee,"
+    " state, created_at, updated_at"
 )
 _COLUMNS = f"{_QUESTION}, answer, answered_by"
 _MOVED = "id, run_id, state, place"
@@ -237,6 +237,34 @@ class TaskStore:
                 assert row is not None
                 if state != "answered":
                     self._announce(conn, row)
+        return Task.model_validate(row)
+
+    def answer_pending(self, task_id: str, answer: dict[str, Any], by: str, responder: str) -> Task:
+        """Record a person's answer to an open `pending_input` task (#9275), for the agent to
+        give to the entry through its one respond path (core's area `pending-tasks`). The same
+        answer again by the same responder returns the row as it stands. Another answer, or a
+        task that is not open, raises `TaskNotOpenError`; a missing task, or one of a flow,
+        raises `KeyError`."""
+        with self._pool.connection() as conn, conn.transaction():
+            row = conn.execute(
+                f"SELECT {_COLUMNS}, responder, answer = %s::jsonb AS same FROM tasks"
+                " WHERE id = %s AND source = 'pending_input' FOR UPDATE",
+                (Jsonb(answer), task_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(task_id)
+            if row["state"] == "answered" and row["same"] and row["responder"] == responder:
+                return Task.model_validate(row)
+            if row["state"] != "open":
+                raise TaskNotOpenError(row["state"])
+            row = conn.execute(
+                "UPDATE tasks SET state = 'answered', answer = %s, answered_by = %s,"
+                " responder = %s, updated_at = now() WHERE id = %s"
+                f" RETURNING {_COLUMNS}",
+                (Jsonb(answer), by, responder, task_id),
+            ).fetchone()
+            assert row is not None
+            self._announce(conn, row)
         return Task.model_validate(row)
 
     def close_or_current(

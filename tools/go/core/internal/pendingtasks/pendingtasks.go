@@ -1,0 +1,287 @@
+// Package pendingtasks is the agent's area pending-tasks (#9275): the tasks of the entries the
+// assistant parks on a person (an approval, a question, an attention request), so the Tasks
+// page and the phone list them. The agent has no SQL client: it sends the open entries' forms
+// here, and takes back the answers people gave, which it gives to each entry through its one
+// respond path (agent/src/routes/pendingInput.ts `respond`). Python's answer route keeps an
+// answer on the task (backend/scadbuddy/api/tasks.py `_answer_pending`). Nothing here logs a
+// schema, a context or an answer.
+package pendingtasks
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"regexp"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/seal"
+)
+
+// Area is the area's name in SCADBUDDY_CORE_AREAS's agent areas.
+const Area = "pending-tasks"
+
+const (
+	// tasksMax is the most entries one sync names: the pending-input read's 500 and the
+	// approvals list's 500.
+	tasksMax = 1000
+	// requestIDMax is the gate's REQUEST_ID_MAX.
+	requestIDMax = 2048
+	// titleMax is tasks/models.py TASK_TITLE_MAX.
+	titleMax = 500
+	// principalMax is tasks/models.py MAX_BY_CHARS.
+	principalMax = 200
+	// jsonMax is tasks/models.py MAX_JSON_BYTES, for a schema and a context each.
+	jsonMax = 16 * 1024
+	// answersMax is the most answers one read hands over.
+	answersMax = 100
+	bodyMax    = 8 * 1024 * 1024
+	// syncLock serialises syncs, so a stale list never closes what a newer one opened.
+	syncLock = int64(0x5343_5054_4153_4b53)
+)
+
+var (
+	inputHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	control   = regexp.MustCompile(`[\x00-\x1f\x7f-\x9f]`)
+)
+
+// TaskID is the task id of an entry: a UUID made from the request id's SHA-256 (version 8),
+// so every sync and every replica names the same row, and the task routes, which take a
+// UUID, reach it.
+func TaskID(requestID string) string {
+	sum := sha256.Sum256([]byte("pending_input:" + requestID))
+	b := sum[:16]
+	b[6] = b[6]&0x0f | 0x80
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b)
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
+}
+
+// Tasks is the area's routes.
+type Tasks struct{ Pool *pgxpool.Pool }
+
+// Areas are the package's routes by area name.
+func Areas(pool *pgxpool.Pool, _ *seal.Keys) map[string][]crud.Route {
+	t := &Tasks{Pool: pool}
+	return map[string][]crud.Route{Area: {
+		{Method: "POST", Path: "/pending-tasks/sync", Handle: t.sync, MaxBody: bodyMax},
+		{Method: "GET", Path: "/pending-tasks/answers", Handle: t.answers},
+		{Method: "POST", Path: "/pending-tasks/relayed", Handle: t.relayed, MaxBody: 64 * 1024},
+	}}
+}
+
+type opened struct {
+	requestID, title, schema, context string
+	assignee, expires, hash           *string
+}
+
+// moved is a task whose state a write changed, for its task.changed event.
+type moved struct {
+	id, state string
+	place     *string
+}
+
+func (t *Tasks) announce(ctx context.Context, rows []moved) {
+	for _, m := range rows {
+		var place any
+		if m.place != nil {
+			place = *m.place
+		}
+		bus.Publish(ctx, t.Pool, "task.changed", httpx.Field{Key: "task_id", Value: m.id},
+			httpx.Field{Key: "run_id", Value: nil}, httpx.Field{Key: "state", Value: m.state},
+			httpx.Field{Key: "place", Value: place})
+	}
+}
+
+// sync is POST /pending-tasks/sync: {tasks: [{request_id, title, schema, context, assignee,
+// expires_at, input_hash}], complete}. Each entry's task is opened once: an entry whose task
+// is there, in any state, is left as it is, so a sync never opens again what was answered or
+// closed. With complete, every open task of an entry not named is closed: expired when its
+// expires_at has passed, else cancelled. A list the agent could not read whole is not
+// complete, and closes nothing.
+func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
+	b, err := crud.ReadBody(r, "tasks", "complete")
+	if err != nil {
+		return nil, err
+	}
+	items := b.Objects("tasks", false, tasksMax,
+		"request_id", "title", "schema", "context", "assignee", "expires_at", "input_hash")
+	complete := b.RequiredBool("complete")
+	var asked []opened
+	for _, n := range items {
+		o := opened{
+			requestID: n.Text("request_id", 1, requestIDMax),
+			title:     n.Text("title", 1, titleMax),
+			schema:    string(n.RawObject("schema")),
+			assignee:  n.OptText("assignee", 1, principalMax, nil),
+			expires:   n.Datetime("expires_at", true),
+			hash:      n.OptText("input_hash", 64, 64, inputHash),
+		}
+		ctx := n.List("context", true, 100)
+		if ctx == nil {
+			o.context = "[]"
+		} else if raw, err := json.Marshal(ctx); err == nil {
+			o.context = string(raw)
+		}
+		if len(o.schema) > jsonMax {
+			n.Fail([]string{"schema"}, "the schema is more than 16384 bytes of JSON")
+		}
+		if len(o.context) > jsonMax {
+			n.Fail([]string{"context"}, "the context is more than 16384 bytes of JSON")
+		}
+		if o.assignee != nil && control.MatchString(*o.assignee) {
+			n.Fail([]string{"assignee"}, "the assignee holds a control character")
+		}
+		n.Done()
+		asked = append(asked, o)
+	}
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var changed []moved
+	names := make([]string, 0, len(asked))
+	err = pgx.BeginFunc(ctx, t.Pool, func(tx pgx.Tx) error {
+		changed = nil
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, syncLock); err != nil {
+			return err
+		}
+		for _, o := range asked {
+			names = append(names, o.requestID)
+			var m moved
+			err := tx.QueryRow(ctx, `INSERT INTO tasks (id, run_id, source, source_id, title, schema,
+				context, assignee, expires_at, input_hash)
+				VALUES ($1, NULL, 'pending_input', $2, $3, $4::jsonb, $5::jsonb, $6, $7::timestamptz, $8)
+				ON CONFLICT DO NOTHING RETURNING id, state, place`,
+				TaskID(o.requestID), o.requestID, o.title, o.schema, o.context, o.assignee, o.expires,
+				o.hash).Scan(&m.id, &m.state, &m.place)
+			if err == nil {
+				changed = append(changed, m)
+			} else if err != pgx.ErrNoRows {
+				return err
+			}
+		}
+		if !complete {
+			return nil
+		}
+		rows, err := tx.Query(ctx, `UPDATE tasks SET updated_at = now(),
+			state = CASE WHEN expires_at <= now() THEN 'expired' ELSE 'cancelled' END
+			WHERE source = 'pending_input' AND state = 'open' AND source_id <> ALL($1::text[])
+			RETURNING id, state, place`, names)
+		if err != nil {
+			return err
+		}
+		closed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (moved, error) {
+			var m moved
+			return m, row.Scan(&m.id, &m.state, &m.place)
+		})
+		changed = append(changed, closed...)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	t.announce(ctx, changed)
+	out := struct {
+		Opened []string `json:"opened"`
+		Closed []string `json:"closed"`
+	}{Opened: []string{}, Closed: []string{}}
+	for _, m := range changed {
+		if m.state == "open" {
+			out.Opened = append(out.Opened, m.id)
+		} else {
+			out.Closed = append(out.Closed, m.id)
+		}
+	}
+	return out, nil
+}
+
+type answer struct {
+	TaskID    string  `json:"task_id"`
+	RequestID string  `json:"request_id"`
+	Answer    any     `json:"answer"`
+	Schema    any     `json:"schema"`
+	Responder string  `json:"responder"`
+	InputHash *string `json:"input_hash"`
+}
+
+// answers is GET /pending-tasks/answers: the answers people gave that the agent has not
+// taken yet, the oldest first, each with the schema it answers (whose titles name the
+// entry's questions).
+func (t *Tasks) answers(r *http.Request, _ crud.Params) (any, error) {
+	rows, err := t.Pool.Query(r.Context(), `SELECT id, source_id, answer::text, schema::text, responder, input_hash
+		FROM tasks WHERE source = 'pending_input' AND state = 'answered' AND relayed_at IS NULL
+		AND responder IS NOT NULL ORDER BY updated_at, id LIMIT $1`, answersMax)
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (answer, error) {
+		var a answer
+		var text, schema string
+		if err := row.Scan(&a.TaskID, &a.RequestID, &text, &schema, &a.Responder, &a.InputHash); err != nil {
+			return a, err
+		}
+		if err := json.Unmarshal([]byte(schema), &a.Schema); err != nil {
+			return a, err
+		}
+		return a, json.Unmarshal([]byte(text), &a.Answer)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = []answer{}
+	}
+	return struct {
+		Answers []answer `json:"answers"`
+	}{out}, nil
+}
+
+// relayed is POST /pending-tasks/relayed: {task_id, taken}. The agent gave the task's answer
+// to its entry: taken, the task stays answered; refused (the entry had ended, or did not take
+// the answer), the task is cancelled with no answer. Sent again, it answers the task's state
+// as it stands; a task that is no entry's is 404.
+func (t *Tasks) relayed(r *http.Request, _ crud.Params) (any, error) {
+	b, err := crud.ReadBody(r, "task_id", "taken")
+	if err != nil {
+		return nil, err
+	}
+	id := b.UUID("task_id")
+	taken := b.RequiredBool("taken")
+	if err := b.Err(); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	var m moved
+	err = t.Pool.QueryRow(ctx, `UPDATE tasks SET relayed_at = now(), updated_at = now(),
+		state = CASE WHEN $2 THEN state ELSE 'cancelled' END,
+		answer = CASE WHEN $2 THEN answer END,
+		answered_by = CASE WHEN $2 THEN answered_by END
+		WHERE id = $1 AND source = 'pending_input' AND state = 'answered' AND relayed_at IS NULL
+		RETURNING id, state, place`, id, taken).Scan(&m.id, &m.state, &m.place)
+	if err == pgx.ErrNoRows {
+		var state string
+		err = t.Pool.QueryRow(ctx, `SELECT state FROM tasks WHERE id = $1 AND source = 'pending_input'`,
+			id).Scan(&state)
+		if err == pgx.ErrNoRows {
+			return nil, httpx.WithReason(http.StatusNotFound, "No such task.", "task-not-found")
+		}
+		if err != nil {
+			return nil, err
+		}
+		return map[string]string{"task_id": id, "state": state}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !taken {
+		t.announce(ctx, []moved{m})
+	}
+	return map[string]string{"task_id": m.id, "state": m.state}, nil
+}

@@ -577,7 +577,7 @@ function resolve(id: string, callId: string): boolean {
   return true
 }
 
-onTaskAnswered((task) => resolve(task.run_id, task.id))
+onTaskAnswered((task) => task.run_id !== null && resolve(task.run_id, task.id))
 
 /** #4445: backend flows/operations.py PRINTER_CHANGED. */
 const PRINTER_CHANGED = 'https://scadbuddy.dev/problems/flow-printer-changed'

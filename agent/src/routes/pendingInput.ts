@@ -369,6 +369,25 @@ export async function respond(
 }
 
 /**
+ * `respond` for a person's answer to the entry's task (#9275, gate/pendingTasks.ts): `taken`, or
+ * `refused` for any refusal but a 503, which is `retry`, as the panel would try it again.
+ */
+export async function respondFromTask(
+  sessions: SessionManager,
+  principal: Owner,
+  requestId: string,
+  body: RespondBody,
+): Promise<'taken' | 'refused' | 'retry'> {
+  try {
+    await respond(sessions, principal, requestId, body)
+    return 'taken'
+  } catch (err) {
+    if (err instanceof RespondError) return err.status === 503 ? 'retry' : 'refused'
+    throw err
+  }
+}
+
+/**
  * `respond` for a durable session's entry: the session must be durable; the route
  * decides the role (gate/role.ts). An entry whose row is its record (R5, plan Step 9.7) is
  * validated and decided in that row's transaction, and its workflow is then woken

@@ -254,6 +254,14 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AnAssistantsEntryHasNoRun()
+	{
+		var task = TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","run_id":null,"source":"pending_input","title":"Approve?","schema":{"type":"object","properties":{"decision":{"type":"string","enum":["approve","deny"]}}},"state":"open"}""")!.AsObject());
+		Assert.NotNull(task);
+		Assert.Null(task!.RunId);
+	}
+
+	[Fact]
 	public void ATaskOfAnotherShapeIsNone()
 	{
 		Assert.Null(TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","title":"t"}""")!.AsObject()));

@@ -1,0 +1,222 @@
+package pendingtasks
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/auth"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/testdb"
+)
+
+func TestMain(m *testing.M) { testdb.Main(m) }
+
+const base = "/api/v1/internal/crud/agent"
+
+type api struct {
+	t     *testing.T
+	pool  *pgxpool.Pool
+	url   string
+	token string
+}
+
+func newAPI(t *testing.T) *api {
+	t.Helper()
+	pool := testdb.New(t)
+	router := &crud.Router{Resolver: &auth.Resolver{Pool: pool}, Next: http.NotFoundHandler()}
+	router.Add("agent", Areas(pool, nil)[Area]...)
+	server := httptest.NewServer(router)
+	t.Cleanup(server.Close)
+	a := &api{t: t, pool: pool, url: server.URL}
+	id, secret := make([]byte, 8), make([]byte, 32)
+	_, _ = rand.Read(id)
+	_, _ = rand.Read(secret)
+	a.token = "sbsvc_" + hex.EncodeToString(id) + "." + base64.RawURLEncoding.EncodeToString(secret)
+	hash := sha256.Sum256([]byte(a.token))
+	a.exec(`INSERT INTO service_credentials (id, caller, scopes, secret_hash, expires_at, proof)
+		VALUES ($1, 'agent', '{api,crud.agent}', $2, now() + interval '15 minutes', 'inprocess')`,
+		hex.EncodeToString(id), hash[:])
+	return a
+}
+
+func (a *api) exec(query string, args ...any) {
+	a.t.Helper()
+	if _, err := a.pool.Exec(context.Background(), query, args...); err != nil {
+		a.t.Fatal(err)
+	}
+}
+
+func (a *api) one(query string, args ...any) string {
+	a.t.Helper()
+	var out string
+	if err := a.pool.QueryRow(context.Background(), query, args...).Scan(&out); err != nil {
+		a.t.Fatal(err)
+	}
+	return out
+}
+
+type reply struct {
+	status int
+	body   map[string]any
+}
+
+func (a *api) call(method, path string, body any) reply {
+	a.t.Helper()
+	var reader io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		reader = strings.NewReader(string(raw))
+	}
+	req, _ := http.NewRequest(method, a.url+base+path, reader)
+	req.Header.Set("Authorization", "Bearer "+a.token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	raw, _ := io.ReadAll(res.Body)
+	out := reply{status: res.StatusCode}
+	_ = json.Unmarshal(raw, &out.body)
+	return out
+}
+
+var approval = map[string]any{
+	"request_id": "durable:0b0e7f4e-0f43-4e4b-9b1a-2d6c1c3c6d10:run-1:toolu_1",
+	"title":      "Approve print_output?",
+	"schema": map[string]any{"type": "object", "required": []string{"decision"},
+		"properties": map[string]any{"decision": map[string]any{"type": "string", "enum": []string{"approve", "deny"}}}},
+	"context":    []any{map[string]any{"text": "print_output plate 1"}},
+	"assignee":   "browser",
+	"expires_at": "2099-01-01T00:00:00Z",
+	"input_hash": strings.Repeat("ab", 32),
+}
+
+func TestTheTaskIdIsAUuidOfTheRequestId(t *testing.T) {
+	id := TaskID("approval:7c1f")
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+		t.Fatalf("not a version 8 UUID: %s", id)
+	}
+	if TaskID("approval:7c1f") != id || TaskID("approval:7c1e") == id {
+		t.Fatal("the id must be the request id's, and only its")
+	}
+}
+
+func TestASyncOpensEachEntryOnceAndClosesTheGoneOnes(t *testing.T) {
+	a := newAPI(t)
+	id := TaskID(approval["request_id"].(string))
+	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	if got.status != 200 || len(got.body["opened"].([]any)) != 1 {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+	if a.one(`SELECT concat_ws(',', source, state, assignee, (run_id IS NULL)::text, (input_hash IS NOT NULL)::text) FROM tasks WHERE id = $1`, id) !=
+		"pending_input,open,browser,true,true" {
+		t.Fatal("the task is not the entry's")
+	}
+	// The same list again opens nothing.
+	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	if len(got.body["opened"].([]any)) != 0 || len(got.body["closed"].([]any)) != 0 {
+		t.Fatalf("%v", got.body)
+	}
+	// A list that is not whole closes nothing.
+	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": false})
+	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "open" {
+		t.Fatal("a partial list closed a task")
+	}
+	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true})
+	if got.status != 200 || a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
+		t.Fatalf("the gone entry's task stays open: %v", got.body)
+	}
+	if a.one(`SELECT count(*)::text FROM events WHERE kind = 'task.changed' AND payload->>'task_id' = $1
+		AND payload->'run_id' = 'null'::jsonb`, id) != "2" {
+		t.Fatal("each move publishes task.changed with no run")
+	}
+	// A closed task is never opened again by a stale list.
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
+		t.Fatal("a stale list opened a closed task again")
+	}
+}
+
+func TestAnAnswerIsHandedOverOnce(t *testing.T) {
+	a := newAPI(t)
+	id := TaskID(approval["request_id"].(string))
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	if got := a.call("GET", "/pending-tasks/answers", nil); len(got.body["answers"].([]any)) != 0 {
+		t.Fatalf("an open task has no answer: %v", got.body)
+	}
+	a.exec(`UPDATE tasks SET state = 'answered', answer = '{"decision":"approve"}', answered_by = 'browser',
+		responder = 'browser' WHERE id = $1`, id)
+	got := a.call("GET", "/pending-tasks/answers", nil)
+	answers := got.body["answers"].([]any)
+	if len(answers) != 1 {
+		t.Fatalf("%v", got.body)
+	}
+	one := answers[0].(map[string]any)
+	if one["request_id"] != approval["request_id"] || one["responder"] != "browser" ||
+		one["input_hash"] != approval["input_hash"] || one["answer"].(map[string]any)["decision"] != "approve" {
+		t.Fatalf("%v", one)
+	}
+	got = a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": true})
+	if got.status != 200 || got.body["state"] != "answered" {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+	if got := a.call("GET", "/pending-tasks/answers", nil); len(got.body["answers"].([]any)) != 0 {
+		t.Fatal("a relayed answer is handed over again")
+	}
+	// Sent again: the state as it stands.
+	if got := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": false}); got.body["state"] != "answered" {
+		t.Fatalf("%v", got.body)
+	}
+	missing := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": TaskID("nothing"), "taken": true})
+	if missing.status != 404 {
+		t.Fatalf("%d", missing.status)
+	}
+}
+
+func TestARefusedAnswerCancelsTheTask(t *testing.T) {
+	a := newAPI(t)
+	id := TaskID(approval["request_id"].(string))
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	a.exec(`UPDATE tasks SET state = 'answered', answer = '{"decision":"deny"}', answered_by = 'browser',
+		responder = 'browser' WHERE id = $1`, id)
+	got := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": false})
+	if got.status != 200 || got.body["state"] != "cancelled" {
+		t.Fatalf("%d %v", got.status, got.body)
+	}
+	if a.one(`SELECT (answer IS NULL AND relayed_at IS NOT NULL)::text FROM tasks WHERE id = $1`, id) != "true" {
+		t.Fatal("a refused answer stays on the task")
+	}
+}
+
+func TestABadSyncIsRefused(t *testing.T) {
+	a := newAPI(t)
+	bad := map[string]any{}
+	for k, v := range approval {
+		bad[k] = v
+	}
+	bad["input_hash"] = "nope"
+	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true}); got.status != 422 {
+		t.Fatalf("%d", got.status)
+	}
+	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}}); got.status != 422 {
+		t.Fatalf("%d", got.status)
+	}
+	if a.one(`SELECT count(*)::text FROM tasks`) != "0" {
+		t.Fatal("a refused sync wrote")
+	}
+}

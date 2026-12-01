@@ -65,6 +65,7 @@ from scadbuddy.tasks.models import (
     folded_place,
     json_fits,
 )
+from scadbuddy.tasks.store import TaskNotOpenError
 from scadbuddy.tasks.validate import validate_answer
 from scadbuddy.workflows.payload_codec import SubjectForgottenError
 
@@ -175,7 +176,11 @@ async def _view(tasks: TasksComponent, flows: Flows, task_id: str) -> TaskView:
     """The task, with what admitted an agent's answer from its decision's row."""
     task = await _found(tasks, task_id)
     view = TaskView.model_validate(task.model_dump(by_alias=True))
-    if task.answered_by is not None and task.answered_by.startswith(("session:", "token:")):
+    if (
+        task.run_id is not None
+        and task.answered_by is not None
+        and task.answered_by.startswith(("session:", "token:"))
+    ):
         answers = [
             d
             for d in await flows.store.answers_of_call(task.run_id, task.id)
@@ -289,6 +294,53 @@ def _fits(answer: dict[str, Any]) -> bool:
         return False
 
 
+async def _answer_pending(
+    tasks: TasksComponent,
+    flows: Flows,
+    task: Task,
+    answer: dict[str, Any],
+    person: bool,
+    device: DeviceAnswerer | None,
+) -> TaskView:
+    """A task of an entry the assistant parked on a person (#9275): only a person answers it,
+    as the assistant panel's respond does. The answer is checked against the task's schema and
+    kept on the task; the agent takes it from there (core's area `pending-tasks`) and gives it
+    to the entry through its one respond path, which checks it again. The task stays
+    `answered` once the entry takes it, and is cancelled when the entry refuses it."""
+    if not person:
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person answers the assistant's approvals and questions.",
+        )
+    if task.state != "open" and task.state != "answered":
+        raise task_not_open(task.state)
+    problems = await asyncio.to_thread(validate_answer, task.schema_, answer)
+    if problems:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The answer does not fit the question.",
+            type_=INVALID_ANSWER,
+            problems=[problem.model_dump() for problem in problems],
+        )
+    owner = browser_principal() if device is None else device.owner
+    # A device paired with auth off is the anonymous browser user's (core's devices answerer).
+    responder = "browser" if owner == "anonymous" else owner
+    by = browser_principal() if device is None else device.by
+    try:
+        await asyncio.to_thread(
+            tasks.store.answer_pending,
+            task.id,
+            answer,
+            by[:MAX_BY_CHARS],
+            responder[:MAX_BY_CHARS],
+        )
+    except KeyError:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "No such task.") from None
+    except TaskNotOpenError as error:
+        raise task_not_open(error.state) from None
+    return await _view(tasks, flows, task.id)
+
+
 @router.post(
     "/{task_id}/answer",
     response_model=TaskView,
@@ -344,6 +396,10 @@ async def answer_task(
             f"An answer is at most {MAX_JSON_BYTES} bytes of JSON.",
         )
     task = await _found(tasks, task_id)
+    if task.source == "pending_input":
+        return await _answer_pending(tasks, flows, task, answer, found.kind == "person", device)
+    # A flow's task: the constraint `tasks_source_run` gives it a run.
+    assert task.run_id is not None
     if flows.keys is None:
         raise unavailable()
     # The same text for the same answer, so a resend seals to the same bytes. ASCII, so

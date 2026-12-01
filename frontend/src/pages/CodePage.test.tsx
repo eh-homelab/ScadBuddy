@@ -93,6 +93,15 @@ describe('the code page', () => {
     expect(screen.getByRole('link', { name: 'Open L-3 instead' })).toBeInTheDocument()
   })
 
+  it('names a task with no run without a run link (#9275)', async () => {
+    addTask({ id: 'scan-1', title: 'Check the box', run_id: 'run-a', schema: scanSchema })
+    addTask({ id: 'scan-2', title: 'Approve the print', run_id: null, source: 'pending_input', schema: scanSchema })
+    render('/x/L-3')
+    expect(await screen.findByRole('link', { name: 'Check the box' })).toBeInTheDocument()
+    expect(screen.getByText('Approve the print')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Approve the print' })).toBeNull()
+  })
+
   it('opens the entity when no task waits', async () => {
     addTask({ id: 'scan-1', title: 'Check a spool', schema: { ...scanSchema, properties: { spool: { ...scanSchema.properties.spool, expects: { kinds: ['spool'] } } } } })
     render('/x/L-3')

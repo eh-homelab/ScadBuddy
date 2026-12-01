@@ -1674,7 +1674,7 @@
       },
       {
         "name": "run_id",
-        "nullable": false,
+        "nullable": true,
         "type": "str",
         "required": true
       },

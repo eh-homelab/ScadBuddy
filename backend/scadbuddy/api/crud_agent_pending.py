@@ -103,6 +103,10 @@ class Entry(BaseModel):
     created_at: datetime
     expires_at: datetime
     expiring: bool
+    #: The entry as the gate's validator checks a response (its questions, its options, its
+    #: input hash), or null when its workflow holds it. The agent builds an entry's task
+    #: form from it (#9275).
+    gate: dict[str, Any] | None = None
 
 
 class Entries(BaseModel):

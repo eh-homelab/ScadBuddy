@@ -266,7 +266,8 @@ class TaskChanged(BaseEvent):
 
     kind: Literal["task.changed"] = "task.changed"
     task_id: str
-    run_id: str
+    #: None for an entry the assistant parked on a person (#9275), which has no run.
+    run_id: str | None
     state: Literal["open", "answered", "cancelled", "expired"]
     place: str | None = None
 
