@@ -5,7 +5,8 @@
 // the default cost when above 0, else none. The default cost is the setting
 // filament_default_cost_per_kg; with no row, the environment's value the caller passes in
 // Defaults. A row holding JSON null is a cleared default, which the environment's value
-// does not override (library/settings_store.py SettingsStore.read). Archived spools are left
+// does not override (library/settings_store.py SettingsStore.read). A row that is no decimal,
+// or a method that is unknown, is ignored with a logged warning. Archived spools are left
 // out. A group's cost is the average weighted by grams_left (the plain mean when every
 // weight is 0), or the cost of its highest-numbered priced spool, rounded once to 4 places,
 // half to even.
@@ -17,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/big"
 	"strings"
@@ -167,7 +169,9 @@ func envCost(text string) (*big.Rat, error) {
 }
 
 // readSettings gives the method a Query with none uses, and the default cost: the row's
-// value, else envDefault when there is no row.
+// value, else envDefault when there is no row. A row that cannot be decoded is logged and
+// ignored, as SettingsStore.read ignores one: the method is then average and the default
+// cost is envDefault.
 func readSettings(ctx context.Context, db Querier, envDefault *big.Rat) (Method, *big.Rat, error) {
 	rows, err := db.Query(ctx, `SELECT name, value FROM settings WHERE name = ANY($1)`,
 		[]string{SettingMethod, SettingDefaultCost})
@@ -190,28 +194,39 @@ func readSettings(ctx context.Context, db Querier, envDefault *big.Rat) (Method,
 	method := Average
 	if raw, ok := values[SettingMethod]; ok {
 		var stored *string
-		if err := json.Unmarshal(raw, &stored); err != nil {
-			return "", nil, fmt.Errorf("costing: setting %s: %w", SettingMethod, err)
-		}
-		if stored != nil {
-			if !valid(Method(*stored)) {
-				return "", nil, fmt.Errorf("costing: setting %s: %w %q", SettingMethod, ErrMethod, *stored)
-			}
+		switch err := json.Unmarshal(raw, &stored); {
+		case err != nil:
+			slog.WarnContext(ctx, "ignoring a stored setting this version refuses",
+				"setting", SettingMethod, "error", err)
+		case stored != nil && !valid(Method(*stored)):
+			slog.WarnContext(ctx, "ignoring a stored setting this version refuses",
+				"setting", SettingMethod, "error", ErrMethod, "value", truncate(*stored))
+		case stored != nil:
 			method = Method(*stored)
 		}
 	}
 	fallback := envDefault
 	if raw, ok := values[SettingDefaultCost]; ok {
-		fallback = nil
 		cost, err := decimalJSON(raw)
 		if err != nil {
-			return "", nil, fmt.Errorf("costing: setting %s: %w", SettingDefaultCost, err)
-		}
-		if cost != nil && cost.Sign() > 0 {
-			fallback = cost
+			slog.WarnContext(ctx, "ignoring a stored setting this version refuses",
+				"setting", SettingDefaultCost, "error", truncate(err.Error()))
+		} else {
+			fallback = nil
+			if cost != nil && cost.Sign() > 0 {
+				fallback = cost
+			}
 		}
 	}
 	return method, fallback, nil
+}
+
+// truncate cuts a stored value short for a log line.
+func truncate(s string) string {
+	if len(s) > 64 {
+		return s[:64] + "..."
+	}
+	return s
 }
 
 // decimalJSON reads a JSON decimal the way Python stores one: a string, or a number. JSON

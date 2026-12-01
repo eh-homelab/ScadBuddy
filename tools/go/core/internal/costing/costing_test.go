@@ -359,6 +359,33 @@ func TestAQueryWithNoSpoolsIsAnError(t *testing.T) {
 	}
 }
 
+func TestABadDefaultRowIsIgnoredForTheEnvironmentsDefault(t *testing.T) {
+	f := newFixture(t)
+	f.setting(SettingDefaultCost, `"lots"`)
+	a := f.costWith(Defaults{Shop: "USD", DefaultCostPerKg: "17.5"},
+		Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 1000)}})
+	want(t, a, "17.5000", "default", 1)
+}
+
+func TestABadDefaultRowWithNoEnvironmentDefaultIsNoDefault(t *testing.T) {
+	f := newFixture(t)
+	f.setting(SettingDefaultCost, `{"a": 1}`)
+	wantNil(t, f.cost(Query{SpoolIDs: []string{f.spool(f.spoolType(nil), nil, 1000)}}))
+}
+
+func TestABadMethodRowIsAverage(t *testing.T) {
+	for _, row := range []string{`"median"`, `5`} {
+		f := newFixture(t)
+		f.setting(SettingMethod, row)
+		t1 := f.spoolType(nil)
+		a := f.cost(Query{SpoolIDs: []string{f.spool(t1, "10", 1000), f.spool(t1, "20", 1000)}})
+		if a.Method != Average {
+			t.Errorf("row %s: Method = %q, want average", row, a.Method)
+		}
+		want(t, a, "15.0000", "spools", 2)
+	}
+}
+
 func TestAnUnknownMethodIsAnError(t *testing.T) {
 	f := newFixture(t)
 	id := f.spool(f.spoolType(nil), "11", 1000)
