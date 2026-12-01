@@ -55,6 +55,7 @@ export function PurchasingMetrics() {
   useEffect(() => {
     let live = true
     setData(null)
+    setError(null)
     getPurchasingMetrics(metricsRange({ range, bucket: 'month', dimension: 'material' })).then(
       (found) => {
         if (!live) return

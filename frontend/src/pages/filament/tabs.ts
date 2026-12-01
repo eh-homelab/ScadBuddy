@@ -43,8 +43,5 @@ export const FILAMENT_TABS: readonly FilamentTab[] = [
   tab('ledger', 'Ledger', true),
 ]
 
-/** A tab whose page is in the Filament section; the others link out. */
-export const inFilament = (one: FilamentTab) => one.path.startsWith('/filament/')
-
 /** Where `/filament` opens. */
 export const FILAMENT_HOME = filamentLinks.spools

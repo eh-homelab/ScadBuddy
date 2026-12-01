@@ -1,9 +1,9 @@
 ---
 name: filament
-description: Manage ScadBuddy's own filament inventory - spool types, spools, tags, the ledger, suppliers and invoices - and import a purchase invoice (a PDF or an image) into it. Use when asked to import, read or confirm a filament invoice, to add purchased filament, to cost a spool, to look up a Bambu colour code, to match an invoice line to a spool that already exists, or to explain why a spool has no cost. ScadBuddy owns spools; Bambuddy only holds a copy.
+description: Manage ScadBuddy's own filament inventory - spool types, spools, tags, the ledger, the sync with Bambuddy, 3DFP ids and slicer profiles. Use when asked to add or cost a spool, to look up a Bambu colour code, to find or add a 3dfilamentprofiles.com id, to fetch a type's presets, or to explain why a spool has no cost. Load the `purchasing` skill to import, confirm or amend an invoice. ScadBuddy owns spools; Bambuddy only holds a copy.
 ---
 
-# Filament inventory and invoice import
+# Filament inventory
 
 ScadBuddy (SB) owns the spool inventory. Bambuddy (BB) keeps a copy. The setting
 `filament_sync` gives each of six data types (`spools`, `weights`, `tags`, `suppliers`,
@@ -65,15 +65,13 @@ Sources, relative to the root of
 - `docs/superpowers/specs/2026-11-14-filament-management-design.md` ("filament
   spec"): §5.2 types, §5.3 spools, §5.4 tags, §5.5 ledger, §5.8 purchasing, §9
   the invoice import.
-- `docs/superpowers/plans/2026-11-18-filament-invoice-import.md` (#6267): the
-  decisions of the import, and "Decisions made while building".
 - `docs/superpowers/plans/2026-11-18-profile-fetch-worker.md` (#6625): the 3DFP
   profile-fetch worker, for "Profiles".
 - `docs/superpowers/plans/2026-11-22-3dfp-search-add.md` (#7025): the 3DFP search
   and add, for "Find or add the 3DFP id", and its rulings R-7025-1 to R-7025-13.
 - `.claude/skills/filament-intake/SKILL.md`: the owner's rules for receipts. It
-  is the source of the diff, cost and colour-code rules below. It still drives
-  the BB-era scripts (see "Profiles").
+  is the source of the `purchasing` skill's diff, cost and colour-code rules. It
+  still drives the BB-era scripts (see "Profiles").
 - Bambu Studio's colour table, `filaments_color_codes.json`, from the
   [BambuStudio](https://github.com/bambulab/BambuStudio) profiles. SB reads its
   copy at `BBL/filament/filaments_color_codes.json` under `slicer_profiles_dir`
@@ -90,9 +88,10 @@ Sources, relative to the root of
   spec §5.4).
 - The **ledger** (`spool_events`) is the only source of grams left (filament
   spec §5.5). Never write grams left on a spool by hand.
-- An **invoice** has lines. A line names a supplier product and a type. It
-  creates spools, or costs spools that already exist (`update_spool_ids`).
-  Confirming an invoice does that in one transaction (filament spec §5.8).
+- An **invoice** line of a filament item makes spools, or costs spools that
+  already exist (its `adopt_ids`). Invoices are the same for every kind of good:
+  see the `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`,
+  `docs/superpowers/specs/2026-11-21-inventory-and-purchasing-design.md` §6.7).
 
 ### Weigh a new spool (#7280)
 
@@ -142,146 +141,19 @@ Sources: `agent/src/tools/nfc.ts`, `docs/features/flows.md` ("Widgets"),
 
 ## Import an invoice
 
-The person presses "Import with the assistant" on Filament, Invoices, on an invoice draft that has a
-file. The agent route `POST /api/v1/ai/filament/invoice-import` starts this
-session. The session's first message holds the invoice file, as an image or as a
-PDF document block, and the draft's id. The route refuses a confirmed invoice
-(409), an invoice with no file (422), and an invoice that a live session already
-imports (409 with that session's id). The draft's `import_run_id` is the session
-id. A session that is idle is waiting for the person; it is not finished.
-
-Read the file in the first message. Do not look for it with a tool.
-
-Tools, in the order you use them. A candidate spool has no invoice line. An
-uncosted one has an empty own cost too; a costed one has its own cost:
-
-1. `filament_invoice_get`: the draft as it stands.
-2. `filament_bambu_colour` with the five-digit `code` of a Bambu SKU: `name`,
-   `rgba`, `fila_type`, `fila_id`. A 404 means the table does not have the code.
-   Look the colour up in the catalog (step 3) before you ask the person. A 503
-   means this install has no table. Never invent an RGBA.
-3. `filament_catalog_list` with kind `colours` and `q`, for a line that makes a
-   new type: the maker and the colour name, for example `polymaker galaxy black`
-   (every word must match a row's name, maker, `material_name` or `#RRGGBBAA`;
-   `GET /api/v1/filament/catalog/{kind}` in `backend/scadbuddy/api/filament.py`,
-   #6907). For a Bambu Lab line, only when step 2 gave no colour. When exactly
-   one row fits the line by maker, name and material, take its `rgba` as it is
-   (a translucent row keeps its alpha) and its `extra_colours`. Ask the person
-   only when no row fits or more than one does (#6912).
-4. `filament_invoice_candidates`: for each line, the spools whose own cost
-   is empty and which match the line's type (or proposed type) by material and
-   RGBA exactly, and the spools that have a cost already. A costed spool names
-   its `invoice_line_id`, if it has one. Archived (used-up) spools are listed
-   too, with `archived: true`. A line may fill an archived spool: the spool
-   takes its cost and invoice line, and stays archived. A spent spool was still
-   bought, so fill it when the invoice is that purchase.
-5. `filament_invoice_upsert`: write the draft (the header, the lines, each
-   line's type and `update_spool_ids`). Edit the draft you were given. Never make
-   a second invoice.
-6. `filament_invoice_confirm`: only after the person says yes to a summary of what
-   will be created and updated. It needs approval.
-
-### Rules
-
-1. **Diff before you create.** Call `filament_invoice_candidates` for every
-   line first.
-   - A spool with no cost that matches a line is that purchase. The line
-     updates it. An RFID tag often created that spool (`data_origin:
-     rfid_auto` in BB).
-   - Offer uncosted candidates first, then costed ones.
-   - A costed spool with no `invoice_line_id` may be this purchase. The
-     Bambuddy import gave most spools a cost. Offer to link it to the line.
-     Show the person its old cost per kg and the new one. Put it in
-     `update_spool_ids` only when the person says yes. The confirm replaces its
-     cost and writes an `edited` event with both costs (#6700).
-   - A spool that has an `invoice_line_id` belongs to another invoice. Never
-     offer it. The confirm refuses it (409).
-   - A line of quantity N that covers one uncosted spool and new ones is one
-     update plus N-1 new spools.
-   - When it is ambiguous, ask the person. Do not guess between "the same
-     spool" and "a second spool".
-   - "Uncosted" means the spool's own cost per kg is empty and it has no invoice
-     line. A cost that only the type gives is a default, not a purchase.
-2. **Cost per spool** is (line subtotal + that line's tax + that line's share of
-   shipping) ÷ quantity.
-   - Shipping is shared over the lines by value (`allocate` and `unit_cost` in
-     `backend/scadbuddy/filament/invoice_money.py`).
-   - The confirm computes the cost. Show the person the same number.
-   - Use the tax that the invoice prints for each line.
-   - When the invoice prints only a total tax, the rate is total tax ÷ subtotal.
-     Apply it to each line. The line records its tax basis, for example
-     "receipt-wide 7.0%".
-   - A bundle that splits into N spools is quantity N.
-3. **No SKU on the invoice:** use the product name as the SKU. Never borrow a SKU
-   from another invoice.
-4. **Bambu lines:** the colour code on the invoice (for example "Misty Blue
-   (30108)") gives the exact RGBA through `filament_bambu_colour`. Tag linking
-   needs an exact material and RGBA match, and a translucent colour keeps alpha
-   `80`. Take the RGBA from the table, never from a swatch.
-   - `GFA17` (PLA Translucent) is missing from BB's `/cloud/builtin-filaments`
-     list. It is a real filament. A missing entry there does not make the line
-     wrong.
-   - A multi-colour silk's subtype follows the SKU: `A05-M*` is Dual Color and
-     `A05-T*` is Tri Color.
-5. **Other brands:** propose a new type with its 3dfilamentprofiles.com (3DFP)
-   id set as `tdfp_id`. Find the id with `filament_tdfp_search`, never with a
-   web search (see "Find or add the 3DFP id"). Its RGBA is the catalog row's
-   (tool step 3); use the 3DFP hex only when no catalog row fits. Confirm starts the preset fetch
-   for each new type that has a `tdfp_id` (see "Profiles"). Without a `tdfp_id`
-   no fetch starts.
-6. **Never confirm for the person.** Show the totals, the spools to create, and
-   the spools to update. Wait for a yes.
-7. If the person corrects a line in the chat or on the page, edit the same draft.
-   Read it again with `filament_invoice_get` first. The person may have changed
-   it on the page.
-
-### A line that is not filament (#7648)
-
-An invoice can hold goods that are not filament, for example NFC tags, nozzles,
-desiccant or tools. A filament invoice line always makes or costs spools. So
-never put such goods on a line. This rule holds until inventory phase 3 (#7068)
-gives invoices a line for any item.
-
-- **Record the goods as inventory, at the same time as the confirm.** Treat them
-  as spools are treated: nothing is created before the person says yes. First
-  propose them in the confirm summary (rule 6): the item (an existing one from
-  `inventory_item_list` with `q`, or a new one), its kind (`inventory_kind_list`:
-  `consumable`, `hardware`, `nozzle` and so on), the quantity and the cost. Only
-  after the person says yes, call `inventory_item_upsert` for a new item, then:
-  - For a kind that tracks lots, call `inventory_lot_receive` with `qty` and
-    `total_cost_minor`. The cost is the line subtotal + its tax + its share of
-    shipping (rule 2). Set `received_at` to the delivery date. Put the supplier
-    and the order number in `note`.
-  - For a kind that tracks units (a nozzle, a tool), call
-    `inventory_unit_receive` with `cost_minor` per unit.
-- **No filament on the invoice:** propose the inventory records, and ask the
-  person what to do with the draft: leave it, or delete it
-  (`filament_invoice_delete`) once the records are made after their yes. Never confirm a draft with no lines. It cannot reconcile.
-- **Filament and other goods on one invoice:** the filament lines go on the
-  invoice. Share the tax and the shipping over every line by value, so that the
-  other goods take their share. Set the header's `subtotal`, `tax`, `shipping`
-  and `total` to the filament lines' share only, so that the invoice reconciles.
-  Then start the invoice `note` with `Not filament:`, the printed totals, and
-  each other line (its description, quantity, subtotal and the inventory item it
-  went to). Phase 3 finds that note and puts those lines back on the invoice.
-  Tell the person, and ask before you confirm.
-
-### Check at the end
-
-- The invoice's lines add up to its total, within the confirm tolerance. Confirm
-  refuses a larger difference (409).
-- No spool from the invoice is missing a cost.
-- Every new type has a colour.
-- Every new type has a preset for each nozzle of each printer model (filament
-  spec §9, step 8). Read `filament_type_profile_fetch` for each new type after
-  the confirm (see "Profiles"), and report each gap to the person.
+Load the `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`) and follow its
+"Import an invoice". Since #9006 (inventory phase K3) one invoice holds lines of every kind,
+filament and other goods, and the generic tools (`invoice_get`, `invoice_candidates`,
+`invoice_upsert`, `invoice_confirm`) serve them all. A filament line adds three steps, which
+that skill names: the Bambu colour code (`filament_bambu_colour`), the colour catalog
+(`filament_catalog_list`) and the 3DFP id ("Find or add the 3DFP id" below).
 
 ## Find or add the 3DFP id
 
 The profile-fetch worker is the one process with 3DFP's browser and login, so it
 also searches 3DFP and adds a filament that 3DFP lacks (#7025; plan
-`docs/superpowers/plans/2026-11-22-3dfp-search-add.md`). Use these tools, not a web
-search or a fetch of the site: 3DFP's bot check refuses those.
+`docs/superpowers/plans/2026-11-22-3dfp-search-add.md`). Find the id with these tools, never with a
+web search or a fetch of the site: 3DFP's bot check refuses those.
 
 1. **Search.** `filament_tdfp_search` with the `brand`, and the `material`,
    `material_type` and `colour` you know. It answers the site's first page:
@@ -339,8 +211,8 @@ The fetched keys replace the type's presets for those keys. The type's other pre
 still win.
 
 1. **Set the id.** The fetch needs the type's `tdfp_id`: a positive integer below
-   2^31. Set it with `filament_type_upsert`, or in the invoice line's proposed
-   type. A type without it gets 422 `no_tdfp_id`.
+   2^31. Set it with `filament_type_upsert`, or in the invoice line's
+   `proposed_item.spool_type`. A type without it gets 422 `no_tdfp_id`.
 2. **Confirm starts the fetch.** The invoice confirm starts one for each new type
    that has a `tdfp_id`. To fetch by hand (an older type, or after a failure), use
    `filament_type_fetch_profiles`. It writes BB's local presets, so it asks for
@@ -404,8 +276,5 @@ For the BB-era scripts (`intake.py`, `3dfp.mjs`), use
   the code it describes: `backend/scadbuddy/filament/profile_fetch.py`,
   `backend/scadbuddy/profile_fetch/`. The routes are
   `POST` and `GET /api/v1/filament/types/{type_id}/profile-fetch`.
-- The candidate rule ("uncosted", and a costed spool with no invoice line) and
-  the 404 and 503 answers of the colour route are SB's code and its tests:
-  `backend/tests/filament/test_invoice_candidates.py`,
-  `backend/tests/filament/test_invoice_confirm.py` and
+- The 404 and 503 answers of the colour route are SB's code and its tests:
   `backend/tests/filament/test_colour_codes.py`.

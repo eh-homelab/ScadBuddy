@@ -69,6 +69,24 @@ describe('the purchasing metrics (#9006 K3)', () => {
     server.events.removeAllListeners()
   })
 
+  it('clears a failed read\'s alert when the range changes, and shows Loading', async () => {
+    let calls = 0
+    server.use(
+      http.get('*/api/v1/inventory/metrics/purchasing', () => {
+        calls += 1
+        // The first read fails; the next never answers, so the page stays loading.
+        return calls === 1 ? HttpResponse.json({ status: 500, detail: 'the metrics failed' }, { status: 500 }) : new Promise<Response>(() => undefined)
+      }),
+    )
+    render()
+    expect(await screen.findByRole('alert')).toHaveTextContent('the metrics failed')
+    fireEvent.click(screen.getByRole('combobox', { name: 'Range' }))
+    fireEvent.click(await screen.findByRole('option', { name: /Last 90 days/ }))
+    await waitFor(() => expect(calls).toBe(2))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getAllByText('Loading…').length).toBeGreaterThan(0)
+  })
+
   describe('a price line', () => {
     const zone = process.env.TZ
     beforeEach(() => {

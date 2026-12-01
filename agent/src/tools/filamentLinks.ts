@@ -32,7 +32,8 @@ export const filamentPaths = {
 
 /**
  * What a tool's answer is (or lists): an entity with a page, or a shape whose fields hold
- * entities (`price_sheet_row`, `line_candidates`). `catalog:<kind>` is a row of that catalog.
+ * entities (`price_sheet_row`, `line_candidates`, `invoice_candidates`, whose rows name their spools by
+ * `spool_id`). `catalog:<kind>` is a row of that catalog.
  */
 export type LinkKind =
   | 'spool'
@@ -46,6 +47,7 @@ export type LinkKind =
   | 'shopping_item'
   | 'price_sheet_row'
   | 'line_candidates'
+  | 'invoice_candidates'
   | `catalog:${string}`
 
 type Row = Record<string, unknown>

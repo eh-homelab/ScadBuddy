@@ -2,12 +2,14 @@
 
 ## What it does
 
-The **Inventory** section holds everything the shop keeps except filament spools (those wait
-for phase 3, #7068). It covers:
+The **Inventory** section holds everything the shop keeps. Filament spools stay on the
+Filament section's pages until K5 (#9006, R-K3-6). It covers:
 
 - item kinds, a tree of what things are (build plate, AMS part, hardware and more);
 - items, the catalogue entries, with key-value properties, files and links (#7026);
 - supplier offers for an item, each with a history of pack prices;
+- purchasing for every kind of good, filament included: suppliers, invoices and their lines,
+  the confirm that receives their stock, amends, line links and one shopping list (#9006, K3);
 - stock in lots (counted) or in units (one by one), changed only by moves;
 - a job's parts: an order item takes its parts from the lots when it is fulfilled, and job
   cost reads what they cost.
@@ -47,7 +49,7 @@ cannot start the activity, the route answers 503 and nothing was written.
 
 An offer write is an activity too (#9006 K3): `inventory.OfferCreate`, `OfferUpdate`,
 `OfferArchive`, `OfferRestore` and `PriceAdd`, keyed by the sender's `Idempotency-Key` as every
-inventory write is (#8437). The agent's `inventory_offer_upsert` and `inventory_offer_price_add`
+inventory write is (#8437). The agent's `offer_upsert` and `price_add`
 send one key per write of a call, the same on each retry of that call.
 
 Go writes one `inventory_operations` row for each activity in its own transaction. It then
@@ -183,6 +185,58 @@ by when it was written, is the offer's price.
 Routes: `POST /inventory/offers`, `PATCH /inventory/offers/{id}`, `POST
 .../archive`, `GET/POST /inventory/offers/{id}/prices`, `GET /inventory/items/{id}/offers`
 and `GET /inventory/suppliers/{id}/offers` (`api/inventory.py`).
+
+### Purchasing
+
+Since K3 (#9006; plan `docs/superpowers/plans/2026-11-29-inventory-k3-purchasing-go.md`) one
+purchasing model serves every kind. Go owns the suppliers, offers, price points, invoices,
+invoice lines and line links (`tools/go/core/internal/inventory/store`). Each write is a
+Standalone Activity `inventory.<Name>` on the queue `inventory`; each read is a core CRUD
+route. `api/inventory_purchasing.py` serves `/api/v1/inventory/suppliers`, `/invoices`,
+`/invoice-lines`, `/prices` and an item's price history. `api/filament_purchasing.py` keeps
+the `/api/v1/filament/*` contract for one release (R-K3-8; #9011 removes it).
+
+**One line model** (ruling 6 of #7068). Every line has the same fields: `kind` (`stock`,
+`expense` or `asset`), an `item_id` of any kind or a `proposed_item`, an `offer_id`,
+`quantity` (the packs billed), `pack_size` (the offer's, else 1), `received_units` (by
+default `quantity × pack_size`), `adopt_ids`, `colour_code` and `received_at`. No field is for
+filament only. The price paid stays fixed and is spread over the units received (ruling 4):
+10 billed and 11 received gives each unit `allocated_cost / 11`, and the line shows one free
+unit. Tax and shipping are spread over the lines by value, at four places, by the largest
+remainder (`internal/inventory/money`, a port of `filament/invoice_money.py`).
+
+**Candidates.** `GET /inventory/invoices/{id}/candidates` lists, per line, the items it could
+be (by offer SKU, `mpn`, name or colour code) and the stock it could adopt. A special type may
+register an adopt matcher: `filament_spool`'s finds spools by material and colour (R-K3-13).
+
+**Confirm** (`inventory.InvoiceConfirm`, `store/confirm.go`). In one transaction, each stock
+line makes its proposed item (and its offer at the supplier), then runs its item's `receive`
+step: `receive.lot`, `receive.units`, `receive.service_term` or `filament.receive`. A line with
+`adopt_ids` costs that stock instead. An expense or asset line receives nothing. Each line
+with an offer gets an `invoice` price point. A total more than 0.05 off the lines plus
+shipping, or one bad line, refuses the whole confirm; the refusal names the line's position,
+and the invoice stays a draft. A second confirm answers the first result and makes nothing.
+A good that is not filament is made only at this confirm, which a person runs (ruling 9).
+After it, the API starts a profile fetch for each new spool type (R-K3-15).
+
+**Amend** (`inventory.InvoiceAmend`, `store/amend.go`; `POST /inventory/invoices/{id}/amend`).
+A confirmed invoice takes new lines and its full header again. Without `respread`, the
+confirmed lines keep their `allocated_cost`, and only the new tax and shipping go to the new
+lines. With `respread`, every line is allocated again, and the answer lists each lot, unit and
+spool whose unit cost changed, for "Re-cost past uses". An amend that does not reconcile is
+refused. `GET /inventory/invoices/review` lists the confirmed invoices to complete: a header
+off its lines by more than the tolerance, or a note that starts `Not filament:`. The
+back-fill flow over that list is #8774's.
+
+**Links** (`inventory.LineLinkSet`, `store/line_links.go`; `PUT
+/inventory/invoice-lines/{id}/links`). A line links to any entity, each link with a share of
+its cost (equal shares when no link gives one). Only a confirmed expense line writes consumer
+rows (ruling 3): a printer, or a unit that is a printer, gets a maintenance event; an order or
+an order item gets a material cost entry, a closed order's too, with an `order_events` row. A
+link change replaces the row it wrote in the same transaction. A stock or asset line's links
+are references only. `GET /inventory/entities/{ref}/invoice-lines` is an entity's "Bought on"
+list. A purchase recorded with an invoice line points at that line's cost entry and writes no
+second one.
 
 ### The shopping list
 
@@ -350,20 +404,35 @@ stops the migration (R-P2-24).
 
 ## The agent tools
 
-`agent/src/tools/inventory.ts` has the `inventory_*` tools below. Each answer but `inventory_operation_get`'s has a `ui_path` beside an id
+`agent/src/tools/inventory.ts` has the `inventory_*` tools below. Each of their answers but `inventory_operation_get`'s has a `ui_path` beside an id
 (`agent/src/tools/inventoryLinks.ts`; the vectors are shared with the frontend in
-`test-fixtures/inventory/ui-paths.json`). Reads are `read`; every write is `write`,
+`test-fixtures/inventory/ui-paths.json`). Their reads are `read`; each of their writes is `write`,
 including `inventory_lot_recost` (Ruling 8). None reaches Bambuddy.
+`agent/src/tools/purchasing.ts` has the purchasing tools: their reads are `read` and their writes `write`, except `invoice_confirm` and `invoice_amend` (below); the answers of the tools in its `LINKS` carry a `ui_path`.
 
 | Family | Tools |
 |---|---|
 | Kinds | `inventory_kind_list`, `inventory_kind_upsert` |
 | Items | `inventory_item_list`, `inventory_item_get`, `inventory_item_upsert`, `inventory_item_archive` |
-| Offers | `inventory_offer_list`, `inventory_offer_upsert`, `inventory_offer_price_add` |
+| Suppliers | `supplier_list`, `supplier_upsert`, `supplier_stats` |
+| Offers and prices | `offer_list`, `offer_upsert`, `price_list`, `price_add`, `price_delete`, `price_sheet` |
+| Invoices | `invoice_list`, `invoice_get`, `invoice_candidates`, `invoice_upsert`, `invoice_confirm`, `invoice_amend`, `invoice_line_links_set`, `invoice_delete`, `invoice_review` |
+| Shopping list | `shopping_list`, `shopping_add`, `shopping_update`, `shopping_remove` |
+| Purchasing reads | `purchasing_metrics`, `cost_per_unit` |
 | Lots | `inventory_lot_receive`, `inventory_lot_update`, `inventory_lot_recost` |
 | Units | `inventory_unit_receive`, `inventory_term_receive`, `inventory_unit_update`, `inventory_unit_status` |
 | Moves | `inventory_move_list`, `inventory_move_use`, `inventory_move_count` |
 | Operations | `inventory_operation_get` (reads a write that answered 202 "still working") |
+
+`invoice_confirm` and `invoice_amend` are `outward`: they make stock and costs, so a person
+approves each call. The `purchasing` skill (`plugins/scadbuddy/skills/purchasing/SKILL.md`)
+and the invoice import's first message (`agent/src/filament/invoiceImportPrompt.ts`) use these
+tools for lines of any kind. The old names (`inventory_offer_*`, the `filament_*` purchasing
+tools, `filament_purchasing_metrics` and `filament_cost_per_kg`) are aliases for one release:
+the same tool, with a description that starts "Alias of `<name>` for one release" (R-K3-8;
+#9011 removes them). Settings' tool access treats an alias and its tool as one tool: a switch
+or a tier set on any of its names applies to every name, and where several names hold one,
+the strictest applies (`agent/src/access/resolver.ts` `withAliases`).
 
 `order_item_parts_set` sets an order item's parts by item.
 
@@ -402,12 +471,13 @@ The mock is `frontend/src/mocks/features/inventory.ts`.
   `backend/scadbuddy/workflows/order_stock.py`.
 - Go: `tools/go/core/internal/inventory/` (`model`, `handlers`, `store`, `flow`, `activities`,
   `routes`, `modeldata`), `internal/temporalx`, `internal/history`.
-- Agent: `agent/src/tools/inventory.ts`, `inventoryLinks.ts`.
+- Agent: `agent/src/tools/inventory.ts`, `inventoryLinks.ts`, `purchasing.ts`.
 - Frontend: `frontend/src/pages/inventory/`, `frontend/src/lib/inventoryLinks.ts`.
 
 ## Data
 
-Eight new tables (`20261124T0323Z_inventory_core.sql`): `item_kinds`, `items`,
+K3 renames the filament purchasing tables and adds the line links
+(`20261129T2151Z_inventory_purchasing.sql`; see [data.md](../architecture/data.md)). Eight new tables (`20261124T0323Z_inventory_core.sql`): `item_kinds`, `items`,
 `supplier_offers`, `offer_price_points`, `stock_lots`, `stock_units`, `stock_moves`, and the
 map `part_item_map` that the second migration adds. The full list, with the retired
 `parts_retired` and `part_stock_moves_retired`, is in
@@ -427,7 +497,8 @@ map `part_item_map` that the second migration adds. The full list, with the reti
   ([`docs/inventory-model/`](../inventory-model/README.md)).
 - e2e: `frontend/e2e/inventory-core.spec.ts` with `E2E_INVENTORY_CORE=1` on the e2e stack's
   `core` service (`e2e-stack/CLAUDE.md`); `hot-path-e2e.yml` runs it on dispatch.
-- Agent: `agent/test/inventory.test.ts`, `agent/test/inventoryLinks.test.ts`.
+- Agent: `agent/test/inventory.test.ts`, `agent/test/inventoryLinks.test.ts`,
+  `agent/test/purchasing.test.ts`.
 - Frontend: `frontend/src/pages/inventory/*.test.tsx`, `frontend/src/mocks/features/inventory.test.ts`.
 
 ## Orders and stock
