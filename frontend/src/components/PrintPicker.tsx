@@ -717,11 +717,18 @@ export function PrintPicker({
     sliced || picker.advanced
       ? null
       : sentFilamentSettings(itemPrint?.seed ? itemPrint.seed.filament_settings : filamentSettings)
+  /**
+   * #9305 — an order item's quote's filament settings for the slots this output prints, in
+   * either mode: Advanced cannot print the item without them either.
+   */
+  const quoteFilament =
+    itemPrint?.seed && !sliced ? printedFilamentSettings(sentFilamentSettings(itemPrint.seed.filament_settings), filaments?.slots) : null
   // #9230 — Bambuddy's slicer refuses filament settings, so Simple leaves them out there.
-  // The slicer is read only while Simple has settings to send.
+  // The slicer is read only while Simple has settings to send, or an item's quote has some.
+  const wantsSlicer = simpleFilament !== null || quoteFilament !== null
   const slicerRead = useAsync(
-    async () => (open && simpleFilament !== null ? (await api.getSettings()).slicer_backend : null),
-    [open, simpleFilament !== null],
+    async () => (open && wantsSlicer ? (await api.getSettings()).slicer_backend : null),
+    [open, wantsSlicer],
   )
   /** The settings Simple leaves out because the slicer is Bambuddy's. */
   const leftOutFilament = slicerRead.data === 'bambuddy' ? simpleFilament : null
@@ -737,9 +744,9 @@ export function PrintPicker({
   /**
    * #9294 — an order item's print on Bambuddy's slicer whose quote has filament settings
    * for the slots it prints. The backend refuses it until the item is quoted again, so
-   * Print is held, and Simple's notice says why.
+   * Print is held, in Simple and in Advanced, and the notice says why.
    */
-  const quoteFilamentRefused = itemPrint !== undefined && leftOutFilament !== null && shownFilament !== null
+  const quoteFilamentRefused = slicerRead.data === 'bambuddy' && quoteFilament !== null
   /** #2998 — the "Slicer settings" list was opened: from then on the process's values are read. */
   const [slicerOpened, setSlicerOpened] = useState(false)
   // #1899 — this print's supports; `null` leaves them to the template and the process.
@@ -2567,18 +2574,23 @@ export function PrintPicker({
                   {/* #9243 — an order item's print shows it only when Bambuddy's slicer
                       cannot take its quote's settings. Advanced cannot help there: a print
                       without the quote's settings is refused until the item is quoted again,
-                      so Print is held there (#9294). */}
-                  {(!handing || quoteFilamentRefused) &&
+                      so Print is held there, and the notice shows, in Simple and in Advanced
+                      (#9294, #9305). */}
+                  {quoteFilamentRefused && quoteFilament !== null ? (
+                    <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
+                      {`The quote of this line item has filament settings: ${filamentSettingsText(quoteFilament)}. Bambuddy's slicer takes no filament settings. Quote the item again without them, or use the native slicer.`}
+                    </p>
+                  ) : (
+                    !handing &&
                     !picker.advanced &&
                     shownFilament !== null && (
                       <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
                         {leftOutFilament === null
                           ? `This print has filament settings you chose before: ${filamentSettingsText(shownFilament)}. Switch on Advanced to change them.`
-                          : itemPrint !== undefined
-                            ? `The quote of this line item has filament settings: ${filamentSettingsText(shownFilament)}. Bambuddy's slicer takes no filament settings. Quote the item again without them, or use the native slicer.`
-                            : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
+                          : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
                       </p>
-                    )}
+                    )
+                  )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
                       heldOnly
