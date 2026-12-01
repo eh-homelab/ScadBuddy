@@ -15,12 +15,14 @@ from typing import Any
 import pytest
 from psycopg.types.json import Jsonb
 
+from scadbuddy.bambuddy.choices import PrinterOpening
 from scadbuddy.library.output_rows import output_blob_key
 from scadbuddy.library.settings_store import ModelPrintChoices
 from scadbuddy.orders.component import ORDERS
 from scadbuddy.orders.models import MachineRateBreakdown
 from scadbuddy.orders.storefront import slice_price
 from tests.api.test_storefront_listings import (  # noqa: F401  (fixtures)
+    BOOK,
     _state,
     client,
     kek_file,
@@ -192,25 +194,53 @@ def test_the_preview_route_refuses_a_key_that_names_no_preview(crud: CrudCaller)
     assert crud.get("/variants/not-a-key/preview.glb").status_code in (404, 422)
 
 
-def test_the_instant_price_is_the_last_one_after_the_book_changes(
-    crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
+def remember_setup(crud: CrudCaller, listing: dict[str, Any]) -> None:
+    """A remembered process override: what the slicer gets moves, so the key does."""
+    _state(crud.api).settings_store.set_model_choices(
+        listing["slug"], ModelPrintChoices(process_overrides={"enable_support": "1"})
+    )
+
+
+def test_the_price_follows_the_book_with_no_new_slice(
+    crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer], dense_red: str
 ) -> None:
+    """#9301: the key holds what the slicer gets, so a book cost or a policy that moves
+    keeps it. The instant read and the render's estimate price the stored grams with the
+    book as it stands, and no slice starts."""
     job = render_until_done(crud, TOKEN_A, listing, {"width": 48})
     est = priced(crud, job["id"])
+    before = started_work(crud, sliced)
+    dearer = crud.api.patch(f"{BOOK}/filaments/{dense_red}", json={"cost_per_kg": "95"})
+    assert dearer.status_code == 200, dearer.text
+    answer = instant_price(crud, listing, {"width": 48})
+    assert answer["source"] == "slice" and answer["price_key"] == est["price_key"]
+    assert answer["price_minor"] > est["price_minor"]
+    assert priced(crud, job["id"])["price_minor"] == answer["price_minor"]
     set_fee = crud.api.put("/api/v1/settings", json={"pricing_setup_fee": "4.75"})
     assert set_fee.status_code == 200, set_fee.text
+    fee = instant_price(crud, listing, {"width": 48})
+    assert fee["source"] == "slice" and fee["price_minor"] > answer["price_minor"]
+    assert started_work(crud, sliced) == before
+
+
+def test_the_instant_price_is_the_last_one_after_the_setup_changes(
+    crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
+) -> None:
+    job = render_until_done(crud, TOKEN_A, listing, {"width": 47})
+    est = priced(crud, job["id"])
+    remember_setup(crud, listing)
     before = started_work(crud, sliced)
-    answer = instant_price(crud, listing, {"width": 48})
+    answer = instant_price(crud, listing, {"width": 47})
     assert (answer["source"], answer["price_minor"]) == ("last", est["price_minor"])
     assert started_work(crud, sliced) == before
-    # Once the render's estimate prices it again, the instant read is firm at the new price.
-    again = priced(crud, render_until_done(crud, TOKEN_A, listing, {"width": 48})["id"])
-    assert again["source"] == "slice" and again["price_minor"] != est["price_minor"]
-    answer = instant_price(crud, listing, {"width": 48})
+    # Once the render's estimate slices it again, the instant read is firm.
+    again = priced(crud, render_until_done(crud, TOKEN_A, listing, {"width": 47})["id"])
+    assert again["source"] == "slice" and again["price_key"] != est["price_key"]
+    answer = instant_price(crud, listing, {"width": 47})
     assert (answer["source"], answer["price_minor"]) == ("slice", again["price_minor"])
 
 
-def test_the_instant_price_is_the_last_one_after_the_rate_changes(
+def test_the_instant_price_follows_the_live_rate(
     crud: CrudCaller,
     listing: dict[str, Any],
     sliced: type[FakeSlicer],
@@ -232,8 +262,51 @@ def test_the_instant_price_is_the_last_one_after_the_rate_changes(
         return rate
 
     monkeypatch.setattr(slice_price, "live_rate", moved)
+    before = started_work(crud, sliced)
     answer = instant_price(crud, listing, {"width": 49})
+    assert answer["source"] == "slice" and answer["price_minor"] > est["price_minor"]
+    assert started_work(crud, sliced) == before
+
+
+def test_with_the_printer_unread_the_instant_price_is_the_last_one_at_the_book(
+    crud: CrudCaller,
+    listing: dict[str, Any],
+    sliced: type[FakeSlicer],
+    dense_red: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9301: a variant that cannot be planned now (the printer's status unread) answers
+    its newest done row as ``last``, priced with the book as it stands."""
+    job = render_until_done(crud, TOKEN_A, listing, {"width": 51})
+    est = priced(crud, job["id"])
+
+    async def unread(*_args: Any) -> PrinterOpening:
+        return PrinterOpening(status=None)
+
+    monkeypatch.setattr(slice_price, "live_opening", unread)
+    before = started_work(crud, sliced)
+    answer = instant_price(crud, listing, {"width": 51})
     assert (answer["source"], answer["price_minor"]) == ("last", est["price_minor"])
+    dearer = crud.api.patch(f"{BOOK}/filaments/{dense_red}", json={"cost_per_kg": "95"})
+    assert dearer.status_code == 200, dearer.text
+    moved = instant_price(crud, listing, {"width": 51})
+    assert moved["source"] == "last" and moved["price_minor"] > est["price_minor"]
+    assert started_work(crud, sliced) == before
+
+
+def test_a_row_with_no_plates_has_no_instant_price(
+    crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
+) -> None:
+    """#9301: a read prices the row's plates, never its stored totals."""
+    job = render_until_done(crud, TOKEN_A, listing, {"width": 54})
+    est = priced(crud, job["id"])
+    assert instant_price(crud, listing, {"width": 54})["source"] == "slice"
+    with _state(crud.api).projection.pool.connection() as conn:
+        conn.execute(
+            "UPDATE storefront_slice_prices SET plates = NULL WHERE price_key = %s",
+            (est["price_key"],),
+        )
+    assert instant_price(crud, listing, {"width": 54})["source"] == "none"
 
 
 def test_with_nothing_held_of_the_choices_the_read_is_empty(
@@ -271,11 +344,11 @@ def add(crud: CrudCaller, listing: dict[str, Any], width: int, *, token: str = T
 def test_a_cart_line_never_takes_the_last_price(
     crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
 ) -> None:
-    """The charge is unchanged (#6921): the book moved, the instant read shows the last
+    """The charge is unchanged (#6921): the setup moved, the instant read shows the last
     price, and the line added has no firm price: the shop prices it."""
     job = render_until_done(crud, TOKEN_A, listing, {"width": 51})
     assert priced(crud, job["id"])["source"] == "slice"
-    crud.api.put("/api/v1/settings", json={"pricing_setup_fee": "5.25"})
+    remember_setup(crud, listing)
     assert instant_price(crud, listing, {"width": 51})["source"] == "last"
     r = add(crud, listing, 51)
     assert r.status_code == 200, r.text
@@ -417,8 +490,8 @@ def test_a_variant_is_priced_again_after_the_prune_took_its_first_render(
     crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
 ) -> None:
     """#7655: the slice run saved the first render's output, and the prune then took that
-    render's job. Once the price key moves (here the setup fee), the same choices render
-    again and are priced firm from the new job, not refused as another 3MF."""
+    render's job. Once the price key moves (here the remembered setup), the same choices
+    render again and are priced firm from the new job, not refused as another 3MF."""
     first = render_until_done(crud, TOKEN_A, listing, {"width": 44})
     est = priced(crud, first["id"])
     assert est["source"] == "slice"
@@ -427,12 +500,11 @@ def test_a_variant_is_priced_again_after_the_prune_took_its_first_render(
     with _state(crud.api).projection.pool.connection() as conn:
         conn.execute("DELETE FROM storefront_renders WHERE job_id = %s", (first["id"],))
         conn.execute("DELETE FROM render_jobs WHERE id = %s", (first["id"],))
-    set_fee = crud.api.put("/api/v1/settings", json={"pricing_setup_fee": "3.25"})
-    assert set_fee.status_code == 200, set_fee.text
+    remember_setup(crud, listing)
     again = render_until_done(crud, TOKEN_A, listing, {"width": 44})
     assert again["id"] != first["id"]
     answer = priced(crud, again["id"])
     assert answer["source"] == "slice", answer
-    assert answer["price_minor"] != est["price_minor"]
+    assert answer["price_key"] != est["price_key"]
     failed = rows(crud, "SELECT failure FROM storefront_slice_prices WHERE status = 'failed'")
     assert failed == []

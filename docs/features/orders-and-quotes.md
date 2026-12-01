@@ -40,9 +40,26 @@ The cost per kg comes from the price book. ScadBuddy updates the price book when
 spool, a spool type or a price setting changes. Each spool gives its own cost when it is
 above 0, else its type's default price, else the global default. `price_book_spool_cost`
 selects `average` or `newest`. A new cost less than 0.01 per kg from the book's keeps the
-book's, so a change of less than a cent per kg (rounding, or a print from spools of one price) does not reprice a colour. A colour whose spools have different prices still moves under `average`; phase 2 of the costing plan takes cost out of the storefront slice key (`docs/superpowers/plans/2026-12-01-costing.md`). A cost set by hand stays
+book's, so a change of less than a cent per kg (rounding, or a print from spools of one price) does not reprice a colour. A cost set by hand stays
 until you click **Use spools' cost** on its row. The details are in
 [spools-and-filament.md](spools-and-filament.md#the-price-book-follows-the-spools).
+
+A filament line of a quote carries its price-book row, its grams and the cost per kg it was
+priced at as fields (`filament_id`, `grams`, `cost_per_kg` on `QuoteLine`,
+`backend/scadbuddy/orders/models.py`), not only in its label. An accepted quote keeps its
+lines and price when the book moves later (`backend/tests/orders/test_quote.py`
+`test_an_accepted_quote_keeps_its_price_after_the_book_moves`).
+
+Storefront prices: a storefront variant's slice is keyed by what the slicer gets (the file's
+sha256, the subject's kind, each slot's material, colour and preset, the shop slice profile,
+the dialog's choices and the remembered setup: `orders/storefront/slice_price.py`
+`price_key`). The key holds no cost, policy, currency or machine rate. A read prices the
+stored plates with the price book and the live machine rate as they stand then
+(`slice_price.py` `priced`), so a book change gives a new price at once, with no new slice
+(`backend/tests/api/test_storefront_instant_price.py`
+`test_the_price_follows_the_book_with_no_new_slice`). While the printer's status cannot be
+read, the instant read answers the variant's last slice priced at today's book, marked
+`last` (`test_with_the_printer_unread_the_instant_price_is_the_last_one_at_the_book`).
 
 Attempt media: with Bambuddy linked, an attempt that names an archive gets the archive's
 latest finish photo and its timelapse as attachments with no click. The `AttemptMedia`

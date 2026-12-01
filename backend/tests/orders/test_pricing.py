@@ -11,7 +11,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from scadbuddy.orders.models import Filament, PricingPolicy
+from scadbuddy.orders.models import Filament, PricingPolicy, QuoteLine
 from scadbuddy.orders.past_prints import _per_unit
 from scadbuddy.orders.pricing import (
     ArchivePlate,
@@ -197,6 +197,31 @@ def test_the_lines_carry_the_rates_they_were_priced_at() -> None:
         ("markup", "Markup, 15 %", 1, 96),
     ]
     assert all(line.unit_minor * line.quantity == line.amount_minor for line in lines.values())
+
+
+def test_a_filament_line_carries_its_filament_grams_and_cost() -> None:
+    """#9301: a filament line names the book row, its grams and the cost per kg it was
+    priced at; no other line names any of them."""
+    priced = price(plates(), USD_BOOK, POLICY, currency="USD", quantity=1)
+    facts = [(line.kind, line.filament_id, line.grams, line.cost_per_kg) for line in priced.lines]
+    assert facts[:3] == [
+        ("filament", "f-PLA-25.50", "22.345", "25.50"),
+        ("filament", "f-PETG-19.99", "3", "19.99"),
+        ("machine_time", None, None, None),
+    ]
+    assert all(fact[1:] == (None, None, None) for fact in facts[2:])
+
+
+def test_a_line_stored_without_the_filament_facts_still_parses() -> None:
+    stored = {
+        "kind": "filament",
+        "label": "PLA, 3 g at 20 per kg",
+        "quantity": 1,
+        "unit_minor": 6,
+        "amount_minor": 6,
+    }
+    line = QuoteLine.model_validate(stored)
+    assert (line.filament_id, line.grams, line.cost_per_kg) == (None, None, None)
 
 
 def test_a_rate_of_zero_adds_no_line() -> None:

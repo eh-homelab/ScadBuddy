@@ -44,6 +44,7 @@ start that failed, a run that ended with no price) is started by the housekeepin
 from __future__ import annotations
 
 import asyncio
+import functools
 import itertools
 import logging
 import math
@@ -78,7 +79,13 @@ from scadbuddy.orders.storefront.inputs import (
 )
 from scadbuddy.orders.storefront.listings import listing_not_found, problem
 from scadbuddy.orders.storefront.renders import estimate_of, variant_key
-from scadbuddy.orders.storefront.slice_price import planned_estimate
+from scadbuddy.orders.storefront.slice_price import (
+    PriceRow,
+    book_filaments,
+    planned_estimate,
+    planned_variant,
+    setup_key,
+)
 from scadbuddy.orders.storefront.wire import ChoiceBound, Listing
 from scadbuddy.render.job_models import Job, JobNotFoundError, QueueFullError
 from scadbuddy.render.schema import ParamValue
@@ -616,30 +623,69 @@ async def warm_default(state: AppState, listing: Listing) -> None:
         )
 
 
-async def _default_priced(state: AppState, orders: OrdersComponent, listing: Listing) -> bool:
-    """Whether the published ``listing``'s default choices have a price (or can have none):
-    a ``done`` row of the variant a visitor's page opens on, which the instant read answers
-    from (`renders.py` `instant_variant`), or of a file listing's opening colours."""
+@dataclass(frozen=True)
+class DefaultPrice:
+    """What :func:`_default_priced` found of a listing's default choices (#9301)."""
 
-    def read() -> tuple[FileChoice | None, bool]:
+    priced: bool
+    stale_since: datetime | None = None
+
+
+async def _default_priced(
+    state: AppState, orders: OrdersComponent, listing: Listing
+) -> DefaultPrice:
+    """Whether the published ``listing``'s default choices have a price (or can have none):
+    a ``done`` row at today's key of the variant a visitor's page opens on, which the
+    instant read answers from (`renders.py` `instant_variant`), or of a file listing's
+    opening colours. A variant that cannot be planned now has none to find. With none,
+    ``stale_since`` is when the variant's newest ``done`` row (a file listing's last
+    price, `SlicePrices.listing_last`) was written."""
+
+    def read() -> tuple[FileChoice | None, Combination | None, PriceRow | None]:
         filaments = {f.id: f for f in orders.store.filaments()}
         shop = state.settings_store.snapshot().runtime.storefront_materials
         if listing.file_snapshot is not None:
-            choice = default_choice(listing, filaments, shop)
-            return choice, choice is None
+            return default_choice(listing, filaments, shop), None, None
         default = default_combination(listing, filaments, effective_materials(listing, shop))
-        return None, (
-            default is None or orders.slice_prices.variant_row(default.variant_key) is not None
-        )
+        row = None if default is None else orders.slice_prices.variant_row(default.variant_key)
+        return None, default, row
 
-    choice, settled = await asyncio.to_thread(read)
-    if choice is None:
-        return settled
-    planned = await plan_file(state, listing, choice)
+    choice, default, row = await asyncio.to_thread(read)
+    if choice is not None:
+        planned = await plan_file(state, listing, choice)
+    elif default is not None and row is not None:
+        filaments = (
+            None
+            if row.slot_filaments is None
+            else await asyncio.to_thread(book_filaments, orders, row.slot_filaments)
+        )
+        planned = await planned_variant(
+            state,
+            reference=default.reference,
+            model_sha256=row.model_sha256,
+            filaments=filaments,
+        )
+    else:
+        return DefaultPrice(priced=listing.file_snapshot is not None or default is None)
     if planned is None:
-        return True
-    row = await asyncio.to_thread(orders.slice_prices.get, planned.key)
-    return row is not None and row.status == "done"
+        return DefaultPrice(priced=True)
+    if row is not None and row.price_key == planned.key:
+        return DefaultPrice(priced=True)
+    found = await asyncio.to_thread(orders.slice_prices.get, planned.key)
+    if found is not None and found.status == "done":
+        return DefaultPrice(priced=True)
+    if choice is not None:
+        # A file listing's newest row at another key: its last price (`listing_price`).
+        row = await asyncio.to_thread(
+            functools.partial(
+                orders.slice_prices.listing_last,
+                listing.id,
+                choice.snapshot.sha256,
+                filaments=choice.alike,
+                setup_key=setup_key(planned.variant),
+            )
+        )
+    return DefaultPrice(priced=False, stale_since=None if row is None else row.finished_at)
 
 
 async def warm_unpriced(state: AppState, orders: OrdersComponent) -> int:
@@ -652,9 +698,12 @@ async def warm_unpriced(state: AppState, orders: OrdersComponent) -> int:
     Temporal's own record bounds the retries: a listing whose newest run started since its
     version (``updated_at``, which its variant key holds) is left alone, so one that has no
     price to find is tried once per version, and again only when Temporal's retention
-    drops that run. At most `WARM_SWEEP_BATCH` runs are open; the rest wait for the next
-    pass. An open run is never ended. A listing that fails is logged, and the next one is
-    read. The number of runs started."""
+    drops that run. A default variant whose newest ``done`` row is at another key than
+    today's (a `KEY_VERSION` bump, a remembered setup, #9301) is also started when that
+    run started before the row was written, so once for each such row. At most
+    `WARM_SWEEP_BATCH` runs are open; the rest wait for the next pass. An open run is never
+    ended. A listing that fails is logged, and the next one is read. The number of runs
+    started."""
     if not state.settings.storefront_warm_prices:
         return 0
     starter = preparer(state)
@@ -666,10 +715,17 @@ async def warm_unpriced(state: AppState, orders: OrdersComponent) -> int:
         )
         for listing in page:
             try:
-                if await _default_priced(state, orders, listing):
+                default = await _default_priced(state, orders, listing)
+                if default.priced:
                     continue
                 run = await asyncio.wait_for(starter.last_default(listing.id), WARM_SWEEP_TIMEOUT)
-                if run is not None and (run.running or run.started_at >= listing.updated_at):
+                if run is not None and (
+                    run.running
+                    or (
+                        run.started_at >= listing.updated_at
+                        and (default.stale_since is None or run.started_at >= default.stale_since)
+                    )
+                ):
                     open_runs += run.running
                 else:
                     await asyncio.wait_for(

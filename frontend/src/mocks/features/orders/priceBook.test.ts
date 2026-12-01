@@ -55,6 +55,12 @@ describe('price book mock (#4250)', () => {
     const quote = await api.quoteItem(ORDER_DRAFT, ITEM_DRAFT, { ...DIALOG, filaments: { '0': FILAMENT_PLA, '1': FILAMENT_PETG } })
     expect(quote.source).toBe('slice')
     expect(quote.lines.map((l) => l.kind)).toEqual(['filament', 'filament', 'machine_time'])
+    // #9301: a filament line names its book row and the cost it was priced at.
+    expect(quote.lines.map((l) => l.filament_id ?? null)).toEqual([FILAMENT_PLA, FILAMENT_PETG, null])
+    const book = await api.priceBook()
+    const cost = (id: string) => book.filaments.find((f) => f.id === id)?.cost_per_kg
+    expect(quote.lines[0]?.cost_per_kg).toBe(cost(FILAMENT_PLA))
+    expect(Number(quote.lines[0]?.grams)).toBeGreaterThan(0)
     const item = (await api.order(ORDER_DRAFT)).items.find((i) => i.id === ITEM_DRAFT)
     expect(item?.status).toBe('quoted')
     expect(item?.colours.map((c) => c.filament_id)).toEqual([FILAMENT_PLA, FILAMENT_PETG])

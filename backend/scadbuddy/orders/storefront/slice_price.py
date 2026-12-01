@@ -30,13 +30,23 @@ the chosen nozzle, as a spool of that type would be, in the visitor's colour
 ``slot_colours``). A type with no preset for that nozzle gives no price
 (`NO_TYPE_PRESET`).
 
-One price per variant (:func:`price_key`): the sha256 of the file the slice reads (the
-render's 3MF, of several outputs :func:`kit_digest`, or the file listing's pinned copy),
-the subject's kind, each slot's price-book filament, colour and preset, the profile, the
-choices and the remembered setup, and the price book and the machine rate as they stand. A
-change to any of them is another key, so an old price is never read again.
+One slice per variant (:func:`price_key`), keyed by what the slicer gets: the sha256 of
+the file the slice reads (the render's 3MF, of several outputs :func:`kit_digest`, or the
+file listing's pinned copy), the subject's kind, each slot's material, colour and preset,
+the profile, the choices and the remembered setup. A change to any of them is another key.
 A row is kept in ``storefront_slice_prices`` (:class:`SlicePrices`) by its key and holds no
-job id and no bytes, so it outlives the render prune.
+job id and no bytes, so it outlives the render prune. It keeps the slice's plates, grams
+and seconds, which no cost changes.
+
+The price is not in the key: a read prices the row's plates (:func:`priced`) with the
+price book's filament rows, policy and currency and the live machine rate as they stand
+at that read, so a change to the book gives the next read a new price with no new slice
+(``backend/tests/api/test_storefront_instant_price.py``
+``test_the_price_follows_the_book_with_no_new_slice``). With the printer unread, the
+instant price is the last one at the book (same file,
+``test_with_the_printer_unread_the_instant_price_is_the_last_one_at_the_book``). The
+totals and lines the run writes on the row are the price at the time of the slice; a
+read does not serve them.
 
 The slice runs as the operation ``storefront_slice_price`` on the ``library`` queue, as a
 back-office quote does (:func:`price_variant`). A visitor's estimate read starts it, only
@@ -89,7 +99,7 @@ from scadbuddy.orders.models import (
     Reference,
 )
 from scadbuddy.orders.pricebook import policy_of
-from scadbuddy.orders.pricing import Plate, PlateFilament
+from scadbuddy.orders.pricing import Plate, PlateFilament, PricingError, price
 from scadbuddy.orders.quote import (
     FOLLOW_EVERY,
     PolicySource,
@@ -150,11 +160,11 @@ GEOMETRY_DIFFERS: Final = (
     "the variant rendered to another 3MF than the one its key names, so its price would"
     " not be for the design the visitor sees"
 )
-#: Every digest of a price key changes when this does. 4 (#6710 §7.4): ``model`` is the
-#: sha256 of the file the slice reads (a render's 3MF or a file listing's held copy), and
-#: the key holds the subject's kind and the remembered setup.
-KEY_VERSION: Final = 4
-#: How long the live machine rate a key holds is read again only after: a page
+#: Every digest of a price key changes when this does. 5 (#9301): the key holds what the
+#: slicer gets (a slot's material, colour and preset) and no filament row, cost, policy,
+#: currency or machine rate.
+KEY_VERSION: Final = 5
+#: How long the live machine rate a read prices with is read again only after: a page
 #: reads its price every `PENDING_RETRY` seconds while the slice runs, and each
 #: live read may ask Bambuddy for the printer's tasks.
 RATE_TTL: Final = 60.0
@@ -193,6 +203,9 @@ class PriceRow(BaseModel):
     #: This claim's own key, which keys its operation: never reused (#6370 review).
     claim_key: str | None = None
     operation_key: str | None = None
+    #: The price fields (``currency`` to ``lines``, ``printer`` and
+    #: ``machine_rate_breakdown``) as written hold the price at the time of the slice; a
+    #: read serves them only as :func:`priced` works them out again.
     currency: str | None = None
     unit_price_minor: int | None = None
     total_minor: int | None = None
@@ -204,9 +217,9 @@ class PriceRow(BaseModel):
     #: Each plate the slice gave (#6153 PR B); None on a row written before.
     plates: list[Plate] | None = None
     printer: str | None = None
-    #: The machine rate's parts that priced the slice (#5774), which the checkout's
-    #: `storefront` quote records; None when the book's rate priced it, or on a row
-    #: written before it was kept.
+    #: The machine rate's parts that priced the row (#5774), which the checkout's
+    #: `storefront` quote records from the row :func:`priced` gives; None when the book's
+    #: rate priced it.
     machine_rate_breakdown: MachineRateBreakdown | None = None
     failure: str | None = None
     started_at: datetime
@@ -483,12 +496,13 @@ class SlicePrices:
         row names only the one that made it), only with every filament in ``filaments`` and
         of the same setup (``setup_key``): a price of another material or setup is another
         print's. An unpublished listing's is never read, so a visitor sees no price of a
-        listing they cannot open. None when there is no such row."""
+        listing they cannot open. A row with no plates is skipped: a read prices the
+        plates (:func:`priced`). None when there is no such row."""
         alike = Jsonb(sorted(filaments))
         read = (
             f"SELECT {_COLUMNS} FROM storefront_slice_prices"
             " WHERE model_sha256 = %s AND status = 'done'"
-            " AND currency IS NOT NULL AND total_minor IS NOT NULL"
+            " AND currency IS NOT NULL AND total_minor IS NOT NULL AND plates IS NOT NULL"
         )
         own = (
             # A file's row from before `setup_key` has no output and no variant key.
@@ -560,7 +574,7 @@ def key_setup(
     and settings per part the request slices with, and the template's own print settings
     and settings per part that the slice takes (``template_settings``, #7633). Each of
     the template's two is in the setup only when it is not empty, so the key of a
-    template with none is the key it had before #7633 and `KEY_VERSION` stays 4."""
+    template with none is the key it would have without #7633 at the same `KEY_VERSION`."""
     setup = request.model_dump(mode="json", include=set(SETUP_FIELDS))
     if template_settings is None:
         return setup
@@ -586,22 +600,18 @@ def price_key(
     profile: StorefrontSliceProfile,
     choices: PrintChoices,
     presets: Mapping[int, Sequence[EffectivePreset]],
-    currency: str,
-    policy: PricingPolicy,
-    machine_rate: str | None,
     subject: Mapping[str, str],
     setup: Mapping[str, Any],
 ) -> str:
-    """The sha256 of everything a variant's price rests on (owner, 2026-11-14; #6574: what
-    the slicer gets): the sha256 of the file the slice reads (``model_sha256``: a render's
-    3MF, or a file listing's pinned copy, #6710), the subject's kind (:func:`key_subject`),
-    each slot's price-book filament as it is priced (``filaments``, by slot from 0), with
-    its colour and its filament type's preset for the H2C and the chosen nozzle
+    """The sha256 of what the slicer gets (#6574, #9301): the sha256 of the file the slice
+    reads (``model_sha256``: a render's 3MF, or a file listing's pinned copy, #6710), the
+    subject's kind (:func:`key_subject`), each slot's material and colour (``filaments``,
+    by slot from 0) and its filament type's preset for the H2C and the chosen nozzle
     (``presets``, by slot id; a colour pair changes the purge), the profile, the dialog's
     choices and the setup (:func:`key_setup`: the remembered setup, and a template's own
-    print settings and settings per part, #7633), and the price book's policy and
-    the machine rate that prices it (the live rate of the profile's printer,
-    `MachineRates.for_quote`, #6153)."""
+    print settings and settings per part, #7633). A filament's book row and cost, the
+    policy, the currency and the machine rate are not in it: :func:`priced` applies them
+    at every read."""
     size = choices.nozzles[0].size
 
     def preset_of(slot_id: int) -> dict[str, Any] | None:
@@ -617,9 +627,7 @@ def price_key(
         "filaments": [
             {
                 "slot": slot,
-                "id": f.id,
                 "material": f.material,
-                "cost_per_kg": f.cost_per_kg,
                 "colour": f.colour.upper(),
                 "preset": preset_of(slot + 1),
             }
@@ -628,12 +636,65 @@ def price_key(
         "profile": profile_digest(profile),
         "choices": choices.model_dump(mode="json"),
         "setup": dict(setup),
-        "currency": currency,
-        "policy": policy.model_dump(mode="json"),
-        "machine_rate": machine_rate,
     }
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+# -- the price at a read (#9301) ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Pricing:
+    """What a read prices a stored slice with, as it stands at the read: the price book's
+    currency and policy, and the live machine rate of the profile's printer (None prices
+    machine time at the book's rate)."""
+
+    currency: str
+    policy: PricingPolicy
+    machine_rate: MachineRateBreakdown | None
+
+
+def priced(row: PriceRow, filaments: Mapping[int, Filament], pricing: Pricing) -> PriceRow | None:
+    """``row`` with its price worked out now: its plates priced with ``orders/pricing.py``
+    ``price`` over ``filaments`` (each slot's price-book row, by slot from 0) at
+    ``pricing``'s policy, with machine time at its rate, as :func:`slice_and_price` prices
+    a fresh slice. The rate's breakdown and printer go with it. None when the row is not
+    ``done``, has no plates (a row from before it kept them), or uses a slot ``filaments``
+    does not cover: never the price written on the row."""
+    if row.status != "done" or row.plates is None:
+        return None
+    policy = pricing.policy
+    rate = pricing.machine_rate
+    if rate is not None:
+        policy = policy.model_copy(update={"machine_rate_per_hour": rate.rate_per_hour})
+    try:
+        now = price(row.plates, filaments, policy, currency=pricing.currency, quantity=1)
+    except PricingError:
+        return None
+    return row.model_copy(
+        update={
+            "currency": pricing.currency,
+            "unit_price_minor": now.unit_price_minor,
+            "total_minor": now.total_minor,
+            "unit_cost_minor": now.unit_cost_minor,
+            "lines": now.lines,
+            "printer": None if rate is None else rate.printer,
+            "machine_rate_breakdown": rate,
+        }
+    )
+
+
+def row_filaments(
+    orders: OrdersComponent, row: PriceRow, slots: Sequence[int]
+) -> dict[int, Filament] | None:
+    """The price-book row of each of ``row``'s slot filaments, by its slot in ``slots``
+    (`SliceVariant.slots` of the variant it is read for), or None when the row names none
+    or one is gone or archived. Blocking: call it in a thread."""
+    if row.slot_filaments is None or len(row.slot_filaments) != len(slots):
+        return None
+    found = book_filaments(orders, row.slot_filaments)
+    return None if found is None else dict(zip(slots, found, strict=True))
 
 
 #: The sha256 of each output's 3MF of a done job (:func:`kit_digest`): one read of the
@@ -751,8 +812,8 @@ class SliceVariant(BaseModel):
     #: Each slot's filament type's presets, by slot id (#6574): the slot has no spool and
     #: is sliced with its type's preset (``resolver.resolve``'s ``slot_presets``).
     slot_presets: dict[int, list[EffectivePreset]] = Field(default_factory=dict)
-    #: The machine rate the estimate read put in the key, which prices the slice: the
-    #: run never reads the rate again, so the key and the price use one rate (#6153).
+    #: The live machine rate the estimate read, which prices the totals the run writes on
+    #: the row (#6153). A read prices the row again at the rate then (:func:`priced`).
     #: None prices machine time at the book's rate.
     machine_rate: MachineRateBreakdown | None = None
     #: The variant key of the render whose estimate started the slice (#6921), which the
@@ -1029,10 +1090,14 @@ async def _failed(run: SliceRun, variant: SliceVariant, failure: str) -> PriceRo
 
 @dataclass(frozen=True)
 class Planned:
-    """A variant ready to price: its key and the operation's request."""
+    """A variant ready to price: its key, the operation's request, and what a read prices
+    its row with (:func:`priced`): each slot's price-book filament, by slot from 0, and the
+    book's currency, policy and the live machine rate."""
 
     key: str
     variant: SliceVariant
+    filaments: Mapping[int, Filament]
+    pricing: Pricing
 
 
 def plan_variant(
@@ -1112,20 +1177,20 @@ def plan_variant(
         if library_file is None
         else {slot + 1: f.colour for slot, f in zip(slots, filaments, strict=True)}
     )
+    by_slot = dict(zip(slots, filaments, strict=True))
     key = price_key(
         model_sha256=model,
-        filaments=dict(zip(slots, filaments, strict=True)),
+        filaments=by_slot,
         profile=profile,
         choices=request.choices,
         presets=presets,
-        currency=currency,
-        policy=policy,
-        machine_rate=None if machine_rate is None else machine_rate.rate_per_hour,
         subject=key_subject(library_file),
         setup=key_setup(request, template_settings),
     )
     return Planned(
         key=key,
+        filaments=by_slot,
+        pricing=Pricing(currency, policy, machine_rate),
         variant=SliceVariant(
             price_key=key,
             model_sha256=model,
@@ -1154,8 +1219,8 @@ def pending(key: str | None = None) -> StoreEstimate:
 
 
 def answer_of(row: PriceRow) -> StoreEstimate:
-    """A row as the estimate answers it: the price once done, pending while it runs, and
-    no price once it failed."""
+    """A row as the estimate answers it: the price of a done row (one :func:`priced` has
+    priced), pending while it runs, and no price once it failed."""
     if row.status == "running":
         return pending(row.price_key)
     if row.status == "failed" or row.currency is None or row.total_minor is None:
@@ -1169,6 +1234,17 @@ def answer_of(row: PriceRow) -> StoreEstimate:
         grams=row.grams,
         print_seconds=row.print_seconds,
     )
+
+
+def answer_now(planned: Planned, row: PriceRow) -> StoreEstimate:
+    """``row`` of ``planned``'s key as the estimate answers it (:func:`answer_of`), a done
+    row priced now (:func:`priced`), or no price when it cannot be."""
+    if row.status != "done":
+        return answer_of(row)
+    now = priced(row, planned.filaments, planned.pricing)
+    if now is None:
+        return NO_PRICE.model_copy(update={"price_key": row.price_key})
+    return answer_of(now)
 
 
 def _orders(state: AppState) -> OrdersComponent:
@@ -1215,8 +1291,8 @@ async def planned_variant(
 
     # The reads below need only the settings, so they run side by side (#8240): one at a
     # time they took about 4 s of a 10 s estimate while the database was slow.
-    # The live rate, as a back-office quote prices it: the key holds it and the run
-    # prices with it, so a rate change is a new key (#6153).
+    # The live rate, as a back-office quote prices it: a read prices the row with it
+    # (`priced`), and a slice this read starts writes its totals at it (#6153).
     rate, opening, type_presets, template_settings = await asyncio.gather(
         live_rate(orders.machine_rates, profile.printer),
         live_opening(state, settings, profile.printer),
@@ -1291,12 +1367,13 @@ async def firm_price(
     library_file: PricedFile | None = None,
 ) -> PriceRow | None:
     """The variant's firm price as it stands now, read only (#6153): the ``done`` row of
-    the key made from the variant and the shop's settings, the price book and the live
-    machine rate now, the same key :func:`slice_estimate` makes. None when the key has
-    no ``done`` row (a slice still running or failed, or a key that moved because the
-    book, the rate or the profile changed). It starts no slice. A cart line's add and the
-    checkout read it (``line_prices.py``), so the server never takes a price from the
-    browser. Its subject is a render's or a file listing's file, as `planned_variant` takes it."""
+    the key made from the variant and the shop's settings now, the same key
+    :func:`slice_estimate` makes, priced with the price book and the live machine rate
+    now (:func:`priced`). None when the key has no ``done`` row (a slice still running or
+    failed, or a key that moved because what the slicer gets changed) or the row cannot be
+    priced. It starts no slice. A cart line's add and the checkout read it
+    (``line_prices.py``), so the server never takes a price from the browser. Its subject
+    is a render's or a file listing's file, as `planned_variant` takes it."""
     planned = await planned_variant(
         state,
         reference=reference,
@@ -1307,9 +1384,9 @@ async def firm_price(
     if planned is None:
         return None
     row = await asyncio.to_thread(_orders(state).slice_prices.get, planned.key)
-    if row is None or row.status != "done" or row.currency is None:
+    if row is None:
         return None
-    return row
+    return priced(row, planned.filaments, planned.pricing)
 
 
 #: What a read that would claim a new slice of a key pays first (#6710 §7.5): it takes
@@ -1363,7 +1440,7 @@ async def planned_estimate(
             await asyncio.to_thread(
                 prices.adopt, planned.key, variant_key, listing_id, planned.variant.slot_filaments
             )
-        return answer_of(row)
+        return answer_now(planned, row)
     await _settle_ended(state, prices)
     # One setting, from the settings cache when it is warm: no fifth read (#8240).
     concurrent = await asyncio.to_thread(state.settings_store.get, STOREFRONT_SLICES_CONCURRENT)
@@ -1380,7 +1457,7 @@ async def planned_estimate(
         await refund()
     if not claim.claimed:
         # Another read's slice of this variant, or no room yet: the page reads again.
-        return pending(planned.key) if claim.row is None else answer_of(claim.row)
+        return pending(planned.key) if claim.row is None else answer_now(planned, claim.row)
     assert claim.row is not None and claim.row.claim_key is not None
     started = await _start(state, prices, planned, claim.row.claim_key, claim.previous)
     if not started and refund is not None:
@@ -1390,11 +1467,12 @@ async def planned_estimate(
 
 
 def last_answer(row: PriceRow) -> StoreEstimate:
-    """A ``done`` row as the instant read answers it when its key is not today's
-    (#6921): the variant's last price, which the page shows marked as updating. A file
-    listing's price read answers its listing's last row the same way while the colours'
-    own slice runs (#6710, `file_prices.py` `listing_price`). Never a cart line's price
-    (`line_prices.py` reads `firm_price` only)."""
+    """A ``done`` row, priced now (:func:`priced`), as the instant read answers it when its
+    key is not today's (#6921): the variant's last slice at today's book, which the page
+    shows marked as updating. A file listing's price read answers its listing's last row
+    the same way while the colours' own slice runs (#6710, `file_prices.py`
+    `listing_price`). Never a cart line's price (`line_prices.py` reads `firm_price`
+    only)."""
     assert row.currency is not None
     return StoreEstimate(
         source="last",
@@ -1412,20 +1490,24 @@ async def instant_price(
     render and no slice. ``newest`` is the variant's row (:meth:`SlicePrices.variant_row`,
     the row the preview and the cart add take too): it gives the 3MF's sha256 and the
     filament of each slot; with the shop's settings now (the same `planned_variant` inputs as the
-    estimate: the book, the live rate, the profile, the printer's opening and the type
-    presets) they give today's price key. When that key has a ``done`` row, it is the firm
-    price (``slice``). Else the row's price is the last price (``last``). With no row,
-    ``none``.
+    estimate: the profile, the printer's opening and the type presets) they give today's
+    price key. When that key has a ``done`` row, it is the firm price (``slice``). Else the
+    row's slice is the last price (``last``). Either is priced with the book and the live
+    rate now (:func:`priced`). When today's variant cannot be planned (the printer's status
+    unread, no printer, a slot's material with no type or preset), the row is the last
+    price, priced with :func:`read_pricing` and the book rows of its own slot filaments.
+    With no ``done`` row with plates, no shop slice profile, or a row that cannot be
+    priced (a slot's filament gone or archived), ``none``.
 
     The cost per read with a row (#6921 review): `planned_variant` loads the settings, the price
     book and the type presets from the database, then one more row read by key. The live
     rate and the printer's opening, its slow inputs, are already kept `RATE_TTL` in this
     process (`live_rate`, `live_opening`), so a read never asks the printer or Bambuddy
-    again within that time. No further cache: the price book and the presets have no
-    version to key it on, and a stale key would show an old price as firm."""
+    again within that time. No further cache: the presets have no version to key it on,
+    and a stale key would show the slice of another setup as firm."""
     orders = _orders(state)
     prices = orders.slice_prices
-    if newest is None or newest.currency is None or newest.total_minor is None:
+    if newest is None or newest.status != "done" or newest.plates is None:
         return NO_PRICE
     filaments = (
         None
@@ -1435,13 +1517,33 @@ async def instant_price(
     planned = await planned_variant(
         state, reference=reference, model_sha256=newest.model_sha256, filaments=filaments
     )
-    if planned is not None:
-        if planned.key == newest.price_key:
-            return answer_of(newest)
-        row = await asyncio.to_thread(prices.get, planned.key)
-        if row is not None and row.status == "done" and row.currency is not None:
-            return answer_of(row)
-    return last_answer(newest)
+    if planned is None:
+        pricing = await read_pricing(state)
+        if pricing is None or filaments is None:
+            return NO_PRICE
+        unplanned = priced(newest, dict(enumerate(filaments)), pricing)
+        return NO_PRICE if unplanned is None else last_answer(unplanned)
+    if planned.key == newest.price_key:
+        return answer_now(planned, newest)
+    row = await asyncio.to_thread(prices.get, planned.key)
+    if row is not None and row.status == "done":
+        return answer_now(planned, row)
+    last = priced(newest, planned.filaments, planned.pricing)
+    return NO_PRICE if last is None else last_answer(last)
+
+
+async def read_pricing(state: AppState) -> Pricing | None:
+    """What a read prices a stored row with when its variant cannot be planned: the book's
+    currency and policy and the live rate of the shop slice profile's printer
+    (:func:`live_rate`), with no read of the printer's status or of the presets. None with
+    no shop slice profile."""
+    snapshot = await asyncio.to_thread(state.settings_store.snapshot)
+    profile = snapshot.stored.storefront_slice_profile
+    if profile is None:
+        return None
+    currency, policy, _ = policy_of(snapshot.runtime)
+    rate = await live_rate(_orders(state).machine_rates, profile.printer)
+    return Pricing(currency, policy, rate)
 
 
 def book_filaments(orders: OrdersComponent, ids: Sequence[str]) -> list[Filament] | None:
@@ -1531,7 +1633,7 @@ _rates: weakref.WeakKeyDictionary[Any, dict[str, tuple[float, MachineRateBreakdo
 async def live_rate(rates: Any, printer: str) -> MachineRateBreakdown | None:
     """``rates.for_quote(printer, None)``, read again only `RATE_TTL` after the last read
     in this process (#6370 review): a page's re-reads while its slice runs ask Bambuddy
-    nothing. The key holds the value read, and the run prices with it."""
+    nothing. A read prices its row with the value read (:func:`priced`)."""
     now = time.monotonic()
     kept = _rates.setdefault(rates, {})
     found = kept.get(printer)

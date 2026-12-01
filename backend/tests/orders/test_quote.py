@@ -867,6 +867,30 @@ async def test_a_recorded_quote_keeps_its_rates(shop: Shop, tmp_path: Path) -> N
     assert "at 20 per kg" in again.lines[0].label
 
 
+async def test_an_accepted_quote_keeps_its_price_after_the_book_moves(
+    shop: Shop, tmp_path: Path
+) -> None:
+    """#9301: the book's cost of a colour moves after the customer accepted: the order
+    still reads the accepted price and lines."""
+    run = run_of(shop, tmp_path, {1: sliced_plate(1, 3600, [10.0, 5.0])})
+    quote = await quote_run(
+        run, shop.order.id, shop.item.id, shop.request(s0=shop.pla, s1=shop.petg), BY
+    )
+    shop.lifecycle.accept_quote(shop.order.id, shop.item.id, quote.id, BY)
+    before = shop.get_order()
+    shop.rows.update_filament(shop.pla, FilamentPatch(cost_per_kg="99"))
+    after = shop.get_order()
+    [accepted] = [q for q in shop.rows.quotes(shop.item.id) if q.accepted]
+    assert accepted.id == quote.id
+    assert accepted.lines == quote.lines
+    assert (accepted.unit_price_minor, accepted.total_minor) == (
+        quote.unit_price_minor,
+        quote.total_minor,
+    )
+    assert after.model_dump(exclude={"updated_at"}) == before.model_dump(exclude={"updated_at"})
+    assert accepted.lines[0].cost_per_kg == "20"
+
+
 async def test_the_ref_is_added_before_the_row(
     shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

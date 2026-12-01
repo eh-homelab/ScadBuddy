@@ -11,8 +11,9 @@ plate, one ``labour`` line, one ``markup`` line (a percentage of the lines above
 and, under ``to_major``, a ``rounding`` line that takes the unit price up to the next
 whole currency unit (0 when it is whole already), so the lines always add to the unit
 price. A policy rate of 0 adds no line. Each line carries the rate it was priced at in its
-label (and a setup line its fee as ``unit_minor``), so a later change to the book never
-moves a recorded quote (§5.1).
+label (and a setup line its fee as ``unit_minor``; a filament line its book row, grams
+and cost per kilogram as fields too, #9301), so a later change to the book never moves a
+recorded quote (§5.1).
 """
 
 from __future__ import annotations
@@ -130,10 +131,12 @@ def price(
             raise PricingError(f"slot {slot} has no filament to price it with", slot=slot)
         rate = Decimal(record.cost_per_kg)
         amount = to_minor(grams[slot] * rate / GRAMS_PER_KG, currency)
-        label = f"{filament_name(record)}, {_text(grams[slot])} g at {record.cost_per_kg} per kg"
+        weight = _text(grams[slot])
+        label = f"{filament_name(record)}, {weight} g at {record.cost_per_kg} per kg"
         if slot in support:
             label = f"Support, {label}"
-        lines.append(_line("filament", label, amount))
+        facts = {"filament_id": record.id, "grams": weight, "cost_per_kg": record.cost_per_kg}
+        lines.append(_line("filament", label, amount).model_copy(update=facts))
 
     machine_rate = Decimal(policy.machine_rate_per_hour)
     if machine_rate and not estimated:
