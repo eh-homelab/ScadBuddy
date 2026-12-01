@@ -44,6 +44,8 @@ from scadbuddy.orders.storefront.slice_price import (
     pending,
     planned_estimate,
     planned_variant,
+    priced,
+    row_filaments,
     setup_key,
 )
 from scadbuddy.orders.storefront.visitors import VisitorStore
@@ -187,10 +189,12 @@ async def listing_price(
 ) -> StoreEstimate:
     """The price of the visitor's colours on a file listing (#6710 §7.5): the slice price
     of its held copy (`planned_estimate`), or none. While it is worked out, the listing's
-    last firm price of its file (`SlicePrices.listing_last`) as ``last`` with the pending
-    ``retry_after``, so the page always shows a price and reads again; ``pending`` when
-    there is none. A read that claims a new slice counts as one render of the visitor's and
-    the client's limits; one that finds the price, or a slice that stands, costs nothing.
+    last slice of its file (`SlicePrices.listing_last`), priced with the book and the rate
+    now (`slice_price.py` `priced`), as ``last`` with the pending ``retry_after``, so the
+    page always shows a price and reads again; ``pending`` when there is none, or it cannot
+    be priced (a filament of its slots gone). A read that claims a new slice counts as one
+    render of the visitor's and the client's limits; one that finds the price, or a slice
+    that stands, costs nothing.
     Over the limits no slice starts: the last price, with the limit's ``retry_after``, else
     429 ``render_limited`` (#7523). Refusals as `checked_file_choice`."""
     from scadbuddy.orders.component import ORDERS
@@ -238,9 +242,16 @@ async def listing_price(
             setup_key=setup_key(planned.variant),
         )
     )
-    if last is not None:
+    # Its own slots' book rows and today's book and rate price it (#9301).
+    filaments = (
+        None
+        if last is None
+        else await asyncio.to_thread(row_filaments, orders, last, planned.variant.slots)
+    )
+    now = None if last is None or filaments is None else priced(last, filaments, planned.pricing)
+    if now is not None:
         wait = answer.retry_after if over is None else over.retry_after
-        return last_answer(last).model_copy(update={"retry_after": wait})
+        return last_answer(now).model_copy(update={"retry_after": wait})
     if over is not None:
         raise limited(over)
     return answer

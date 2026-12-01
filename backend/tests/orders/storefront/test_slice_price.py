@@ -28,7 +28,7 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.filament.models import EffectivePreset
 from scadbuddy.library.outputs import storefront_output_id
 from scadbuddy.library.settings_store import ModelPrintChoices, PrinterPlate, StoredSettings
-from scadbuddy.orders.models import Filament, MachineRateBreakdown, PricingPolicy
+from scadbuddy.orders.models import Filament, FilamentPatch, MachineRateBreakdown, PricingPolicy
 from scadbuddy.orders.quote import (
     QuoteRun,
     SlicedPlate,
@@ -45,6 +45,7 @@ from scadbuddy.orders.storefront.slice_price import (
     GEOMETRY_DIFFERS,
     KEY_VERSION,
     SLICE_PRICE_KIND,
+    Pricing,
     SlicePrices,
     SliceRun,
     SliceUnavailableError,
@@ -57,6 +58,7 @@ from scadbuddy.orders.storefront.slice_price import (
     plan_variant,
     price_key,
     price_variant,
+    priced,
     setup_key,
     slot_map,
 )
@@ -311,9 +313,12 @@ def test_a_lost_slice_frees_its_place(prices: SlicePrices) -> None:
     assert prices.claim("4" * 64, SHA, limit=2).claimed
 
 
-def test_the_key_changes_with_the_book_the_rate_the_filaments_and_the_profile(
+def test_the_key_changes_with_what_the_slicer_gets_and_never_with_the_book(
     shop: Shop,
 ) -> None:
+    """#9301: the key holds what the slicer gets. A book cost, another book row of the
+    same material and colour, the currency, the policy and the machine rate are not in
+    it: a read prices the stored slice with them (`priced`)."""
     pla = shop.rows.filament(shop.pla)
     petg = shop.rows.filament(shop.petg)
     assert pla is not None and petg is not None
@@ -323,9 +328,6 @@ def test_the_key_changes_with_the_book_the_rate_the_filaments_and_the_profile(
         "profile": PROFILE,
         "choices": CHOICES,
         "presets": SLOT_PRESETS,
-        "currency": "USD",
-        "policy": POLICY,
-        "machine_rate": "0.89",
         "subject": TEMPLATE,
         "setup": NO_SETUP,
     }
@@ -342,20 +344,20 @@ def test_the_key_changes_with_the_book_the_rate_the_filaments_and_the_profile(
         # #6574: a type's preset edited is what the slicer gets, so a new key.
         {"presets": {**SLOT_PRESETS, 2: [_preset("0.4", "Generic PETG @BBL H2C")]}},
         {"choices": CHOICES.model_copy(update={"bed_type": "Cool Plate"})},
-        {"currency": "EUR"},
-        {"policy": PricingPolicy(machine_rate_per_hour="2", setup_fee="0.5")},
-        {"machine_rate": "0.90"},
     ]
     for change in changed:
         assert price_key(**{**base, **change}) != key, change
     # A preset for another nozzle is not what this slice gets.
     other = {**SLOT_PRESETS, 2: [*SLOT_PRESETS[2], _preset("0.6", "GFG99")]}
     assert price_key(**{**base, "presets": other}) == key
-    dearer = pla.model_copy(update={"cost_per_kg": "25"})
-    assert price_key(**{**base, "filaments": {0: dearer, 1: petg}}) != key
     # #6574: a slot's colour changes the purges, so it is in the key.
     recoloured = pla.model_copy(update={"colour": "#123456"})
     assert price_key(**{**base, "filaments": {0: recoloured, 1: petg}}) != key
+    # Two book costs of one colour, and another book row of it, are one key.
+    dearer = pla.model_copy(update={"cost_per_kg": "25"})
+    assert price_key(**{**base, "filaments": {0: dearer, 1: petg}}) == key
+    twin = pla.model_copy(update={"id": "another-row", "cost_per_kg": "31"})
+    assert price_key(**{**base, "filaments": {0: twin, 1: petg}}) == key
 
 
 def _pinned_filament(filament_id: str, material: str, colour: str) -> Filament:
@@ -384,24 +386,21 @@ PINNED: dict[str, Any] = {
     "profile": PROFILE,
     "choices": CHOICES,
     "presets": SLOT_PRESETS,
-    "currency": "USD",
-    "policy": POLICY,
-    "machine_rate": "0.89",
     "subject": TEMPLATE,
     "setup": NO_SETUP,
 }
 FILE_SUBJECT: dict[str, str] = {"kind": "library_file", "library": "native"}
 
 
-def test_the_key_is_version_4_and_its_digests_are_pinned() -> None:
-    """#6710 §7.4: `KEY_VERSION` 4, because the key's `model` now means the sha256 of the
-    file the slice reads, and it holds the subject's kind and the remembered setup. A
-    pinned digest per subject keeps a key from moving again by accident."""
-    assert KEY_VERSION == 4
-    assert price_key(**PINNED) == "b08ec9e212a909d32c1413614ac7dc6d217c36ff984404aa57c04bc5cfbf8f78"
+def test_the_key_is_version_5_and_its_digests_are_pinned() -> None:
+    """#9301: `KEY_VERSION` 5, because the key holds what the slicer gets and no cost,
+    policy or rate. A pinned digest per subject keeps a key from moving again by
+    accident."""
+    assert KEY_VERSION == 5
+    assert price_key(**PINNED) == "d7fb9d13916a0d1cda608ceb8b7ea559b68e70a9a49b5496b669832206804e03"
     assert (
         price_key(**{**PINNED, "subject": FILE_SUBJECT})
-        == "812f183766e7e0c66dde1bedd8833ff85a2a5df559378eb227a0230df25a0c7b"
+        == "4703b592c3d9a9a69b1c8bde1276165c6d003a357c65e8c7ff0573cd995e215d"
     )
 
 
@@ -669,11 +668,12 @@ def test_a_variant_with_no_profile_type_or_type_preset_has_no_plan(
     assert planned.variant.slice.part_settings is None
 
 
-async def test_a_live_rate_change_is_a_new_key_and_the_old_price_is_not_reused(
+async def test_a_book_or_rate_change_keeps_the_key_and_a_read_prices_it_now(
     shop: Shop, prices: SlicePrices
 ) -> None:
-    """#6153: the key holds the live rate that prices the slice, so a rate change gives a
-    new key, and the done row of the old rate is never the answer."""
+    """#9301: a live rate or a book cost that moves keeps the key, so the slice is not run
+    again. A read (`priced`) prices the stored plates with the book rows, the policy and
+    the rate as they stand, and fills each filament line's facts."""
     item = shop.get_item()
     assert item.reference is not None
     pla = shop.rows.filament(shop.pla)
@@ -694,17 +694,34 @@ async def test_a_live_rate_change_is_a_new_key_and_the_old_price_is_not_reused(
     old = plan_variant(**asked, machine_rate=RATE)
     new = plan_variant(**asked, machine_rate=dearer)
     assert old is not None and new is not None
-    assert old.key != new.key
-    assert new.variant.machine_rate == dearer
+    assert old.key == new.key
+    assert new.pricing == Pricing("USD", POLICY, dearer)
+    assert new.filaments == {0: pla, 1: petg}
     slicer = FakeSlicer({1: sliced_plate(1, 3600, [10.0, 5.0])})
     run = slice_run(shop, prices, slicer)
     first = await price_variant(run, old.variant)
     assert first.status == "done"
-    assert prices.get(new.key) is None
-    second = await price_variant(run, new.variant)
-    assert len(slicer.subjects) == 2
-    assert second.total_minor is not None and first.total_minor is not None
-    assert second.total_minor > first.total_minor
+    now = priced(first, old.filaments, old.pricing)
+    assert now is not None
+    assert (now.total_minor, now.lines) == (first.total_minor, first.lines)
+    later = priced(first, new.filaments, new.pricing)
+    assert later is not None and first.total_minor is not None
+    assert later.total_minor is not None and later.total_minor > first.total_minor
+    assert later.machine_rate_breakdown == dearer and later.printer == "p-1"
+    # The book's cost of a colour moves: the stored grams are priced at the new cost.
+    shop.rows.update_filament(shop.pla, FilamentPatch(cost_per_kg="40"))
+    moved = shop.rows.filament(shop.pla)
+    assert moved is not None
+    stored = prices.get(old.key)
+    assert stored is not None
+    book = priced(stored, {0: moved, 1: petg}, old.pricing)
+    assert book is not None and book.lines is not None
+    pla_line = book.lines[0]
+    assert (pla_line.filament_id, pla_line.grams, pla_line.cost_per_kg) == (shop.pla, "10", "40")
+    assert pla_line.amount_minor == 40
+    assert len(slicer.subjects) == 1
+    # No plates to price (a row from before they were kept): no price, never the stored one.
+    assert priced(stored.model_copy(update={"plates": None}), old.filaments, old.pricing) is None
 
 
 def _planned_choices(shop: Shop, settings: StoredSettings, opening: PrinterOpening) -> Any:
@@ -883,7 +900,9 @@ async def test_a_start_that_may_have_run_keeps_its_place(
     kind = SimpleNamespace(name=SLICE_PRICE_KIND, unkeyed=frozenset())
     ops = SimpleNamespace(kinds={SLICE_PRICE_KIND: kind})
     state: Any = SimpleNamespace(components=SimpleNamespace(get=lambda _name: ops))
-    planned = Planned(key=key, variant=variant_of(shop, key))
+    planned = Planned(
+        key=key, variant=variant_of(shop, key), filaments={}, pricing=Pricing("USD", POLICY, None)
+    )
     await _start(state, prices, planned, claim.row.claim_key, claim.previous)
     row = prices.get(key)
     if may_have_started:
