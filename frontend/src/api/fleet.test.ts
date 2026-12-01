@@ -1,7 +1,7 @@
 import { http, HttpResponse } from 'msw'
 import { describe, expect, it } from 'vitest'
 import { server } from '../mocks/server'
-import { continueFleet, FleetAbsentError, FleetContinueTooSoonError, FleetReadError, FleetUnknownTargetError } from './fleet'
+import { continueFleet, readSessions, FleetAbsentError, FleetContinueTooSoonError, FleetReadError, FleetUnknownTargetError } from './fleet'
 
 const PATH = '/fleet/api/continue'
 const PROBLEM = { 'Content-Type': 'application/problem+json' }
@@ -72,5 +72,25 @@ describe('continueFleet', () => {
   it('passes a network failure on as a rejection, not as an answer', async () => {
     answer(() => HttpResponse.error())
     await expect(continueFleet({ all: true })).rejects.toBeInstanceOf(TypeError)
+  })
+})
+
+describe('the request header', () => {
+  // Core's forward (`tools/go/core/fleet_proxy.go`) refuses a request without it.
+  it('goes with every read and every continue', async () => {
+    const seen: (string | null)[] = []
+    server.use(
+      http.get('/fleet/api/sessions', ({ request }) => {
+        seen.push(request.headers.get('X-ScadBuddy-Request'))
+        return HttpResponse.json({ sessions: [], more: false })
+      }),
+      http.post(PATH, ({ request }) => {
+        seen.push(request.headers.get('X-ScadBuddy-Request'))
+        return HttpResponse.json({ told: [] })
+      }),
+    )
+    await readSessions(5)
+    await continueFleet({ all: true })
+    expect(seen).toEqual(['1', '1'])
   })
 })

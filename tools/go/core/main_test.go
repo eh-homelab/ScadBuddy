@@ -53,7 +53,7 @@ func newAPIInMode(t *testing.T, areas, mode string) *api {
 }
 
 // newAPIWith is newAPIInMode with the KEKs keys (nil for none).
-func newAPIWith(t *testing.T, areas, mode string, keys *seal.Keys) *api {
+func newAPIWith(t *testing.T, areas, mode string, keys *seal.Keys, options ...routerOption) *api {
 	t.Helper()
 	pool := testdb.New(t)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -67,7 +67,7 @@ func newAPIWith(t *testing.T, areas, mode string, keys *seal.Keys) *api {
 		}
 		return "", false
 	}
-	router, err := newRouter(pool, next, keys, areas, mode, callerPackages, nil, lookupEnv, nil)
+	router, err := newRouter(pool, next, keys, areas, mode, callerPackages, nil, lookupEnv, nil, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
