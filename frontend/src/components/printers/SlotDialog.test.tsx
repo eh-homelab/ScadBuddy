@@ -560,6 +560,34 @@ it('keeps the dialog open with its message when the printer does not confirm', a
   expect(getToasts()).toEqual([])
 })
 
+it('keeps the dialog open when the slot’s saved preset is not written', async () => {
+  server.use(http.put('/api/v1/printers/:id/trays/:ams/:tray/preset', () => HttpResponse.json({ detail: 'The store refused the write.' }, { status: 409 })))
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  expect(await within(dialog).findByText(/The slot’s saved preset was not changed/)).toBeInTheDocument()
+  expect(bodies('POST', '/trays/0/2/configure')).toHaveLength(1)
+  expect(dialog).toBeInTheDocument()
+  expect(getToasts()).toEqual([])
+})
+
+it('keeps the dialog open when the spool does not remember the preset', async () => {
+  server.use(http.put('/api/v1/filament/spools/:id/presets', () => HttpResponse.json({ detail: 'The store refused the write.' }, { status: 409 })))
+  setMockSuggested(BASIC)
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const group = await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await user.click(within(group).getByRole('radio', { name: new RegExp(MATTE) }))
+  expect(within(dialog).getByRole('switch', { name: 'Remember for this spool' })).toBeChecked()
+  await user.click(within(dialog).getByRole('button', { name: 'Set slot' }))
+
+  expect(await within(dialog).findByText(/S-3 does not remember the preset/)).toBeInTheDocument()
+  expect(bodies('POST', '/trays/0/2/configure')).toEqual([{ spool_id: S3, preset_id: 'GFA01', preset_name: MATTE }])
+  expect(dialog).toBeInTheDocument()
+  expect(getToasts()).toEqual([])
+})
+
 /** Opens Advanced in `dialog` and answers its form. */
 async function advanced(user: ReturnType<typeof renderPage>['user'], dialog: HTMLElement) {
   await user.click(within(dialog).getByRole('button', { name: 'Advanced' }))
@@ -663,4 +691,66 @@ it('drops the mismatch once the spool remembers the sent preset', async () => {
   expect(getToasts().map((one) => one.title)).toContainEqual(expect.stringMatching(/now suggests/))
   expect(within(third).queryByRole('img', { name: 'Preset does not match the spool' })).toBeNull()
   releaseReads()
+})
+
+it('fills Advanced again from a new read while nothing is changed', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const form = await advanced(user, dialog)
+  const material = within(form).getByRole('textbox', { name: 'Material' })
+  expect(material).toHaveValue('PLA')
+
+  await withSlot(2, { material: 'PETG', preset_name: 'Shop PETG' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(material).toHaveValue('PETG'))
+  expect(within(form).queryByRole('button', { name: 'Use the new values' })).toBeNull()
+})
+
+it('keeps the changes in Advanced when the slot is read again with new values', async () => {
+  const { user, dialog } = await open('AMS-A slot 3')
+  const form = await advanced(user, dialog)
+  const material = within(form).getByRole('textbox', { name: 'Material' })
+  const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  await user.clear(high)
+  await user.type(high, '235')
+
+  // A new read: the slot holds another material.
+  await withSlot(2, { material: 'PETG', preset_name: 'Shop PETG' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange')))
+  await waitFor(() => expect(within(form).getByRole('status')).toHaveTextContent('Your changes stay.'))
+  expect(high).toHaveValue(235)
+  expect(material).toHaveValue('PLA')
+
+  await user.click(within(form).getByRole('button', { name: 'Use the new values' }))
+  expect(material).toHaveValue('PETG')
+  expect(high).not.toHaveValue(235)
+  expect(within(form).getByRole('status')).toBeEmptyDOMElement()
+})
+
+it('keeps the changes in Advanced when the spool’s suggestion answers late', async () => {
+  setMockSuggested(BASIC)
+  let release!: () => void
+  const held = new Promise<void>((resolve) => (release = resolve))
+  server.use(
+    http.get('/api/v1/printers/:id/trays/:ams/:tray/preset-choices', async ({ request }) => {
+      // The spool's read waits; a held read then goes on to the mock.
+      if (new URL(request.url).searchParams.has('spool_id')) await held
+    }),
+  )
+  const { user, dialog } = await open('AMS-A slot 3')
+  await pickS3(user, dialog)
+  const form = await advanced(user, dialog)
+  const presetId = within(form).getByRole('textbox', { name: 'Preset id' })
+  expect(presetId).toHaveValue('')
+  const high = within(form).getByRole('spinbutton', { name: 'Nozzle max (°C)' })
+  await user.clear(high)
+  await user.type(high, '235')
+
+  release()
+  await within(dialog).findByRole('radiogroup', { name: 'Preset for S-3' })
+  await waitFor(() => expect(within(form).getByRole('status')).toHaveTextContent('Your changes stay.'))
+  expect(high).toHaveValue(235)
+  expect(presetId).toHaveValue('')
+
+  await user.click(within(form).getByRole('button', { name: 'Use the new values' }))
+  expect(presetId).toHaveValue('GFA00')
 })
