@@ -326,6 +326,9 @@ func (u *Uploader) Pass(ctx context.Context, files []discover.File) error {
 		if errors.Is(err, errTurnOver) {
 			break // the turn ended, or core is slow or overloaded: the rest at a next pass
 		}
+		if err != nil && ctx.Err() != nil {
+			return ctx.Err() // shutdown cut the pass short: no warning for it
+		}
 		switch {
 		case err == nil:
 			delete(u.refused, k)
