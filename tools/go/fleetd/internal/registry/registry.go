@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,10 +52,27 @@ func (n notSent) Unwrap() []error { return []error{n.err, ErrNotSent} }
 
 // ProblemError is an answer that is not 2xx, with its problem reason when it has one.
 // Detail is core's text: log it on stderr only. Issues are a 422's fields (core's httpx.Invalid).
+// RetryAfter is the answer's Retry-After header, 0 when it has none or one that does not parse.
 type ProblemError struct {
 	Status         int
 	Reason, Detail string
 	Issues         []Issue
+	RetryAfter     time.Duration
+}
+
+// retryAfter is h's Retry-After, in seconds or as an HTTP date, or 0.
+func retryAfter(h http.Header) time.Duration {
+	v := strings.TrimSpace(h.Get("Retry-After"))
+	if v == "" {
+		return 0
+	}
+	if s, err := strconv.Atoi(v); err == nil {
+		return max(time.Duration(s)*time.Second, 0)
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(time.Until(at), 0)
+	}
+	return 0
 }
 
 // Issue is one field a 422 names: its location (such as body, config_dir) and core's text.
@@ -222,7 +240,8 @@ func problemOf(res *http.Response) error {
 	if res.StatusCode == http.StatusNotFound && p.Reason == "" {
 		return ErrRouteMissing
 	}
-	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail, Issues: p.Errors}
+	pe := &ProblemError{Status: res.StatusCode, Reason: p.Reason, Detail: p.Detail, Issues: p.Errors,
+		RetryAfter: retryAfter(res.Header)}
 	if p.Reason == "unknown-machine" {
 		return fmt.Errorf("%w: %w", ErrUnknownMachine, pe)
 	}

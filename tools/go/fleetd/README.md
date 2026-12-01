@@ -68,7 +68,7 @@ journalctl --user -u fleetd -f
 ## Commands and flags
 
 ```
-fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
+fleetd run  [--api <url>] [--token-file <file>] [--config-dir <dir>]... [--interval 10s] [--refresh 5m] [--backfill-rate <bytes/s>] [--backfill-commits <n/min>] [--tmp-root <dir>] [--no-upload] [--otel-endpoint <url>] [--no-telemetry] [--update-interval 15m] [--no-update] [--state-dir <dir>] [--no-rotate]
 fleetd scan [--config-dir <dir>]...
 fleetd version
 ```
@@ -83,13 +83,14 @@ fleetd version
 | `--interval` | How often `run` scans. Default `10s`. |
 | `--refresh` | How often `run` sends every live row again, changed or not, so the registry's `last_seen` stays fresh. A row core refused with 422 waits until it changes. Default `5m`. |
 | `--backfill-rate` | Bytes a second for uploading the ended sessions' files. Default 1048576 (1 MiB/s); `0` is no cap. The live sessions' files are never capped. |
+| `--backfill-commits` | Commits a minute for uploading the ended sessions' files (`…/files/commits`). Default 12; `0` is no cap. The live sessions' commits are never capped. |
 | `--tmp-root` | Claude Code's temporary dir, which holds each session's scratchpad and task outputs. Default `/tmp/claude-<uid>`. |
 | `--no-upload` | Upload no session files, whatever core's setting says (see "Uploads are off by default"). The scans and the registry rows still run. |
 | `--otel-endpoint` | OTLP/HTTP collector base URL for traces, metrics and logs (see "Telemetry"). |
 | `--no-telemetry` | Send no traces, metrics or logs. |
 | `--update-interval` | How often `run` looks for a new signed release (see "Auto-update"). Default `$FLEETD_UPDATE_INTERVAL`, else `15m`. At least `1m`. |
 | `--no-update` | Never replace this binary. |
-| `--state-dir` | Where the rotator keeps its files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
+| `--state-dir` | Where the rotator and the uploads keep their files (see "What it writes"). Default `$XDG_STATE_HOME/fleetd`, else `~/.local/state/fleetd`. |
 | `--no-rotate` | Turn the rotation off. fleetd then never leases, shares or adopts a login and never writes `.credentials.json` or `.claude.json`. It still sends credential events. A lease or shared use that an earlier run holds is still written back (and a lease renewed), so the pool keeps the live refresh token. |
 
 ## What `run` does
@@ -116,7 +117,11 @@ fleetd version
 5. Beside the scans, when uploads are on (see "Uploads are off by default"), it uploads each
    session's files (see "What it uploads"). At its start it
    reads where each upload stands from core (`GET …/machines/{machine_id}/files`), so a
-   restart resumes from core's offsets. A transcript goes up in chunks of at most 8 MiB that
+   restart resumes from core's offsets. A file that was all in core when the last run saved
+   `uploads-done.json` (see "What it writes"), whose size, mtime and inode have not changed
+   since, and whose generation, offset and SHA-256 in core are still what that run saved, is
+   not read again. What fleetd keeps of a file or a session that a scan no longer lists is
+   dropped. A transcript goes up in chunks of at most 8 MiB that
    end on a line: only the bytes past core's offset. A live session's last line that has no
    newline yet waits; an ended session's goes up once the file has not changed for 10
    minutes. A transcript that is shorter than core's bytes, or whose bytes under core's last
@@ -127,7 +132,16 @@ fleetd version
    is safe. The live sessions' files go first; the ended ones follow at `--backfill-rate`,
    for at most a minute a pass, checked before each chunk, so the next pass starts with the
    live ones again; a long transcript goes on from core's offset at the next pass. The rate
-   is charged only for bytes that are PUT, after core began the upload. A session's files
+   is charged only for bytes that are PUT, after core began the upload, and the ended ones'
+   commits are capped at `--backfill-commits`. The backfill gives way to core (#9108): after
+   an answer of core's that took 500 ms or more, the next backfill write waits four times that
+   answer's time; after a 5xx or a 429 (from core or the blob store) it waits 5 s, twice as
+   long for each such answer in a row up to 5 minutes, or the answer's `Retry-After` when that
+   is longer (up to 10 minutes), and that write is not tried again in place. A wait that
+   ends past the pass's minute of backfill ends the backfill for that pass. A live file's
+   writes never wait for this; a live write that core answers with a 5xx or a 429 is tried
+   again after its `Retry-After`, up to 30 s, when that is longer than the usual 1 s, 2 s,
+   4 s. A session's files
    wait until core took its row in this run (step 3 or 4), unless core already holds a file
    of the session, so the first backfill sends no upload that core would answer 404
    `unknown-session`. A session core still has no row of (404 `unknown-session`) is left for
@@ -198,7 +212,7 @@ Paths are relative to the session, as core keeps them (core's README, "A session
 | `transcript.jsonl` | `<config dir>/projects/<slug>/<session>.jsonl` |
 | `subagents/agent-<id>.jsonl` | `<config dir>/projects/<slug>/<session>/subagents/agent-<id>.jsonl` (not the `.meta.json` beside it) |
 | `uploads/…` | `<config dir>/uploads/<session>/`, with each file's media type by its extension |
-| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded |
+| `paste-cache/<hash>.txt` | `<config dir>/paste-cache/<hash>.txt` when `<config dir>/history.jsonl` names it for the session (an entry's `sessionId` and the `contentHash` of each value in its `pastedContents`); a transcript names no paste, so a paste no history entry names is not uploaded. A paste several sessions used goes up once, under the first of them the history names that fleetd has a row of |
 | `scratchpad/…`, `tasks/…` | `<tmp root>/<project slug>/<session>/scratchpad/` and `tasks/` |
 
 It never uploads `<config dir>/file-history/`. In the walked dirs it follows no symlink and
@@ -475,6 +489,11 @@ the dir's path. No file holds a token or a login.
 In each config dir where fleetd holds a lease (never with `--no-rotate`):
 `.credentials.json`'s `claudeAiOauth` (the other keys keep their bytes), Claude Code's
 three lock directories while it writes, and `oauthAccount` in `.claude.json`.
+
+When uploads are on, `uploads-done.json` (0600) in `--state-dir`: each file that was all in
+core, by session and path, with its size, mtime and inode then, and core's generation,
+offset and SHA-256 of it (see "What `run` does", step 5). fleetd writes it at most once a
+minute while it changes, and when the uploads stop. It holds no file's bytes.
 
 To turn rotation off, add `--no-rotate` to the unit's `ExecStart`.
 
