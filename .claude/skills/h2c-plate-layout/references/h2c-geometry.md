@@ -10,7 +10,8 @@
   v02.08.02.61): a rib-wall square of sqrt(volume / 0.2 x 1.5) + 8 / sqrt(2) mm, the
   volume 45 mm³ per filament plus a nozzle change per two on the H2C, at least the depth
   for the height (`WipeTower::min_depth_per_height`). `PRIME_TOWER_BRIM = 3`,
-  `TOWER_CLEARANCE = 5`, `EDGE_MARGIN = 2`. `bambuddy/send.py` `towers_within_reach`
+  `TOWER_CLEARANCE = 5`, `EDGE_MARGIN = 2` (where ScadBuddy places a tower);
+  `tower_reaches` judges a tower by the reach less `BRIM_OVERRUN`, as the slicer does. `bambuddy/send.py` `towers_within_reach`
   moves an author layout's tower (`print_settings_id` = a real process name such as
   `0.20mm Standard @BBL H2C`) only if a nozzle cannot reach it, it stands on its plate's
   objects' box (#3770), or the file states "No sparse layers" and the tower is inside

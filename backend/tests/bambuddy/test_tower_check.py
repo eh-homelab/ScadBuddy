@@ -25,10 +25,13 @@ H2C = plate_for("H2C")
 NO_SPARSE = PrimeTowerChoice(enabled=True, no_sparse_layers=True)
 
 
-def _author_file(tmp_path: Path, tower: tuple[str, str]) -> bytes:
+def _author_file(
+    tmp_path: Path, tower: tuple[str, str], size: tuple[float, float, float] = (30, 30, 20)
+) -> bytes:
     """Knitted Cat's shape (#3770): an author's two-colour H2C file, its 30 mm object at
-    x 160..190, y 145..175, and its tower where the author put it."""
-    body = trimesh.creation.box(extents=(30, 30, 20))
+    x 160..190, y 145..175 (or a body of another ``size``, centred there), and its tower
+    where the author put it."""
+    body = trimesh.creation.box(extents=size)
     eye = trimesh.creation.box(extents=(4, 4, 4))
     plates = [
         PlateParts(
@@ -70,6 +73,31 @@ def test_no_sparse_layers_chosen_in_the_dialog_finds_the_keep_out_and_a_free_spo
     # The fix, sent as process overrides, leaves nothing to refuse.
     fixed = tower_check(
         payload, H2C, choice=NO_SPARSE, overrides=dict(check.fix), template={}, plates=None
+    )
+    assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
+
+
+def test_a_free_spot_sent_back_is_never_judged_unreachable(tmp_path: Path) -> None:
+    """The prime-tower loop measured on prod on 2026-12-01: the free spot beside a deep
+    plate was x 31.032445072, the fix sent it rounded as "31.032", and the check then
+    called that tower unreachable and offered 31.032445072 again, for ever. A slice with
+    the rounded place completed. The object is 180 x 300 mm and 50.4056 mm tall, so the
+    tower goes against the left edge with a brim of 4.032448 mm."""
+    payload = _author_file(tmp_path, ("10", "150"), size=(180, 300, 50.4056))
+
+    # The send moves the unreachable tower to the free spot, which then passes.
+    laid = tower_check(payload, H2C, choice=None, overrides={}, template={}, plates=None)
+    assert laid is not None and laid.conflicts == [] and laid.fix is None
+
+    # The dialog puts it back out of reach: the check offers the free spot, and the fix
+    # sent back as process overrides ends the conflict.
+    away = {"wipe_tower_x": "10", "wipe_tower_y": "150"}
+    check = tower_check(payload, H2C, choice=None, overrides=away, template={}, plates=None)
+    assert check is not None and check.fix is not None
+    [conflict] = check.conflicts
+    assert conflict.reason == "unreachable"
+    fixed = tower_check(
+        payload, H2C, choice=None, overrides=dict(check.fix), template={}, plates=None
     )
     assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
 

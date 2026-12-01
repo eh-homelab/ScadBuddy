@@ -37,7 +37,7 @@ every layer the tower is printed anyway, so nothing is lost.
 ## Procedure
 
 1. `python3 -I scripts/layout_h2c.py report in.3mf`: prints the plate the file declares, each item's footprint after its transform, the group bounding box, the tower box, and the checks (inside the dual-nozzle area, tower clear of objects, 96 mm rule if sparse layers are off).
-2. Choose a target. The layout that worked for 12-tag plates: objects centred at `136, 160` (x 27..245), tower at `260, 130` (x 260..308, y 130..178 for a four-filament tower; a tower whose brim passes x 323, the right nozzle's reach less 2 mm, is moved by ScadBuddy). For a 3-tag row the same centre leaves the tower room anywhere below y 120.
+2. Choose a target. The layout that worked for 12-tag plates: objects centred at `136, 160` (x 27..245), tower at `260, 130` (x 260..308, y 130..178 for a four-filament tower; ScadBuddy places a tower 2 mm inside the reach, and moves one whose brim passes x 324.6, the left nozzle's reach less `BRIM_OVERRUN`). For a 3-tag row the same centre leaves the tower room anywhere below y 120.
 3. `python3 -I scripts/layout_h2c.py move in.3mf out.3mf --center 136,160 --tower 260,130`. It shifts every build item by one delta (relative positions kept), sets `wipe_tower_x/y`, writes the H2C process and printer preset names, the 330x320 area and 325 height, and re-reports the result. Add `--no-sparse` to have the report apply the 96 mm rule.
 4. Upload the result to ScadBuddy's library (`POST /print/library/files`, multipart, `type=model/3mf`) and print from the library file. Read `wipe_tower_x/y` out of the sliced file if the exact spot matters.
 

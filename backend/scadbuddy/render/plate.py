@@ -140,6 +140,12 @@ TOWER_CLEARANCE = 5.0
 #: brim width (the loop count rounds), about 0.2 mm.
 EDGE_MARGIN = 2.0
 
+#: How far past the brim the slicer may still draw: the brim's last loop can end up to
+#: half a line past the brim width (the loop count rounds), half the widest nozzle at
+#: most. :func:`tower_reaches` keeps this, not :data:`EDGE_MARGIN`, between the tower
+#: and the edge of the reachable area.
+BRIM_OVERRUN = WIDEST_NOZZLE / 2
+
 #: A printer preset names its nozzle: "Bambu Lab H2C 0.4 nozzle".
 _NOZZLE_SUFFIX = re.compile(r"\s+(\d+(?:\.\d+)?)\s+nozzle$", re.IGNORECASE)
 _LAB_PREFIX = "bambu lab "
@@ -674,16 +680,22 @@ def tower_reaches(
     """Whether the tower :func:`tower_footprint` gives for ``height`` and ``settings``,
     at ``wipe_tower_x``/``_y`` ``corner``, lies, brim included, where every extruder
     reaches, clear of the plate's cutouts. An A1 mini's own two-filament tower at
-    (15, 145) fits the A1 mini."""
+    (15, 145) fits the A1 mini.
+
+    The test is the slicer's: the tower with its brim and :data:`BRIM_OVERRUN` inside
+    the reachable area. It is looser than where :func:`tower_beside` puts a tower
+    (:data:`EDGE_MARGIN` from the edge), so a spot it gives, rounded as the send and the
+    print check write it, still reaches. A tower x 31.032 on an H2C with a 4.03 mm brim
+    sliced (preview-slice job 544, 2026-12-01)."""
     tower = tower_footprint(plate, height, settings)
     x, y = corner[0] - tower.brim, corner[1] - tower.brim
     footprint = Rect(x, y, x + tower.size[0], y + tower.size[1])
-    inset = _tower_inset(plate)
+    area = plate.usable
     if (
-        footprint.min_x < inset.min_x
-        or footprint.min_y < inset.min_y
-        or footprint.max_x > inset.max_x
-        or footprint.max_y > inset.max_y
+        footprint.min_x - BRIM_OVERRUN < area.min_x
+        or footprint.min_y - BRIM_OVERRUN < area.min_y
+        or footprint.max_x + BRIM_OVERRUN > area.max_x
+        or footprint.max_y + BRIM_OVERRUN > area.max_y
     ):
         return False
     return not any(
