@@ -652,7 +652,7 @@ export type SliceQuoteRequest = Schemas['ItemSliceQuoteRequest']
  * (#2998) the same. */
 export type OrderItemPrintRequest = Pick<
   RegistryRunRequest,
-  'printer' | 'printer_id' | 'filament_plan' | 'choices' | 'part_settings' | 'process_overrides'
+  'printer' | 'printer_id' | 'filament_plan' | 'choices' | 'part_settings' | 'process_overrides' | 'filament_settings'
 >
 export type OrderEstimate = Schemas['OrderEstimate']
 /** #5328, job cost spec §6.3 — `GET /orders/history/unit-cost`: the quote warning's history. */

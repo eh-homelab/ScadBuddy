@@ -55,7 +55,13 @@ import {
   withoutSeededDefaults,
 } from '../lib/partSettings'
 import { printChoicesOf, sliceOverrides } from '../lib/printChoices'
-import { filamentChangedCount, filamentSettingsText, sentFilamentSettings, sentOverrides } from '../lib/processOverrides'
+import {
+  filamentChangedCount,
+  filamentSettingsText,
+  printedFilamentSettings,
+  sentFilamentSettings,
+  sentOverrides,
+} from '../lib/processOverrides'
 import { useProcessValues } from '../lib/useProcessValues'
 import { linkedRegistryPrinter, resolveOptions } from '../lib/printOptions'
 import {
@@ -699,10 +705,35 @@ export function PrintPicker({
   const sentProcess = sliced ? null : sentOverrides(processOverrides)
   /**
    * #9179 — any Bambu Studio filament setting, by key, per slot: set in Advanced only;
-   * Simple sends the remembered ones and names them. A sliced file sends none.
+   * Simple sends `simpleFilament` and names it. A sliced file sends none.
    */
   const { filamentSettings, setFilamentSettings, setSeededFilament } = picker
-  const sentFilament = sliced ? null : sentFilamentSettings(filamentSettings)
+  /**
+   * #9230 — what Simple would send: the remembered settings, or an order item's quote's
+   * (`itemPrint.seed`). The quote's are what its print may send without a requote, and a
+   * quote that recorded none sends none.
+   */
+  const simpleFilament =
+    sliced || picker.advanced
+      ? null
+      : sentFilamentSettings(itemPrint?.seed ? itemPrint.seed.filament_settings : filamentSettings)
+  // #9230 — Bambuddy's slicer refuses filament settings, so Simple leaves them out there.
+  // The slicer is read only while Simple has settings to send.
+  const slicerRead = useAsync(
+    async () => (open && simpleFilament !== null ? (await api.getSettings()).slicer_backend : null),
+    [open, simpleFilament !== null],
+  )
+  /** The settings Simple leaves out because the slicer is Bambuddy's. */
+  const leftOutFilament = slicerRead.data === 'bambuddy' ? simpleFilament : null
+  const sentFilament = sliced
+    ? null
+    : picker.advanced
+      ? sentFilamentSettings(filamentSettings)
+      : leftOutFilament === null
+        ? simpleFilament
+        : null
+  /** #9230 — what Simple's notice names: the slots this output prints only. */
+  const shownFilament = printedFilamentSettings(simpleFilament, filaments?.slots)
   /** #2998 — the "Slicer settings" list was opened: from then on the process's values are read. */
   const [slicerOpened, setSlicerOpened] = useState(false)
   // #1899 — this print's supports; `null` leaves them to the template and the process.
@@ -1741,7 +1772,8 @@ export function PrintPicker({
         // null, so settings dropped here are not printed as the quote's unseen. Others than
         // the quote's are refused `requote_needed`.
         ...(sliced ? {} : { process_overrides: sentProcess }),
-        // #9179: the filament settings follow the same rule.
+        // #9179: the filament settings follow the same rule. Simple sends the quote's,
+        // never the remembered ones (#9230).
         ...(sliced ? {} : { filament_settings: sentFilament }),
       })
       close()
@@ -2518,9 +2550,12 @@ export function PrintPicker({
                       one that holds the job. */}
                   {/* #9179 — Simple sets no filament setting, but never hides remembered
                       ones it sends. */}
-                  {!handing && !picker.advanced && sentFilament !== null && (
+                  {/* #9230 — it names only the slots this output prints. */}
+                  {!handing && !picker.advanced && shownFilament !== null && (
                     <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
-                      {`This print has filament settings you chose before: ${filamentSettingsText(sentFilament)}. Switch on Advanced to change them.`}
+                      {leftOutFilament === null
+                        ? `This print has filament settings you chose before: ${filamentSettingsText(shownFilament)}. Switch on Advanced to change them.`
+                        : `This print leaves out filament settings you chose before, because Bambuddy's slicer takes none: ${filamentSettingsText(shownFilament)}. Switch on Advanced to remove them.`}
                     </p>
                   )}
                   {!handing && !picker.advanced && (

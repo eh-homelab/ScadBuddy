@@ -116,7 +116,7 @@ export function usePrintChoices(
   const [processOverrides, setProcessOverrides] = useState<Record<string, ProcessOverrides[string]>>({})
   /**
    * #9179 — any Bambu Studio filament settings, by key, per filament slot. Set only in
-   * Advanced; Simple sends the remembered ones (`seededFilament`) and names them.
+   * Advanced; in Simple they are the remembered ones (`seededFilament`).
    */
   const [filamentSettings, setFilamentSettings] = useState<FilamentSettings>({})
   /** #9179 — the remembered filament settings the open seeded: what Simple sends. */
@@ -353,7 +353,7 @@ export function usePrintChoices(
       setSides({})
       setPrintSequence(null)
       setProcessOverrides({})
-      // #9179: Simple sends only the remembered filament settings, which it names.
+      // #9179: Simple's filament settings are the remembered ones.
       setFilamentSettings(seededFilament)
     }
     setAdvanced(!advanced)

@@ -25,8 +25,10 @@ Any Bambu Studio filament key goes per slot through `filament_settings` (#9179,
 filament profile's settings (`print_run.plan_run`, `slicing/presets.py` `build_presets`).
 Only the native slicer takes it; on Bambuddy's slicer `prepare_run` refuses the print
 (`FILAMENT_SETTINGS_REFUSAL`). The dialog sets it in Advanced
-(`components/print/SlicerSettingsEditor.tsx` `FilamentSettingsEditor`); Simple sends only
-the remembered ones and names them.
+(`components/print/SlicerSettingsEditor.tsx` `FilamentSettingsEditor`). Simple sends only
+the remembered ones, or an order item's print its quote's, and names those of the slots the
+output prints. On Bambuddy's slicer Simple leaves them out and says so (#9230). The
+storefront's quote (`orders/storefront/slice_profile.py` `slice_request`) takes none.
 
 ## Code
 
