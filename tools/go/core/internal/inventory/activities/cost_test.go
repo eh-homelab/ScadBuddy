@@ -56,6 +56,7 @@ func TestCostRefusesBadInputWithoutRetry(t *testing.T) {
 		"no queries": {},
 		"no ids":     {Queries: []costing.Query{{}}},
 		"bad id":     {Queries: []costing.Query{{SpoolIDs: []string{"nope"}}}},
+		"bad method": {Queries: []costing.Query{{SpoolIDs: []string{"6f1d1c0e-5b7a-4a52-9c1e-0d3c7a9b2e11"}, Method: "bogus"}}},
 	} {
 		_, err := f.runCost(in)
 		var app *temporal.ApplicationError

@@ -43,6 +43,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/bus"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/camerarelay"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/changes"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/costing"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/crud"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/devices"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/edits"
@@ -279,6 +280,9 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	if namesArea(areas, "inventory") {
 		acts := activities.New(pool, or(env("SCADBUDDY_ORDERS_CURRENCY"), "USD"))
 		acts.DefaultCostPerKg = env("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG")
+		if err := costing.ValidateDefaultCost(acts.DefaultCostPerKg); err != nil {
+			return fmt.Errorf("SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG: %w", err)
+		}
 		record := activities.Record(pool, tel.Meter())
 		// The kinds' cached tracking and life_basis come from the code's catalog, which a
 		// deploy can change (#8731). Refresh them beside the HTTP servers: a failure is

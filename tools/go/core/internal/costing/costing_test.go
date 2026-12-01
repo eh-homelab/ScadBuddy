@@ -393,3 +393,16 @@ func TestAnUnknownMethodIsAnError(t *testing.T) {
 		t.Fatal("no error for an unknown method")
 	}
 }
+
+func TestValidateDefaultCost(t *testing.T) {
+	for _, ok := range []string{"", " ", "0", "-3", "19.5", " 22.25 "} {
+		if err := ValidateDefaultCost(ok); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"abc", "12,5", "1e"} {
+		if err := ValidateDefaultCost(bad); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}

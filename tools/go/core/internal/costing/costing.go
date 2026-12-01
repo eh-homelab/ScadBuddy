@@ -152,6 +152,13 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 
 func valid(m Method) bool { return m == Average || m == Newest }
 
+// ValidateDefaultCost reports whether text is an acceptable SCADBUDDY_FILAMENT_DEFAULT_COST_PER_KG:
+// empty, or a decimal. Core checks it at its start so that Costs never meets a malformed one.
+func ValidateDefaultCost(text string) error {
+	_, err := envCost(text)
+	return err
+}
+
 // envCost is the environment's default cost, nil when it is empty or not above 0.
 func envCost(text string) (*big.Rat, error) {
 	text = strings.TrimSpace(text)
