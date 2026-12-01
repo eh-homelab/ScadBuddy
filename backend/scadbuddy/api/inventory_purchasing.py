@@ -32,8 +32,10 @@ from scadbuddy.api.filament_purchasing import (
     _FILE_UPLOAD,
     AMEND_DESCRIPTION,
     AMEND_REFUSALS,
+    CONFIRM_BODY,
     CONFIRM_REFUSALS,
     REVIEW_DESCRIPTION,
+    confirm_body,
     confirm_with_go,
     keep_invoice_file,
     serve_invoice_file,
@@ -54,6 +56,7 @@ from scadbuddy.inventory.purchasing_models import (
     InventoryInvoiceAmended,
     InventoryPurchasingMetrics,
     InventoryShoppingItem,
+    InvoiceConfirm,
     InvoiceConfirmed,
     InvoiceInput,
     InvoiceLines,
@@ -548,7 +551,7 @@ async def inventory_invoice_candidates(invoice_id: UUID, inventory: InventoryDep
         "Confirming a confirmed invoice answers 200 with it and makes nothing more. "
         "`new_type_ids` are the spool types the confirm made; a 3DFP preset fetch starts "
         "for each one with a `tdfp_id` after the commit, and a fetch that cannot start never "
-        "fails the confirm."
+        "fails the confirm." + CONFIRM_BODY
     ),
     responses=write_codes((404, "`invoice_not_found`"), CONFIRM_REFUSALS),
 )
@@ -557,9 +560,12 @@ async def confirm_inventory_invoice(
     state: StateDep,
     inventory: InventoryDep,
     caller: CallerDep,
+    body: InvoiceConfirm | None = None,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    done = await confirm_with_go(state, inventory, caller, invoice_id, idempotency_key)
+    done = await confirm_with_go(
+        state, inventory, caller, invoice_id, idempotency_key, body=confirm_body(body)
+    )
     if isinstance(done, JSONResponse):
         return done
     shown = InvoiceConfirmed.model_validate(done.body).model_dump(mode="json")

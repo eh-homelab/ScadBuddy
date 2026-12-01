@@ -25,7 +25,8 @@ import (
 // invoice_not_reconciled (with difference) and invoice_line_refused (409; a refusal of a
 // line's step keeps its own code, and each names the line's position);
 // invoice_line_over_adopted (409, with line_id when the write can name the line: a line
-// adopts more stock rows than it received, #9175); the amend's
+// adopts more stock rows than it received, #9175); zero_cost_line_needs_value (409, with
+// positions and type_cost_positions: a $0 line the confirm has no values for, #9301); the amend's
 // invoice_not_confirmed (409, plan Task 10); the links' invoice_line_not_found (404),
 // link_currency and link_order_not_submitted (409), and link_consumer_twice (422, plan Task 11);
 // bad_invoice_ref, bad_proposed_item, mixed_line_tax, invoice_math and
@@ -47,7 +48,7 @@ var Codes = map[string]int{
 	"invoice_exists": 409, "invoice_confirmed": 409, "import_run_changed": 409,
 	"invoice_no_lines": 409, "invoice_supplier_archived": 409, "invoice_currency": 409, "invoice_not_reconciled": 409,
 	"invoice_line_refused": 409, "invoice_line_over_adopted": 409, "invoice_not_confirmed": 409, "link_currency": 409, "link_order_not_submitted": 409,
-	"spool_refused": 409, "spool_type_refused": 409,
+	"spool_refused": 409, "spool_type_refused": 409, "zero_cost_line_needs_value": 409,
 	// 422
 	"kind_cycle": 422, "bad_quantity": 422, "bad_property_schema": 422, "bad_entity_ref": 422,
 	"unknown_entity_kind": 422, "steps_invalid": 422, "class_changed": 422, "class_open": 422,

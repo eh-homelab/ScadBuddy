@@ -1472,7 +1472,14 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
   that over its label kilograms. A line's price point is `line_total` over the units billed,
   times the offer's pack size: the price of one pack. A line of units receives at most 100
-  units (the units' bound).
+  units (the units' bound). A line whose `line_total` is 0 (#9301, `store/zero_cost.go`)
+  needs the body's `zero_cost` entry: its price point is `offer_value_minor` over the
+  currency's minor units, and a spool type's line sets the type's `cost_per_kg` to
+  `type_cost_per_kg`, with its price book row and an `edited` event on each unarchived spool
+  of the type with no cost of its own; the line's stock keeps cost 0. Without the entry the
+  confirm is 409 `zero_cost_line_needs_value` (with `positions` and `type_cost_positions`);
+  an entry that fits no $0 line is 422 `bad_input` (with `positions`). The amend writes a
+  new $0 line's price point as 0.
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

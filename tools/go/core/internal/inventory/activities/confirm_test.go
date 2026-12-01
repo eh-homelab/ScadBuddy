@@ -528,7 +528,7 @@ func TestTwoConfirmsAtOnceMakeOneSet(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			errs[i] = store.Tx(context.Background(), f.pool, store.Actor(browser), func(tx pgx.Tx) error {
-				done, made, err := c.Confirm(context.Background(), tx, id(invoice), "USD", store.Actor(browser))
+				done, made, err := c.Confirm(context.Background(), tx, id(invoice), "USD", nil, store.Actor(browser))
 				if made {
 					news[i] = 1
 				}
@@ -1056,5 +1056,202 @@ func TestAProposedItemIsMadeWithItsOffer(t *testing.T) {
 	if err := f.pool.QueryRow(context.Background(), `SELECT trim_scale(received_qty)::text FROM stock_lots WHERE id = $1::uuid`,
 		id(madeOf(l)[0])).Scan(&qty); err != nil || qty != "100" {
 		t.Fatalf("%s %v", qty, err)
+	}
+}
+
+// -- $0 lines (#9301) ----------------------------------------------------------------------
+
+func zeroCost(position, minor int, perKg string) map[string]any {
+	out := map[string]any{"position": position, "offer_value_minor": minor}
+	if perKg != "" {
+		out["type_cost_per_kg"] = perKg
+	}
+	return out
+}
+
+func zeroBody(zero ...map[string]any) map[string]any {
+	return map[string]any{"zero_cost": zero}
+}
+
+// pricePoint is the one price point of the line.
+func pricePoint(f *fixture, line map[string]any) map[string]any {
+	f.t.Helper()
+	rows := jsonRows(f, `SELECT jsonb_build_object('price', price::text, 'source', source) FROM offer_price_points
+		WHERE invoice_line_id = $1::uuid`, id(line))
+	if len(rows) != 1 {
+		f.t.Fatalf("%v", rows)
+	}
+	return rows[0]
+}
+
+// typeCost is the type's cost per kg and its price book row's, "<nil>" for none.
+func typeCost(f *fixture, typeID string) (string, string) {
+	f.t.Helper()
+	var cost, book *string
+	if err := f.pool.QueryRow(context.Background(), `SELECT t.cost_per_kg::text, b.cost_per_kg::text FROM filament_spool_types t
+		LEFT JOIN filaments b ON b.id = t.filament_id WHERE t.id = $1::uuid`, typeID).Scan(&cost, &book); err != nil {
+		f.t.Fatal(err)
+	}
+	text := func(s *string) string {
+		if s == nil {
+			return "<nil>"
+		}
+		return *s
+	}
+	return text(cost), text(book)
+}
+
+// giftInvoice is a bought spool line, a free spool of another type, a free ream of paper
+// and a free proposed spool type.
+func giftInvoice(f *fixture) (invoice map[string]any, white, gift string) {
+	f.t.Helper()
+	sid := supplier(f, "Acme")
+	white = spoolType(f, "PLA-WHT", "White", 1000)
+	gift = spoolType(f, "PLA-GLD", "Gold", 500)
+	ream := item(f, "general_consumable", "A4 ream")
+	invoice = untaxed(f, sid,
+		map[string]any{"description": "PLA white", "quantity": 2, "unit_price": "20", "item_id": white},
+		map[string]any{"description": "PLA gold sample", "quantity": 1, "unit_price": "0", "item_id": gift},
+		map[string]any{"description": "Free paper", "quantity": 1, "unit_price": "0", "item_id": ream, "pack_size": "500"},
+		map[string]any{"description": "New sample", "quantity": 1, "unit_price": "0",
+			"proposed_item": proposedType("NEWGIFT", "material_name", "PLA")})
+	return invoice, white, gift
+}
+
+// Without its values a $0 line is 409 zero_cost_line_needs_value, naming each such line and
+// the filament ones that need a type cost, and nothing is written.
+func TestAZeroCostLineNeedsItsValues(t *testing.T) {
+	f := newFixture(t)
+	invoice, _, _ := giftInvoice(f)
+	before := stockCounts(f)
+	got := confirmRefused(f, id(invoice), 409, "zero_cost_line_needs_value")
+	if fmt.Sprint(got["positions"]) != "[2 3 4]" || fmt.Sprint(got["type_cost_positions"]) != "[2 4]" {
+		t.Fatalf("%v", got)
+	}
+	// An entry with no type cost for a filament line still misses it.
+	got = f.refused("inventory.InvoiceConfirm", 409, "zero_cost_line_needs_value", p("invoice_id", id(invoice)),
+		zeroBody(zeroCost(2, 1250, ""), zeroCost(3, 499, "")))
+	if fmt.Sprint(got["positions"]) != "[2 4]" {
+		t.Fatalf("%v", got)
+	}
+	if statusOf(f, id(invoice)) != "draft" || stockCounts(f) != before {
+		t.Fatalf("%s\n%s", before, stockCounts(f))
+	}
+}
+
+// With its values a $0 line's price point is the offer value, its type takes the person's
+// cost per kg (with its price book row), and its stock keeps cost 0. The bought line
+// confirms as before.
+func TestAZeroCostLineConfirmsWithItsValues(t *testing.T) {
+	f := newFixture(t)
+	invoice, white, gift := giftInvoice(f)
+	done := linesOf(f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)),
+		zeroBody(zeroCost(2, 1250, "25.5"), zeroCost(3, 499, ""), zeroCost(4, 2000, "20"))))
+	want := []string{"20.0000", "12.5000", "4.9900", "20.0000"}
+	for i, l := range done {
+		if pt := pricePoint(f, l); pt["price"] != want[i] || pt["source"] != "invoice" {
+			t.Fatalf("line %d: %v", i+1, pt)
+		}
+		if i > 0 && l["line_total"] != "0.0000" {
+			t.Fatalf("line %d: %v", i+1, l)
+		}
+	}
+	if cost, book := typeCost(f, gift); cost != "25.5000" || book != "25.5000" {
+		t.Fatalf("type %s, book %s", cost, book)
+	}
+	if cost, book := typeCost(f, str(done[3]["item_id"])); cost != "20.0000" || book != "20.0000" {
+		t.Fatalf("new type %s, book %s", cost, book)
+	}
+	if cost, _ := typeCost(f, white); cost != "<nil>" {
+		t.Fatalf("a bought line's type took a cost: %s", cost)
+	}
+	spools := spoolRows(f, id(invoice))
+	if len(spools) != 4 || spools[0]["cost_per_kg"] != "20.0000" || spools[2]["type_id"] != gift ||
+		spools[2]["cost_per_kg"] != "0.0000" || spools[3]["cost_per_kg"] != "0.0000" {
+		t.Fatalf("%v", spools)
+	}
+	var lotCost string
+	if err := f.pool.QueryRow(context.Background(), `SELECT trim_scale(unit_cost_minor)::text FROM stock_lots
+		WHERE invoice_line_id = $1::uuid`, id(done[2])).Scan(&lotCost); err != nil || lotCost != "0" {
+		t.Fatalf("%s %v", lotCost, err)
+	}
+}
+
+// A spool of the $0 line's type that takes its cost from the type gets one edited event
+// for the type's new cost; a spool with its own cost gets none.
+func TestAZeroCostLineTypeCostReachesInheritingSpools(t *testing.T) {
+	f := newFixture(t)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	var inherits, own string
+	ctx := context.Background()
+	if err := f.pool.QueryRow(ctx, `INSERT INTO filament_spools (type_id) VALUES ($1::uuid) RETURNING id::text`, gift).
+		Scan(&inherits); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pool.QueryRow(ctx, `INSERT INTO filament_spools (type_id, cost_per_kg) VALUES ($1::uuid, 30) RETURNING id::text`,
+		gift).Scan(&own); err != nil {
+		t.Fatal(err)
+	}
+	invoice := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "PLA gold sample", "quantity": 1, "unit_price": "0", "item_id": gift})
+	f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)), zeroBody(zeroCost(1, 1250, "25")))
+	got := events(f, inherits, "edited")
+	if len(got) != 1 || got[0]["actor"] != "invoice:"+id(invoice) ||
+		fmt.Sprint(got[0]["data"]) != "map[changes:map[cost_per_kg:[<nil> 25.0000]] type_id:"+gift+"]" {
+		t.Fatalf("%v", got)
+	}
+	if got := events(f, own, "edited"); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+}
+
+// An entry for a line that is not $0, a second entry for one line, a value out of bounds,
+// or a type cost for a line that is not filament is 422 bad_input naming the positions,
+// and nothing is written.
+func TestAZeroCostEntryMustFitItsLine(t *testing.T) {
+	f := newFixture(t)
+	invoice, _, _ := giftInvoice(f)
+	ok2, ok3, ok4 := zeroCost(2, 1250, "25"), zeroCost(3, 100, ""), zeroCost(4, 100, "20")
+	for _, tc := range []struct {
+		positions string
+		zero      []map[string]any
+	}{
+		{"[1]", []map[string]any{zeroCost(1, 100, "20"), ok2, ok3, ok4}},
+		{"[2]", []map[string]any{ok2, ok2, ok3, ok4}},
+		{"[5]", []map[string]any{zeroCost(5, 100, ""), ok2, ok3, ok4}},
+		{"[3]", []map[string]any{ok2, zeroCost(3, 100, "20"), ok4}},
+		{"[2]", []map[string]any{zeroCost(2, 0, "25"), ok3, ok4}},
+		{"[2]", []map[string]any{zeroCost(2, 100, "0"), ok3, ok4}},
+		{"[2]", []map[string]any{zeroCost(2, 100, "1.23456"), ok3, ok4}},
+		{"[2]", []map[string]any{zeroCost(2, 100, "-3"), ok3, ok4}},
+	} {
+		got := f.refused("inventory.InvoiceConfirm", 422, "bad_input", p("invoice_id", id(invoice)), zeroBody(tc.zero...))
+		if fmt.Sprint(got["positions"]) != tc.positions {
+			t.Errorf("%v: %v", tc.zero, got)
+		}
+	}
+	nothingWasMade(f, id(invoice), 0)
+}
+
+// A confirm with its values replays with its key, and the confirmed invoice answers itself
+// to a confirm with no values.
+func TestAZeroCostConfirmReplays(t *testing.T) {
+	f := newFixture(t)
+	gift := spoolType(f, "PLA-GLD", "Gold", 500)
+	invoice := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "PLA gold sample", "quantity": 1, "unit_price": "0", "item_id": gift})
+	body := zeroBody(zeroCost(1, 1250, "25"))
+	key := newKey()
+	first, err := f.tryKey("inventory.InvoiceConfirm", key, p("invoice_id", id(invoice)), body)
+	if err != nil || first.Status != 200 {
+		t.Fatalf("%v %d %s", err, first.Status, first.Body)
+	}
+	after := stockCounts(f)
+	again, err := f.tryKey("inventory.InvoiceConfirm", key, p("invoice_id", id(invoice)), body)
+	if err != nil || again.Status != 200 || string(again.Body) != string(first.Body) {
+		t.Fatalf("%v %d %s", err, again.Status, again.Body)
+	}
+	if got := confirmInvoice(f, id(invoice)); got["status"] != "confirmed" || stockCounts(f) != after {
+		t.Fatalf("%v\n%s\n%s", got, after, stockCounts(f))
 	}
 }

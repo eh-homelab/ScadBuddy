@@ -185,6 +185,28 @@ class InvoiceConfirmed(InventoryInvoice):
     new_type_ids: list[UUID] = Field(default_factory=list)
 
 
+class ZeroCostValue(BaseModel):
+    """A person's values for one line that costs 0 (#9301), which Go's confirm checks
+    (`tools/go/core/internal/inventory/store/zero_cost.go`): ``offer_value_minor``, what one
+    pack of the line's offer is worth in minor units of the invoice's currency, becomes the
+    line's price point; ``type_cost_per_kg`` (major units, at most 4 places), for a line of
+    a spool type, becomes the type's cost per kg. The line's stock keeps cost 0."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: int
+    offer_value_minor: int
+    type_cost_per_kg: Decimal | None = None
+
+
+class InvoiceConfirm(BaseModel):
+    """A confirm's body: the values of the invoice's $0 lines (`ZeroCostValue`)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zero_cost: list[ZeroCostValue] = Field(default_factory=list)
+
+
 class InvoiceList(BaseModel):
     invoices: list[pm.Invoice]
 

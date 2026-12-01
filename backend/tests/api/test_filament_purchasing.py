@@ -747,6 +747,44 @@ def test_the_generic_confirm_answers_the_new_types(
     assert started == [[UUID(new_type)]]
 
 
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_confirm_forwards_the_zero_cost_values(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch, prefix: str
+) -> None:
+    """#9301: both confirm routes pass the $0 lines' values to Go as they came; a confirm
+    with none sends no body, as before."""
+    _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    go.temporal.answers += [done(200, made), done(200, made)]
+    zero = [
+        {"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"},
+        {"position": 3, "offer_value_minor": 499, "type_cost_per_kg": None},
+    ]
+
+    sent = client.post(
+        f"{prefix}/invoices/{made['id']}/confirm", json={"zero_cost": zero}, headers=press()
+    )
+    bare = client.post(f"{prefix}/invoices/{made['id']}/confirm", headers=press())
+
+    assert (sent.status_code, bare.status_code) == (200, 200), sent.text
+    first, second = go.temporal.starts
+    assert first.arg["body"] == {"zero_cost": zero}
+    assert second.arg["body"] is None
+
+
+@pytest.mark.parametrize("prefix", [URL, "/api/v1/inventory"])
+def test_a_zero_cost_line_without_values_is_gos_409(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    go.temporal.answers.append(
+        refusal(409, "zero_cost_line_needs_value", positions=[2, 3], type_cost_positions=[2])
+    )
+    refused = client.post(f"{prefix}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "zero_cost_line_needs_value"
+    assert (refused.json()["positions"], refused.json()["type_cost_positions"]) == ([2, 3], [2])
+
+
 # -- the generic /inventory purchasing routes ---------------------------------------------
 
 INVENTORY = "/api/v1/inventory"

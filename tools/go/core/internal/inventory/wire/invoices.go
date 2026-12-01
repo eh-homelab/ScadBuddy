@@ -54,6 +54,21 @@ type InvoiceDetail struct {
 	Lines []InvoiceLine `json:"lines"`
 }
 
+// InvoiceConfirm is purchasing_models.py InvoiceConfirm, the confirm's body: the values a
+// person gives for each line that costs 0 (#9301).
+type InvoiceConfirm struct {
+	ZeroCost []ZeroCostValue `json:"zero_cost"`
+}
+
+// ZeroCostValue is purchasing_models.py ZeroCostValue: for the $0 line at Position, what
+// one pack of its offer is worth, in minor units of the invoice's currency (the line's price
+// point), and, for a line of a spool type, the type's cost per kg.
+type ZeroCostValue struct {
+	Position        int      `json:"position"`
+	OfferValueMinor int64    `json:"offer_value_minor"`
+	TypeCostPerKg   *Decimal `json:"type_cost_per_kg"`
+}
+
 // InvoiceConfirmed is the confirm's answer: the invoice, and the ids of the spool types
 // that its lines' proposed items made (the API starts their profile fetches). The ids are
 // empty when the invoice was confirmed before.
