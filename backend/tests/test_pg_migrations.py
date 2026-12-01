@@ -2501,3 +2501,29 @@ def test_the_adopt_check_is_validated_at_a_start_once_no_line_breaks_it(
         ).fetchone()
         assert valid == (True,)
         assert validate_adopt_check(conn) is None
+
+
+def test_a_busy_table_leaves_the_adopt_check_to_the_next_start(
+    pg_conninfo: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#9195: when another session holds a lock that VALIDATE waits for, the call gives up
+    after its lock timeout, logs that the table is busy and leaves the CHECK NOT VALID."""
+    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
+        migrate(conn)
+        conn.execute("ALTER TABLE invoice_lines DROP CONSTRAINT invoice_lines_adopt_ids")
+        conn.execute(
+            "ALTER TABLE invoice_lines ADD CONSTRAINT invoice_lines_adopt_ids"
+            " CHECK (cardinality(adopt_ids) <= coalesce(received_units, quantity * pack_size))"
+            " NOT VALID"
+        )
+        with psycopg.connect(pg_conninfo) as holder:
+            # VALIDATE takes SHARE UPDATE EXCLUSIVE, which conflicts with itself.
+            holder.execute("LOCK TABLE invoice_lines IN SHARE UPDATE EXCLUSIVE MODE")
+            with caplog.at_level(logging.WARNING, logger="scadbuddy.render.pg_store"):
+                assert validate_adopt_check(conn) is False
+            holder.rollback()
+        assert "the table is busy" in caplog.text
+        valid = conn.execute(
+            "SELECT convalidated FROM pg_constraint WHERE conname = 'invoice_lines_adopt_ids'"
+        ).fetchone()
+        assert valid == (False,)
