@@ -703,6 +703,19 @@ describe('Filament (#6262)', () => {
     expect(mockSettings().filament_default_cost_per_kg).toBe('24.50')
   })
 
+  it('shows the price book settings with their defaults and saves a change', async () => {
+    const { user } = renderSettingsSection(<Filament />, { route: '/settings/printing' })
+    await seeded()
+    const filament = region('Filament')
+    expect(within(filament).getByRole('combobox', { name: 'Price book cost per kg' })).toHaveTextContent('Average, by grams left')
+    expect(within(filament).getByRole('switch', { name: 'Keep the price book current' })).toBeChecked()
+    await choose(user, within(filament).getByRole('combobox', { name: 'Price book cost per kg' }), 'Newest spool')
+    await user.click(within(filament).getByRole('switch', { name: 'Keep the price book current' }))
+    await user.click(within(filament).getByRole('button', { name: 'Save Filament' }))
+    await waitFor(() => expect(mockSettings().price_book_spool_cost).toBe('newest'))
+    expect(mockSettings().price_book_auto_update).toBe(false)
+  })
+
   it('saves the label address and refuses a path (#6955)', async () => {
     const { user } = renderSettingsSection(<Filament />, { route: '/settings/printing' })
     await seeded()

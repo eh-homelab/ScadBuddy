@@ -1054,7 +1054,10 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
 - The old spool overlay and native spool tables were dropped
   (`backend/scadbuddy/migrations/20261118T1235Z_drop_native_spool_tables.sql`).
 - Settings: `spool_overlay_refresh_seconds` (the refresh Schedule), `filament_sync`,
-  `filament_low_stock_pct`, `filament_default_cost_per_kg`, `profile_fetch_nozzles`,
+  `filament_low_stock_pct`, `filament_default_cost_per_kg`,
+  `price_book_spool_cost` (`average`, weighted by grams left, or `newest`),
+  `price_book_auto_update` (on by default: a change to a spool, a spool type or a setting
+  updates the price book; a cost set by hand stays), `profile_fetch_nozzles`,
   `filament_preset_mirror`,
   `filament_drying_temp_c` and `filament_drying_hours` (#7156: the drying a spool is offered
   when its spool, type, subtype and material set none; empty by default, so none is offered),
