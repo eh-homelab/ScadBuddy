@@ -19,6 +19,7 @@ import type { PendingInputEntry } from '../src/gate/projection.js'
 import type { Owner } from '../src/sessions/protocol.js'
 import type { SessionManager } from '../src/sessions/manager.js'
 import { respondFromTask } from '../src/routes/pendingInput.js'
+import { RespondRefusal } from '../src/gate/validate.js'
 
 // #9275: each entry parked on a person is a task too. The forms the agent sends to core's area
 // `pending-tasks`, the answers it hands back through the one respond path, and what a pass sends
@@ -136,6 +137,7 @@ class FakeRoutes implements PendingTaskRoutes {
   readAt = '2026-12-01T10:00:00.000001Z'
   held: HeldAnswer[] = []
   relayedCalls: [string, Relayed][] = []
+  relayedFails = new Set<string>()
   fail: Error | undefined
   async sync(tasks: readonly TaskForm[], complete: boolean, readAfter: string): Promise<void> {
     if (this.fail) throw this.fail
@@ -146,6 +148,7 @@ class FakeRoutes implements PendingTaskRoutes {
     return { answers: this.held.splice(0), readAt: this.readAt }
   }
   async relayed(taskId: string, outcome: Relayed): Promise<void> {
+    if (this.relayedFails.has(taskId)) throw new CrudReadError('ended is not known', 422)
     this.relayedCalls.push([taskId, outcome])
   }
 }
@@ -206,6 +209,20 @@ describe('a pass', () => {
       ['refused', 'refused'],
       ['ended', 'ended'],
     ])
+  })
+
+  it("goes on to the sync when one answer's hand-over fails", async () => {
+    // An older core refuses `ended` with a 422 during a rollout; any other failure is the same.
+    const routes = new FakeRoutes()
+    routes.held = [{ ...held({ decision: 'deny' }), task_id: 'fails' }, { ...held({ decision: 'approve' }), task_id: 'next' }]
+    routes.relayedFails.add('fails')
+    const lines: string[] = []
+    await new PendingTasks(routes, sources(), (m) => lines.push(m)).pass()
+    expect(routes.relayedCalls).toEqual([['next', 'taken']])
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatch(/^pending-input tasks: a hand-over failed/)
+    expect(routes.synced).toHaveLength(1)
+    expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f0000-0000-4000-8000-000000000001'])
   })
 
   it('refuses an answer that is not the form it asked, without asking the entry', async () => {
@@ -281,6 +298,22 @@ describe('respondFromTask', () => {
 
   it('is ended for a 409 of an entry already answered: in the panel at the same time', async () => {
     expect(await respondFromTask(approvals('approved'), person, 'approval:7c1f0000-0000-4000-8000-000000000001', body)).toBe('ended')
+  })
+
+  it('is refused for the 409 of a durable entry in resolving: a failed resolve puts it back to pending', async () => {
+    const sessions = {
+      projection: {
+        session: async () => ({ owner: person, creator: person, offer: null }),
+        parkTrace: async () => undefined,
+        recorded: async () => undefined,
+      },
+      durable: {
+        respond: async () => {
+          throw new RespondRefusal('resolving', 'the entry is being answered')
+        },
+      },
+    } as unknown as SessionManager
+    expect(await respondFromTask(sessions, person, `durable:${SID}:run-1:toolu_1`, body)).toBe('refused')
   })
 
   it('is refused for the 409 of an approval decided on another input: the entry still waits', async () => {
