@@ -11,10 +11,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
+from scadbuddy.api.library_pins import with_pin_fixes
 from scadbuddy.core.paths import DataPaths
 from scadbuddy.library.catalogue import Catalogue
 from scadbuddy.library.libraries import ModelLibrary
-from scadbuddy.render.diagnostics import Diagnostic
+from scadbuddy.render.diagnostics import Diagnostic, PinLibraryFix
 from scadbuddy.render.glb import write_glb
 from scadbuddy.render.job_models import Job
 from scadbuddy.render.split import ColourPart
@@ -165,6 +166,39 @@ def test_a_failed_pin_fix_gives_no_fix_rather_than_a_failure(
     [warning] = response.json()["diagnostics"]
     assert warning["message"] == "Can't find include file 'BOSL2/std.scad'."
     assert warning["fix"] is None
+
+
+def test_a_pin_fix_that_fails_keeps_earlier_fixes_and_stops_the_rest() -> None:
+    """#9205: the fixes made before a failed one stay, the failing item and every item
+    after it come back unchanged, and no fix runs after the failure."""
+    made = PinLibraryFix(
+        name="BOSL2", url="https://git.example/BOSL2", ref="v2", source="catalogue"
+    )
+    asked: list[str] = []
+
+    class Fixer:
+        def fix(self, target: str | None) -> PinLibraryFix | None:
+            assert target is not None
+            asked.append(target)
+            if target == "BOSL2/std.scad":
+                return made
+            raise RuntimeError("the pin index read failed")
+
+    first = Diagnostic(severity="warning", message="a", file="BOSL2/std.scad")
+    second = Diagnostic(severity="warning", message="b", file="NopSCADlib/lib.scad")
+    third = Diagnostic(severity="warning", message="c", file="other/x.scad")
+    plain = Diagnostic(severity="error", message="d")
+
+    out = with_pin_fixes(
+        [first, second, plain, third],
+        lambda item: item.file,
+        lambda: Fixer(),  # type: ignore[arg-type,return-value]
+    )
+
+    assert out[0].fix == made
+    assert out[1:] == [second, plain, third]
+    assert all(a is b for a, b in zip(out[1:], [second, plain, third], strict=True))
+    assert asked == ["BOSL2/std.scad", "NopSCADlib/lib.scad"]
 
 
 def test_the_check_without_a_model_offers_no_fix(client: TestClient) -> None:
