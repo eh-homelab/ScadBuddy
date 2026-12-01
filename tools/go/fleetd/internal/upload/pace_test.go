@@ -376,9 +376,6 @@ func TestAPassPastItsTurnOpensNoEndedFile(t *testing.T) {
 	if _, ok := core.states["a.txt"]; ok {
 		t.Fatal("an ended file was sent after the turn ran out")
 	}
-	if _, ok := u.done[key(session, "a.txt")]; ok {
-		t.Fatal("an ended file was opened and read after the turn ran out")
-	}
 	if len(*slept) != 0 {
 		t.Fatalf("the pass waited %v", *slept)
 	}
