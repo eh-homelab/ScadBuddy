@@ -1115,15 +1115,17 @@ def last_row(
     sha: str = HELD_SHA,
     minutes: int = 0,
     template: bool = False,
+    plates: bool = True,
 ) -> str:
-    """A ``done`` row of ``listing``, ``minutes`` old; with ``template`` a template's."""
+    """A ``done`` row of ``listing``, ``minutes`` old; with ``template`` a template's;
+    without ``plates`` a row from before the slice's plates were kept."""
     price_key = key * 64
     with pool.connection() as conn:
         conn.execute(
             "INSERT INTO storefront_slice_prices (price_key, model_sha256, status, currency,"
             " unit_price_minor, total_minor, lines, listing_id, slot_filaments, setup_key,"
-            " variant_key, output_id, finished_at)"
-            " VALUES (%s, %s, 'done', 'USD', 100, 100, '[]', %s, %s, %s, %s, %s,"
+            " variant_key, output_id, plates, finished_at)"
+            " VALUES (%s, %s, 'done', 'USD', 100, 100, '[]', %s, %s, %s, %s, %s, %s,"
             " clock_timestamp() - make_interval(mins => %s))",
             (
                 price_key,
@@ -1133,6 +1135,7 @@ def last_row(
                 setup,
                 "7" * 64 if template else None,
                 "out-1" if template else None,
+                Jsonb([]) if plates else None,
                 minutes,
             ),
         )
@@ -1175,6 +1178,21 @@ def test_a_listings_last_price_is_its_newest_of_the_chosen_material(
     # A row from before the column is the listing's own all the same.
     before = last_row(pool, "e", "mine", ["blue", "blue"], minutes=5)
     assert last(prices) == before
+
+
+def test_a_row_with_no_plates_hides_no_older_last_price(
+    prices: SlicePrices, pool: PgPool
+) -> None:
+    """#9301: a read prices a row's plates, so a newer row without them is skipped."""
+    last_listings(pool, "mine", "other")
+    old = last_row(pool, "a", "mine", ["red", "red"], setup="s-1", minutes=20)
+    last_row(pool, "b", "mine", ["red", "red"], setup="s-1", plates=False)
+    last_row(pool, "c", "mine", ["petg", "petg"], setup="s-1", plates=False)
+    assert last(prices) == old
+    # Another listing's row too.
+    other = last_row(pool, "d", "other", ["red", "red"], setup="s-1", minutes=15)
+    last_row(pool, "e", "other", ["red", "red"], setup="s-1", plates=False)
+    assert last(prices, "third") == other
 
 
 def test_a_templates_row_of_the_same_bytes_is_no_files_last_price(

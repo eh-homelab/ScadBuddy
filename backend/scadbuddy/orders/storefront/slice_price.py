@@ -493,12 +493,13 @@ class SlicePrices:
         row names only the one that made it), only with every filament in ``filaments`` and
         of the same setup (``setup_key``): a price of another material or setup is another
         print's. An unpublished listing's is never read, so a visitor sees no price of a
-        listing they cannot open. None when there is no such row."""
+        listing they cannot open. A row with no plates is skipped: a read prices the
+        plates (:func:`priced`). None when there is no such row."""
         alike = Jsonb(sorted(filaments))
         read = (
             f"SELECT {_COLUMNS} FROM storefront_slice_prices"
             " WHERE model_sha256 = %s AND status = 'done'"
-            " AND currency IS NOT NULL AND total_minor IS NOT NULL"
+            " AND currency IS NOT NULL AND total_minor IS NOT NULL AND plates IS NOT NULL"
         )
         own = (
             # A file's row from before `setup_key` has no output and no variant key.

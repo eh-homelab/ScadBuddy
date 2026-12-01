@@ -294,6 +294,21 @@ def test_with_the_printer_unread_the_instant_price_is_the_last_one_at_the_book(
     assert started_work(crud, sliced) == before
 
 
+def test_a_row_with_no_plates_has_no_instant_price(
+    crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
+) -> None:
+    """#9301: a read prices the row's plates, never its stored totals."""
+    job = render_until_done(crud, TOKEN_A, listing, {"width": 54})
+    est = priced(crud, job["id"])
+    assert instant_price(crud, listing, {"width": 54})["source"] == "slice"
+    with _state(crud.api).projection.pool.connection() as conn:
+        conn.execute(
+            "UPDATE storefront_slice_prices SET plates = NULL WHERE price_key = %s",
+            (est["price_key"],),
+        )
+    assert instant_price(crud, listing, {"width": 54})["source"] == "none"
+
+
 def test_with_nothing_held_of_the_choices_the_read_is_empty(
     crud: CrudCaller, listing: dict[str, Any], sliced: type[FakeSlicer]
 ) -> None:
