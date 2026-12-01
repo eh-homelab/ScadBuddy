@@ -215,6 +215,34 @@ func TestASpoolTypeClearKeepsAFilamentItemWithNoType(t *testing.T) {
 	}
 }
 
+// spool_types_only on an add, a change and a removal keeps the filament forwarder to the rows
+// its list shows: an item with no spool type is refused, and its row is not found.
+func TestSpoolTypesOnlyWritesKeepToTheFilamentRows(t *testing.T) {
+	f := newFixture(t)
+	bolt := item(f, "hardware", "M3 bolt")
+	f.refused("inventory.ShoppingAdd", 422, "bad_shopping_ref", nil, map[string]any{"item_id": bolt, "spool_types_only": true})
+	if got := shopping(f, ""); len(got) != 0 {
+		t.Fatalf("%v", got)
+	}
+	typed := shop(f, map[string]any{"item_id": spoolType(f, "PLA-RED", "Red", 1000), "spool_types_only": true})
+	free := shop(f, map[string]any{"text": "PETG", "spool_types_only": true})
+	hidden := shop(f, map[string]any{"item_id": bolt})
+	only := map[string]any{"spool_types_only": true}
+	f.refused("inventory.ShoppingUpdate", 404, "shopping_item_not_found", p("shopping_id", id(hidden)),
+		map[string]any{"note": "n", "spool_types_only": true})
+	f.refused("inventory.ShoppingRemove", 404, "shopping_item_not_found", p("shopping_id", id(hidden)), only)
+	for _, row := range []map[string]any{typed, free} {
+		if got := f.call("inventory.ShoppingUpdate", 200, p("shopping_id", id(row)),
+			map[string]any{"note": "n", "spool_types_only": true}); got["note"] != "n" {
+			t.Fatalf("%v", got)
+		}
+		f.call("inventory.ShoppingRemove", 200, p("shopping_id", id(row)), only)
+	}
+	// Without it, the hidden row is any other row.
+	f.call("inventory.ShoppingUpdate", 200, p("shopping_id", id(hidden)), map[string]any{"note": "n"})
+	f.call("inventory.ShoppingRemove", 200, p("shopping_id", id(hidden)), nil)
+}
+
 // lowBolt is a lot item with shopping_auto_add, low_stock 5, and 10 on hand.
 func lowBolt(f *fixture) string {
 	f.t.Helper()

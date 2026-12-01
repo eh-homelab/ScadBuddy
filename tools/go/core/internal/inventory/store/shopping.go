@@ -23,10 +23,11 @@ const (
 	shoppingTextMax = 128
 	shoppingNoteMax = 2000
 	shoppingQtyMax  = 1000
-	// shoppingLock is the prefix of the transaction lock that one item's auto-add holds.
 	// shoppingLock is the auto-add's lock of one item. Python's filament/shopping.py
 	// add_for_empty_on takes the same key (_ITEM_LOCK) for a spool type's item, so the two
-	// never add two rows for one item.
+	// keys must stay equal: while they are, a Go move and an emptied spool add one pending
+	// row of the item between them. TestShoppingLockIsPythonsItemLock checks that they are
+	// equal.
 	shoppingLock = "scadbuddy:inventory:shopping_auto:"
 )
 
@@ -155,8 +156,10 @@ func offerItem(ctx context.Context, q Querier, offerID string) (string, error) {
 
 // AddShopping is ShoppingAdd: a row of an item, an offer or text. An item's words fill
 // what the body leaves out; an offer names its item, and an item and an offer of another
-// item is bad_shopping_ref, as an item or an offer that does not exist is.
-func AddShopping(ctx context.Context, tx pgx.Tx, in wire.ShoppingInput) (wire.ShoppingItem, error) {
+// item is bad_shopping_ref, as an item or an offer that does not exist is. With
+// spoolTypesOnly, an item with no spool type is bad_shopping_ref too: the
+// /filament/shopping-list projection would not show its row.
+func AddShopping(ctx context.Context, tx pgx.Tx, in wire.ShoppingInput, spoolTypesOnly bool) (wire.ShoppingItem, error) {
 	if err := checkShoppingTexts(in); err != nil {
 		return wire.ShoppingItem{}, err
 	}
@@ -190,6 +193,16 @@ func AddShopping(ctx context.Context, tx pgx.Tx, in wire.ShoppingInput) (wire.Sh
 		if err != nil {
 			return wire.ShoppingItem{}, err
 		}
+		if spoolTypesOnly {
+			var typed bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM filament_spool_types WHERE item_id = $1::uuid)`,
+				*itemID).Scan(&typed); err != nil {
+				return wire.ShoppingItem{}, err
+			}
+			if !typed {
+				return wire.ShoppingItem{}, badShoppingRef(fmt.Sprintf("no spool type %s", *itemID))
+			}
+		}
 		if w.text == "" {
 			w.text = from.text
 		}
@@ -218,14 +231,23 @@ func insertShopping(ctx context.Context, tx pgx.Tx, itemID, offerID *string, w s
 	return shoppingRow(ctx, tx, id)
 }
 
+// spoolTypesWhere keeps a shopping_items row s that the /filament/shopping-list projection
+// shows (purchasing_projection.py is_filament_row): free text, or an item with a spool type.
+const spoolTypesWhere = ` AND (s.item_id IS NULL OR s.item_id IN (SELECT item_id FROM filament_spool_types))`
+
 // UpdateShopping is ShoppingUpdate: only the fields the patch sends change.
-// shopping_item_not_found; an offer of another item than the row's is bad_shopping_ref.
-func UpdateShopping(ctx context.Context, tx pgx.Tx, id string, p wire.ShoppingPatch) (wire.ShoppingItem, error) {
+// shopping_item_not_found, also for a row that spoolTypesOnly leaves out (spoolTypesWhere);
+// an offer of another item than the row's is bad_shopping_ref.
+func UpdateShopping(ctx context.Context, tx pgx.Tx, id string, p wire.ShoppingPatch, spoolTypesOnly bool) (wire.ShoppingItem, error) {
 	if !uuidText.MatchString(id) {
 		return wire.ShoppingItem{}, shoppingNotFound(id)
 	}
+	where := ""
+	if spoolTypesOnly {
+		where = spoolTypesWhere
+	}
 	var itemID *string
-	err := tx.QueryRow(ctx, `SELECT item_id::text FROM shopping_items WHERE id = $1::uuid FOR UPDATE`, id).Scan(&itemID)
+	err := tx.QueryRow(ctx, `SELECT s.item_id::text FROM shopping_items s WHERE s.id = $1::uuid`+where+` FOR UPDATE`, id).Scan(&itemID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return wire.ShoppingItem{}, shoppingNotFound(id)
 	}
@@ -281,12 +303,20 @@ func UpdateShopping(ctx context.Context, tx pgx.Tx, id string, p wire.ShoppingPa
 	return shoppingRow(ctx, tx, id)
 }
 
-// RemoveShopping is ShoppingRemove: the row as it was, or shopping_item_not_found.
-func RemoveShopping(ctx context.Context, tx pgx.Tx, id string) (wire.ShoppingItem, error) {
+// RemoveShopping is ShoppingRemove: the row as it was, or shopping_item_not_found, also for
+// a row that spoolTypesOnly leaves out (spoolTypesWhere).
+func RemoveShopping(ctx context.Context, tx pgx.Tx, id string, spoolTypesOnly bool) (wire.ShoppingItem, error) {
 	if !uuidText.MatchString(id) {
 		return wire.ShoppingItem{}, shoppingNotFound(id)
 	}
-	r, err := shoppingRow(ctx, tx, id)
+	where := ""
+	if spoolTypesOnly {
+		where = spoolTypesWhere
+	}
+	r, err := scanShopping(tx.QueryRow(ctx, `SELECT `+shoppingColumns+shoppingFrom+` WHERE s.id = $1::uuid`+where+` FOR UPDATE OF s`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, shoppingNotFound(id)
+	}
 	if err != nil {
 		return r, err
 	}

@@ -972,7 +972,6 @@ def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
         done(200, {"removed": 2}),
     ]
     type_id = added["type_id"]
-    go.reads["/shopping-list"] = (200, {"items": [added]})
 
     made = client.post(
         f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3}, headers=press()
@@ -995,22 +994,23 @@ def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
     add, update, remove, clear = go.temporal.starts
     assert (add.name, add.arg["body"]) == (
         "inventory.ShoppingAdd",
-        {"item_id": type_id, "quantity_packs": 3},
+        {"item_id": type_id, "quantity_packs": 3, "spool_types_only": True},
     )
     assert (update.arg["params"], update.arg["body"]) == (
         {"shopping_id": added["id"]},
-        {"quantity_packs": 2, "status": "purchased"},
+        {"quantity_packs": 2, "status": "purchased", "spool_types_only": True},
     )
-    assert (remove.name, remove.arg["params"]) == (
+    assert (remove.name, remove.arg["params"], remove.arg["body"]) == (
         "inventory.ShoppingRemove",
         {"shopping_id": added["id"]},
+        {"spool_types_only": True},
     )
     assert clear.arg["body"] == {"purchased_only": True, "spool_types_only": True}
+    assert not [r for r in go.seen if r.url.path.endswith("/shopping-list")]
 
 
 def test_a_missing_shopping_row_or_type_passes_gos_code(client: TestClient, go: Go) -> None:
     listed = answer("ShoppingAdd")
-    go.reads["/shopping-list"] = (200, {"items": [listed]})
     go.temporal.answers += [
         refusal(404, "shopping_item_not_found"),
         refusal(422, "bad_shopping_ref"),
@@ -1043,17 +1043,34 @@ def test_the_inventory_list_is_every_items(client: TestClient, go: Go) -> None:
 def test_the_filament_list_changes_only_the_rows_it_shows(
     client: TestClient, go: Go, method: str
 ) -> None:
-    listed = answer("ShoppingList")
-    bolt = {**listed["items"][0], "id": str(uuid4()), "item_id": str(uuid4()), "type_id": None}
-    go.reads["/shopping-list"] = (200, {"items": [*listed["items"], bolt]})
+    """Go refuses a row of an item with no spool type in the write's own transaction
+    (`spool_types_only`), so the route reads no list first."""
+    row_id = str(uuid4())
+    go.temporal.answers.append(refusal(404, "shopping_item_not_found"))
 
-    for row_id in (bolt["id"], str(uuid4())):
-        refused = client.request(
-            method, f"{URL}/shopping-list/{row_id}", json={"note": "x"}, headers=press()
-        )
-        assert refused.status_code == 404, refused.text
-        assert refused.json()["code"] == "shopping_item_not_found"
-    assert go.temporal.starts == []
+    refused = client.request(
+        method, f"{URL}/shopping-list/{row_id}", json={"note": "x"}, headers=press()
+    )
+
+    assert refused.status_code == 404, refused.text
+    assert refused.json()["code"] == "shopping_item_not_found"
+    (start,) = go.temporal.starts
+    assert start.arg["params"] == {"shopping_id": row_id}
+    assert start.arg["body"]["spool_types_only"] is True
+    assert not [r for r in go.seen if r.url.path.endswith("/shopping-list")]
+
+
+def test_a_non_filament_item_is_not_added_to_the_filament_list(client: TestClient, go: Go) -> None:
+    """A `type_id` that names an item with no spool type is Go's 422 `bad_shopping_ref`, never
+    a 201 for a row the list then hides."""
+    bolt = str(uuid4())
+    go.temporal.answers.append(refusal(422, "bad_shopping_ref"))
+
+    refused = client.post(f"{URL}/shopping-list", json={"type_id": bolt}, headers=press())
+
+    assert (refused.status_code, refused.json()["code"]) == (422, "bad_shopping_ref")
+    (start,) = go.temporal.starts
+    assert start.arg["body"] == {"item_id": bolt, "quantity_packs": 1, "spool_types_only": True}
 
 
 # -- purchasing metrics and the cost per kg (Go's, K3 layer 7) -----------------------------

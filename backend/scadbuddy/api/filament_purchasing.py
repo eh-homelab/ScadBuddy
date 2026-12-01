@@ -975,7 +975,8 @@ async def list_shopping(
         "A spool to buy, by `type_id` (its material, subtype, brand and colour name fill what "
         "the body leaves out) or by `material` and any of `subtype`, `brand`, `colour_name`. "
         "`quantity_spools` is 1 to 1000, default 1. 422 for neither a type nor a material or "
-        "for a bad quantity, and 422 `bad_shopping_ref` for a type that does not exist."
+        "for a bad quantity, and 422 `bad_shopping_ref` for a type that does not exist or an "
+        "item that is not a spool type."
     ),
     responses=write_codes((422, "`bad_shopping_ref`")),
 )
@@ -987,7 +988,7 @@ async def add_shopping(
         "ShoppingAdd",
         key=idempotency_key,
         subject="shopping",
-        body=proj.shopping_input(body),
+        body={**proj.shopping_input(body), "spool_types_only": True},
     )
     return _shown(done, proj.shopping_item)
 
@@ -1016,16 +1017,6 @@ async def clear_shopping(
     return _shown(done, ShoppingRemoved.model_validate)
 
 
-async def _listed_shopping(inventory: InventoryComponent, item_id: UUID) -> None:
-    """404 `shopping_item_not_found` for a row this list does not show (`is_filament_row`):
-    the filament list changes only its own rows."""
-    found = await inventory.core.read("/shopping-list")
-    if not any(r["id"] == str(item_id) and proj.is_filament_row(r) for r in found["items"]):
-        raise problem(
-            status.HTTP_404_NOT_FOUND, "shopping_item_not_found", f"no shopping list item {item_id}"
-        )
-
-
 @router.patch(
     "/shopping-list/{item_id}",
     response_model=pm.ShoppingItem,
@@ -1033,7 +1024,8 @@ async def _listed_shopping(inventory: InventoryComponent, item_id: UUID) -> None
     description=(
         "Only the fields sent change: `status` (`purchased` stamps `purchased_at`, `pending` "
         "clears it), `quantity_spools` and `note` (`null` clears it). 404 "
-        "`shopping_item_not_found` for none, 422 for a bad value."
+        "`shopping_item_not_found` for none or for a row this list does not show, 422 for "
+        "a bad value."
     ),
     responses=write_codes((404, "`shopping_item_not_found`")),
 )
@@ -1043,14 +1035,13 @@ async def update_shopping(
     body: pm.ShoppingItemPatch,
     idempotency_key: IdempotencyKey = None,
 ) -> Response:
-    await _listed_shopping(inventory, item_id)
     done = await _go(
         inventory,
         "ShoppingUpdate",
         key=idempotency_key,
         subject="shopping",
         params={"shopping_id": str(item_id)},
-        body=proj.shopping_patch(body),
+        body={**proj.shopping_patch(body), "spool_types_only": True},
     )
     return _shown(done, proj.shopping_item)
 
@@ -1059,18 +1050,18 @@ async def update_shopping(
     "/shopping-list/{item_id}",
     status_code=status.HTTP_204_NO_CONTENT,
     summary="Remove a shopping list item",
-    description="404 `shopping_item_not_found` for none.",
+    description="404 `shopping_item_not_found` for none or for a row this list does not show.",
     responses=write_codes((404, "`shopping_item_not_found`")),
 )
 async def remove_shopping(
     inventory: InventoryDep, item_id: UUID, idempotency_key: IdempotencyKey = None
 ) -> Response:
-    await _listed_shopping(inventory, item_id)
     done = await _go(
         inventory,
         "ShoppingRemove",
         key=idempotency_key,
         subject="shopping",
         params={"shopping_id": str(item_id)},
+        body={"spool_types_only": True},
     )
     return _none(done)
