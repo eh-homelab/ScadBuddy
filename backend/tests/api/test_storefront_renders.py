@@ -11,6 +11,7 @@ import asyncio
 import hashlib
 import json
 import shutil
+import threading
 import time
 import uuid
 from collections import OrderedDict
@@ -970,22 +971,27 @@ def test_a_done_render_names_its_preview_once_its_files_are_here(
     monkeypatch.setattr(renders_module, "_ready", OrderedDict())
     real = materialize_result
     fetches = 0
+    # The fetch ends only after the first poll has its answer.
+    release = threading.Event()
 
-    async def slow(blobs: Any, result: Any) -> None:
+    async def held(blobs: Any, result: Any) -> None:
         nonlocal fetches
         fetches += 1
-        await asyncio.sleep(0.6)
+        await asyncio.to_thread(release.wait, 60)
         await real(blobs, result)
 
-    monkeypatch.setattr(renders_module, "materialize_result", slow)
-    first = crud.get(f"/renders/{job['id']}")
+    monkeypatch.setattr(renders_module, "materialize_result", held)
+    try:
+        first = crud.get(f"/renders/{job['id']}")
+    finally:
+        release.set()
     assert first.status_code == 200, first.text
     assert first.json()["status"] == "done" and first.json()["preview_url"] is None
-    deadline = time.monotonic() + 10
-    while (r := crud.get(f"/renders/{job['id']}")).json()["preview_url"] is None:
-        assert time.monotonic() < deadline, r.text
-        time.sleep(0.1)
-    assert r.json()["preview_url"].endswith(f"/renders/{job['id']}/preview.glb")
+    # The next poll waits on the same fetch. The bound only names a fetch that hangs.
+    monkeypatch.setattr(renders_module, "READY_WAIT", 10.0)
+    r = crud.get(f"/renders/{job['id']}")
+    assert r.status_code == 200, r.text
+    assert r.json()["preview_url"].endswith(f"/renders/{job['id']}/preview.glb"), r.text
     assert fetches == 1
 
 
@@ -1028,22 +1034,30 @@ def test_a_preview_read_answers_at_once_while_its_files_are_fetched(
     monkeypatch.setattr(renders_module, "READY_WAIT", 0.1)
     real = materialize_result
     fetches = 0
+    # The fetch ends only after the first read has its answer. A read that waits for the
+    # whole fetch answers only after the wait's bound, with the fetch done, and the first
+    # assert names that.
+    release = threading.Event()
+    fetched = threading.Event()
 
-    async def slow(blobs: Any, result: Any) -> None:
+    async def held(blobs: Any, result: Any) -> None:
         nonlocal fetches
         fetches += 1
-        await asyncio.sleep(0.6)
+        await asyncio.to_thread(release.wait, 60)
         await real(blobs, result)
+        fetched.set()
 
-    monkeypatch.setattr(renders_module, "materialize_result", slow)
+    monkeypatch.setattr(renders_module, "materialize_result", held)
     path = f"/renders/{job['id']}/preview.glb"
-    began = time.monotonic()
-    first = crud.get(path)
-    assert time.monotonic() - began < 0.5
+    try:
+        first = crud.get(path)
+        assert not fetched.is_set(), "the preview read waited for the fetch"
+    finally:
+        release.set()
     assert first.status_code == 503, first.text
     assert first.json()["type"] == STOREFRONT_PROBLEMS + "preview_not_ready"
     assert fetches == 1
-    # The same fetch, at its end.
+    # The same fetch, at its end. The bound only names a fetch that hangs.
     monkeypatch.setattr(renders_module, "READY_WAIT", 10.0)
     r = crud.get(path)
     assert r.status_code == 200, r.text
