@@ -334,9 +334,11 @@ class ProviderPayload(BaseModel):
     headers: list[tuple[str, str]] = []
     #: The body as JSON, masked; None when it is not JSON, cannot be parsed, or is not kept.
     body: JsonValue = None
-    #: The body as text when it is not JSON, its secret-named pairs masked, at most `BODY_TEXT_MAX` characters.
+    #: The body as text when it is not JSON, its secret-named pairs masked, at most
+    #: `BODY_TEXT_MAX` characters.
     body_text: str | None = None
-    #: Why the payload cannot be shown (`PayloadUnavailableError`'s reason, or `too_deep` for a body too deep to parse); None when it is.
+    #: Why the payload cannot be shown (`PayloadUnavailableError`'s reason, or `too_deep` for
+    #: a body too deep to parse); None when it is.
     unavailable: str | None = None
 
 
