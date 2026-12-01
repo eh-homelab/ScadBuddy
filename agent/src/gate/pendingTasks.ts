@@ -153,8 +153,13 @@ export function respondOf(held: HeldAnswer): RespondShape | undefined {
 
 /** Core's area `pending-tasks`. */
 export interface PendingTaskRoutes {
-  sync(tasks: readonly TaskForm[], complete: boolean): Promise<void>
-  answers(): Promise<HeldAnswer[]>
+  /**
+   * `readAfter`: the `readAt` of the answers read before the list was read. Core closes only the
+   * tasks opened before it, so a list from another replica that arrives late closes no newer task.
+   */
+  sync(tasks: readonly TaskForm[], complete: boolean, readAfter: string): Promise<void>
+  /** The answers to hand over, and `readAt`, core's database time before it read them. */
+  answers(): Promise<{ answers: HeldAnswer[]; readAt: string }>
   relayed(taskId: string, taken: boolean): Promise<void>
 }
 
@@ -165,13 +170,18 @@ export class CrudPendingTasks implements PendingTaskRoutes {
     this.#call = crudOf(target)
   }
 
-  async sync(tasks: readonly TaskForm[], complete: boolean): Promise<void> {
-    await this.#call('the pending entries’ tasks', '/pending-tasks/sync', { body: wellFormed({ tasks, complete }) })
+  async sync(tasks: readonly TaskForm[], complete: boolean, readAfter: string): Promise<void> {
+    await this.#call('the pending entries’ tasks', '/pending-tasks/sync', {
+      body: wellFormed({ tasks, complete, read_after: readAfter }),
+    })
   }
 
-  async answers(): Promise<HeldAnswer[]> {
-    const { answers } = await this.#call<{ answers: HeldAnswer[] }>('the answers to the pending entries’ tasks', '/pending-tasks/answers')
-    return answers
+  async answers(): Promise<{ answers: HeldAnswer[]; readAt: string }> {
+    const { answers, read_at } = await this.#call<{ answers: HeldAnswer[]; read_at: string }>(
+      'the answers to the pending entries’ tasks',
+      '/pending-tasks/answers',
+    )
+    return { answers, readAt: read_at }
   }
 
   async relayed(taskId: string, taken: boolean): Promise<void> {
@@ -236,7 +246,9 @@ export class PendingTasks {
 
   /** Hands over the answers people gave, then sends the open entries' tasks. */
   async pass(): Promise<void> {
-    for (const held of await this.#routes.answers()) {
+    // Read before the entries, so the sync's fence is older than every entry in its list.
+    const { answers, readAt } = await this.#routes.answers()
+    for (const held of answers) {
       const body = respondOf(held)
       let outcome: RespondOutcome = 'refused'
       try {
@@ -265,6 +277,6 @@ export class PendingTasks {
       if (task) tasks.push(task)
     }
     this.#offLogged = false
-    await this.#routes.sync(tasks, sessionsWhole && approvalsWhole)
+    await this.#routes.sync(tasks, sessionsWhole && approvalsWhole, readAt)
   }
 }

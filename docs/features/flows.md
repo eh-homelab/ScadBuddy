@@ -349,7 +349,9 @@ this source only). The agent sends the open entries' forms to Go core's area `pe
 (`tools/go/core/internal/pendingtasks`), on each pending-input change and once a minute
 (`agent/src/gate/pendingTasks.ts`). Core opens each entry's task once, never again after it
 closed, and closes the task of an entry that is no longer open: expired past its
-`expires_at`, else cancelled. The task's id is a UUID made from the request id
+`expires_at`, else cancelled. A list closes only tasks opened before the agent read it: the
+sync sends `read_after`, core's database time from the `answers` read that starts each pass,
+so a list from another replica that arrives late closes no newer task. The task's id is a UUID made from the request id
 (`pendingtasks.TaskID`). Its assignee is the session's owner when that is a person, else no one.
 The forms: an approval is `decision` (`approve` or `deny`), with its tool and summary as
 context and its input hash kept on the row; a question is one text field per question, titled

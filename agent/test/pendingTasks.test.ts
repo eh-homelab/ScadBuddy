@@ -127,17 +127,18 @@ describe("a task's answer as a respond", () => {
 })
 
 class FakeRoutes implements PendingTaskRoutes {
-  synced: { tasks: readonly TaskForm[]; complete: boolean }[] = []
+  synced: { tasks: readonly TaskForm[]; complete: boolean; readAfter: string }[] = []
+  readAt = '2026-12-01T10:00:00.000001Z'
   held: HeldAnswer[] = []
   relayedCalls: [string, boolean][] = []
   fail: Error | undefined
-  async sync(tasks: readonly TaskForm[], complete: boolean): Promise<void> {
+  async sync(tasks: readonly TaskForm[], complete: boolean, readAfter: string): Promise<void> {
     if (this.fail) throw this.fail
-    this.synced.push({ tasks, complete })
+    this.synced.push({ tasks, complete, readAfter })
   }
-  async answers(): Promise<HeldAnswer[]> {
+  async answers(): Promise<{ answers: HeldAnswer[]; readAt: string }> {
     if (this.fail) throw this.fail
-    return this.held.splice(0)
+    return { answers: this.held.splice(0), readAt: this.readAt }
   }
   async relayed(taskId: string, taken: boolean): Promise<void> {
     this.relayedCalls.push([taskId, taken])
@@ -165,6 +166,8 @@ describe('a pass', () => {
     await new PendingTasks(routes, sources()).pass()
     expect(routes.synced).toHaveLength(1)
     expect(routes.synced[0]?.complete).toBe(true)
+    // The fence is core's time from the answers read, taken before the entries were read.
+    expect(routes.synced[0]?.readAfter).toBe(routes.readAt)
     expect(routes.synced[0]?.tasks.map((t) => t.request_id)).toEqual([`durable:${SID}:run-1:toolu_1`, question.id, 'approval:7c1f'])
   })
 

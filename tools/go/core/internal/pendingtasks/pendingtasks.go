@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"regexp"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,7 +43,8 @@ const (
 	// answersMax is the most answers one read hands over.
 	answersMax = 100
 	bodyMax    = 8 * 1024 * 1024
-	// syncLock serialises syncs, so a stale list never closes what a newer one opened.
+	// syncLock serialises syncs. The fence (read_after) is what keeps an older list from
+	// closing a task a newer list opened: syncs from two replicas can arrive in either order.
 	syncLock = int64(0x5343_5054_4153_4b53)
 )
 
@@ -100,19 +102,23 @@ func (t *Tasks) announce(ctx context.Context, rows []moved) {
 }
 
 // sync is POST /pending-tasks/sync: {tasks: [{request_id, title, schema, context, assignee,
-// expires_at, input_hash}], complete}. Each entry's task is opened once: an entry whose task
-// is there, in any state, is left as it is, so a sync never opens again what was answered or
-// closed. With complete, every open task of an entry not named is closed: expired when its
-// expires_at has passed, else cancelled. A list the agent could not read whole is not
-// complete, and closes nothing.
+// expires_at, input_hash}], complete, read_after}. Each entry's task is opened once: an entry
+// whose task is there, in any state, is left as it is, so a sync never opens again what was
+// answered or closed. With complete, every open task of an entry not named is closed (expired
+// when its expires_at has passed, else cancelled), but only a task opened before read_after:
+// the database time `answers` gave before the agent read its list, so a list never closes a
+// task opened after it was read. A list the agent could not read whole is not complete, and
+// closes nothing.
 func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
-	b, err := crud.ReadBody(r, "tasks", "complete")
+	b, err := crud.ReadBody(r, "tasks", "complete", "read_after")
 	if err != nil {
 		return nil, err
 	}
 	items := b.Objects("tasks", false, tasksMax,
 		"request_id", "title", "schema", "context", "assignee", "expires_at", "input_hash")
 	complete := b.RequiredBool("complete")
+	// A complete list closes tasks, so it must say when it was read.
+	readAfter := b.Datetime("read_after", !complete)
 	var asked []opened
 	for _, n := range items {
 		o := opened{
@@ -173,7 +179,8 @@ func (t *Tasks) sync(r *http.Request, _ crud.Params) (any, error) {
 		rows, err := tx.Query(ctx, `UPDATE tasks SET updated_at = now(),
 			state = CASE WHEN expires_at <= now() THEN 'expired' ELSE 'cancelled' END
 			WHERE source = 'pending_input' AND state = 'open' AND source_id <> ALL($1::text[])
-			RETURNING id, state, place`, names)
+			AND created_at < $2::timestamptz
+			RETURNING id, state, place`, names, readAfter)
 		if err != nil {
 			return err
 		}
@@ -213,8 +220,13 @@ type answer struct {
 
 // answers is GET /pending-tasks/answers: the answers people gave that the agent has not
 // taken yet, the oldest first, each with the schema it answers (whose titles name the
-// entry's questions).
+// entry's questions), and read_at, the database time before they were read, which the
+// agent's next sync sends as its read_after.
 func (t *Tasks) answers(r *http.Request, _ crud.Params) (any, error) {
+	var readAt time.Time
+	if err := t.Pool.QueryRow(r.Context(), `SELECT now()`).Scan(&readAt); err != nil {
+		return nil, err
+	}
 	rows, err := t.Pool.Query(r.Context(), `SELECT id, source_id, answer::text, schema::text, responder, input_hash
 		FROM tasks WHERE source = 'pending_input' AND state = 'answered' AND relayed_at IS NULL
 		AND responder IS NOT NULL ORDER BY updated_at, id LIMIT $1`, answersMax)
@@ -240,7 +252,8 @@ func (t *Tasks) answers(r *http.Request, _ crud.Params) (any, error) {
 	}
 	return struct {
 		Answers []answer `json:"answers"`
-	}{out}, nil
+		ReadAt  string   `json:"read_at"`
+	}{out, readAt.UTC().Format(time.RFC3339Nano)}, nil
 }
 
 // relayed is POST /pending-tasks/relayed: {task_id, taken}. The agent gave the task's answer

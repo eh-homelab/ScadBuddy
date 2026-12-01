@@ -95,6 +95,17 @@ func (a *api) call(method, path string, body any) reply {
 	return out
 }
 
+// fence is the read_after a pass sends: the read_at of the answers read it starts with.
+func (a *api) fence() string {
+	a.t.Helper()
+	got := a.call("GET", "/pending-tasks/answers", nil)
+	at, ok := got.body["read_at"].(string)
+	if got.status != 200 || !ok {
+		a.t.Fatalf("no read_at: %d %v", got.status, got.body)
+	}
+	return at
+}
+
 var approval = map[string]any{
 	"request_id": "durable:0b0e7f4e-0f43-4e4b-9b1a-2d6c1c3c6d10:run-1:toolu_1",
 	"title":      "Approve print_output?",
@@ -119,7 +130,7 @@ func TestTheTaskIdIsAUuidOfTheRequestId(t *testing.T) {
 func TestASyncOpensEachEntryOnceAndClosesTheGoneOnes(t *testing.T) {
 	a := newAPI(t)
 	id := TaskID(approval["request_id"].(string))
-	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
 	if got.status != 200 || len(got.body["opened"].([]any)) != 1 {
 		t.Fatalf("%d %v", got.status, got.body)
 	}
@@ -128,7 +139,7 @@ func TestASyncOpensEachEntryOnceAndClosesTheGoneOnes(t *testing.T) {
 		t.Fatal("the task is not the entry's")
 	}
 	// The same list again opens nothing.
-	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
 	if len(got.body["opened"].([]any)) != 0 || len(got.body["closed"].([]any)) != 0 {
 		t.Fatalf("%v", got.body)
 	}
@@ -137,7 +148,7 @@ func TestASyncOpensEachEntryOnceAndClosesTheGoneOnes(t *testing.T) {
 	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "open" {
 		t.Fatal("a partial list closed a task")
 	}
-	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true})
+	got = a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true, "read_after": a.fence()})
 	if got.status != 200 || a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
 		t.Fatalf("the gone entry's task stays open: %v", got.body)
 	}
@@ -146,16 +157,39 @@ func TestASyncOpensEachEntryOnceAndClosesTheGoneOnes(t *testing.T) {
 		t.Fatal("each move publishes task.changed with no run")
 	}
 	// A closed task is never opened again by a stale list.
-	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
 	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
 		t.Fatal("a stale list opened a closed task again")
+	}
+}
+
+func TestAStaleListNeverClosesATaskOpenedAfterIt(t *testing.T) {
+	a := newAPI(t)
+	id := TaskID(approval["request_id"].(string))
+	// Replica A reads its list before the entry opens.
+	stale := a.fence()
+	// Replica B reads after, and opens the entry's task.
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
+	// A's list, without the entry, arrives last.
+	got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true, "read_after": stale})
+	if got.status != 200 || len(got.body["closed"].([]any)) != 0 || a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "open" {
+		t.Fatalf("a list read before the task opened closed it: %v", got.body)
+	}
+	// A complete list needs its fence.
+	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true}); got.status != 422 {
+		t.Fatalf("a complete list with no read_after: %d", got.status)
+	}
+	// A list read after it opened closes it.
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}, "complete": true, "read_after": a.fence()})
+	if a.one(`SELECT state FROM tasks WHERE id = $1`, id) != "cancelled" {
+		t.Fatal("a list read after the task opened did not close it")
 	}
 }
 
 func TestAnAnswerIsHandedOverOnce(t *testing.T) {
 	a := newAPI(t)
 	id := TaskID(approval["request_id"].(string))
-	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
 	if got := a.call("GET", "/pending-tasks/answers", nil); len(got.body["answers"].([]any)) != 0 {
 		t.Fatalf("an open task has no answer: %v", got.body)
 	}
@@ -191,7 +225,7 @@ func TestAnAnswerIsHandedOverOnce(t *testing.T) {
 func TestARefusedAnswerCancelsTheTask(t *testing.T) {
 	a := newAPI(t)
 	id := TaskID(approval["request_id"].(string))
-	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true})
+	a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{approval}, "complete": true, "read_after": a.fence()})
 	a.exec(`UPDATE tasks SET state = 'answered', answer = '{"decision":"deny"}', answered_by = 'browser',
 		responder = 'browser' WHERE id = $1`, id)
 	got := a.call("POST", "/pending-tasks/relayed", map[string]any{"task_id": id, "taken": false})
@@ -210,7 +244,7 @@ func TestABadSyncIsRefused(t *testing.T) {
 		bad[k] = v
 	}
 	bad["input_hash"] = "nope"
-	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true}); got.status != 422 {
+	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{bad}, "complete": true, "read_after": a.fence()}); got.status != 422 {
 		t.Fatalf("%d", got.status)
 	}
 	if got := a.call("POST", "/pending-tasks/sync", map[string]any{"tasks": []any{}}); got.status != 422 {
