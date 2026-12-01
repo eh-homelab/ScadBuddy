@@ -75,6 +75,16 @@ async def test_a_keep_is_sent_as_a_string() -> None:
     assert temporal.starts[0].arg == {"queries": [{"spool_ids": [str(A)], "keep": "24.0000"}]}
 
 
+async def test_a_use_sends_its_grams_as_a_string_and_reads_its_cost() -> None:
+    use = {**_answer("20.0000", "spool", 1), "cost": "0.2500"}
+    temporal = FakeTemporal(answers=[{"answers": [use]}])
+
+    [answer] = await core(temporal).costs([CostQuery(spool_ids=[A], grams=Decimal("12.5"))])
+
+    assert temporal.starts[0].arg == {"queries": [{"spool_ids": [str(A)], "grams": "12.5"}]}
+    assert answer.cost == Decimal("0.2500")
+
+
 async def test_costs_out_of_reach_is_503() -> None:
     temporal = FakeTemporal(refuse=True)
 

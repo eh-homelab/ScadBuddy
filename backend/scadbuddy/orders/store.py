@@ -13,7 +13,7 @@ import base64
 import binascii
 import contextvars
 import logging
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -2337,6 +2337,12 @@ class OrderStore:
         return LanRecord(
             starts=starts, settled_at=row["settled_at"], uses=uses, outcome=row["outcome"]
         )
+
+    def run_uses(self, run_ids: Iterable[str]) -> dict[str, list[RunUse]]:
+        """Each run's uses as the ledger booked them (`filament/prints.py` `run_uses`), by
+        run id, on one connection: what the costs read prices an attempt's spools from."""
+        with self._read(None) as c:
+            return {run_id: run_uses(c, run_id) for run_id in sorted(set(run_ids))}
 
     def lan_runs(self, run_subject: str, subtask_names: list[str]) -> list[PrintRun]:
         """The subject's runs with a LAN start under one of ``subtask_names``, as

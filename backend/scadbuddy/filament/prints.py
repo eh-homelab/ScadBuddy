@@ -102,6 +102,8 @@ class RunUse:
 
     #: The start's ``subtask_name``.
     subtask: str
+    #: The spool the use is booked on.
+    spool_id: str
     #: The grams its ``print_ended`` took off the spool; ``None`` while the use is open.
     grams: float | None
     #: Whether the end booked the sliced grams (``data.basis`` ``sliced``). False for an
@@ -120,7 +122,8 @@ def run_uses(conn: Conn, run_id: str) -> list[RunUse]:
     record of the run's grams and plate ends (`orders/archives.py` `lan_facts`). Found by
     `filament_spool_events_print_ref`, as `open_for_run` finds them."""
     rows = conn.execute(
-        "SELECT s.ref_id, d.delta_g, d.at, d.data ->> 'basis' AS basis,"
+        "SELECT s.ref_id, s.spool_id::text AS spool_id, d.delta_g, d.at,"
+        " d.data ->> 'basis' AS basis,"
         " d.data ->> 'ended' AS ended"
         " FROM filament_spool_events s LEFT JOIN LATERAL (SELECT e.delta_g, e.at, e.data"
         "  FROM filament_spool_events e WHERE e.spool_id = s.spool_id AND e.kind = %(ended)s"
@@ -138,6 +141,7 @@ def run_uses(conn: Conn, run_id: str) -> list[RunUse]:
     return [
         RunUse(
             subtask=row["ref_id"][skip:].rsplit("/", 1)[0],
+            spool_id=row["spool_id"],
             grams=None if row["at"] is None else -(row["delta_g"] or 0.0),
             applied=row["basis"] == "sliced",
             ended_at=row["at"],

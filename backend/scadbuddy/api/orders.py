@@ -74,8 +74,10 @@ from scadbuddy.orders.costs import (
     MarginState,
     OrderCosts,
     OrderMargin,
+    Pricer,
     order_costs,
     order_margins,
+    spool_pricer,
 )
 from scadbuddy.orders.density import ProfileDensity, used_density
 from scadbuddy.orders.estimate import EstimatedPart, OrderEstimate, filament_estimate
@@ -746,6 +748,7 @@ def _order_page(
     cursor: str | None,
     limit: int,
     rates: CostRates,
+    prices: Pricer,
 ) -> OrderPage:
     """A page of rows. With ``margin_state``, the store's pages are read in turn and
     each order's margin computed until ``limit`` orders match, none are left, or
@@ -754,13 +757,13 @@ def _order_page(
     have a ``next_cursor``."""
     if not margin_state:
         orders, next_cursor = store.orders(filters, cursor, limit)
-        margins = order_margins(store, orders, rates)
+        margins = order_margins(store, orders, rates, prices)
         return OrderPage(items=[_row(o, margins[o.id]) for o in orders], next_cursor=next_cursor)
     wanted = set(margin_state)
     found: list[OrderRow] = []
     for _ in range(MAX_SCAN_PAGES):
         orders, more = store.orders(filters, cursor, SCAN_PAGE_SIZE)
-        margins = order_margins(store, orders, rates)
+        margins = order_margins(store, orders, rates, prices)
         for order in orders:
             if margins[order.id].margin_state not in wanted:
                 continue
@@ -780,6 +783,7 @@ async def list_orders(
     request: Request,
     orders: OrdersDep,
     settings: SettingsStoreDep,
+    inventory: InventoryDep,
     status_: Annotated[list[OrderStatus] | None, Query(alias="status")] = None,
     customer_id: str | None = None,
     q: str | None = None,
@@ -805,8 +809,9 @@ async def list_orders(
     ``created_at`` (#7722); ``from`` and ``to`` bound that time too. ``status``
     may be repeated, for orders of any of them (#5276). Each row carries its margin
     (``margin_minor``, ``margin_percent``, ``margin_state``, ``margin_estimated``): the
-    figures ``GET /orders/{id}/costs`` gives the order, read from Postgres only (job cost
-    spec §6.2, §8). ``margin_state`` may be repeated, for orders in any of those states
+    figures ``GET /orders/{id}/costs`` gives the order, read from Postgres, with one Go call
+    a page for the spools that printed its attempts (job cost spec §6.2, §8).
+    ``margin_state`` may be repeated, for orders in any of those states
     (``margin_state=loss&margin_state=thin`` is the list's "Loss or thin"). An order with
     no charged figure has no state and never matches it. A ``margin_state`` request reads
     a bounded number of orders, so its page can be short or empty while ``next_cursor``
@@ -858,7 +863,14 @@ async def list_orders(
             raise ApiError(400, "cursor is not a next_cursor", type_=BAD_CURSOR) from None
     rates = await asyncio.to_thread(_cost_rates, settings, orders)
     return await asyncio.to_thread(
-        _order_page, orders.store, filters, margin_state, cursor, limit, rates
+        _order_page,
+        orders.store,
+        filters,
+        margin_state,
+        cursor,
+        limit,
+        rates,
+        spool_pricer(inventory.core),
     )
 
 
@@ -1211,6 +1223,7 @@ async def estimate(
 async def unit_cost(
     orders: OrdersDep,
     settings: SettingsStoreDep,
+    inventory: InventoryDep,
     slug: Annotated[str, Query(min_length=1, max_length=200)],
     currency: Annotated[str | None, Query(pattern=r"^[A-Z]{3}$")] = None,
     unit_price_minor: Annotated[int | None, Query(ge=0)] = None,
@@ -1246,6 +1259,7 @@ async def unit_cost(
         currency=currency,
         unit_price_minor=unit_price_minor,
         parts_unit_minor=parts_unit,
+        prices=spool_pricer(inventory.core),
     )
     answer.parts_unknown = parts_unknown
     return answer
@@ -1274,6 +1288,7 @@ async def profit(
     request: Request,
     orders: OrdersDep,
     settings: SettingsStoreDep,
+    inventory: InventoryDep,
     from_: Annotated[datetime | None, Query(alias="from")] = None,
     to: datetime | None = None,
     group: ReportGroup = "model",
@@ -1288,7 +1303,10 @@ async def profit(
     if since >= until:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, "from must be before to")
     rates = await asyncio.to_thread(_cost_rates, settings, orders)
-    return await asyncio.to_thread(profit_report, orders.store, rates, since=since, until=until)
+    prices = spool_pricer(inventory.core)
+    return await asyncio.to_thread(
+        lambda: profit_report(orders.store, rates, since=since, until=until, prices=prices)
+    )
 
 
 @router.get("/{order_id}", response_model=OrderDetail, summary="One order, whole")
@@ -1415,11 +1433,13 @@ async def order_events(order_id: str, orders: OrdersDep) -> list[OrderEvent]:
     ),
 )
 async def get_order_costs(
-    order_id: str, orders: OrdersDep, settings: SettingsStoreDep
+    order_id: str, orders: OrdersDep, settings: SettingsStoreDep, inventory: InventoryDep
 ) -> OrderCosts:
     check_path(order_id)
     rates = await asyncio.to_thread(_cost_rates, settings, orders)
-    costs = await order_costs(orders.store, orders.integrations, order_id, rates)
+    costs = await order_costs(
+        orders.store, orders.integrations, order_id, rates, spool_pricer(inventory.core)
+    )
     if costs is None:
         raise ApiError(status.HTTP_404_NOT_FOUND, f"no order {order_id!r}")
     return costs

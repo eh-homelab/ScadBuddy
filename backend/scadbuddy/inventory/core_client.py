@@ -87,22 +87,27 @@ class CostQuery(BaseModel):
     """One group of spools to cost (Go's ``costing.Query``). With no ``method``, Go uses
     the setting ``price_book_spool_cost``. ``keep`` is the book's cost for the group: Go
     answers it unchanged when its own answer is less than ``costing.KeepTolerance`` per kg
-    from it. Sent as a string, and left out when ``None``."""
+    from it. Sent as a string, and left out when ``None``. ``grams`` makes it a use query:
+    the grams one spool gave to a print, which Go prices as ``CostAnswer.cost``; it names
+    one spool and no ``keep``."""
 
     spool_ids: list[UUID]
     method: Literal["average", "newest"] | None = None
     keep: Decimal | None = Field(default=None, ge=0)
+    grams: Decimal | None = Field(default=None, ge=0)
 
 
 class CostAnswer(BaseModel):
     """Go's ``costing.Answer``: ``cost_per_kg`` is ``None`` when no spool, type or default
-    gives a cost."""
+    gives a cost. ``cost`` answers a use query (``CostQuery.grams``), in ``currency``;
+    ``None`` for any other query and when ``cost_per_kg`` is ``None``."""
 
     cost_per_kg: Decimal | None
     currency: str
     method: str
     source: str
     priced: int
+    cost: Decimal | None = None
 
 
 @dataclass(frozen=True)

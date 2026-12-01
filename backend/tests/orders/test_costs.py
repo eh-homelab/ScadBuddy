@@ -4,12 +4,19 @@ shown and never summed."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+import asyncio
+import logging
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from uuid import UUID
 
 import pytest
 from psycopg.types.json import Jsonb
 
+from scadbuddy.filament import prints
+from scadbuddy.filament.print_uses import SlotUse, record_uses, settle_uses
+from scadbuddy.inventory.core_client import CostAnswer, CostQuery, unavailable
 from scadbuddy.orders.costs import (
     CostRates,
     Margin,
@@ -17,6 +24,7 @@ from scadbuddy.orders.costs import (
     _margin,
     order_costs,
     order_margins,
+    spool_pricer,
 )
 from scadbuddy.orders.integrations import NOT_LINKED, NotLinkedError
 from scadbuddy.orders.lifecycle import (
@@ -45,9 +53,11 @@ from scadbuddy.orders.report import profit_report
 from scadbuddy.orders.store import OrderStore
 from scadbuddy.store.refs import BlobRefs
 from tests.conftest import PgPool
+from tests.orders.test_archives import sb_spool
 from tests.orders.test_cost_entries import usd_rate
 from tests.orders.test_lifecycle import BY, Shop, _slice_quote
 from tests.orders.test_parts_lifecycle import _item as stocked_item
+from tests.orders.test_printing import run_row, settle, started
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -314,6 +324,7 @@ async def test_a_manual_quote_prices_grams_at_the_price_book(shop: Shop, pool: P
     # 12 g at 30 a kilogram: 36 cents; 500 s at today's rate, 0. Both estimated.
     assert (at.filament_minor, at.machine_minor) == (36, 0)
     assert at.estimated == ["filament", "machine"]
+    assert at.filament_basis == "book"
     assert costs.items[0].unknown == []
 
 
@@ -1160,3 +1171,224 @@ def test_the_profit_report_carries_parts(shop: Shop) -> None:
     model, total = report.rows
     assert (model.group, model.parts_minor) == ("model", 15)
     assert (total.group, total.parts_minor) == ("total", 15)
+
+
+class Spools:
+    """Go's ``inventory.Cost`` over spools of a cost per kg each: a use's cost is its grams
+    at its spool's cost, to 4 places. A spool not in ``per_kg`` has no cost. With ``down``,
+    Go is out of reach."""
+
+    def __init__(self, per_kg: dict[UUID, str], *, down: bool = False) -> None:
+        self.per_kg = per_kg
+        self.down = down
+        self.calls: list[list[CostQuery]] = []
+
+    async def costs(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
+        self.calls.append(list(queries))
+        if self.down:
+            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+        answers = []
+        for q in queries:
+            per_kg = self.per_kg.get(q.spool_ids[0])
+            cost = None
+            if per_kg is not None and q.grams is not None:
+                cost = (Decimal(per_kg) * q.grams / 1000).quantize(Decimal("0.0001"))
+            answers.append(
+                CostAnswer(
+                    cost_per_kg=None if per_kg is None else Decimal(per_kg),
+                    currency="USD",
+                    method="average",
+                    source="spool" if per_kg else "none",
+                    priced=1 if per_kg else 0,
+                    cost=cost,
+                )
+            )
+        return answers
+
+
+def lan_attempt(
+    shop: Shop,
+    pool: PgPool,
+    order: Order,
+    item: OrderItem,
+    uses: list[tuple[UUID, float]],
+    *,
+    settled: bool = True,
+    grams: float | None = None,
+    outcome: str = "finished",
+) -> tuple[Fulfilment, str]:
+    """An attempt whose LAN run's one plate booked ``uses`` (spool, grams) on SB spools,
+    settled as printed to the end unless ``settled`` is false, and its print followed to
+    ``outcome``; its grams are the uses' unless ``grams`` says otherwise."""
+    run_id = run_row(pool)
+    t0 = datetime(2026, 11, 30, 9, tzinfo=UTC)
+    lan = [{"subtask_name": "p1", "started_at": t0.isoformat(), "plate_id": 1}]
+    result = {"library_file_id": 0, "copies": 1, "path": "native", "lan": lan}
+    with pool.connection() as conn:
+        conn.execute("UPDATE print_runs SET result = %s WHERE id = %s", (Jsonb(result), run_id))
+    attempt = started(shop, order, item, run_id)
+    record_uses(
+        pool,
+        run_id,
+        "p1",
+        [
+            SlotUse(slot_id=n, spool_id=s, grams=g, plate_started_at=t0)
+            for n, (s, g) in enumerate(uses, start=1)
+        ],
+    )
+    if settled:
+        settle_uses(pool, run_id, ["done"])
+        settle(pool, run_id, outcome)
+        followed = shop.lifecycle.follow_print(run_id)
+        assert followed is not None
+        attempt = followed
+    recorded = shop.lifecycle.record_archive_facts(
+        attempt,
+        [],
+        started_at=None,
+        finished_at=None,
+        actual_seconds=500,
+        actual_grams=sum(g for _, g in uses) if grams is None else grams,
+    )
+    return recorded, run_id
+
+
+async def test_an_attempt_is_costed_from_the_spools_that_printed_it(
+    shop: Shop, pool: PgPool
+) -> None:
+    """#9301: each use of the run is its grams at its own spool's cost, as Go answers it;
+    the sum is the attempt's filament, not estimated. The quote would price 10 g at 20."""
+    order, item = sliced_order(shop)
+    cheap, dear = sb_spool(pool), sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(cheap, 6.0), (dear, 4.0)])
+    go = Spools({cheap: "20", dear: "40.5"})
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    # 6 g at 20 a kg is 0.12, 4 g at 40.5 is 0.162: 0.282, 28 minor.
+    assert (attempt.filament_minor, attempt.filament_basis) == (28, "spools")
+    assert "filament" not in attempt.estimated
+    assert costs.items[0].actual_filament_minor == 28
+    [queries] = go.calls
+    assert sorted((str(q.spool_ids[0]), q.grams) for q in queries) == sorted(
+        [(str(cheap), Decimal("6.0")), (str(dear), Decimal("4.0"))]
+    )
+
+
+def test_the_run_uses_name_their_spools(shop: Shop, pool: PgPool) -> None:
+    order, item = sliced_order(shop)
+    one, two = sb_spool(pool), sb_spool(pool)
+    _, run_id = lan_attempt(shop, pool, order, item, [(one, 6.0), (two, 4.0)])
+
+    with pool.connection() as conn:
+        uses = prints.run_uses(conn, run_id)
+
+    assert sorted(u.spool_id for u in uses) == sorted([str(one), str(two)])
+
+
+async def test_an_open_use_falls_back_to_the_quote(shop: Shop, pool: PgPool) -> None:
+    order, item = sliced_order(shop)
+    one = sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(one, 10.0)], settled=False)
+    go = Spools({one: "20"})
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    # 10 g at the quote's 2 minor a gram.
+    assert (attempt.filament_minor, attempt.filament_basis) == (20, "quote")
+    assert go.calls == []
+
+
+async def test_grams_the_uses_do_not_hold_fall_back_to_the_quote(shop: Shop, pool: PgPool) -> None:
+    """The attempt's grams count a slot no SB spool held: the spools' cost would miss it."""
+    order, item = sliced_order(shop)
+    one = sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(one, 6.0)], grams=10.0)
+    go = Spools({one: "20"})
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    assert (attempt.filament_minor, attempt.filament_basis) == (20, "quote")
+    assert go.calls == []
+
+
+async def test_an_unpriced_spool_falls_back_estimated(shop: Shop, pool: PgPool) -> None:
+    order, item = sliced_order(shop)
+    priced, free = sb_spool(pool), sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(priced, 6.0), (free, 4.0)])
+
+    costs = await order_costs(
+        shop.rows, NOT_LINKED, order.id, USD, spool_pricer(Spools({priced: "20"}))
+    )
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    assert (attempt.filament_minor, attempt.filament_basis) == (20, "quote")
+    assert "filament" in attempt.estimated
+
+
+async def test_go_out_of_reach_falls_back_without_failing(
+    shop: Shop, pool: PgPool, caplog: pytest.LogCaptureFixture
+) -> None:
+    order, item = sliced_order(shop)
+    one, two = sb_spool(pool), sb_spool(pool)
+    # A failed print gives the item back for the next.
+    lan_attempt(shop, pool, order, item, [(one, 10.0)], outcome="failed")
+    lan_attempt(shop, pool, order, item, [(two, 10.0)])
+    go = Spools({one: "20", two: "20"}, down=True)
+
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.orders.costs"):
+        costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    attempts = costs.items[0].attempts
+    assert [(a.filament_minor, a.filament_basis) for a in attempts] == [(20, "quote")] * 2
+    assert all("filament" in a.estimated for a in attempts)
+    # One call for the whole read, and one line for it.
+    assert len(go.calls) == 1
+    assert len([r for r in caplog.records if r.name == "scadbuddy.orders.costs"]) == 1
+
+
+async def test_an_attempt_with_no_run_takes_the_quote(shop: Shop) -> None:
+    order, item = sliced_order(shop)
+    attempt(shop, order, item, "succeeded", 2, 21.0, 82)
+    go = Spools({})
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    assert [a.filament_basis for a in costs.items[0].attempts] == ["quote"]
+    assert go.calls == []
+
+
+async def test_the_profit_report_and_the_list_price_the_spools_that_printed(
+    shop: Shop, pool: PgPool
+) -> None:
+    order, item = sliced_order(shop)
+    cheap, dear = sb_spool(pool), sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(cheap, 6.0), (dear, 4.0)])
+    accepted = shop.get(order).accepted_at
+    assert accepted is not None
+    prices = spool_pricer(Spools({cheap: "20", dear: "40.5"}))
+
+    page = await order_costs(shop.rows, NOT_LINKED, order.id, USD, prices)
+    report = await asyncio.to_thread(
+        lambda: profit_report(
+            shop.rows,
+            USD,
+            since=accepted - timedelta(days=1),
+            until=accepted + timedelta(days=1),
+            prices=prices,
+        )
+    )
+    margins = await asyncio.to_thread(order_margins, shop.rows, [order], USD, prices)
+
+    assert page is not None and page.items[0].attempts[0].filament_minor == 28
+    assert report.rows[0].cost_minor == page.items[0].cost_minor
+    assert margins[order.id].cost_minor == page.cost_minor

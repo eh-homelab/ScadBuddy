@@ -43,6 +43,7 @@ from scadbuddy.orders.costs import (
     PERCENT,
     CostRates,
     ItemCost,
+    Pricer,
     _order_costs,
     _Rows,
 )
@@ -196,10 +197,12 @@ def unit_cost_history(
     currency: str | None = None,
     unit_price_minor: Money | None = None,
     parts_unit_minor: Decimal | None = None,
+    prices: Pricer | None = None,
 ) -> UnitCostHistory:
     """The model's history in ``currency`` (the shop's by default), and the warning for
     ``unit_price_minor`` when one is given. Blocking: run it off the event loop. Postgres
-    only (§8): no Bambuddy call."""
+    (§8), with ``prices`` one Go call for the spools that printed the jobs, and no Bambuddy
+    call."""
     currency = currency or rates.shop_currency
     answer = UnitCostHistory(
         slug=slug,
@@ -211,7 +214,7 @@ def unit_cost_history(
     jobs = store.fulfilled_items(slug, currency, now - timedelta(days=HISTORY_DAYS), HISTORY_JOBS)
     if not jobs:
         return answer
-    history = _history(_Rows(store, [order for order, _ in jobs]), jobs, rates)
+    history = _history(_Rows(store, [order for order, _ in jobs], prices), jobs, rates)
     units = sum(item.quantity for item, _ in history)
     cost = Decimal(sum(item.cost_minor for item, _ in history))
     over: dict[CostReason, Decimal] = dict.fromkeys(REASONS, Decimal(0))
