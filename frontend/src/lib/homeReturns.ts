@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listSpools, type Spool } from '../api/filament'
-import { PRINTER_TOPICS, PRINTER_READ_GAP_MS, useFollowedRead } from './followedRead'
+import { needsYouTopic, useFollowedRead } from './followedRead'
 
 /**
  * #7167 — the spools that came out of a tray and whose home dry box waits for the person to say
@@ -14,10 +14,12 @@ export const spoolCode = (spool: Pick<Spool, 'number'>) => `S-${spool.number}`
 /** What the list, the toast and the notice call one waiting spool. */
 export const homeReturnTitle = (spool: Pick<Spool, 'number'>) => `${spoolCode(spool)} came out of its tray. Which spool goes into its dry box?`
 
+const TOPICS = [needsYouTopic('home_returns')]
+
 /**
- * The waiting spools: read at once and when a printer's report changes, which a spool that leaves
- * its tray changes (`useFollowedRead`, #9258). A failed read keeps the last answer; null until
- * one answered.
+ * The waiting spools: read at once and on each `needs_you.changed` of the list, which a
+ * database trigger publishes for every write that may change it (`useFollowedRead`, #9258). A
+ * failed read keeps the last answer; null until one answered.
  */
 export function useHomeReturns(): { spools: Spool[] | null; refresh: () => void } {
   const [spools, setSpools] = useState<Spool[] | null>(null)
@@ -51,7 +53,7 @@ export function useHomeReturns(): { spools: Spool[] | null; refresh: () => void 
       live.current = false
     }
   }, [])
-  useFollowedRead(refresh, PRINTER_TOPICS, { minGapMs: PRINTER_READ_GAP_MS })
+  useFollowedRead(refresh, TOPICS)
 
   return { spools, refresh }
 }

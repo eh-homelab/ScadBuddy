@@ -60,22 +60,12 @@ describe('useFollowedRead (#9258)', () => {
     expect(read).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps `minGapMs` from the last read before a signal reads', async () => {
-    const read = vi.fn()
-    renderHook(() => useFollowedRead(read, ['printers'], { minGapMs: 15_000 }))
-    signal('printers')
-    await act(() => vi.advanceTimersByTimeAsync(14_000))
-    expect(read).toHaveBeenCalledTimes(1)
-    await act(() => vi.advanceTimersByTimeAsync(1_000))
-    expect(read).toHaveBeenCalledTimes(2)
-  })
-
-  it("leaves the first read to the subscription's confirmation when the socket is open, which keeps no gap", async () => {
+  it("leaves the first read to the subscription's confirmation when the socket is open", async () => {
     fake.willResync = true
     const read = vi.fn()
-    renderHook(() => useFollowedRead(read, ['printers'], { minGapMs: 15_000 }))
+    renderHook(() => useFollowedRead(read, ['needs-you:home_returns']))
     expect(read).not.toHaveBeenCalled()
-    for (const listener of listeners.get('printers') ?? []) listener('resync', {})
+    for (const listener of listeners.get('needs-you:home_returns') ?? []) listener('resync', {})
     await act(() => vi.advanceTimersByTimeAsync(SIGNAL_DEBOUNCE_MS))
     expect(read).toHaveBeenCalledTimes(1)
   })

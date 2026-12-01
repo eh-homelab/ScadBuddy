@@ -8,7 +8,7 @@ import type { UnknownSpoolTray } from '../api/unknownTrays'
 import { noticeTitle } from '../agent/attentionNotifications'
 import { awaitedSpoolTitle, awaitedTrayTitle } from './awaitedSpools'
 import { homeReturnTitle } from './homeReturns'
-import { useFollowedRead } from './followedRead'
+import { needsYouTopic, useFollowedRead } from './followedRead'
 import { dismissToast, toast } from './toast'
 import { unknownSpoolTitle } from './unknownSpools'
 
@@ -254,14 +254,14 @@ export function useNeedsYouToasts(items: readonly NeedsYouItem[] | null, known: 
   }, [])
 }
 
-/** A run's change (`workflow-runs`) and a flow's (`flows`: its name shows on each request). */
-const GRANT_TOPICS = ['workflow-runs', 'flows']
+/** The list's own `needs_you.changed`, and a flow's change (its name shows on each request). */
+const GRANT_TOPICS = [needsYouTopic('flow_grants'), 'flows']
 
 /**
- * The flow grants waiting for a decision: read at once and shortly after a run or a flow changes
- * (a run that asks for a grant changes as it starts; `useFollowedRead`, #9258). A trigger's
- * standing grant publishes no event, so another tab's request or decision shows at the fallback
- * read. A failed read keeps the last answer.
+ * The flow grants waiting for a decision: read at once and on each `needs_you.changed` of the
+ * list, which a database trigger publishes for every write that may change it: a run's or a
+ * trigger's grant, a run's status, a trigger's edit (`useFollowedRead`, #9258). A failed read
+ * keeps the last answer.
  */
 export function useGrantRequests(): { grants: FlowGrantRequests | null; refresh: () => void } {
   const [grants, setGrants] = useState<FlowGrantRequests | null>(null)

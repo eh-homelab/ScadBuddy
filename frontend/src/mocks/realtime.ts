@@ -50,3 +50,11 @@ export const PREVIEW_FOLLOW_MS = 2000
 export function announcePreviewSlice(slicer: 'bambuddy' | 'native', jobId: number) {
   setTimeout(() => emitRealtime('preview_slice.progress', [`preview-slice:${slicer}:${jobId}`]), PREVIEW_FOLLOW_MS)
 }
+
+/**
+ * #9258 — as the backend's triggers (`migrations/*_needs_you_events.sql`): a write that may
+ * change a "Needs you" list announces it on `needs-you:<source>`.
+ */
+export function announceNeedsYou(source: 'flow_grants' | 'home_returns' | 'unknown_trays') {
+  emitRealtime('needs_you.changed', [`needs-you:${source}`], { source })
+}

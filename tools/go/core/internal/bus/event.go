@@ -233,6 +233,8 @@ func (e *Event) Topics() []string {
 		return []string{"plugin-packages"}
 	case "analyzer.decision":
 		return []string{"analyzers"}
+	case "needs_you.changed":
+		return []string{"needs-you:" + t("source")}
 	case "activity.changed":
 		return []string{"activity", "activity:" + t("activity_id")}
 	case "order.changed", "order_item.changed":

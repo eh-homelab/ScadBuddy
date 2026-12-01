@@ -1,12 +1,12 @@
 import { useEffect, useRef } from 'react'
-import { getRealtime, type RealtimeSignal } from './realtime'
+import { getRealtime } from './realtime'
 
 /**
  * #9258 — when a "Needs you" source reads again: on a signal of one of its realtime topics, not
  * on a timer.
  *
  * - A signal (an event, or the `'resync'` of a subscription's confirmation or of lost events)
- *   reads after `SIGNAL_DEBOUNCE_MS`; an event also no sooner than `minGapMs` after the last read.
+ *   reads after `SIGNAL_DEBOUNCE_MS`.
  * - At mount it reads at once, unless the socket is open: then the subscription's confirmation
  *   (`RealtimeClient.willResync`) is the first read.
  * - A hidden tab reads nothing. A signal it hears marks the source stale, and the tab reads
@@ -24,22 +24,16 @@ export const UNAVAILABLE_POLL_MS = 15_000
 
 const shown = () => document.visibilityState !== 'hidden'
 
-export interface FollowedReadOptions {
-  /** The least time from one read to the next a signal starts, for a topic that is often busy. */
-  minGapMs?: number
-}
-
 /**
  * Calls `read` once at mount and then as the module comment says. `read` must not throw, and is
  * called at most once per trigger: it guards its own overlapping reads. `topics` is compared by
  * value.
  */
-export function useFollowedRead(read: () => void, topics: readonly string[], options: FollowedReadOptions = {}): void {
+export function useFollowedRead(read: () => void, topics: readonly string[]): void {
   const latest = useRef(read)
   useEffect(() => {
     latest.current = read
   })
-  const minGapMs = options.minGapMs ?? 0
   const key = topics.join('\n')
 
   useEffect(() => {
@@ -55,14 +49,12 @@ export function useFollowedRead(read: () => void, topics: readonly string[], opt
       last = now()
       latest.current()
     }
-    const signal = (heard: RealtimeSignal) => {
+    const signal = () => {
       if (!shown()) {
         stale = true
         return
       }
-      if (timer !== undefined) return
-      const gap = heard === 'resync' ? 0 : minGapMs
-      timer = setTimeout(run, Math.max(SIGNAL_DEBOUNCE_MS, last + gap - now()))
+      if (timer === undefined) timer = setTimeout(run, SIGNAL_DEBOUNCE_MS)
     }
     if (key !== '' && realtime.willResync) last = now()
     else run()
@@ -82,13 +74,9 @@ export function useFollowedRead(read: () => void, topics: readonly string[], opt
       clearInterval(tick)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [key, minGapMs])
+  }, [key])
 }
 
-/**
- * The topic of every printer's change: `printer.report` is published when a report changes what a
- * card shows, its trays among them, and also on each layer of a print.
- */
-export const PRINTER_TOPICS = ['printers']
-/** The least time between two reads a printer's change starts, since prints change it often. */
-export const PRINTER_READ_GAP_MS = 15_000
+
+/** The topic of a "Needs you" list's `needs_you.changed` (backend `core/events.py` `NeedsYouChanged`). */
+export const needsYouTopic = (source: 'flow_grants' | 'home_returns' | 'unknown_trays') => `needs-you:${source}`

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { PRINTER_TOPICS, PRINTER_READ_GAP_MS, useFollowedRead } from './followedRead'
+import { needsYouTopic, useFollowedRead } from './followedRead'
 import { listUnknownTrays, type TagMadeSpool, type UnknownSpoolList, type UnknownSpoolTray } from '../api/unknownTrays'
 import { filamentLinks } from './filamentLinks'
 import { toast } from './toast'
@@ -34,9 +34,12 @@ export const NO_MATERIAL = 'No material reported'
 
 export const unknownSpoolTitle = (tray: UnknownSpoolTray): string => `Unknown spool in ${tray.printer_name} ${tray.slot}`
 
+const TOPICS = [needsYouTopic('unknown_trays')]
+
 /**
- * The unknown trays: read at once and when a printer's report changes, which a loaded tray
- * changes (`useFollowedRead`, #9258). A failed read keeps the last answer. A 404 (the area is not switched on) is an empty
+ * The unknown trays: read at once and on each `needs_you.changed` of the list, which a database
+ * trigger publishes for every write that may change it (`useFollowedRead`, #9258). A failed
+ * read keeps the last answer. A 404 (the area is not switched on) is an empty
  * answer, which `listUnknownTrays` gives.
  */
 export function useUnknownSpools(): { data: UnknownSpoolList | null; refresh: () => void } {
@@ -71,7 +74,7 @@ export function useUnknownSpools(): { data: UnknownSpoolList | null; refresh: ()
       live.current = false
     }
   }, [])
-  useFollowedRead(refresh, PRINTER_TOPICS, { minGapMs: PRINTER_READ_GAP_MS })
+  useFollowedRead(refresh, TOPICS)
 
   return { data, refresh }
 }

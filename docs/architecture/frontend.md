@@ -78,7 +78,7 @@ drawn in [data.md](data.md#generated-api-files).
 | Assistant chat | WebSocket `/api/v1/ai/chat` | `src/agent/chat/socketTransport.ts:37`, `:66` |
 | Browser bridge | WebSocket `/api/v1/ai/bridge` | `src/agent/link.ts:32`, mounted by `src/components/AgentLink.tsx:36` |
 | Pending approvals | SSE `/api/v1/ai/pending-input/changes`, plus a 15 s poll while the tab is shown | `src/lib/pendingChanges.ts`, `src/agent/attention.ts` `useAttention` |
-| "Needs you" sources | the backend events' topics `print-runs`, `printers`, `workflow-runs` and `flows`, and a 5 min read while the tab is shown | `src/lib/followedRead.ts` `useFollowedRead` |
+| "Needs you" sources | the backend events' topics `needs-you:<list>` (database triggers' `needs_you.changed`), `print-runs` and `flows`, and a 5 min read while the tab is shown | `src/lib/followedRead.ts` `useFollowedRead` |
 | Source editor LSP | WebSocket `/api/v1/models/{slug}/lsp` | `src/lib/languageClient.ts:34-36` |
 
 The ingress sends `/api/v1/ai/*` to the agent sidecar and the rest to the API; the dev

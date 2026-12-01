@@ -103,7 +103,7 @@ import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
-from typing import Any, assert_never
+from typing import Any, assert_never, get_args
 
 import anyio
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
@@ -134,6 +134,8 @@ from scadbuddy.core.events import (
     LibraryChanged,
     LibraryRemoved,
     ModelEvent,
+    NeedsYouChanged,
+    NeedsYouSource,
     OpaqueEvent,
     OperationEvent,
     OrderBankDepositsChanged,
@@ -209,6 +211,8 @@ COLLECTION_TOPICS = frozenset(
         "tasks",
         # Plugin packages and hosted plugins (#7460): Settings → Tools & plugins.
         "plugin-packages",
+        # The "Needs you" lists (#9258, `core/events.py` `NeedsYouChanged`).
+        *(f"needs-you:{source}" for source in get_args(NeedsYouSource)),
     }
 )
 #: A flow run's id (#1057): a UUID, as ``api/flows.py`` makes them.
@@ -300,6 +304,8 @@ def topics_of(event: AnyEvent) -> list[str]:
             return ["plugin-packages"]
         case AnalyzerDecisionEvent():
             return ["analyzers"]
+        case NeedsYouChanged():
+            return [f"needs-you:{event.source}"]
         case ActivityEvent():
             return ["activity", f"activity:{event.activity_id}"]
         case OrderChanged() | OrderItemChanged():
