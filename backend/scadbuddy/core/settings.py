@@ -923,6 +923,12 @@ class Settings(BaseSettings):
     filament_sync: FilamentSync = Field(default_factory=FilamentSync)
     filament_low_stock_pct: int = Field(default=20, ge=0, le=100)
     filament_default_cost_per_kg: Decimal | None = Field(default=None, ge=0)
+    # `price_book_spool_cost` picks a colour's price-book cost per kg: the average of its
+    # spools' costs weighted by grams left, or the newest spool's cost.
+    # `price_book_auto_update` lets a change to a spool, a spool type or a setting update
+    # the price book; a cost set by hand stays.
+    price_book_spool_cost: Literal["average", "newest"] = "average"
+    price_book_auto_update: bool = True
     # SCADBUDDY_FILAMENT_WEIGHING_DRIFT_NOTICE_G (#7682): a weighing whose drift is at or
     # over this many grams, either way, is a notice on the spool and in the list.
     filament_weighing_drift_notice_g: int = Field(default=10, ge=0, le=100000)
@@ -1355,6 +1361,8 @@ APPLIES: Final[Mapping[str, Applies]] = MappingProxyType(
         "filament_sync": "live",
         "filament_low_stock_pct": "live",
         "filament_default_cost_per_kg": "live",
+        "price_book_spool_cost": "live",
+        "price_book_auto_update": "live",
         "filament_weighing_drift_notice_g": "live",
         "filament_weighing_finished_left_g": "live",
         "filament_drying_temp_c": "live",

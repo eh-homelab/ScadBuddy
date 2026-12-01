@@ -1058,6 +1058,8 @@ class SettingsPatch(BaseModel):
     filament_sync: FilamentSync | None = None
     filament_low_stock_pct: int | None = Field(default=None, ge=0, le=100)
     filament_default_cost_per_kg: Decimal | None = Field(default=None, ge=0)
+    price_book_spool_cost: Literal["average", "newest"] | None = None
+    price_book_auto_update: bool | None = None
     filament_weighing_drift_notice_g: int | None = Field(default=None, ge=0, le=100000)
     filament_weighing_finished_left_g: int | None = Field(default=None, ge=0, le=100000)
     filament_drying_temp_c: int | None = Field(default=None, ge=1, le=150)

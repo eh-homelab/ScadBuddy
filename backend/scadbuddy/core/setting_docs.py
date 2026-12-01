@@ -518,6 +518,16 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "What a kilogram of filament costs when its spool and type name no cost, in the"
             " shop's currency, such as 24.50. Empty sets none.",
         ),
+        "price_book_spool_cost": SettingDoc(
+            "Price book cost per kg",
+            "The price book's cost per kg for a colour is the average of its spools' costs,"
+            " weighted by grams left, or the cost of the newest spool.",
+        ),
+        "price_book_auto_update": SettingDoc(
+            "Keep the price book current",
+            "When on, a change to a spool, a spool type or a setting updates the price book."
+            " A cost set by hand stays.",
+        ),
         "filament_drying_temp_c": SettingDoc(
             "Default drying temperature, °C",
             "The temperature a spool's drying starts from when its spool, type, subtype and"

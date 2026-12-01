@@ -303,6 +303,9 @@ function putSettings(body: Record<string, unknown>) {
     if (name === 'pricing_rounding' && value !== 'to_minor_unit' && value !== 'to_major') {
       return refused(name, "Input should be 'to_minor_unit' or 'to_major'")
     }
+    if (name === 'price_book_spool_cost' && value !== 'average' && value !== 'newest') {
+      return refused(name, "Input should be 'average' or 'newest'")
+    }
     // #5283 — `core/settings.py`'s checks of the storefront's mail.
     if (name === 'storefront_mail_port' && !(Number.isInteger(value) && (value as number) >= 1 && (value as number) <= 65535)) {
       return refused(name, 'Input should be between 1 and 65535')

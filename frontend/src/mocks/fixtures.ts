@@ -1155,6 +1155,8 @@ export const settingsDefaults = {
   filament_sync: { spools: 'bb_to_sb', weights: 'bb_to_sb', tags: 'bb_to_sb', presets: 'bb_to_sb', suppliers: 'off', locations: 'off' },
   filament_low_stock_pct: 20,
   filament_default_cost_per_kg: null,
+  price_book_spool_cost: 'average',
+  price_book_auto_update: true,
   // #7682 — the drift notice threshold.
   filament_weighing_drift_notice_g: 10,
   // #7684 — what counts as empty for the archive dialog's notices.
