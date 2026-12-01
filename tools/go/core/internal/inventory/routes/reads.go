@@ -6,6 +6,7 @@
 package routes
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -125,6 +126,10 @@ func (s *reads) operation(r *http.Request, _ crud.Params) (any, error) {
 		return nil, err
 	}
 	op, found, err := store.ReadOperation(r.Context(), s.pool, id, s.temporal)
+	if errors.Is(err, store.ErrTemporalUnavailable) {
+		return nil, refuse("inventory_unavailable",
+			fmt.Sprintf("Temporal could not be asked about inventory operation %q. Read it again.", id))
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -139,11 +139,22 @@ func TestAnOperationWithNoRowReadsTemporal(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 
-	// Not known to Temporal, or Temporal out of reach: not found.
-	for _, f := range []*fakeTemporal{{}, {err: errors.New("unavailable")}} {
-		if _, found, err := ReadOperation(ctx, pool, "browser::slow", f); found || err != nil {
-			t.Fatal(found, err)
-		}
+	// Not known to Temporal: not found.
+	if _, found, err := ReadOperation(ctx, pool, "browser::slow", &fakeTemporal{}); found || err != nil {
+		t.Fatal(found, err)
+	}
+
+	// No Temporal to ask: not found.
+	if _, found, err := ReadOperation(ctx, pool, "browser::slow", nil); found || err != nil {
+		t.Fatal(found, err)
+	}
+
+	// Temporal out of reach: ErrTemporalUnavailable, with the cause, and not found.
+	cause := errors.New("unavailable")
+	down := &fakeTemporal{err: cause}
+	_, found, err = ReadOperation(ctx, pool, "browser::slow", down)
+	if found || !errors.Is(err, ErrTemporalUnavailable) || !errors.Is(err, cause) || down.calls != 1 {
+		t.Fatal(found, err, down.calls)
 	}
 
 	// Closed without a result: failed.

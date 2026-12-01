@@ -1062,6 +1062,50 @@ describe('command() sends a key and follows an operation (#1053)', () => {
     await expect(api.reprint(35)).resolves.toEqual(again)
   })
 
+  it('keeps following while the operation read answers 503 inventory_unavailable (#9306)', async () => {
+    printRunPoll.intervalMs = 1
+    let reads = 0
+    server.use(
+      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.get('/api/v1/operations/op-1', () => {
+        reads += 1
+        return reads < 3
+          ? HttpResponse.json(
+              {
+                type: 'https://scadbuddy.dev/problems/inventory/inventory_unavailable',
+                title: 'Service Unavailable',
+                status: 503,
+                detail: 'Temporal could not be asked about the operation. Read it again.',
+                code: 'inventory_unavailable',
+              },
+              { status: 503 },
+            )
+          : HttpResponse.json({ ...operation, status: 'succeeded', result: again })
+      }),
+    )
+
+    await expect(api.reprint(35)).resolves.toEqual(again)
+    expect(reads).toBe(3)
+  })
+
+  it('stops following an operation whose read only answers 503, naming it (#9306)', async () => {
+    printRunPoll.intervalMs = 1
+    printRunPoll.operationFollowMs = 20
+    server.use(
+      http.post('/api/v1/prints/35/reprint', () => HttpResponse.json(operation, { status: 202 })),
+      http.get('/api/v1/operations/op-1', () =>
+        HttpResponse.json(
+          { type: 'https://scadbuddy.dev/problems/inventory/inventory_unavailable', title: 'Service Unavailable', status: 503, detail: 'no', code: 'inventory_unavailable' },
+          { status: 503 },
+        ),
+      ),
+    )
+
+    const caught = await api.reprint(35).catch((e: unknown) => e)
+    expect((caught as ApiError).problem.type).toBe(OPERATION_UNFINISHED)
+    expect(mayHaveRun(caught)).toBe(true)
+  })
+
   it('stops following an operation that never ends, naming it (review #1063)', async () => {
     printRunPoll.intervalMs = 1
     printRunPoll.operationFollowMs = 20

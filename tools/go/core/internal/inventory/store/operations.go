@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -232,6 +233,10 @@ type Closure struct {
 	At, Scheduled       time.Time
 }
 
+// ErrTemporalUnavailable is a read of an operation with no row that could not ask Temporal.
+// The activity may still run, so the read does not answer not found.
+var ErrTemporalUnavailable = errors.New("store: Temporal could not be asked about the operation")
+
 // Temporal tells the state of an inventory activity.
 type Temporal interface {
 	// Closed tells the state of an activity that its row says is running: the activity id
@@ -254,8 +259,8 @@ type Temporal interface {
 // An id with no row is asked of temporal too (when not nil), because the activity writes its
 // row only when a worker starts it, and a write answers 202 before that when the worker is
 // slow (#9259). An activity that Temporal has scheduled or started reads running; a closed one
-// reads its end as a stale row does. An id that Temporal does not know, or a Temporal out of
-// reach, is not found.
+// reads its end as a stale row does. An id that Temporal does not know is not found. A
+// Temporal out of reach is ErrTemporalUnavailable, since the activity may still run.
 func ReadOperation(ctx context.Context, q Querier, id string, temporal Temporal) (wire.Operation, bool, error) {
 	var op wire.Operation
 	var workflowID *string
@@ -315,7 +320,7 @@ func readUnrecorded(ctx context.Context, q Querier, id string, temporal Temporal
 	if err != nil {
 		slog.WarnContext(ctx, "could not ask Temporal about an inventory operation with no record",
 			"operation_id", id, "error", err.Error())
-		return wire.Operation{}, false, nil
+		return wire.Operation{}, false, fmt.Errorf("%w: %w", ErrTemporalUnavailable, err)
 	}
 	if !found {
 		return wire.Operation{}, false, nil
