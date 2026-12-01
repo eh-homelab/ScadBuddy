@@ -213,6 +213,11 @@ export type PartSettingsMap = Record<string, PartSettings>
  * accepted, and the slicer judges it (`backend/scadbuddy/bambuddy/process_overrides.py`).
  */
 export type ProcessOverrides = NonNullable<PrintRunRequest['process_overrides']>
+/**
+ * #9179 — any Bambu Studio filament settings for a print, per filament slot (from 1, as a
+ * string): `{slot: {key: value}}`, written into that slot's filament file.
+ */
+export type FilamentSettings = NonNullable<PrintRunRequest['filament_settings']>
 /** #2998 — every value of the process preset a print's choices resolve to. */
 export type ProcessValues = Schemas['ProcessValues']
 /** #755, #760 — what the run would refuse for the dialog's choices, before Print. */

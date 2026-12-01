@@ -126,12 +126,14 @@ export function setupPhrase(args: {
   prime_tower?: { enabled: boolean; no_sparse_layers?: boolean } | undefined
   print_sequence?: string | undefined
   process_overrides?: Record<string, unknown> | undefined
+  filament_settings?: Record<string, Record<string, unknown>> | undefined
 }): string {
   return (
     supportsPhrase(args.supports) +
     towerPhrase(args.prime_tower) +
     (args.print_sequence === undefined ? '' : `, printed ${args.print_sequence}`) +
-    processOverridesPhrase(args.process_overrides)
+    processOverridesPhrase(args.process_overrides) +
+    filamentSettingsPhrase(args.filament_settings)
   )
 }
 
@@ -439,6 +441,54 @@ export const processOverrides = z
       'prints with.',
   )
 
+/**
+ * #9179 — `PrintRunRequest.filament_settings`: any Bambu Studio filament setting per filament
+ * slot, `{slot_id: {key: value}}`, written into that slot's filament file. Also a slice
+ * quote's, an item print's and a remembered choice's.
+ */
+export const filamentSettings = z
+  .object({})
+  // `catchall`, not `z.record`: see `params` in common.ts.
+  .catchall(
+    z
+      .object({})
+      .catchall(settingValue)
+      .refine((settings) => Object.keys(settings).every((key) => key.length > 0), {
+        message: 'filament_settings keys are Bambu Studio filament keys, never empty',
+      }),
+  )
+  // A slot id from 1, as the backend's (1-64).
+  .refine((slots) => Object.keys(slots).every((slot) => SLOT_KEY.test(slot) && Number(slot) <= 64), {
+    message: 'filament_settings is keyed by slot id, a whole number from 1 to 64 (as filament_plan numbers slots)',
+  })
+  .optional()
+  .describe(
+    'Any Bambu Studio filament settings for this print (#9179), by filament slot id (from 1, as `filament_plan`), ' +
+      'as {"<slot_id>": {key: value}}, e.g. {"1": {"cooling_slowdown_logic": 1, "nozzle_temperature": 230}}. ' +
+      "Written into that slot's filament file, over its preset and over a filament profile's settings, so a key " +
+      'set here wins. Every key is accepted, with no allowlist; a boolean is sent as "1"/"0", a list sets each ' +
+      'extruder variant, and the slicer judges each key and value. Only the native slicer takes them: with ' +
+      "Bambuddy's slicer the print is refused (422). The host-side keys (post_process, print_host*) are dropped, " +
+      'with a host-setting-dropped warning.',
+  )
+
+/** `filament_settings`' phrase in an approval line. */
+export function filamentSettingsPhrase(settings: Record<string, Record<string, unknown>> | undefined): string {
+  const slots = Object.entries(settings ?? {}).filter(([, values]) => Object.keys(values).length > 0)
+  if (slots.length === 0) return ''
+  return (
+    ', with filament settings ' +
+    slots
+      .map(
+        ([slot, values]) =>
+          `slot ${slot} ${Object.entries(values)
+            .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+            .join(', ')}`,
+      )
+      .join('; ')
+  )
+}
+
 /** `process_overrides`' phrase in an approval line. */
 export function processOverridesPhrase(settings: Record<string, unknown> | undefined): string {
   const entries = Object.entries(settings ?? {})
@@ -605,6 +655,7 @@ const PRINT_OUTPUT_INPUT = withSource({
   prime_tower: primeTowerChoice,
   part_settings: partSettings,
   process_overrides: processOverrides,
+  filament_settings: filamentSettings,
   move_prime_tower: z
     .boolean()
     .optional()
@@ -709,6 +760,7 @@ function printSummary(args: PrintOutputArgs, printerName?: string, lan = false):
     `${towerPhrase(args.prime_tower)}` +
     `${partSettingsPhrase(args.part_settings)}` +
     `${processOverridesPhrase(args.process_overrides)}` +
+    `${filamentSettingsPhrase(args.filament_settings)}` +
     `${args.move_prime_tower ? ', moving the prime tower to a free spot when the slicer would refuse it' : ''}` +
     `${args.accepted_fixes?.length ? `, applying ${args.accepted_fixes.length} accepted analyzer fix${args.accepted_fixes.length === 1 ? '' : 'es'} (${args.accepted_fixes.join(', ')})` : ''}` +
     `${defaulted ? ' (other choices as the print dialog opens)' : ''}`
@@ -1554,7 +1606,8 @@ export const printTools: Tool[] = [
       'time: the printer, per-slot spools, nozzles, the quality tier or named process, the print sequence, and ' +
       'the slicer settings per filament slot (`part_settings`, #5627), whether the print waits for ' +
       'each slot\'s colour (`force_colour_match`, #6218, #8683; nothing remembered is on), and any Bambu Studio ' +
-      'process settings (`process_overrides`, #2998: every key accepted, the slicer judges it). Replaces the entry whole: an omitted ' +
+      'process settings (`process_overrides`, #2998: every key accepted, the slicer judges it) and filament settings per ' +
+      'slot (`filament_settings`, #9179). Replaces the entry whole: an omitted ' +
       'part is forgotten, and passing nothing forgets them all (get_print_choices shows the current ' +
       '`model_choices`). Settings per slot are kept per model or library file only, never by set_print_options: ' +
       "a slot number names one file's colour.",
@@ -1589,6 +1642,11 @@ export const printTools: Tool[] = [
             "with no allowlist, and the slicer judges it when the print slices; they win over the template's defaults " +
             'and over the prime tower, supports and print sequence. Omit to forget them.',
         ),
+        filament_settings: filamentSettings.describe(
+          'Any Bambu Studio filament settings per slot the dialog opens on (#9179), as {"<slot_id>": {key: value}}: ' +
+            "every key but the host-side ones is accepted, and the slicer judges it. They win over a filament profile's. " +
+            'Omit to forget them.',
+        ),
       })
       .refine((o) => (o.slug === undefined) !== (o.library_file_id === undefined), {
         message: 'name one: slug or library_file_id',
@@ -1609,6 +1667,7 @@ export const printTools: Tool[] = [
         part_settings,
         force_colour_match,
         process_overrides,
+        filament_settings,
       },
       { backend },
     ) => {
@@ -1623,6 +1682,7 @@ export const printTools: Tool[] = [
         part_settings: part_settings ?? null,
         force_colour_match: force_colour_match ?? null,
         process_overrides: process_overrides ?? null,
+        filament_settings: filament_settings ?? null,
       }
       if (library_file_id !== undefined) {
         return json(
@@ -1933,6 +1993,8 @@ export const printTools: Tool[] = [
         ...(args.part_settings === undefined ? {} : { part_settings: args.part_settings }),
         // #2998: any process setting, as given; the backend keeps it in Bambu's shape.
         ...(args.process_overrides === undefined ? {} : { process_overrides: args.process_overrides }),
+        // #9179: any filament setting per slot, as given.
+        ...(args.filament_settings === undefined ? {} : { filament_settings: args.filament_settings }),
         ...(args.accepted_fixes?.length ? { accepted_fixes: args.accepted_fixes } : {}),
         request_id: requestId,
       }

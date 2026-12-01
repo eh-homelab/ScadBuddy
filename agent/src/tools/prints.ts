@@ -57,7 +57,8 @@ export const printHistoryTools: Tool[] = [
       '(`part_settings`, #5627: only the request\'s; pass them to print_output again to print with them. A ' +
       'template\'s own part_print_settings, #5626, are not listed and apply again at the reprint), the process ' +
       'settings the run set (`process_overrides`, #2998: only the request\'s; pass them to print_output again; ' +
-      'the template\'s print_settings apply again on their own) and Bambuddy\'s ' +
+      'the template\'s print_settings apply again on their own), the filament settings per slot the run set ' +
+      '(`filament_settings`, #9179: pass them to print_output again) and Bambuddy\'s ' +
       'record of it, ' +
       'with every other archive field. ' +
       '`printer_media: true` also lists the ' +

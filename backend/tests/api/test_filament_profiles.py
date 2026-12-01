@@ -12,6 +12,7 @@ import pytest
 import respx
 from fastapi.testclient import TestClient
 
+from scadbuddy.bambuddy.print_run import FILAMENT_SETTINGS_REFUSAL
 from scadbuddy.core.paths import DataPaths
 from tests.api.test_print_choices import h2c_presets
 from tests.api.test_print_filaments import prepared, queue_route, slice_routes
@@ -109,6 +110,28 @@ def test_on_bambuddys_slicer_a_run_says_the_temperature_was_not_applied(
     # The wall speed still goes out; nothing about the temperature does.
     assert sent["process_overrides"] == {"outer_wall_speed": ["50"] * 5}
     assert "nozzle_temperature" not in sliced.calls.last.request.content.decode()
+
+
+@respx.mock
+def test_on_bambuddys_slicer_a_print_with_filament_settings_is_refused(
+    client: TestClient, model: str
+) -> None:
+    """#9179: Bambuddy's slice request has no filament field, so a print that sets a
+    filament key is refused in the check and the run, before anything is uploaded."""
+    output_id = prepared(client, model)
+    upload = upload_route()
+    run_routes()
+    preset_values()
+    request = {**body(), "filament_settings": {"1": {"cooling_slowdown_logic": "1"}}}
+
+    check = client.post(f"/api/v1/print/outputs/{output_id}/check", json=request)
+    response = run_print(client, output_id, json=request)
+
+    assert check.status_code == 200, check.text
+    assert FILAMENT_SETTINGS_REFUSAL in check.json()["errors"]
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == FILAMENT_SETTINGS_REFUSAL
+    assert not upload.called
 
 
 @respx.mock

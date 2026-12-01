@@ -55,7 +55,7 @@ import {
   withoutSeededDefaults,
 } from '../lib/partSettings'
 import { printChoicesOf, sliceOverrides } from '../lib/printChoices'
-import { sentOverrides } from '../lib/processOverrides'
+import { filamentChangedCount, filamentSettingsText, sentFilamentSettings, sentOverrides } from '../lib/processOverrides'
 import { useProcessValues } from '../lib/useProcessValues'
 import { linkedRegistryPrinter, resolveOptions } from '../lib/printOptions'
 import {
@@ -103,7 +103,7 @@ import { TowerConflictNotice } from './print/TowerConflictNotice'
 import { analysisTower, overriddenTowerKeys } from '../lib/primeTower'
 import { overriddenSupportKeys } from '../lib/supports'
 import { SlicerDefaults } from './print/SlicerDefaults'
-import { SlicerSettingsEditor } from './print/SlicerSettingsEditor'
+import { FilamentSettingsEditor, SlicerSettingsEditor } from './print/SlicerSettingsEditor'
 import { SlicedSettings } from './print/SlicedSettings'
 import { slicedEstimate } from '../lib/slicedEstimate'
 import { QualityStep } from './print/QualityStep'
@@ -697,6 +697,12 @@ export function PrintPicker({
    */
   const { processOverrides, setProcessOverrides } = picker
   const sentProcess = sliced ? null : sentOverrides(processOverrides)
+  /**
+   * #9179 — any Bambu Studio filament setting, by key, per slot: set in Advanced only;
+   * Simple sends the remembered ones and names them. A sliced file sends none.
+   */
+  const { filamentSettings, setFilamentSettings, setSeededFilament } = picker
+  const sentFilament = sliced ? null : sentFilamentSettings(filamentSettings)
   /** #2998 — the "Slicer settings" list was opened: from then on the process's values are read. */
   const [slicerOpened, setSlicerOpened] = useState(false)
   // #1899 — this print's supports; `null` leaves them to the template and the process.
@@ -1042,6 +1048,7 @@ export function PrintPicker({
     filamentProfiles: filamentProfiles.active,
     partSettings: sentParts,
     processOverrides: sentProcess,
+    filamentSettings: sentFilament,
     rackPosition,
     rackAlgorithm: chosenAlgorithm,
     acceptedFixes: sliced ? NO_IDS : acceptedFixes,
@@ -1294,7 +1301,16 @@ export function PrintPicker({
           // Checks says when one can't apply.
           // #3628: and so is the prime tower. #5627: the settings per slot change the copy,
           // and the check refuses a slot the output lacks. #2998: any other setting by key.
-          ...sliceOverrides(printSequence, supports, filamentProfiles.active, primeTower, sentParts, sentProcess),
+          // #9179: and any filament setting by key, per slot.
+          ...sliceOverrides(
+            printSequence,
+            supports,
+            filamentProfiles.active,
+            primeTower,
+            sentParts,
+            sentProcess,
+            sentFilament,
+          ),
         }
       : null
   const check = usePrintCheck(source, checkRequest, takesParts && partsOpened)
@@ -1572,6 +1588,12 @@ export function PrintPicker({
     // #2998: the slicer settings follow the sequence's rule.
     const seedOverrides = sentOverrides(seed.process_overrides)
     if (!sliced && (seeded.seedIsOwn || seedOverrides !== null)) setProcessOverrides(seedOverrides ?? {})
+    // #9179: and so do the filament settings, which Simple then sends and names.
+    const seedFilament = sentFilamentSettings(seed.filament_settings)
+    if (!sliced && (seeded.seedIsOwn || seedFilament !== null)) {
+      setFilamentSettings(seedFilament ?? {})
+      setSeededFilament(seedFilament ?? {})
+    }
     if (seeded.seedIsOwn) {
       // Its own choices, the ones a mount resets to the defaults (#2718 review): saving
       // the step again without them would queue it without the supports, tower or
@@ -1608,6 +1630,8 @@ export function PrintPicker({
     setPlate,
     setPrintSequence,
     setProcessOverrides,
+    setFilamentSettings,
+    setSeededFilament,
     setPartSettings,
     setSeededParts,
     restoreProfiles,
@@ -1633,6 +1657,7 @@ export function PrintPicker({
       filamentProfiles: filamentProfiles.active,
       partSettings: sentParts,
       processOverrides: sentProcess,
+      filamentSettings: sentFilament,
       rackPosition,
       rackAlgorithm: chosenAlgorithm,
     })
@@ -1687,6 +1712,8 @@ export function PrintPicker({
         ...(primeTower === null ? {} : { prime_tower: primeTower }),
         // #2998: and any slicer setting by key.
         ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
+        // #9179: and any filament setting by key, per slot.
+        ...(sentFilament === null ? {} : { filament_settings: sentFilament }),
         ...(designInputs === null ? {} : { inputs: designInputs }),
       })
       close()
@@ -1714,6 +1741,8 @@ export function PrintPicker({
         // null, so settings dropped here are not printed as the quote's unseen. Others than
         // the quote's are refused `requote_needed`.
         ...(sliced ? {} : { process_overrides: sentProcess }),
+        // #9179: the filament settings follow the same rule.
+        ...(sliced ? {} : { filament_settings: sentFilament }),
       })
       close()
     } catch (cause) {
@@ -1933,9 +1962,11 @@ export function PrintPicker({
     .filter(Boolean)
     .join(', ')
   const presetCount = Object.keys(overrides).length
+  const filamentCount = filamentChangedCount(sentFilament)
   const slicerSummary = [
     presetCount === 0 ? null : `${presetCount} filament ${presetCount === 1 ? 'preset' : 'presets'}`,
     ...Object.keys(sentProcess ?? {}),
+    filamentCount === 0 ? null : `${filamentCount} filament ${filamentCount === 1 ? 'setting' : 'settings'}`,
   ]
     .filter(Boolean)
     .join(', ')
@@ -2485,6 +2516,13 @@ export function PrintPicker({
 
                   {/* #3635 — Simple mode shows no Options, but never hides a remembered
                       one that holds the job. */}
+                  {/* #9179 — Simple sets no filament setting, but never hides remembered
+                      ones it sends. */}
+                  {!handing && !picker.advanced && sentFilament !== null && (
+                    <p className="text-xs text-muted-foreground" data-testid="simple-filament-settings">
+                      {`This print has filament settings you chose before: ${filamentSettingsText(sentFilament)}. Switch on Advanced to change them.`}
+                    </p>
+                  )}
                   {!handing && !picker.advanced && (
                     <PrintOptionsDisclosure
                       heldOnly
@@ -2631,6 +2669,14 @@ export function PrintPicker({
                             onOpen={() => setSlicerOpened(true)}
                             onChange={setProcessOverrides}
                           />
+
+                          {filaments && (filaments.slots ?? []).length > 0 && (
+                            <FilamentSettingsEditor
+                              slots={filaments.slots ?? []}
+                              value={filamentSettings}
+                              onChange={setFilamentSettings}
+                            />
+                          )}
 
                           {given?.kind === 'output' && (
                             <SlicerDefaults

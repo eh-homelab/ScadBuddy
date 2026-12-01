@@ -7,12 +7,14 @@ import (
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91 "github.com/microsoft/kiota-abstractions-go/serialization"
 )
 
-// ModelPrintChoices what the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7). “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
+// ModelPrintChoices what the print dialog last chose for one model (#78). “printer“ is the registry printer it printed on (#5167). “printer_id“ is not stored: a load gives the Bambuddy printer that “printer“ links, and a save of a “printer_id“ with no “printer“ keeps the registry printer that links it. “filament_plan“ is only a plan the user moved off the auto-match: a spool no longer in the inventory is dropped by the picker, which then falls back to the auto-match for that slot. “nozzles“, “tier“ and “process_name“ are the spool-first dialog's own choices (spec 2026-09-27 §7). “print_sequence“ is its Print sequence (#4970), “None“ for the template's or the process's. “part_settings“ are its slicer settings per filament slot (#5627, “bambuddy/part_settings.py“), a model's or a library file's (#5628). Kept per model or file only, never at the print options' global or printer scope, since a slot number means one file's colour. “force_colour_match“ is the spool step's "Wait for the right colour" (#6218), kept beside the spools it applies to; “None“ is nothing remembered, which the dialog and the agent read as on. “process_overrides“ are its "Slicer settings" (#2998, “bambuddy/process_overrides.py“): any Bambu Studio process key, kept in the stored jsonb with the rest, so no migration. “filament_settings“ are its filament settings by key per slot (#9179), kept the same way. All default to "nothing remembered", so a settings file written before them still loads; an empty “nozzles“ means the dialog's default.
 type ModelPrintChoices struct {
 	// Stores additional data not described in the OpenAPI description found when deserializing. Can be used for serialization as well.
 	additionalData map[string]any
 	// The filament_plan property
 	filament_plan []SlotChoiceable
+	// The filament_settings property
+	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The force_colour_match property
 	force_colour_match ModelPrintChoices_ModelPrintChoices_force_colour_matchable
 	// The nozzles property
@@ -636,6 +638,16 @@ func (m *ModelPrintChoices) GetFieldDeserializers() map[string]func(i878a80d2330
 		}
 		return nil
 	}
+	res["filament_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentSettings(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
 	res["force_colour_match"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateModelPrintChoices_ModelPrintChoices_force_colour_matchFromDiscriminatorValue)
 		if err != nil {
@@ -741,6 +753,12 @@ func (m *ModelPrintChoices) GetFilamentPlan() []SlotChoiceable {
 	return m.filament_plan
 }
 
+// GetFilamentSettings gets the filament_settings property value. The filament_settings property
+// returns a UntypedNodeable when successful
+func (m *ModelPrintChoices) GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
+	return m.filament_settings
+}
+
 // GetForceColourMatch gets the force_colour_match property value. The force_colour_match property
 // returns a ModelPrintChoices_ModelPrintChoices_force_colour_matchable when successful
 func (m *ModelPrintChoices) GetForceColourMatch() ModelPrintChoices_ModelPrintChoices_force_colour_matchable {
@@ -805,6 +823,12 @@ func (m *ModelPrintChoices) Serialize(writer i878a80d2330e89d26896388a3f487eef27
 			}
 		}
 		err := writer.WriteCollectionOfObjectValues("filament_plan", cast)
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("filament_settings", m.GetFilamentSettings())
 		if err != nil {
 			return err
 		}
@@ -888,6 +912,11 @@ func (m *ModelPrintChoices) SetFilamentPlan(value []SlotChoiceable) {
 	m.filament_plan = value
 }
 
+// SetFilamentSettings sets the filament_settings property value. The filament_settings property
+func (m *ModelPrintChoices) SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
+	m.filament_settings = value
+}
+
 // SetForceColourMatch sets the force_colour_match property value. The force_colour_match property
 func (m *ModelPrintChoices) SetForceColourMatch(value ModelPrintChoices_ModelPrintChoices_force_colour_matchable) {
 	m.force_colour_match = value
@@ -937,6 +966,7 @@ type ModelPrintChoicesable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.AdditionalDataHolder
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetFilamentPlan() []SlotChoiceable
+	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetForceColourMatch() ModelPrintChoices_ModelPrintChoices_force_colour_matchable
 	GetNozzles() []NozzleChoiceable
 	GetPartSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
@@ -947,6 +977,7 @@ type ModelPrintChoicesable interface {
 	GetProcessOverrides() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetTier() ModelPrintChoices_ModelPrintChoices_tierable
 	SetFilamentPlan(value []SlotChoiceable)
+	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetForceColourMatch(value ModelPrintChoices_ModelPrintChoices_force_colour_matchable)
 	SetNozzles(value []NozzleChoiceable)
 	SetPartSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)

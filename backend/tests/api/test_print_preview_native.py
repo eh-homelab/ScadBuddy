@@ -318,6 +318,44 @@ def test_a_silk_profile_sets_the_silk_slots_nozzle_temperature_in_its_filament_f
     assert json.loads(process)["outer_wall_speed"] == ["50", "50"]
 
 
+def test_a_persons_filament_settings_go_into_the_slots_file_over_a_profiles(
+    native_client: TestClient, model: str, slicer: FakeSlicer, dialog: respx.MockRouter
+) -> None:
+    """#9179: a print's own ``filament_settings`` go into that slot's filament file, as a
+    profile's do, and a key both set takes the person's value; a key only the profile
+    sets keeps the profile's."""
+    dialog.get(f"{API}/slicer/preset-values").mock(
+        return_value=httpx.Response(
+            200, json={"resolved": True, "values": {"outer_wall_speed": ["200", "200"]}}
+        )
+    )
+    output_id = prepared(native_client, model)
+    started = native_client.post(
+        f"/api/v1/print/outputs/{output_id}/preview-slice",
+        json={
+            **on_spool(5),
+            "filament_profiles": ["silk-pla"],
+            "filament_settings": {
+                "1": {"nozzle_temperature": 250, "cooling_slowdown_logic": "1"},
+            },
+        },
+        headers=press(),
+    )
+    assert started.status_code == 202, started.text
+    op = follow_operation(native_client, started.json(), timeout=60, poll=0.1)
+    assert op["status"] == "succeeded", op
+
+    answer = settled(native_client, output_id, op["result"]["job_id"])
+
+    assert answer["status"] == "completed", answer
+    _input, _machine, process, silk, *_ = slicer.downloads[0]
+    filament = json.loads(silk)
+    assert filament["nozzle_temperature"] == ["250"]
+    assert filament["nozzle_temperature_initial_layer"] == "235"
+    assert filament["cooling_slowdown_logic"] == "1"
+    assert "cooling_slowdown_logic" not in json.loads(process)
+
+
 def test_the_same_choices_answer_the_same_job(
     native_client: TestClient, model: str, slicer: FakeSlicer
 ) -> None:
