@@ -124,7 +124,7 @@ export function SpoolScanButton({
     try {
       tapped = await postTap(uid, records)
     } catch (cause) {
-      if (live(mine)) setSaid(`ScadBuddy could not look up the tag: ${reasonOf(cause, 'try the tag again')}.`)
+      if (live(mine)) setSaid(withDetail('ScadBuddy could not look up the tag', reasonOf(cause, 'try the tag again')))
       return
     }
     take(uid, records, tapped.result, tapped.blocks, mine)
