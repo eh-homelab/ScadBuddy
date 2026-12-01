@@ -395,3 +395,85 @@ it('does not ask again by itself after the fleet went absent and came back', asy
   await sessionList()
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
 })
+
+/** The bodies of every summary `PUT` the page sends during the test. */
+function summaryBodies(): { path: string; body: unknown }[] {
+  const bodies: { path: string; body: unknown }[] = []
+  const seen = ({ request }: { request: Request }) => {
+    const path = new URL(request.url).pathname
+    if (request.method === 'PUT' && path.endsWith('/summary')) void request.clone().json().then((body: unknown) => bodies.push({ path, body }))
+  }
+  server.events.on('request:start', seen)
+  onTestFinished(() => server.events.removeListener('request:start', seen))
+  return bodies
+}
+
+it('shows each session’s summary as text, line breaks kept', async () => {
+  renderPage(<FleetPage />)
+  const first = rows(await sessionList())[0]!
+  const summary = within(first).getByLabelText('Summary')
+  expect(summary.textContent).toBe('Writing the Cilium BGP plan for the primary cluster.\nNext: the UDM peer config.')
+  expect(summary).toHaveClass('whitespace-pre-line')
+  expect(within(first).getByText(/^Updated .* ago$/)).toBeInTheDocument()
+  expect(within(rows(await sessionList())[1]!).queryByLabelText('Summary')).not.toBeInTheDocument()
+})
+
+it('renders a hostile summary as text', async () => {
+  setFleetSessions([{ ...one, summary: '<em>do this</em><img src=x onerror="alert(1)">' }])
+  const { container } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  expect(within(list).getByText('<em>do this</em><img src=x onerror="alert(1)">')).toBeInTheDocument()
+  expect(container.querySelector('em, img')).toBeNull()
+})
+
+it('lets the person edit, add and clear a summary', async () => {
+  const bodies = summaryBodies()
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+
+  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Edit the summary of session 3c9bebac' }))
+  const box = within(rows(list)[0]!).getByRole('textbox', { name: 'Summary of session 3c9bebac' })
+  expect(box).toHaveValue('Writing the Cilium BGP plan for the primary cluster.\nNext: the UDM peer config.')
+  await user.clear(box)
+  await user.type(box, '  Peering the UDM.  ')
+  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(rows(list)[0]!).getByLabelText('Summary')).toHaveTextContent('Peering the UDM.'))
+  await waitFor(() => expect(bodies).toEqual([{ path: '/api/v1/fleet/sessions/3c9bebac-e652-4625-a8da-5b721515d93c/summary', body: { text: '  Peering the UDM.  ' } }]))
+
+  // A session with none gets one.
+  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
+  await user.type(within(rows(list)[1]!).getByRole('textbox'), 'Reviewing #8613.')
+  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Save summary' }))
+  await waitFor(() => expect(within(rows(list)[1]!).getByLabelText('Summary')).toHaveTextContent('Reviewing #8613.'))
+
+  // Clear empties it.
+  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Edit the summary of session 3c9bebac' }))
+  await user.click(within(rows(list)[0]!).getByRole('button', { name: 'Clear summary' }))
+  await waitFor(() => expect(within(rows(list)[0]!).queryByLabelText('Summary')).not.toBeInTheDocument())
+  await waitFor(() => expect(bodies.at(-1)?.body).toEqual({ text: '' }))
+
+  // Cancel sends nothing.
+  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Edit the summary of session c8b24e1d' }))
+  await user.click(within(rows(list)[1]!).getByRole('button', { name: 'Cancel' }))
+  expect(within(rows(list)[1]!).queryByRole('textbox')).not.toBeInTheDocument()
+  expect(bodies).toHaveLength(3)
+})
+
+it('holds back a summary over the limit and says why another person’s is refused', async () => {
+  const { user } = renderPage(<FleetPage />)
+  const list = await sessionList()
+  const row = () => rows(list)[1]!
+  await user.click(within(row()).getByRole('button', { name: 'Add a summary to session c8b24e1d' }))
+  await user.click(within(row()).getByRole('textbox'))
+  await user.paste('a'.repeat(501))
+  expect(within(row()).getByText('501 of 500 characters')).toBeInTheDocument()
+  expect(within(row()).getByRole('button', { name: 'Save summary' })).toBeDisabled()
+
+  // 5d1e9a04 is another person's: core answers 404.
+  const theirs = () => rows(list)[3]!
+  await user.click(within(theirs()).getByRole('button', { name: 'Edit the summary of session 5d1e9a04' }))
+  await user.type(within(theirs()).getByRole('textbox'), ' more')
+  await user.click(within(theirs()).getByRole('button', { name: 'Save summary' }))
+  expect(await within(theirs()).findByRole('alert')).toHaveTextContent('Only the person whose machine runs this session can change its summary.')
+  expect(within(theirs()).getByRole('textbox')).toBeInTheDocument()
+})

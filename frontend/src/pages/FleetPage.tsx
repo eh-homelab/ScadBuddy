@@ -10,6 +10,7 @@ import {
   type FleetRotation,
   type FleetSession,
   type RotationsPage,
+  type SessionSummary as SavedSummary,
   type SessionsPage,
 } from '../api/fleet'
 import {
@@ -25,6 +26,7 @@ import {
   type MachineSummary,
 } from '../components/fleet/fleetView'
 import { ContinueDialog, type ContinueAsk } from '../components/fleet/ContinueDialog'
+import { SessionSummary } from '../components/fleet/SessionSummary'
 import { PageLoading } from '../components/PageState'
 import { Spinner } from '../components/ui/spinner'
 import { formatFullTime, timeAgo } from '../lib/format'
@@ -44,7 +46,9 @@ export const FLEET_POLL_MS = 30_000
  * never from core's tables. It reads again on "Refresh" and every `FLEET_POLL_MS` while the
  * tab is shown. It sends the continue (all live sessions, one machine's or one
  * session), which `ContinueDialog` confirms first. A continue shows only where a session is
- * live, because the fleet tells no session that is not live. Every text from the fleet is rendered as text.
+ * live, because the fleet tells no session that is not live. Each session's summary shows on its
+ * row, and its person edits or clears it there (`SessionSummary`, #8613). Every text from the
+ * fleet is rendered as text.
  */
 export function FleetPage() {
   const fleet = useFleet()
@@ -116,6 +120,7 @@ export function FleetPage() {
                 onMore={fleet.moreSessions}
                 loadingMore={fleet.sessionsBusy}
                 onContinue={setAsk}
+                onSummary={fleet.patchSummary}
               />
             )}
             <RotationsArea fleet={fleet} sessions={fleet.sessions?.sessions ?? []} />
@@ -154,6 +159,7 @@ function SessionsArea({
   onMore,
   loadingMore,
   onContinue,
+  onSummary,
 }: {
   page: SessionsPage
   limit: number
@@ -162,6 +168,7 @@ function SessionsArea({
   onMore: () => void
   loadingMore: boolean
   onContinue: (ask: ContinueAsk) => void
+  onSummary: (saved: SavedSummary) => void
 }) {
   // From the loaded page only, so a machine's live count leaves out sessions past `limit`.
   const machines = machinesOf(page.sessions)
@@ -217,6 +224,7 @@ function SessionsArea({
               <SessionRow
                 key={session.session_id}
                 session={session}
+                onSummary={onSummary}
                 onContinue={() =>
                   onContinue({ target: { session_id: session.session_id }, name: `Continue session ${sessionLabel(session)}`, subject: 'This session', kind: 'session' })
                 }
@@ -288,7 +296,7 @@ function MachineFacts({ machine }: { machine: MachineSummary }) {
   )
 }
 
-function SessionRow({ session, onContinue }: { session: FleetSession; onContinue: () => void }) {
+function SessionRow({ session, onContinue, onSummary }: { session: FleetSession; onContinue: () => void; onSummary: (saved: SavedSummary) => void }) {
   const live = isLive(session)
   const named = session.hosts.find((host) => host.name)?.name
   return (
@@ -307,6 +315,7 @@ function SessionRow({ session, onContinue }: { session: FleetSession; onContinue
           {live && <ContinueButton name={`Continue session ${sessionLabel(session)}`} onClick={onContinue} />}
         </span>
       </div>
+      <SessionSummary session={session} onSaved={onSummary} />
       <div className="flex flex-col gap-3">
         {session.hosts.map((host) => (
           <HostFacts key={host.machine.id} host={host} many={session.hosts.length > 1} />
@@ -558,6 +567,18 @@ function useFleet() {
       .finally(() => setRotationsBusy(false))
   }, [rotations])
 
+  // A saved summary shows at once; the next read brings the same.
+  const patchSummary = useCallback((saved: SavedSummary) => {
+    setSessions((page) =>
+      page && {
+        ...page,
+        sessions: page.sessions.map((session) =>
+          session.session_id === saved.session_id ? { ...session, summary: saved.summary, summary_updated_at: saved.summary_updated_at } : session,
+        ),
+      },
+    )
+  }, [])
+
   return {
     limit,
     sessions,
@@ -573,5 +594,6 @@ function useFleet() {
     refreshNow,
     moreSessions,
     olderRotations,
+    patchSummary,
   }
 }

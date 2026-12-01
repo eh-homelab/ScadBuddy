@@ -114,8 +114,13 @@ with 401 calls `f` with the refused credential and is sent once more with the ne
   `sbfleet.ErrUnknownSession`; other answers map as the `Store`'s do. It takes the same
   options as `NewStore`.
 
+  A `Session` also carries its `Summary` and `SummaryUpdatedAt` (#8613), nil when it has none.
+  `ChatSummaries(r)` is `r` as a `fleetchat.Summaries`, the write of `fleet_set_summary`: core's
+  `PUT …/fleet/sessions/{session_id}/summary` with `{"text"}` alone (an empty text clears it).
+  A 404 `unknown-session` is `ErrUnknownSession` and a 422 `fleetchat.ErrBadSummary`.
+
   `ChatRegistry(r)` is `r` as a `fleetchat.Registry`, the view of `fleet_sessions` and
-  `GET /api/sessions`. It copies only the fields of `fleetchat.HostInfo`: not the account
+  `GET /api/sessions`. It copies the session's summary and only the fields of `fleetchat.HostInfo`: not the account
   uuid, `proc_start` or `previous_session_id`. It reads `LiveSessions`, so `limit` counts
   the sessions with a live host. It leaves out each host that is not live, and a session
   with no live host. Its `LastSeen` is the newest live host's. A credential id that names no credential

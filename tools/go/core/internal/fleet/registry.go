@@ -584,16 +584,21 @@ type sessionHost struct {
 	// Handle is the session's fleet chat handle; null for a session that was never live
 	// here and that fleet chat has not seen (#8612).
 	Handle *string `json:"handle"`
+	// Summary is what the session says it works on (#8613, summary.go); null when none.
+	Summary          *string    `json:"summary"`
+	SummaryUpdatedAt *crud.Time `json:"summary_updated_at"`
 	host
 }
 
 // session is a session with its hosts, one per machine it runs on, the most recently seen
 // first. LastSeen is the newest host's.
 type session struct {
-	SessionID string    `json:"session_id"`
-	Handle    *string   `json:"handle"`
-	LastSeen  wire.Time `json:"last_seen"`
-	Hosts     []host    `json:"hosts"`
+	SessionID        string     `json:"session_id"`
+	Handle           *string    `json:"handle"`
+	Summary          *string    `json:"summary"`
+	SummaryUpdatedAt *crud.Time `json:"summary_updated_at"`
+	LastSeen         wire.Time  `json:"last_seen"`
+	Hosts            []host     `json:"hosts"`
 }
 
 // sessionsOf groups rows ordered by session, then host, into sessions.
@@ -601,7 +606,8 @@ func sessionsOf(rows []sessionHost) []session {
 	out := []session{}
 	for _, row := range rows {
 		if n := len(out); n == 0 || out[n-1].SessionID != row.SessionID {
-			out = append(out, session{SessionID: row.SessionID, Handle: row.Handle, LastSeen: row.LastSeen})
+			out = append(out, session{SessionID: row.SessionID, Handle: row.Handle, Summary: row.Summary,
+				SummaryUpdatedAt: row.SummaryUpdatedAt, LastSeen: row.LastSeen})
 		}
 		last := &out[len(out)-1]
 		last.Hosts = append(last.Hosts, row.host)
@@ -612,16 +618,17 @@ func sessionsOf(rows []sessionHost) []session {
 // hostOrder orders a session's hosts: the most recently seen first.
 const hostOrder = `h.last_seen DESC, h.machine_id`
 
-// sessionSelect reads a session row with its agent's handle, its machine and the
+// sessionSelect reads a session row with its agent's handle, its summary, its machine and the
 // credential's non-secret columns. ai_credentials is joined by id: no secret column is read.
-const sessionSelect = `SELECT h.session_id::text, a.handle, h.pid, h.proc_start, h.cwd, h.config_dir,
+const sessionSelect = `SELECT h.session_id::text, a.handle, o.summary, o.summary_updated_at, h.pid, h.proc_start, h.cwd, h.config_dir,
 		h.transcript_path, h.git_remote, h.git_branch, h.worktree_root, h.git_head, h.cc_version,
 		h.kind, h.entrypoint, h.name, h.status, h.credential_id, c.id, c.name, c.kind, c.last4,
 		h.account_uuid::text, h.last_rate_limit_at, h.last_reset_at, h.last_seen,
 		h.previous_session_id::text, h.live, h.continued_in_session_id::text, h.archived_at,
 		h.created_at, h.updated_at, ` + machineColumns + `
 	FROM fleet_session_hosts h
-	LEFT JOIN fleet_agents a USING (session_id)
+	JOIN fleet_session_owners o ON o.session_id = h.session_id
+	LEFT JOIN fleet_agents a ON a.session_id = h.session_id
 	JOIN fleet_machines m ON m.id = h.machine_id
 	LEFT JOIN ai_credentials c ON c.id = h.credential_id`
 
@@ -631,9 +638,9 @@ func scanSession(row pgx.CollectableRow) (sessionHost, error) {
 		credID, credKind, last4 *string
 		credName                *string
 		rateLimited, reset      *time.Time
-		archived                *time.Time
+		archived, summarised    *time.Time
 	)
-	targets := []any{&s.SessionID, &s.Handle, &s.PID, &s.ProcStart, &s.Cwd, &s.ConfigDir,
+	targets := []any{&s.SessionID, &s.Handle, &s.Summary, &summarised, &s.PID, &s.ProcStart, &s.Cwd, &s.ConfigDir,
 		&s.TranscriptPath, &s.GitRemote, &s.GitBranch, &s.WorktreeRoot, &s.GitHead, &s.CCVersion,
 		&s.Kind, &s.Entrypoint, &s.Name, &s.Status, &s.CredentialID, &credID, &credName, &credKind,
 		&last4, &s.AccountUUID, &rateLimited, &reset, &s.LastSeen, &s.PreviousSessionID,
@@ -646,6 +653,7 @@ func scanSession(row pgx.CollectableRow) (sessionHost, error) {
 	}
 	s.LastRateLimitAt, s.LastResetAt = crud.TimeOf(rateLimited), crud.TimeOf(reset)
 	s.ArchivedAt = crud.TimeOf(archived)
+	s.SummaryUpdatedAt = crud.TimeOf(summarised)
 	return s, nil
 }
 

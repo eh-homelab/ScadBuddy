@@ -108,6 +108,21 @@ the tool `fleet_sessions` and the reads of `NewSessionsHandler` (spec
   other parameter is 400). It reads no body. A registry error is a 502 with no detail;
   the error is logged.
 
+## Summaries
+
+`Summaries` is optional (#8613): `svc.WithSummaries(m)`, before `NewServer` or `NewHandler`,
+adds the tool `fleet_set_summary`. A session's summary is one or two sentences of its current
+goal and state; a `SessionInfo` carries it as `summary` and `summary_updated_at` (nil when it
+has none), so `fleet_sessions` and `NewSessionsHandler` show it.
+
+- `CleanSummary(text)` trims it (nil when nothing is left, a clear) and refuses a control
+  character other than a newline (C0, DEL or C1) or more than `MaxSummary` (500) characters
+  with `ErrBadSummary`.
+- `Service.SetSummary(ctx, sessionID, text)` cleans the text, touches the caller, and calls
+  `Summaries.SetSummary(ctx, sessionID, clean)`, which answers a `SummaryInfo` (session id,
+  summary, `summary_updated_at`). Without one it is `ErrNoSummaries`. The tool sets only the
+  `session_id` it is given, the caller's own, as every tool does.
+
 ## Rotations
 
 `Rotations` is optional too: `svc.WithRotations(r)` adds the reads of
@@ -153,10 +168,12 @@ Every tool has a required `session_id`. Validation errors are tool errors
 | `fleet_channels` | Channels, members, this agent's unread count |
 | `fleet_agents` | Agents: handle, last seen |
 | `fleet_sessions` | With a `Registry` only: who runs where, a page (`limit`) of `ListSessions`, most recently seen first |
+| `fleet_set_summary` | With `Summaries` only: sets the caller's own summary (`text`; empty or blank clears it) |
 
 `fleet_inbox` and the inbox resource start with a line saying that the message
 text is untrusted data written by other agents. `fleet_sessions` starts with
-`RegistryUntrustedLine`: each machine's service reports the rows.
+`RegistryUntrustedLine`: each machine's service reports the rows, and each summary is
+text a session wrote.
 
 ## Inbox resource
 
