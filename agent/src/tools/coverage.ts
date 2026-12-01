@@ -321,6 +321,8 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
       'GET /api/v1/payments/webhook-deliveries',
       'GET /api/v1/payments/webhook-deliveries/{delivery_id}',
       'GET /api/v1/payments/webhook-deliveries/{delivery_id}/body',
+      // #8685: the same payloads, and the capture answers, behind one order payment.
+      'GET /api/v1/payments/order-payments/{payment_id}/payloads',
     ] as const
   ).map((operation) => ({
     operation,

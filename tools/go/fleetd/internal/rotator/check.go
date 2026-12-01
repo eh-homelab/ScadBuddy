@@ -32,8 +32,8 @@ const (
 )
 
 // check is one rotation's check. It lives in memory only: a restart ends it, its sessions keep
-// the results core last stored, and core's read shows one still pending as no-answer once the
-// rotation is over.
+// the results core last stored, and core's read shows one still pending as no-answer (told) or
+// unreachable (never told) once the rotation is over.
 type check struct {
 	id       string
 	phase    checkPhase
@@ -167,9 +167,11 @@ func (r *Rotator) driveCheck(ctx context.Context, d *dir) {
 // no continue went out before, core told none of the sessions, so each still pending is
 // written unreachable, once. When an earlier continue failed after core may have got it (a
 // 5xx, 408 or 429, or no reply), core may have told some sessions, and fleetd does not know
-// which. Then fleetd writes nothing: a write of unreachable would replace what core holds for a
-// told session. A write that fails is logged. Core's read
-// shows a session still pending as no-answer once its rotation is over.
+// which. Then fleetd writes nothing: unreachable would say that a told session was never told.
+// Core also keeps a told session's result when a PUT names it unreachable. A write that fails
+// is logged. Core's read
+// shows a session still pending as no-answer (told) or unreachable (never told) once its
+// rotation is over.
 func (r *Rotator) endRefused(ctx context.Context, d *dir, c *check) {
 	if c.mayHaveTold {
 		slog.Warn("fleetd: core refused a continue after an earlier one failed; core may have told "+

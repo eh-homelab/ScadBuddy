@@ -213,6 +213,11 @@ export type PartSettingsMap = Record<string, PartSettings>
  * accepted, and the slicer judges it (`backend/scadbuddy/bambuddy/process_overrides.py`).
  */
 export type ProcessOverrides = NonNullable<PrintRunRequest['process_overrides']>
+/**
+ * #9179 — any Bambu Studio filament settings for a print, per filament slot (from 1, as a
+ * string): `{slot: {key: value}}`, written into that slot's filament file.
+ */
+export type FilamentSettings = NonNullable<PrintRunRequest['filament_settings']>
 /** #2998 — every value of the process preset a print's choices resolve to. */
 export type ProcessValues = Schemas['ProcessValues']
 /** #755, #760 — what the run would refuse for the dialog's choices, before Print. */
@@ -552,6 +557,9 @@ export type PaymentRequestView = Schemas['PaymentRequestView']
 export type ProviderStatus = Schemas['ProviderStatus']
 /** #8676: the webhook URL ScadBuddy expects, and the one the provider holds. */
 export type WebhookCheck = Schemas['WebhookCheck']
+/** #8685 — a provider's own details of one payment, and the payloads behind it. */
+export type PaymentDetails = Schemas['PaymentDetails']
+export type ProviderPayload = Schemas['ProviderPayload']
 export type ProviderConnect = Schemas['ProviderConnect']
 /** #4961 — the shop's bank account linked through Plaid, beside the providers. */
 export type BankStatus = Schemas['BankStatus']

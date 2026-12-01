@@ -8,7 +8,7 @@ import { resetDisplayUnit } from './src/lib/units'
 import { resetRealtime } from './src/lib/realtime'
 import { resetAiAvailability } from './src/agent/chat/availability'
 import { resetMcpMinted } from './src/lib/mcpMintedToken'
-import { resetSpoolPickerChoiceForTests } from './src/lib/spoolPickerChoice'
+import { resetSpoolPickerChoiceForTests, spoolPickerChoiceIdleForTests } from './src/lib/spoolPickerChoice'
 import { resetDevicesMissingForTests } from './src/lib/devicesMissing'
 import { clearToasts } from './src/lib/toast'
 import { FakeIntersectionObserver, resetIntersections } from './src/test/intersection'
@@ -77,6 +77,15 @@ afterEach(async () => {
   // The toast stack is module state; an approval's toast (#4813) would outlive its test.
   clearToasts()
   if (!vi.isFakeTimers()) await new Promise((resolve) => setTimeout(resolve, 0))
+  // #9169 — the spool picker's queue sends a save only once the read ahead of it ends, which
+  // can be after the in-flight wait below has seen nothing in flight; that save then wrote
+  // this test's choice into the next test's mock settings. So the queue settles first.
+  if (!vi.isFakeTimers()) {
+    await Promise.race([
+      spoolPickerChoiceIdleForTests(),
+      new Promise((resolve) => setTimeout(resolve, IN_FLIGHT_WAIT_MS)),
+    ])
+  }
   // #3243 — the next test starts with none of this one's requests still in flight; one
   // that does not end in time is named here, against the test that left it, rather than
   // turning up as a dropped connection in the next. Under fake timers a mocked delay

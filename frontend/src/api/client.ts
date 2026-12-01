@@ -289,6 +289,7 @@ import type {
   ListingPrepareStarted,
   ProviderConnect,
   ProviderStatus,
+  ProviderPayload,
   WebhookCheck,
   Quote,
   Revision,
@@ -2866,6 +2867,8 @@ export const api = {
   disconnectPaymentProvider: (id: string) => request<void>(`/payments/providers/${seg(id)}`, { method: 'DELETE' }),
   setDefaultPaymentProvider: (id: string) => request<void>(`/payments/providers/${seg(id)}/default`, { method: 'POST' }),
   paymentProviderWebhook: (id: string) => request<WebhookCheck>(`/payments/providers/${seg(id)}/webhook`),
+  /** #8685 — the capture answers and webhook deliveries behind one payment, opened and masked: a person's read. */
+  paymentPayloads: (paymentId: string) => request<ProviderPayload[]>(`/payments/order-payments/${seg(paymentId)}/payloads`),
   bankLink: () => request<BankStatus>('/payments/bank'),
   saveBankKeys: (body: BankKeys) => request<BankStatus>('/payments/bank/keys', { method: 'PUT', body: JSON.stringify(body) }),
   forgetBankKeys: () => request<void>('/payments/bank/keys', { method: 'DELETE' }),

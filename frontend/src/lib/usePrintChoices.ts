@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/client'
 import type {
   ChoicesView,
+  FilamentSettings,
   NozzleChoice,
   OutputPlate,
   PartSettings,
@@ -12,7 +13,7 @@ import type {
   ProcessOverrides,
 } from '../api/types'
 import { sentPartSettings } from './partSettings'
-import { sentOverrides } from './processOverrides'
+import { sentFilamentSettings, sentOverrides } from './processOverrides'
 import type { PlateChoice } from './plateChoice'
 import { DEFAULT_NOZZLES, defaultsOf, refKey } from './printChoices'
 import { sourceApi, sourceKey, type PrintSource } from './printSource'
@@ -114,6 +115,13 @@ export function usePrintChoices(
    */
   const [processOverrides, setProcessOverrides] = useState<Record<string, ProcessOverrides[string]>>({})
   /**
+   * #9179 — any Bambu Studio filament settings, by key, per filament slot. Set only in
+   * Advanced; Simple sends the remembered ones (`seededFilament`) and names them.
+   */
+  const [filamentSettings, setFilamentSettings] = useState<FilamentSettings>({})
+  /** #9179 — the remembered filament settings the open seeded: what Simple sends. */
+  const [seededFilament, setSeededFilament] = useState<FilamentSettings>({})
+  /**
    * #5627 — the slicer settings per filament slot, by slot id: only what is changed from
    * the slot's default (the process's value, or a template's for the slot). An output or a library file (#5628) takes them, and its open seeds them
    * from the quote's or the remembered ones. A sliced file prints as it was sliced, so it
@@ -176,6 +184,11 @@ export function usePrintChoices(
     setProcessName(nextProcess)
     setPrintSequence(nextSequence)
     setProcessOverrides(nextOverrides)
+    // #9179: remembered filament settings apply in Simple too, which names them; they do
+    // not open Advanced.
+    const nextFilament = next.sliced ? {} : (sentFilamentSettings(last?.filament_settings) ?? {})
+    setFilamentSettings(nextFilament)
+    setSeededFilament(nextFilament)
     const seedSource = partSeedNow === undefined ? last?.part_settings : partSeedNow
     const seeds = next.sliced ? {} : (sentPartSettings(seedSource) ?? {})
     setPartSettings(seeds)
@@ -247,6 +260,8 @@ export function usePrintChoices(
     setSides({})
     setPrintSequence(null)
     setProcessOverrides({})
+    setFilamentSettings({})
+    setSeededFilament({})
     setPartSettings({})
     setSeededParts({})
     seeded.current = false
@@ -281,6 +296,8 @@ export function usePrintChoices(
     setSides({})
     setPrintSequence(null)
     setProcessOverrides({})
+    setFilamentSettings({})
+    setSeededFilament({})
     setPartSettings({})
     setSeededParts({})
     seeded.current = false
@@ -336,6 +353,8 @@ export function usePrintChoices(
       setSides({})
       setPrintSequence(null)
       setProcessOverrides({})
+      // #9179: Simple sends only the remembered filament settings, which it names.
+      setFilamentSettings(seededFilament)
     }
     setAdvanced(!advanced)
   }
@@ -386,6 +405,9 @@ export function usePrintChoices(
     setPrintSequence,
     processOverrides,
     setProcessOverrides,
+    filamentSettings,
+    setFilamentSettings,
+    setSeededFilament,
     partSettings,
     setPartSettings,
     seededParts,

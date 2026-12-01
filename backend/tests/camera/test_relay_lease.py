@@ -475,7 +475,7 @@ async def test_a_failed_leader_waits_no_later_than_its_lead_deadline() -> None:
     with pytest.raises(CrudUnavailableError):
         await lease.step()
     assert a.leading()
-    assert lease.next_wait(5.0) == pytest.approx(RENEW_RETRY / 2)
+    assert lease.next_wait(RENEW_RETRY * 5) == pytest.approx(RENEW_RETRY / 2)
     await a.aclose()
 
 

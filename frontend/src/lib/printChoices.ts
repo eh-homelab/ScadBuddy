@@ -1,5 +1,6 @@
 import type {
   ChoicesView,
+  FilamentSettings,
   NozzleChoice,
   PartSettingsMap,
   PresetRef,
@@ -61,7 +62,8 @@ export function printChoicesOf(selection: PrintSelection): PrintChoices | null {
  * slice and the run all send these, from here, so the slice the dialog reuses is the one
  * the run would make. `partSettings` is what `sentPartSettings` gives: `null` sends none.
  * #2998: any other process setting by key (`processOverrides`, what `sentOverrides`
- * gives), which goes over all of the above.
+ * gives), which goes over all of the above. #9179: any filament setting by key, per slot
+ * (`filamentSettings`, what `sentFilamentSettings` gives), into each slot's filament file.
  */
 export function sliceOverrides(
   printSequence: PrintSequence | null,
@@ -70,9 +72,16 @@ export function sliceOverrides(
   primeTower: PrimeTowerChoice | null = null,
   partSettings: PartSettingsMap | null = null,
   processOverrides: ProcessOverrides | null = null,
+  filamentSettings: FilamentSettings | null = null,
 ): Pick<
   PrintRunRequest,
-  'print_sequence' | 'supports' | 'filament_profiles' | 'prime_tower' | 'part_settings' | 'process_overrides'
+  | 'print_sequence'
+  | 'supports'
+  | 'filament_profiles'
+  | 'prime_tower'
+  | 'part_settings'
+  | 'process_overrides'
+  | 'filament_settings'
 > {
   return {
     ...(printSequence === null ? {} : { print_sequence: printSequence }),
@@ -81,5 +90,6 @@ export function sliceOverrides(
     ...(primeTower === null ? {} : { prime_tower: primeTower }),
     ...(partSettings === null ? {} : { part_settings: apiParts(partSettings) }),
     ...(processOverrides === null ? {} : { process_overrides: processOverrides }),
+    ...(filamentSettings === null ? {} : { filament_settings: filamentSettings }),
   }
 }

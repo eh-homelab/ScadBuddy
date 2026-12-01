@@ -1,4 +1,4 @@
-import type { ProcessOverrides } from '../api/types'
+import type { FilamentSettings, ProcessOverrides } from '../api/types'
 
 /**
  * #2998 — any Bambu Studio process setting, by key (print-flow spec §4 "Any slicer
@@ -65,6 +65,43 @@ export function withText<T extends Record<string, unknown>>(
   if (text === null || text === '' || (baseline !== undefined && text === settingText(baseline))) delete next[key]
   else next[key] = Array.isArray(baseline) && text.includes(',') ? text.split(',').map((item) => item.trim()) : text
   return next as T
+}
+
+/** #9179 — per slot: each slot's set settings (`sentOverrides`), slots that set none left out; `null` for none. */
+export function sentFilamentSettings(
+  value: Record<string, Record<string, unknown> | null | undefined> | null | undefined,
+): FilamentSettings | null {
+  const kept = Object.entries(value ?? {})
+    .map(([slot, settings]) => [slot, sentOverrides(settings)] as const)
+    .filter((entry): entry is readonly [string, ProcessOverrides] => entry[1] !== null)
+    .sort(([a], [b]) => Number(a) - Number(b))
+  return kept.length > 0 ? Object.fromEntries(kept) : null
+}
+
+/** #9179 — whether two sets of filament settings per slot set the same. */
+export function sameFilamentSettings(
+  a: Record<string, Record<string, unknown>> | null | undefined,
+  b: Record<string, Record<string, unknown>> | null | undefined,
+): boolean {
+  const slots = new Set([...Object.keys(sentFilamentSettings(a) ?? {}), ...Object.keys(sentFilamentSettings(b) ?? {})])
+  return [...slots].every((slot) => sameOverrides(a?.[slot], b?.[slot]))
+}
+
+/** #9179 — what each slot sets, for a line of text: `slot 1 cooling_slowdown_logic 1`, slots joined by `; `. */
+export function filamentSettingsText(value: FilamentSettings): string {
+  return Object.entries(value)
+    .map(
+      ([slot, settings]) =>
+        `slot ${slot} ${Object.entries(settings)
+          .map(([key, setting]) => `${key} ${settingText(setting)}`)
+          .join(', ')}`,
+    )
+    .join('; ')
+}
+
+/** #9179 — how many filament settings `value` sets, over every slot. */
+export function filamentChangedCount(value: FilamentSettings | null | undefined): number {
+  return Object.values(value ?? {}).reduce((sum, settings) => sum + changedCount(settings), 0)
 }
 
 /** How many settings `settings` sets. */

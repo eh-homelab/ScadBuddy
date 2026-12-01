@@ -248,3 +248,32 @@ func TestAPutCannotResetAToldSession(t *testing.T) {
 	}
 	expect(t, results, map[string]any{told: "passed", other: "pending"})
 }
+
+// A machine's PUT cannot mark a told session unreachable: unreachable says the session was never
+// told, so core keeps the stored result (pending, or the one past it) and the stored at.
+func TestAPutCannotMarkAToldSessionUnreachable(t *testing.T) {
+	l := newLogins(t)
+	to := l.add(loginOf(accountB, "to-BBBB"))
+	id := l.rotate(homeDir, "", to, nowUTC())
+	waiting, answered := uuid(), uuid()
+	l.liveOn(waiting)
+	l.liveOn(answered)
+	l.named(id, waiting, answered)
+	l.rotator("POST", continuePath(id), object("machine_id", machineID), 200)
+	l.rotator("PUT", "/rotations/"+id, object("sessions", []any{
+		map[string]any{"session_id": waiting, "result": "pending"},
+		map[string]any{"session_id": answered, "result": "passed", "at": nowUTC()}}), 200)
+
+	back := l.rotator("PUT", "/rotations/"+id, object("sessions", []any{
+		map[string]any{"session_id": waiting, "result": "unreachable"},
+		map[string]any{"session_id": answered, "result": "unreachable"}}), 200)
+	results := map[string]any{}
+	for _, s := range back.body["sessions"].([]any) {
+		e := s.(map[string]any)
+		results[e["session_id"].(string)] = e["result"]
+		if e["at"] == nil {
+			t.Errorf("session %s lost its at: %s", e["session_id"], back.raw)
+		}
+	}
+	expect(t, results, map[string]any{waiting: "pending", answered: "passed"})
+}

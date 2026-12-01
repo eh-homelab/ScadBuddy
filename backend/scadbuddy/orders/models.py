@@ -303,6 +303,48 @@ class Charge(ChargeInput):
     purchase_link_id: str | None = None
 
 
+#: A provider's own identifier or label, as a payment's details keep it: bounded, so an
+#: odd answer cannot grow a row.
+ProviderText = Annotated[str, Field(min_length=1, max_length=320)]
+
+
+class PaymentDetails(BaseModel):
+    """#8685: what a provider says about one payment, kept with it and shown on the order
+    page: its identifiers, the payer, the status, the money and the times. Read from the
+    provider's capture answer and its webhooks (`payments/paypal.py`, `payments/stripe.py`);
+    a later answer fills or replaces a field, never empties one (`OrderStore.add_details`).
+    No secret is ever one of these fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: PayPal's capture id (its transaction id), or Stripe's Charge.
+    transaction_id: ProviderText | None = None
+    #: PayPal's order id, or Stripe's Checkout Session.
+    order_id: ProviderText | None = None
+    #: Stripe's PaymentIntent.
+    payment_intent_id: ProviderText | None = None
+    #: Stripe's balance transaction, where its fee is.
+    balance_transaction_id: ProviderText | None = None
+    #: Stripe's Refund id, for a refund.
+    refund_id: ProviderText | None = None
+    payer_id: ProviderText | None = None
+    payer_email: ProviderText | None = None
+    payer_name: ProviderText | None = None
+    #: The provider's own status word (``COMPLETED``, ``succeeded``).
+    status: ProviderText | None = None
+    gross_minor: Money | None = None
+    fee_minor: Money | None = None
+    net_minor: Money | None = None
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    invoice_id: ProviderText | None = None
+    custom_id: ProviderText | None = None
+    #: The receipt page the provider gives for the payment (Stripe's ``receipt_url``).
+    #: PayPal documents no link to a transaction, so its payments have none.
+    receipt_url: Annotated[str, Field(max_length=500, pattern=r"^https://")] | None = None
+
+
 class Payment(BaseModel):
     id: str
     order_id: str
@@ -314,6 +356,8 @@ class Payment(BaseModel):
     created_at: datetime
     provider: str | None = None
     payment_request_id: str | None = None
+    #: #8685: the provider's own details of a provider payment; None for one by hand.
+    provider_details: PaymentDetails | None = None
 
 
 class OrderEvent(BaseModel):

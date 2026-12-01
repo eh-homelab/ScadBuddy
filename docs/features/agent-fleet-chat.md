@@ -22,7 +22,10 @@ reset, and when each machine last reported it (`stale` after 10 minutes). They r
 `GET …/fleet/sessions` with the `crud.fleet` credential. The fleet server's
 `GET /api/rotations` (#8693) shows the login rotations, the newest first: the machine, the
 config dir, the credentials it moved from and to (id, name, kind and last 4 characters), the
-reason, when, and the check of each told session (`verified_at` once one passed). It reads
+reason, when, and the check of each told session (`verified_at` once one passed). Once a
+rotation is over, a session still `pending` shows as `no-answer` when it was told and as
+`unreachable` when it was never told, and a machine's PUT never marks a told session
+`unreachable` (core's README, area `fleet-logins`). It reads
 core's `GET …/fleet/rotations` (area `fleet-logins`) with the same credential, and takes
 `limit`, `after` and `machine_id`. The fleet server's `POST /api/continue` (#8693) tells every
 live session, one machine's live sessions or one live session "The Claude login may have
@@ -202,7 +205,10 @@ token that registered it, and each row names exactly one of the two) and `servic
   `fleet_sessions`, with a check that no response holds a field named like a secret or a
   token-shaped value, even when core sends one.
 - `tools/go/core/fleet_rotations_test.go`: core's rotations read: caller `fleet` only, no
-  secret, pages.
+  secret, pages, and a stale pending session's read (`no-answer` when told, `unreachable` when
+  not; `tools/go/core/internal/fleet/continue_test.go` too).
+- `tools/go/core/fleet_continue_test.go`: a machine's continue, and a PUT that cannot undo a
+  told session (not to `pending`, not to `unreachable`).
 - `tools/go/core/fleet_continue_person_test.go`: a person's continue: each target tells only
   live sessions with a fleet agent, once a minute per target, and the body takes a target only.
 - `backend/tests/api/test_crud_fleet_changes.py`: the change stream.

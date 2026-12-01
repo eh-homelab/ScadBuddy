@@ -40,6 +40,7 @@ class PaymentsComponent:
                 # Live (#322): read on each call.
                 lambda: self.core.settings.public_url,
                 lambda: self.core.settings.storefront_public_url,
+                keep_answer=lambda *answer: self.deliveries.keep_answer(*answer),
             )
         return self._service
 

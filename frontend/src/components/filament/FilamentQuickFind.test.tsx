@@ -534,6 +534,50 @@ describe("the scan button's photo of a label (#9041)", () => {
     expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument()
   })
 
+  it('keeps Attach a photo when the decode answers 404 image_not_found: the photo route is there', async () => {
+    noDevices()
+    server.use(
+      http.post('/api/v1/scan/codes', () =>
+        HttpResponse.json({ title: 'Not Found', status: 404, detail: 'no such scan photo', reason: 'image_not_found' }, { status: 404 }),
+      ),
+    )
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    expect(await screen.findByText('The photo did not go through: no such scan photo.')).toBeInTheDocument()
+    expect(await attach()).toBeEnabled()
+    expect(screen.queryByText('This server reads no photos. Type the code from the label.')).toBeNull()
+    expect(screen.queryByText(NOTHING_READS)).toBeNull()
+  })
+
+  it('ends a detail that has its own full stop with one full stop', async () => {
+    noDevices()
+    server.use(
+      http.post('/api/v1/scan/codes', () =>
+        HttpResponse.json({ title: 'Unprocessable', status: 422, detail: 'The photo is too small.', reason: 'image_too_small' }, { status: 422 }),
+      ),
+    )
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    expect(await screen.findByText('The photo did not go through: The photo is too small.')).toBeInTheDocument()
+  })
+
+  it('says no way to read once when the photo 404 comes first and the devices 404 after it', async () => {
+    const { user } = renderPage(<Box />)
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText(`On ${PHONE.name}.`)).toBeInTheDocument()
+    noPhotos()
+    await user.upload(screen.getByLabelText('Photo of the label'), PHOTO())
+    expect(await screen.findByText('This server reads no photos. Type the code from the label.')).toBeInTheDocument()
+    // Close the scanner, then open it again: its phone row reads the devices again and gets a 404.
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    noDevices()
+    await user.click(screen.getByRole('button', { name: 'Scan' }))
+    expect(await screen.findByText(NOTHING_READS)).toBeInTheDocument()
+    expect(screen.queryByText('This server reads no photos. Type the code from the label.')).toBeNull()
+  })
+
   it('hides the button, and says why, once the device reads nothing and core pairs no phones and reads no photos', async () => {
     noDevices()
     noPhotos()
