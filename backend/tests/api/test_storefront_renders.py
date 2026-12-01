@@ -711,7 +711,7 @@ def test_a_slow_fetch_answers_pending_at_once(
     fetched = threading.Event()
 
     async def held(blobs: Any, result: Any) -> None:
-        await asyncio.to_thread(release.wait, 60)
+        await asyncio.to_thread(release.wait, 15)
         await real(blobs, result)
         fetched.set()
 
@@ -985,7 +985,7 @@ def test_a_done_render_names_its_preview_once_its_files_are_here(
     async def held(blobs: Any, result: Any) -> None:
         nonlocal fetches
         fetches += 1
-        await asyncio.to_thread(release.wait, 60)
+        await asyncio.to_thread(release.wait, 15)
         await real(blobs, result)
 
     monkeypatch.setattr(renders_module, "materialize_result", held)
@@ -1051,7 +1051,7 @@ def test_a_preview_read_answers_at_once_while_its_files_are_fetched(
     async def held(blobs: Any, result: Any) -> None:
         nonlocal fetches
         fetches += 1
-        await asyncio.to_thread(release.wait, 60)
+        await asyncio.to_thread(release.wait, 15)
         await real(blobs, result)
         fetched.set()
 
