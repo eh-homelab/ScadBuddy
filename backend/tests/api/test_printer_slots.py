@@ -1045,8 +1045,15 @@ def test_a_report_without_the_sensor_fields_reads_as_none(client: TestClient) ->
     assert (view["fans"], view["lights"], view["tray_tar"]) == ([], [], None)
 
 
-def test_a_unit_done_drying_takes_a_slot_setting(client: TestClient, scripted: Scripted) -> None:
-    pid = lan_printer(client, drying_ht("0"))
+# "0" is a unit done drying; the rest are garbled reports (#9278): `AmsUnit` reads a value that
+# is not a number as no drying, and `ams_slots.drying` reads a negative one as 0.
+@pytest.mark.parametrize("minutes", ["0", "abc", "", "-5"])
+def test_a_unit_done_drying_takes_a_slot_setting(
+    client: TestClient, scripted: Scripted, minutes: str
+) -> None:
+    pid = lan_printer(client, drying_ht(minutes))
+    view = client.get(f"/api/v1/printers/{pid}/ams").json()
+    assert [u["dry_minutes_left"] for u in view["units"] if u["ams_id"] == 128] == [None]
     response = client.post(f"{slot(pid, 128, 0)}/configure", json=BODY)
     assert response.status_code == 200, response.text
     assert scripted.published[0]["ams_id"] == 128

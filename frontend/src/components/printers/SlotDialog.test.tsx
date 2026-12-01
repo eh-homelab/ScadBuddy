@@ -5,7 +5,7 @@ import { api } from '../../api/client'
 import { setSpoolPresets, type PresetInput } from '../../api/filament'
 import type { AmsView, SlotView } from '../../api/types'
 import { spoolId } from '../../mocks/features/filament/seed'
-import { H2C, H2C_SPOOL_ID, setAmsBusy, setAmsPrinting, setAmsUnconfirmed, setMockAms, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
+import { H2C, H2C_SPOOL_ID, amsFor, dryingHt, setAmsBusy, setAmsPrinting, setAmsUnconfirmed, setMockAms, setMockPresetChoices, setMockSuggested } from '../../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../../mocks/features/printersNow'
 import { mockSettings } from '../../mocks/handlers'
@@ -248,6 +248,17 @@ it('locks when a print starts while the dialog is open', async () => {
   act(() => void document.dispatchEvent(new Event('visibilitychange')))
   await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled())
   expect(within(dialog).getByText(`${H2C_NAME} is printing. Slot changes wait until the print has ended.`)).toBeInTheDocument()
+})
+
+it('locks the setting and the reset of a drying unit, with the API refusal, and still loads', async () => {
+  setMockAms(H2C, { units: [...amsFor(H2C).units, dryingHt()] })
+  const { dialog } = await open('HT-A')
+
+  expect(within(dialog).getByText('HT-A is drying (137 min left). Set the slot when drying ends, or stop the drying first.')).toHaveAttribute('role', 'status')
+  expect(within(dialog).getByRole('button', { name: 'Set slot' })).toBeDisabled()
+  const commands = within(dialog).getByRole('region', { name: 'Commands for HT-A' })
+  expect(within(commands).getByRole('button', { name: 'Reset' })).toBeDisabled()
+  expect(within(commands).getByRole('button', { name: 'Load' })).toBeEnabled()
 })
 
 it('opens the hand way for an empty slot', async () => {

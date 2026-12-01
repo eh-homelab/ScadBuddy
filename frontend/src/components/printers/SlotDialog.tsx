@@ -21,7 +21,7 @@ import { Spinner } from '../ui/spinner'
 import type { SlotTarget } from './PrinterCard'
 import { rememberSpoolPreset, type PresetKey } from './presetMemory'
 import { SlotActions } from './SlotActions'
-import { lockReason } from './slotLock'
+import { dryingReason, lockReason } from './slotLock'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -251,7 +251,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const reason = listed.choices ? listReason(listed.choices) : null
   const advancedOpen = advanced ?? reason !== null
 
-  const locked = lockReason(view)
+  const locked = lockReason(view) ?? dryingReason(unit)
   const writable = locked === null && !busy && !unsure && !commanding
   /** A tagged slot takes its values from the tag: the dialog shows them and asks nothing. */
   const tagged = slot.rfid

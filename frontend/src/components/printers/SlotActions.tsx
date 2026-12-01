@@ -5,7 +5,7 @@ import type { AmsView, SlotCommandSent, SlotView } from '../../api/types'
 import { stopped, usePrinterCommand } from '../settings/usePrinterCommand'
 import { Spinner } from '../ui/spinner'
 import type { SlotTarget } from './PrinterCard'
-import { lockReason } from './slotLock'
+import { dryingReason, lockReason } from './slotLock'
 import { Button } from '@/components/ui/button'
 
 type Command = Exclude<SlotCommandSent['action'], 'configure'>
@@ -75,12 +75,13 @@ function anyLoaded(view: AmsView): boolean {
 }
 
 /** The actions the slot shows, in order, and whether each takes a press now. */
-function actionsOf(slot: SlotView, view: AmsView, off: boolean): { action: Action; enabled: boolean }[] {
+function actionsOf(slot: SlotView, view: AmsView, off: boolean, drying: boolean): { action: Action; enabled: boolean }[] {
   return [
     ...(slot.loadable && slot.filled && !slot.loaded ? [{ action: 'load' as const, enabled: !off }] : []),
     ...(slot.loaded ? [{ action: 'unload' as const, enabled: !off }] : []),
     ...(slot.refreshable ? [{ action: 'refresh' as const, enabled: !off && !anyLoaded(view) }] : []),
-    { action: 'reset' as const, enabled: !off },
+    // A drying unit refuses a reset (`dryingReason`); it still loads and unloads.
+    { action: 'reset' as const, enabled: !off && !drying },
     // The saved preset is ScadBuddy's own: clearing it needs no word from the printer.
     ...(slot.saved_preset ? [{ action: 'clear' as const, enabled: !off }] : []),
   ]
@@ -122,7 +123,7 @@ export function SlotActions({
   const focused = useRef<Action | null>(null)
 
   const off = lockReason(view) !== null || busy || disabled
-  const shown = actionsOf(slot, view, off)
+  const shown = actionsOf(slot, view, off, dryingReason(unit) !== null)
   const shownKey = shown.map(({ action, enabled }) => `${action}:${enabled}`).join(' ')
 
   /** The first action button that takes a press now, by the order the slot shows them. */
