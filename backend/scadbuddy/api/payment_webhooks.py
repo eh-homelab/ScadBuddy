@@ -344,7 +344,8 @@ class ProviderPayload(BaseModel):
 
 def _shown(headers: list[tuple[str, str]], body: bytes) -> dict[str, object]:
     """The headers masked, and the body as masked JSON (`masked_json`). A body that is not
-    JSON is shown as text, its secret-named pairs masked (`masked_text`). A body that nests
+    JSON is shown as text, cut to `BODY_TEXT_MAX` before its secret-named pairs are masked
+    (`masked_text`), so the masking reads a bounded text. A body that nests
     too deep for the parser (its `RecursionError`) is JSON that cannot be masked, so it is
     not shown: `unavailable` is `too_deep`."""
     shown = masked_headers(headers)
@@ -355,7 +356,9 @@ def _shown(headers: list[tuple[str, str]], body: bytes) -> dict[str, object]:
     except ValueError:
         return {
             "headers": shown,
-            "body_text": masked_text(body.decode("utf-8", "replace"))[:BODY_TEXT_MAX],
+            "body_text": masked_text(body.decode("utf-8", "replace")[:BODY_TEXT_MAX])[
+                :BODY_TEXT_MAX
+            ],
         }
     return {"headers": shown, "body": masked_json(parsed)}
 

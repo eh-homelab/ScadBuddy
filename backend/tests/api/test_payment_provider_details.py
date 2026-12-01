@@ -320,3 +320,15 @@ def test_a_body_too_deep_to_parse_is_not_shown(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr("scadbuddy.api.payment_webhooks.json.loads", too_deep)
     shown = payment_webhooks._shown([("Authorization", "Bearer t")], b'{"password": "p1"}')
     assert shown == {"headers": [("Authorization", MASK)], "unavailable": "too_deep"}
+
+
+def test_a_long_body_that_is_not_json_is_cut_then_masked() -> None:
+    """#9285: a body that is not JSON is cut to its bound before it is masked, and a secret
+    the cut ends inside is masked too."""
+    limit = payment_webhooks.BODY_TEXT_MAX
+    body = ("x" * (limit - 20) + '<r client_secret="sk_live_' + "a" * 100).encode()
+    shown = payment_webhooks._shown([], body)
+    text = shown["body_text"]
+    assert isinstance(text, str)
+    assert len(text) <= limit
+    assert "sk_live_" not in text

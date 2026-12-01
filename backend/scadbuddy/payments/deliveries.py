@@ -165,12 +165,53 @@ def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
 #: quoted value that the text cuts off before its closing quote runs to the end of the text.
 _QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
 #: A form or query pair: ``name=value``.
-_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]*)')
+_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]+)')
+#: An unquoted ``name: value``, as YAML or a header line holds it: the value runs to the end
+#: of its line and takes the indented lines after it (a block scalar, a folded header).
+_COLON_PAIR = re.compile(
+    r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)", re.M
+)
+#: The same pair where a value starts: a value is read for pairs as if it were its own text.
+_COLON_PAIR_AT_VALUE = re.compile(
+    r"()([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)"
+)
+#: An XML attribute: ``name="value"`` or ``name='value'``.
+_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*(?:"|$)|'[^']*(?:'|$))""")
+#: An XML opening or closing tag.
+_XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
+
+
+def _masked_xml(text: str) -> str:
+    """`text` with all that a secret-named XML element holds (text, CDATA, child elements)
+    masked. An element of that name inside it counts toward its own end tag. One left open
+    masks the rest of the text. One pass: each tag is read once."""
+    parts: list[str] = []
+    copied = 0
+    tags = _XML_TAG.finditer(text)
+    for tag in tags:
+        if tag[1] or tag[3] or not SECRET_NAME.search(tag[2]):
+            continue
+        parts.append(text[copied : tag.end()])
+        parts.append(MASK)
+        depth = 1
+        for inner in tags:
+            if inner[2] != tag[2] or inner[3]:
+                continue
+            depth += -1 if inner[1] else 1
+            if depth == 0:
+                copied = inner.start()
+                break
+        else:
+            return "".join(parts)
+    parts.append(text[copied:])
+    return "".join(parts)
 
 
 def masked_text(text: str) -> str:
     """A body that is not JSON, with the value of every secret-named pair masked: a quoted
-    ``"name": value`` (JSON that does not parse) and a form ``name=value``."""
+    ``"name": value`` (JSON that does not parse), an unquoted ``name: value`` to the end of
+    its line, a form ``name=value``, and an XML element or attribute. A secret-named XML
+    element left open masks the rest of the text. Another shape is shown as it came."""
 
     def quoted(match: re.Match[str]) -> str:
         if not SECRET_NAME.search(match[1]):
@@ -182,7 +223,36 @@ def masked_text(text: str) -> str:
             return match[0]
         return f"{match[1]}{match[2]}={MASK}"
 
-    return _FORM_PAIR.sub(form, _QUOTED_PAIR.sub(quoted, text))
+    def colon(text: str) -> str:
+        # A loop, not a recursive sub: the value of a pair that is not secret is read again
+        # from its start, so a pair inside that value is found too.
+        out: list[str] = []
+        pos = 0
+        at_value = False
+        while match := (at_value and _COLON_PAIR_AT_VALUE.match(text, pos)) or _COLON_PAIR.search(
+            text, pos
+        ):
+            if SECRET_NAME.search(match[2]):
+                out += [text[pos : match.start(4)], MASK]
+                pos = match.end()
+                at_value = False
+            else:
+                out.append(text[pos : match.end(3)])
+                pos = match.end(3)
+                at_value = True
+        out.append(text[pos:])
+        return "".join(out)
+
+    def attribute(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
+            return match[0]
+        return f'{match[1]}{match[2]}{match[3]}"{MASK}"'
+
+    text = _QUOTED_PAIR.sub(quoted, text)
+    text = _masked_xml(text)
+    text = _XML_ATTRIBUTE.sub(attribute, text)
+    text = colon(text)
+    return _FORM_PAIR.sub(form, text)
 
 
 class DeliveryAnswer(BaseModel):

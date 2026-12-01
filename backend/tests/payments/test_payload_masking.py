@@ -87,3 +87,45 @@ def test_a_body_that_is_not_json_has_its_secret_pairs_masked() -> None:
     assert masked_text("plain text, no pairs") == "plain text, no pairs"
     cut = '{"id": "a", "client_secret": "ab cd ef'
     assert masked_text(cut) == f'{{"id": "a", "client_secret": "{MASK}"'
+
+
+def test_unquoted_and_xml_secret_pairs_are_masked() -> None:
+    """#9285: a text body's unquoted ``name: value`` and XML ``<name>value</name>`` pairs
+    are masked by name too; the other pairs and the tags stay."""
+    yaml = "id: a\nclient_secret: cs_1\naccess_token:   t1\nnote: ok"
+    assert masked_text(yaml) == f"id: a\nclient_secret: {MASK}\naccess_token:   {MASK}\nnote: ok"
+    xml = '<r><id>a</id><api_key type="x">k1</api_key><Password>p1</Password></r>'
+    assert (
+        masked_text(xml)
+        == f'<r><id>a</id><api_key type="x">{MASK}</api_key><Password>{MASK}</Password></r>'
+    )
+
+
+def test_a_secret_value_with_spaces_lines_or_children_is_masked_whole() -> None:
+    """#9285: a value is masked whole: to the end of its line and its indented lines, an
+    element's children and CDATA, an attribute, and an element left open to the end."""
+    assert (
+        masked_text("Authorization: Bearer abc.def\nX-Id: 1") == f"Authorization: {MASK}\nX-Id: 1"
+    )
+    assert masked_text('client_secret: "a b c"\nid: 2') == f"client_secret: {MASK}\nid: 2"
+    assert masked_text("api_key: |\n  line one\n  line two\nid: 3") == f"api_key: {MASK}\nid: 3"
+    nested = "<r><token><part>a</part><![CDATA[b c]]></token><id>4</id></r>"
+    assert masked_text(nested) == f"<r><token>{MASK}</token><id>4</id></r>"
+    same = "<r><token><token>a</token>b</token><id>6</id></r>"
+    assert masked_text(same) == f"<r><token>{MASK}</token><id>6</id></r>"
+    assert masked_text('<r client_secret="s 1" id="5"/>') == f'<r client_secret="{MASK}" id="5"/>'
+    assert masked_text("<r><password>p1 and more") == f"<r><password>{MASK}"
+    # A cut can end a quoted attribute before its closing quote.
+    assert masked_text('<r client_secret="s 1') == f'<r client_secret="{MASK}"'
+
+
+def test_many_pairs_that_are_not_secret_are_read_without_recursion() -> None:
+    """#9285: the pairs inside a value are read in a loop, so a long block of plain pairs
+    still returns, and a secret pair after it is masked."""
+    block = "data:\n" + "".join(f"  k{i}: v\n" for i in range(2000)) + "  api_key: sk_live_x\n"
+    shown = masked_text(block)
+    assert "sk_live_x" not in shown
+    assert shown.count(MASK) == 1
+    line = "a: " * 2000 + "token: abc"
+    assert masked_text(line) == "a: " * 2000 + f"token: {MASK}"
+    assert masked_text("a:b, password: p1 q") == f"a:b, password: {MASK}"

@@ -513,6 +513,23 @@ describe('OrderPage provider payment details (#8685)', () => {
     expect(window.localStorage.getItem('scadbuddy.order.advanced')).toBe('1')
   })
 
+  it('says why a payload too deep to mask is not shown', async () => {
+    await paidByProvider()
+    server.use(
+      http.get('/api/v1/payments/order-payments/:id/payloads', () =>
+        HttpResponse.json([
+          { source: 'capture', id: 'a1', provider: 'fake', at: '2026-11-20T10:00:00Z', status: 201, answer: 'captured', signature: null, event_id: null, headers: [], body: null, body_text: null, unavailable: 'too_deep' },
+        ]),
+      ),
+    )
+    window.localStorage.setItem('scadbuddy.order.advanced', '1')
+    const { user } = render(ORDER_ACCEPTED)
+    await user.click(await screen.findByRole('button', { name: /^Raw payload of/ }))
+    const dialog = await screen.findByRole('dialog', { name: 'Raw payload' })
+    const capture = await within(dialog).findByRole('region', { name: 'Capture answer a1' })
+    expect(capture).toHaveTextContent('Cannot be shown: the body nests too deeply to mask.')
+  })
+
   it("says why when the payloads are a person's to read", async () => {
     await paidByProvider()
     setMockPayloadsRefused(true)
