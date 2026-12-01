@@ -180,8 +180,8 @@ stream can replace that later without a change to the engine.
 
 | Consumer | Calls | Reads from |
 |---|---|---|
-| API: pin, openscad, preview, `openscad-lsp` | `CacheResolve` at pin; `CacheFill{local}` on its own queue | its pod's `local` |
-| Render worker | `CacheFill{local}` on its own queue, run by a Go sidecar `upstreamcache-local` in its pod that shares its emptyDir | its pod's `local` |
+| API: pin, openscad, preview, `openscad-lsp` | `CacheResolve` at pin; `CacheFill{local}`, its steps on its pod's own queue | its pod's `local` |
+| Render worker | `CacheFill{local}`, its steps on its pod's own queue, run by a Go sidecar `upstreamcache-local` in its pod that shares its emptyDir | its pod's `local` |
 | Agent plugin commit pins | `CacheFill{blob}`; the zip of #7907 becomes the `blob` tier's archive format | `blob`, then its own cache dir |
 | Agent plugin archive and npm pins, fonts | `CacheFill{blob}` with the `http` source | `blob` |
 | URL import, `fetch_asset` | unchanged: one-off fetches of a person's URL, already stored as assets | — |
