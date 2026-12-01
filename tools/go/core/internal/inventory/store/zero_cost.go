@@ -12,8 +12,8 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/inventory/wire"
 )
 
-// $0 invoice lines (#9301, spec 2026-12-01-costing-plumbing-design.md "Zero-cost invoice
-// lines"): a gift or a free sample stays $0 on the invoice and on its stock, so the invoice
+// $0 invoice lines (#9301, the owner's rule of 2026-12-01): a gift or a free sample stays $0
+// on the invoice and on its stock, so the invoice
 // adds up to what was paid. The person gives the confirm what one pack of the line's offer
 // is worth, which becomes the line's price point, and for a line of a spool type the type's
 // cost per kg, which costing falls back to for a spool that cost 0.

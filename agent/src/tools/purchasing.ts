@@ -412,14 +412,41 @@ const generic: Tool[] = [
       'filament line makes or fills its spools. An expense or asset line receives nothing. Each line with an offer gets an ' +
       'invoice price point. A confirmed invoice is frozen; confirming it again changes nothing. 409, with nothing written, ' +
       "for no lines, a currency other than the shop's, a total more than 0.05 off its lines plus shipping, or a line that " +
-      'cannot be confirmed (the refusal names its position). Only when the person asks to confirm.',
-    input: z.object({ invoice_id: invoiceId }),
+      'cannot be confirmed (the refusal names its position). A line whose `line_total` is 0 (a gift, a free sample) needs ' +
+      'an entry in `zero_cost`; without one the confirm is 409 `zero_cost_line_needs_value`, whose `positions` are those ' +
+      'lines and `type_cost_positions` the spool-type lines among them. Then ask the person, for each line, what one pack ' +
+      "is worth (`offer_value_minor`, in minor units of the invoice's currency: 12.50 USD is 1250), and for a spool-type " +
+      "line the type's price per kg (`type_cost_per_kg`; offer the type's current cost, else the pack's worth over its " +
+      'label kg), and confirm again with them. Never make the values up. The line and its stock stay 0; the worth becomes ' +
+      "the offer's price point and the price per kg the type's cost. Only when the person asks to confirm.",
+    input: z.object({
+      invoice_id: invoiceId,
+      zero_cost: z
+        .array(
+          z.object({
+            position: z.number().int().min(1).describe("The $0 line's position"),
+            offer_value_minor: z.number().int().min(1).describe("What one pack is worth, in minor units of the invoice's currency"),
+            type_cost_per_kg: decimalOf(8, 4).optional().describe("A spool-type line's type price per kg, in major units"),
+          }),
+        )
+        .optional()
+        .describe('The values the person gave for each line that costs 0'),
+    }),
     risk: 'outward',
     source: SOURCE,
     routes: ['POST /api/v1/inventory/invoices/{invoice_id}/confirm'],
-    summarize: ({ invoice_id }) => `Confirm invoice ${invoice_id}`,
-    handler: async ({ invoice_id }, { backend, callKey }) =>
-      json(await wrote(backend.POST('/api/v1/inventory/invoices/{invoice_id}/confirm', { params: { path: { invoice_id } }, ...keyed(callKey, 'confirm') }), `confirm invoice ${invoice_id}`)),
+    summarize: ({ invoice_id, zero_cost }) => `Confirm invoice ${invoice_id}${zero_cost?.length ? ` with values for ${zero_cost.length} line(s) that cost 0` : ''}`,
+    handler: async ({ invoice_id, zero_cost }, { backend, callKey }) =>
+      json(
+        await wrote(
+          backend.POST('/api/v1/inventory/invoices/{invoice_id}/confirm', {
+            params: { path: { invoice_id } },
+            ...(zero_cost?.length ? { body: { zero_cost } } : {}),
+            ...keyed(callKey, 'confirm'),
+          }),
+          `confirm invoice ${invoice_id}`,
+        ),
+      ),
   }),
 
   defineTool({
