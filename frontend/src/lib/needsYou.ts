@@ -259,7 +259,7 @@ const GRANT_TOPICS = [needsYouTopic('flow_grants'), 'flows']
 
 /**
  * The flow grants waiting for a decision: read at once and on each `needs_you.changed` of the
- * list, which a database trigger publishes for every write that may change it: a run's or a
+ * list, which database triggers publish for the writes that change it: a run's or a
  * trigger's grant, a run's status, a trigger's edit (`useFollowedRead`, #9258). A failed read
  * keeps the last answer.
  */

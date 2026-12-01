@@ -37,8 +37,8 @@ export const unknownSpoolTitle = (tray: UnknownSpoolTray): string => `Unknown sp
 const TOPICS = [needsYouTopic('unknown_trays')]
 
 /**
- * The unknown trays: read at once and on each `needs_you.changed` of the list, which a database
- * trigger publishes for every write that may change it (`useFollowedRead`, #9258). A failed
+ * The unknown trays: read at once and on each `needs_you.changed` of the list, which database
+ * triggers publish for the writes that change it (a 5 min read covers the rest) (`useFollowedRead`, #9258). A failed
  * read keeps the last answer. A 404 (the area is not switched on) is an empty
  * answer, which `listUnknownTrays` gives.
  */

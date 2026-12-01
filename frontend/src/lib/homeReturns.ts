@@ -17,8 +17,8 @@ export const homeReturnTitle = (spool: Pick<Spool, 'number'>) => `${spoolCode(sp
 const TOPICS = [needsYouTopic('home_returns')]
 
 /**
- * The waiting spools: read at once and on each `needs_you.changed` of the list, which a
- * database trigger publishes for every write that may change it (`useFollowedRead`, #9258). A
+ * The waiting spools: read at once and on each `needs_you.changed` of the list, which
+ * database triggers publish for the writes that change it (a 5 min read covers the rest) (`useFollowedRead`, #9258). A
  * failed read keeps the last answer; null until one answered.
  */
 export function useHomeReturns(): { spools: Spool[] | null; refresh: () => void } {
