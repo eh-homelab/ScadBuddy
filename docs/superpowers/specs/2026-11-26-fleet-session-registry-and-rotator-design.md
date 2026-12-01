@@ -266,7 +266,8 @@ to a working one. a lease should be optional"):
   no `lease_epoch`.
 - Asked again, the route answers what the dir holds, with the row's current login. That is how a
   machine fetches a login again after an `authentication_failed`: another machine's refresh may
-  have rotated the refresh token.
+  have rotated the refresh token. fleetd asks with `holding_only: true`, which takes nothing new:
+  a dir that holds nothing is 409 `holds-nothing` (#8751).
 - A shared use's write-back is `PUT /leases/{credential} {machine_id, config_dir,
   previous_sha256, login}` (security review, 2026-11-28). It needs a live use, and no live lease
   of the row (else 409 `leased-elsewhere`). `previous_sha256` is the SHA-256 of the refresh token
@@ -282,6 +283,11 @@ to a working one. a lease should be optional"):
   never reveals. No match is 409 `not-held`, and fleetd leaves the dir alone. Asked again, a
   held row that is disabled or cooling down is answered with no login and its `recovers_at`,
   so an adopted cooling row is not revealed until it is usable (#8611).
+- Such an answer is marked `withheld: true` (#8751), an adoption of a cooling row too. A withheld
+  answer takes nothing new: it names a holding the dir already had, or the one an adoption took.
+  fleetd releases a withheld holding it asked for as a new login (one from an answer it never
+  got) and asks again a minute later; a withheld adoption it keeps, and treats as a rate limit
+  until `recovers_at`.
 - A machine may lease a row in one config dir and share it in another (#8611): a lease is
   optional, so a machine with more dirs than free logins gets a shared use for each extra dir.
 - `POST /events` takes an event for a login the machine leases or uses, with an optional
@@ -474,7 +480,7 @@ to a working one. a lease should be optional"):
     `recovers_at`, fleetd asks again after 10 minutes. It stops wanting a rotation once the
     limit's reset has passed.
   - **Only a rate limit rotates.** A permanent failure is sent as an event and does not
-    rotate.
+    rotate. A withheld adoption (#8751) counts as a rate limit until its `recovers_at`.
   - `--no-rotate` turns the rotation off: no lease and no write of `.credentials.json` or
     `.claude.json`; events, and the upkeep of a lease an earlier run holds, go on.
 

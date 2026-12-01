@@ -248,6 +248,10 @@ func (c *captureCore) Lease(context.Context, string, *rotator.Held) (rotator.Lea
 	return rotator.LeaseAnswer{}, c.otherRoute("Lease")
 }
 
+func (c *captureCore) Holding(context.Context, string) (rotator.LeaseAnswer, error) {
+	return rotator.LeaseAnswer{}, c.otherRoute("Holding")
+}
+
 func (c *captureCore) WriteBack(context.Context, rotator.Held, json.RawMessage, string) (int, error) {
 	return 0, c.otherRoute("WriteBack")
 }

@@ -372,7 +372,7 @@ login rotator's secret path. It needs the KEK, and the machine routes read area 
 must own (`fleet.OwnMachine`: 404 `unknown-machine`, 403 `machine-of-another-proof`), so a
 machine leases, writes back, records and rotates only for its own machines:
 
-- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?}`: the login
+- `POST /leases` `{machine_id, config_dir, replacing?: {credential_id, lease_epoch?}, holds_sha256?, holding_only?}`: the login
   a config dir uses. A lease is optional (owner, 2026-11-28: "login is shared across machines. we
   try to lease, but we fall back to a working one. a lease should be optional"). A config dir
   holds one lease or one shared use: asked again, the route answers it with the row's current
@@ -385,35 +385,44 @@ machine leases, writes back, records and rotates only for its own machines:
   1. A free one (no live lease, and no live shared use) is leased to the dir (`FOR UPDATE SKIP
      LOCKED`). It sets `leased_to`, `leased_at`, `lease_dir`, `lease_expires_at` (now + 24 hours)
      and `lease_epoch + 1`, and answers `{mode: "lease", lease: {credential, lease_epoch, login},
-     shared: null, recovers_at: null}`.
+     shared: null, recovers_at: null, withheld: false}`.
   2. Else the dir shares a usable one, with no lease (`FOR SHARE`): one no machine leases first
      (a shared use cannot write back to a leased row), then by priority, then the one fewest
      other dirs hold. It may be one its own machine leases in another dir: a lease is optional,
      so a machine with more config dirs than free logins still gets a login for each. That is a
      `fleet_login_uses` row (machine, dir, credential, since, last_seen), and the answer `{mode:
-     "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null}`. `epoch` is the
-     row's, which events name.
-  3. Else `{mode: null, lease: null, shared: null, recovers_at}`, the soonest time one is usable
-     again (null when none recovers on its own).
+     "shared", lease: null, shared: {credential, epoch, login}, recovers_at: null, withheld: false}`.
+     `epoch` is the row's, which events name.
+  3. Else `{mode: null, lease: null, shared: null, recovers_at, withheld: false}`, the soonest
+     time one is usable again (null when none recovers on its own). It takes nothing.
 
   So a machine may lease a row in one dir and share it in another (#8611). `POST /events`
   names the dir to tell them apart.
 
   `login` is the `claudeAiOauth` object, the only secret these routes answer. A row that does not
   open is 409 `credential-sealed`. An advisory lock per (machine, dir) gives one dir one answer at
-  a time. A machine fetches the stored login again by asking again with no `replacing`: fleetd
-  does that after an `authentication_failed`, since another machine's refresh may have rotated
-  the refresh token. A held row that is disabled or cooling down (itself or its account) is
-  answered with no login (`login: null`) and its `recovers_at` (null when disabled), as the pick
-  would reveal no such row: an adoption can take a cooling row, and asking again after it
-  reveals nothing until the row is usable (#8611).
+  a time. A machine fetches the stored login again by asking again with `holding_only: true`:
+  fleetd does that after an `authentication_failed`, since another machine's refresh may have
+  rotated the refresh token. `holding_only` answers only what the dir holds and takes nothing
+  new: a dir that holds nothing is 409 `holds-nothing` (#8751). It takes no `replacing` and no
+  `holds_sha256`; a body without it, or with `false`, may take a new login as above.
+
+  A held row that is disabled or cooling down (itself or its account) is answered withheld:
+  `withheld: true`, no login (`login: null`), and its `recovers_at` (null when disabled), as the
+  pick would reveal no such row: an adoption can take a cooling row, and asking again after it
+  reveals nothing until the row is usable (#8611). A withheld answer takes nothing new (#8751):
+  it names a holding the dir already had (on a request for a new login, one from an earlier
+  answer the caller never got, which fleetd then releases), or the one an adoption took.
 
   With `holds_sha256` (an adoption: the dir already holds a login, which fleetd keeps), the
   caller sends the SHA-256, in hex, of the refresh token the dir holds, never the token. Core
   opens each fleet login that is not disabled and takes the one whose stored refresh token has
   that hash, cooling down or not: a lease when it is free, else a shared use. The answer has no
-  login (`login: null`): an adoption never reveals. A hash no stored login has is 409
-  `not-held`. The audit is `fleet.adopt`. It takes no `replacing`.
+  login (`login: null`): an adoption never reveals. An adoption of a row that is cooling down
+  (or a held one that is disabled) is marked `withheld: true` with its `recovers_at` (#8751); it
+  still takes the row, since the dir uses that login already and its refreshes must be written
+  back. A hash no stored login has is 409 `not-held`. The audit is `fleet.adopt`. It takes no
+  `replacing`.
 - `PUT /leases/{credential}` `{machine_id, lease_epoch | config_dir, previous_sha256?, login}`: the write-back. It
   seals the login over the row (the AAD of every credential row). It never sets or changes the
   row's account: a row with an `account_uuid` takes only a login that names the same one, and a

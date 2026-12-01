@@ -36,7 +36,8 @@ type Lease struct {
 	Login json.RawMessage
 	// Withheld: core holds the row for the dir, but the row (or its account) is disabled or
 	// cooling down, so the answer has no login. LeaseAnswer.RecoversAt says when it is usable
-	// again (nil when disabled).
+	// again (nil when disabled). A withheld answer takes nothing new: it names a holding the dir
+	// already had, or the one an adoption took (#8751).
 	Withheld bool
 }
 
@@ -85,6 +86,9 @@ type Core interface {
 	// core answers what the dir holds with the row's current login, or with none (Withheld)
 	// while that row is disabled or cooling down.
 	Lease(ctx context.Context, configDir string, replacing *Held) (LeaseAnswer, error)
+	// Holding asks only for what the config dir holds, with the row's current login, and takes
+	// nothing new: a dir that holds nothing is 409 holds-nothing (#8751).
+	Holding(ctx context.Context, configDir string) (LeaseAnswer, error)
 	// Adopt takes the row whose stored refresh token has the SHA-256 holds, for a dir that
 	// already holds that login (409 not-held otherwise). Its answer has no login.
 	Adopt(ctx context.Context, configDir, holds string) (LeaseAnswer, error)
@@ -163,6 +167,22 @@ func (c *HTTPCore) Lease(ctx context.Context, configDir string, replacing *Held)
 	return c.lease(ctx, configDir, body, false)
 }
 
+// Holding asks for the config dir's lease or shared use with holding_only. A core that takes no
+// holding_only yet (before #8751) refuses it with a 422 that names the field; the ask is then
+// sent again as a plain Lease, which may take a new login when the dir holds none.
+func (c *HTTPCore) Holding(ctx context.Context, configDir string) (LeaseAnswer, error) {
+	body := struct {
+		MachineID   string `json:"machine_id"`
+		ConfigDir   string `json:"config_dir"`
+		HoldingOnly bool   `json:"holding_only"`
+	}{c.MachineID, configDir, true}
+	ans, err := c.lease(ctx, configDir, body, false)
+	if refusesField(err, "holding_only") {
+		return c.Lease(ctx, configDir, nil)
+	}
+	return ans, err
+}
+
 // Adopt proves the dir holds a pool login (the SHA-256 of its refresh token, never the token)
 // and takes its row. Core answers no login.
 func (c *HTTPCore) Adopt(ctx context.Context, configDir, holds string) (LeaseAnswer, error) {
@@ -185,6 +205,7 @@ func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopti
 		Lease      *part   `json:"lease"`
 		Shared     *part   `json:"shared"`
 		RecoversAt *string `json:"recovers_at"`
+		Withheld   bool    `json:"withheld"`
 	}
 	if err := c.Client.Call(ctx, http.MethodPost, "/leases", body, &out); err != nil {
 		return LeaseAnswer{}, err
@@ -212,7 +233,10 @@ func (c *HTTPCore) lease(ctx context.Context, configDir string, body any, adopti
 		}
 		ans.Lease = &Lease{Held: h, Epoch: p.Credential.Epoch,
 			AccountUUID: p.Credential.AccountUUID, OrganizationUUID: p.Credential.OrganizationUUID,
-			Email: p.Credential.Email, Login: p.Login, Withheld: len(p.Login) == 0 && !adopting}
+			Email: p.Credential.Email, Login: p.Login,
+			// A core before #8751 sends no withheld: a lease with no login is one, and an adoption
+			// is never marked.
+			Withheld: out.Withheld || (len(p.Login) == 0 && !adopting)}
 	}
 	return ans, nil
 }

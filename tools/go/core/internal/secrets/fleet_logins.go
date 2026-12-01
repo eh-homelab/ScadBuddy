@@ -207,8 +207,14 @@ func (h holding) names(id string, epoch *int64) bool {
 // shared, a fleet_login_uses row). With none it answers recovers_at, the soonest one is usable
 // again, or null when none recovers on its own. With holds_sha256 (an adoption: the dir already
 // holds a login, and this is the SHA-256 of its refresh token), see adopt: it never reveals.
+//
+// A held row that is disabled or cooling down is answered withheld (#8751): withheld true, no
+// login, and its recovers_at. A withheld answer takes nothing new: it names a holding the dir
+// already had, or, for an adoption, the one it took (the dir uses that login already). With
+// holding_only the route answers only what the dir holds and takes nothing new: a dir that
+// holds nothing is 409 holds-nothing.
 func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
-	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "holds_sha256")
+	b, err := crud.ReadBody(r, "machine_id", "config_dir", "replacing", "holds_sha256", "holding_only")
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +229,10 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 	if holds != nil && replacing != nil {
 		b.Fail([]string{"holds_sha256"}, "an adoption (holds_sha256) replaces nothing")
 	}
+	holdingOnly := b.Bool("holding_only", false)
+	if holdingOnly && (holds != nil || replacing != nil) {
+		b.Fail([]string{"holding_only"}, "holding_only takes nothing: it adopts or replaces nothing")
+	}
 	if err := b.Err(); err != nil {
 		return nil, err
 	}
@@ -232,6 +242,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		Lease      *leased    `json:"lease"`
 		Shared     *sharedUse `json:"shared"`
 		RecoversAt *string    `json:"recovers_at"`
+		Withheld   bool       `json:"withheld"`
 	}{}
 	var sealErr error
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -272,6 +283,13 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			if err != nil {
 				return err
 			}
+			unusable, at, err := withheld(ctx, tx, got.ID)
+			if err != nil {
+				return err
+			}
+			if unusable {
+				out.Withheld, out.RecoversAt = true, iso(at)
+			}
 			out.Mode = &mode
 			if mode == "lease" {
 				out.Lease = &leased{Credential: now.stored(), LeaseEpoch: now.LeaseEpoch}
@@ -296,14 +314,8 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 			}
 			// A held row that is disabled or cooling down is answered with no login, since the
 			// pick reveals no such row: an adoption may have taken it while it cooled (#8611).
-			var (
-				unusable bool
-				at       *time.Time
-			)
-			if err := tx.QueryRow(ctx, `SELECT NOT (status <> 'disabled'
-					AND NOT (status = 'cooling_down' AND cooldown_until > now()) AND NOT `+accountCooling+`),
-					CASE WHEN status <> 'disabled' THEN `+recoversAt+` END
-				FROM ai_credentials c WHERE id = $1`, got.ID).Scan(&unusable, &at); err != nil {
+			unusable, at, err := withheld(ctx, tx, got.ID)
+			if err != nil {
 				return err
 			}
 			if unusable {
@@ -311,7 +323,7 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				if err != nil {
 					return err
 				}
-				out.Mode, out.RecoversAt = &mode, iso(at)
+				out.Mode, out.RecoversAt, out.Withheld = &mode, iso(at), true
 				if mode == "lease" {
 					out.Lease = &leased{Credential: now.stored(), LeaseEpoch: now.LeaseEpoch}
 				} else {
@@ -319,6 +331,9 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 				}
 				return nil
 			}
+		} else if holdingOnly {
+			return httpx.WithReason(http.StatusConflict,
+				"the config dir holds no lease or shared use, and holding_only takes none", "holds-nothing")
 		} else {
 			if got, err = pick(ctx, tx, `SELECT `+columns+`, secret_sealed, dek_sealed FROM ai_credentials c
 				WHERE `+usable+` AND `+leaseFree+` AND NOT `+usedNow+` AND c.id <> ALL($3::text[])
@@ -405,6 +420,20 @@ func (s *Store) lease(r *http.Request, _ crud.Params) (any, error) {
 		return nil, httpx.WithReason(http.StatusConflict, sealErr.Error(), credentialSealed)
 	}
 	return out, nil
+}
+
+// withheld is whether the row is answered with no login (disabled, cooling down, or a login of its
+// account cooling down), and its recovers_at (nil when disabled or none).
+func withheld(ctx context.Context, tx pgx.Tx, id string) (bool, *time.Time, error) {
+	var (
+		unusable bool
+		at       *time.Time
+	)
+	err := tx.QueryRow(ctx, `SELECT NOT (status <> 'disabled'
+			AND NOT (status = 'cooling_down' AND cooldown_until > now()) AND NOT `+accountCooling+`),
+			CASE WHEN status <> 'disabled' THEN `+recoversAt+` END
+		FROM ai_credentials c WHERE id = $1`, id).Scan(&unusable, &at)
+	return unusable, at, err
 }
 
 // holdings are what a machine's config dir holds now, oldest first: its live leases and its live

@@ -394,6 +394,7 @@ func (r *Rotator) resumeShared(ctx context.Context, d *dir) {
 		r.ok()
 		r.take(d, ans.Lease, proof)
 		d.stamp = claudecreds.LoginStamp{}
+		r.withheldAdoption(d, ans)
 	case err == nil || gone(err) || reasonOf(err) == "not-held":
 		r.leaseLost(d)
 	default:
@@ -574,15 +575,18 @@ const (
 // whether that finished: the dir holds the pool's login of its own row now. When core answers
 // another row, core no longer holds the dir's use: fleetd releases that answer and treats the
 // use as lost (a move to another row goes only through the rotation path). When core answers
-// the dir's row with no login (the row is disabled or cooling down), nothing is installed.
+// the dir's row with no login (the row is disabled or cooling down), nothing is installed. It
+// asks with holding_only (Core.Holding), so core takes nothing new: a dir core holds nothing for
+// is 409 holds-nothing, and the use is lost.
 func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.RawMessage) refetched {
 	if d.st.Lease == nil || r.o.NoRotate {
 		return refetchFailed
 	}
 	// Asked again, core answers what the dir holds with the row's current login.
-	ans, err := r.o.Core.Lease(ctx, d.path, nil)
+	ans, err := r.o.Core.Holding(ctx, d.path)
 	switch {
-	case gone(err):
+	case gone(err) || reasonOf(err) == "holds-nothing":
+		r.ok()
 		r.leaseLost(d)
 		return refetchFailed
 	case err != nil:
@@ -595,9 +599,9 @@ func (r *Rotator) refetch(ctx context.Context, d *dir, why string, held json.Raw
 	}
 	r.ok()
 	if ans.Lease.CredentialID != d.st.Lease.CredentialID {
-		// Core holds nothing for the dir any more, so this plain POST /leases may just have made
-		// a new lease or use of another row. It is released at once: only a rotation moves a dir
-		// to another row.
+		// Only a core before #8751 answers another row here (it takes no holding_only): it held
+		// nothing for the dir, so the plain POST /leases made a new lease or use of another row.
+		// It is released at once: only a rotation moves a dir to another row.
 		slog.Warn("fleetd: asked again for the dir's login, core answered another row; fleetd installs nothing and treats the dir's use as ended",
 			"config_dir", d.path, "credential", d.st.Lease.CredentialID, "answered", ans.Lease.CredentialID)
 		r.release(ctx, d, ans.Lease.Held)
@@ -967,9 +971,12 @@ func (r *Rotator) maybeInstall(ctx context.Context, d *dir) {
 		return
 	}
 	r.ok()
-	if ans.Lease == nil || ans.Lease.Withheld {
-		// None usable, or the dir's holding is disabled or cooling down: nothing usable now.
+	if ans.Lease == nil {
 		r.wait(d, ans)
+		return
+	}
+	if ans.Lease.Withheld {
+		r.releaseWithheld(ctx, d, ans.Lease)
 		return
 	}
 	n := ans.Lease
@@ -1082,6 +1089,33 @@ func (r *Rotator) adopt(ctx context.Context, d *dir) {
 	delete(d.logged, "not-held")
 	slog.Info("fleetd: adopted the config dir's login; the file is kept", "config_dir", d.path,
 		"credential", ans.Lease.CredentialID, "shared", ans.Lease.Shared)
+	r.withheldAdoption(d, ans)
+}
+
+// withheldAdoption treats an adoption core answered withheld (the dir's login is cooling down,
+// or disabled) as a rate limit until its recovers_at: fleetd keeps the holding, so the dir's
+// refreshes are still written back and it can be released, and rotates the dir to a usable
+// login at the next attempt (#8751). Once recovers_at passes, the dir keeps its own login.
+func (r *Rotator) withheldAdoption(d *dir, ans LeaseAnswer) {
+	if ans.Lease == nil || !ans.Lease.Withheld {
+		return
+	}
+	d.wantRotate, d.coolUntil = true, time.Time{}
+	if ans.RecoversAt != nil {
+		d.coolUntil = *ans.RecoversAt
+	}
+	slog.Info("fleetd: the adopted login is disabled or cooling down; fleetd rotates the dir to a usable one",
+		"config_dir", d.path, "credential", ans.Lease.CredentialID)
+}
+
+// releaseWithheld ends a holding core answered withheld to a request for a new login (a dir with
+// no login, or a rotation's successor). A withheld answer takes nothing new, so the holding is
+// one the dir already had from an answer that never arrived, which fleetd never recorded. It is
+// released so that core picks a usable row at the next attempt (#8751).
+func (r *Rotator) releaseWithheld(ctx context.Context, d *dir, l *Lease) {
+	slog.Info("fleetd: core answered a holding of the dir that is disabled or cooling down; fleetd releases it and asks again",
+		"config_dir", d.path, "credential", l.CredentialID, "shared", l.Shared)
+	r.release(ctx, d, l.Held)
 }
 
 // rotate is spec §6.6 steps 1 to 7: lease the next login (replacing the current one), then
@@ -1101,9 +1135,12 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 		return
 	}
 	r.ok()
-	if ans.Lease == nil || ans.Lease.Withheld {
-		// None usable, or the dir's holding is disabled or cooling down: nothing usable now.
+	if ans.Lease == nil {
 		r.wait(d, ans)
+		return
+	}
+	if ans.Lease.Withheld {
+		r.releaseWithheld(ctx, d, ans.Lease)
 		return
 	}
 	n := ans.Lease
