@@ -287,8 +287,8 @@ func run(ctx context.Context, lookupEnv func(string) (string, bool), tel *teleme
 	go history.Run(ctx, pool, history.Options{})
 	if libraryStarter != nil {
 		// The price book subscriber (#9301): it runs the import through the library run's
-		// workflow, so it needs Temporal and that worker. Every replica runs it, and one at a
-		// time applies.
+		// workflow, so it needs Temporal and that worker. Every replica that runs the
+		// library run's worker runs it, and one at a time applies.
 		go pricebook.Run(ctx, pool, libraryStarter, pricebook.Options{AutoUpdate: priceBookAutoUpdate})
 	}
 	health := func(ctx context.Context) error {

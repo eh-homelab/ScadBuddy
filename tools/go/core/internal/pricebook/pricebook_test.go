@@ -162,7 +162,7 @@ func TestABatchOfManyEventsRunsOneImport(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		publish(t, pool, "spool.changed", `{"spool_id": null, "retention_seconds": 0}`)
 		publish(t, pool, "spool_type.changed", `{"type_id": null, "retention_seconds": 0}`)
-		last = publish(t, pool, "settings.changed", `{"section": "orders"}`)
+		last = publish(t, pool, "settings.changed", `{"section": "connection"}`)
 	}
 	f := &fake{}
 	mustApply(t, pool, f, Options{})
@@ -183,6 +183,40 @@ func TestOtherKindsOnlyMoveTheCursor(t *testing.T) {
 	wantIDs(t, f.ids())
 	if got := cursor(t, pool); got != last {
 		t.Errorf("cursor %d, want %d", got, last)
+	}
+}
+
+func TestAnUnrelatedSettingsSectionOnlyMovesTheCursor(t *testing.T) {
+	pool := start(t)
+	publish(t, pool, "settings.changed", `{"section": "print_options"}`)
+	last := publish(t, pool, "settings.changed", `{"section": "model_choices"}`)
+	f := &fake{}
+	if mustApply(t, pool, f, Options{}) {
+		t.Error("ran an import for a section that holds no price setting")
+	}
+	wantIDs(t, f.ids())
+	if got := cursor(t, pool); got != last {
+		t.Errorf("cursor %d, want %d", got, last)
+	}
+}
+
+func TestASettingsEventWithNoSectionRunsAnImport(t *testing.T) {
+	pool := start(t)
+	last := publish(t, pool, "settings.changed", `{}`)
+	f := &fake{}
+	if !mustApply(t, pool, f, Options{}) {
+		t.Error("a settings.changed with no section ran no import")
+	}
+	wantIDs(t, f.ids(), id(last))
+}
+
+func TestBackoffDoublesToItsCap(t *testing.T) {
+	poll := 2 * time.Second
+	for failures, want := range map[int]time.Duration{0: poll, 1: poll, 2: 4 * time.Second, 3: 8 * time.Second,
+		8: 256 * time.Second, 9: MaxBackoff, 100: MaxBackoff} {
+		if got := backoff(poll, failures); got != want {
+			t.Errorf("backoff(%v, %d) = %v, want %v", poll, failures, got, want)
+		}
 	}
 }
 
@@ -216,7 +250,7 @@ func TestTheEnvironmentTurnsItOffWhenThereIsNoRow(t *testing.T) {
 	if _, err := pool.Exec(ctx, `INSERT INTO settings (name, value) VALUES ('price_book_auto_update', 'true')`); err != nil {
 		t.Fatal(err)
 	}
-	last := publish(t, pool, "settings.changed", `{"section": "orders"}`)
+	last := publish(t, pool, "settings.changed", `{"section": "connection"}`)
 	if !mustApply(t, pool, f, Options{AutoUpdate: &off}) {
 		t.Error("a true row did not beat the environment's false")
 	}

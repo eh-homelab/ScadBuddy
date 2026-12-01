@@ -1,7 +1,8 @@
 // Package pricebook is the price_book subscriber (#9301, costing design §4). It reads the
 // event log from its durable cursor (event_subscribers, name price_book), as
-// internal/history does. When a batch holds a spool.changed, spool_type.changed or
-// settings.changed event, and the setting price_book_auto_update is on, it runs the Python
+// internal/history does. When a batch holds a spool.changed or spool_type.changed event, or
+// a settings.changed event of a section in priceSections (or one that names no section),
+// and the setting price_book_auto_update is on, it runs the Python
 // activity price_book_import once through libraryrun, and moves the cursor past the batch
 // only after the import succeeded. The cursor's row lock lets one replica apply at a time,
 // so imports follow one another. A failed import moves no cursor: the next poll runs the
@@ -40,8 +41,18 @@ const Activity = "price_book_import"
 // SettingAutoUpdate names the setting that turns the import on and off.
 const SettingAutoUpdate = "price_book_auto_update"
 
-// The kinds that start an import. Every other kind only moves the cursor.
-var importKinds = []string{"spool.changed", "spool_type.changed", "settings.changed"}
+// The kinds that start an import. A settings.changed starts one only when its section is in
+// priceSections, or it names none. Every other event only moves the cursor.
+var importKinds = []string{"spool.changed", "spool_type.changed"}
+
+// priceSections are the settings.changed sections (core/events.py SettingsSection) whose
+// writes can hold price_book_spool_cost, price_book_auto_update,
+// filament_default_cost_per_kg or orders_currency: SettingsStore.save publishes them all
+// as connection.
+var priceSections = []string{"connection"}
+
+// MaxBackoff is the longest Run waits after failures in a row.
+const MaxBackoff = 5 * time.Minute
 
 // Options say which cursor to move and how. The zero value takes the defaults.
 type Options struct {
@@ -146,9 +157,11 @@ func apply(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Op
 	}
 	var last int64
 	var starts bool
-	err = tx.QueryRow(ctx, `WITH batch AS (SELECT seq, kind FROM events WHERE seq > $1 ORDER BY seq LIMIT $2)
-		SELECT count(*), coalesce(max(seq), 0), coalesce(bool_or(kind = ANY($3)), false) FROM batch`,
-		cursor, o.Batch, importKinds).Scan(&read, &last, &starts)
+	err = tx.QueryRow(ctx, `WITH batch AS (SELECT seq, kind, payload FROM events WHERE seq > $1 ORDER BY seq LIMIT $2)
+		SELECT count(*), coalesce(max(seq), 0), coalesce(bool_or(kind = ANY($3)
+			OR kind = 'settings.changed' AND (payload->>'section' IS NULL OR payload->>'section' = ANY($4))), false)
+		FROM batch`,
+		cursor, o.Batch, importKinds, priceSections).Scan(&read, &last, &starts)
 	if err != nil {
 		return 0, false, err
 	}
@@ -253,11 +266,22 @@ func (n *noSubscriber) Error() string {
 	return fmt.Sprintf("pricebook: event_subscribers has no subscriber %q", n.name)
 }
 
+// backoff is how long Run waits after the given number of failed Applies in a row: Poll,
+// doubling with each failure after the first, at most MaxBackoff.
+func backoff(poll time.Duration, failures int) time.Duration {
+	wait := poll
+	for i := 1; i < failures && wait < MaxBackoff; i++ {
+		wait *= 2
+	}
+	return min(wait, MaxBackoff)
+}
+
 // Run applies until ctx ends: at once while a batch comes back full, else after Poll. Before
 // the API's migrations have made the cursor, it logs that once, at warn, until an Apply ends
 // any other way. A failed import is logged once per batch (its last seq), at error, until an
-// Apply ends any other way; Apply runs the batch again after Poll. Any other error is logged
-// each time. Every replica that has the library run's starter runs it (main.go starts it only
+// Apply ends any other way. Any other error is logged each time. After a failed import or
+// another error, Run waits backoff(Poll, the failures in a row) before the next Apply; a
+// success, or migrations not run yet, starts the count again. Every replica that has the library run's starter runs it (main.go starts it only
 // there); the cursor's row lock lets one apply at a time.
 func Run(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Options) {
 	o = o.withDefaults()
@@ -265,6 +289,7 @@ func Run(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Opti
 	// failed is the seq of the batch whose failed import was logged, while failedSet holds.
 	var failed int64
 	failedSet := false
+	failures := 0
 	for {
 		read, _, err := apply(ctx, pool, run, o)
 		if !unmigrated(err) {
@@ -292,13 +317,20 @@ func Run(ctx context.Context, pool *pgxpool.Pool, run libraryrun.Starter, o Opti
 			slog.ErrorContext(ctx, "the price book subscriber could not apply events",
 				"subscriber", o.Name, "error", err.Error())
 		}
+		wait := o.Poll
+		if err != nil && !unmigrated(err) && ctx.Err() == nil {
+			failures++
+			wait = backoff(o.Poll, failures)
+		} else {
+			failures = 0
+		}
 		if err == nil && read >= o.Batch {
 			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(o.Poll):
+		case <-time.After(wait):
 		}
 	}
 }
