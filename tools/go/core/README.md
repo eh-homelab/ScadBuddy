@@ -599,6 +599,25 @@ answers 204 and writes the audit `fleet.forget-machine`. What goes with the row:
 - `fleet_session_owners`, `fleet_agents` and `fleet_continue_limits` stay: they are a session's
   or a target's, not the machine's.
 
+A person asks a fleet machine's fleetd to check its config dirs' logins again, with no restart,
+with `POST /api/v1/fleet/machines/{machine_id}/rescan` (class `person`,
+`internal/fleet/rescan.go`, #9297; migration `20261201T0658Z_fleet_machine_rescans.sql`). It is
+guarded as the forget is: a person signed in themselves, and the person whose token registered
+the machine, or every person while the setting `fleet_rescan_any_machine` (Settings →
+Administration; off by default) is on. Anyone else is 403 `rescan-not-allowed`, an unknown id
+404 `unknown-machine`. A request moves the row's `rescan_seq` on and writes the audit
+`fleet.rescan-machine`; a request while one is pending (`rescan_seq` > `rescan_done_seq`) joins
+it and writes nothing. It answers the machine's rescan: `{machine_id, hostname, seq, done_seq,
+requested_at, ran_at, pending}`. `GET /api/v1/fleet/rescans` (class `person`) answers
+`{rescans}`, that object for each machine that was ever asked, which the Fleet page reads.
+
+The machine's own fleet token or proof reads its request with `GET
+…/fleet-rotator/machines/{machine_id}/rescan` (the same object; a read with no row lock, as
+fleetd sends it every `--interval`) and records that it ran it with `POST
+…/fleet-rotator/machines/{machine_id}/rescan {seq}`, which sets `rescan_done_seq` and
+`rescan_ran_at`. A `seq` already recorded changes nothing; a `seq` past `rescan_seq` is 409
+`unknown-rescan`. Another machine's token is 403, as on the other rotator routes.
+
 A session `PUT` (#8612) also takes `live` (default true) and `continued_in_session_id`. A row
 with `live: false` is a session whose process has ended, which fleetd found only by its
 transcript: it may leave out `pid`, `proc_start` and `cwd`, and each field it leaves out keeps

@@ -261,6 +261,8 @@ class SettingsView(BaseModel):
     fleet_capture_logins: bool = False
     #: #8450: whether every person may forget any fleet machine; off by default.
     fleet_forget_any_machine: bool = False
+    #: #9297: whether every person may ask any fleet machine for a rescan; off by default.
+    fleet_rescan_any_machine: bool = False
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -577,6 +579,7 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_session_files_upload=stored.fleet_session_files_upload,
         fleet_capture_logins=stored.fleet_capture_logins,
         fleet_forget_any_machine=stored.fleet_forget_any_machine,
+        fleet_rescan_any_machine=stored.fleet_rescan_any_machine,
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,

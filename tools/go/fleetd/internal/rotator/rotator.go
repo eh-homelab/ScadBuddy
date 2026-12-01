@@ -159,6 +159,8 @@ type Rotator struct {
 	captureOn atomic.Bool
 	// profiles are the profile endpoint's answers, by the SHA-256 of the access token.
 	profiles map[string]profileMemo
+	// rescans are the rescans asked of Run (Rescan); Run closes each channel once it ran.
+	rescans chan chan struct{}
 }
 
 // SetCaptureLogins turns the login capture on or off. It is safe to call from any goroutine,
@@ -175,7 +177,7 @@ func New(o Options) (*Rotator, error) {
 	if err := os.MkdirAll(o.StateDir, 0o700); err != nil {
 		return nil, err
 	}
-	r := &Rotator{o: o, profiles: map[string]profileMemo{}}
+	r := &Rotator{o: o, profiles: map[string]profileMemo{}, rescans: make(chan chan struct{})}
 	r.captureOn.Store(o.CaptureLogins)
 	for _, p := range o.ConfigDirs {
 		d := &dir{path: p, statePath: statePath(o.StateDir, p), pendingPath: pendingPath(o.StateDir, p),
@@ -199,7 +201,8 @@ func New(o Options) (*Rotator, error) {
 	return r, nil
 }
 
-// Run steps at once, on each new set of rows and every interval, until ctx ends.
+// Run steps at once, on each new set of rows, every interval and after each rescan (Rescan),
+// until ctx ends.
 func (r *Rotator) Run(ctx context.Context, rows <-chan []discover.Row, interval time.Duration) {
 	defer r.Close()
 	tick := time.NewTicker(interval)
@@ -212,6 +215,11 @@ func (r *Rotator) Run(ctx context.Context, rows <-chan []discover.Row, interval 
 			return
 		case last = <-rows:
 		case <-tick.C:
+		case done := <-r.rescans:
+			r.forget()
+			r.Step(ctx, last)
+			close(done)
+			continue
 		}
 		r.Step(ctx, last)
 	}

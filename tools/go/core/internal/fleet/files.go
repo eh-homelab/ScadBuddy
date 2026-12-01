@@ -155,7 +155,7 @@ func (f *Files) refuseWhileOff(ctx context.Context) error {
 	return nil
 }
 
-// settings answers fleetd what it reads at start: {session_files_upload, capture_logins}, and
+// settings answers fleetd what it reads at start, and again at each rescan (#9297, rescan.go): {session_files_upload, capture_logins}, and
 // nothing else.
 func (f *Files) settings(r *http.Request, _ crud.Params) (any, error) {
 	if _, err := ownerOf(r); err != nil {

@@ -104,6 +104,9 @@ type fakeCore struct {
 	// noHoldingOnly: POST /leases takes no holding_only, as a core before #8751's, and answers a
 	// body with one as core's crud.ReadBody does (422, "Extra inputs are not permitted").
 	noHoldingOnly bool
+	// rescanSeq, rescanDone are the machine's rescan as core keeps it (#9297): the last seq a
+	// person asked for, and the last one fleetd said it ran.
+	rescanSeq, rescanDone int64
 }
 
 func newFake(t *testing.T) *fakeCore {
@@ -262,6 +265,13 @@ func (f *fakeCore) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(b, &raw)
 		f.stored["captured"] = string(raw["login"])
 		_, _ = w.Write([]byte(`{"credential":{"id":"captured","epoch":0},"outcome":"created"}`))
+	case key == "GET /machines/"+machineID+"/rescan":
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t}`, f.rescanSeq, f.rescanDone, f.rescanSeq > f.rescanDone)
+	case key == "POST /machines/"+machineID+"/rescan":
+		if seq := int64(body["seq"].(float64)); seq > f.rescanDone && seq <= f.rescanSeq {
+			f.rescanDone = seq
+		}
+		_, _ = fmt.Fprintf(w, `{"seq":%d,"done_seq":%d,"pending":%t}`, f.rescanSeq, f.rescanDone, f.rescanSeq > f.rescanDone)
 	case key == "POST /rotations":
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write([]byte(`{"id":"00000000-0000-4000-8000-0000000000aa"}`))

@@ -1293,6 +1293,8 @@ export const settings: Settings = {
   fleet_capture_logins: false,
   // #8450 — who may forget a fleet machine; stored only, off by default.
   fleet_forget_any_machine: false,
+  // #9297 — who may ask a fleet machine for a rescan; stored only, off by default.
+  fleet_rescan_any_machine: false,
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

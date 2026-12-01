@@ -436,7 +436,7 @@ func run(cfg config, stderr io.Writer) int {
 }
 
 // startRotator makes the rotator, starts the read of core's settings, and starts the rotator's
-// loop on rows, which ends with ctx. It does not wait for the read, so a core that does not
+// loop on rows and its watch of the machine's rescans (#9297), which end with ctx. It does not wait for the read, so a core that does not
 // answer never holds up the rotator (#8612, #9063): its login capture stays off until the read
 // ends. rot is nil when the rotator's state does not read; the read starts either way.
 func startRotator(ctx context.Context, o rotator.Options, read func(context.Context) (registry.Settings, error),
@@ -460,6 +460,17 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 			defer rotating.Done()
 			rot.Run(ctx, rows, interval)
 		}()
+		// A rescan a person asks for on the Fleet page (#9297) reads core's settings again.
+		if core, ok := o.Core.(rotator.RescanCore); ok {
+			rotating.Add(1)
+			go func() {
+				defer rotating.Done()
+				rot.WatchRescans(ctx, core, func(ctx context.Context) (bool, error) {
+					s, err := read(ctx)
+					return s.CaptureLogins, err
+				}, interval)
+			}()
+		}
 	}
 	return rot, settings
 }
