@@ -1252,9 +1252,9 @@ func orNone(s *string) string {
 
 // putRotation writes a rotation's check: each told session's result, and verified_at (null
 // clears it). Only the rotation's machine's owner writes it. A PUT never undoes a told session,
-// so continue tells each session once: a stored at is kept when the body sends none, a stored
-// result past pending is kept when the body sends pending, and a stored session with an at
-// that the body leaves out is kept.
+// so continue tells each session once: a stored at is kept when the body sends none, the
+// stored result is kept when the body sends pending or unreachable (unreachable says the
+// session was never told), and a stored session with an at that the body leaves out is kept.
 func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.UUID("id")
 	if err != nil {
@@ -1315,7 +1315,7 @@ func (s *Store) putRotation(r *http.Request, p crud.Params) (any, error) {
 				if sessions[i].At == nil {
 					sessions[i].At = was.At
 				}
-				if sessions[i].Result == "pending" {
+				if sessions[i].Result == "pending" || sessions[i].Result == "unreachable" {
 					sessions[i].Result = was.Result
 				}
 			}

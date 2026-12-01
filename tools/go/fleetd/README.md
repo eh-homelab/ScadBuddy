@@ -415,8 +415,10 @@ failed before it was sent (such as a token file that does not read), or that cor
 session), fleetd still reads the named sessions' answers and holds them, and counts each one
 after core's told time once the continue answers. Each rotation's check runs out its own window: a later rotation of the dir starts a check
 of its own and ends none. The checks live in memory: a restart ends it, and the rotation keeps the results core
-last stored; core's read shows a session still `pending` as `no-answer` once the rotation is
-over (core's README, the `GET /rotations` read). A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
+last stored; once the rotation is over, core's read shows a session still `pending` as
+`no-answer` when it was told and as `unreachable` when it was not (core's README, the
+`GET /rotations` read). Core keeps a told session's stored result when a PUT names it
+`unreachable`. A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
 never told anything.
 
 **Limits.** At most one lease attempt a minute per config dir. When core answers no lease, or
