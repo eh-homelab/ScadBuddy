@@ -42,10 +42,10 @@ from scadbuddy.auth.device_assertion import (
 )
 from scadbuddy.auth.models import Anonymous, Caller
 from scadbuddy.codes.parse import parse_code
-from scadbuddy.core.authorship import browser_principal
+from scadbuddy.core.authorship import browser_principal, by_a_person, current_author
 from scadbuddy.core.events import TASK_PLACE_CHAR, TASK_PLACE_MAX
 from scadbuddy.core.problems import PROBLEM_MEDIA_TYPE, ApiError
-from scadbuddy.flows.answerers import BY_SETTING
+from scadbuddy.flows.answerers import BY_SETTING, answerer_of
 from scadbuddy.flows.component import Flows, FlowsDep
 from scadbuddy.flows.operations import (
     AGENT_ANSWER,
@@ -126,6 +126,7 @@ async def _found(tasks: TasksComponent, task_id: str) -> Task:
 @router.get("", summary="List tasks")
 def list_tasks(
     tasks: TasksDep,
+    caller: CallerDep,
     state: TaskState = "open",
     place: Annotated[
         str | None,
@@ -141,7 +142,8 @@ def list_tasks(
     """The tasks in ``state``, at ``place`` when it is given, oldest first. Without their
     answers: ``GET /tasks/{id}`` has one task's own. With ``code``, the open tasks that
     expect that code or its kind (422 for text that is no code). With ``assignee=me``,
-    the tasks for the signed-in person."""
+    the tasks for the signed-in person. The assistant's entries (#9275) are a person's
+    only: an agent or a token gets the flows' tasks alone."""
     parsed = None
     if code is not None:
         parsed = parse_code(code)
@@ -155,6 +157,7 @@ def list_tasks(
             code=parsed,
             assignee=browser_principal()[:MAX_BY_CHARS] if assignee == "me" else None,
             limit=limit,
+            flows_only=not _a_person(caller),
         )
     )
 
@@ -164,12 +167,24 @@ def list_tasks(
     responses={status.HTTP_404_NOT_FOUND: {"description": "No such task"}},
     summary="Get a task",
 )
-async def get_task(task_id: TaskIdPath, tasks: TasksDep, flows: FlowsDep) -> TaskView:
+async def get_task(
+    task_id: TaskIdPath, tasks: TasksDep, flows: FlowsDep, caller: CallerDep
+) -> TaskView:
     # The answer and who gave it too, for every caller of an `api` route
-    # (`auth/routes.py`). No task route is a person's alone: an agent answers only when
+    # (`auth/routes.py`). A flow's task is not a person's alone: an agent answers only when
     # the setting `flow_answerers` or the run's grant admits it (`api/flows.py` `answerer`
-    # and `admit`, #7471).
-    return await _view(tasks, flows, task_id)
+    # and `admit`, #7471). An assistant's entry (#9275) is a person's: any other caller
+    # gets a 404, as the agent shows an agent only its own sessions' entries.
+    view = await _view(tasks, flows, task_id)
+    if view.source == "pending_input" and not _a_person(caller):
+        raise ApiError(status.HTTP_404_NOT_FOUND, "No such task.")
+    return view
+
+
+def _a_person(caller: Caller) -> bool:
+    """Whether the request is a person's (`api/flows.py` `answerer`'s rule), never raising."""
+    found = answerer_of(caller, current_author(), person=by_a_person())
+    return found is not None and found.kind == "person"
 
 
 async def _view(tasks: TasksComponent, flows: Flows, task_id: str) -> TaskView:

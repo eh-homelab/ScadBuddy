@@ -97,6 +97,14 @@ def test_an_entrys_task_is_listed_with_no_run(client: TestClient, rows: Rows) ->
     assert client.get(f"/api/v1/tasks/{task_id}").json()["run_id"] is None
 
 
+def test_an_agent_neither_lists_nor_reads_an_entrys_task(client: TestClient, rows: Rows) -> None:
+    task_id = rows.entry()
+    listed = client.get("/api/v1/tasks", headers=AGENT).json()["tasks"]
+    assert task_id not in [t["id"] for t in listed]
+    response = client.get(f"/api/v1/tasks/{task_id}", headers=AGENT)
+    assert response.status_code == 404, response.text
+
+
 def test_a_persons_answer_is_kept_for_the_agent_and_announced(
     client: TestClient, rows: Rows
 ) -> None:

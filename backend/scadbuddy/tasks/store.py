@@ -163,9 +163,11 @@ class TaskStore:
         code: Code | None = None,
         assignee: str | None = None,
         limit: int = 100,
+        flows_only: bool = False,
     ) -> list[TaskQuestion]:
         """Tasks without their answers, oldest first. ``places``: the tasks at any of them.
-        ``code`` is a parsed code: only open tasks that expect its kind or the code itself."""
+        ``code`` is a parsed code: only open tasks that expect its kind or the code itself.
+        ``flows_only`` leaves out the assistant's entries (`source` `pending_input`)."""
         with self._pool.connection() as conn:
             rows = conn.execute(
                 f"SELECT {_QUESTION} FROM tasks"
@@ -173,6 +175,7 @@ class TaskStore:
                 " AND (%(places)s::text[] IS NULL OR place = ANY(%(places)s))"
                 " AND (%(assignee)s::text IS NULL OR assignee = %(assignee)s)"
                 " AND (%(code)s::text[] IS NULL OR (state = 'open' AND expects && %(code)s))"
+                " AND (NOT %(flows_only)s OR source = 'flow')"
                 " ORDER BY created_at, id LIMIT %(limit)s",
                 {
                     "state": state,
@@ -180,6 +183,7 @@ class TaskStore:
                     "assignee": assignee,
                     "code": _code_entries(code),
                     "limit": limit,
+                    "flows_only": flows_only,
                 },
             ).fetchall()
         return [TaskQuestion.model_validate(row) for row in rows]

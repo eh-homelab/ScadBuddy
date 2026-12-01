@@ -355,7 +355,9 @@ The forms: an approval is `decision` (`approve` or `deny`), with its tool and su
 context and its input hash kept on the row; a question is one text field per question, titled
 with the question; an attention request is `reply`, one of its options. An entry whose record
 its workflow holds, an entry past its timer, a `done` summary and a flow run's call that waits
-for its starter session get no task. Only a person answers such a task:
+for its starter session get no task. Only a person lists, reads or answers such a task:
+`GET /api/v1/tasks` leaves it out for an agent or a token, and `GET /api/v1/tasks/{task_id}`
+answers them 404 (`api/tasks.py` `_a_person`).
 `POST /api/v1/tasks/{task_id}/answer` checks the answer against the form and keeps it on the
 row with the person (`responder`), and no flow operation runs. The agent then reads the
 answers from the area, gives each to the entry through `POST /api/v1/ai/pending-input/{id}`'s
