@@ -172,7 +172,7 @@ _COLON_PAIR = re.compile(
     r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)", re.M
 )
 #: An XML attribute: ``name="value"`` or ``name='value'``.
-_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*"|'[^']*')""")
+_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*(?:"|$)|'[^']*(?:'|$))""")
 #: An XML opening or closing tag.
 _XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
 
@@ -219,10 +219,18 @@ def masked_text(text: str) -> str:
             return match[0]
         return f"{match[1]}{match[2]}={MASK}"
 
-    def colon(match: re.Match[str]) -> str:
-        if not SECRET_NAME.search(match[2]):
-            return f"{match[1]}{match[2]}{match[3]}" + _COLON_PAIR.sub(colon, match[4])
-        return f"{match[1]}{match[2]}{match[3]}{MASK}"
+    def colon(text: str) -> str:
+        out: list[str] = []
+        pos = 0
+        while m := _COLON_PAIR.search(text, pos):
+            if SECRET_NAME.search(m[2]):
+                out += [text[pos : m.start(4)], MASK]
+                pos = m.end()
+            else:
+                out.append(text[pos : m.end(3)])
+                pos = m.end(3)
+        out.append(text[pos:])
+        return "".join(out)
 
     def attribute(match: re.Match[str]) -> str:
         if not SECRET_NAME.search(match[2]):
@@ -232,7 +240,7 @@ def masked_text(text: str) -> str:
     text = _QUOTED_PAIR.sub(quoted, text)
     text = _masked_xml(text)
     text = _XML_ATTRIBUTE.sub(attribute, text)
-    text = _COLON_PAIR.sub(colon, text)
+    text = colon(text)
     return _FORM_PAIR.sub(form, text)
 
 
