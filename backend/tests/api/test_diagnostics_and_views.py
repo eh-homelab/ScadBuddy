@@ -12,6 +12,8 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR
 from scadbuddy.core.paths import DataPaths
+from scadbuddy.library.catalogue import Catalogue
+from scadbuddy.library.libraries import ModelLibrary
 from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.glb import write_glb
 from scadbuddy.render.job_models import Job
@@ -142,6 +144,27 @@ def test_the_check_gives_a_missing_library_its_pin_fix(client: TestClient, model
     [warning] = body["diagnostics"]
     assert warning["message"] == "Can't find include file 'BOSL2/std.scad'."
     assert (warning["fix"]["name"], warning["fix"]["source"]) == ("BOSL2", "catalogue")
+
+
+def test_a_failed_pin_fix_gives_no_fix_rather_than_a_failure(
+    client: TestClient, model: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pin index read that fails leaves the fix unset, and the check still answers
+    its diagnostics (#9140)."""
+
+    def fail(self: Catalogue) -> dict[str, list[tuple[str, ModelLibrary]]]:
+        raise RuntimeError("the pin index read failed")
+
+    monkeypatch.setattr(Catalogue, "library_pin_index", fail)
+
+    response = client.post(
+        "/api/v1/models/check", json={"source": "// %%NOBOSL2%%\nwidth = 10;\n", "slug": model}
+    )
+
+    assert response.status_code == 200, response.text
+    [warning] = response.json()["diagnostics"]
+    assert warning["message"] == "Can't find include file 'BOSL2/std.scad'."
+    assert warning["fix"] is None
 
 
 def test_the_check_without_a_model_offers_no_fix(client: TestClient) -> None:
