@@ -20,7 +20,7 @@ from scadbuddy.library.settings_store import S3Settings
 from scadbuddy.main import create_app
 from scadbuddy.orders.models import PaymentDetails
 from scadbuddy.payments.component import PAYMENTS
-from scadbuddy.payments.deliveries import JSON_DEPTH_MAX, MASK
+from scadbuddy.payments.deliveries import JSON_DEPTH_MAX, MASK, TOO_DEEP
 from scadbuddy.payments.fake import FAKE, signed_event
 from scadbuddy.payments.models import ProviderAnswer
 from tests.api.test_order_payments import payable_order, request_payment, with_payments
@@ -269,12 +269,13 @@ def test_a_capture_answer_reaches_the_provider_payment_of_a_request_paid_by_hand
     assert shown == DETAILS | PAYER
 
 
-def test_a_deeply_nested_payload_is_shown_as_text(
+def test_a_deeply_nested_payload_is_never_shown_unmasked(
     s3_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#9223: a body nested past what the parser takes (its `RecursionError`), or past
-    `JSON_DEPTH_MAX`, is shown as text. The payloads route still answers 200."""
-    deep = b'{"id": "deep", "nested": ' + b"[" * 5000 + b"]" * 5000 + b"}"
+    """#9223: a body nested past what the parser takes (its `RecursionError`) is not shown,
+    and a subtree past `JSON_DEPTH_MAX` is replaced while the keys above it stay masked. A
+    secret in either body never reaches the answer. The payloads route still answers 200."""
+    deep = b'{"client_secret": "cs-deep", "nested": ' + b"[" * 5000 + b"]" * 5000 + b"}"
     monkeypatch.setattr(FAKE, "capture_answer", answered(PAYER).model_copy(update={"body": deep}))
     monkeypatch.setattr(FAKE, "captured", [])
     order_id, req = linked_request(s3_client)
@@ -282,7 +283,7 @@ def test_a_deeply_nested_payload_is_shown_as_text(
     nested: Any = "x"
     for _ in range(JSON_DEPTH_MAX + 1):
         nested = [nested]
-    post(s3_client, paid(req, "cap1", details=DETAILS, nested=nested))
+    post(s3_client, paid(req, "cap1", details=DETAILS, api_key="k-hook", nested=nested))
     [payment] = payments_of(s3_client, order_id)
     payloads = s3_client.get(f"/api/v1/payments/order-payments/{payment['id']}/payloads")
     assert payloads.status_code == 200, payloads.text
@@ -294,6 +295,16 @@ def test_a_deeply_nested_payload_is_shown_as_text(
     ]
     capture, webhook = rows[1], rows[2]
     assert capture["body"] is None
-    assert capture["body_text"] == deep.decode()
-    assert webhook["body"] is None
-    assert '"cap1"' in webhook["body_text"]
+    assert capture["body_text"] is None
+    assert capture["unavailable"] == "too_deep"
+    assert "cs-deep" not in payloads.text
+    assert "k-hook" not in payloads.text
+    assert webhook["body_text"] is None
+    assert webhook["body"]["id"] == "cap1"
+    assert webhook["body"]["api_key"] == MASK
+    # The body is depth 1 and its "nested" list depth 2, so the lists at depths 2 to
+    # JSON_DEPTH_MAX are kept and the one below them is replaced.
+    shown: Any = webhook["body"]["nested"]
+    for _ in range(JSON_DEPTH_MAX - 1):
+        [shown] = shown
+    assert shown == TOO_DEEP

@@ -112,6 +112,7 @@ const UNAVAILABLE: Record<string, string> = {
   too_large: 'Not kept: the body was too large.',
   limited: 'Not kept: too many unverified deliveries that hour.',
   not_connected: 'Not kept: the provider was not connected.',
+  too_deep: 'Cannot be shown: the body nests too deeply to mask.',
   pending: 'Not kept: the service stopped while it stored it.',
 }
 

@@ -331,8 +331,7 @@ class ProviderPayload(BaseModel):
     signature: str | None = None
     event_id: str | None = None
     headers: list[tuple[str, str]] = []
-    #: The body as JSON, masked; None when it is not JSON, nests deeper than
-    #: `JSON_DEPTH_MAX`, or is not kept.
+    #: The body as JSON, masked; None when it is not JSON, cannot be parsed, or is not kept.
     body: JsonValue = None
     #: The body as text when it is not shown as JSON, at most `BODY_TEXT_MAX` characters.
     body_text: str | None = None
@@ -341,16 +340,17 @@ class ProviderPayload(BaseModel):
 
 
 def _shown(headers: list[tuple[str, str]], body: bytes) -> dict[str, object]:
-    """The headers masked, and the body as masked JSON. A body that is not JSON, or that
-    nests deeper than `JSON_DEPTH_MAX` (`JsonTooDeepError`, or the parser's own
-    `RecursionError`), is shown as text."""
+    """The headers masked, and the body as masked JSON (`masked_json`). A body that is not
+    JSON is shown as text. A body that nests too deep for the parser (its `RecursionError`)
+    is JSON that cannot be masked, so it is not shown: `unavailable` is `too_deep`."""
+    shown = masked_headers(headers)
     try:
-        return {"headers": masked_headers(headers), "body": masked_json(json.loads(body))}
-    except (ValueError, RecursionError):
-        return {
-            "headers": masked_headers(headers),
-            "body_text": body.decode("utf-8", "replace")[:BODY_TEXT_MAX],
-        }
+        parsed = json.loads(body)
+    except RecursionError:
+        return {"headers": shown, "unavailable": "too_deep"}
+    except ValueError:
+        return {"headers": shown, "body_text": body.decode("utf-8", "replace")[:BODY_TEXT_MAX]}
+    return {"headers": shown, "body": masked_json(parsed)}
 
 
 async def _answer_payload(payments: PaymentsDep, kept: KeptAnswer) -> ProviderPayload:
@@ -400,9 +400,10 @@ async def _delivery_payload(payments: PaymentsDep, kept: Delivery) -> ProviderPa
         " `payment_webhook_readers` is `people_and_agents`, else 403 `person_only`): the"
         " provider's answers to the captures made for the payment's request, and the webhook"
         " deliveries whose event names its request or the payment, oldest first, each with"
-        " its headers and its body as JSON (or as text, when it is not JSON or nests"
-        f" deeper than {JSON_DEPTH_MAX} levels), opened with the KEK. Headers and JSON"
-        " keys that name a credential or a signature are masked. A payload not kept, or"
+        " its headers and its body as JSON (or as text, when it is not JSON), opened"
+        f" with the KEK. Headers and JSON keys that name a credential or a signature are"
+        f" masked; an object or array deeper than {JSON_DEPTH_MAX} levels is replaced, and a"
+        " body too deep to parse is listed with `unavailable` `too_deep`. A payload not kept, or"
         " past `payment_webhook_retention_days`, is listed with `unavailable` or not at all."
         " 404 `payment_not_found` for no such payment."
     ),

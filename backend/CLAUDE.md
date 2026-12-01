@@ -3492,8 +3492,9 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   that pays a request starts from them. `GET /payments/order-payments/{id}/payloads` (gated as
   the deliveries are) opens the capture answers and the deliveries behind one payment
   (`for_payment`), headers and JSON keys that name a credential or a signature masked
-  (`SECRET_NAME`); a body that is not JSON or nests deeper than `deliveries.py`
-  `JSON_DEPTH_MAX` is shown as text.
+  (`SECRET_NAME`); a body that is not JSON is shown as text, a JSON subtree deeper than
+  `deliveries.py` `JSON_DEPTH_MAX` is replaced with `TOO_DEEP`, and a body too deep to parse
+  is not shown (`unavailable` `too_deep`).
   A provider's page to close (#5700): `store.set_request_status` is the one place that
   marks it, setting `payment_requests.close_pending_at` when a request with a
   `provider_ref` is cancelled, or paid by a payment that is not its own provider's (by

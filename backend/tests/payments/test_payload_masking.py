@@ -3,13 +3,12 @@ names a credential or a signature is masked, at any depth; the rest is as it cam
 
 from __future__ import annotations
 
-import pytest
 from pydantic import JsonValue
 
 from scadbuddy.payments.deliveries import (
     JSON_DEPTH_MAX,
     MASK,
-    JsonTooDeepError,
+    TOO_DEEP,
     masked_headers,
     masked_json,
 )
@@ -62,10 +61,14 @@ def nested(levels: int, inner: JsonValue) -> JsonValue:
     return value
 
 
-def test_json_to_the_depth_bound_is_masked_and_deeper_json_is_refused() -> None:
+def test_json_to_the_depth_bound_is_masked_and_deeper_json_is_replaced() -> None:
     """#9223: the walk stops at `JSON_DEPTH_MAX` levels, so a deep body never reaches the
-    recursion limit."""
+    recursion limit. A deeper subtree is replaced, and the secrets above it stay masked."""
     deepest = nested(JSON_DEPTH_MAX, {"client_secret": "x"})
     assert masked_json(deepest) == nested(JSON_DEPTH_MAX, {"client_secret": MASK})
-    with pytest.raises(JsonTooDeepError):
-        masked_json(nested(JSON_DEPTH_MAX + 1, {"client_secret": "x"}))
+    deeper = {"api_key": "k", "id": "a", "nested": nested(JSON_DEPTH_MAX, {"client_secret": "x"})}
+    assert masked_json(deeper) == {
+        "api_key": MASK,
+        "id": "a",
+        "nested": nested(JSON_DEPTH_MAX - 1, [TOO_DEEP]),
+    }
