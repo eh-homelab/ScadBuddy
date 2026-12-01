@@ -1028,3 +1028,71 @@ func TestAMachinesSecondDirSharesTheLoginItsFirstDirLeases(t *testing.T) {
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses WHERE machine_id = $1 AND credential_id = $2`,
 		machineID, only), 1)
 }
+
+// A withheld answer (the dir's holding is cooling down or disabled) is marked withheld and takes
+// nothing new: it names the holding the dir already had (#8751).
+func TestAWithheldAnswerTakesNothingNew(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginOf(accountA, "held-AAAA"))
+	l.add(loginOf(accountB, "free-BBBB"))
+	first := l.lease()
+	expect(t, []any{leaseOf(t, first)["credential"].(map[string]any)["id"], first.body["withheld"]}, []any{id, false})
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z' WHERE id = $1`, id)
+	asked := l.lease()
+	lease := leaseOf(t, asked)
+	expect(t, []any{lease["credential"].(map[string]any)["id"], lease["login"], asked.body["withheld"], asked.body["recovers_at"]},
+		[]any{id, nil, true, "2099-01-01T00:00:00+00:00"})
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE leased_to IS NOT NULL`), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_uses`), 0)
+	// None usable at all: no holding, and nothing is held back.
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z'`)
+	none := l.leaseIn("/home/elan/.claude-none", nil)
+	expect(t, []any{none.body["mode"], none.body["withheld"]}, []any{nil, false})
+}
+
+// holding_only answers the dir's holding and takes nothing new: with none it is 409
+// holds-nothing (#8751).
+func TestHoldingOnlyTakesNothingNew(t *testing.T) {
+	l := newLogins(t)
+	id := l.add(loginOf(accountA, "only-AAAA"))
+	ask := func(body map[string]any) answer {
+		body["machine_id"], body["config_dir"] = machineID, homeDir
+		return l.do("POST", rotatorBase+"/leases", mustJSON(body), bearer(l.token))
+	}
+	none := ask(map[string]any{"holding_only": true})
+	expect(t, []any{none.status, none.body["reason"]}, []any{409, "holds-nothing"})
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE leased_to IS NOT NULL`), 0)
+	expect(t, l.audits("fleet.reveal"), 0)
+
+	l.lease()
+	again := ask(map[string]any{"holding_only": true})
+	expect(t, again.status, 200)
+	expect(t, leaseOf(t, again)["credential"].(map[string]any)["id"], id)
+	expect(t, revealedLogin(t, leaseOf(t, again))["accessToken"], "sk-ant-oat01-access-only-AAAA")
+	// false is what a body without it means.
+	expect(t, ask(map[string]any{"holding_only": false}).status, 200)
+
+	expect(t, ask(map[string]any{"holding_only": true, "holds_sha256": refreshOf("only-AAAA")}).status, 422)
+	expect(t, ask(map[string]any{"holding_only": true, "replacing": map[string]any{"credential_id": id}}).status, 422)
+}
+
+// An adoption of a row that is cooling down takes it (the dir already uses that login, and its
+// refreshes must be written back), but is marked withheld with its recovers_at (#8751).
+func TestAWithheldAdoptionIsMarked(t *testing.T) {
+	l := newLogins(t)
+	cool := l.add(loginOf(accountA, "cool-AAAA"))
+	l.add(loginOf(accountB, "fine-BBBB"))
+	adopt := func(dir, tail string) answer {
+		return l.rotator("POST", "/leases", object("machine_id", machineID, "config_dir", dir,
+			"holds_sha256", refreshOf(tail)), 200)
+	}
+	fine := adopt("/home/elan/.claude-fine", "fine-BBBB")
+	expect(t, []any{fine.body["withheld"], fine.body["recovers_at"]}, []any{false, nil})
+
+	l.sql(`UPDATE ai_credentials SET status = 'cooling_down', cooldown_until = '2099-01-01T00:00:00Z' WHERE id = $1`, cool)
+	got := adopt(homeDir, "cool-AAAA")
+	expect(t, []any{leaseOf(t, got)["credential"].(map[string]any)["id"], got.body["withheld"], got.body["recovers_at"]},
+		[]any{cool, true, "2099-01-01T00:00:00+00:00"})
+	// Asked again, the held adoption is still marked.
+	expect(t, adopt(homeDir, "cool-AAAA").body["withheld"], true)
+}

@@ -302,13 +302,16 @@ that waits on Claude Code's locks never holds up the registry. It takes each sca
   flight during the rename). A dir where fleetd holds neither sends no events: core takes
   events only for a login the machine leases or uses.
 - `authentication_failed` of the dir's current login is held first. fleetd asks core again for
-  the dir's login (`POST /leases`, which answers the row's current login), because another
-  machine's refresh may have rotated the refresh token. When that is a login the dir did not
-  have, fleetd installs it and sends no failure. Otherwise it sends the failure. When core
-  answers another row (it no longer holds the dir's use), fleetd installs nothing, releases
-  that answer, treats the use as ended and sends the failure. When core answers the dir's own
-  row with no login (`login: null`: the row or its account is disabled or cooling down, so core
-  reveals nothing, #8611), fleetd installs nothing, keeps the dir's login and sends the failure
+  the dir's login (`POST /leases {machine_id, config_dir, holding_only: true}`, which answers
+  the row's current login and takes nothing new), because another machine's refresh may have
+  rotated the refresh token. When that is a login the dir did not have, fleetd installs it and
+  sends no failure. Otherwise it sends the failure. When core answers 409 `holds-nothing` (it no
+  longer holds the dir's use), fleetd installs nothing, treats the use as ended and sends the
+  failure. A core before #8751 refuses `holding_only` with a 422 that names it; fleetd then asks
+  without it, and when that core answers another row, fleetd releases that answer and does the
+  same. When core answers the dir's own
+  row withheld (`withheld: true`, `login: null`: the row or its account is disabled or cooling
+  down, so core reveals nothing, #8611), fleetd installs nothing, keeps the dir's login and sends the failure
   at once. When core cannot be reached, the failure waits up to 10 minutes, then goes out.
 - A shared use's permanent failure carries `holds_sha256`, the SHA-256 of the refresh token in
   the dir. Core disables the row only when that is the stored login's (else 409 `stale-copy`,
@@ -338,7 +341,10 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   config_dir, holds_sha256}`, the SHA-256 of the dir's refresh token. Core answers the row as a
   lease (when it is free) or a shared use, with no login, and fleetd does not touch the file.
   An adopted lease's login is written back at the next step. A shared use's is written back
-  after the next refresh.
+  after the next refresh. An adoption core marks `withheld: true` (the row is cooling down, or a
+  held one is disabled, #8751) is kept the same way, but fleetd treats it as a rate limit until
+  its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
+  `recovers_at` passes the dir keeps its own.
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
   `fleet_capture_logins` read on at start (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
@@ -419,9 +425,12 @@ last stored; core's read shows a session still `pending` as `no-answer` once the
 over (core's README, the `GET /rotations` read). A dir whose login is not the pool's, or `--no-rotate`, never rotates, so it is
 never told anything.
 
-**Limits.** At most one lease attempt a minute per config dir. When core answers no lease, or
-answers the dir's holding with no login (that row is disabled or cooling down), fleetd changes
-nothing and waits until `recovers_at` (10 minutes when core names none). It stops wanting a
+**Limits.** At most one lease attempt a minute per config dir. When core answers no lease,
+fleetd changes nothing and waits until `recovers_at` (10 minutes when core names none). When it
+asked for a new login (a dir with no login, or a rotation) and core answers `withheld: true`,
+that holding is one the dir already had from an answer fleetd never got: a withheld answer takes
+nothing new (#8751). fleetd releases it, changes nothing else, and asks again a minute later,
+when core picks a usable row. It stops wanting a
 rotation once the limit's reset has passed: the dir's own login is usable again.
 
 **While it holds a lease or shared use**, fleetd writes the login back after each change of
