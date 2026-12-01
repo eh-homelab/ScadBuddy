@@ -205,3 +205,36 @@ func TestACaptureOfAnOrganizationIsRefusedByADisabledRowThatNamesNone(t *testing
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE credential_id = $1
 		AND organization_uuid IS NULL`, id), 1)
 }
+
+// The 409 detail names the disabled row that was found (#9377): a row of the login's own
+// organization says so, and a capture that names no organization, onto a row that names
+// none, says the row names no organization.
+func TestADisabledRowsDetailNamesTheRowFound(t *testing.T) {
+	const rest = ": a person must enable it first, or delete it in Settings so that the next capture makes a new one"
+	for _, c := range []struct {
+		name   string
+		body   func(last4 string) string
+		detail string
+	}{
+		{"its own organization", func(last4 string) string {
+			return captureBody(loginIn(accountA, orgTeam, "team", last4, soon(time.Hour)), accountA, "Elan (team) on devbox")
+		}, "the machine's captured login of that account and organization is disabled" + rest},
+		{"no organization", func(last4 string) string {
+			return captureBody(loginAt(accountA, last4, soon(time.Hour)), accountA, "Elan on devbox")
+		}, "the machine's captured login of that account is disabled (it names no organization)" + rest},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l := newLogins(t)
+			l.captureOn()
+			first := l.capture(c.body("one-1111"))
+			expect(t, []any{first.status, first.body["outcome"]}, []any{200, "created"})
+			id := first.body["credential"].(map[string]any)["id"].(string)
+			l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, id)
+
+			again := l.capture(c.body("two-2222"))
+			expect(t, []any{again.status, again.body["reason"], again.body["detail"]}, []any{409, "login-disabled", c.detail})
+			noLogin(t, again)
+			expect(t, l.count(`SELECT count(*) FROM ai_credentials`), 1)
+		})
+	}
+}
