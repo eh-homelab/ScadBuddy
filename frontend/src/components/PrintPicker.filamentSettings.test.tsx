@@ -13,7 +13,8 @@ import { PrintPicker } from './PrintPicker'
 // #9230 — the filament settings Simple sends: never on Bambuddy's slicer, which refuses
 // them; an order item's quote's, never the remembered ones; and the notice names only the
 // slots the output prints. An order item's print on Bambuddy's slicer says its quote needs
-// a new quote (#9243), and the settings go as before while the slicer is not known.
+// a new quote (#9243) and holds Print (#9294), and the settings go as before while the
+// slicer is not known.
 
 const output = fixtures.outputs[0] as Output
 
@@ -163,31 +164,32 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     expect(screen.queryByTestId('simple-filament-settings')).not.toBeInTheDocument()
   })
 
-  it("sends none on Bambuddy's slicer, which takes no filament settings", async () => {
-    let reads = 0
-    server.use(
-      http.get('/api/v1/settings', () => {
-        reads += 1
-        return HttpResponse.json({ ...fixtures.settings, slicer_backend: 'bambuddy' })
-      }),
-    )
-    const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
-    await waitFor(() => expect(reads).toBeGreaterThan(0))
-    const sent = await printItem(start)
-    expect(sent.filament_settings).toBeNull()
-  })
-
   // #9243 — Advanced cannot help: a print without the quote's settings is refused too.
-  it("says on Bambuddy's slicer that its quote's settings need a new quote", async () => {
+  // #9294 — so Print is held, and the notice says why.
+  it("holds Print on Bambuddy's slicer and says its quote's settings need a new quote", async () => {
     onSlicer('bambuddy')
-    renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
+    const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
     // The notice names the slots the output prints, so it waits for them, as a print does.
     await screen.findByTestId('filament-slot-1')
-    await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
     const notice = await screen.findByTestId('simple-filament-settings')
-    expect(notice).toHaveTextContent('The quote of this line item has filament settings: slot 1 nozzle_temperature 220.')
+    await waitFor(() =>
+      expect(notice).toHaveTextContent(
+        'The quote of this line item has filament settings: slot 1 nozzle_temperature 220.',
+      ),
+    )
     expect(notice).toHaveTextContent('Quote the item again without them, or use the native slicer.')
     expect(notice).not.toHaveTextContent('Switch on Advanced')
+    expect(screen.getByTestId('run-item-print')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('run-item-print'))
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('does not hold Print for the same item on the native slicer', async () => {
+    onSlicer('native')
+    renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
+    await screen.findByTestId('filament-slot-1')
+    await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeEnabled())
+    expect(screen.queryByTestId('simple-filament-settings')).not.toBeInTheDocument()
   })
 
   it("shows no notice on Bambuddy's slicer when its quote recorded none", async () => {
