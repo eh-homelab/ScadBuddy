@@ -131,3 +131,33 @@ func TestAFleetThatDoesNotAnswerIsAJSON502(t *testing.T) {
 	expect(t, []any{got.status, got.header.Get("Content-Type"), got.body["detail"]},
 		[]any{502, "application/json", "the fleet server did not answer"})
 }
+
+func TestAFleetBodyOverTheLimitIs413AndReachesNothing(t *testing.T) {
+	fleet, seen := fakeFleet(t)
+	a, cookie := newFleetProxyAPI(t, fleet.URL)
+	big := `{"all":true,"pad":"` + strings.Repeat("x", fleetProxyBodyMax) + `"}`
+	expect(t, a.do("POST", "/fleet/api/continue", big, personCookie(cookie)).status, http.StatusRequestEntityTooLarge)
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	expect(t, len(seen.reqs), 0)
+}
+
+// In enforce the gate refuses first; a person with the request header still reaches the fleet.
+func TestInEnforceAPersonIsForwardedAndATokenIsNot(t *testing.T) {
+	fleet, seen := fakeFleet(t)
+	routes, err := fleetProxy(fleet.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newAPIWith(t, "", "enforce", nil, withFleetProxy(routes))
+	cookie := (&logins{api: a}).person(alice)
+	write, _ := accessToken(a, "write")
+
+	expect(t, a.do("GET", "/fleet/api/sessions", "", personCookie(cookie)).status, 200)
+	if got := a.do("GET", "/fleet/api/sessions", "", bearer(write)).status; got != 401 && got != 403 {
+		t.Errorf("a write token: %d", got)
+	}
+	seen.mu.Lock()
+	defer seen.mu.Unlock()
+	expect(t, len(seen.reqs), 1)
+}

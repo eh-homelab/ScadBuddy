@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httputil"
@@ -83,7 +86,20 @@ func fleetProxy(raw string, tel *telemetry.Telemetry) ([]auth.Public, error) {
 			httpx.WriteProblem(w, r, httpx.WithReason(http.StatusForbidden, "a signed-in request from the page carries "+auth.RequestHeader+": 1", "no_request_header"))
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, fleetProxyBodyMax)
+		// Read whole before the forward, so a body over the limit is the caller's 413, never a
+		// failed forward's 502.
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, fleetProxyBodyMax))
+		if err != nil {
+			if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+				httpx.WriteProblem(w, r, httpx.WithReason(http.StatusRequestEntityTooLarge,
+					fmt.Sprintf("a fleet request's body is at most %d bytes", fleetProxyBodyMax), "body_too_large"))
+				return
+			}
+			httpx.WriteProblem(w, r, httpx.WithReason(http.StatusBadRequest, "the request's body could not be read", "unreadable_body"))
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		r.ContentLength = int64(len(body))
 		proxy.ServeHTTP(w, r)
 	})
 	person := func(method, path string) auth.Public {
