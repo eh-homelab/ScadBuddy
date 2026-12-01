@@ -1614,7 +1614,8 @@ type captured struct {
 // later capture of the same login on the machine seals it over the row only when it is newer (laterLogin, the
 // shared write-back's rule), and is otherwise answered the stored row (kept); a login that ends
 // more than 24 hours on is 422 expires-too-late. A row a person disabled takes no new login (409
-// login-disabled). A row a person deleted
+// login-disabled), also when it is the row that names no organization and the login names one:
+// the capture makes no second row past the disable. A row a person deleted
 // binds nothing, and the capture makes a new one, within CaptureMachineMax and CapturePoolMax
 // (else 409 capture-cap). It answers the row, never the secret, and
 // audits fleet.capture.
@@ -1678,10 +1679,10 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 			return err
 		}
 		var (
-			id                string
-			present, disabled bool
+			id                          string
+			present, disabled, bindNone bool
 		)
-		err = tx.QueryRow(ctx, `SELECT b.credential_id, EXISTS (SELECT 1 FROM ai_credentials c
+		err = tx.QueryRow(ctx, `SELECT b.credential_id, b.organization_uuid IS NULL, EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+`), EXISTS (SELECT 1 FROM ai_credentials c
 				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
 			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2
@@ -1690,16 +1691,20 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 						AND NOT EXISTS (SELECT 1 FROM ai_credentials c WHERE c.id = b.credential_id
 							AND c.organization_uuid IS NOT NULL AND lower(c.organization_uuid) <> $3)))
 			ORDER BY b.organization_uuid IS NULL LIMIT 1 FOR UPDATE`,
-			machine, account, org).Scan(&id, &present, &disabled)
+			machine, account, org).Scan(&id, &bindNone, &present, &disabled)
 		found := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if found && present && disabled {
-			// A person disabled the row: it takes no new secret until a person enables it.
+			// A person disabled the row: it takes no new secret until a person enables it. The
+			// detail names the row that was found, which can be one that names no organization.
+			what := "the machine's captured login of that account and organization is disabled"
+			if bindNone {
+				what = "the machine's captured login of that account is disabled (it names no organization)"
+			}
 			return httpx.WithReason(http.StatusConflict,
-				"the machine's captured login of that account and organization is disabled: a person must enable it first, "+
-					"or delete it in Settings so that the next capture makes a new one",
+				what+": a person must enable it first, or delete it in Settings so that the next capture makes a new one",
 				"login-disabled")
 		}
 		if found && present {

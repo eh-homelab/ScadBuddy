@@ -181,3 +181,27 @@ func TestAWriteBackRecordsTheOrganizationOnARowThatNamesNone(t *testing.T) {
 		AND subscription_type = 'team' AND last4 = 'TTTT'`, id, orgTeam), 1)
 	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE kind = 'claude_login'`), 1)
 }
+
+// A login of an organization does not get past a disable of the machine's row that names none:
+// the capture is refused and makes no second row.
+func TestACaptureOfAnOrganizationIsRefusedByADisabledRowThatNamesNone(t *testing.T) {
+	l := newLogins(t)
+	l.captureOn()
+	first := l.capture(captureBody(loginAt(accountA, "none-NNNN", soon(time.Hour)), accountA, "Elan on devbox"))
+	expect(t, []any{first.status, first.body["outcome"]}, []any{200, "created"})
+	id := first.body["credential"].(map[string]any)["id"].(string)
+	l.sql(`UPDATE ai_credentials SET status = 'disabled' WHERE id = $1`, id)
+
+	team := l.capture(captureBody(loginIn(accountA, orgTeam, "team", "team-TTTT", soon(2*time.Hour)), accountA,
+		"Elan (team) on devbox"))
+	expect(t, []any{team.status, team.body["reason"], team.body["detail"]}, []any{409, "login-disabled",
+		"the machine's captured login of that account is disabled (it names no organization): " +
+			"a person must enable it first, or delete it in Settings so that the next capture makes a new one"})
+	noLogin(t, team)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials`), 1)
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND last4 = 'NNNN'
+		AND organization_uuid IS NULL AND status = 'disabled'`, id), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE machine_id = $1`, machineID), 1)
+	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE credential_id = $1
+		AND organization_uuid IS NULL`, id), 1)
+}
