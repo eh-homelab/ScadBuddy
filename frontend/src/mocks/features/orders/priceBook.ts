@@ -360,7 +360,8 @@ export const handlers = [
     })
     return HttpResponse.json(book())
   }),
-  http.post(`${base}/price-book/import-spools`, () => HttpResponse.json({ rows: importSpools() })),
+  // The mock prices a group by its newest priced spool.
+  http.post(`${base}/price-book/import-spools`, () => HttpResponse.json({ rows: importSpools(), method: 'newest' })),
   http.post(`${base}/price-book/fill-densities`, () => {
     const rows = state.filaments
       .filter((f) => !f.archived_at && !f.density_g_cm3)
