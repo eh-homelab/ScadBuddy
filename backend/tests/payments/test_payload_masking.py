@@ -99,3 +99,19 @@ def test_unquoted_and_xml_secret_pairs_are_masked() -> None:
         masked_text(xml)
         == f'<r><id>a</id><api_key type="x">{MASK}</api_key><Password>{MASK}</Password></r>'
     )
+
+
+def test_a_secret_value_with_spaces_lines_or_children_is_masked_whole() -> None:
+    """#9285: a value is masked whole: to the end of its line and its indented lines, an
+    element's children and CDATA, an attribute, and an element left open to the end."""
+    assert (
+        masked_text("Authorization: Bearer abc.def\nX-Id: 1") == f"Authorization: {MASK}\nX-Id: 1"
+    )
+    assert masked_text('client_secret: "a b c"\nid: 2') == f"client_secret: {MASK}\nid: 2"
+    assert masked_text("api_key: |\n  line one\n  line two\nid: 3") == f"api_key: {MASK}\nid: 3"
+    nested = "<r><token><part>a</part><![CDATA[b c]]></token><id>4</id></r>"
+    assert masked_text(nested) == f"<r><token>{MASK}</token><id>4</id></r>"
+    same = "<r><token><token>a</token>b</token><id>6</id></r>"
+    assert masked_text(same) == f"<r><token>{MASK}</token><id>6</id></r>"
+    assert masked_text('<r client_secret="s 1" id="5"/>') == f'<r client_secret="{MASK}" id="5"/>'
+    assert masked_text("<r><password>p1 and more") == f"<r><password>{MASK}"

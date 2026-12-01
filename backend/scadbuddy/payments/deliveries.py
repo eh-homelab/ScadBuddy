@@ -165,18 +165,46 @@ def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
 #: quoted value that the text cuts off before its closing quote runs to the end of the text.
 _QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
 #: A form or query pair: ``name=value``.
-_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]*)')
-#: An unquoted ``name: value``, as YAML or a header-like line holds it. A quoted value is
-#: `_QUOTED_PAIR`'s.
-_COLON_PAIR = re.compile(r"(^|[\s,{;])([A-Za-z0-9_.-]+)(\s*:\s*)([^\s\",;}\]][^\s,;}\]]*)", re.M)
-#: An XML element and its text: ``<name>value</name>``.
-_XML_PAIR = re.compile(r"<([A-Za-z_][\w.:-]*)(\s[^<>]*)?>([^<]*)</\1\s*>")
+_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]+)')
+#: An unquoted ``name: value``, as YAML or a header line holds it: the value runs to the end
+#: of its line and takes the indented lines after it (a block scalar, a folded header).
+_COLON_PAIR = re.compile(
+    r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)([^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*)", re.M
+)
+#: An XML attribute: ``name="value"`` or ``name='value'``.
+_XML_ATTRIBUTE = re.compile(r"""(\s)([A-Za-z_][\w.:-]*)(\s*=\s*)("[^"]*"|'[^']*')""")
+#: An XML opening or closing tag.
+_XML_TAG = re.compile(r"<(/?)([A-Za-z_][\w.:-]*)(?:\s[^<>]*)?(/?)>")
+
+
+def _masked_xml(text: str) -> str:
+    """`text` with all that a secret-named XML element holds (text, CDATA, child elements)
+    masked. An element of that name inside it counts toward its own end tag. One left open
+    masks the rest of the text."""
+    at = 0
+    while (tag := _XML_TAG.search(text, at)) is not None:
+        at = tag.end()
+        if tag[1] or tag[3] or not SECRET_NAME.search(tag[2]):
+            continue
+        depth = 1
+        for inner in _XML_TAG.finditer(text, tag.end()):
+            if inner[2] != tag[2] or inner[3]:
+                continue
+            depth += -1 if inner[1] else 1
+            if depth == 0:
+                text = text[: tag.end()] + MASK + text[inner.start() :]
+                break
+        else:
+            return text[: tag.end()] + MASK
+        at = tag.end() + len(MASK)
+    return text
 
 
 def masked_text(text: str) -> str:
     """A body that is not JSON, with the value of every secret-named pair masked: a quoted
-    ``"name": value`` (JSON that does not parse), an unquoted ``name: value``, a form
-    ``name=value`` and an XML ``<name>value</name>``. Another shape is shown as it came."""
+    ``"name": value`` (JSON that does not parse), an unquoted ``name: value`` to the end of
+    its line, a form ``name=value``, and an XML element or attribute. A secret-named XML
+    element left open masks the rest of the text. Another shape is shown as it came."""
 
     def quoted(match: re.Match[str]) -> str:
         if not SECRET_NAME.search(match[1]):
@@ -193,13 +221,14 @@ def masked_text(text: str) -> str:
             return match[0]
         return f"{match[1]}{match[2]}{match[3]}{MASK}"
 
-    def xml(match: re.Match[str]) -> str:
-        if not SECRET_NAME.search(match[1]):
+    def attribute(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
             return match[0]
-        return f"<{match[1]}{match[2] or ''}>{MASK}</{match[1]}>"
+        return f'{match[1]}{match[2]}{match[3]}"{MASK}"'
 
     text = _QUOTED_PAIR.sub(quoted, text)
-    text = _XML_PAIR.sub(xml, text)
+    text = _masked_xml(text)
+    text = _XML_ATTRIBUTE.sub(attribute, text)
     text = _COLON_PAIR.sub(colon, text)
     return _FORM_PAIR.sub(form, text)
 
