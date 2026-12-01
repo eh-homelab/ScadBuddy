@@ -225,6 +225,8 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
   const [way, setWay] = useState<Way>('spool')
   const [spool, setSpool] = useState<Spool | null>(null)
   const [spoolRow, setSpoolRow] = useState<string | null>(null)
+  /** The spool row the form is keyed on: a pick of the row the form's values already came from keeps it. */
+  const [spoolFormRow, setSpoolFormRow] = useState<string | null>(null)
   const [everyMaterial, setEveryMaterial] = useState(false)
   const [presetRow, setPresetRow] = useState<string | null>(null)
   const [colour, setColour] = useState('')
@@ -472,6 +474,7 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
               onIdentified={(next) => {
                 setSpool(next)
                 setSpoolRow(null)
+                setSpoolFormRow(null)
               }}
             />
             {spool && (
@@ -489,7 +492,16 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
                 )}
                 {forSpool.choices === null && !forSpool.error && <p className="text-[13px] text-muted-foreground">Reading the presets…</p>}
                 {forSpool.choices && !reason && (
-                  <PresetRows label={`Preset for ${spoolCode(spool)}`} rows={spoolRows} value={spoolRow} onChange={setSpoolRow} />
+                  <PresetRows
+                    label={`Preset for ${spoolCode(spool)}`}
+                    rows={spoolRows}
+                    value={spoolRow}
+                    onChange={(next) => {
+                      // The suggested row, picked while no row was chosen, is the row the form already shows.
+                      if (next !== start.presetRef) setSpoolFormRow(next)
+                      setSpoolRow(next)
+                    }}
+                  />
                 )}
                 {offersRemember && (
                   <div className="flex items-center gap-2 pt-1">
@@ -562,8 +574,9 @@ function SlotDialogBody({ target, onClose, onWrote }: { target: SlotTarget; onCl
               {advancedOpen && (
                 <ConfigureForm
                   // Another spool, another way or the user's own pick of a row fills the form again.
+                  // A pick of the row the values already came from keeps the form and its edits.
                   // New values from the same source (a slot read, the spool's suggestion) go through the form.
-                  key={JSON.stringify([start.spoolId ?? (start.from ? 'preset' : 'slot'), way === 'spool' ? spoolRow : presetRow])}
+                  key={JSON.stringify([start.spoolId ?? (start.from ? 'preset' : 'slot'), way === 'spool' ? spoolFormRow : presetRow])}
                   start={start}
                   choices={everyPreset.choices && !listReason(everyPreset.choices) ? rowsOf(everyPreset.choices).map((row) => ({ ...row, suggested: false })) : null}
                   choicesError={everyPreset.error}
@@ -879,6 +892,8 @@ function ConfigureForm({
     setPicked(null)
     setVersion('')
     setVersionError(null)
+    setNozzle('')
+    setPresetSource('cloud')
   }
 
   function pick(ref: string) {
