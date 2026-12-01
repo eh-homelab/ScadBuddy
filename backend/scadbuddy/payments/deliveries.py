@@ -34,9 +34,9 @@ then removes the blobs. Nothing here logs a body, a header or a plaintext; `open
 from __future__ import annotations
 
 import asyncio
+import bisect
 import json
 import logging
-import bisect
 import re
 import uuid
 from collections.abc import Callable, Sequence
