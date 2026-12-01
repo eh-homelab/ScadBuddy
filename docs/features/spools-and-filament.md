@@ -263,7 +263,16 @@ showed such slots read-only.
 A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). It sets the
 slot from a spool (the server takes the spool's material, colour, temperatures and preset) or
 from a preset that fits the printer's model and the slot's nozzle. Advanced, closed at first,
-holds the values by hand. A named spool's own preset for the model and nozzle comes first,
+holds the values the configure sends (`ConfigureForm`, #9250). They start from the chosen spool
+and its chosen or suggested preset, else the chosen preset, else the slot, and each can be
+changed; with a spool the configure sends the spool and these values, which replace its own.
+"Find a preset" searches every preset that fits the printer and nozzle, and a found row fills
+the preset id, name, material and temperatures. For a ScadBuddy preset (`sb-<id>`) with more
+than one version, "Preset version" fills the nozzle temperatures that version had
+(`nozzle_temperature_range_low/high`, read from `GET /filament/presets/{id}/diff`); the slot
+takes no version, only the values. A configure the printer confirmed, with no warning, closes
+the dialog and says what it set in a toast (#9249); one with a warning keeps the dialog open
+with its message. A named spool's own preset for the model and nozzle comes first,
 marked "Suggested". A slot whose preset is not its linked spool's (`preset_mismatch`, from
 `GET /printers/{id}/ams`) shows a warning on the swatch and in the dialog, with the one-click
 fix "Use the spool's preset". A tagged slot (`rfid`) never shows that warning: the tag sets its
