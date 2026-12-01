@@ -20,7 +20,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/httpx"
 )
 
-// RescanAnySetting is the setting that lets every person signed in themselves ask any fleet
+// RescanAnySetting is the setting that lets every caller of the class "person" (auth.PassesPerson) ask any fleet
 // machine for a rescan (#9297). No row, or any value but true, is off: then only the person whose
 // token registered a machine asks it.
 const RescanAnySetting = "fleet_rescan_any_machine"
