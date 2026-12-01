@@ -685,7 +685,9 @@ CONFIRM_BODY = (
     "`offer_value_minor`, what one pack of its offer is worth in minor units of the "
     "invoice's currency, becomes its price point instead of 0, and for a line of a spool "
     "type `type_cost_per_kg` becomes the type's `cost_per_kg`. The line and its stock keep "
-    "cost 0. 422 `bad_input` (with `positions`) for an entry that fits no $0 line."
+    "cost 0. 422 `bad_input` (with `positions`) for an entry that fits no $0 line, and for "
+    "two $0 lines of one spool type (an existing one, or one proposed by the same code) "
+    "with different `type_cost_per_kg`."
 )
 
 
@@ -806,8 +808,7 @@ AMEND_DESCRIPTION = (
 
 
 def amend_body(sent: dict[str, Any]) -> dict[str, Any]:
-    """The amend's body for Go: no `zero_cost` when it has no values, so the body is the one
-    an amend sent before #9301."""
+    """The amend's body for Go: without `zero_cost` when it has no values."""
     if not sent.get("zero_cost"):
         sent.pop("zero_cost", None)
     return sent

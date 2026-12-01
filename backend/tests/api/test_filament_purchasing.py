@@ -1418,7 +1418,7 @@ def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
 @pytest.mark.parametrize("prefix", [URL, INVENTORY])
 def test_an_amend_forwards_the_zero_cost_values(client: TestClient, go: Go, prefix: str) -> None:
     """#9301: both amend routes pass the $0 lines' values to Go; an amend with none sends no
-    `zero_cost`, as before."""
+    `zero_cost`."""
     made = answer("InvoiceAmend")
     go.temporal.answers += [done(200, made), done(200, made)]
     zero = [{"position": 2, "offer_value_minor": 1250, "type_cost_per_kg": "25.5"}]

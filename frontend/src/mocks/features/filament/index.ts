@@ -2,7 +2,7 @@ import { HttpResponse, http } from 'msw'
 import { newId } from '../../newId'
 import type { components } from '../../../api/schema'
 import type { FilamentInventorySpool, FilamentInventoryView, FilamentSpool } from '../../../api/types'
-import { cmpDecimals, divDecimal, mulDecimal } from '../../../lib/decimal'
+import { cmpDecimals, divDecimal, fromScaled, mulDecimal, toScaled } from '../../../lib/decimal'
 import { parseRgba } from '../../../lib/rgba'
 import { cleanTagUid } from '../../../lib/tagUid'
 // Also a cycle (`handlers.ts` loads every feature): only inside functions.
@@ -1872,7 +1872,7 @@ export function setInvoicedTypeCost(id: string, costPerKg: string): void {
   state.types[at] = linkPriceBook({ ...state.types[at]!, cost_per_kg: costPerKg })
   for (const spool of state.spools) {
     if (spool.type_id !== id || spool.archived_at || spool.cost_per_kg != null) continue
-    addEvent(spool.id, 'edited', { actor: 'mock@example.com', data: { changes: { cost_per_kg: [before, costPerKg] }, type_id: id } })
+    addEvent(spool.id, 'edited', { actor: 'mock@example.com', data: { changes: { cost_per_kg: [before, fromScaled(toScaled(costPerKg, 4), 4)] }, type_id: id } })
   }
 }
 

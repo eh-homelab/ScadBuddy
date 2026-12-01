@@ -588,10 +588,16 @@ async function linesRefusal(invoice: Stored, lines: Line[]): Promise<Response | 
  */
 function zeroCostValues(lines: Line[], given: S['ZeroCostValue'][]): Map<number, S['ZeroCostValue']> | Response {
   const zero = new Map<number, boolean>()
+  // The spool type a $0 line names by its item, or proposes by its code (upper case, trimmed), as confirm keys it.
+  const typeOf = new Map<number, string>()
   for (const line of lines) {
     if (cmpDecimals(line.line_total, '0') !== 0 || (!line.item_id && !line.proposed_item)) continue
     const proposed = line.proposed_item as { kind?: string } | null
-    zero.set(line.position, line.item_id ? purchasingItem(line.item_id)?.tracking === 'filament' : kindTracking(String(proposed?.kind)) === 'filament')
+    const filament = line.item_id ? purchasingItem(line.item_id)?.tracking === 'filament' : kindTracking(String(proposed?.kind)) === 'filament'
+    zero.set(line.position, filament)
+    if (!filament) continue
+    if (line.item_id) typeOf.set(line.position, line.item_id)
+    else typeOf.set(line.position, `new:${String((line.proposed_item as { spool_type?: { code?: unknown } }).spool_type?.code).trim().toUpperCase()}`)
   }
   const out = new Map<number, S['ZeroCostValue']>()
   const bad = new Set<number>()
@@ -606,8 +612,9 @@ function zeroCostValues(lines: Line[], given: S['ZeroCostValue'][]): Map<number,
   const byType = new Map<string, number[]>()
   for (const line of lines) {
     const value = out.get(line.position)
-    if (!value || value.type_cost_per_kg == null || !line.item_id) continue
-    byType.set(line.item_id, [...(byType.get(line.item_id) ?? []), line.position])
+    const type = typeOf.get(line.position)
+    if (!value || value.type_cost_per_kg == null || !type) continue
+    byType.set(type, [...(byType.get(type) ?? []), line.position])
   }
   for (const positions of byType.values()) {
     const first = String(out.get(positions[0]!)!.type_cost_per_kg)

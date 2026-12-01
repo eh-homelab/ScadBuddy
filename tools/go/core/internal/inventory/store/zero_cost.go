@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"slices"
@@ -35,7 +36,8 @@ const typeCostMax = 100_000_000
 // type_cost_positions the ones that need a type cost.
 func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, given []wire.ZeroCostValue) (map[int]wire.ZeroCostValue, error) {
 	// zero is each $0 line's position, and whether it is a spool type's; typeOf is the
-	// spool type a $0 line names by its item.
+	// spool type a $0 line names by its item, or proposes by its code as confirm's item keys it
+	// (upper case, trimmed).
 	zero := map[int]bool{}
 	typeOf := map[int]string{}
 	var set kindSet
@@ -60,7 +62,14 @@ func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, gi
 					return nil, err
 				}
 			}
-			filament = set.special(l.ProposedItem.KindID) == filamentSpecial
+			if filament = set.special(l.ProposedItem.KindID) == filamentSpecial; filament {
+				var st struct {
+					Code string `json:"code"`
+				}
+				if json.Unmarshal(l.ProposedItem.SpoolType, &st) == nil {
+					typeOf[l.Position] = "new\x1f" + strings.ToUpper(strings.TrimSpace(st.Code))
+				}
+			}
 		}
 		zero[l.Position] = filament
 	}
@@ -108,8 +117,8 @@ func zeroCostValues(ctx context.Context, tx pgx.Tx, lines []wire.InvoiceLine, gi
 	return out, nil
 }
 
-// disagree is the positions of the $0 lines whose spool type (typeOf) another line gives a
-// different type cost.
+// disagree is the positions of the $0 lines whose spool type (typeOf: an existing type's id,
+// or a proposed type's code) another line gives a different type cost.
 func disagree(values map[int]wire.ZeroCostValue, typeOf map[int]string) []int {
 	byType := map[string][]int{}
 	for pos, v := range values {

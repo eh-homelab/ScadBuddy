@@ -1285,3 +1285,25 @@ func TestZeroCostLinesOfOneTypeAgreeOnItsCost(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// Two $0 lines that propose one new spool type (the same code, in any case) with different
+// costs per kg are 422 bad_input naming both; the same cost twice makes one type with it.
+func TestZeroCostLinesOfOneProposedTypeAgreeOnItsCost(t *testing.T) {
+	f := newFixture(t)
+	invoice := untaxed(f, supplier(f, "Acme"),
+		map[string]any{"description": "New sample", "quantity": 1, "unit_price": "0",
+			"proposed_item": proposedType("NEWGIFT", "material_name", "PLA")},
+		map[string]any{"description": "New sample again", "quantity": 1, "unit_price": "0",
+			"proposed_item": proposedType("newgift", "material_name", "PLA")})
+	got := f.refused("inventory.InvoiceConfirm", 422, "bad_input", p("invoice_id", id(invoice)),
+		zeroBody(zeroCost(1, 1250, "25"), zeroCost(2, 1250, "26")))
+	if fmt.Sprint(got["positions"]) != "[1 2]" {
+		t.Fatalf("%v", got)
+	}
+	nothingWasMade(f, id(invoice), 0)
+	done := linesOf(f.call("inventory.InvoiceConfirm", 200, p("invoice_id", id(invoice)),
+		zeroBody(zeroCost(1, 1250, "25"), zeroCost(2, 1000, "25.0"))))
+	if cost, _ := typeCost(f, str(done[0]["item_id"])); cost != "25.0000" || done[0]["item_id"] != done[1]["item_id"] {
+		t.Fatalf("type %s, %v", cost, done)
+	}
+}

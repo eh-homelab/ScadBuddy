@@ -179,7 +179,7 @@ describe('the purchasing mocks (#9006 K3)', () => {
     expect([high.status, high.problem.positions]).toEqual([422, [2]])
     await confirmInvoice(gift.id, [{ position: 2, offer_value_minor: 1250, type_cost_per_kg: '25' }])
     const edited = (await listSpoolEvents(inherits.id)).filter((event) => event.kind === 'edited')
-    expect(edited.map((event) => [event.actor, event.data])).toEqual([['mock@example.com', { changes: { cost_per_kg: [null, '25'] }, type_id: T.MISTLETOE }]])
+    expect(edited.map((event) => [event.actor, event.data])).toEqual([['mock@example.com', { changes: { cost_per_kg: [null, '25.0000'] }, type_id: T.MISTLETOE }]])
   })
 
   it('refuses two $0 lines of one type with different type costs, and takes the same cost twice (#9301)', async () => {
@@ -198,6 +198,37 @@ describe('the purchasing mocks (#9006 K3)', () => {
     ])
     expect(done.status).toBe('confirmed')
     expect((await getType(T.MISTLETOE)).cost_per_kg).toBe('25')
+  })
+
+  it('refuses two $0 lines that propose one new type with different type costs, and takes the same cost twice (#9301)', async () => {
+    resetMockState()
+    const proposing = (code: string) => ({
+      description: 'Free sample',
+      quantity: 1,
+      unit_price: '0',
+      proposed_item: { kind: 'filament', spool_type: { code, rgba: '#FFFFFFFF', label_weight_g: 1000, material_name: 'PLA' } },
+    })
+    const gift = await createInvoice({
+      supplier_id: SUPPLIER.BAMBU,
+      invoice_date: '2026-11-16',
+      currency: 'USD',
+      subtotal: '0',
+      total: '0',
+      lines: [proposing('NEWGIFT'), proposing('newgift')],
+    })
+    const split = await refusal(
+      confirmInvoice(gift.id, [
+        { position: 1, offer_value_minor: 100, type_cost_per_kg: '25' },
+        { position: 2, offer_value_minor: 100, type_cost_per_kg: '26' },
+      ]),
+    )
+    expect([split.status, split.problem.positions]).toEqual([422, [1, 2]])
+    const done = await confirmInvoice(gift.id, [
+      { position: 1, offer_value_minor: 100, type_cost_per_kg: '25' },
+      { position: 2, offer_value_minor: 100, type_cost_per_kg: '25.0' },
+    ])
+    expect(done.status).toBe('confirmed')
+    expect(done.lines[0]!.item_id).toBe(done.lines[1]!.item_id)
   })
 
   it('asks an amend for the values of a $0 line it adds, then prices the offer and the type from them (#9301)', async () => {
