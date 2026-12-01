@@ -16,6 +16,11 @@ import { getRealtime } from './realtime'
  *   signal it hears marks the source stale, and the tab reads once when it is shown again.
  * - A shown tab reads once more each `FALLBACK_MS` (for a frame the socket missed), and each
  *   `UNAVAILABLE_POLL_MS` while the socket is `unavailable`.
+ *
+ * A change that no write makes publishes no signal, so the `FALLBACK_MS` read shows it. One is
+ * a tag-made spool that leaves the unknown trays' `made_from_tags` when its window ends (Go
+ * `internal/unknowntrays/list.go` `madeWindow`). That delay is accepted: the spool is made
+ * already, and the list only stops naming it.
  */
 
 /** How long a burst of signals is merged into one read. */

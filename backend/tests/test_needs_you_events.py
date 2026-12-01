@@ -1,6 +1,6 @@
 """#9258: a write that may change a "Needs you" list publishes `needs_you.changed` for that
 list, from a trigger at commit, once per transaction, whoever the writer is
-(`migrations/*_needs_you_flow_events.sql`, `*_needs_you_filament_events.sql`)."""
+(`migrations/*_needs_you_*.sql`)."""
 
 from __future__ import annotations
 
@@ -130,6 +130,61 @@ def test_an_unknown_tray_publishes_when_noted_changed_or_cleared(pg_pool: PgPool
     assert _published(pg_pool, before) == ["unknown_trays"]
 
 
+def test_a_printer_rename_publishes_while_an_unknown_tray_names_it(pg_pool: PgPool) -> None:
+    pid = _printer(pg_pool)
+    other = _printer(pg_pool, serial="01P00A000000002", name="X1C")
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(), T0)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE printers SET name = 'H2C two' WHERE id = %s", (pid,))
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    # A printer that no unknown tray names publishes nothing.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE printers SET name = 'X1C two' WHERE id = %s", (other,))
+    assert _published(pg_pool, before) == []
+
+
+def test_a_tray_place_rename_publishes_while_its_tray_is_unknown(pg_pool: PgPool) -> None:
+    pid = _printer(pg_pool)
+    places = LocationStore(pg_pool)
+    unknown = places.ensure_ams(pid, 0, 1, label="AMS-A slot 1")
+    known = places.ensure_ams(pid, 0, 2, label="AMS-A slot 2")
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(1), T0)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_locations SET name = 'Left slot 1' WHERE id = %s", (unknown.id,)
+        )
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    # A tray place with no unknown tray and no spool publishes nothing.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE filament_locations SET name = 'Left slot 2' WHERE id = %s", (known.id,)
+        )
+    assert _published(pg_pool, before) == []
+
+
+def test_a_new_or_archived_spool_publishes_while_an_unknown_tray_waits(pg_pool: PgPool) -> None:
+    # With no unknown tray, a new spool is no candidate for one.
+    before = _newest(pg_pool)
+    _spool(pg_pool)
+    assert _published(pg_pool, before) == []
+    pid = _printer(pg_pool)
+    with pg_pool.connection() as conn:
+        note_on(conn, pid, _seen(), T0)
+    before = _newest(pg_pool)
+    spool = _spool(pg_pool)
+    assert _published(pg_pool, before) == ["unknown_trays"]
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE filament_spools SET archived_at = %s WHERE id = %s", (T0, spool))
+    assert _published(pg_pool, before) == ["unknown_trays"]
+
+
 def _asked_in(pool: PgPool, name: str) -> tuple[uuid.UUID, uuid.UUID]:
     """A dry box and a spool asked about its return there."""
     box = _place(pool, name, "Dry box", 1)
@@ -251,3 +306,39 @@ async def test_a_standing_grant_request_and_its_decision_each_publish(
     before = _newest(pg_pool)
     assert await triggers.decline_grant(trigger.id)
     assert _published(pg_pool, before) == ["flow_grants"]
+
+
+async def test_a_trigger_write_that_changes_nothing_listed_publishes_nothing(
+    triggers: TriggerStore, pg_pool: PgPool
+) -> None:
+    trigger = await triggers.insert(_trigger())
+    spec = GrantSpec(
+        expires_at=datetime.now(UTC) + timedelta(days=1), rules=[GrantRule(fn="arrange")]
+    )
+    assert await triggers.attach_grant(trigger.id, spec, "requested", BROWSER, None)
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute(
+            "UPDATE flow_triggers SET live_since = now(), updated_at = now(),"
+            " updated_by = %s::jsonb WHERE id = %s",
+            ('{"kind": "system"}', trigger.id),
+        )
+        conn.execute("UPDATE flow_triggers SET paused = paused WHERE id = %s", (trigger.id,))
+    assert _published(pg_pool, before) == []
+    # A change the list shows still publishes.
+    before = _newest(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute("UPDATE flow_triggers SET notice = 'newer flow' WHERE id = %s", (trigger.id,))
+    assert _published(pg_pool, before) == ["flow_grants"]
+    # So do a pause, a resume, another flow, and new timing.
+    for change in (
+        "paused = true, paused_at = now()",
+        "paused = false, paused_at = NULL",
+        "definition_id = 'another-flow'",
+        """schedule = '{"interval_s": 7200}'::jsonb""",
+        "approval_timeout_s = 600",
+    ):
+        before = _newest(pg_pool)
+        with pg_pool.connection() as conn:
+            conn.execute(f"UPDATE flow_triggers SET {change} WHERE id = %s", (trigger.id,))
+        assert _published(pg_pool, before) == ["flow_grants"], change

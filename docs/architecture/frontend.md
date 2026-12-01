@@ -77,7 +77,7 @@ drawn in [data.md](data.md#generated-api-files).
 | Backend events | WebSocket `/api/v1/ws` | `src/lib/realtime.ts:8-15` |
 | Assistant chat | WebSocket `/api/v1/ai/chat` | `src/agent/chat/socketTransport.ts:37`, `:66` |
 | Browser bridge | WebSocket `/api/v1/ai/bridge` | `src/agent/link.ts:32`, mounted by `src/components/AgentLink.tsx:36` |
-| Pending approvals | SSE `/api/v1/ai/pending-input/changes`, plus a 15 s poll while the tab is shown | `src/lib/pendingChanges.ts`, `src/agent/attention.ts` `useAttention` |
+| Pending approvals | SSE `/api/v1/ai/pending-input/changes`, plus a 15 s poll while the tab is shown, or hidden with OS notifications granted | `src/lib/pendingChanges.ts`, `src/agent/attention.ts` `useAttention` |
 | "Needs you" sources | the backend events' topics `needs-you:<list>` (database triggers' `needs_you.changed`), `print-runs` and `flows`, and a 5 min read while the tab is shown | `src/lib/followedRead.ts` `useFollowedRead` |
 | Source editor LSP | WebSocket `/api/v1/models/{slug}/lsp` | `src/lib/languageClient.ts:34-36` |
 
