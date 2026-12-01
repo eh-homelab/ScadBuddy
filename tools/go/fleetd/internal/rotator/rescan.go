@@ -82,7 +82,7 @@ func (r *Rotator) forget() {
 		} else if d.verified {
 			d.stamp = claudecreds.LoginStamp{}
 		}
-		for _, key := range []string{"not-held", "capture-no-account", "no-refresh-token", "no-login"} {
+		for _, key := range []string{"not-held", "no-account-capturing", "no-account-writing back", "no-refresh-token", "no-login"} {
 			delete(d.logged, key)
 		}
 	}

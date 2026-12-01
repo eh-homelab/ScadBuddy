@@ -369,11 +369,11 @@ registry `PUT` is under 15 minutes old) and its write-back follows the rules bel
   its `recovers_at`: it rotates the dir to a usable login at the next attempt, and once
   `recovers_at` passes the dir keeps its own.
 - A dir whose login is not the pool's (409 `not-held`) is captured when core's setting
-  `fleet_capture_logins` read on at start (below). Otherwise, or when the capture fails, it is
+  `fleet_capture_logins` read on at start or at the last rescan (below). Otherwise, or when the capture fails, it is
   left as it is. fleetd logs that once and asks again every 10 minutes, so a login added to the
   pool later is adopted.
 
-**Capture** (#9063). With `capture_logins` true at start, a dir whose login core answers 409
+**Capture** (#9063). With `capture_logins` true at start or at the last rescan, a dir whose login core answers 409
 `not-held` sends that login to `POST …/machines/{machine_id}/logins {config_dir, login, name,
 email, account_uuid, organization_uuid}` and then adopts it by its hash as above. Core keeps one
 row per machine, account and organization, never per email: one account can sign in to a Team
@@ -385,7 +385,7 @@ So is a 401 or 403, which refuses fleetd's own token, not the login; fleetd logs
 token's refusal, a warning once per dir and then a debug line at each repeat. A 403 `machine-bound` is the one 403 about the login (it is bound to another
 machine), and it is final. Once core answers anything else, the dir's login is not sent again this run. When core answers `outcome: "kept"`
 (this machine's row of the account holds a newer login than the dir's), fleetd logs that once,
-adopts nothing and leaves the dir as it is until it restarts. Core's final refusal of the login
+adopts nothing and leaves the dir as it is until it restarts or a person asks for a rescan. Core's final refusal of the login
 does the same, logged once as what it is: 422 `expires-too-late` (its `expiresAt` is more than
 24 hours on), 409 `login-disabled` (a person disabled this machine's row of the account), or
 another 4xx, such as a 400 for an `email` core refuses. The login is the dir's `.credentials.json` `claudeAiOauth`, read into memory
@@ -400,7 +400,7 @@ one, then " on <hostname>", at most 60 characters (the person's part is cut firs
 person's Team and Max logins read apart: "Ann (team) on devbox" and "Ann (max) on devbox".
 fleetd writes neither file. Core's 409 `capture-off` (the setting went off
 since the start), its 409 `capture-cap` (core holds as many captured logins as it takes) or a
-404 (a core with no such route) stops captures for the run, logged once.
+404 (a core with no such route) stops captures until fleetd restarts or a person asks for a rescan, logged once.
 Off, or with no setting read, fleetd does as before. To start captures after the setting is
 turned on, ask the machine for a rescan (below), or restart fleetd.
 

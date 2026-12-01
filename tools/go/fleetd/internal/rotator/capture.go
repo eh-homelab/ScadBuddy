@@ -153,10 +153,10 @@ func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err erro
 
 // capture sends the dir's login to core while capture is on, and tells whether core holds it
 // now. A refusal (409 capture-off or capture-cap, or a core with no such route) turns capture
-// off for the run. A dir's login is sent at most once a run: an answer "kept" means the row of
+// off until the next rescan (rescan.go). A dir's login is sent at most once between rescans: an answer "kept" means the row of
 // the account holds a newer login than the dir's, so the dir's hash stays not held, and the dir
 // is left as it is. Core's final refusal of the dir's login (a 4xx such as 400 for an email it
-// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures for the run; a
+// refuses, 422 expires-too-late or 409 login-disabled) also ends its captures until the next rescan; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
 // next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
 // repeat. Every other answer but a transient failure ends the dir's captures for the run, so no second warning follows.
