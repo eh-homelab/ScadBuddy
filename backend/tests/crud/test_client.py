@@ -498,7 +498,19 @@ async def test_maybe_sent_says_whether_any_try_lost_its_answer(
     """claude-review on #6125: ``failure`` is the last try's, so a call whose first try
     was sent and lost its answer and whose retry got a 5xx would read as never written.
     ``maybe_sent`` keeps that the write may have run, whatever the last try was."""
-    client, _ = make(Script(first, last), budget=0.1)
+    # The budget runs on a fake clock that only the backoff moves, so the call always
+    # reaches its second try, however slow the runner is.
+    clock = FakeClock()
+    client = CrudClient(
+        "http://api",
+        "render",
+        ServiceAuth(Source()),
+        transport=httpx.MockTransport(Script(first, last)),
+        unavailable_budget=0.1,
+        backoff=0.01,
+        clock=clock,
+        sleep=clock.sleep,
+    )
     try:
         with pytest.raises(CrudUnavailableError) as failed:
             await client.request("PUT", PATH, json={}, idempotency_key="k")
