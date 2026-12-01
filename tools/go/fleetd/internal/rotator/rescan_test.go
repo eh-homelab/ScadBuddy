@@ -205,6 +205,38 @@ func TestWatchRescansWaitsForTheSettings(t *testing.T) {
 	})
 }
 
+// The start read of core's settings retries with backoff, so a rescan can read the setting first.
+// The start read's answer then ends late (or gives up, which is off) and must not put back its
+// older answer: capture stays as the rescan set it (#9372).
+func TestTheStartReadDoesNotOverwriteARescansCapture(t *testing.T) {
+	e := newEnv(t, false)
+	r := e.rotator()
+	e.core.mu.Lock()
+	e.core.rescanSeq = 1
+	e.core.mu.Unlock()
+	e.run(r)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.WatchRescans(ctx, e.opts.Core.(RescanCore), func(context.Context) (bool, error) {
+			return true, nil
+		}, 5*time.Millisecond)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, func() bool {
+		e.core.mu.Lock()
+		defer e.core.mu.Unlock()
+		return e.core.rescanDone == 1
+	})
+	if r.SetCaptureLogins(false) {
+		t.Error("the start read's answer was used after a rescan set capture")
+	}
+	if !r.captureOn.Load() {
+		t.Fatal("the start read's late answer turned off the capture a rescan turned on")
+	}
+}
+
 func waitFor(t *testing.T, ok func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)

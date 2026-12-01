@@ -143,7 +143,7 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 				slog.Warn("fleetd: reading core's settings for a rescan failed; fleetd tries the rescan again", "err", err)
 				continue
 			}
-			r.SetCaptureLogins(on)
+			r.setRescanCapture(on)
 			if err := r.Rescan(ctx); err != nil {
 				return
 			}

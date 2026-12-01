@@ -438,7 +438,8 @@ func run(cfg config, stderr io.Writer) int {
 // startRotator makes the rotator, starts the read of core's settings, and starts the rotator's
 // loop on rows and its watch of the machine's rescans (#9297), which end with ctx. It does not wait for the read, so a core that does not
 // answer never holds up the rotator (#8612, #9063): its login capture stays off until the read
-// ends. rot is nil when the rotator's state does not read; the read starts either way.
+// or a rescan ends. A rescan's answer is newer, so the read's answer is not used after one
+// (#9372). rot is nil when the rotator's state does not read; the read starts either way.
 func startRotator(ctx context.Context, o rotator.Options, read func(context.Context) (registry.Settings, error),
 	rows <-chan []discover.Row, interval time.Duration, rotating *sync.WaitGroup) (*rotator.Rotator, *settingsRead) {
 	rot, err := rotator.New(o)
@@ -447,8 +448,8 @@ func startRotator(ctx context.Context, o rotator.Options, read func(context.Cont
 		rot = nil
 	}
 	settings := readSettings(ctx, read, func(on bool) {
-		if rot != nil {
-			rot.SetCaptureLogins(on)
+		if rot != nil && !rot.SetCaptureLogins(on) {
+			slog.Info("fleetd: a rescan read core's settings before the start read ended; fleetd keeps the rescan's login capture")
 		}
 	})
 	if rot != nil {
@@ -483,8 +484,8 @@ type settingsRead struct {
 }
 
 // readSettings starts the read of core's fleet settings (upload.ReadSettings) and returns at
-// once. When the read ends, it logs whether login capture is on and calls capture with that.
-// Capture is on only when the read succeeds and core's setting fleet_capture_logins is on.
+// once. When the read ends, it logs what it read and calls capture with that. Capture is on only
+// when the read succeeds and core's setting fleet_capture_logins is on.
 func readSettings(ctx context.Context, read func(context.Context) (registry.Settings, error),
 	capture func(bool)) *settingsRead {
 	r := &settingsRead{done: make(chan struct{})}
@@ -493,9 +494,9 @@ func readSettings(ctx context.Context, read func(context.Context) (registry.Sett
 		close(r.done)
 		on := r.err == nil && r.s.CaptureLogins
 		if on {
-			slog.Info("fleetd: login capture is on: core's setting fleet_capture_logins is on")
+			slog.Info("fleetd: the start read of core's settings ended: fleet_capture_logins is on")
 		} else {
-			slog.Info("fleetd: login capture is off: core's setting fleet_capture_logins is off or did not read")
+			slog.Info("fleetd: the start read of core's settings ended: fleet_capture_logins is off or did not read")
 		}
 		capture(on)
 	}()

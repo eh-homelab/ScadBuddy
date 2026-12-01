@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -81,8 +82,8 @@ type Options struct {
 	// renewed.
 	NoRotate bool
 	// CaptureLogins is core's setting fleet_capture_logins (#9063): a dir's login that is not in
-	// the pool is sent to core, bound to this machine, and then adopted. SetCaptureLogins changes
-	// it while the rotator runs.
+	// the pool is sent to core, bound to this machine, and then adopted. SetCaptureLogins (the
+	// start read) and a rescan change it while the rotator runs.
 	CaptureLogins bool
 	// Hostname names a captured login: "<display name or email> on <hostname>".
 	Hostname string
@@ -132,8 +133,8 @@ type dir struct {
 	limited map[string]bool
 	// checks are the rotations' checks still running, oldest first.
 	checks []*check
-	// captured: the dir's login was sent to core's capture route this run; it is never sent
-	// again (#9063).
+	// captured: the dir's login was sent to core's capture route since the start or the last
+	// rescan (rescan.go forget); it is not sent again until then (#9063, #9297).
 	captured bool
 	// tokenRefused: core refused fleetd's token on a capture call of the dir, and that refusal
 	// was logged as a warning.
@@ -152,20 +153,41 @@ type Rotator struct {
 	dirs    []*dir
 	outbox  []*item
 	missing bool
-	// captureOff: core refused a capture (409 capture-off, or no such route); none is sent again
-	// this run.
+	// captureOff: core refused a capture (409 capture-off or capture-cap, or no such route); none
+	// is sent again until the next rescan (rescan.go forget).
 	captureOff bool
-	// captureOn is Options.CaptureLogins, then each SetCaptureLogins.
+	// captureOn is Options.CaptureLogins, then the start read's SetCaptureLogins, then each
+	// rescan's setRescanCapture.
 	captureOn atomic.Bool
+	// captureMu orders SetCaptureLogins and setRescanCapture. rescanSetCapture is whether a
+	// rescan set captureOn: then the start read's answer is older and is not used (#9372).
+	captureMu        sync.Mutex
+	rescanSetCapture bool
 	// profiles are the profile endpoint's answers, by the SHA-256 of the access token.
 	profiles map[string]profileMemo
 	// rescans are the rescans asked of Run (Rescan); Run closes each channel once it ran.
 	rescans chan chan struct{}
 }
 
-// SetCaptureLogins turns the login capture on or off. It is safe to call from any goroutine,
-// also while Run runs.
-func (r *Rotator) SetCaptureLogins(on bool) {
+// SetCaptureLogins sets the login capture from the start read of core's settings. When a rescan
+// set it first, the rescan's answer is newer: SetCaptureLogins changes nothing and returns false.
+// It is safe to call from any goroutine, also while Run runs.
+func (r *Rotator) SetCaptureLogins(on bool) bool {
+	r.captureMu.Lock()
+	defer r.captureMu.Unlock()
+	if r.rescanSetCapture {
+		return false
+	}
+	r.captureOn.Store(on)
+	return true
+}
+
+// setRescanCapture sets the login capture from a rescan's read of core's settings. A later
+// SetCaptureLogins does not change it.
+func (r *Rotator) setRescanCapture(on bool) {
+	r.captureMu.Lock()
+	defer r.captureMu.Unlock()
+	r.rescanSetCapture = true
 	r.captureOn.Store(on)
 }
 

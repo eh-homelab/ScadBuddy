@@ -191,12 +191,12 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 	switch {
 	case reasonOf(err) == "capture-off" || errors.Is(err, registry.ErrRouteMissing):
 		r.captureOff = true
-		slog.Info("fleetd: core does not take captured logins (409 capture-off, or no such route); none this run",
+		slog.Info("fleetd: core does not take captured logins (409 capture-off, or no such route); none until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "reason", reasonOf(err))
 		return false
 	case reasonOf(err) == "capture-cap":
 		r.captureOff = true
-		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none this run",
+		slog.Info("fleetd: core holds as many captured logins as it takes (409 capture-cap); none until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case err != nil && transient(err):
@@ -214,23 +214,23 @@ func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bo
 		return false
 	case reasonOf(err) == "expires-too-late":
 		d.captured = true
-		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more this run",
+		slog.Warn("fleetd: core refuses the config dir's login: its expiresAt is more than 24 hours on (422 expires-too-late); fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case reasonOf(err) == "login-disabled":
 		d.captured = true
-		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more this run",
+		slog.Info("fleetd: a person disabled this machine's captured login of the config dir's account (409 login-disabled); fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path)
 		return false
 	case err != nil:
 		d.captured = true
-		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more this run",
+		slog.Warn("fleetd: core refuses the config dir's login; fleetd captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "err", err)
 		return false
 	}
 	d.captured = true
 	if outcome == "kept" {
-		slog.Info("fleetd: core holds a newer login of the config dir's account for this machine; fleetd leaves the dir as it is and captures it no more this run",
+		slog.Info("fleetd: core holds a newer login of the config dir's account for this machine; fleetd leaves the dir as it is and captures it no more until fleetd restarts or a person asks for a rescan",
 			"config_dir", d.path, "credential", id, "outcome", outcome)
 		return false
 	}
