@@ -21,7 +21,9 @@ import (
 // `/fleet/api/sessions`, `/fleet/api/rotations` and `/fleet/api/continue` itself, for a person
 // signed in themselves, by forwarding each to the fleet server's `/api/…` route. The page then
 // works on every host that reaches core, not only on the LAN host whose route goes to the fleet
-// server directly (eh-homelab/clusters#4657). Unset, core serves none of them.
+// server directly (eh-homelab/clusters#4657). Every such person sees and may continue every
+// machine's sessions, as the LAN may (the owner's decision of 2026-12-01). Unset, core serves
+// none of them.
 const fleetProxyVariable = "SCADBUDDY_CORE_FLEET_URL"
 
 // fleetProxyBodyMax bounds a continue's body: the fleet server takes one target and no text.

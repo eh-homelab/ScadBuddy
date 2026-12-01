@@ -240,9 +240,13 @@ then ends those still open (MCP `subscriptions/listen` streams) and stops within
 webhook's signature check, the server has no auth of its own. Anything on the LAN may call it, directly or through ScadBuddy's `/mcp`
 (the owner's decision of 2026-11-26): its NetworkPolicy admits ScadBuddy's pods and the LAN's Gateway. The
 internet reaches it directly only at `/github/webhook`, through the SSO host's one public Exact route
-(eh-homelab/clusters#4432); with core's `SCADBUDDY_CORE_FLEET_URL` set, a signed-in person also
-reaches `/api/sessions`, `/api/rotations` and `/api/continue` through core ("Deploying"). `/api/sessions`, `/api/rotations` and `/api/continue` have `/mcp`'s auth, so they show only what is
-safe on the LAN. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
+(eh-homelab/clusters#4432). With core's `SCADBUDDY_CORE_FLEET_URL` set, every person signed in
+themselves to ScadBuddy, on any host, also reaches `/api/sessions`, `/api/rotations` and
+`/api/continue` through core ("Deploying"): every machine's sessions and rotations, and a continue
+of any of them, as anything on the LAN may (the owner's decision of 2026-12-01). Core does not
+scope these to the person's own machines, as it scopes its rescan and forget routes. Unset, the
+three routes are reached on the LAN only. They have `/mcp`'s auth: no secret, token or email,
+and a continue carries no text. The reads take no body; `/api/sessions` takes no query parameter but `limit`, and
 `/api/rotations` none but `limit`, `after` (a rotation id) and `machine_id`
 (`tools/go/fleet/api_test.go` fails if a response holds a field named like a secret, token,
 login, refresh token or email, or a token-shaped value). `POST /api/continue` (spec §6.8)
