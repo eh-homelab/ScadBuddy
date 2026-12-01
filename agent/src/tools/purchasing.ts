@@ -708,7 +708,15 @@ function unknownFields(shape: z.ZodRawShape, value: unknown, prefix: string): st
  */
 function nestedUnknown(schema: z.ZodType, value: unknown, path: string): string[] {
   let inner: z.ZodType = schema
-  while (inner instanceof z.ZodOptional || inner instanceof z.ZodNullable || inner instanceof z.ZodDefault) {
+  // Each wrapper that keeps its inner schema's shape is looked through.
+  while (
+    inner instanceof z.ZodOptional ||
+    inner instanceof z.ZodNullable ||
+    inner instanceof z.ZodDefault ||
+    inner instanceof z.ZodPrefault ||
+    inner instanceof z.ZodCatch ||
+    inner instanceof z.ZodReadonly
+  ) {
     inner = inner.unwrap() as z.ZodType
   }
   if (inner instanceof z.ZodObject) return unknownFields(inner.shape, value, `${path}.`)
