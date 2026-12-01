@@ -156,9 +156,9 @@ def test_two_reports_with_one_view_read_alike() -> None:
         return status_from_report(row, lan, now=now)
 
     # Most live readings of `status.printer_sensors` (the bed and chamber heaters, the
-    # fans, the lights, the air duct, the track switch, each extruder's `spre`, `star` and
-    # `stat`) are left out of `read_view`, so they are at most `REFRESH_EVERY` old, as the
-    # nozzle temperatures are.
+    # fans, the lights, the air duct, the track switch, `hw_switch_state`, each
+    # extruder's `spre`, `star` and `stat`) are left out of `read_view`, so they are at
+    # most `REFRESH_EVERY` old, as the nozzle temperatures are.
     def without_readings(report: dict[str, Any]) -> Any:
         return status(report).model_copy(update={"sensors": None})
 

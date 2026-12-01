@@ -2,6 +2,7 @@ import { HttpResponse, http } from 'msw'
 import type { UnknownSpoolCandidate, UnknownSpoolTray, UnknownSpoolTrays } from '../../../api/unknownTrays'
 import { effectiveEmptyWeight, inventoryRows, placeSpoolAtTray } from './index'
 import { H2C } from './seed'
+import { announceNeedsYou } from '../../realtime'
 
 /**
  * #7143 — the unknown-spool routes (`tools/go/core/internal/unknowntrays`) over the filament
@@ -80,6 +81,7 @@ export function reset() {
 /** Puts the one unmatched tray (H2C, AMS-A slot 2) in the mock; returns it with its candidates. */
 export function seedUnknownTray(kind: SeededTrayKind = 'no-tag'): UnknownSpoolTray {
   trays = [seededTray(kind)]
+  announceNeedsYou('unknown_trays')
   return { ...trays[0]!, candidates: candidates() }
 }
 
@@ -178,11 +180,13 @@ export const handlers = [
     const resolved = placeSpoolAtTray(spool.id, tray.printer_id, tray.ams_id, tray.tray_id)
     if (!resolved) return problem(404, 'spool_missing', 'no such spool')
     trays = trays.filter((one) => one.id !== tray.id)
+    announceNeedsYou('unknown_trays')
     return HttpResponse.json(resolved)
   }),
   http.post(`${BASE}/:id/dismiss`, ({ params }) => {
     if (!trays.some((one) => one.id === params.id)) return problem(404, 'tray_gone', 'the tray is gone')
     trays = trays.filter((one) => one.id !== params.id)
+    announceNeedsYou('unknown_trays')
     return new HttpResponse(null, { status: 204 })
   }),
 ]

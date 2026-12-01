@@ -18,6 +18,7 @@ import { CATALOGS } from '../../../components/filament/catalogs'
 import { checksSave, marksOf, rowPropertiesRefusal, saveRowProperties } from '../entities'
 import { itemByNumber, kindByNumber, nextItemNumber } from '../inventory'
 import { nextNumber } from '../../nextNumber'
+import { announceNeedsYou } from '../../realtime'
 
 type S = components['schemas']
 
@@ -615,6 +616,7 @@ export function seedHomeReturn({ empty = false }: { empty?: boolean } = {}): { b
   const tray = { source: 'ams_remain' as const, printer_id: H2C.printer_id, ams_id: 0, tray_id: 0, at: asked }
   addEvent(spoolId(11), 'unloaded', { ...tray, data: { by: 'tag' } })
   addEvent(spoolId(11), 'moved', { at: asked, source: null, data: { from: L.AMS_A1, to: null } })
+  announceNeedsYou('home_returns')
   return { box: HOME_BOX }
 }
 
@@ -1149,6 +1151,7 @@ function setArchived(at: number, archived: boolean, reason: ArchiveReason | null
   }
   // #7167: an archived spool is asked about its home no more (`spools.py` `_archive`).
   state.spools[at] = { ...state.spools[at]!, archived_at: archived ? now() : null, ...(archived ? { home_asked_at: null } : {}), updated_at: now() }
+  announceNeedsYou('home_returns')
   if (!archived) {
     addEvent(row.id, 'restored')
     return
@@ -3278,6 +3281,7 @@ export const handlers = [
       state.spools[at] = { ...row, location_id, home_location_id: home, home_asked_at: null, updated_at: now() }
       addEvent(row.id, 'moved', { data: { from: row.location_id, to: location_id } })
     }
+    announceNeedsYou('home_returns')
     return HttpResponse.json(view(state.spools[at]!))
   }),
 

@@ -15,6 +15,7 @@ import { listUnknownTrays } from '../../api/unknownTrays'
 import { seedUnknownTray } from '../../mocks/features/filament/unknownTrays'
 import { setMockAwaitedTrays } from '../../mocks/features/filament'
 import { NeedsYouSection } from './NeedsYou'
+import { announceNeedsYou } from '../../mocks/realtime'
 
 const items = () => screen.queryAllByTestId('needs-you-item')
 const item = (label: string) => {
@@ -99,7 +100,8 @@ describe('NeedsYouSection (#6399)', () => {
     const dialog = await screen.findByRole('dialog', { name: /^Unknown spool in/ })
     // Another client links the tray: the next read no longer lists it.
     server.use(http.get('/api/v1/filament/unknown-trays', () => HttpResponse.json({ trays: [], made_from_tags: [] })))
-    window.dispatchEvent(new Event('focus'))
+    // #9258: the list's own event (a database trigger's, on the server) reads it again.
+    announceNeedsYou('unknown_trays')
     expect(await within(dialog).findByText(/This tray is not waiting any more./)).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'Unknown spool' })).not.toBeInTheDocument()
     await user.click(within(dialog).getByRole('button', { name: 'Close dialog' }))

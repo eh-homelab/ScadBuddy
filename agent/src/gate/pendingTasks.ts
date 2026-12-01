@@ -279,7 +279,15 @@ export class PendingTasks {
         this.#log(`pending-input tasks: an answer could not be handed over (${(err as Error).name})`)
         outcome = 'retry'
       }
-      if (outcome !== 'retry') await this.#routes.relayed(held.task_id, outcome)
+      if (outcome === 'retry') continue
+      try {
+        await this.#routes.relayed(held.task_id, outcome)
+      } catch (err) {
+        // One hand-over that fails (a 5xx, a dropped connection, a core that refuses `ended`) does
+        // not stop the sync of every other entry. The answer stays on its task: the next pass
+        // hands it over again.
+        this.#log(`pending-input tasks: a hand-over failed (${(err as Error).name}: ${(err as Error).message})`)
+      }
     }
     const [{ rows, whole: sessionsWhole }, { entries: approvals, whole: approvalsWhole }] = await Promise.all([
       this.#sources.entries(),
