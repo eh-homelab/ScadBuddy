@@ -387,7 +387,10 @@ turned on, restart fleetd.
    `<dir>/.claude.json`, as Claude Code 2.1.332 reads it (`join(CLAUDE_CONFIG_DIR || home,
    ".claude.json")`, read 2026-11-28 with `strings` on its binary).
 7. Record the rotation: `POST /rotations`. Then tell the sessions that stopped on the limit
-   to continue (below).
+   to continue (below). Core refuses a `rotated_at` too far after its own clock with 422
+   `rotated-at-in-future` (core's README). fleetd does not send that rotation again: it logs
+   that the machine's clock is probably ahead of core's, and the rotation is not recorded
+   and not checked.
 
 **Continue and the check (#7990, design §6.7).** The sessions that stopped on the limit are
 the ones whose transcript had a rate limit of the dir's current login since the last
@@ -404,7 +407,9 @@ limit does, and that rotation tells the session again), and no answer in 10 minu
 `no-answer`. Each result is written with `PUT /rotations/{id}`, with `verified_at` at the
 first pass. A call core refuses ends the check; one that may succeed is tried at the next
 step. When core refuses the continue (such as 409 `rotation-too-old`), fleetd writes each
-named session that is still `pending` as `unreachable` before the check ends. While a continue is tried again (its reply may have been lost after core told the
+named session that is still `pending` as `unreachable` before the check ends. When an earlier
+continue failed in a way that is sent again, core may have told sessions, so fleetd writes no
+result and leaves each session as core holds it. While a continue is tried again (its reply may have been lost after core told the
 session), fleetd still reads the named sessions' answers and holds them, and counts each one
 after core's told time once the continue answers. Each rotation's check runs out its own window: a later rotation of the dir starts a check
 of its own and ends none. The checks live in memory: a restart ends it, and the rotation keeps the results core
