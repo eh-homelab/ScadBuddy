@@ -142,6 +142,30 @@ func TestACaptureOfAnOrganizationTakesTheMachinesRowThatNamesNone(t *testing.T) 
 	expect(t, l.count(`SELECT count(*) FROM fleet_login_machines WHERE machine_id = $1`, machineID), 2)
 }
 
+func TestACaptureOfAnotherOrganizationNeverTakesARowAWriteBackGaveAnOrganization(t *testing.T) {
+	l := newLogins(t)
+	l.captureOn()
+	first := l.capture(captureBody(loginAt(accountA, "none-NNNN", soon(time.Hour)), accountA, "Elan on devbox"))
+	expect(t, []any{first.status, first.body["outcome"]}, []any{200, "created"})
+	id := first.body["credential"].(map[string]any)["id"].(string)
+	lease := leaseOf(t, l.lease())
+	expect(t, lease["credential"].(map[string]any)["id"], id)
+	got := l.do("PUT", rotatorBase+"/leases/"+id, `{"machine_id":"`+machineID+`","lease_epoch":`+
+		jsonNumber(lease["lease_epoch"].(float64))+`,"login":`+
+		loginIn(accountA, orgTeam, "team", "team-TTTT", soon(2*time.Hour))+`}`, bearer(l.token))
+	expect(t, got.status, 200)
+
+	// The binding still names no organization, but its row is the Team login's now.
+	max := l.capture(captureBody(loginIn(accountA, orgMax, "max", "max-MMMM", soon(3*time.Hour)), accountA,
+		"Elan (max) on devbox"))
+	expect(t, []any{max.status, max.body["outcome"]}, []any{200, "created"})
+	if max.body["credential"].(map[string]any)["id"] == id {
+		t.Fatalf("the Max login was written over the Team login's row %s", id)
+	}
+	expect(t, l.count(`SELECT count(*) FROM ai_credentials WHERE id = $1 AND organization_uuid = $2
+		AND last4 = 'TTTT'`, id, orgTeam), 1)
+}
+
 func TestAWriteBackRecordsTheOrganizationOnARowThatNamesNone(t *testing.T) {
 	l := newLogins(t)
 	id := l.add(loginAt(accountA, "none-NNNN", soon(time.Hour)))

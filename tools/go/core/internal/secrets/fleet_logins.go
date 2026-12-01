@@ -1686,7 +1686,9 @@ func (s *Store) capture(r *http.Request, p crud.Params) (any, error) {
 				WHERE c.id = b.credential_id AND `+fleetLogin+` AND c.status = 'disabled')
 			FROM fleet_login_machines b WHERE b.machine_id = $1 AND b.account_uuid = $2
 				AND (b.organization_uuid IS NOT DISTINCT FROM $3
-					OR ($3::text IS NOT NULL AND b.organization_uuid IS NULL))
+					OR ($3::text IS NOT NULL AND b.organization_uuid IS NULL
+						AND NOT EXISTS (SELECT 1 FROM ai_credentials c WHERE c.id = b.credential_id
+							AND c.organization_uuid IS NOT NULL AND lower(c.organization_uuid) <> $3)))
 			ORDER BY b.organization_uuid IS NULL LIMIT 1 FOR UPDATE`,
 			machine, account, org).Scan(&id, &present, &disabled)
 		found := err == nil
