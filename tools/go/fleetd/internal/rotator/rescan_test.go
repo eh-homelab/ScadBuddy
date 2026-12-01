@@ -236,3 +236,47 @@ func TestARescanLogsTheNoAccountWarningAgain(t *testing.T) {
 		t.Fatalf("logged %d times after the rescan, want 2:\n%s", n, e.logs.String())
 	}
 }
+
+// A forgotten machine that registers again starts its rescans at seq 1 once more. The run's
+// last seq must not mark that new request as run.
+func TestWatchRescansRunsTheSameSeqOfANewMachineRow(t *testing.T) {
+	e := newEnv(t, false)
+	e.personDir("acct-z")
+	r := e.rotator()
+	e.core.mu.Lock()
+	e.core.rescanSeq = 1
+	e.core.mu.Unlock()
+	e.run(r)
+	var reads atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.WatchRescans(ctx, e.opts.Core.(RescanCore), func(context.Context) (bool, error) {
+			reads.Add(1)
+			return true, nil
+		}, 5*time.Millisecond)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	waitFor(t, func() bool {
+		e.core.mu.Lock()
+		defer e.core.mu.Unlock()
+		return e.core.rescanDone == 1
+	})
+
+	// The machine is forgotten and registers again; a person asks for a rescan of the new row.
+	e.core.mu.Lock()
+	e.core.rescanSeq, e.core.rescanDone = 1, 0
+	e.core.mu.Unlock()
+	waitFor(t, func() bool {
+		e.core.mu.Lock()
+		defer e.core.mu.Unlock()
+		return e.core.rescanDone == 1
+	})
+	if n := reads.Load(); n != 2 {
+		t.Fatalf("%d settings reads, want 2", n)
+	}
+	if n := strings.Count(e.logs.String(), "ran the rescan a person asked for"); n != 2 {
+		t.Fatalf("%d rescans, want 2:\n%s", n, e.logs.String())
+	}
+}
