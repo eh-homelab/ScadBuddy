@@ -99,6 +99,30 @@ def test_a_type_cost_change_publishes_spool_type_changed(pg_pool: PgPool) -> Non
 
 
 @pg
+@pytest.mark.parametrize("column", ["material_id", "subtype_id", "brand_id", "rgba"])
+def test_a_type_identity_change_publishes_spool_type_changed(pg_pool: PgPool, column: str) -> None:
+    type_id = _type(pg_pool, f"BUS-{column}")
+    with pg_pool.connection() as conn:
+        if column == "rgba":
+            new: object = "#00FF00FF"
+        else:
+            table = {
+                "material_id": "filament_materials",
+                "subtype_id": "filament_subtypes",
+                "brand_id": "filament_brands",
+            }[column]
+            row = conn.execute(
+                f"INSERT INTO {table} (name) VALUES (%s) RETURNING id", (f"bus {column}",)
+            ).fetchone()
+            assert row is not None
+            new = row["id"]
+    before = _seq(pg_pool)
+    with pg_pool.connection() as conn:
+        conn.execute(f"UPDATE filament_spool_types SET {column} = %s WHERE id = %s", (new, type_id))
+    assert len(_after(pg_pool, before, "spool_type.changed")) == 1
+
+
+@pg
 def test_a_new_type_publishes_spool_type_changed(pg_pool: PgPool) -> None:
     before = _seq(pg_pool)
     type_id = _type(pg_pool, "BUS-NEW")

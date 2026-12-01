@@ -132,9 +132,11 @@ def test_positional_ledger_applies_what_it_had_not_run(pg_conninfo: str) -> None
     _positional_ledger(pg_conninfo, [1, 2])
     with psycopg.connect(pg_conninfo) as conn:
         assert migrate(conn) == [m.id for m in MIGRATIONS[2:]]
-        # The only events are the property history's back-fill of the kinds' schemas (#6949).
+        # The only events are the property history's back-fill of the kinds' schemas (#6949)
+        # and the spool types' first-start `spool_type.changed` (#9301).
         assert conn.execute(
-            "SELECT count(*) FROM events WHERE kind <> 'entity_property_schema.changed'"
+            "SELECT count(*) FROM events"
+            " WHERE kind NOT IN ('entity_property_schema.changed', 'spool_type.changed')"
         ).fetchone() == (0,)
 
 
