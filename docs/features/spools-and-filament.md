@@ -517,7 +517,9 @@ outcome is always known: a hung save makes a forget wait until that save ends.
   changes made meanwhile are saved once.
 - A forget in Settings (`forgetSpoolPickerChoice`) runs its delete after the read and saves asked
   for before it. When the delete succeeds, each field not changed since the forget goes back to
-  its default, and a change made after the forget stays and is saved after the delete. A failed
+  its default, and a change made after the forget stays and is saved after the delete. A style or way
+  change made while a forget is pending is kept after the delete and saved with remember on,
+  even if remember was off when it was made. A failed
   delete changes nothing, and Settings shows the error. A forget made before any read also
   counts as the read: the pickers that open later start on the defaults, and read nothing.
 - A failed write keeps the choice on this screen. The pickers show no message for a failure.

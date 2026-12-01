@@ -326,6 +326,17 @@ def test_a_catalogue_error_leaves_the_spool_presets_out(
     assert (first["spool_id"], first["material"]) == (str(spool), "PLA")
     assert (first["spool_preset_id"], first["preset_mismatch"]) == (None, False)
     assert "could not read the catalogue for the AMS view" in caplog.text
+    record = next(r for r in caplog.records if "catalogue for the AMS view" in r.getMessage())
+    assert record.exc_info is not None
+
+
+def test_a_printer_with_no_linked_spools_shows_no_spool_in_any_slot(client: TestClient) -> None:
+    pid = lan_printer(client, idle())
+    answer = client.get(f"/api/v1/printers/{pid}/ams")
+    assert answer.status_code == 200, answer.text
+    slots = [s for unit in answer.json()["units"] for s in unit["slots"]]
+    assert slots
+    assert all(s["rfid"] is False and s["spool_id"] is None for s in slots)
 
 
 def test_a_printer_with_no_report_is_offline_with_no_units(

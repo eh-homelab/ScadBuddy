@@ -249,6 +249,7 @@ async def get_printer_ams(
             logger.warning(
                 "could not read the catalogue for the AMS view",
                 extra={"printer_id": row.id, "error": type(exc).__name__},
+                exc_info=True,
             )
     held = {(t.ams_id, t.tray_id) for t in seen}
     tags = {(t.ams_id, t.tray_id): t for t in seen}

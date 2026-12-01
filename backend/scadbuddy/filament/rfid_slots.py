@@ -97,6 +97,8 @@ def _label(exc: ApiError) -> str:
 def override_bound(conn: Conn, spool_ids: Sequence[UUID]) -> set[UUID]:
     """The spools of ``spool_ids`` with an open binding with ``override=True``: the spool's
     own values stand over its tag's, and `reconcile_slots` configures its slot."""
+    if not spool_ids:
+        return set()
     rows = conn.execute(
         "SELECT DISTINCT spool_id FROM filament_tag_bindings"
         " WHERE spool_id = ANY(%s) AND unbound_at IS NULL AND override",
