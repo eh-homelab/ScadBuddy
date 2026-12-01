@@ -206,6 +206,33 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     errors.mockRestore()
   })
 
+  it('sends at most four at a time, across picks, and starts the next as one ends', async () => {
+    const pending: Array<{ name: string; done: () => void }> = []
+    const sent = vi.spyOn(api, 'addPrintAttachment').mockImplementation(
+      (_archive, file) => new Promise((resolve) => pending.push({ name: file.name, done: () => resolve(undefined as never) })),
+    )
+    const { user } = render()
+    const section = await attachments()
+    const named = (name: string) => new File([new Uint8Array([0xff, 0xd8, 0xff])], name, { type: 'image/jpeg' })
+    const choose = within(section).getByLabelText('Choose files')
+    await user.upload(choose, ['1', '2', '3'].map((n) => named(`${n}.jpg`)))
+    await user.upload(choose, ['4', '5', '6'].map((n) => named(`${n}.jpg`)))
+
+    await waitFor(() => expect(pending.map((p) => p.name)).toEqual(['1.jpg', '2.jpg', '3.jpg', '4.jpg']))
+    // The waiting ones are listed too.
+    const uploading = within(section).getByRole('list', { name: 'Uploading' })
+    expect(within(uploading).getAllByRole('listitem')).toHaveLength(6)
+
+    pending[1]!.done()
+    await waitFor(() => expect(pending).toHaveLength(5))
+    expect(pending[4]!.name).toBe('5.jpg')
+    for (const p of [...pending]) p.done()
+    await waitFor(() => expect(pending).toHaveLength(6))
+    pending[5]!.done()
+    await waitFor(() => expect(within(section).queryByRole('list', { name: 'Uploading' })).toBeNull())
+    sent.mockRestore()
+  })
+
   it('shows each upload as it lands, not once the batch has (#3114)', async () => {
     const pending: Array<() => void> = []
     const add = api.addPrintAttachment.bind(api)
@@ -215,12 +242,12 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     const { user } = render()
     const section = await attachments()
     await user.upload(within(section).getByLabelText('Choose files'), [photo(), video()])
-    await waitFor(() => expect(pending).toHaveLength(1))
+    // Both go at once (at most four at a time).
+    await waitFor(() => expect(pending).toHaveLength(2))
     pending[0]!()
 
     // The video still uploads; the photo is listed already.
     expect(await within(section).findByRole('img', { name: 'desk.png' })).toBeInTheDocument()
-    await waitFor(() => expect(pending).toHaveLength(2))
     expect(within(section).getByRole('list', { name: 'Uploading' })).toHaveTextContent('spin.mp4')
     pending[1]!()
     await waitFor(() => expect(within(section).queryByRole('list', { name: 'Uploading' })).toBeNull())
