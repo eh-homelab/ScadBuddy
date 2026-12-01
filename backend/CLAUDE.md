@@ -2178,7 +2178,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   The agent's `order_item_quote` takes `manual` or `slice`, beside `price_book_get`,
   `price_book_set` and `order_estimate`. Frontend: the Settings page's Orders section
   (`components/orders/FilamentsEditor.tsx`), `PrintPicker`'s `quote` mode with
-  `QuoteFilaments` ("Slice…" in `QuoteEditor`), and the estimate in
+  `SlotPricing` in each slot's panel and `QuoteSupport` (both
+  `components/orders/QuoteFilaments.tsx`; "Slice…" in `QuoteEditor`), and the estimate in
   `AddToOrderDialog`; mocks `src/mocks/features/orders/priceBook.ts`.
   An item's render (#6324, order operations spec §5 "#6324, as built"): the
   `order_item_render` kind of `operations.py` on the `library` queue (`POST
