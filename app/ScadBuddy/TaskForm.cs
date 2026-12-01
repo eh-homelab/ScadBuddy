@@ -30,7 +30,8 @@ public static class TaskForm
 			var run = Str(o, "run_id");
 			var title = Str(o, "title");
 			var state = Str(o, "state");
-			if (string.IsNullOrEmpty(id) || run is null || string.IsNullOrEmpty(title) || state is null || !States.Contains(state)) return null;
+			// No run_id: a task of an entry the assistant parked on its owner (#9275).
+			if (string.IsNullOrEmpty(id) || string.IsNullOrEmpty(title) || state is null || !States.Contains(state)) return null;
 			if (o["schema"] is not JsonObject schema) return null;
 			var context = o["context"] as JsonArray ?? [];
 			return new DeviceTask(
@@ -608,7 +609,7 @@ public static class TaskForm
 }
 
 /// <summary>A task as core's device routes send it (JSON names as #8181's <c>TaskQuestion</c>, plus <c>native</c>, <c>fallback_url</c>, <c>context_view</c>).</summary>
-public sealed record DeviceTask(string Id, string RunId, string Title, JsonObject Schema, JsonArray Context, string? Place, string? Ui, string State, bool Native, string FallbackUrl, JsonArray? ContextView);
+public sealed record DeviceTask(string Id, string? RunId, string Title, JsonObject Schema, JsonArray Context, string? Place, string? Ui, string State, bool Native, string FallbackUrl, JsonArray? ContextView);
 
 /// <summary>The native control a field takes (spec §6.4).</summary>
 public enum ControlKind { Text, Email, Date, DateTime, Choice, Switch, Number, Lines, Confirm, Scan, Photo, Entity, Weight }

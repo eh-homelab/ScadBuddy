@@ -153,6 +153,10 @@ and its backend module:
   post lands only while the turn holds the session, with its cap, events and audit rows in one
   transaction); `src/flows/crudEscalations.ts` (who may answer is checked here; a delivery's
   claim is committed before its turn starts and handed back, `unclaim`, when it does not).
+- `pending-tasks` (#9275, Go core only, `tools/go/core/internal/pendingtasks`; not a wanted
+  area, so the agent is ready without it): `src/gate/pendingTasks.ts` `CrudPendingTasks`. Each
+  entry parked on a person is a task too; a pass sends the open entries' forms, then hands the
+  answers people gave to `respond` (`routes/pendingInput.ts` `respondFromTask`).
 - `publish`, `session-reads` (#6501, `api/crud_agent_publish.py`): `CrudPublisher` (a
   `session.*` bus event, a handoff's warm eviction) and `CrudSessionReads` (a session's open
   calls, a child's reasoning).

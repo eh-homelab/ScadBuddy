@@ -20,6 +20,11 @@ Agent SDK with a loopback credential gateway. Tool calls become `ToolCall` workf
 whose activities call the API. The full map, with a sequence diagram, is in
 [agent.md](../architecture/agent.md); the operator docs are in [`docs/ai/`](../ai/README.md).
 
+What waits on a person (an approval, a question, an attention request) is also a task, so
+the Tasks page and the paired phone list it and the phone notifies of it (#9275). An answer
+there goes back through the same respond path as the panel's. How:
+[flows.md, "The assistant's entries"](flows.md#questions-to-a-person).
+
 ## Code
 
 - UI: `frontend/src/components/assistant/AssistantPanel.tsx:22`, `AssistantChat.tsx:155`,

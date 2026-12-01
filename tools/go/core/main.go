@@ -65,6 +65,7 @@ import (
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/ordercosts"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/packages"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pending"
+	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/pendingtasks"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/plugins"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/publish"
 	"github.com/eh-homelab/ScadBuddy/tools/go/core/internal/questions"
@@ -522,7 +523,7 @@ type areaRoutes func(pool *pgxpool.Pool, keys *seal.Keys) map[string][]crud.Rout
 var areaPackages = []areaRoutes{
 	access.Areas, agentreads.Areas, agentstart.Areas, approvals.Areas, audit.Areas, blobs.Areas,
 	edits.Areas, escalations.Areas, forget.Areas, gate.Areas, mcprelay.Areas, notify.Areas,
-	ordercosts.Areas, packages.Areas, pending.Areas, plugins.Areas, publish.Areas,
+	ordercosts.Areas, packages.Areas, pending.Areas, pendingtasks.Areas, plugins.Areas, publish.Areas,
 	questions.Areas, secrets.Areas, sessions.Areas, stores.Areas, sweeps.Areas, tasks.Areas,
 	transcripts.Areas, workspace.Areas,
 	assistantcost.Areas, fetchgrants.Areas,

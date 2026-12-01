@@ -2,6 +2,7 @@ import { wellFormed } from '../api/crudRead.js'
 import { type CrudTarget, crudOf, qs, UUID_SEGMENT } from '../api/crudStores.js'
 import type { Owner } from '../sessions/protocol.js'
 import { type Logged, REQUEST_ID_MAX } from './crudStore.js'
+import { type EntryRecord, LIST_MAX } from './pendingTasks.js'
 import {
   entryOf,
   type GateSession,
@@ -68,7 +69,12 @@ export interface ApprovalRoutes {
 
 const fits = (requestId: string): boolean => requestId.length > 0 && requestId.length <= REQUEST_ID_MAX
 
-type WireRow = Omit<PendingRow, 'created_at' | 'expires_at'> & { created_at: string; expires_at: string }
+type WireRow = Omit<PendingRow, 'created_at' | 'expires_at'> & {
+  created_at: string
+  expires_at: string
+  /** The entry's record (`ai_pending_input.gate`), or null when its workflow holds it; absent from an older API. */
+  gate?: EntryRecord
+}
 type WireRecorded = {
   kind: 'approval' | 'answer'
   outcome: RecordedInput['outcome']
@@ -95,8 +101,24 @@ export class CrudPending implements PendingReads, SweepRoutes, TurnRoutes, Appro
       all_approvals: filter.allApprovals === true,
       own_answers: filter.ownAnswers === true,
     }
+    return (await this.#rows(body)).map(({ entry }) => entry)
+  }
+
+  /**
+   * Every open entry of every session, each with its record, for the entries' tasks (#9275,
+   * gate/pendingTasks.ts), and whether the read was whole (fewer than the read's cap).
+   */
+  async withRecords(): Promise<{ rows: { entry: PendingInputEntry; record: EntryRecord }[]; whole: boolean }> {
+    const rows = await this.#rows({ session_id: null, owned_by: null, all_approvals: false, own_answers: false })
+    return { rows, whole: rows.length < LIST_MAX }
+  }
+
+  async #rows(body: Record<string, unknown>): Promise<{ entry: PendingInputEntry; record: EntryRecord }[]> {
     const { entries } = await this.#call<{ entries: WireRow[] }>('the pending entries', '/pending-input/entries', { body: wellFormed(body) })
-    return entries.map((r) => entryOf({ ...r, created_at: new Date(r.created_at), expires_at: new Date(r.expires_at) }))
+    return entries.map(({ gate, ...r }) => ({
+      entry: entryOf({ ...r, created_at: new Date(r.created_at), expires_at: new Date(r.expires_at) }),
+      record: gate ?? null,
+    }))
   }
 
   async #found(step: string, path: string, requestIds: readonly string[]): Promise<Set<string>> {

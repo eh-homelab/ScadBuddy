@@ -54,6 +54,8 @@ router = crud_router("projects")
 class OpenWrite(TaskFields):
     """A `TaskOpen`, which the route checks by the rules ``widgets`` names."""
 
+    run_id: str
+
     #: The rules of #8062: a schema's widget keys and the context's blocks. A worker from
     #: before #8062 sends no such key, and a prompt from before it (`PROMPT_WIDGETS_PATCH`)
     #: sends false: both are checked by the rules they were asked under.

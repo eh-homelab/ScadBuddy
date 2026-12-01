@@ -82,9 +82,14 @@ export function CodePage() {
             <ul className="flex flex-col gap-2">
               {tasks.map((task) => (
                 <li key={task.id}>
-                  <Link to={flowRunPath(task.run_id)} className="text-base underline">
-                    {task.title}
-                  </Link>
+                  {/* An entry the assistant parked on a person has no run (#9275). */}
+                  {task.run_id === null ? (
+                    <span className="text-base">{task.title}</span>
+                  ) : (
+                    <Link to={flowRunPath(task.run_id)} className="text-base underline">
+                      {task.title}
+                    </Link>
+                  )}
                 </li>
               ))}
             </ul>

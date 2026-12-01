@@ -42,10 +42,10 @@ from scadbuddy.auth.device_assertion import (
 )
 from scadbuddy.auth.models import Anonymous, Caller
 from scadbuddy.codes.parse import parse_code
-from scadbuddy.core.authorship import browser_principal
+from scadbuddy.core.authorship import browser_principal, by_a_person, current_author
 from scadbuddy.core.events import TASK_PLACE_CHAR, TASK_PLACE_MAX
 from scadbuddy.core.problems import PROBLEM_MEDIA_TYPE, ApiError
-from scadbuddy.flows.answerers import BY_SETTING
+from scadbuddy.flows.answerers import BY_SETTING, answerer_of
 from scadbuddy.flows.component import Flows, FlowsDep
 from scadbuddy.flows.operations import (
     AGENT_ANSWER,
@@ -65,6 +65,7 @@ from scadbuddy.tasks.models import (
     folded_place,
     json_fits,
 )
+from scadbuddy.tasks.store import TaskNotOpenError
 from scadbuddy.tasks.validate import validate_answer
 from scadbuddy.workflows.payload_codec import SubjectForgottenError
 
@@ -125,6 +126,7 @@ async def _found(tasks: TasksComponent, task_id: str) -> Task:
 @router.get("", summary="List tasks")
 def list_tasks(
     tasks: TasksDep,
+    caller: CallerDep,
     state: TaskState = "open",
     place: Annotated[
         str | None,
@@ -140,7 +142,8 @@ def list_tasks(
     """The tasks in ``state``, at ``place`` when it is given, oldest first. Without their
     answers: ``GET /tasks/{id}`` has one task's own. With ``code``, the open tasks that
     expect that code or its kind (422 for text that is no code). With ``assignee=me``,
-    the tasks for the signed-in person."""
+    the tasks for the signed-in person. The assistant's entries (#9275) are a person's
+    only: an agent or a token gets the flows' tasks alone."""
     parsed = None
     if code is not None:
         parsed = parse_code(code)
@@ -154,6 +157,7 @@ def list_tasks(
             code=parsed,
             assignee=browser_principal()[:MAX_BY_CHARS] if assignee == "me" else None,
             limit=limit,
+            flows_only=not _a_person(caller),
         )
     )
 
@@ -163,19 +167,35 @@ def list_tasks(
     responses={status.HTTP_404_NOT_FOUND: {"description": "No such task"}},
     summary="Get a task",
 )
-async def get_task(task_id: TaskIdPath, tasks: TasksDep, flows: FlowsDep) -> TaskView:
+async def get_task(
+    task_id: TaskIdPath, tasks: TasksDep, flows: FlowsDep, caller: CallerDep
+) -> TaskView:
     # The answer and who gave it too, for every caller of an `api` route
-    # (`auth/routes.py`). No task route is a person's alone: an agent answers only when
+    # (`auth/routes.py`). A flow's task is not a person's alone: an agent answers only when
     # the setting `flow_answerers` or the run's grant admits it (`api/flows.py` `answerer`
-    # and `admit`, #7471).
-    return await _view(tasks, flows, task_id)
+    # and `admit`, #7471). An assistant's entry (#9275) is a person's: any other caller
+    # gets a 404, as the agent shows an agent only its own sessions' entries.
+    view = await _view(tasks, flows, task_id)
+    if view.source == "pending_input" and not _a_person(caller):
+        raise ApiError(status.HTTP_404_NOT_FOUND, "No such task.")
+    return view
+
+
+def _a_person(caller: Caller) -> bool:
+    """Whether the request is a person's (`api/flows.py` `answerer`'s rule), never raising."""
+    found = answerer_of(caller, current_author(), person=by_a_person())
+    return found is not None and found.kind == "person"
 
 
 async def _view(tasks: TasksComponent, flows: Flows, task_id: str) -> TaskView:
     """The task, with what admitted an agent's answer from its decision's row."""
     task = await _found(tasks, task_id)
     view = TaskView.model_validate(task.model_dump(by_alias=True))
-    if task.answered_by is not None and task.answered_by.startswith(("session:", "token:")):
+    if (
+        task.run_id is not None
+        and task.answered_by is not None
+        and task.answered_by.startswith(("session:", "token:"))
+    ):
         answers = [
             d
             for d in await flows.store.answers_of_call(task.run_id, task.id)
@@ -289,6 +309,53 @@ def _fits(answer: dict[str, Any]) -> bool:
         return False
 
 
+async def _answer_pending(
+    tasks: TasksComponent,
+    flows: Flows,
+    task: Task,
+    answer: dict[str, Any],
+    person: bool,
+    device: DeviceAnswerer | None,
+) -> TaskView:
+    """A task of an entry the assistant parked on a person (#9275): only a person answers it,
+    as the assistant panel's respond does. The answer is checked against the task's schema and
+    kept on the task; the agent takes it from there (core's area `pending-tasks`) and gives it
+    to the entry through its one respond path, which checks it again. The task stays
+    `answered` once the entry takes it, and is cancelled when the entry refuses it."""
+    if not person:
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person answers the assistant's approvals and questions.",
+        )
+    if task.state != "open" and task.state != "answered":
+        raise task_not_open(task.state)
+    problems = await asyncio.to_thread(validate_answer, task.schema_, answer)
+    if problems:
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "The answer does not fit the question.",
+            type_=INVALID_ANSWER,
+            problems=[problem.model_dump() for problem in problems],
+        )
+    owner = browser_principal() if device is None else device.owner
+    # A device paired with auth off is the anonymous browser user's (core's devices answerer).
+    responder = "browser" if owner == "anonymous" else owner
+    by = browser_principal() if device is None else device.by
+    try:
+        await asyncio.to_thread(
+            tasks.store.answer_pending,
+            task.id,
+            answer,
+            by[:MAX_BY_CHARS],
+            responder[:MAX_BY_CHARS],
+        )
+    except KeyError:
+        raise ApiError(status.HTTP_404_NOT_FOUND, "No such task.") from None
+    except TaskNotOpenError as error:
+        raise task_not_open(error.state) from None
+    return await _view(tasks, flows, task.id)
+
+
 @router.post(
     "/{task_id}/answer",
     response_model=TaskView,
@@ -344,6 +411,10 @@ async def answer_task(
             f"An answer is at most {MAX_JSON_BYTES} bytes of JSON.",
         )
     task = await _found(tasks, task_id)
+    if task.source == "pending_input":
+        return await _answer_pending(tasks, flows, task, answer, found.kind == "person", device)
+    # A flow's task: the constraint `tasks_source_run` gives it a run.
+    assert task.run_id is not None
     if flows.keys is None:
         raise unavailable()
     # The same text for the same answer, so a resend seals to the same bytes. ASCII, so
