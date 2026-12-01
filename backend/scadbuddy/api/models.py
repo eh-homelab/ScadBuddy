@@ -30,6 +30,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from scadbuddy.api.attachment_files import AttachmentFiles
 from scadbuddy.api.deps import (
     IMPORT_CONCURRENCY,
     AppState,
@@ -1432,7 +1433,7 @@ async def patch_template(slug: str, patch: ModelPatch, state: AppState) -> Model
     # refused (409) before anything is written into it. Off the loop: a `git log`.
     await asyncio.to_thread(require_model, catalogue, slug)
     if patch.presets is not None:
-        await require_valid_presets(
+        checked = await require_valid_presets(
             slug,
             [preset.params for preset in patch.presets],
             paths=state.paths,
@@ -1441,8 +1442,21 @@ async def patch_template(slug: str, patch: ModelPatch, state: AppState) -> Model
             assets=state.assets,
             fetcher=CheckoutFetcher(state.libraries, state.installs, state.checkouts),
             fonts=state.fonts,
+            files=AttachmentFiles(state),
         )
-        patch.presets = with_keys(patch.presets)
+        patch.presets = with_keys(
+            [
+                preset
+                if params == preset.params
+                else preset.model_copy(
+                    update={
+                        "params": params,
+                        "inputs": {**(preset.inputs or {}), "params": params},
+                    }
+                )
+                for preset, params in zip(patch.presets, checked, strict=True)
+            ]
+        )
     update = partial(catalogue.update, slug, patch)
     try:
         # `to_thread`: a git commit, from an `async def` handler. See `_create`.

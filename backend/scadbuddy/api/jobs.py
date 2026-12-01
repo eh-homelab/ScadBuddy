@@ -21,6 +21,7 @@ from temporalio.client import WorkflowUpdateFailedError
 from scadbuddy.activity.component import ACTIVITY, ActivityComponent
 from scadbuddy.activity.index import attribute_request
 from scadbuddy.api.accepting import CommandAccepting, accepting, prefers_async
+from scadbuddy.api.attachment_files import AttachmentFiles
 from scadbuddy.api.components import component_dep
 from scadbuddy.api.deps import (
     HEX_ID_PATTERN,
@@ -37,6 +38,7 @@ from scadbuddy.api.deps import (
     RenderDep,
     SlugPath,
     StateDep,
+    get_state,
 )
 from scadbuddy.api.library_pins import pin_fixer, with_pin_fixes
 from scadbuddy.api.models import missing_of, require_model, require_model_exists
@@ -497,7 +499,14 @@ async def render_model(
         normalized = normalize_inputs(body.inputs, body.params)
     except InputsError as error:
         raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
-    params, inputs = normalized.params, normalized.data
+    params = normalized.params
+    try:
+        # A `file` value may name an entity attachment: it is an asset id from here on,
+        # before anything checks the params or keys the render.
+        params = await AttachmentFiles(get_state(request)).resolve(slug, schema, params)
+    except ValueError as error:
+        raise ApiError(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
+    inputs = {**normalized.data, "params": params}
     # A pipeline passes params to the pieces it renders, each of which checks its own
     # (§5.2); only the built-in pipeline renders `model.scad` with them.
     pipeline = await asyncio.to_thread(declares_pipeline, source.scad.parent, slug)

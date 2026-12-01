@@ -167,6 +167,13 @@ describe('validateParams', () => {
     expect(report.effective).toMatchObject({ width: 50, count: 2, style: 'square', label: '' })
   })
 
+  it('takes an asset id or an entity attachment id for a file parameter', () => {
+    for (const logo of ['a'.repeat(64), '6f1c2b4e-8a9d-4b1e-9c3f-0a1b2c3d4e5f']) {
+      expect(validateParams(SCHEMA as never, { logo }).valid).toBe(true)
+    }
+    expect(validateParams(SCHEMA as never, { logo: '6F1C2B4E-8A9D-4B1E-9C3F-0A1B2C3D4E5F' }).valid).toBe(false)
+  })
+
   it('names each problem', () => {
     const report = validateParams(SCHEMA as never, {
       width: 500,
@@ -184,7 +191,7 @@ describe('validateParams', () => {
       style: 'must be one of "round", "square"',
       label: 'must be at most 5 characters',
       colour: 'must be a colour: #rgb, #rgba, #rrggbb or #rrggbbaa, or an SVG colour name OpenSCAD knows (e.g. "red")',
-      logo: 'must be "" (none), the default ("default-logo.svg"), a sample file ("default-logo.svg", "star.svg"), or an asset id from upload_asset',
+      logo: 'must be "" (none), the default ("default-logo.svg"), a sample file ("default-logo.svg", "star.svg"), an asset id from upload_asset, or an attachment id from entity_attachment_list',
       nope: 'is not a parameter of this model',
     })
   })
