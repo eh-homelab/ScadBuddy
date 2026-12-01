@@ -6,7 +6,7 @@ import type { AmsUnitView } from '../api/types'
 import type { NowCard } from '../components/prints/nowCards'
 import type * as NowPrinting from '../components/prints/NowPrinting'
 import { server } from '../mocks/server'
-import { H2C, ONE_NOZZLE_UNITS, amsFor, setMockAms } from '../mocks/features/printerAmsSlots'
+import { H2C, ONE_NOZZLE_UNITS, amsFor, dryingHt, setMockAms } from '../mocks/features/printerAmsSlots'
 import { setLanLinked, setMockPrinterModel } from '../mocks/features/printers'
 import { PRINTERS_NOW, setPrintersNow } from '../mocks/features/printersNow'
 import { renderPage } from '../test/utils'
@@ -49,7 +49,7 @@ it('shows one card per printer, each with its own model and slots', async () => 
   setLanLinked(H2C)
   setLanLinked(GARAGE)
   setMockPrinterModel(GARAGE, 'P1S')
-  setMockAms(GARAGE, { units: ONE_NOZZLE_UNITS, nozzles: [{ extruder: 0, diameter: '0.4', nozzle_type: null }] })
+  setMockAms(GARAGE, { units: ONE_NOZZLE_UNITS, nozzles: [{ extruder: 0, diameter: '0.4', nozzle_type: null, active: false }] })
   renderPage(<PrintersPage />)
 
   expect(await screen.findByRole('heading', { name: 'Printers', level: 1 })).toBeInTheDocument()
@@ -74,7 +74,7 @@ it('names no side on a one-nozzle printer', async () => {
   setPrintersNow([PRINTERS_NOW[0]!])
   setLanLinked(H2C)
   setLanLinked(GARAGE)
-  setMockAms(GARAGE, { units: ONE_NOZZLE_UNITS, nozzles: [{ extruder: 0, diameter: '0.4', nozzle_type: null }] })
+  setMockAms(GARAGE, { units: ONE_NOZZLE_UNITS, nozzles: [{ extruder: 0, diameter: '0.4', nozzle_type: null, active: false }] })
   renderPage(<PrintersPage />)
 
   const garage = await card('Garage')
@@ -297,4 +297,72 @@ it('says when a label names no place', async () => {
 
   const said = await within(h2c).findByText('Labelled AMS-A “Left AMS”. Its place was not named: no location kind is marked AMS.')
   expect(said).toHaveClass('text-warn')
+})
+
+it("shows each unit's humidity and temperature, and its level as a code", async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  renderPage(<PrintersPage />)
+
+  const unit = await within(await card(H2C_NAME)).findByRole('group', { name: 'AMS-A' })
+  expect(within(unit).getByText('29% humidity')).toBeInTheDocument()
+  expect(within(unit).getByText('26.1 °C')).toBeInTheDocument()
+  expect(within(unit).getByText('level code').querySelector('code')).toHaveTextContent('3')
+  expect(within(unit).queryByText(/Drying/)).toBeNull()
+})
+
+it('marks a drying unit with its time left, its job and its codes', async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  setMockAms(H2C, { units: [...amsFor(H2C).units, dryingHt()] })
+  renderPage(<PrintersPage />)
+
+  const ht = await within(await card(H2C_NAME)).findByRole('group', { name: 'HT-A' })
+  expect(ht).toHaveClass('ring-1')
+  expect(within(ht).getByText('Drying, 137 min left')).toBeInTheDocument()
+  expect(within(ht).getByText(/^Drying TPU at 75 °C for 18 h\. A drying unit refuses slot settings/)).toBeInTheDocument()
+  expect(within(ht).getByText('dry_sf_reason')).toBeInTheDocument()
+  expect(within(ht).getByText('6')).toBeInTheDocument()
+  expect(within(ht).getByText('7% humidity')).toBeInTheDocument()
+  // The other units dry nothing.
+  const ams = within(await card(H2C_NAME)).getByRole('group', { name: 'AMS-A' })
+  expect(ams).not.toHaveClass('ring-1')
+})
+
+it("folds the printer's sensors under its units: both nozzles, the bed, the chamber, the track switch, fans and lights", async () => {
+  setPrintersNow([PRINTERS_NOW[0]!])
+  setLanLinked(H2C)
+  const [right, left] = amsFor(H2C).nozzles
+  setMockAms(H2C, {
+    units: amsFor(H2C).units,
+    nozzles: [
+      { ...right!, temp: 180, target_temp: 220, slot_now: 'AMS-A slot 1', slot_target: 'AMS-A slot 2' },
+      { ...left! },
+    ],
+    sensors: { bed: { temp: 40, target: 55 } },
+  })
+  const { user } = renderPage(<PrintersPage />)
+
+  const h2c = await card(H2C_NAME)
+  const toggle = await within(h2c).findByRole('button', { name: 'Sensors: Right 180 °C, Left 34 °C, bed 40 °C, chamber 32 °C' })
+  expect(within(h2c).queryByText('Track switch')).toBeNull()
+  await user.click(toggle)
+
+  const rows = (term: string) => within(h2c).getByText(term, { selector: 'dt' }).nextElementSibling as HTMLElement
+  const rightRow = rows('Right')
+  expect(within(rightRow).getByText('Active')).toBeInTheDocument()
+  expect(within(rightRow).getByText('180 °C, heating to 220 °C')).toBeInTheDocument()
+  expect(within(rightRow).getByText('0.4 mm hardened_steel')).toBeInTheDocument()
+  expect(within(rightRow).getByText('Loaded from AMS-A slot 1')).toBeInTheDocument()
+  expect(within(rightRow).getByText('Loading AMS-A slot 2')).toBeInTheDocument()
+  const leftRow = rows('Left')
+  expect(within(leftRow).queryByText('Active')).toBeNull()
+  expect(within(leftRow).getByText('Nothing loaded')).toBeInTheDocument()
+  expect(within(leftRow).getByText('Last loaded from AMS-D slot 3')).toBeInTheDocument()
+  expect(rows('Bed')).toHaveTextContent('40 °C, heating to 55 °C')
+  expect(rows('Chamber')).toHaveTextContent('32 °C')
+  expect(rows('Track switch')).toHaveTextContent(/in -1, -1\s*out 0, 1\s*stat 0/)
+  expect(rows('AMS trays')).toHaveTextContent(/tray_now 0\s*tray_tar 255\s*ams_exist_bits 1f/)
+  expect(rows('Fan codes')).toHaveTextContent('cooling_fan_speed 0')
+  expect(rows('Lights')).toHaveTextContent('chamber_light on')
 })

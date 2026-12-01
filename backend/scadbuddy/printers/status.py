@@ -38,11 +38,15 @@ from pydantic import BaseModel, ValidationError
 from scadbuddy.bambuddy.models import (
     AmsTray,
     AmsUnit,
+    ExtruderReading,
     FilaSwitch,
+    Heater,
     HmsError,
     NozzleInfo,
     NozzleRackSlot,
+    PrinterSensors,
     PrinterStatus,
+    Reading,
 )
 from scadbuddy.printers.lan_models import LanReport
 from scadbuddy.printers.models import PrinterRow
@@ -154,7 +158,12 @@ def ams_units(report: dict[str, Any]) -> list[AmsUnit]:
         # `humidity_raw` for every unit; plan 2026-11-18-filament-weights-sensors Decision 28).
         unit = _valid(
             AmsUnit,
-            {**entry, "humidity": entry.get("humidity_raw"), "tray": _trays(entry.get("tray"))},
+            {
+                **entry,
+                "humidity": entry.get("humidity_raw"),
+                "humidity_level": entry.get("humidity"),
+                "tray": _trays(entry.get("tray")),
+            },
         )
         if unit is not None:
             found.append(unit)
@@ -372,6 +381,86 @@ def extruder_loaded(report: dict[str, Any]) -> list[tuple[int, int] | None]:
     return [by_id[key] for key in sorted(by_id)]
 
 
+def split_temp(value: Any) -> Heater | None:
+    """A packed report temperature, ``target << 16 | current``, as a `Heater`; ``None``
+    when it is not an integer. Measured on a recorded H2C report while it printed
+    (`.claude/skills/h2c-print-from-scadbuddy/evals/decode-mapping-from-printer-report/files/printer-report-boys1.json`,
+    firmware 01.02.00.00): extruder 1's ``temp`` 9175088 is 140 << 16 | 48 beside
+    ``nozzle_temper`` 48 and ``nozzle_target_temper`` 140, and ``device.bed.info.temp``
+    2752554 is 42 << 16 | 42 beside ``bed_temper`` and ``bed_target_temper`` 42. The
+    chamber's ``device.ctc.info.temp`` is read the same way; no report has shown it
+    with a target."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    target = value >> 16
+    return Heater(temp=value & 0xFFFF, target=target or None)
+
+
+def _heater(report: dict[str, Any], name: str) -> Heater | None:
+    info = _device(report, name).get("info")
+    return split_temp(info.get("temp")) if isinstance(info, dict) else None
+
+
+#: The fan speeds a report carries at its top level, as the report names them.
+FAN_KEYS = ("cooling_fan_speed", "big_fan1_speed", "big_fan2_speed", "heatbreak_fan_speed")
+
+
+def _code(value: Any) -> int | None:
+    return None if isinstance(value, bool) else _int(value)
+
+
+def _codes(value: Any) -> list[int]:
+    return [code for item in _list(value) if (code := _code(item)) is not None]
+
+
+def printer_sensors(report: dict[str, Any]) -> PrinterSensors:
+    """The report's filament path and environment beyond the trays (#9252). Field names
+    from an H2C ``pushall`` (firmware 01.03.00.00, read 2026-12-01 with
+    `.claude/skills/h2c-print-from-scadbuddy/scripts/printer_report.py`); a field that is
+    absent or not the type it should be reads as ``None`` or empty."""
+    extruders = [
+        ExtruderReading(
+            id=key,
+            heater=split_temp(entry.get("temp")) or Heater(),
+            slot_now=decode_snow(entry.get("snow")),
+            slot_previous=decode_snow(entry.get("spre")),
+            slot_target=decode_snow(entry.get("star")),
+            stat=_code(entry.get("stat")),
+        )
+        for key, entry in sorted(extruder_entries(report).items())
+    ]
+    switch = _device(report, "fila_switch")
+    block = report.get("ams")
+    ams = block if isinstance(block, dict) else {}
+    lights = [
+        Reading(key=node, value=mode)
+        for entry in _list(report.get("lights_report"))
+        if isinstance(entry, dict)
+        and isinstance(node := entry.get("node"), str)
+        and isinstance(mode := entry.get("mode"), str)
+    ]
+    fans = [
+        Reading(key=key, value=str(value))
+        for key in FAN_KEYS
+        if isinstance(value := report.get(key), int | str) and not isinstance(value, bool)
+    ]
+    exist_bits = ams.get("ams_exist_bits")
+    return PrinterSensors(
+        bed=_heater(report, "bed"),
+        chamber=_heater(report, "ctc"),
+        extruders=extruders,
+        switch_in=_codes(switch.get("in")),
+        switch_out=_codes(switch.get("out")),
+        switch_stat=_code(switch.get("stat")),
+        hw_switch_state=_code(report.get("hw_switch_state")),
+        fans=fans,
+        airduct_mode=_code(_device(report, "airduct").get("modeCur")),
+        lights=lights,
+        tray_tar=_code(ams.get("tray_tar")),
+        ams_exist_bits=exist_bits if isinstance(exist_bits, str) else None,
+    )
+
+
 def status_from_report(row: PrinterRow, report: LanReport, *, now: datetime) -> PrinterStatus:
     """``row``'s status from its latest merged report. ``id`` is the Bambuddy printer's
     when the row links one, else 0 (a LAN-only printer has no Bambuddy id); the card
@@ -417,5 +506,6 @@ def status_from_report(row: PrinterRow, report: LanReport, *, now: datetime) -> 
             "ams_switch_inlet": inlets,
             "extruder_loaded": extruder_loaded(data),
             "hms_errors": hms_errors(data.get("hms")),
+            "sensors": printer_sensors(data),
         }
     )

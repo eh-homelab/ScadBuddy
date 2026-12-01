@@ -260,6 +260,21 @@ come only from a LAN report, and ScadBuddy reads no new data from Bambuddy. This
 change from the spec (`docs/superpowers/specs/2026-11-30-printers-page-slots-design.md`), which
 showed such slots read-only.
 
+The card also shows what the report says of the filament path and the printer's environment
+(#9252), from the same `GET /printers/{id}/ams` (`AmsUnitView`, `NozzleView` and `AmsView` in
+`backend/scadbuddy/printers/ams_slots.py`; parsed by `backend/scadbuddy/printers/status.py`
+`printer_sensors` and `ams_units`). Each AMS unit's heading has its humidity (percent, the
+report's `humidity_raw`) and temperature. A drying unit is outlined, with a badge of the minutes
+left and a note of its drying job (filament, temperature, hours), since it refuses slot settings.
+Under the units, "Sensors" folds each nozzle (its temperature and target, the slot it is loaded
+from, the last and the next one), the bed and the chamber, the Filament Track Switch, the
+AMS-wide `tray_now` and `tray_tar`, the fans and the lights
+(`frontend/src/components/printers/PrinterSensors.tsx`). A packed temperature is
+`target << 16 | current` (`status.py` `split_temp`, measured on a recorded printing H2C report).
+The meanings of the report's `humidity` level, `dry_sf_reason`, each nozzle's `stat`, the switch's
+`in`, `out` and `stat`, `hw_switch_state`, the fan speeds and the air duct mode are not verified,
+so the card shows them as codes under their report names.
+
 A swatch opens the slot dialog (`frontend/src/components/printers/SlotDialog.tsx`). It sets the
 slot from a spool (the server takes the spool's material, colour, temperatures and preset) or
 from a preset that fits the printer's model and the slot's nozzle. Advanced, closed at first,

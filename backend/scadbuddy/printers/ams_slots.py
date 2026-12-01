@@ -26,7 +26,14 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from scadbuddy.bambuddy.catalogue import Catalogue, PresetChoice
 from scadbuddy.bambuddy.extruders import LEFT, RIGHT, extruder_of, two_nozzles
 from scadbuddy.bambuddy.filaments3mf import model_key
-from scadbuddy.bambuddy.models import AmsTray, PresetRef, PrinterStatus
+from scadbuddy.bambuddy.models import (
+    AmsTray,
+    AmsUnit,
+    Heater,
+    PresetRef,
+    PrinterStatus,
+    Reading,
+)
 from scadbuddy.bambuddy.trays import EXTERNAL, seen_trays, tray_at, tray_label, unit_label
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
@@ -258,6 +265,21 @@ class AmsUnitView(BaseModel):
     place_id: UUID | None = None
     place_name: str | None = None
     slots: list[SlotView]
+    #: Relative humidity in percent (the report's ``humidity_raw``), and the report's own
+    #: ``humidity``, a level code whose scale is not verified.
+    humidity: int | None = None
+    humidity_level: int | None = None
+    #: The unit's temperature in degrees C.
+    temp: float | None = None
+    #: Minutes of drying left; ``None`` when the unit is not drying. A drying unit refuses
+    #: slot settings (`guard`, #9245).
+    dry_minutes_left: int | None = None
+    #: The drying job the unit was set to: filament, degrees C and hours.
+    dry_filament: str | None = None
+    dry_temperature: int | None = None
+    dry_duration_hours: int | None = None
+    #: The report's ``dry_sf_reason`` codes, meaning not verified.
+    dry_sf_reason: list[int] = []
 
 
 class NozzleView(BaseModel):
@@ -265,6 +287,27 @@ class NozzleView(BaseModel):
     extruder: int
     diameter: str | None
     nozzle_type: str | None
+    #: The report names it the active extruder (`PrinterStatus.active_extruder`); never
+    #: on a printer with one nozzle.
+    active: bool = False
+    #: Degrees C now, and the target; ``None`` when the report gives none (target: off).
+    temp: int | None = None
+    target_temp: int | None = None
+    #: The slots its ``snow``, ``spre`` and ``star`` name (``AMS-A slot 2``, ``HT-A``).
+    slot_now: str | None = None
+    slot_previous: str | None = None
+    slot_target: str | None = None
+    #: Its ``stat``, a code whose meaning is not verified.
+    state_code: int | None = None
+
+
+class TrackSwitchView(BaseModel):
+    """``device.fila_switch``: the Filament Track Switch's ``in``, ``out`` and ``stat``,
+    codes whose meaning is not verified."""
+
+    inlets: list[int]
+    outlets: list[int]
+    state_code: int | None
 
 
 class AmsView(BaseModel):
@@ -285,6 +328,22 @@ class AmsView(BaseModel):
     #: Each extruder's nozzle: one on a printer with one nozzle.
     nozzles: list[NozzleView] = []
     units: list[AmsUnitView]
+    #: The global tray the AMS moves to (``ams.tray_tar``; 255: none).
+    tray_tar: int | None = None
+    #: ``ams.ams_exist_bits`` as the report sends it (hex).
+    ams_exist_bits: str | None = None
+    bed: Heater | None = None
+    chamber: Heater | None = None
+    #: ``None`` when the report names no Filament Track Switch.
+    track_switch: TrackSwitchView | None = None
+    #: ``hw_switch_state``, a code whose meaning is not verified.
+    hw_switch_state: int | None = None
+    #: Each fan's speed code by its report key (``cooling_fan_speed`` …).
+    fans: list[Reading] = []
+    #: ``device.airduct.modeCur``, a code.
+    airduct_mode: int | None = None
+    #: Each light's mode by its ``node`` (``chamber_light``: ``on``).
+    lights: list[Reading] = []
 
 
 #: The ``code`` of `configure_values`' 422 for a minimum temperature above the maximum, so
@@ -435,21 +494,81 @@ def nozzle_of(status: PrinterStatus, ams_id: int, tray_id: int) -> str | None:
     return status.nozzles[extruder].nozzle_diameter or None
 
 
+def _slot_text(slot: tuple[int, int] | None) -> str | None:
+    return None if slot is None else tray_label(*slot)
+
+
 def nozzle_views(status: PrinterStatus) -> list[NozzleView]:
     """The nozzle of extruder 0, and of extruder 1 when the printer has two nozzles; a
-    blank size or type is ``None``."""
+    blank size or type is ``None``. Its temperatures and slots come from the report's
+    ``device.extruder.info`` entry of the same id (`PrinterStatus.sensors`)."""
     extruders = (RIGHT, LEFT) if two_nozzles(status) else (RIGHT,)
+    readings = {r.id: r for r in (status.sensors.extruders if status.sensors else [])}
     views: list[NozzleView] = []
     for extruder in extruders:
         info = status.nozzles[extruder] if extruder < len(status.nozzles) else None
+        reading = readings.get(extruder)
         views.append(
             NozzleView(
                 extruder=extruder,
                 diameter=(info.nozzle_diameter if info else "") or None,
                 nozzle_type=(info.nozzle_type if info else "") or None,
+                active=len(extruders) > 1 and status.active_extruder == extruder,
+                temp=reading.heater.temp if reading else None,
+                target_temp=reading.heater.target if reading else None,
+                slot_now=_slot_text(reading.slot_now) if reading else None,
+                slot_previous=_slot_text(reading.slot_previous) if reading else None,
+                slot_target=_slot_text(reading.slot_target) if reading else None,
+                state_code=reading.stat if reading else None,
             )
         )
     return views
+
+
+def unit_readings(unit: AmsUnit | None) -> dict[str, Any]:
+    """An `AmsUnitView`'s humidity, temperature and drying fields from the report's unit;
+    none for the external holders, which have no unit."""
+    if unit is None:
+        return {}
+    setting = unit.dry_setting
+    return {
+        "humidity": unit.humidity,
+        "humidity_level": unit.humidity_level,
+        "temp": unit.temp,
+        "dry_minutes_left": unit.dry_time if unit.dry_time and unit.dry_time > 0 else None,
+        "dry_filament": setting.dry_filament if setting else None,
+        "dry_temperature": setting.dry_temperature if setting else None,
+        "dry_duration_hours": setting.dry_duration if setting else None,
+        "dry_sf_reason": unit.dry_sf_reason,
+    }
+
+
+def printer_readings(status: PrinterStatus) -> dict[str, Any]:
+    """An `AmsView`'s printer-wide sensor fields from the report (`PrinterStatus.sensors`);
+    none without a report."""
+    sensors = status.sensors
+    if sensors is None:
+        return {}
+    switch = (
+        TrackSwitchView(
+            inlets=sensors.switch_in,
+            outlets=sensors.switch_out,
+            state_code=sensors.switch_stat,
+        )
+        if status.fila_switch is not None
+        else None
+    )
+    return {
+        "tray_tar": sensors.tray_tar,
+        "ams_exist_bits": sensors.ams_exist_bits,
+        "bed": sensors.bed,
+        "chamber": sensors.chamber,
+        "track_switch": switch,
+        "hw_switch_state": sensors.hw_switch_state,
+        "fans": sensors.fans,
+        "airduct_mode": sensors.airduct_mode,
+        "lights": sensors.lights,
+    }
 
 
 def slot_mismatch(slot_preset: str | None, spool_preset: str | None, *, rfid: bool = False) -> bool:

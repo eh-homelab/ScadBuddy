@@ -303,6 +303,8 @@ async def get_printer_ams(
             )
         )
 
+    reported = {unit.id: unit for unit in status.ams}
+
     def label(ams_id: int) -> str | None:
         place = places.get(ams_id)
         default = f"{row.name} {unit_label(ams_id)}"
@@ -326,9 +328,11 @@ async def get_printer_ams(
                 place_id=None if ams_id not in places else places[ams_id].id,
                 place_name=None if ams_id not in places else places[ams_id].name,
                 slots=sorted(slots, key=lambda s: s.tray_id),
+                **sc.unit_readings(reported.get(ams_id)),
             )
             for ams_id, slots in sorted(units.items(), key=lambda u: (u[0] == EXTERNAL, u[0]))
         ],
+        **sc.printer_readings(status),
     )
 
 

@@ -6,6 +6,8 @@ import type { AmsUnitView, AmsView, NozzleView, SlotView } from '../../api/types
 import { filamentLinks } from '../../lib/filamentLinks'
 import { ACTIVITY, lastSeen, PATH_LABEL, type NowCard } from '../prints/nowCards'
 import { printerCardId } from './printerCardPath'
+import { DryingBadge, DryingNote, PrinterSensors, UnitClimate } from './PrinterSensors'
+import { SIDE, isDrying } from './units'
 import { SlotSwatch } from './SlotSwatch'
 import { usePrinterAms, type PrinterAms } from './usePrinterAms'
 import { Said } from '../settings/usePrinterCommand'
@@ -28,9 +30,6 @@ export interface SlotTarget {
   ams: Pick<PrinterAms, 'refresh' | 'wrote'>
 }
 
-/** Extruder 0 is the right nozzle, extruder 1 the left (`bambuddy/extruders.py` `RIGHT`, `LEFT`). */
-const SIDE: Record<number, string> = { 0: 'Right', 1: 'Left' }
-
 function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
   const name = twoNozzles ? (SIDE[nozzle.extruder] ?? `Nozzle ${nozzle.extruder + 1}`) : 'Nozzle'
   return nozzle.diameter ? `${name} ${nozzle.diameter} mm` : name
@@ -42,6 +41,10 @@ function nozzleText(nozzle: NozzleView, twoNozzles: boolean): string {
  * no LAN link shows no slots, only the reason and a link to Settings → Printers. A failed read
  * shows its detail in an alert, beside the last good slots when there are any. An AMS unit's
  * heading has a rename button: the label names the unit and its place in ScadBuddy.
+ *
+ * #9252 — each unit's heading also shows its humidity and temperature, and a drying unit is
+ * outlined with a badge and a note under its heading, since it refuses slot settings (#9245). The
+ * printer's other readings fold under the units (`PrinterSensors`).
  */
 export function PrinterCard({
   card,
@@ -136,8 +139,24 @@ export function PrinterCard({
             const name = unit.label ?? unit.unit
             const unitId = `${id}-unit-${unit.ams_id}`
             return (
-              <div key={unit.ams_id} role="group" aria-labelledby={unitId}>
-                <UnitHeading printerId={printer.id} unit={unit} headingId={unitId} onSaved={refresh}>
+              <div
+                key={unit.ams_id}
+                role="group"
+                aria-labelledby={unitId}
+                className={cn(isDrying(unit) && '-mx-1 rounded-lg px-1 pb-1 ring-1 ring-primary/40')}
+              >
+                <UnitHeading
+                  printerId={printer.id}
+                  unit={unit}
+                  headingId={unitId}
+                  onSaved={refresh}
+                  aside={
+                    <>
+                      <DryingBadge unit={unit} />
+                      <UnitClimate unit={unit} />
+                    </>
+                  }
+                >
                   {name}
                   {unit.label && unit.label !== unit.unit && (
                     <>
@@ -146,6 +165,7 @@ export function PrinterCard({
                     </>
                   )}
                 </UnitHeading>
+                <DryingNote unit={unit} />
                 <ul className="grid grid-cols-2 gap-1 min-[420px]:grid-cols-4">
                   {unit.slots.map((slot) => (
                     <li key={slot.tray_id} className="min-w-0">
@@ -164,6 +184,7 @@ export function PrinterCard({
           })}
         </div>
       )}
+      {view && <PrinterSensors view={view} />}
     </section>
   )
 }
@@ -185,12 +206,15 @@ function UnitHeading({
   unit,
   headingId,
   onSaved,
+  aside,
   children,
 }: {
   printerId: string
   unit: AmsUnitView
   headingId: string
   onSaved: () => void
+  /** Shown after the heading and its rename button: the unit's readings. */
+  aside?: ReactNode
   children: ReactNode
 }) {
   const fieldId = useId()
@@ -239,7 +263,7 @@ function UnitHeading({
 
   return (
     <div className="mb-1 px-1.5">
-      <div className="flex min-h-6 items-center gap-1">
+      <div className="flex min-h-6 flex-wrap items-center gap-1">
         <h3 id={headingId} className="text-xs font-medium text-muted-foreground">
           {children}
         </h3>
@@ -260,6 +284,7 @@ function UnitHeading({
             <PencilIcon />
           </Button>
         )}
+        {aside}
       </div>
       {renaming && (
         <form onSubmit={(event) => void save(event)} aria-label={`Rename ${unit.unit}`} className="mt-1 flex flex-wrap items-center gap-1.5">

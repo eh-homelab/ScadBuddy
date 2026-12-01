@@ -9,12 +9,14 @@ ha-bambulab's comments on the H2D's ``device.extruder`` and ``device.nozzle`` bl
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from scadbuddy.bambuddy.models import DrySetting, ExtruderReading, Heater, PrinterSensors
 from scadbuddy.printers.lan_models import LanReport
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.status import (
@@ -22,6 +24,8 @@ from scadbuddy.printers.status import (
     decode_snow,
     extruder_loaded,
     hms_errors,
+    printer_sensors,
+    split_temp,
     status_from_report,
 )
 
@@ -469,3 +473,134 @@ def test_a_mistyped_cali_idx_or_k_reads_as_absent() -> None:
     report = _lan({**_two_nozzles(), "vt_tray": {"id": "254", "cali_idx": "x", "k": None}})
     holder = status_from_report(row(), report, now=report.received_at).vt_tray[0]
     assert (holder.cali_idx, holder.k) == (None, None)
+
+
+def test_each_units_drying_humidity_and_temperature(recorded_h2c: LanReport) -> None:
+    """#9252: the HT-A of the live H2C drying TPU on 2026-12-01 (firmware 01.03.00.00)."""
+    data = copy.deepcopy(recorded_h2c.print)
+    [ht] = [unit for unit in data["ams"]["ams"] if unit["id"] == "128"]
+    ht.update(
+        dry_time=137,
+        dry_setting={"dry_duration": 18, "dry_filament": "TPU", "dry_temperature": 75},
+        dry_sf_reason=[6],
+        humidity="4",
+        humidity_raw="7",
+        temp="75.5",
+    )
+    report = recorded_h2c.model_copy(update={"print": data})
+    status = status_from_report(row(), report, now=report.received_at)
+    units = {unit.id: unit for unit in status.ams}
+    drying = units[128]
+    assert (drying.dry_time, drying.humidity, drying.humidity_level, drying.temp) == (
+        137,
+        7,
+        4,
+        75.5,
+    )
+    assert drying.dry_setting == DrySetting(dry_filament="TPU", dry_temperature=75, dry_duration=18)
+    assert drying.dry_sf_reason == [6]
+    # The other units send "" and -1: no drying job.
+    idle = units[0]
+    assert (idle.dry_time, idle.dry_setting, idle.dry_sf_reason) == (0, None, [])
+    assert (idle.humidity, idle.humidity_level, idle.temp) == (29, 3, 26.1)
+
+
+def test_mistyped_drying_fields_read_as_absent() -> None:
+    report = _lan(
+        {
+            "ams": {
+                "ams": [
+                    {
+                        "id": "0",
+                        "dry_setting": "TPU",
+                        "dry_sf_reason": ["x", 6, True],
+                        "humidity": "high",
+                    },
+                    {"id": "1", "dry_setting": {"dry_temperature": "hot"}, "dry_sf_reason": 6},
+                ]
+            }
+        }
+    )
+    first, second = status_from_report(row(), report, now=report.received_at).ams
+    assert (first.dry_setting, first.dry_sf_reason, first.humidity_level) == (None, [6], None)
+    assert (second.dry_setting, second.dry_sf_reason) == (None, [])
+
+
+def test_the_recorded_h2cs_sensors(recorded_h2c: LanReport) -> None:
+    sensors = printer_sensors(recorded_h2c.print)
+    assert sensors.bed == Heater(temp=29) and sensors.chamber == Heater(temp=29)
+    assert [(e.id, e.heater, e.slot_now, e.slot_previous, e.stat) for e in sensors.extruders] == [
+        (0, Heater(temp=35), None, (128, 0), 0),
+        (1, Heater(temp=31), None, None, 0),
+    ]
+    assert (sensors.switch_in, sensors.switch_out, sensors.switch_stat) == ([-1, -1], [0, 0], 0)
+    assert (sensors.hw_switch_state, sensors.airduct_mode) == (0, 0)
+    assert [(fan.key, fan.value) for fan in sensors.fans] == [
+        ("cooling_fan_speed", "0"),
+        ("big_fan1_speed", "0"),
+        ("big_fan2_speed", "0"),
+        ("heatbreak_fan_speed", "0"),
+    ]
+    assert [(light.key, light.value) for light in sensors.lights] == [
+        ("chamber_light", "on"),
+        ("work_light", "flashing"),
+        ("chamber_light2", "on"),
+    ]
+    assert (sensors.tray_tar, sensors.ams_exist_bits) == (255, "1f")
+    status = status_from_report(row(), recorded_h2c, now=recorded_h2c.received_at)
+    assert status.sensors == sensors
+    # Read by the AMS view only: a dump of the status leaves them out.
+    assert "sensors" not in status.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("packed", "heater"),
+    [
+        (9175088, Heater(temp=48, target=140)),
+        (2752554, Heater(temp=42, target=42)),
+        (35, Heater(temp=35)),
+        (0, Heater(temp=0)),
+        (-1, None),
+        (True, None),
+        ("35", None),
+        (35.5, None),
+        (None, None),
+    ],
+)
+def test_a_packed_temperature_is_its_target_above_its_current(
+    packed: object, heater: Heater | None
+) -> None:
+    """The printing H2C's report: ``nozzle_temper`` 48 and ``nozzle_target_temper`` 140
+    beside extruder 1's 9175088; ``bed_temper`` and ``bed_target_temper`` 42 beside
+    2752554 (`split_temp`)."""
+    assert split_temp(packed) == heater
+
+
+def test_an_empty_report_has_no_sensors() -> None:
+    assert printer_sensors({}) == PrinterSensors()
+
+
+def test_mistyped_sensors_read_as_absent() -> None:
+    sensors = printer_sensors(
+        {
+            "device": {
+                "bed": {"info": "hot"},
+                "ctc": {"info": {"temp": "32"}},
+                "fila_switch": {"in": "x", "out": [0, "y", 1], "stat": "z"},
+                "airduct": {"modeCur": None},
+                "extruder": {"info": [{"id": 0, "temp": "38", "snow": "x"}]},
+            },
+            "hw_switch_state": True,
+            "cooling_fan_speed": None,
+            "big_fan1_speed": "7",
+            "lights_report": [{"node": "chamber_light"}, "on", {"node": 1, "mode": "on"}],
+            "ams": {"tray_tar": "x", "ams_exist_bits": 31},
+        }
+    )
+    assert (sensors.bed, sensors.chamber) == (None, None)
+    assert sensors.extruders == [ExtruderReading(id=0, heater=Heater())]
+    assert (sensors.switch_in, sensors.switch_out, sensors.switch_stat) == ([], [0, 1], None)
+    assert (sensors.hw_switch_state, sensors.airduct_mode) == (None, None)
+    assert [(fan.key, fan.value) for fan in sensors.fans] == [("big_fan1_speed", "7")]
+    assert sensors.lights == []
+    assert (sensors.tray_tar, sensors.ams_exist_bits) == (None, None)

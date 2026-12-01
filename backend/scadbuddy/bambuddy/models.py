@@ -668,6 +668,29 @@ class AmsTray(BambuddyModel):
         return _number(value, float)
 
 
+class DrySetting(BambuddyModel):
+    """``ams.ams[].dry_setting``, an AMS unit's drying job: the filament, the temperature
+    in degrees C and the duration in hours. A unit with no job sends ``""`` and ``-1``
+    (measured 2026-12-01 on the H2C, firmware 01.03.00.00, with an MQTT ``pushall``:
+    the AMS 2 Pro units sent ``-1``, the drying AMS-HT ``TPU``, 75 and 18); those read as
+    ``None``."""
+
+    dry_filament: str | None = None
+    dry_temperature: int | None = None
+    dry_duration: int | None = None
+
+    @field_validator("dry_filament", mode="before")
+    @classmethod
+    def _filament(cls, value: Any) -> Any:
+        return (value.strip() or None) if isinstance(value, str) else None
+
+    @field_validator("dry_temperature", "dry_duration", mode="before")
+    @classmethod
+    def _positive(cls, value: Any) -> Any:
+        number = _number(value, int)
+        return number if number is not None and number >= 0 else None
+
+
 class AmsUnit(BambuddyModel):
     """One AMS. ``id`` is the printer's own numbering and is **not** a list index: a
     single-slot AMS-HT reports ``id: 128`` and the units arrive unsorted, so an
@@ -682,12 +705,35 @@ class AmsUnit(BambuddyModel):
     #: Minutes of drying left; 0 or absent when the unit is not drying. An AMS-HT that
     #: dries refuses ``ams_filament_setting`` (#9245, `ams_slots.guard`).
     dry_time: int | None = None
+    #: The report's own ``humidity``, beside the percent in ``humidity``: Bambu's level
+    #: code, whose scale is not verified (#9252).
+    humidity_level: int | None = None
+    #: The drying job the unit was set to; ``None`` when the report sets none.
+    dry_setting: DrySetting | None = None
+    #: ``dry_sf_reason``: codes whose meaning is not verified; ``[6]`` was seen while an
+    #: AMS-HT dried (#9245).
+    dry_sf_reason: list[int] = Field(default_factory=list)
     tray: list[AmsTray] = Field(default_factory=list)
 
-    @field_validator("dry_time", mode="before")
+    @field_validator("dry_time", "humidity_level", mode="before")
     @classmethod
     def _dry_time(cls, value: Any) -> Any:
         return _number(value, int)
+
+    @field_validator("dry_setting", mode="before")
+    @classmethod
+    def _dry_setting(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return None
+        setting = DrySetting.model_validate(value)
+        return None if setting == DrySetting() else setting
+
+    @field_validator("dry_sf_reason", mode="before")
+    @classmethod
+    def _dry_sf_reason(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return []
+        return [code for item in value if (code := _number(item, int)) is not None]
 
     @field_validator("humidity", mode="before")
     @classmethod
@@ -753,6 +799,60 @@ class HmsError(BambuddyModel):
         return value if isinstance(value, str) else None
 
 
+class Heater(BaseModel):
+    """A temperature in degrees C and its target; ``target`` is ``None`` when the heater is
+    off (target 0)."""
+
+    temp: int | None = None
+    target: int | None = None
+
+
+class ExtruderReading(BaseModel):
+    """One entry of a LAN report's ``device.extruder.info`` (#9252): ``id`` 0 is the right
+    extruder, 1 the left. ``slot_now``, ``slot_previous`` and ``slot_target`` are its
+    ``snow``, ``spre`` and ``star`` as ``(ams_id, slot)`` (`printers/status.py`
+    `decode_snow`); ``stat`` is a code whose meaning is not verified."""
+
+    id: int
+    heater: Heater
+    slot_now: tuple[int, int] | None = None
+    slot_previous: tuple[int, int] | None = None
+    slot_target: tuple[int, int] | None = None
+    stat: int | None = None
+
+
+class Reading(BaseModel):
+    """A raw report value by its report key: a fan's speed code, a light's mode."""
+
+    key: str
+    value: str
+
+
+class PrinterSensors(BaseModel):
+    """What a LAN report says of a printer's filament path and environment beyond the
+    trays (#9252), from `printers/status.py` `printer_sensors`. Codes are kept raw where
+    their meaning is not verified."""
+
+    bed: Heater | None = None
+    chamber: Heater | None = None
+    extruders: list[ExtruderReading] = Field(default_factory=list)
+    #: ``device.fila_switch``: its ``in``, ``out`` and ``stat`` codes.
+    switch_in: list[int] = Field(default_factory=list)
+    switch_out: list[int] = Field(default_factory=list)
+    switch_stat: int | None = None
+    hw_switch_state: int | None = None
+    #: ``cooling_fan_speed``, ``big_fan1_speed``, ``big_fan2_speed``,
+    #: ``heatbreak_fan_speed`` as the report sends them.
+    fans: list[Reading] = Field(default_factory=list)
+    #: ``device.airduct.modeCur``.
+    airduct_mode: int | None = None
+    #: ``lights_report``: each light's ``node`` and ``mode``.
+    lights: list[Reading] = Field(default_factory=list)
+    #: ``ams.tray_tar`` (the global tray the AMS moves to) and ``ams.ams_exist_bits``.
+    tray_tar: int | None = None
+    ams_exist_bits: str | None = None
+
+
 class PrinterStatus(BambuddyModel):
     """``GET /api/v1/printers/{id}/status`` — live MQTT state, 60-odd fields deep.
 
@@ -805,6 +905,9 @@ class PrinterStatus(BambuddyModel):
     awaiting_plate_clear: bool | None = False
     cover_url: str | None = None
     hms_errors: list[HmsError] = Field(default_factory=list)
+    #: The LAN report's sensors (#9252); read by the AMS view only, so a dump of this
+    #: model drops them.
+    sensors: SkipJsonSchema[PrinterSensors | None] = Field(default=None, exclude=True)
 
     # #2750 review: these are read on every status read (the print dialog's tray checks
     # too), only for /prints' cards, so a drifted field reads as unknown rather than
