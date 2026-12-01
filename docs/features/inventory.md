@@ -226,10 +226,10 @@ After it, the API starts a profile fetch for each new spool type (R-K3-15).
 
 **A line that costs 0** (#9301, `store/zero_cost.go`). A gift or a free sample stays 0 on the invoice and on its stock,
 so the invoice adds up to what was paid. The confirm body's `zero_cost` gives, for each line
-whose `line_total` is 0 and that has an item, `offer_value_minor`: what one pack of its offer
+whose `line_total` is 0 and that names or proposes an item, `offer_value_minor`: what one pack of its offer
 is worth, which becomes the line's `invoice` price point instead of 0. A spool type's line
 also gives `type_cost_per_kg`, which becomes the type's `cost_per_kg` (with its price book row,
-and an `edited` event on each spool of the type that has no cost of its own). Without them the
+and an `edited` event on each unarchived spool of the type that has no cost of its own). Without them the
 confirm is 409 `zero_cost_line_needs_value`, with `positions` and `type_cost_positions`; an
 entry that fits no such line, or two lines of one type with different type costs, is 422
 `bad_input` with `positions`. The invoice page's confirm dialog asks for both values up
