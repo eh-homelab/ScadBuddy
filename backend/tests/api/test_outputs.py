@@ -595,7 +595,8 @@ def test_a_draw_that_timed_out_or_failed_is_tried_again_later(
     assert client.get(url).status_code == (503 if outcome == "timeout" else 404)
     release.set()
     store: OutputStore = state.outputs
-    _until(lambda: store.draws_running == 0)
+    # `ended` frees the slot before it remembers the failure, so wait for both.
+    _until(lambda: store.draws_running == 0 and not store.drawable_thumbnail(created["id"]))
     failing[0] = False
     state.config = budget
     # Not right away: a busy moment is not retried on every read.
