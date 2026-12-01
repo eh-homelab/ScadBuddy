@@ -595,6 +595,7 @@ function useFleet() {
 
   // A saved summary shows at once; the next read brings the same.
   const patchSummary = useCallback((saved: SavedSummary) => {
+    sessionsSeq.current += 1
     setSessions((page) =>
       page && {
         ...page,
