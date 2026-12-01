@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { readSessionFileText, sessionFileUrl, TEXT_SHOWN_MAX, type SessionFile } from '../../../api/fleetSession'
 import { formatFullTime, timeAgo } from '../../../lib/format'
+import { BlobDownload } from '../../BlobDownload'
 import { Spinner } from '../../ui/spinner'
-import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { isImageFile, isTextFile, sizeText } from './sessionView'
 
@@ -46,11 +46,9 @@ function FileView({ sessionId, file }: { sessionId: string; file: SessionFile })
     <section aria-label={file.path} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-[0.8125rem] break-all">{file.path}</span>
-        <Button asChild variant="outline" size="sm">
-          <a href={url} download>
-            Download
-          </a>
-        </Button>
+        <BlobDownload url={url} filename={file.path.split('/').pop() || file.path}>
+          Download
+        </BlobDownload>
       </div>
       {isTextFile(file) ? (
         <TextFile sessionId={sessionId} path={file.path} />
