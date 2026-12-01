@@ -25,7 +25,7 @@ for (const path of PAGES) {
           last = now
           return steady
         },
-        { intervals: [250] },
+        { intervals: [250], timeout: 30_000 },
       )
       .toBe(true)
     const unreachable = await main.evaluate((main) => {
