@@ -531,7 +531,9 @@ machine leases, writes back, records and rotates only for its own machines:
   24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
   the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A
   row a person disabled takes no new login: 409 `login-disabled` (a person enables the row, or
-  deletes it in Settings so that the next capture makes a new one). A first capture is `outcome: "created"`, and so is one after a
+  deletes it in Settings so that the next capture makes a new one). This is also so when the
+  disabled row names no organization and the login names one: the capture makes no second row,
+  and the detail says the row names no organization. A first capture is `outcome: "created"`, and so is one after a
   person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
   secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
