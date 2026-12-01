@@ -155,6 +155,13 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     expect(screen.queryByTestId('simple-filament-settings')).not.toBeInTheDocument()
   })
 
+  it("sends none on Bambuddy's slicer, which takes no filament settings", async () => {
+    onSlicer('bambuddy')
+    const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
+    const sent = await printItem(start)
+    expect(sent.filament_settings).toBeNull()
+  })
+
   // #9243 — Advanced cannot help: a print without the quote's settings is refused too.
   it("says on Bambuddy's slicer that its quote's settings need a new quote", async () => {
     onSlicer('bambuddy')
