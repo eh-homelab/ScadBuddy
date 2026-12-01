@@ -503,6 +503,37 @@ describe('useAttention', () => {
     })
     await waitFor(() => expect(result.current.waiting).toBe(2))
   })
+
+  it('polls nothing while the tab is hidden, and reads again when it is shown (#9258)', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let calls = 0
+    server.use(
+      http.get('/api/v1/ai/pending-input', () => {
+        calls += 1
+        return HttpResponse.json({ entries: [] })
+      }),
+    )
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try {
+      const { result } = renderHook(() => useAttention(true))
+      await waitFor(() => expect(result.current.waiting).toBe(0))
+      expect(calls).toBe(1)
+
+      visibility.mockReturnValue('hidden')
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ATTENTION_POLL_MS * 2)
+      })
+      expect(calls).toBe(1)
+
+      visibility.mockReturnValue('visible')
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => expect(calls).toBe(2))
+    } finally {
+      visibility.mockRestore()
+    }
+  })
 })
 
 describe('labels', () => {
