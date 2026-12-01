@@ -10,7 +10,7 @@ import { nfcSupport, type Reading } from '../../lib/webNfc'
 import { ScanButton } from '../flows/widgets/ScanButton'
 import { detectorClass, jpegOf } from './identify/camera'
 import { PhoneRow } from './identify/PhoneRow'
-import { reasonOf } from './identify/reason'
+import { reasonOf, withDetail } from './identify/reason'
 import { bambuSide, postTap } from './identify/tapRead'
 import { UnknownTag } from './identify/UnknownTag'
 import { usable } from './identify/usable'
@@ -19,6 +19,16 @@ import { cn } from '@/lib/utils'
 
 /** #9041 — where the button hides: nothing on the device, the server or a phone can read a code. */
 const NOTHING_READS = 'This device reads no codes or tags, and this server pairs no phones and reads no photos. Type the code.'
+/** The photo route answered 404. `NOTHING_READS` says this too, so this line hides while that one shows. */
+const NO_PHOTOS = 'This server reads no photos. Type the code from the label.'
+
+/**
+ * Whether a photo's failure says that this server has no photo route: a 404 on the store, or a
+ * 404 with no reason or code on the decode. A decode's 404 with a reason (`image_not_found`) is
+ * one photo that went missing, and the route is there.
+ */
+const noPhotoRoute = (cause: unknown, stored: boolean) =>
+  cause instanceof ApiError && cause.status === 404 && (!stored || (cause.problem.reason === undefined && cause.problem.code === undefined))
 
 /** The code a scan names: the first that names a thing, else the first ScadBuddy code, else the first code's text. */
 const codeOf = (scan: CodeScan) => scan.codes.find((one) => one.resolved)?.resolved?.code ?? scan.codes.find((one) => parseRead(one.text) !== null)?.text ?? scan.codes[0]?.text
@@ -36,8 +46,8 @@ const codeOf = (scan: CodeScan) => scan.codes.find((one) => one.resolved)?.resol
  *
  * #9041 — "Attach a photo" goes last, on every device: the photo is kept (`POST /scan/images`)
  * and decoded on the server (`POST /scan/codes`), as `CodeWay`'s photo is, and its code takes
- * the path of a read, under the same newest-read rules. A 404 on the photo route takes it out.
- * The button hides only when the device reads nothing itself, core pairs no phones and reads no
+ * the path of a read, under the same newest-read rules. A 404 on the photo route takes it out
+ * (`noPhotoRoute`). The button hides only when the device reads nothing itself, core pairs no phones and reads no
  * photos; then a line says why, also on a box that starts so.
  */
 export function SpoolScanButton({
@@ -157,18 +167,20 @@ export function SpoolScanButton({
   async function readPhoto(file: File, close: () => void) {
     const mine = newRead()
     let scan: CodeScan
+    let stored = false
     try {
-      const stored = await storeScanImage(await jpegOf(file))
-      scan = await decodeScan({ key: stored.key, source: 'file', location: null })
+      const { key } = await storeScanImage(await jpegOf(file))
+      stored = true
+      scan = await decodeScan({ key, source: 'file', location: null })
     } catch (cause) {
       // The core area is off: no photo route on this server.
-      if (cause instanceof ApiError && cause.status === 404) {
+      if (noPhotoRoute(cause, stored)) {
         markPhotosMissing()
         if (!mounted.current) return
         setPhotos(false)
         // Where that was the last way to read, the line under the box says why instead.
-        if (live(mine) && (readsItself || !devicesMissing())) setSaid('This server reads no photos. Type the code from the label.')
-      } else if (live(mine)) setSaid(cause instanceof ApiError ? `The photo did not go through: ${cause.detail}.` : reasonOf(cause, 'The photo did not go through. Try again.'))
+        if (live(mine) && (readsItself || !devicesMissing())) setSaid(NO_PHOTOS)
+      } else if (live(mine)) setSaid(cause instanceof ApiError ? withDetail('The photo did not go through', cause.detail) : reasonOf(cause, 'The photo did not go through. Try again.'))
       return
     }
     if (!live(mine)) return
@@ -203,7 +215,7 @@ export function SpoolScanButton({
         {children}
       </ScanButton>
       {nothingReads && <p className="text-[13px] text-muted-foreground">{NOTHING_READS}</p>}
-      {said && (
+      {said && !(nothingReads && said === NO_PHOTOS) && (
         <p role="alert" className="text-[13px] text-warn">
           {said}
         </p>
