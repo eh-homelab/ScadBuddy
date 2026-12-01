@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -274,6 +275,70 @@ func TestARefusedContinueEndsTheCheckWithAFinalResult(t *testing.T) {
 	}
 	if len(r.dirs[0].checks) != 0 {
 		t.Fatal("the check still runs")
+	}
+}
+
+// A continue whose reply is lost after core told the session, and whose retry core refuses
+// (409 rotation-too-old): fleetd does not know which sessions core told, so it writes no
+// result. The told session keeps what core holds; it is not written unreachable.
+func TestARefusedContinueAfterALostReplyKeepsWhatCoreHolds(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	e.core.reset()
+	// Core commits the continue, but its reply is lost.
+	e.core.hooks[continueCall] = func() {
+		e.core.mu.Lock()
+		e.core.toldAt[sessionID] = clockStart.Format(time.RFC3339Nano)
+		e.core.mu.Unlock()
+	}
+	e.core.queue(continueCall, answer{503, ""}, answer{status: 409, reason: "rotation-too-old"})
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{"POST /leases/new/renew", rotationPut, continueCall})
+	delete(e.core.hooks, continueCall)
+	e.core.reset()
+
+	e.clock.add(10 * time.Second)
+	r.Step(context.Background(), e.rows())
+	equalKeys(t, e.core.keys(), []string{continueCall})
+	if len(r.dirs[0].checks) != 0 {
+		t.Fatal("the check still runs")
+	}
+	if n := strings.Count(e.logs.String(), "fleetd leaves their results to core"); n != 1 {
+		t.Fatalf("logged the refusal %d times:\n%s", n, e.logs.String())
+	}
+	e.clock.add(NoAnswerAfter)
+	r.Step(context.Background(), e.rows())
+	if puts := e.core.bodies(rotationPut); len(puts) != 0 {
+		t.Fatalf("wrote the told session after the refusal: %v", puts)
+	}
+}
+
+// A rotation whose rotated_at core takes as in the future (422 rotated-at-in-future) is not
+// sent again, and fleetd logs that the machine's clock is probably ahead of core's.
+func TestARotationRefusedAsInTheFutureNamesTheClock(t *testing.T) {
+	e := newEnv(t, true)
+	e.core.leases = []string{"new", "third"}
+	r := e.rotator()
+	e.start(r)
+	e.core.queue("POST /rotations", answer{status: 422, reason: "rotated-at-in-future"})
+	e.appendLine(usageLimitLine, limitUUID, clockStart.Add(-time.Minute))
+	r.Step(context.Background(), e.rows())
+	if n := strings.Count(e.logs.String(), "clock is probably ahead of core's"); n != 1 {
+		t.Fatalf("logged the clock %d times:\n%s", n, e.logs.String())
+	}
+	e.clock.add(time.Hour)
+	r.Step(context.Background(), e.rows())
+	if n := len(e.core.bodies("POST /rotations")); n != 1 {
+		t.Fatalf("a refused rotation was sent %d times", n)
+	}
+	for _, k := range e.core.keys() {
+		if k == rotationPut || k == continueCall {
+			t.Fatalf("a rotation core refused was checked: %v", e.core.keys())
+		}
 	}
 }
 
