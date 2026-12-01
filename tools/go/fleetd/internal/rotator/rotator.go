@@ -33,8 +33,9 @@ import (
 )
 
 const (
-	// WriteBackTimeout bounds the write-back inside Claude Code's locks: below the 15 s stale
-	// time of .storage-write.lock (spec §6.6 step 3).
+	// WriteBackTimeout bounds the write-back inside Claude Code's locks. With the profile
+	// lookup's lockedProfileTimeout before it, it stays below the 15 s stale time of
+	// .storage-write.lock (spec §6.6 step 3).
 	WriteBackTimeout = 10 * time.Second
 	// RotateEvery: at most one lease attempt a minute per config dir (spec §6.6).
 	RotateEvery = time.Minute
@@ -490,11 +491,12 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage, 
 	}
 	// A login that names no account gets the account its access token is of (profile.go): core
 	// takes a write-back of a row with an account only with that account in the login.
-	login, _, err := r.withAccount(ctx, login)
+	sent, _, err := r.withAccount(ctx, login)
 	if err != nil {
-		r.noAccount(d, "writing back", err)
+		r.noAccount(d, "writing back", login, err)
 		return false
 	}
+	login = sent
 	var own loginAccount
 	_ = json.Unmarshal(login, &own)
 	if l := d.st.Lease; l.AccountUUID != "" && !sameLogin(l.AccountUUID, l.OrganizationUUID, own) {
@@ -1143,6 +1145,19 @@ func (r *Rotator) releaseWithheld(ctx context.Context, d *dir, l *Lease) {
 func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	d.lastAttempt = r.now()
 	old := *d.st.Lease
+	// A live login that names no account gets its token's account before any lease is taken
+	// (profile.go). When fleetd does not learn it, the write-back inside the locks cannot be
+	// sent, so no lease is taken and the dir keeps its login. The answer is kept for the token,
+	// so the lookup inside the locks is normally not sent again.
+	if live, err := claudecreds.ReadLogin(d.path); err == nil {
+		c, cancel := context.WithTimeout(ctx, profileTimeout)
+		_, _, err = r.withAccount(c, live)
+		cancel()
+		if err != nil {
+			r.noAccount(d, "rotating", live, err)
+			return
+		}
+	}
 	ans, err := r.o.Core.Lease(ctx, d.path, &old.Held)
 	if gone(err) {
 		r.leaseLost(d)
@@ -1168,15 +1183,19 @@ func (r *Rotator) rotate(ctx context.Context, d *dir) {
 	d.save()
 	var wbErr error
 	stamp, err := claudecreds.Rotate(ctx, d.path, func(live json.RawMessage) error {
-		c, cancel := context.WithTimeout(ctx, WriteBackTimeout)
-		defer cancel()
 		// A live login that names no account gets its token's account (profile.go); without
-		// it the write-back is not sent, and the rotation does not happen.
-		live, _, err := r.withAccount(c, live)
+		// it the write-back is not sent, and the rotation does not happen. The lookup and the
+		// write-back each have their own bound: lockedProfileTimeout plus WriteBackTimeout stays
+		// under the 15 s stale time of Claude Code's .storage-write.lock.
+		pc, pcancel := context.WithTimeout(ctx, lockedProfileTimeout)
+		live, _, err := r.withAccount(pc, live)
+		pcancel()
 		if err != nil {
 			wbErr = err
 			return err
 		}
+		c, cancel := context.WithTimeout(ctx, WriteBackTimeout)
+		defer cancel()
 		epoch, err := r.o.Core.WriteBack(c, old.Held, live, old.StoredSHA)
 		if reasonOf(err) == "older-login" || reasonOf(err) == "leased-elsewhere" {
 			// The row holds a newer login (another machine refreshed it), or a machine leases it
