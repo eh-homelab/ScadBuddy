@@ -167,8 +167,9 @@ def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
 _QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
 #: A form or query pair: ``name=value``.
 _FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]+)')
-#: An unquoted ``name: value``, as YAML or a header line holds it: the value runs to the end
-#: of its line and takes the indented lines after it (a block scalar, a folded header).
+#: The name of an unquoted ``name: value``, as YAML or a header line holds it, with its colon.
+#: Its value is `_COLON_VALUE`'s: a block scalar or a folded header takes the indented lines
+#: after it.
 _COLON_NAME = re.compile(r"(^|[\s,{;])([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)", re.M)
 #: The same name where a value starts: a value is read for pairs as if it were its own text.
 _COLON_NAME_AT_VALUE = re.compile(r"()([A-Za-z0-9_.-]+)([ \t]*:[ \t]*)")
