@@ -9,6 +9,10 @@
 ALTER TABLE filaments
   ADD COLUMN cost_source text NOT NULL DEFAULT 'import' CHECK (cost_source IN ('import', 'manual'));
 
+-- A row no import ever linked to spools was priced by a person, so its cost stays theirs.
+UPDATE filaments SET cost_source = 'manual'
+WHERE spool_colour IS NULL AND cardinality(spool_ids) = 0;
+
 -- One event per ledger row. A retry that inserts nothing (ON CONFLICT DO NOTHING) fires no trigger.
 CREATE FUNCTION filament_spool_events_publish() RETURNS trigger
 LANGUAGE plpgsql AS $$

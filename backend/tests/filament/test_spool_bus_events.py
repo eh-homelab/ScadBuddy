@@ -164,6 +164,24 @@ def test_the_migration_seeds_the_price_book_cursor(pg_conninfo: str) -> None:
     assert newest["seq"] > cursor["seq"]
 
 
+@pytest.mark.requires_postgres
+@pytest.mark.pg_empty
+def test_the_migration_marks_a_row_no_import_linked_manual(pg_conninfo: str) -> None:
+    costing = next(i for i, m in enumerate(MIGRATIONS) if m.id.endswith("_costing_bus"))
+    with psycopg.connect(pg_conninfo, row_factory=dict_row) as conn:
+        migrate(conn, MIGRATIONS[:costing])
+        conn.execute(
+            "INSERT INTO filaments (material, colour, cost_per_kg, spool_ids) VALUES"
+            " ('PLA', '#FF0000', 20, '{}'), ('PLA', '#00FF00', 20, '{101}')"
+        )
+        migrate(conn, MIGRATIONS)
+        rows = conn.execute("SELECT colour, cost_source FROM filaments ORDER BY colour").fetchall()
+    assert [(r["colour"], r["cost_source"]) for r in rows] == [
+        ("#00FF00", "import"),
+        ("#FF0000", "manual"),
+    ]
+
+
 @pg
 def test_cost_source_defaults_to_import(pg_pool: PgPool) -> None:
     with pg_pool.connection() as conn:
