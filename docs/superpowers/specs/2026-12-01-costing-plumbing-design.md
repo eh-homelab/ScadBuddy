@@ -98,6 +98,7 @@ type Method string // "average" | "newest"
 type Query struct {
     SpoolIDs []uuid.UUID // the spools of one group, or one spool
     Method   Method      // empty: the setting price_book_spool_cost
+    Keep     *string     // the book's cost; nil: none (JSON `keep`, omitted when nil)
 }
 
 type Answer struct {
@@ -128,6 +129,13 @@ the rule for "which spools are one filament" is not written twice.
   cost); the import then leaves that row's cost alone.
 - **Rounding:** 4 places, half-even, once, at the end (the `cost_per_kg` columns are
   `numeric(12,4)`).
+- **`Keep`:** when the rounded cost is less than `KeepTolerance` (0.01 per kg, an exact
+  `big.Rat` compare) from `Keep`, `CostPerKg` is `Keep` unchanged. The import sends each
+  matched book row's cost as `Keep`, so a print that moves `grams_left` under `average`
+  does not reprice a colour and drop its storefront prices (which key on the slot's
+  `cost_per_kg`).
+- **`Currency`:** the setting `orders_currency` when its row holds a non-empty string, as
+  `store.ShopCurrency` reads it; else the shop default; else `USD`.
 
 ### 2. `inventory.Cost` (the activity)
 
@@ -168,8 +176,12 @@ A new migration:
   `event_subscribers` name `price_book`. `main.go` starts it on every replica beside
   `history.Run`.
 - It reads `spool.changed`, `spool_type.changed` and `settings.changed` events after
-  its cursor. `settings.changed` names only a section, not the settings, so every one
-  counts; settings change rarely.
+  its cursor. `settings.changed` names only a section, not the settings, so it counts
+  when its section is `connection` (the section `SettingsStore.save` publishes, which
+  holds every price setting) or it names none. The print dialog's sections only move the
+  cursor.
+- After a failed import or another error it waits the poll interval, doubling with each
+  failure in a row up to 5 min; a success starts the count again.
 - When a batch holds any of them, and `price_book_auto_update` is on, it runs the
   import through `LibraryRun` (`libraryrun.Starter.Run`, which waits for the result) as
   the Python activity `price_book_import`, with the workflow id
@@ -195,7 +207,8 @@ A new migration:
   as `system:price-book` (the actor). `POST /orders/price-book/import-spools` and the
   agent's `price_book_import_spools` run the same code.
 - **A price set by hand stays.** A new column `filaments.cost_source` (`import` or
-  `manual`, default `import`; a migration sets every row to `import`). A person's edit
+  `manual`, default `import`; the migration sets a row no import linked, with no
+  `spool_colour` and no `spool_ids`, to `manual`, and every other row to `import`). A person's edit
   of `cost_per_kg` (`orders/store.py` `update_filament`, `insert_filament` from the book
   UI and `price_book_set`) sets `manual`. The import never changes the cost of a
   `manual` row; its report lists those rows as `kept_manual`. A book edit can send

@@ -37,10 +37,11 @@ item, markup, optional rounding, × quantity. The machine rate formula is in
 print, wait and notify the customer (`backend/scadbuddy/orders/builtin_flow.py:46`).
 
 The cost per kg comes from the price book. ScadBuddy updates the price book when a
-spool, a spool type or a setting changes. Each spool gives its own cost when it is above
-0, else its type's default price, else the global default. `price_book_spool_cost`
-selects `average` or `newest`, and a cost set by hand stays until you hand it back. The
-details are in
+spool, a spool type or a price setting changes. Each spool gives its own cost when it is
+above 0, else its type's default price, else the global default. `price_book_spool_cost`
+selects `average` or `newest`. A new cost less than 0.01 per kg from the book's keeps the
+book's, so a print does not move a colour's storefront prices. A cost set by hand stays
+until you click **Use spools' cost** on its row. The details are in
 [spools-and-filament.md](spools-and-filament.md#the-price-book-follows-the-spools).
 
 Attempt media: with Bambuddy linked, an attempt that names an archive gets the archive's

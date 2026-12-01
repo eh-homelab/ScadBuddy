@@ -30,8 +30,11 @@ The repo skill `.claude/skills/filament-intake` covers adding purchased spools.
 
 The price book holds one cost per kg for each filament (Filament → Types). Quotes and job
 costs use it ([orders-and-quotes.md](orders-and-quotes.md)). You do not need to update it.
-When a spool, a spool type or a setting changes, ScadBuddy imports the price book again
-from the spools (#9301).
+When a spool, a spool type or a price setting changes, ScadBuddy imports the price book
+again from the spools (#9301). A price setting is `price_book_spool_cost`,
+`price_book_auto_update`, `filament_default_cost_per_kg` or `orders_currency`: a write of
+the settings (`settings.changed` section `connection`) starts the import, and a save of the
+print dialog's remembered choices starts none.
 
 - **Each spool's cost:** its own cost per kg when it is above 0. Else its type's default
   price. Else the setting `filament_default_cost_per_kg`. So a free spool (cost 0) does not
@@ -41,11 +44,20 @@ from the spools (#9301).
   - `average` (the default): the average of the spool costs, weighted by the grams left on
     each spool. When no spool has grams left, the plain average.
   - `newest`: the cost of the highest-numbered spool that has a cost.
-- **A cost you set by hand stays.** The import does not change it. To give the row back to
-  the import, send `cost_source: "import"` in `PATCH /api/v1/orders/price-book/filaments/{id}`,
-  or call the assistant's `price_book_set` tool with `filament` holding the row's `filament_id` and
-  `cost_source: "import"`. Filament → Types does not show or change `cost_source`. The
-  import report's `kept_manual` lists the rows it held.
+- **A small change keeps the cost.** When the new cost is less than 0.01 per kg from the
+  price book's cost, the price book keeps its cost (`costing.KeepTolerance` in
+  `tools/go/core/internal/costing`). So a print, which changes the grams left, does not
+  change a colour's storefront prices.
+- **A cost you set by hand stays.** The import does not change it. The price book's
+  Filaments table shows "set by hand" under such a cost. To give the row back to the
+  import, click **Use spools' cost** on its row. The next import sets its cost from the
+  spools. You can also send `cost_source: "import"` in
+  `PATCH /api/v1/orders/price-book/filaments/{id}`, or call the assistant's `price_book_set`
+  tool with `filament` holding the row's `filament_id` and `cost_source: "import"`. The
+  import report says "cost kept ..., as set by hand" for each row it held (`kept_manual`).
+- **Rows from before the import was automatic.** The migration that added `cost_source`
+  marks a row `manual` when no import ever linked it to spools (no `spool_colour` and no
+  `spool_ids`). It marks every other row `import`.
 - **To stop the updates,** turn off the setting `price_book_auto_update`. Turn it on again
   and ScadBuddy imports once.
 
