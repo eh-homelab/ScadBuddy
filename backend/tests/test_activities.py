@@ -34,6 +34,7 @@ from scadbuddy.core.pg_listener import PgListener
 from scadbuddy.library.assets import AssetStore, AssetUnavailableError, file_assets
 from scadbuddy.library.libraries import CheckoutGate, LibraryNotInstalledError
 from scadbuddy.render import jobs
+from scadbuddy.render import previews as previews_module
 from scadbuddy.render.bambu3mf import TooManyTrianglesError
 from scadbuddy.render.diagnostics import Diagnostic
 from scadbuddy.render.glb import BoundingBox
@@ -1152,6 +1153,61 @@ async def test_a_worker_brings_in_the_upload_a_templates_default_names(
     assert await activities_module._ensure_assets(deps, {}, source) == set()
     assert await activities_module._ensure_assets(deps, {"o": chosen}, source) == set()
     assert asked == [{default}, {default, chosen}]
+
+
+def _schema_with_default(monkeypatch: pytest.MonkeyPatch, asset_id: str) -> None:
+    """The preview reads a schema whose `file` parameter's default is ``asset_id``: the
+    fake openscad's own schema has no file parameter."""
+    schema = CustomizerSchema(
+        parameters=[Parameter(name="overlay", type="file", initial=asset_id, accept=["svg"])]
+    )
+
+    async def cached(*_: object, **__: object) -> CustomizerSchema:
+        return schema
+
+    monkeypatch.setattr(previews_module, "cached_schema", cached)
+
+
+async def test_a_preview_brings_in_and_renders_the_upload_its_default_names(
+    tmp_path: Path, pg_conninfo: str, pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = AssetStore(tmp_path / "api" / "assets", pg_pool)
+    meta = api.put(b'<svg xmlns="http://www.w3.org/2000/svg"/>', "logo.svg")
+    paths = demo_paths(tmp_path, f'overlay = "{meta.id}"; // file:svg\ncube();\n')
+    _schema_with_default(monkeypatch, meta.id)
+    with store_pool(pg_conninfo) as pool:
+        remote = RemoteAssets(local_content(tmp_path / "remote", pool))
+        await remote.mirror(api, meta, slug="demo", title="Demo")
+        deps = dataclasses.replace(
+            worker_deps(tmp_path, paths),
+            assets=AssetStore(paths.assets, pg_pool),
+            remote_assets=remote,
+        )
+        png = await ActivityEnvironment().run(
+            RenderActivities(deps).render_preview_png, piece_request().slug
+        )
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert deps.assets.blob_path(meta).read_bytes() == api.blob_path(meta).read_bytes()
+
+
+async def test_a_preview_whose_default_names_an_upload_the_store_lacks_is_unavailable(
+    tmp_path: Path, pg_conninfo: str, pg_pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = "f" * 64
+    paths = demo_paths(tmp_path, f'overlay = "{missing}"; // file:svg\ncube();\n')
+    _schema_with_default(monkeypatch, missing)
+    with store_pool(pg_conninfo) as pool:
+        deps = dataclasses.replace(
+            worker_deps(tmp_path, paths),
+            assets=AssetStore(paths.assets, pg_pool),
+            remote_assets=RemoteAssets(local_content(tmp_path / "remote", pool)),
+        )
+        with pytest.raises(ApplicationError) as raised:
+            await ActivityEnvironment().run(
+                RenderActivities(deps).render_preview_png, piece_request().slug
+            )
+    assert raised.value.type == "AssetUnavailable" and raised.value.non_retryable
+    assert missing in str(raised.value) and "not in the blob store" in str(raised.value)
 
 
 class _BlipError(Exception):

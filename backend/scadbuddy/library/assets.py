@@ -1238,8 +1238,9 @@ async def referenced_asset_ids(
       not), and every order item's (#4249, orders spec §3.3) -- their ``params`` and
       the template UI's own state beside them alike (#725), which names an upload by
       the same id a ``file`` parameter holds;
-    - every template's shipped ``presets.json`` and ``model.json``, and its current
-      `.scad` sources (a `file` parameter's default), mine and built-in;
+    - every template's shipped ``presets.json`` and ``model.json``, and its `.scad`
+      sources (a `file` parameter's default), current and in every exported revision,
+      mine and built-in;
 
     A source that exists but cannot be read raises OSError, a lost model blob
     (`OutputBytesLostError`, #7257) and a blob store that does not answer now (an S3
@@ -1315,13 +1316,20 @@ def _referenced_in_rows(
 
 
 def _template_ids(paths: DataPaths, read: dict[str, int]) -> set[str]:
-    """The ids every template's shipped presets, ``model.json`` and current `.scad`
-    sources name: a `file` parameter's default can be an asset's id. Blocking."""
+    """The ids every template's shipped presets, ``model.json`` and `.scad` sources
+    name: a `file` parameter's default can be an asset's id. The sources are the
+    current ones and those of every exported revision (`DataPaths.model_revisions`),
+    since a preview or re-render at an old revision's defaults reads that revision's
+    source. Blocking."""
     found: set[str] = set()
     template_files: list[Path] = []
     for pattern in (f"*/{LEGACY_PRESETS_NAME}", "*/model.json"):
         template_files.extend((*paths.models.glob(pattern), *paths.builtins.glob(pattern)))
-    template_dirs = [*paths.models.glob("*/"), *paths.builtins.glob("*/")]
+    template_dirs = [
+        *paths.models.glob("*/"),
+        *paths.builtins.glob("*/"),
+        *paths.model_revisions.glob("*/*/"),
+    ]
     for template_dir in template_dirs:
         # `paths.builtins` holds the built-in templates; it is no template itself.
         if not template_dir.name.startswith(".") and template_dir != paths.builtins:

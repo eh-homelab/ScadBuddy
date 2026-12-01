@@ -354,6 +354,27 @@ def test_a_templates_current_source_keeps_the_upload_its_default_names(
     assert read["files"] == 3
 
 
+def test_the_sweep_keeps_the_upload_only_an_exported_revisions_default_names(
+    outputs: OutputStore, paths: DataPaths, store: AssetStore, pg_pool: PgPool
+) -> None:
+    """A preview or re-render at an old revision's defaults reads that revision's
+    source, so the upload its default names is kept after the current source names
+    another."""
+    old = store.put(svg(1), "old.svg")
+    new = store.put(svg(2), "new.svg")
+    swept = store.put(svg(3), "gone.svg")
+    for meta in (old, new, swept):
+        age(pg_pool, meta, 10 * GRACE)
+    paths.model_dir("demo").mkdir(parents=True)
+    paths.model_source("demo").write_text(f'overlay = "{new.id}"; // file:svg\n')
+    revision = paths.model_revision_dir("demo", "0" * 40)
+    revision.mkdir(parents=True)
+    (revision / "model.scad").write_text(f'overlay = "{old.id}"; // file:svg\n')
+
+    assert store.sweep(_referenced(outputs), grace=GRACE) == [swept.id]
+    assert exists(store, old) and exists(store, new)
+
+
 def test_an_unreadable_reference_source_fails_the_collection(
     paths: DataPaths, outputs: OutputStore
 ) -> None:
