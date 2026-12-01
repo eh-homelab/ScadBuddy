@@ -738,7 +738,8 @@ async def test_renewal_cadence_holds_while_a_put_is_slow(
         assert not slow.is_set()
     finally:
         slow.set()
-        await upload
+        # The upload's own end never hides the failure the test raised above.
+        await asyncio.gather(upload, return_exceptions=True)
         await rig.recorder.shutdown()
         await rig.recorder.aclose()
 
