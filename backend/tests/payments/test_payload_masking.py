@@ -87,3 +87,15 @@ def test_a_body_that_is_not_json_has_its_secret_pairs_masked() -> None:
     assert masked_text("plain text, no pairs") == "plain text, no pairs"
     cut = '{"id": "a", "client_secret": "ab cd ef'
     assert masked_text(cut) == f'{{"id": "a", "client_secret": "{MASK}"'
+
+
+def test_unquoted_and_xml_secret_pairs_are_masked() -> None:
+    """#9285: a text body's unquoted ``name: value`` and XML ``<name>value</name>`` pairs
+    are masked by name too; the other pairs and the tags stay."""
+    yaml = "id: a\nclient_secret: cs_1\naccess_token:   t1\nnote: ok"
+    assert masked_text(yaml) == f"id: a\nclient_secret: {MASK}\naccess_token:   {MASK}\nnote: ok"
+    xml = '<r><id>a</id><api_key type="x">k1</api_key><Password>p1</Password></r>'
+    assert (
+        masked_text(xml)
+        == f'<r><id>a</id><api_key type="x">{MASK}</api_key><Password>{MASK}</Password></r>'
+    )

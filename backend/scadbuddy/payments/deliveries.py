@@ -166,11 +166,17 @@ def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
 _QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
 #: A form or query pair: ``name=value``.
 _FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]*)')
+#: An unquoted ``name: value``, as YAML or a header-like line holds it. A quoted value is
+#: `_QUOTED_PAIR`'s.
+_COLON_PAIR = re.compile(r"(^|[\s,{;])([A-Za-z0-9_.-]+)(\s*:\s*)([^\s\",;}\]][^\s,;}\]]*)", re.M)
+#: An XML element and its text: ``<name>value</name>``.
+_XML_PAIR = re.compile(r"<([A-Za-z_][\w.:-]*)(\s[^<>]*)?>([^<]*)</\1\s*>")
 
 
 def masked_text(text: str) -> str:
     """A body that is not JSON, with the value of every secret-named pair masked: a quoted
-    ``"name": value`` (JSON that does not parse) and a form ``name=value``."""
+    ``"name": value`` (JSON that does not parse), an unquoted ``name: value``, a form
+    ``name=value`` and an XML ``<name>value</name>``. Another shape is shown as it came."""
 
     def quoted(match: re.Match[str]) -> str:
         if not SECRET_NAME.search(match[1]):
@@ -182,7 +188,20 @@ def masked_text(text: str) -> str:
             return match[0]
         return f"{match[1]}{match[2]}={MASK}"
 
-    return _FORM_PAIR.sub(form, _QUOTED_PAIR.sub(quoted, text))
+    def colon(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
+            return match[0]
+        return f"{match[1]}{match[2]}{match[3]}{MASK}"
+
+    def xml(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[1]):
+            return match[0]
+        return f"<{match[1]}{match[2] or ''}>{MASK}</{match[1]}>"
+
+    text = _QUOTED_PAIR.sub(quoted, text)
+    text = _XML_PAIR.sub(xml, text)
+    text = _COLON_PAIR.sub(colon, text)
+    return _FORM_PAIR.sub(form, text)
 
 
 class DeliveryAnswer(BaseModel):
