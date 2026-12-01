@@ -148,15 +148,22 @@ class InventoryCore:
 
     async def read(self, path: str, *, params: Mapping[str, Any] | None = None) -> Any:
         """Go's JSON for ``GET {path}`` (a route under the inventory's CRUD prefix), with
-        the query ``params`` that are not None (a bool as ``true``/``false``)."""
+        the query ``params`` that are not None (a bool as ``true``/``false``, a list as the
+        parameter repeated once for each value)."""
         if self._client is None:
             raise unavailable("ScadBuddy's inventory service is not set up here.")
         query = {
-            k: (str(v).lower() if isinstance(v, bool) else str(v))
+            k: (
+                [str(one) for one in v]
+                if isinstance(v, list)
+                else str(v).lower()
+                if isinstance(v, bool)
+                else str(v)
+            )
             for k, v in (params or {}).items()
             if v is not None
         }
-        target = f"{PREFIX}/inventory{path}" + (f"?{urlencode(query)}" if query else "")
+        target = f"{PREFIX}/inventory{path}" + (f"?{urlencode(query, doseq=True)}" if query else "")
         try:
             response = await self._client.request("GET", target)
         except CrudRefusedError as refused:

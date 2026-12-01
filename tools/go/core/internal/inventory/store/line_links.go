@@ -490,6 +490,41 @@ func LineInvoice(ctx context.Context, q Querier, lineID string) (wire.InvoiceDet
 	return InvoiceGet(ctx, q, invoiceID)
 }
 
+// LineInvoices is GET /invoice-lines/invoices: each line's invoice, with its lines, in the
+// order of lineIDs, or a null invoice for a line that no invoice holds. It reads each
+// invoice once, for all of its lines. lineIDs are lower-case hyphenated UUIDs.
+func LineInvoices(ctx context.Context, q Querier, lineIDs []string) (wire.LineInvoices, error) {
+	type held struct{ line, invoice string }
+	found, err := collect(ctx, q, func(r pgx.Row) (held, error) {
+		var h held
+		return h, r.Scan(&h.line, &h.invoice)
+	}, `SELECT id::text, invoice_id::text FROM invoice_lines WHERE id = ANY($1::uuid[])`, lineIDs)
+	if err != nil {
+		return wire.LineInvoices{}, err
+	}
+	invoiceOf := make(map[string]string, len(found))
+	for _, h := range found {
+		invoiceOf[h.line] = h.invoice
+	}
+	invoices := map[string]*wire.InvoiceDetail{}
+	out := wire.LineInvoices{Lines: make([]wire.LineInvoice, 0, len(lineIDs))}
+	for _, line := range lineIDs {
+		answer := wire.LineInvoice{LineID: line}
+		if invoiceID, ok := invoiceOf[line]; ok {
+			if invoices[invoiceID] == nil {
+				invoice, err := InvoiceGet(ctx, q, invoiceID)
+				if err != nil {
+					return wire.LineInvoices{}, err
+				}
+				invoices[invoiceID] = &invoice
+			}
+			answer.Invoice = invoices[invoiceID]
+		}
+		out.Lines = append(out.Lines, answer)
+	}
+	return out, nil
+}
+
 // EntityInvoiceLines is GET /entities/{ref}/invoice-lines: the lines linked to the entity
 // kind:ref (the "bought on" read of any entity page), newest invoice first; none for an
 // entity no line names. bad_entity_ref for a ref that is not kind:ref.

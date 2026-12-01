@@ -1,9 +1,11 @@
 import { screen, waitFor, within } from '@testing-library/react'
+import { http, HttpResponse } from 'msw'
 import { Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { printRunPoll } from '../../api/client'
 import { resetMockState } from '../../mocks/handlers'
 import { INVENTORY, inventoryMock, settleSlowWrites, slowNextWrite } from '../../mocks/features/inventory'
+import { server } from '../../mocks/server'
 import { choose } from '../../test/select'
 import { renderPage } from '../../test/utils'
 import { ItemPage } from './ItemPage'
@@ -118,5 +120,45 @@ describe('ItemStock: a write that runs on (#6949 K1)', () => {
 
     settleSlowWrites()
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+  })
+})
+
+describe('ItemStock: "Bought on" (#9222)', () => {
+  beforeEach(() => resetMockState())
+
+  it('reads the invoices of lots from several invoices in one batch read', async () => {
+    const lots = inventoryMock.lots.filter((lot) => lot.item_id === INVENTORY.HOOK)
+    expect(lots.length).toBeGreaterThanOrEqual(2)
+    lots[0]!.invoice_line_id = 'line-a'
+    lots[1]!.invoice_line_id = 'line-b'
+    const invoice = (id: string, number: string, lineId: string) => ({ id, number, invoice_date: '2026-11-20', currency: 'USD', minor_exponent: 2, lines: [{ id: lineId, position: 1, unit_cost: '0.0599' }] })
+    const asked: string[][] = []
+    let single = 0
+    server.use(
+      http.get('*/api/v1/inventory/invoice-lines/invoices', ({ request }) => {
+        const ids = new URL(request.url).searchParams.getAll('ids')
+        asked.push(ids)
+        const by: Record<string, ReturnType<typeof invoice>> = { 'line-a': invoice('inv-a', 'A-1', 'line-a'), 'line-b': invoice('inv-b', 'B-2', 'line-b') }
+        return HttpResponse.json({ lines: ids.map((id) => ({ line_id: id, invoice: by[id] ?? null })) })
+      }),
+      http.get('*/api/v1/inventory/invoice-lines/:id/invoice', () => {
+        single += 1
+        return HttpResponse.json({}, { status: 500 })
+      }),
+    )
+    render(INVENTORY.HOOK)
+
+    expect(await screen.findByRole('link', { name: 'A-1, line 1' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'B-2, line 1' })).toBeInTheDocument()
+    expect(asked).toHaveLength(1)
+    expect([...asked[0]!].sort()).toEqual(['line-a', 'line-b'])
+    expect(single).toBe(0)
+  })
+
+  it('says "an invoice line" for a line that no invoice holds', async () => {
+    const [lot] = inventoryMock.lots.filter((one) => one.item_id === INVENTORY.HOOK)
+    lot!.invoice_line_id = 'line-gone'
+    render(INVENTORY.HOOK)
+    expect(await screen.findByText('an invoice line')).toBeInTheDocument()
   })
 })

@@ -235,7 +235,8 @@ rows (ruling 3): a printer, or a unit that is a printer, gets a maintenance even
 an order item gets a material cost entry, a closed order's too, with an `order_events` row. A
 link change replaces the row it wrote in the same transaction. A stock or asset line's links
 are references only. `GET /inventory/entities/{ref}/invoice-lines` is an entity's "Bought on"
-list. A purchase recorded with an invoice line points at that line's cost entry and writes no
+list. The "Bought on" column of an item's lots, and a unit's page, read the invoice of each
+line in one request, `GET /inventory/invoice-lines/invoices?ids=…` (#9222). A purchase recorded with an invoice line points at that line's cost entry and writes no
 second one.
 
 ### The shopping list
