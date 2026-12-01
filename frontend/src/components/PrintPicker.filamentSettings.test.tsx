@@ -184,6 +184,20 @@ describe("PrintPicker · an order item's print in Simple (#9230)", () => {
     expect(start).not.toHaveBeenCalled()
   })
 
+  // #9305 — Advanced cannot print it either, so Print stays held there.
+  it("keeps Print held on Bambuddy's slicer after Advanced is switched on", async () => {
+    onSlicer('bambuddy')
+    const start = renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
+    await screen.findByTestId('filament-slot-1')
+    await waitFor(() => expect(screen.getByTestId('run-item-print')).toBeDisabled())
+    fireEvent.click(await screen.findByRole('switch', { name: 'Advanced' }))
+    await waitFor(() => expect(screen.getByRole('switch', { name: 'Advanced' })).toBeChecked())
+    expect(screen.getByTestId('simple-filament-settings')).toHaveTextContent('Quote the item again without them')
+    expect(screen.getByTestId('run-item-print')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('run-item-print'))
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it('does not hold Print for the same item on the native slicer', async () => {
     onSlicer('native')
     renderItemPrint({ ...quoted, filament_settings: { '1': { nozzle_temperature: '220' } } })
