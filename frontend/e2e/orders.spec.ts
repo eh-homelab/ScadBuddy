@@ -142,11 +142,16 @@ test.describe('orders', () => {
     const item = page.getByRole('dialog', { name: 'Name Keychain' })
     await item.getByTestId('quote-from-slice').click()
     const dialog = page.getByRole('dialog', { name: 'Quote from a slice' })
-    const slots = dialog.getByRole('combobox', { name: /^Filament for slot/ })
+    const slots = dialog.getByRole('group', { name: /^Price for slot/ })
     await expect(slots.first()).toBeVisible()
     const count = await slots.count()
+    // Each slot is priced with its spool's price-book filament unless unticked; unticked, a
+    // modal picks the filament.
     for (let index = 0; index < count; index++) {
-      await choose(page, slots.nth(index), index % 2 === 0 ? /^Bambu PLA/ : /^Bambu PETG/)
+      await slots.nth(index).getByRole('checkbox', { name: 'Price with this spool' }).click()
+      const picker = page.getByRole('dialog', { name: /^Price slot \d+ with$/ })
+      await picker.getByRole('option', { name: index % 2 === 0 ? /^Bambu PLA/ : /^Bambu PETG/ }).click()
+      await expect(picker).toBeHidden()
     }
     await expect(dialog.getByRole('button', { name: 'Print' })).toHaveCount(0)
     await dialog.getByTestId('run-quote').click()
@@ -166,7 +171,7 @@ test.describe('orders', () => {
     await page.getByRole('table', { name: 'Line items' }).getByRole('button', { name: 'Name Keychain' }).click()
     await page.getByRole('dialog', { name: 'Name Keychain' }).getByTestId('quote-from-slice').click()
     const dialog = page.getByRole('dialog', { name: 'Quote from a slice' })
-    await expect(dialog.getByRole('combobox', { name: /^Filament for slot/ }).first()).toBeVisible()
+    await expect(dialog.getByRole('group', { name: /^Price for slot/ }).first()).toBeVisible()
     const body = dialog.getByTestId('print-body')
     await expect.poll(() => body.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
     const box = (await body.boundingBox())!

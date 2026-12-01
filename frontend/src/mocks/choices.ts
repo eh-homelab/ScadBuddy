@@ -5,7 +5,7 @@ import { filamentOptions, settings, targets } from './fixtures'
  * spec 2026-09-27 — `GET /print/outputs/{id}/choices`, shaped like the backend's own
  * answer in `backend/tests/api/test_print_choices.py`: the H2C with a 0.2 and a High
  * Flow 0.4 installed, Bambu's three tiers per nozzle size, the processes each size
- * takes, and the filament presets Advanced mode's per-slot override picks from.
+ * takes, and the filament presets each slot's preset choice picks from.
  */
 export const choicesView: ChoicesView = {
   printer_id: 1,
