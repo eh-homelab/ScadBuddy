@@ -342,6 +342,7 @@ export function FilamentsEditor({
     {
       key: 'cost',
       header: 'Cost per kg',
+      className: 'sb-num',
       cell: (f) => (
         <span className="inline-flex flex-col">
           <span className="sb-num">{f.cost_per_kg}</span>

@@ -46,8 +46,10 @@ print dialog's remembered choices starts none.
   - `newest`: the cost of the highest-numbered spool that has a cost.
 - **A small change keeps the cost.** When the new cost is less than 0.01 per kg from the
   price book's cost, the price book keeps its cost (`costing.KeepTolerance` in
-  `tools/go/core/internal/costing`). So a print, which changes the grams left, does not
-  change a colour's storefront prices.
+  `tools/go/core/internal/costing`). So a change of less than a cent per kg (rounding, or a
+  print from spools of one price) does not reprice a colour. A colour whose spools have different
+  prices still moves under `average`; phase 2 of the costing plan takes cost out of the storefront
+  slice key (`docs/superpowers/plans/2026-12-01-costing.md`).
 - **A cost you set by hand stays.** The import does not change it. The price book's
   Filaments table shows "set by hand" under such a cost. To give the row back to the
   import, click **Use spools' cost** on its row. The next import sets its cost from the

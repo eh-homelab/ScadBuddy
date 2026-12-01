@@ -12,7 +12,7 @@
 // out. A group's cost is the average weighted by grams_left (the plain mean when every
 // weight is 0), or the cost of its highest-numbered priced spool, rounded once to 4 places,
 // half to even. A Query's Keep is the book's cost: a computed cost less than KeepTolerance
-// from it answers Keep unchanged, so a print's few grams never reprice a colour. The
+// from it answers Keep unchanged, so a change of less than a cent per kg (rounding, or a print from spools of one price) does not reprice a colour. The
 // currency is the setting orders_currency; with no row holding a string, Defaults.Shop,
 // else USD.
 package costing

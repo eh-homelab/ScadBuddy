@@ -9,9 +9,10 @@ one a person recoloured): a new record when the book has none, else its ``cost_p
 set to Go's answer for the group's spools (#9301, `InventoryCore.costs`, by the method of
 the setting ``price_book_spool_cost``). Each matched record's cost goes to Go as its
 group's ``keep`` (:func:`book_costs`), and Go answers it unchanged when its own answer is
-less than a cent per kg from it (`costing.KeepTolerance`), so a print's few grams never
-reprice a colour. A record whose cost a person set (``cost_source``
-``manual``) keeps it, and so does one Go gives no cost for. Every colour compare holds
+less than a cent per kg from it (`costing.KeepTolerance`), so a change of less than a cent per
+kg (rounding, or a print from spools of one price) does not reprice a colour. A record whose
+cost a person set (``cost_source`` ``manual``) keeps it, and so does one Go gives no cost
+for. Every colour compare holds
 the alpha byte, so an opaque and a translucent spool of one hue are two records, and a
 translucent record never takes an opaque group (#6316). A record takes the spools'
 colour, alpha, stops and effect unless a person set them (``colour_source``

@@ -40,7 +40,7 @@ The cost per kg comes from the price book. ScadBuddy updates the price book when
 spool, a spool type or a price setting changes. Each spool gives its own cost when it is
 above 0, else its type's default price, else the global default. `price_book_spool_cost`
 selects `average` or `newest`. A new cost less than 0.01 per kg from the book's keeps the
-book's, so a print does not move a colour's storefront prices. A cost set by hand stays
+book's, so a change of less than a cent per kg (rounding, or a print from spools of one price) does not reprice a colour. A colour whose spools have different prices still moves under `average`; phase 2 of the costing plan takes cost out of the storefront slice key (`docs/superpowers/plans/2026-12-01-costing.md`). A cost set by hand stays
 until you click **Use spools' cost** on its row. The details are in
 [spools-and-filament.md](spools-and-filament.md#the-price-book-follows-the-spools).
 

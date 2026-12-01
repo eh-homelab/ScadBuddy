@@ -131,9 +131,10 @@ the rule for "which spools are one filament" is not written twice.
   `numeric(12,4)`).
 - **`Keep`:** when the rounded cost is less than `KeepTolerance` (0.01 per kg, an exact
   `big.Rat` compare) from `Keep`, `CostPerKg` is `Keep` unchanged. The import sends each
-  matched book row's cost as `Keep`, so a print that moves `grams_left` under `average`
-  does not reprice a colour and drop its storefront prices (which key on the slot's
-  `cost_per_kg`).
+  matched book row's cost as `Keep`, so a change of less than a cent per kg (rounding, or a
+  print from spools of one price) does not reprice a colour and drop its storefront prices (which
+  key on the slot's `cost_per_kg`). A colour whose spools have different prices still moves under
+  `average`; phase 2 takes cost out of the storefront slice key (plan phase 2 item 1).
 - **`Currency`:** the setting `orders_currency` when its row holds a non-empty string, as
   `store.ShopCurrency` reads it; else the shop default; else `USD`.
 
