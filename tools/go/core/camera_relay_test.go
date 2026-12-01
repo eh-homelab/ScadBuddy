@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 )
@@ -8,6 +9,13 @@ import (
 // The camera relay's lease (#8717), area relay-lease, through newRouter.
 
 const relayLeasePath = "/api/v1/internal/crud/camera-relay/lease"
+
+func relayXmax(t *testing.T, a *api, into *string) {
+	t.Helper()
+	if err := a.pool.QueryRow(context.Background(), `SELECT xmax::text FROM camera_relay_leases`).Scan(into); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func leaseBody(holder, address, action string) string {
 	return `{"holder":"` + holder + `","address":"` + address + `","action":"` + action + `"}`
@@ -33,6 +41,51 @@ func TestTheFirstRelayTakesTheLeaseAndTheOthersSeeIt(t *testing.T) {
 	// The holder's acquire renews it.
 	again := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.42.5.102", "acquire"), relay)
 	expect(t, again.body["held"], true)
+}
+
+// #9087: a standby's acquire answers from a read. The row keeps its xmax, which a row lock
+// (an ON CONFLICT update whose WHERE is false) would set.
+func TestAStandbysAcquireWritesNothing(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay).body["held"], true)
+	var before, after string
+	relayXmax(t, a, &before)
+	got := a.do("POST", relayLeasePath, leaseBody("relay-b", "10.0.0.2", "acquire"), relay)
+	expect(t, got.body["held"], false)
+	expect(t, got.body["holder"], "relay-a")
+	relayXmax(t, a, &after)
+	expect(t, after, before)
+}
+
+// The read that lets a standby write nothing never skips the holder's own renew (#9095).
+func TestTheHoldersRenewWrites(t *testing.T) {
+	a := newAPI(t, "relay-lease")
+	relay := asCaller(a.credential("camera-relay", "crud.camera-relay"))
+	expect(t, a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay).body["held"], true)
+	// A lease near its end: a renew that writes moves it well past this.
+	a.sql(`UPDATE camera_relay_leases SET expires_at = now() + interval '1 second'`)
+	got := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.1", "acquire"), relay)
+	expect(t, got.body["held"], true)
+	expect(t, got.body["holder"], "relay-a")
+	var left float64
+	if err := a.pool.QueryRow(context.Background(),
+		`SELECT extract(epoch FROM expires_at - now())::float8 FROM camera_relay_leases`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left < 10 {
+		t.Errorf("the renewed lease ends in %.1f s, not a full lease", left)
+	}
+	// A holder that comes back with a new pod IP keeps the lease and moves its address (#9152).
+	moved := a.do("POST", relayLeasePath, leaseBody("relay-a", "10.0.0.2", "acquire"), relay)
+	expect(t, moved.body["held"], true)
+	expect(t, moved.body["holder"], "relay-a")
+	expect(t, moved.body["address"], "10.0.0.2")
+	var stored string
+	if err := a.pool.QueryRow(context.Background(), `SELECT host(address) FROM camera_relay_leases`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, stored, "10.0.0.2")
 }
 
 func TestAnExpiredLeaseGoesToTheNextRelay(t *testing.T) {

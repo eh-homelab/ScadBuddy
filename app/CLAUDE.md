@@ -23,8 +23,7 @@ build on `ubuntu-latest` with JDK 17. It pins the .NET SDK (`10.0.301`, in `app/
 SDK, which `dotnet` would otherwise pick, and whose manifests conflict with this workload set) and the workload set
 (`dotnet workload install maui-android --version 10.0.303.1`), the pair measured working here on
 2026-11-27 (`dotnet --version`, `dotnet workload --version`); move them together. The tests (`app/ScadBuddy.Tests`, xunit on `net10.0`, no
-Android) compile the app's pure files by link, today `DeepLink.Links.cs`, `DeviceProtocol.cs` and
-`TaskForm.cs` (with the task fixtures in `ScadBuddy.Tests/fixtures/tasks/`):
+Android) compile the app's pure files by link (the `Compile` items in `ScadBuddy.Tests.csproj`), with the task fixtures in `ScadBuddy.Tests/fixtures/tasks/`:
 
 ```bash
 cd app/ScadBuddy.Tests && dotnet test
@@ -126,6 +125,12 @@ That stays until a release key signs every build (the #8376 follow-up).
     `GET /api/v1/devices/task?id=`, and `task-answer`, `task-photo`, `task-scan` and
     `task-image`. A task notifies once per id in a process (`Arrived`). A 404 from the list
     (a core without the routes) is no tasks; a 403 `device_tasks_off` empties the list.
+    Its reloads, `task.changed` reads and an answer's removal run one at a time through
+    `TaskReadGate` (in `TaskForm.cs`, tested), each turn bounded to 60 s with `WaitAsync`; a
+    turn past it changes nothing (`Turn.Commit`). The bound does not trust the request's token:
+    `AndroidMessageHandler`'s read and connect timeouts are 24 h
+    ([source](https://github.com/dotnet/android/blob/main/src/Mono.Android/Xamarin.Android.Net/AndroidMessageHandler.cs)), so a read parked after the
+    network went away would otherwise hold the gate and stop every later reload (#9077).
   - `Platforms/Android/TaskService.cs`: the `dataSync` foreground service that keeps the socket
     with the app behind, from pairing (or the next resume) until the app is swiped away or the
     pairing ends. Android 15 stops it after 6 hours a day (`OnTimeout`); the next resume starts
@@ -170,14 +175,31 @@ That stays until a release key signs every build (the #8376 follow-up).
   [RFID Tag Guide](https://github.com/Bambu-Research-Group/RFID-Tag-Guide)'s HKDF), NDEF
   reads and writes, and the bridge to `Resources/Raw/nfc-polyfill.js` (Web NFC's `NDEFReader`).
   A running device call takes every tap (`StartCall`), and a read tells it its progress
-  (`ITagProgress`).
+  (`ITagProgress`). Within one tap, a MIFARE sector that throws, or whose key is refused, is
+  tried again after a reconnect, within the tap's budget (`MifareRead.cs`, pure and tested:
+  the budget, the step after each try of a sector (`MifareRead.Step`: retry, advance or give
+  up), when a read is complete, the toast and the span's error kind; #9096). A `Reconnect` that
+  throws ends the read like any other error; that path is Android-only. A read with
+  a refused sector or an error stays partial (`Partials`), and the next tap of that UID reads
+  only the missing sectors. The `nfc.read` span has `nfc.mifare.retries`, and its status is
+  Error when the read is not complete.
   A page write reads the tag back on the write's own connection (Android dispatches a tag only
   when it finds it, and a new connection just after the write failed on prod, #8362); with no
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a
   reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
   user memory, `Ndef.getMaxSize()` and `isWritable()`.
 - `Platforms/Android/ScanChromeClient.cs`: the camera and the location, for the set origin only.
-- `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`).
+- `Telemetry.cs`: OTLP/HTTP traces, metrics and logs (`scadbuddy-app`). Every device request
+  (`DeviceLink.NewClient`'s handler, `Traced`) is a client span named by its method and route
+  template (`DeviceProtocol.RouteOf`: no query, a call's id as `{call}`), with its status or
+  error type, and sends `traceparent`, so core's server span joins its trace (#9077).
+  `TaskInbox.Reload` is a `tasks.reload` span (`tasks.trigger`, `tasks.outcome`, the status,
+  `error.type`, `tasks.open`, `tasks.dropped`, `tasks.gate_wait_ms`) and one logcat line under the tag
+  `ScadBuddyTasks` with the same fields and the trace id. A list core did not send (a 200 that is
+  no JSON list) is `parse_failed`, with `TaskForm.ListShape`, the content type and the length.
+  `tasks.dropped` counts the items `TaskForm.ListOf` left out of a list it took.
+  Find them with `adb -P 5039 logcat -d -s ScadBuddyTasks`, and in Tempo with
+  `{ resource.service.name = "scadbuddy-app" && name = "tasks.reload" }`.
 
 ## Rules
 
@@ -202,3 +224,9 @@ That stays until a release key signs every build (the #8376 follow-up).
   `device.call`, with `device.method`, `device.outcome` and the error's code only
   (`DeviceProtocol.CodeOf`). The local logcat line (tag `ScadBuddyNfc`) names the UID and the
   block counts, never block data.
+- A task's id, title, schema, context or answer is in no span and no log line, the reload's
+  included: it records counts, statuses and error types only.
+- A device route the phone calls must also be a public path on the SSO host
+  (eh-homelab/clusters `clusters/prod/pomerium/routes/cluster-apps.yaml`, `scadbuddy-devices` and
+  `scadbuddy-devices-stream`). Without it, a phone paired on that host gets Pomerium's sign-in
+  page, a 200 `text/html`, in place of core's answer (#9077).

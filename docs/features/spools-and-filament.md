@@ -97,7 +97,7 @@ Tray changes and print ends are recorded when a printer report is written
 A type's cost per kg can be worked out on its page (#7152, plan
 [`2026-11-23-catalog-cost-stats.md`](../superpowers/plans/2026-11-23-catalog-cost-stats.md)).
 The cost calculator sends a purchase's price, tax, shipping, spool count and net weight to
-`GET /filament/cost-per-kg` (`backend/scadbuddy/filament/cost_calc.py`). The server does the
+`GET /filament/cost-per-kg`, which forwards to Go's `/inventory/cost-per-unit` with `uom=g` (`tools/go/core/internal/inventory/store/purchasing_metrics.go` `CostPerUnit`). The server does the
 sum on exact decimals, in the shop's currency, and writes nothing. "Use as default cost" puts
 the result in the type's cost field, and Save writes it. The Metrics tab's "By material
 number" section reads `GET /filament/metrics/material-numbers`
@@ -471,7 +471,24 @@ Palette is for a single pick. A caller's `pinned` suggestions keep their own loo
 The picker remembers two things in the `spool_picker` settings row: the style, and the way in
 (`pick` or `scan`). `useSpoolPickerChoice` (`lib/spoolPickerChoice.ts`) reads the row once and
 shares it with every picker on the page. The choice follows the person to other screens and
-devices. A failed read leaves the picker on List and stores nothing until the page loads again. A failed write keeps the choice on this screen. Neither shows a message.
+devices.
+
+The store sends its read, its saves and a forget's delete in one queue, one at a time, in the
+order they were asked for. A change shows at once. A save sends the choice as it is when the
+save's turn comes, so several changes made while a save waits go out in that one save. The read
+has a time limit (`REQUEST_MS`); a read that passes it fails. A write has no time limit, so its
+outcome is always known: a hung save makes a forget wait until that save ends.
+
+- A failed read leaves the picker on List. The saves send nothing until a later read succeeds:
+  the next change, or the next picker to mount, reads again. When that read succeeds, the
+  changes made meanwhile are saved once.
+- A forget in Settings (`forgetSpoolPickerChoice`) runs its delete after the read and saves asked
+  for before it. When the delete succeeds, each field not changed since the forget goes back to
+  its default, and a change made after the forget stays and is saved after the delete. A failed
+  delete changes nothing, and Settings shows the error. A forget made before any read also
+  counts as the read: the pickers that open later start on the defaults, and read nothing.
+- A failed write keeps the choice on this screen. The pickers show no message for a failure.
+  The next save sends the choice again.
 
 - Each picker takes the remembered way once, when it opens or when the first read answers.
   After that it follows only its own changes. A way change in one picker does not change
@@ -745,9 +762,13 @@ base and the same fallback (#8648, `labels.py` `spool_payload`).
 `test-fixtures/filament/spool-payload-vectors.json` holds the cases that both copies must pass. "Write tag" on a spool backs the tag up first, writes the spool's
 records in the tag's own format (else the `filament_tag_format` setting), reads the tag back,
 and binds it only when the read-back equals what was sent. Every write keeps a backup, which
-the page can write back. An agent reads or writes a tag through an NFC job (`nfc_read`,
-`nfc_write`): the page shows the job and its records, and nothing runs until a person arms it
-and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
+the page can write back. An agent reads or writes a tag (`nfc_read`, `nfc_write`) through the
+person's paired phone when its app is in front and lists `nfc.read` or `nfc.write` (#9076): the
+tool makes a device call (core's `/api/v1/devices` routes), records the read as the page records
+its own (`POST /filament/tags/reads`), and answers it in the job's shape with `via: "device"`. A
+write there waits for a person's approval of core's pending action first, and the app backs the
+tag up and reads it back. With no such phone, the tool queues an NFC job: the page shows the job
+and its records, and nothing runs until a person arms it and holds a tag. A job waits `timeout_s` for a person to arm it; arming gives the run 60 seconds
 (`ARM_SECONDS`) for the tap. Once the page has backed the tag up for a write (`write_begun`), the
 job is never cancelled or expired: it ends with the write's result (its read-back, or the
 page's error), or, when none comes within 10 minutes of the backup, `failed` with `result.code`
@@ -877,7 +898,16 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   the box. A spool's label or tag picks that spool: the tabs' search shows its number (`#87`),
   and the quick find and the code box open it. A tag with no text record is looked up with
   `POST /api/v1/filament/tags/reads`; a tag on no spool offers a new spool (`UnknownTag`, as
-  the shared spool picker shows it).
+  the shared spool picker shows it). The station's scan box has the same button.
+  "Attach a photo" comes last, on every device (#9041). Its file input has no `capture`, so a
+  desktop can attach a file. The photo is kept (`POST /api/v1/scan/images`) and decoded on the
+  server (`POST /api/v1/scan/codes`), as the identify panel's photo is. The photo's first code
+  that names a thing goes to the box as a read does. A photo with no code says so. A 404 on
+  the photo route takes "Attach a photo" out ("This server reads no photos."). The button
+  hides only when the device has no camera reader and no Web NFC, core serves no devices
+  routes, and core serves no photo route. Then a line under the box says why. Each 404 is
+  remembered for the page load (`frontend/src/lib/devicesMissing.ts`), so a new box starts
+  without that way, and with the line when nothing is left.
 - Search: the Spools and Types tabs' search also matches property values, beside the hex
   match on a spool's tag UID and tray UUID (#7151)
   (`frontend/src/lib/filamentSearch.ts` `propertyTexts`, loaded by

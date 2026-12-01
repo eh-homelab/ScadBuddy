@@ -225,6 +225,9 @@ class Item(_Decimals):
     #: Some lot with stock on hand, or some unit in stock, has no known cost.
     cost_unknown: bool
     low: bool
+    #: A use, retire or count that leaves the item at or under `low_stock` adds one pending
+    #: shopping list row, unless one is pending (#9006 plan Task 12).
+    shopping_auto_add: bool = False
     #: Its unarchived supplier offers (R-P2-37).
     offer_count: int
     #: The item's own steps (design §4.2 layer 4).
@@ -268,6 +271,8 @@ class ItemInput(BaseModel):
     life_hours: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     life_months: int | None = Field(default=None, gt=0, le=MAX_LIFE_MONTHS)
     saleable: bool | None = None
+    #: The low_stock auto-add of the shopping list (`Item.shopping_auto_add`).
+    shopping_auto_add: bool = False
     source: Text = Field(default="manual", min_length=1, max_length=100)
     #: A blank one is stored as null.
     source_ref: Text | None = Field(default=None, max_length=200)
@@ -290,6 +295,8 @@ class InventoryItemPatch(BaseModel):
     life_hours: Decimal | None = Field(default=None, gt=0, max_digits=12, decimal_places=2)
     life_months: int | None = Field(default=None, gt=0, le=MAX_LIFE_MONTHS)
     saleable: bool | None = None
+    #: The low_stock auto-add of the shopping list; null keeps it.
+    shopping_auto_add: bool | None = None
     note: Text | None = Field(default=None, max_length=4000)
     steps: Steps | None = None
     properties: ItemProperties | None = None
@@ -310,16 +317,28 @@ def _plain(value: Decimal) -> str:
 
 class OfferPricePoint(BaseModel):
     id: UUID
+    offer_id: UUID
     #: The price of one pack, in `currency`.
     price: Decimal
     currency: str
     on_date: date
     source: Literal["invoice", "manual"]
     invoice_line_id: UUID | None
+    #: The invoice of `invoice_line_id`, for a link to its line.
+    invoice_id: UUID | None = None
+    created_at: datetime
+    #: The price of one `pack_uom`: `price / pack_size`.
+    price_per_unit: Decimal
+    #: For a filament offer only: `price / pack_size` per kg of the type's label weight.
+    price_per_kg: Decimal | None = None
 
-    @field_serializer("price")
+    @field_serializer("price", "price_per_unit")
     def _price(self, value: Decimal) -> str:
         return _plain(value)
+
+    @field_serializer("price_per_kg")
+    def _per_kg(self, value: Decimal | None) -> str | None:
+        return None if value is None else _plain(value)
 
 
 class Offer(BaseModel):
@@ -328,13 +347,17 @@ class Offer(BaseModel):
     supplier_name: str
     item_id: UUID
     item_name: str
+    #: The spool type of a filament item (its id is the item's), else null.
+    type_id: UUID | None = None
     sku: str
     url: str | None
     pack_size: Decimal
     pack_uom: str
     note: str | None
     archived_at: datetime | None
-    #: The newest price point by date.
+    created_at: datetime
+    updated_at: datetime
+    #: The newest price point by date, then by when it was written.
     latest_price: OfferPricePoint | None
 
     @field_serializer("pack_size")

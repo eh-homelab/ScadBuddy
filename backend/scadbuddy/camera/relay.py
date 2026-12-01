@@ -111,7 +111,9 @@ _SOURCES = TypeAdapter(list[dict[str, Any]])
 #: The relays' lease route (core's area ``relay-lease``).
 LEASE: Final = f"{BASE}/lease"
 #: How often a relay asks for the lease: a leader renews it, a standby learns the leader.
-LEASE_TICK: Final = 2.0
+#: A leader's renew is a commit, and a standby's call a read (#9087); `LEAD_FOR` leaves a
+#: leader two more calls before it stops.
+LEASE_TICK: Final = 5.0
 #: A leader whose last answered lease call was sent this long ago stops pulling. The API
 #: holds the lease for 20 s by its own clock (``camerarelay.LeaseSeconds``), from when it
 #: took the call, which is after the call was sent. So the leader stops before any other
@@ -120,6 +122,10 @@ LEAD_FOR: Final = 15.0
 #: The longest a lease call may take. A leader's call, and its `Relay.lead` after a held
 #: answer, are also cut at its `LEAD_FOR`.
 LEASE_CALL_SECONDS: Final = 5.0
+#: How soon a leader whose renew failed asks again, instead of `LEASE_TICK`: a renew that
+#: hangs to `LEASE_CALL_SECONDS` leaves too little of `LEAD_FOR` for a call one tick later
+#: (#9142).
+RENEW_RETRY: Final = 1.0
 #: A standby's one path: every printer id (a lower-case uuid, as the API names them), read
 #: from the leader on demand. MediaMTX puts the group into the source as ``$G1`` (measured
 #: 2026-11-28 UTC on v1.21.4: a path added this way through the control API serves the
@@ -643,6 +649,7 @@ class Leadership:
         *,
         lead_for: float = LEAD_FOR,
         call_seconds: float = LEASE_CALL_SECONDS,
+        renew_retry: float = RENEW_RETRY,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._crud = crud
@@ -651,9 +658,12 @@ class Leadership:
         self._address = address
         self._lead_for = lead_for
         self._call_seconds = call_seconds
+        self._renew_retry = renew_retry
         self._clock = clock
         #: When the last call answered ``held`` was sent, on `clock`.
         self._held_at: float | None = None
+        #: Whether the last call failed.
+        self._failed = False
 
     def _body(self, action: Literal["acquire", "release"]) -> dict[str, str]:
         return {"holder": self._holder, "address": self._address, "action": action}
@@ -671,6 +681,7 @@ class Leadership:
                 )
             answer = LeaseAnswer.model_validate(response.json())
         except Exception:
+            self._failed = True
             if self._relay.leading() and (
                 self._held_at is None or self._clock() - self._held_at >= self._lead_for
             ):
@@ -680,6 +691,7 @@ class Leadership:
                 # A put that passed its lead check may have landed after `follow`'s delete.
                 await self._relay.stop_pulls()
             raise
+        self._failed = False
         if answer.held:
             self._held_at = sent
             cut = asyncio.timeout(max(sent + self._lead_for - self._clock(), 0.0))
@@ -701,12 +713,13 @@ class Leadership:
     def next_wait(self, tick: float) -> float:
         """How long `_keep_lease` waits before the next `step`: ``tick``, but a leader no
         later than its lead's deadline, so the deadline is kept on a timer and not only at
-        the next tick."""
+        the next tick, and a leader whose call failed after `RENEW_RETRY`."""
         if not self._relay.leading():
             return tick
         if self._held_at is None:
             return 0.0
-        return min(tick, max(self._held_at + self._lead_for - self._clock(), 0.0))
+        wait = min(tick, self._renew_retry) if self._failed else tick
+        return min(wait, max(self._held_at + self._lead_for - self._clock(), 0.0))
 
     async def release(self) -> None:
         """At shutdown: stop pulling first, then give the lease up, so a standby takes it at

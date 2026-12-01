@@ -153,11 +153,13 @@ export const handlers = [
       if (found.status === 'recorded') return HttpResponse.json(asPurchase(found))
       if (found.status === 'not_needed') throw new Refused('purchase_not_pending', `purchase link ${found.id} is not needed`)
       const order = purchaseOpen(found.order_id)
+      // With an invoice line and no amount, the API takes the line's cost entry; the mock keeps no entries.
+      const amount = body.amount_minor ?? null
       found.status = 'recorded'
-      found.amount_minor = body.amount_minor
+      found.amount_minor = amount
       found.cost_kind = body.cost_kind ?? 'material'
-      setPurchaseCharge(found, body.amount_minor)
-      event(order, 'purchase.recorded', { source_id: found.id, amount_minor: body.amount_minor, at: now() })
+      setPurchaseCharge(found, amount)
+      event(order, 'purchase.recorded', { source_id: found.id, amount_minor: amount, at: now() })
       return HttpResponse.json(asPurchase(found), { status: 201 })
     } catch (error) {
       return refused(request, error)

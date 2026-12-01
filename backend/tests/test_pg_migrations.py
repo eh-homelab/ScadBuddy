@@ -322,8 +322,10 @@ def test_the_label_numbers_migration_numbers_types_then_items(pg_conninfo: str) 
         type_numbers: dict[object, object] = dict(
             conn.execute("SELECT id, number FROM filament_spool_types").fetchall()
         )
+        # The K3 file (#9006) gives each spool type an item of its own; only the hardware
+        # items are this migration's.
         item_numbers: dict[object, object] = dict(
-            conn.execute("SELECT id, number FROM items").fetchall()
+            conn.execute("SELECT id, number FROM items WHERE kind_id = 'hardware'").fetchall()
         )
         following = conn.execute("SELECT nextval('item_numbers_seq')").fetchone()
     assert type_numbers == {types["OLDER"]: 1, types["NEWER"]: 2}

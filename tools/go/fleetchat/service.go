@@ -84,6 +84,7 @@ type Service struct {
 	cfg       Config
 	registry  Registry
 	rotations Rotations
+	continuer Continuer
 	now       func() time.Time
 }
 

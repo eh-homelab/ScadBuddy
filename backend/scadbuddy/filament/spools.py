@@ -276,12 +276,35 @@ class ContinuedFromTakenError(ValueError):
         super().__init__("continued_from names a spool another spool already continues")
 
 
+#: The SQLSTATE the stock unit triggers raise when a spool's unit refuses a write
+#: (`migrations/20261129T2151Z_inventory_purchasing.sql` `filament_spool_unit_droppable`).
+_UNIT_LOCKED = "SB409"
+
+
+class SpoolUnitLockedError(ValueError):
+    """The spool's stock unit refuses the write (#9006, R-K3-3): its type is not cleared
+    while an invoice line bought the unit or the unit holds stock moves besides its
+    receive, and the spool is not deleted while the unit holds such moves."""
+
+
+@contextmanager
+def _unit_locked() -> Iterator[None]:
+    """Raise the trigger's ``SB409`` refusal as `SpoolUnitLockedError`."""
+    try:
+        yield
+    except errors.Error as exc:
+        if exc.sqlstate != _UNIT_LOCKED:
+            raise
+        raise SpoolUnitLockedError(exc.diag.message_primary or str(exc)) from None
+
+
 class SpoolBulkRefusedError(ValueError):
     """A bulk edit that one spool refuses (#7151, R-7151-1): the whole edit is refused,
-    naming that spool by its number."""
+    naming that spool by its number. ``cause`` is that spool's refusal."""
 
     def __init__(self, number: int, cause: ValueError) -> None:
         super().__init__(f"spool #{number}: {cause}")
+        self.cause = cause
 
 
 class SpoolTrayPlaceError(ValueError):
@@ -793,22 +816,24 @@ class FilamentSpoolStore:
             line = conn.execute(
                 "SELECT i.id AS invoice_id, i.number, i.invoice_date, i.supplier_id,"
                 " sup.name AS supplier_name, l.id AS line_id, l.position AS line_position,"
-                " l.allocated_cost, l.quantity"
-                " FROM filament_spools s JOIN filament_invoice_lines l ON l.id = s.invoice_line_id"
-                " JOIN filament_invoices i ON i.id = l.invoice_id"
-                " JOIN filament_suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
+                " l.allocated_cost,"
+                # K3 (ruling 4): the price paid is spread over every unit received.
+                " coalesce(l.received_units, l.quantity * l.pack_size) AS quantity"
+                " FROM filament_spools s JOIN invoice_lines l ON l.id = s.invoice_line_id"
+                " JOIN invoices i ON i.id = l.invoice_id"
+                " JOIN suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
                 (spool_id,),
             ).fetchone()
             products = conn.execute(
-                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.product_url,"
+                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.url AS product_url,"
                 " p.pack_size, t.label_weight_g, n.price AS newest_price"
-                " FROM filament_supplier_products p"
-                " JOIN filament_suppliers sup ON sup.id = p.supplier_id"
-                " JOIN filament_spool_types t ON t.id = p.type_id"
-                " LEFT JOIN LATERAL (SELECT pp.price FROM filament_price_points pp"
-                "  WHERE pp.product_id = p.id"
+                " FROM supplier_offers p"
+                " JOIN suppliers sup ON sup.id = p.supplier_id"
+                " JOIN filament_spool_types t ON t.item_id = p.item_id"
+                " LEFT JOIN LATERAL (SELECT pp.price FROM offer_price_points pp"
+                "  WHERE pp.offer_id = p.id"
                 "  ORDER BY pp.on_date DESC, pp.created_at DESC, pp.id LIMIT 1) n ON true"
-                " WHERE p.type_id = (SELECT type_id FROM filament_spools WHERE id = %s)"
+                " WHERE t.id = (SELECT type_id FROM filament_spools WHERE id = %s)"
                 " AND p.archived_at IS NULL AND sup.archived_at IS NULL"
                 " ORDER BY upper(sup.name), upper(p.sku), p.id",
                 (spool_id,),
@@ -1190,7 +1215,8 @@ class FilamentSpoolStore:
         a type nor a material is `SpoolTypelessError`, and the temperature ranges are
         checked on the effective values after it. A spool's first type drops its
         ``migrated`` presets (`presets.drop_migrated`), in the same event as
-        ``changes.presets``. Its ``properties`` are written with it, by ``by``; with
+        ``changes.presets``. A cleared type that the spool's stock unit refuses is
+        `SpoolUnitLockedError`. Its ``properties`` are written with it, by ``by``; with
         ``checked`` (the spool route, #7703 spec 6.3b) a save that leaves the spool
         incomplete is `MissingRequiredProperties`, unless it sends only ``archived``."""
         defaults = self._defaults()
@@ -1290,11 +1316,12 @@ class FilamentSpoolStore:
             changes["invoice_line_id"] = [current["invoice_line_id"], invoice_line_id]
         if changes:
             columns = list(changes)
-            conn.execute(
-                f"UPDATE filament_spools SET {', '.join(f'{c} = %s' for c in columns)},"
-                " updated_at = now() WHERE id = %s",
-                [*(after[c] for c in columns), spool_id],
-            )
+            with _unit_locked():
+                conn.execute(
+                    f"UPDATE filament_spools SET {', '.join(f'{c} = %s' for c in columns)},"
+                    " updated_at = now() WHERE id = %s",
+                    [*(after[c] for c in columns), spool_id],
+                )
             self._check(conn, spool_id)
             if current["type_id"] is None and merged["type_id"] is not None:
                 dropped = p.drop_migrated(conn, spool_id)
@@ -1569,7 +1596,8 @@ class FilamentSpoolStore:
         row such a create made would come back the same way. `SpoolInUseError`
         when its ledger holds an event of a kind in ``refusing`` (a ``print_started`` or
         ``print_ended`` one; the native
-        API's delete refuses ``print_ended`` only, `spools/native.py`)."""
+        API's delete refuses ``print_ended`` only, `spools/native.py`).
+        `SpoolUnitLockedError` when its stock unit holds moves besides its receive."""
         with self._pool.connection() as conn, conn.transaction():
             found = conn.execute(
                 "SELECT 1 FROM filament_spools WHERE id = %s FOR UPDATE", (spool_id,)
@@ -1604,7 +1632,8 @@ class FilamentSpoolStore:
             # Lock order: this spool's row (above), then its insert's row, as `accept_on`
             # locks them, so a delete and another spool's accept on the insert never deadlock.
             forget_spool_on(conn, spool_id)
-            conn.execute("DELETE FROM filament_spools WHERE id = %s", (spool_id,))
+            with _unit_locked():
+                conn.execute("DELETE FROM filament_spools WHERE id = %s", (spool_id,))
         return True
 
     def bind_tag(
@@ -2073,7 +2102,7 @@ class FilamentSpoolStore:
                 for row in rows:
                     try:
                         did = self._update_on(conn, row["id"], patch, actor=actor)
-                    except (SpoolTypelessError, TypeTempError) as exc:
+                    except (SpoolTypelessError, TypeTempError, SpoolUnitLockedError) as exc:
                         raise SpoolBulkRefusedError(row["number"], exc) from None
                     (changed if did else unchanged).append(row["id"])
         except errors.ForeignKeyViolation:

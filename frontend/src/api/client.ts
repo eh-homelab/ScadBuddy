@@ -797,6 +797,16 @@ function unanswered(caught: unknown): boolean {
   return caught.problem.type === UNANSWERED && [0, 502, 503, 504, 524].includes(caught.status)
 }
 
+/** `promise`, or a rejection with `signal`'s reason when it aborts first. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+
 /** `ms` of waiting that `signal` cuts short, rejecting with its reason. */
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -3598,9 +3608,10 @@ export const api = {
    * loaders and the page all read it on the same load. Nothing is kept once it
    * answers, so a later call always reads afresh, and a save stops later callers
    * joining a read that started before it, as does one that has hung past
-   * `SETTINGS_SHARE_MS` (#1856). Each caller gets its own copy.
+   * `SETTINGS_SHARE_MS` (#1856). Each caller gets its own copy. `signal` ends this
+   * caller's wait with its reason; the shared request goes on for the others.
    */
-  getSettings: (): Promise<Settings> => {
+  getSettings: (signal?: AbortSignal): Promise<Settings> => {
     const now = Date.now()
     if (!settingsInFlight || now - settingsInFlight.started >= SETTINGS_SHARE_MS) {
       const scope = new ReadScope()
@@ -3615,7 +3626,8 @@ export const api = {
     }
     // A caller joining it saw only what it saw.
     adoptScope(settingsInFlight.scope)
-    return settingsInFlight.read.then((settings) => structuredClone(settings))
+    const copy = settingsInFlight.read.then((settings) => structuredClone(settings))
+    return signal ? untilAborted(copy, signal) : copy
   },
 
   putSettings: (body: SettingsUpdate) => {

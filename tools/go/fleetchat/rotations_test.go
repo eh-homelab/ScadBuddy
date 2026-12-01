@@ -141,6 +141,16 @@ func TestRotationsHandler(t *testing.T) {
 	if len(rot.queries) != 1 {
 		t.Errorf("a refused request reached the source: %v", rot.queries)
 	}
+
+	res, err = http.Head(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" || len(body) != 0 {
+		t.Errorf("HEAD: %d %v %q; want 200, no-store and no body", res.StatusCode, res.Header, body)
+	}
 }
 
 func TestRotationsHandlerErrors(t *testing.T) {

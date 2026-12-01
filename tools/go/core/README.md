@@ -239,6 +239,23 @@ no channels: sbfleet maps the 422 `legacy-channel-name` to `fleetchat.ErrBadChan
 (the handle's check), not a 404. Its `GET /changes` is
 area `changes` (below).
 
+The area also serves caller `fleet` a person's continue (#8693; design
+`docs/superpowers/specs/2026-11-26-fleet-session-registry-and-rotator-design.md` §6.8), which the
+fleet chat server's `POST /api/continue` calls: `POST /continue` with exactly one of
+`{"all": true}`, `{"machine_id"}` or `{"session_id"}`, and no other field (422; so no text and
+no sender). Core tells each target session that has a live registry row and a fleet agent the
+fixed text `PersonContinueText` ("The Claude login may have changed. Continue the task you were
+doing.") as a DM from `rotator` (`internal/fleet/continue_target.go`, with the same send as the
+machine's continue, `tellFromRotator`), and answers `{told: [{session_id, seq}]}`. An unknown
+machine is a 404 `unknown-machine`, a session with no registry row a 404 `unknown-session`; a
+session that is not live is told nothing. Each target (`all`, a machine, a session) is continued
+at most once a minute: the last continue of each is a row of `fleet_continue_limits`, read and
+written under the send lock in the send's transaction, so every fleet server replica shares it,
+and a second request within the minute is a 429 `continue-too-soon` with `retry_at` and
+`Retry-After` that tells no one. Each continue writes the `ai_audit` row
+`fleet.continue-person` naming the target and the count told. The machine's fleet token gets
+none of it (the route takes no token).
+
 ## The event stream (#7768)
 
 `internal/bus` publishes on the event bus and reads it. One `LISTEN` connection per process,
@@ -312,8 +329,10 @@ so once at start; so the core container needs the API's bootstrap secret directo
 the variable set.
 
 The two `fleet-rotator` `PUT`s also take a person's access token of scope `fleet` (#8041), which
-`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts as a virtual
-sender such as `rotator` or `github`: `crud.Router.AddForToken` mounts
+`fleetd` sends; `POST /virtual-messages` does not, so a machine's token never posts its own text
+as a virtual sender such as `rotator` or `github`. Its one path to a `rotator` message is
+`POST /rotations/{id}/continue` (area `fleet-logins`, #7990): core's fixed text, only to its own
+rotation's sessions on that machine. `crud.Router.AddForToken` mounts
 them, and `auth.Resolver.Token`, the shared `sbpat_` lookup, reads it. A handler finds the token
 with `auth.CallerOf`; `crud.ServiceOf` is nil then. One live token is one machine: the first
 `PUT /machines/{id}` records the token's id in `fleet_machines.token_id`, and while that token
@@ -444,14 +463,57 @@ machine leases, writes back, records and rotates only for its own machines:
   answers their ids as `cooled`.
 - `POST /rotations` (201) `{machine_id, config_dir?, from_credential_id?, to_credential_id?,
   reason, rotated_at?}` and `PUT /rotations/{id}` `{sessions: [{session_id, result, at?}],
-  verified_at?}`, the check written whole (`result` `pending`, `passed`, `failed`, `no-answer`
-  or `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
-  `unknown-rotation`).
+  verified_at?}`, the check (`result` `pending`, `passed`, `failed`, `no-answer` or
+  `unreachable`): `fleet_rotations`. Only the rotation's machine's owner writes it (404
+  `unknown-rotation`). A PUT never undoes a told session (one whose stored `at` is set): its
+  `at` is kept when the body sends none, its result is kept when the body sends `pending`, and
+  it is kept when the body leaves it out, so a continue never tells it again.
+- `POST /rotations/{id}/continue` `{machine_id}` (#7990, design §6.7): the continue message.
+  The body takes no text and no session list. Core tells each session the rotation names
+  with result `pending` and no `at`: a DM from the virtual sender `rotator`, with the text
+  core builds from the rotation's row ("The Claude login on <hostname> moved to <the
+  to-credential's fleet name, else "another login">. Continue the task you were doing."), and
+  sets its `at`. A session with no fleet agent (no live row, so no fleet chat) is set
+  `unreachable`, and so is one with no row on that machine: it is never told, and the
+  rotation's other sessions are told all the same. It answers `{rotation: {id, machine_id, sessions, verified_at}, told:
+  [{session_id, seq}]}`. A session told once is never told again. Refusals: the machine is
+  not the caller's (403), the rotation is another machine's (403
+  `rotation-of-another-machine`), the rotation is over an hour old (409
+  `rotation-too-old`). Mounted in area `fleet-logins` for the service credential and a
+  `fleet` token (`internal/fleet/continue.go`): so a machine's token messages only its own
+  rotation's sessions on that machine, with core's text, while `POST /virtual-messages` (free
+  text, any agent) stays service-only. It writes the `ai_audit` row `fleet.continue`.
+- `POST /machines/{machine_id}/logins` `{config_dir, login, name, email?, account_uuid}` (#9063):
+  a capture. fleetd sends a config dir's `claudeAiOauth` login that is not in the pool (its
+  adoption answered 409 `not-held`), and then adopts it by hash. The caller's token or proof must
+  own the machine (`fleet.OwnMachine`). The setting `fleet_capture_logins` (Settings →
+  Administration; off by default) must be JSON `true`, else 409 `capture-off`, read on every
+  capture. A machine's token may name any account, so captures are capped: at most
+  `CaptureMachineMax` bound rows per machine and `CapturePoolMax` in the pool (`secrets`
+  package, counting only bindings whose credential exists), so captures never fill the
+  credential cap every other credential shares; a capture that would make a row past either is
+  409 `capture-cap`. Core makes only a `claude_login` of scope `fleet` (the body names no kind or scope, and
+  an extra field is a 422), sealed as every credential row, named `name`, with `email`. The
+  login's `accountUuid` must be `account_uuid`, else 422 `account-mismatch`. The row is bound to
+  the machine: a row of `fleet_login_machines` (migration `20261130T0336Z_fleet_login_machines.sql`),
+  one per (machine, account). A second capture of the account on that machine seals its login
+  over the row only when it is newer (the shared write-back's rule: a later `expiresAt`, at most
+  24 hours on), answered `outcome: "updated"`. A login no newer changes nothing and is answered
+  the stored row, `outcome: "kept"`. A login more than 24 hours on is 422 `expires-too-late`. A
+  row a person disabled takes no new login: 409 `login-disabled`. A first capture is `outcome: "created"`, and so is one after a
+  person deleted the row (its binding goes). It answers `{credential, outcome}`, never the
+  secret, and writes the audit `fleet.capture`, also when it keeps the row.
 
-Each lease, reveal, write-back, release, rotation and check writes an `ai_audit` row of kind
-`credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
-`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`; a lease with no
-login is `refused`), naming the token's
+A bound row is its machine's only. Every other machine's lease pick, shared pick, adoption and
+`recovers_at` skip it, and its write-back, renew, release and event on the row are 403
+`machine-bound`. A login a person adds (`POST /api/v1/fleet/logins`) is bound to no machine, so
+every machine may use it (owner, 2026-11-28: "login is shared across machines"). A person deletes
+a captured login in Settings as any fleet login.
+
+Each lease, reveal, write-back, release, rotation, check and capture writes an `ai_audit` row of
+kind `credential` (actions `fleet.lease`, `fleet.reveal`, `fleet.reveal-shared` for a shared use's reveal, `fleet.adopt`,
+`fleet.write_back`, `fleet.release`, `fleet.rotation`, `fleet.rotation_check`, `fleet.capture`; a
+lease with no login is `refused`), naming the token's
 person or the proof's machine, never a secret. The fleet chat server's caller `fleet` gets 403
 `wrong_caller` on all of them, a `read` or `write` token 403 `out_of_scope`. No route here
 publishes to the event log, so none takes the event-log lock.
@@ -544,9 +606,11 @@ Uploads are off by default. The setting `fleet_session_files_upload` (Settings �
 every `…/files/uploads` and `…/files/commits` and refuses both with 409 `uploads-off` while it is
 not JSON `true`, so turning it off stops uploads at once, with no restart. fleetd reads
 `session_files_upload` at start from `GET /api/v1/internal/crud/fleet-rotator/settings` (the same
-caller and token; read only), which answers `{session_files_upload: bool}` and nothing else. A
-`transcripts` token and the agent get 403 there; a signed-in person gets 401 (no service
-credential). A 404 (area `fleet-files` not served) means off.
+caller and token; read only), which answers `{session_files_upload: bool, capture_logins: bool}`
+and nothing else. `capture_logins` is the setting `fleet_capture_logins` (#9063, area
+`fleet-logins` above), read the same way. A `transcripts` token and the agent get 403 there; a
+signed-in person gets 401 (no service credential). A 404 (area `fleet-files` not served) means
+both are off.
 
 A transcript chunk must be the next one: the next bytes of its generation, or offset 0 of the
 next generation (409 `offset-mismatch` otherwise). A transcript that shrank or was rewritten
@@ -678,7 +742,38 @@ builds a new worker. At shutdown core stops the worker within the drain's 20 s. 
 registered by its name: `inventory.KindCreate`, `…KindUpdate`, `…KindArchive`, `…KindRestore`,
 `…ItemCreate`, `…ItemUpdate`, `…ItemArchive`, `…ItemRestore`, `…ReceiveLot`, `…ReceiveUnits`, `…ReceiveTerm` (a service term and its `covers` relations),
 `…LotUpdate` (cost, place, note), `…LotAdjust`, `…Take` (a use, and an order's take), `…Count`,
-`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`.
+`…UnitUpdate` (name, serial, place), `…UnitStatus`, `…GiveBack`, `…Recost`, `…Repoint`, and
+the purchasing writes of K3 (#9006): `…SupplierCreate`, `…SupplierUpdate` (an archive and a
+restore too), `…SupplierLinkBambuddy` (the Bambuddy pull's `link_bb_on`), `…OfferCreate`,
+`…OfferUpdate` (with `archived`, an archive or a restore in the same write, R-K3-16), `…OfferArchive`, `…OfferRestore`, `…PriceAdd` and `…PriceDelete`. Their reads
+are `GET /suppliers`, `/suppliers/stats`, `/suppliers/{id}`, `/suppliers/{id}/offers`,
+`/suppliers/{id}/price-sheet`, `/items/{id}/offers`, `/items/{id}/prices`, `/offers/{id}` and
+`/offers/{id}/prices`. The invoice writes are `…InvoiceCreate`, `…InvoiceUpdate`,
+`…InvoiceLinesReplace`, `…InvoiceDelete`, `…InvoiceSetFile` (the blob key the API stored,
+R-K3-9), `…InvoiceConfirm` (every line's stock, offer and price point in one transaction,
+`store/confirm.go`) and `…InvoiceAmend` (a confirmed invoice's new lines and full header,
+`store/amend.go`: the confirmed lines keep their allocated cost unless `respread` is set; the
+answer lists each line's allocation before and after, and with `respread` each lot, unit and
+spool whose cost changed), and their reads `GET /invoices` (`?supplier_id=&status=`),
+`/invoices/review` (the confirmed invoices that miss lines, spec §6.7), `/invoices/{id}` and
+`/invoices/{id}/candidates`. `…LineLinkSet` replaces an invoice line's links to any entities
+(`store/line_links.go`); a confirmed expense line's links write their consumer rows in the
+same transaction (a printer's maintenance event, an order's material cost entry with source
+`invoice_line:<line id>`, logged on a closed order), and the confirm and the amend write them
+again (`WriteConsumers`). Their reads are `GET /invoice-lines/{id}/links` and
+`/entities/{kind:ref}/invoice-lines`. The shopping list's writes are `…ShoppingAdd` (a row
+of an item, an offer or free text; an item fills the text the body leaves out),
+`…ShoppingUpdate`, `…ShoppingRemove` and `…ShoppingClear` (with `kind_id`, only the free text
+rows and that kind's), over `store/shopping.go`, and its read is `GET /shopping-list`
+(`?status=`). A use, a retire or a count (`flow.Flow` `Consume`, `Count`, `Retire`) that
+leaves an item with `shopping_auto_add` at or under its `low_stock` adds one pending row in
+the same transaction, under a transaction lock of the item, unless a pending row of the item
+is there (`store.ShoppingAutoAdd`). The purchasing metrics are `GET /metrics/purchasing`
+(`?since=&until=`: each item's price per unit per supplier, currency and pack unit, the
+confirmed invoices' spend per supplier and month, and their lines' allocated cost per item
+kind), and `GET /cost-per-unit` (`?price=&tax=&shipping=&quantity=&pack_size=&uom=&currency=`,
+per kg for `uom=g`, 422 `cost_too_high` at 10^8), both in `store/purchasing_metrics.go`.
+Their recorded answers are in `activities/testdata/answers/purchasing/`.
 
 - The input is `{key, actor, params, body}`: the idempotency key, the Actor object, the public
   route's path parameters, and its public body. The code reads `key`, never the activity id.
@@ -955,6 +1050,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `POST /api/v1/devices/heartbeat` | device | `{"foreground": bool}`, at most 1 KiB; an empty body is `true` (the app before #8574) | 204; any other non-empty body is 422. The app sends it every 30 s, in front or behind. `foreground: true` sets `devices.front_at` to now, `false` clears it; every heartbeat moves `last_seen_at` |
 | `POST /api/v1/devices/{id}/calls[?wait=true]` | person, assistant, flow | `{method, args?, timeout_s?, on_behalf_of?}` | 202 `{call_id}`, or for an assistant's or a flow's `nfc.write` 202 `{call_id, pending_action_id}`. 403 `not_your_device` or `no_delegation`, 409 `offline` (with `"error": "offline"`) unless the device's last foreground heartbeat (`front_at`) is under 75 s (`OnlineWindow`) old, 422 `method_not_announced`, 422 `args_too_large` (args over 4096 bytes, or whose `device.call_requested` event would pass the bus's 4000-byte payload cap, `bus.Fits`; no call is made). `timeout_s` is 60 by default, at most 120. With `wait=true`: 200 with the view (below) when the call ends `done` or `error`, else 504 whose `reason` is the outcome |
 | `GET /api/v1/devices/calls/{id}[?on_behalf_of=]` | the device's owner, or the caller | a delegate service names the person in `on_behalf_of`, as in the call | `{call, events, result}` (below). 403 `no_delegation`, 404 `call_not_found` |
+| `POST /api/v1/devices/calls/{id}/cancel` | the caller that made it, as for the confirm | `{on_behalf_of}` for a service | 200 with the view (below). An open call ends `cancelled` (#9097): its approval, if any, is cancelled, and `device.call_failed` (`error` "the caller cancelled the call") goes on `device:<id>` and `device:call:<id>`, so the app closes its call screen. A call that has ended, or whose deadline has passed, keeps the outcome it has or the deadline gives it. 404 `call_not_found` for anyone else |
 | `POST /api/v1/devices/calls/{id}/confirm` | the caller that made it | `{on_behalf_of}` for a service | 202 `{call_id}`: the approved call is sent. 409 `approval_pending`, or `no_approval`. 409 `approval_denied`, `approval_cancelled`, `approval_expired`, `approval_used`, `approval_revoked` or `approval_mismatch` end the call `denied` |
 | `POST /api/v1/devices/calls/{id}/events` | the call's device, while the call is open | `{events: [{kind, data?}]}`, at most 20; `kind` `tag_found`, `tag_progress` or `tag_lost`; `data` at most 1 KiB, which keeps each event under the bus's payload cap, and never `call`, `device`, `id`, `at`, `kind`, `topics` or `retention_seconds` | 204. 409 `call_closed`. 422 `event_too_large` if an event would not fit all the same (`bus.Fits`); then none is logged |
 | `POST /api/v1/devices/uploads?call=&kind=` | the call's device, while the call is open | the raw bytes | `{key, media_type}`: `tag_dump` for an `nfc.*` call, `scan_image` for the others (422 `kind_mismatch`), stored with `Blobs.Put` and held in `blob_refs` as (`device_call`, the call's id) until the call's retention (below). A photo's type is read from its bytes (JPEG, PNG or WebP, else 415 `not_an_image`). A dump is JSON `{uid, tech, blocks: [{index, data_hex}], records}` with no sector trailer (422 `key_trailer`) |
@@ -966,7 +1062,7 @@ refuses a missing, bad, revoked or expired one with 401 `device_unauthorized`.
 | `GET /api/v1/devices/tasks` | device | | `{tasks: [DeviceTask]}`: the open tasks the device follows (assignee none or its owner; place none or in its `places`, or any place when `places` is empty), oldest first, each `TaskQuestion` plus `native` and `fallback_url`. 403 `device_tasks_off` when `device_task_answers` or the device's `tasks_enabled` is off |
 | `GET /api/v1/devices/task?id=` | device | | one followed task, plus `context_view` (an entity card per `entity` block, else null). 404 `task_not_found` |
 | `POST /api/v1/devices/task-answer?id=` | device | `{answer}`, optional `Idempotency-Key` | forwarded to Python's `POST /api/v1/tasks/{id}/answer` with an `X-Scadbuddy-Device-Assertion` (label `device-answer`) and no credential; Python's reply as it is |
-| `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo`). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
+| `POST /api/v1/devices/task-photo?id=&field=&source=` | device | raw JPEG, PNG or WebP | `{attachment_id}`: forwarded to Python's attachment route for `task:<id>` (label `device-photo`), or, when the photo field (`field`, else the task's one photo or file field) has `attach_to` (#9003), for that entity with `?task=<id>`: the fixed one, or the row the code `source` names when its scan field takes it (with `&source=<the resolved code>`, which Python resolves again), with the field's `role` (else `photo` for a photo field, `other` for a file field). 422 `not_a_photo`, `field_not_upload` (also with no `field` on a task of several photo or file fields where one has `attach_to`) or `attach_source_unresolved` |
 | `GET /api/v1/devices/task-photos?id=&field=&source=` | device | | #9003: `{entity, photos}`, the image attachments (`id`, `filename`, `media_type`, `role`, `created_at`) of the entity the field's `attach_to` names, newest first, at most 50. 422 `field_not_attached`, `field_not_upload` or `attach_source_unresolved` |
 | `POST /api/v1/devices/task-scan?id=&field=` | device | `{tag}` (a tag dump) or raw image bytes | `{code, resolved, fits}`, `fits` against the field's `expects`. 422 `field_not_scannable` or `scan_invalid`, 503 `scan_unavailable` |
 | `GET /api/v1/devices/task-image?id=&attachment=&field=&source=` | device | | the bytes of an attachment an `image` block of that task names, or with `field`, one of the entity that photo field's `attach_to` names (#9003) (label `device-image`), with `nosniff`. 404 `image_not_found` |
@@ -984,7 +1080,8 @@ that the person asked (the agent's CRUD calls carry no turn principal), so the g
 check. By default only
 the device's owner, and the owner's assistant and flows, may call it. `outcome` is null while the
 call is open, then `done`, `error`, `offline` (the device had gone, or gone behind, at the deadline), `timeout` (it
-was in front at the deadline) or `denied` (its approval never came, or was refused). Core ends a call
+was in front at the deadline), `denied` (its approval never came, or was refused) or `cancelled` (its
+caller cancelled it). Core ends a call
 at its deadline: a timer on the pod that took it, and every read of the call. `events` are the
 call's `device.*` events from the event log, oldest first (`{id, kind, at, data}`), at most 1000.
 
@@ -1202,6 +1299,83 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
   run. Where a list's string does not fit, the keyword is that string's keyword, as
   `best_match` names it, not `items`. A patch with more than one bad key names the first key
   in key order; Python names the first in the order sent.
+- Inventory purchasing (#9006, K3 layer 3): an item of the special type `filament_spool` is an
+  item like any other. Its special type's `requires_properties` (`rgba`, `diameter_mm`) are the
+  check, and `filament_item_refused` is gone from Go. An offer is for an item of any kind.
+- Inventory purchasing: an offer for an archived supplier, or the restore of its offer, is 409
+  `supplier_archived`; `inventory/offers.py` answered 404 `supplier_not_found`. A supplier's
+  `product_count` counts its unarchived offers of every item.
+- Inventory purchasing: a price is written plain (`"18"`), as `OfferPricePoint` writes it;
+  `purchasing_models.py` `PricePoint` wrote the column's four places (`"18.0000"`). A point
+  also has `offer_id`, `created_at`, `price_per_unit` and, for a filament offer, `price_per_kg`.
+  Points of one day and one write time are ordered by id, newest first.
+- Inventory purchasing: the price sheet has a row for each unarchived offer of every item,
+  ordered by the spool type's code, else the item's name. A row that is not filament has
+  `type_code` null, `type_label` the item's name, and its `change_pct` compares the prices
+  per unit.
+- Inventory purchasing: the stats also answer `received`, each kind's units (or the lots'
+  quantity) that the confirmed lines made. `spend` is `"0"` for a supplier with no line.
+- Inventory purchasing: a list is an object (`{suppliers}`, `{stats}`, `{offers}`, `{prices}`,
+  `{rows}`), and `archived=true` takes the archived rows too (Python's filament routes named it
+  `include_archived`). `PriceDelete` answers 200 with the point deleted; the public route
+  answers 204. `SupplierLinkBambuddy` answers 409 `supplier_exists` where `link_bb_on` gave
+  `None`.
+- Inventory invoices (#9006, K3 layer 4): a line is the one line model of every kind (`kind`,
+  `item_id`, `offer_id`, `pack_size`, `received_units`, `proposed_item`, `adopt_ids`,
+  `received_at`), not `filament_invoice_lines`' filament columns. It also answers
+  `billed_units`, `free_units`, `short_units`, `made` (each lot and unit of the line, with a
+  unit's spool) and `links`. `unit_cost` is `allocated_cost` over the units received, not over
+  `quantity`; the two are the same for a line of packs of 1 received as billed.
+- Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
+  `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
+  another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
+  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
+  `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
+  A line that adopts more stock rows than it received breaks the CHECK
+  `invoice_lines_adopt_ids`, so every update of it is refused: 409
+  `invoice_line_over_adopted`, with `line_id` when the write can name the line (#9175). The
+  migration `20261130T2258Z_invoice_lines_adopt_names.sql` logs a warning for each such line.
+- Inventory invoices: a line's `offer_id` must be an offer of the invoice's supplier, and of
+  the line's item when it names one; with no `item_id` the offer's item is the line's, and
+  with no `pack_size` the offer's pack. Python checked only that the product existed.
+- Inventory invoices: a `proposed_item` names its kind as `kind` (as the K3 migration wrote
+  the filament ones). A filament one carries its `spool_type` (Go checks only `code`, `rgba`,
+  `label_weight_g` and no `properties`; the confirm checks the rest), any other its `name` and
+  its kinds' required property keys. Its `offer` takes no supplier or item.
+- Inventory invoices: `InvoiceDelete` answers 200 with the draft as it was; the public route
+  answers 204. `InvoiceSetFile` takes the key the API stored; Go has no `file_key` read, and
+  a list is `{invoices}`.
+- Inventory invoice candidates: an answer is `{candidates: [{position, items, adopt}]}`, not
+  `uncosted` and `costed` spool lists. `items` are the items the line could be, by the
+  supplier's offer SKU, then the item's `mpn` property, then the item's name as whole words of
+  the description, then the line's `colour_code` against the item's `colour_code` property.
+  Bambu Studio's colour code table is a file in the API's image, not a table, so Go matches the
+  code itself and not its colour. `adopt` is one list, uncosted first, with `costed` on each
+  entry: every lot and unit of the line's item or a matched item that no invoice line
+  received, and what the matcher of the item's special type finds (`store/candidates.go`
+  `adoptMatchers`). For `filament_spool` that is Python's spool match: every spool, archived
+  ones too, whose effective material and RGBA are the line's spool type's or its proposed
+  type's, untyped spools and spools of other types included; a spool on an invoice line is
+  costed and names it in `invoice_line_id`. An untyped spool has no unit, so its entry names
+  only `spool_id`.
+- Inventory spool writes (`store/spools.go`, `store/spool_types.go`, #9006 K3 Task 7): a
+  proposed spool type whose names are too long for the price book (over 100 characters) is
+  refused, 409 `spool_type_refused`; Python fails that write with a validation error. A ledger event's `data.author` has no `tool`, which Go's Actor does not carry. An
+  adopted spool's `edited` event that moves its grams from above 0 to 0 adds nothing to
+  the shopping list (`ledger.py` `_check_empty`, R-K3-7).
+- Inventory invoice confirm (`store/confirm.go`, #9006 K3 Task 8): the refusals have codes,
+  409 `invoice_no_lines`, `invoice_supplier_archived`, `invoice_currency` (with `currency`
+  and `shop`), `invoice_not_reconciled` (with `difference`) and `invoice_line_refused`. A
+  refusal of a line's step (a spool, a spool type, a receive) keeps its own code, and each
+  refusal of a line names its `position`. The answer is the invoice with `new_type_ids`; a
+  confirmed invoice answers it with no `new_type_ids`. A line's offer is found per item: a SKU
+  that another item's offer has gets an offer of the line's item, where Python refused the
+  line. A SKU from a line's description has at most 100 characters (the offers' bound), not
+  128. Each unit costs `allocated_cost` over the units received (ruling 4), and a spool costs
+  that over its label kilograms. A line's price point is `line_total` over the units billed,
+  times the offer's pack size: the price of one pack. A line of units receives at most 100
+  units (the units' bound).
 - Inventory: `GET /kinds/{kind_id}/schema` also answers `item_required` (R-K1-33): the keys an
   item of the kind must have a value for. They are the kinds' merged `required` keys, ancestor
   first, then the special type's `requires_properties`, each once (`store.Kinds.Schema`).

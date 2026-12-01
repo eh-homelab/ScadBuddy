@@ -242,6 +242,18 @@ public class TaskFormTests
 	}
 
 	[Fact]
+	public void AListSaysHowManyItemsItLeftOut()
+	{
+		var one = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures", "tasks", "field-scan.json"));
+		Assert.Single(TaskForm.ListOf($$"""{"tasks":[{{one}},{"id":"broken"},1]}""", out var dropped)!);
+		Assert.Equal(2, dropped);
+		Assert.Single(TaskForm.ListOf($$"""{"tasks":[{{one}}]}""", out dropped)!);
+		Assert.Equal(0, dropped);
+		Assert.Null(TaskForm.ListOf("not json", out dropped));
+		Assert.Equal(0, dropped);
+	}
+
+	[Fact]
 	public void ATaskOfAnotherShapeIsNone()
 	{
 		Assert.Null(TaskForm.TaskOf(JsonNode.Parse("""{"id":"x","title":"t"}""")!.AsObject()));
@@ -481,5 +493,33 @@ public class TaskFormTests
 		Assert.Contains("JPEG, PNG or WebP", TaskForm.PhotoRefusal("not_a_photo"));
 		Assert.Null(TaskForm.PhotoRefusal("something_else"));
 		Assert.Null(TaskForm.PhotoRefusal(null));
+	}
+
+	// #9077: Pomerium's sign-in page (200, text/html) came back for the list on the SSO host, and the
+	// reload's log says why the list was not taken without naming a field or a value.
+	[Theory]
+	[InlineData("", "empty")]
+	[InlineData("<!DOCTYPE html>\n<html>", "not_json@0:0")]
+	[InlineData("[]", "not_object")]
+	[InlineData("""{"tasks":null}""", "no_tasks_array")]
+	[InlineData("""{"tasks":[]}""", "ok")]
+	[InlineData("""{"tasks":[{"id":"broken"}]}""", "items_invalid")]
+	[InlineData("""{"tasks":[1]}""", "items_invalid")]
+	public void TheListsShapeSaysWhyNoListWasTaken(string body, string shape) =>
+		Assert.Equal(shape, TaskForm.ListShape(body));
+
+	[Fact]
+	public void AListNestedPastTheDepthLimitIsTooDeep()
+	{
+		static string Nested(int levels) =>
+			"""{"tasks":""" + new string('[', levels) + new string(']', levels) + "}";
+		// The object and the tasks array are two levels; the inner arrays fill the rest.
+		var deep = Nested(TaskForm.ListDepth * 2);
+		Assert.Equal("too_deep", TaskForm.ListShape(deep));
+		Assert.Null(TaskForm.ListOf(deep));
+		// Deep, and not closed: the nesting is found before the end of the text.
+		Assert.Equal("too_deep", TaskForm.ListShape(deep[..^10]));
+		// Within the limit, the same shape is a list whose items are not tasks.
+		Assert.Equal("items_invalid", TaskForm.ListShape(Nested(TaskForm.ListDepth - 2)));
 	}
 }

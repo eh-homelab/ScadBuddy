@@ -89,6 +89,12 @@ the answer is still the type's value:
 | `weight` | number | a weight in grams |
 | `confirm` | boolean | a large yes or no |
 
+A flow that wants a person to tap a spool's tag asks with a `scan` field (#9076). The phone app
+reads the tag natively and sends the answer by itself when the read matches (#8787), and the web
+Scan button reads it through Web NFC. Do not call `tool('nfc_read')` and then ask "Try again /
+Skip" in a second prompt. `nfc_read` is for a tag's raw UID and records, and it reaches the
+person's phone app by a device call when the app is in front.
+
 A `scan` field may also have `expects`, with `kinds` (`spool`, `location`) and `codes` (such
 as `S-3`). The route refuses an answer whose code is none of them, or names an archived row
 (`backend/scadbuddy/tasks/answer_check.py`). It never says which of the reasons it is. An
@@ -131,8 +137,11 @@ the answer by itself (#8787).
 have a Scan button. It offers what the device has. The camera reads QR codes on the device
 with the browser's `BarcodeDetector`; iOS Safari has none, and the frame inside Bambuddy
 gets no camera, so there the scanner says that the camera cannot read codes. NFC reads a tag
-through Web NFC, which the ScadBuddy app's web view gives the page too. The button shows only
-when the device has one of the two. A scanner that types the code and presses Enter (a
+through Web NFC, which the ScadBuddy app's web view gives the page too. On a task's fields the
+button shows only when the device has one of the two. The station's scan box uses the shared
+spool scan button (`SpoolScanButton.tsx`, #9030), which also offers the paired phone and a
+photo of the label (#9041, see [spools and filament](spools-and-filament.md)), so it shows on
+every device until core serves none of them. A scanner that types the code and presses Enter (a
 keyboard wedge) works in the field as before. An `entity` field of kind `library_file` keeps
 its picker only.
 

@@ -53,9 +53,8 @@ def test_metrics_route_rejects_reversed_range(client: TestClient) -> None:
 
 
 def test_metrics_route_accepts_a_single_day(client: TestClient) -> None:
-    for path in ("/metrics", "/metrics/purchasing"):
-        same = client.get(f"{URL}{path}", params={"since": "2026-11-01", "until": "2026-11-01"})
-        assert same.status_code == 200, same.text
+    same = client.get(f"{URL}/metrics", params={"since": "2026-11-01", "until": "2026-11-01"})
+    assert same.status_code == 200, same.text
 
 
 def test_metrics_route_defaults(client: TestClient) -> None:
@@ -68,9 +67,6 @@ def test_metrics_route_defaults(client: TestClient) -> None:
     assert body["until"] == today.isoformat()
     assert body["since"] == (today - timedelta(days=180)).isoformat()
     assert [(r["label"], r["spools"]) for r in body["stock"]] == [("PLA", 1)]
-    purchasing = client.get(f"{URL}/metrics/purchasing")
-    assert purchasing.status_code == 200, purchasing.text
-    assert purchasing.json() == {"prices": [], "spend": []}
     forecast = client.get(f"{URL}/forecast")
     assert forecast.status_code == 200, forecast.text
     assert forecast.json()["window_days"] == 30
@@ -123,43 +119,3 @@ def test_material_numbers_route(client: TestClient) -> None:
         f"{URL}/metrics/material-numbers", params={"since": "2026-11-02", "until": "2026-11-01"}
     )
     assert reversed_.status_code == 422, reversed_.text
-
-
-def test_cost_per_kg_route(client: TestClient) -> None:
-    found = client.get(
-        f"{URL}/cost-per-kg",
-        params={"price": "40", "tax": "3.20", "shipping": "5", "quantity": 2, "net_weight_g": 750},
-    )
-    assert found.status_code == 200, found.text
-    assert found.json() == {
-        "currency": "USD",
-        "price": "40",
-        "tax": "3.20",
-        "shipping": "5",
-        "quantity": 2,
-        "net_weight_g": 750,
-        "total": "48.20",
-        "cost_per_kg": "32.1333",
-        "price_per_kg": "28.8000",
-    }
-
-
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"price": "1"},
-        {"price": "-1", "net_weight_g": 1000},
-        {"price": "1", "net_weight_g": 1000, "currency": "EUR"},
-        {"price": "99999999.9999", "net_weight_g": 1},
-    ],
-)
-def test_cost_per_kg_route_refuses(client: TestClient, params: dict[str, object]) -> None:
-    found = client.get(f"{URL}/cost-per-kg", params=params)
-    assert found.status_code == 422, found.text
-
-
-def test_cost_per_kg_route_takes_the_shops_currency(client: TestClient) -> None:
-    assert client.put("/api/v1/settings", json={"orders_currency": "EUR"}).status_code == 200
-    found = client.get(f"{URL}/cost-per-kg", params={"price": "20", "net_weight_g": 1000})
-    assert found.status_code == 200, found.text
-    assert found.json()["currency"] == "EUR"

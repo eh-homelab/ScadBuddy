@@ -1,8 +1,7 @@
-"""The shopping list (#6266, epic #6260, spec §5.8): the spools a person means to buy.
-
-An item is text, not a join: it keeps its material, subtype, brand and colour name when its
-type is archived. Given a ``type_id`` and no text, the names come from the type. No trigger
-keeps ``updated_at``: each write here sets it.
+"""The shopping list's one Python write (#6266, epic #6260, spec §5.8; R-K3-7 of #9006).
+scadbuddy-core owns the list (`tools/go/core/internal/inventory/store/shopping.go`, the
+routes `/inventory/shopping-list` and `/filament/shopping-list`). A row is text, not a join:
+it keeps its material, subtype, brand and colour name when its type is archived.
 
 An empty spool adds its type (#6868): `add_for_empty_on` runs in the transaction of the
 ledger write that moved the spool into empty (`ledger.record`), so the item is added with
@@ -13,24 +12,27 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import Any, Final, Literal
+from typing import Final, Literal
 from uuid import UUID
 
-from psycopg import Connection, errors
+from psycopg import Connection
 from psycopg.rows import DictRow
-from psycopg_pool import ConnectionPool
 
 from scadbuddy.filament import purchasing_models as pm
 
 Conn = Connection[DictRow]
-_Items = list[pm.ShoppingItem]
 
 logger = logging.getLogger(__name__)
 
-_COLUMNS = ", ".join(pm.ShoppingItem.model_fields)
+#: The model's field names whose column has another name (K3, #9006). A filament item's id
+#: is its spool type's id (the K3 migration's step 2), so `item_id` is the `type_id`.
+_COLUMN: Final = {"type_id": "item_id", "quantity_spools": "quantity_packs"}
+_COLUMNS = ", ".join(
+    f"{_COLUMN[n]} AS {n}" if n in _COLUMN else n for n in pm.ShoppingItem.model_fields
+)
 _TEXT = ("material", "subtype", "brand", "colour_name")
 _TYPE_NAMES: Final = (
-    "SELECT mat.name AS material, sub.name AS subtype, b.name AS brand,"
+    "SELECT t.item_id, mat.name AS material, sub.name AS subtype, b.name AS brand,"
     " t.colour_name AS colour_name FROM filament_spool_types t"
     " JOIN filament_materials mat ON mat.id = t.material_id"
     " LEFT JOIN filament_subtypes sub ON sub.id = t.subtype_id"
@@ -43,88 +45,11 @@ AUTO_ADD_SETTING: Final = "filament_shopping_auto_add_empty"
 #: What moved a spool into empty: its grams reached 0, or it was archived.
 EmptyCause = Literal["ran_out", "archived"]
 _CAUSE_WORDS: Final[dict[str, str]] = {"ran_out": "ran out", "archived": "was archived"}
-#: The transaction-scoped try-lock that one item key is checked and added under.
+#: The transaction-scoped try-lock that one text key is checked and added under.
 _LOCK: Final = "scadbuddy:filament:shopping_auto:"
-
-
-class ShoppingRefError(ValueError):
-    """An item names a spool type that does not exist."""
-
-    def __init__(self) -> None:
-        super().__init__("no such spool type")
-
-
-class ShoppingStore:
-    """The shopping list over a pool whose connections autocommit and return dict rows.
-    Synchronous: callers run it in a thread."""
-
-    def __init__(self, pool: ConnectionPool[Conn]) -> None:
-        self._pool = pool
-
-    def list(self, *, status: pm.ShoppingStatus | None = None) -> _Items:
-        """Pending items first, then the newest."""
-        where = "" if status is None else " WHERE status = %s"
-        with self._pool.connection() as conn:
-            rows = conn.execute(
-                f"SELECT {_COLUMNS} FROM filament_shopping_items{where}"
-                " ORDER BY (status = 'pending') DESC, created_at DESC, id",
-                () if status is None else (status,),
-            ).fetchall()
-        return [pm.ShoppingItem.model_validate(row) for row in rows]
-
-    def add(self, body: pm.ShoppingItemCreate) -> pm.ShoppingItem:
-        values: dict[str, Any] = {n: getattr(body, n) for n in _TEXT}
-        with self._pool.connection() as conn:
-            if body.type_id is not None:
-                names = conn.execute(_TYPE_NAMES, (body.type_id,)).fetchone()
-                if names is None:
-                    raise ShoppingRefError()
-                values = {n: values[n] or names[n] for n in _TEXT}
-            columns = ["type_id", *_TEXT, "quantity_spools", "note"]
-            data = [body.type_id, *(values[n] for n in _TEXT), body.quantity_spools, body.note]
-            try:
-                row = conn.execute(
-                    f"INSERT INTO filament_shopping_items ({', '.join(columns)})"
-                    f" VALUES ({', '.join('%s' for _ in columns)}) RETURNING {_COLUMNS}",
-                    data,
-                ).fetchone()
-            except errors.ForeignKeyViolation:
-                raise ShoppingRefError() from None
-        assert row is not None
-        return pm.ShoppingItem.model_validate(row)
-
-    def update(self, item_id: UUID, patch: pm.ShoppingItemPatch) -> pm.ShoppingItem | None:
-        sent = [n for n in ("quantity_spools", "note") if n in patch.model_fields_set]
-        sets = [f"{n} = %s" for n in sent]
-        values: list[Any] = [getattr(patch, n) for n in sent]
-        if "status" in patch.model_fields_set and patch.status is not None:
-            sets.append("status = %s")
-            values.append(patch.status)
-            sets.append(
-                "purchased_at = COALESCE(purchased_at, now())"
-                if patch.status == "purchased"
-                else "purchased_at = NULL"
-            )
-        sets.append("updated_at = now()")
-        with self._pool.connection() as conn:
-            row = conn.execute(
-                f"UPDATE filament_shopping_items SET {', '.join(sets)} WHERE id = %s"
-                f" RETURNING {_COLUMNS}",
-                [*values, item_id],
-            ).fetchone()
-        return None if row is None else pm.ShoppingItem.model_validate(row)
-
-    def remove(self, item_id: UUID) -> bool:
-        with self._pool.connection() as conn:
-            deleted = conn.execute(
-                "DELETE FROM filament_shopping_items WHERE id = %s", (item_id,)
-            ).rowcount
-        return deleted > 0
-
-    def clear(self, *, purchased_only: bool) -> int:
-        where = " WHERE status = 'purchased'" if purchased_only else ""
-        with self._pool.connection() as conn:
-            return conn.execute(f"DELETE FROM filament_shopping_items{where}").rowcount
+#: The lock of one item: Go's store/shopping.go shoppingLock, so a Go count or retire of the
+#: item and an emptied spool of its type add one pending row between them.
+_ITEM_LOCK: Final = "scadbuddy:inventory:shopping_auto:"
 
 
 def add_for_empty_on(
@@ -173,12 +98,14 @@ def _add_for_empty(
         if names is None:
             return None
         values = {n: names[n] for n in _TEXT}
+        item_id: UUID | None = names["item_id"]
         locked = conn.execute(
             "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0)) AS ok",
-            (_LOCK + str(type_id),),
+            (_ITEM_LOCK + str(item_id),),
         ).fetchone()
     else:
         values = {n: spool[n] for n in _TEXT}
+        item_id = None
         if not values["material"]:
             return None
         # The key folds case with SQL `lower()`, as the pending check below compares.
@@ -191,13 +118,12 @@ def _add_for_empty(
         return None
     if type_id is not None:
         pending = conn.execute(
-            "SELECT 1 FROM filament_shopping_items WHERE type_id = %s AND status = 'pending'"
-            " LIMIT 1",
-            (type_id,),
+            "SELECT 1 FROM shopping_items WHERE item_id = %s AND status = 'pending' LIMIT 1",
+            (item_id,),
         ).fetchone()
     else:
         pending = conn.execute(
-            "SELECT 1 FROM filament_shopping_items WHERE type_id IS NULL"
+            "SELECT 1 FROM shopping_items WHERE item_id IS NULL"
             " AND status = 'pending' AND lower(material) = lower(%s)"
             " AND lower(coalesce(subtype, '')) = lower(%s)"
             " AND lower(coalesce(brand, '')) = lower(%s)"
@@ -208,11 +134,11 @@ def _add_for_empty(
         return None
     when = at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
     note = f"Spool #{spool['number']} {_CAUSE_WORDS[cause]} on {when}."
-    columns = ["type_id", *_TEXT, "note", "empty_spool_id"]
+    columns = ["item_id", *_TEXT, "note", "empty_spool_id"]
     added = conn.execute(
-        f"INSERT INTO filament_shopping_items ({', '.join(columns)})"
+        f"INSERT INTO shopping_items ({', '.join(columns)})"
         f" VALUES ({', '.join('%s' for _ in columns)}) RETURNING {_COLUMNS}",
-        [type_id, *(values[n] for n in _TEXT), note, spool_id],
+        [item_id, *(values[n] for n in _TEXT), note, spool_id],
     ).fetchone()
     assert added is not None
     return pm.ShoppingItem.model_validate(added)

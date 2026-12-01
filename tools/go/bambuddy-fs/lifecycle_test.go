@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -71,6 +73,8 @@ func TestRunningIgnoresAPidThatIsNotBambuddyFs(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = sleeper.Process.Kill(); _ = sleeper.Wait() }()
+	// Until its exec ends, the child's cmdline can still be this test binary's (#9177).
+	waitForArgv0(t, sleeper.Process.Pid, "sleep")
 	if err := os.WriteFile(pidPath(state), []byte(strconv.Itoa(sleeper.Process.Pid)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -202,5 +206,24 @@ func TestAllowOtherCommandWhenAlreadyOn(t *testing.T) {
 	var out, errOut strings.Builder
 	if code := allowOtherCommand(conf, &out, &errOut); code != 0 || !strings.Contains(out.String(), "already on") {
 		t.Fatalf("%d %q %q", code, out.String(), errOut.String())
+	}
+}
+
+// waitForArgv0 waits until /proc/<pid>/cmdline names want as its argv[0] base.
+func waitForArgv0(t *testing.T, pid int, want string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err == nil {
+			argv0, _, _ := bytes.Cut(cmdline, []byte{0})
+			if filepath.Base(string(argv0)) == want {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("pid %d: cmdline %q never named %s", pid, cmdline, want)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

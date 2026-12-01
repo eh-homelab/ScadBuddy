@@ -130,8 +130,7 @@ var currencyText = regexp.MustCompile(`^[A-Z]{3}$`)
 
 // Lock reads what a step resolves with: the target's item, FOR SHARE when lock (so its kind
 // cannot change meanwhile), its kind chain, and a unit's steps. item_not_found,
-// lot_not_found or unit_not_found; a class that does not resolve; a special type whose
-// items wait for their phase (filament_item_refused, phase 2 Ruling 9).
+// lot_not_found or unit_not_found; a class that does not resolve.
 func Lock(ctx context.Context, q Querier, at Target, lock bool) (Subject, error) {
 	itemID := at.Item
 	switch {
@@ -196,11 +195,6 @@ func Lock(ctx context.Context, q Querier, at Target, lock bool) (Subject, error)
 	cls, special, err := sub.Chain.Class()
 	if err != nil {
 		return Subject{}, classRefusal(err)
-	}
-	if r, ok := refusedSpecial[special]; ok {
-		refused := *r
-		refused.Detail += ": " + sub.Item.ID
-		return Subject{}, &refused
 	}
 	sub.Item.Class = wire.Class{Nature: opt(cls.Nature), Role: opt(cls.Role), Counting: opt(cls.Counting), Billing: opt(cls.Billing)}
 	sub.Item.SpecialType = opt(special)

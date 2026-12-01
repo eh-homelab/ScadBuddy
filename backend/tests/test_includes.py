@@ -17,9 +17,12 @@ from scadbuddy.library.includes import (
     Candidates,
     DependencyReport,
     FontLiteral,
+    PinFixer,
     Statement,
+    missing_target,
     resolve_dependencies,
     scan,
+    statement_target,
 )
 from scadbuddy.library.libraries import CatalogueLibrary, ModelLibrary
 
@@ -468,3 +471,71 @@ def test_without_fontconfig_fonts_are_listed_but_not_judged(tmp_path: Path) -> N
 
     assert [(f.families, f.missing) for f in result.fonts] == [(["Lobster"], [])]
     assert not result.fonts_checked
+
+
+# ── the pin fix a missing-file diagnostic carries (#8638) ─────────────────────
+
+
+@pytest.mark.parametrize(
+    ("message", "target"),
+    [
+        ("Can't find include file 'BOSL2/std.scad'.", "BOSL2/std.scad"),
+        ("Can't open library 'BOSL2/gears.scad'.", "BOSL2/gears.scad"),
+        ("Parser error: syntax error", None),
+    ],
+)
+def test_the_missing_file_is_read_from_openscads_warning(message: str, target: str | None) -> None:
+    assert missing_target(message) == target
+
+
+def test_the_missing_file_is_read_from_the_statement_on_its_line() -> None:
+    assert statement_target("include <BOSL2/std.scad>; // a comment") == "BOSL2/std.scad"
+    assert statement_target("  use < gridfinity/base.scad >") == "gridfinity/base.scad"
+    assert statement_target("cube(1);") is None
+
+
+def test_an_unpinned_curated_library_gets_a_pin_fix(tmp_path: Path) -> None:
+    fixer = PinFixer([], candidates=no_candidates(), libraries_root=tmp_path)
+
+    fix = fixer.fix("BOSL2/std.scad")
+
+    assert fix is not None
+    assert (fix.kind, fix.name, fix.url, fix.ref, fix.source) == (
+        "pin_library",
+        "BOSL2",
+        BOSL2.url,
+        BOSL2.ref,
+        "catalogue",
+    )
+
+
+def test_a_pinned_library_a_sibling_file_or_no_target_gets_no_fix(tmp_path: Path) -> None:
+    fixer = PinFixer([pin("BOSL2")], candidates=no_candidates(), libraries_root=tmp_path)
+
+    assert fixer.fix("BOSL2/std.scad") is None
+    assert fixer.fix("lib.scad") is None
+    assert fixer.fix(None) is None
+
+
+def test_a_library_no_one_provides_gets_no_fix(tmp_path: Path) -> None:
+    fixer = PinFixer([], candidates=no_candidates(), libraries_root=tmp_path)
+
+    assert fixer.fix("NopeLib/x.scad") is None
+
+
+def test_the_fixer_reads_the_pin_index_once_and_only_when_needed(tmp_path: Path) -> None:
+    calls: list[int] = []
+
+    def pin_index() -> Mapping[str, Sequence[tuple[str, ModelLibrary]]]:
+        calls.append(1)
+        return {}
+
+    fixer = PinFixer(
+        [], candidates=Candidates(catalogue=[BOSL2], pin_index=pin_index), libraries_root=tmp_path
+    )
+    fixer.fix("lib.scad")
+    assert calls == []
+    fixer.fix("BOSL2/std.scad")
+    fixer.fix("BOSL2/gears.scad")
+    fixer.fix("Other/x.scad")
+    assert calls == [1]

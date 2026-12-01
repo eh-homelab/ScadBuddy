@@ -56,6 +56,13 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   location_not_found: 'That place is not there. Choose another place.',
   entity_not_found: 'Something this names is not there. It may have been merged or deleted.',
   operation_not_found: 'ScadBuddy has no record of that operation.',
+  supplier_not_found: 'That supplier is not there. It may have been deleted.',
+  offer_not_found: 'That offer is not there. It may have been deleted.',
+  price_not_found: 'That price is not there. It may have been deleted.',
+  invoice_not_found: 'That invoice is not there. It may have been deleted.',
+  invoice_line_not_found: 'That invoice line is not there. It may have been removed from its invoice.',
+  invoice_file_not_found: 'That invoice has no file. Attach one first.',
+  shopping_item_not_found: 'That shopping list entry is not there. It may have been removed.',
   // 409
   kind_exists: 'An item kind already has that id. Choose another id.',
   kind_in_use: 'The kind has items or live child kinds, or it is built in, so it cannot change like that.',
@@ -70,6 +77,25 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   handler_not_built: 'ScadBuddy cannot do this step for this kind yet.',
   wrong_counting: 'This item is counted another way: use lots for an item counted in lots, units for one counted in units, and a term for a term service.',
   recost_orders_moved: 'Orders kept taking from this lot while it was re-costed. Try again.',
+  supplier_exists: 'A supplier already has that name. Choose another name.',
+  supplier_archived: 'The supplier is archived. Restore the supplier first.',
+  offer_exists: 'This supplier already has an offer of this item with that SKU.',
+  price_from_invoice: 'This price came from an invoice. It goes with its invoice, so you cannot delete it alone.',
+  invoice_exists: 'This supplier already has an invoice with that number.',
+  invoice_confirmed: 'This invoice is confirmed. You can change only its note and its file.',
+  import_run_changed: 'Another import changed this invoice since you read it. Read it again, then try again.',
+  invoice_no_lines: 'This invoice has no lines. Add a line before you confirm it.',
+  invoice_supplier_archived: 'The supplier is archived. Restore the supplier or move the invoice to another supplier.',
+  invoice_currency: "The invoice is not in the shop's currency. Change the shop's currency or the invoice's currency.",
+  invoice_not_reconciled: 'The total is not the lines plus shipping. Correct the amounts before you confirm.',
+  invoice_line_refused: 'A line cannot be confirmed. Correct that line, then confirm again.',
+  invoice_line_over_adopted: 'A line takes in more stock than it received, so it cannot change until that line is corrected.',
+  invoice_not_confirmed: 'Only a confirmed invoice can be amended. Confirm it first.',
+  link_currency: 'That order is in another currency than the invoice. Link the line to an order in the same currency.',
+  link_order_not_submitted: 'That order is a storefront cart that has not been submitted yet. Link the line to a submitted order.',
+  link_consumer_twice: 'Two links reach the same printer or order. Keep one link for each.',
+  spool_refused: 'A spool on this invoice cannot be written. Check the spool and its type, then try again.',
+  spool_type_refused: 'A new spool type on this invoice cannot be made. Check its code and names, then try again.',
   // 422
   kind_cycle: 'A kind cannot be under itself or under one of its own kinds. Choose another parent.',
   bad_quantity: 'Enter a quantity above 0.',
@@ -81,13 +107,20 @@ const INVENTORY_MESSAGES: Record<string, string> = {
   bad_limit: 'Ask for 1 to 5000 rows.',
   bad_input: 'Some of the values are not correct. Check them and try again.',
   bad_property_value: 'A property value does not fit its key.',
+  bad_invoice_ref: 'The invoice names a supplier, item or offer that is not there or cannot be used.',
+  bad_proposed_item: 'A new item on a line is missing what its kind needs.',
+  mixed_line_tax: 'Give a tax on every line, or on no line.',
+  invoice_math: 'The invoice amounts cannot be worked out. Check the tax and the line amounts.',
+  invoice_out_of_range: 'A line amount or the invoice total is too large.',
+  bad_shopping_ref: 'The shopping list entry names an item or offer that is not there, or an offer of another item.',
+  cost_too_high: 'The cost per unit is too large to keep. Check the amounts.',
   relation_target_refused: 'A service term covers only a unit or an item. Remove the other entry.',
   // 500
   inventory_activity_failed: 'The change stopped before it finished. Check the item before you try again.',
 }
 
 /** The codes whose detail names the field or the reason, added to the message. */
-const WITH_DETAIL = new Set(['bad_quantity', 'bad_property_schema', 'bad_input', 'class_invalid', 'bad_property_value'])
+const WITH_DETAIL = new Set(['bad_quantity', 'bad_property_schema', 'bad_input', 'class_invalid', 'bad_property_value', 'invoice_line_over_adopted'])
 
 const name = (ref: unknown) => String(ref).replace(/^item_kind:/, '')
 const value = (v: unknown) => (v == null ? 'not set' : String(v))

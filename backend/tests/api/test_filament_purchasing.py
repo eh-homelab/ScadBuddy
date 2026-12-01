@@ -1,187 +1,330 @@
-"""`/api/v1/filament` suppliers, products and prices (#6266)."""
+"""`/api/v1/filament` purchasing (#6266) over scadbuddy-core (#9006, K3 layer 5): each route
+keeps the filament contract and forwards to Go. Go and Temporal are fakes here (R-K1-21):
+a read answers Go's recorded answer, a write's start is checked and answered. The Go tests
+hold the purchasing rules; these hold the forward and the filament projection. The spool
+tables are Python's, so the spools and types here are real rows."""
 
 from __future__ import annotations
 
+import json
+import time
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
-from uuid import uuid4
+from typing import Any
+from uuid import UUID, uuid4
 
-import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
 
 from tests.api.test_settings_runtime import _state
+from tests.support.inventory_core import HANG, Go, install_go
+from tests.support.operations import press
 
 pytestmark = pytest.mark.requires_postgres
 
 URL = "/api/v1/filament"
 MISSING = "00000000-0000-4000-8000-000000000001"
+PROBLEMS = "https://scadbuddy.dev/problems/inventory/"
+ANSWERS = (
+    Path(__file__).resolve().parents[3]
+    / "tools/go/core/internal/inventory/activities/testdata/answers/purchasing"
+)
 
 
-def _type(client: TestClient, code: str = "PLA-WHT") -> str:
+def answer(name: str) -> Any:
+    """Go's recorded purchasing answer `name`."""
+    return json.loads((ANSWERS / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def done(status: int, body: Any) -> dict[str, Any]:
+    return {"status": status, "body": body}
+
+
+def refusal(status: int, code: str, **extra: Any) -> dict[str, Any]:
+    """Go's refusal of a write, as its activity answers it."""
+    body = {"type": PROBLEMS + code, "title": "x", "status": status, "detail": code, "code": code}
+    return done(status, body | extra)
+
+
+@pytest.fixture
+def go(client: TestClient) -> Go:
+    return install_go(client)
+
+
+def _type(client: TestClient, code: str = "PLA-WHT", rgba: str = "#FFFFFF") -> str:
+    """A spool type (Python's still), which a trigger gives an item of the same id."""
     material = next(
         m["id"] for m in client.get(f"{URL}/catalog/materials").json() if m["name"] == "PLA"
     )
     made = client.post(
         f"{URL}/types",
-        json={"code": code, "material_id": material, "rgba": "#FFFFFF", "label_weight_g": 1000},
+        json={"code": code, "material_id": material, "rgba": rgba, "label_weight_g": 1000},
     )
     assert made.status_code == 201, made.text
     return str(made.json()["id"])
 
 
-def _supplier(client: TestClient, name: str = "Acme") -> str:
-    made = client.post(f"{URL}/suppliers", json={"name": name})
+def _spool(client: TestClient, type_id: str) -> dict[str, Any]:
+    made = client.post(f"{URL}/spools", json={"type_id": type_id})
     assert made.status_code == 201, made.text
-    return str(made.json()["id"])
+    body: dict[str, Any] = made.json()
+    return body
 
 
-def _product(client: TestClient, supplier_id: str, type_id: str, sku: str = "S1") -> str:
-    made = client.post(
-        f"{URL}/suppliers/{supplier_id}/products", json={"type_id": type_id, "sku": sku}
+def _unit_of(client: TestClient, spool_id: str) -> str:
+    with _state(client).refs.pool.connection() as conn:
+        row = conn.execute(
+            "SELECT unit_id FROM filament_spools WHERE id = %s", (spool_id,)
+        ).fetchone()
+    assert row is not None
+    return str(row["unit_id"])
+
+
+# -- suppliers ----------------------------------------------------------------------------
+
+
+def test_suppliers_are_read_and_written_through_go(client: TestClient, go: Go) -> None:
+    supplier = answer("Supplier")
+    go.reads["/suppliers"] = (200, answer("SupplierList"))
+    go.reads[f"/suppliers/{supplier['id']}"] = (200, supplier)
+    go.temporal.answers += [done(201, answer("SupplierCreate")), done(200, supplier)]
+
+    listed = client.get(f"{URL}/suppliers", params={"include_archived": True})
+    one = client.get(f"{URL}/suppliers/{supplier['id']}")
+    made = client.post(f"{URL}/suppliers", json={"name": "Bambu Lab"}, headers=press())
+    patched = client.patch(
+        f"{URL}/suppliers/{supplier['id']}", json={"archived": True}, headers=press()
     )
-    assert made.status_code == 201, made.text
-    return str(made.json()["id"])
+
+    assert listed.json() == answer("SupplierList")["suppliers"]
+    assert dict(go.seen[0].url.params) == {"archived": "true"}
+    assert one.json() == supplier
+    assert (made.status_code, made.json()) == (201, answer("SupplierCreate"))
+    assert patched.status_code == 200, patched.text
+    create, update = go.temporal.starts
+    assert (create.name, create.arg["body"]) == ("inventory.SupplierCreate", {"name": "Bambu Lab"})
+    assert update.name == "inventory.SupplierUpdate"
+    assert (update.arg["params"], update.arg["body"]) == (
+        {"supplier_id": supplier["id"]},
+        {"archived": True},
+    )
 
 
-def test_a_script_url_is_refused(client: TestClient) -> None:
+def test_a_script_url_is_refused_before_go(client: TestClient, go: Go) -> None:
     bad = client.post(f"{URL}/suppliers", json={"name": "X", "website": "javascript:alert(1)"})
-    assert bad.status_code == 422, bad.text
-    supplier_id = _supplier(client)
-    refused = client.patch(
-        f"{URL}/suppliers/{supplier_id}", json={"website": "javascript:alert(1)"}
-    )
-    assert refused.status_code == 422
     product = client.post(
-        f"{URL}/suppliers/{supplier_id}/products",
-        json={"type_id": _type(client), "sku": "S", "product_url": "data:text/html,x"},
+        f"{URL}/suppliers/{MISSING}/products",
+        json={"type_id": MISSING, "sku": "S", "product_url": "data:text/html,x"},
     )
-    assert product.status_code == 422, product.text
+    null = client.patch(f"{URL}/suppliers/{MISSING}", json={"name": None})
+    assert (bad.status_code, product.status_code, null.status_code) == (422, 422, 422)
+    assert go.temporal.starts == []
 
 
-def test_a_price_defaults_to_the_shops_currency_and_today(client: TestClient) -> None:
-    assert client.put("/api/v1/settings", json={"orders_currency": "EUR"}).status_code == 200
-    supplier_id = _supplier(client)
-    product_id = _product(client, supplier_id, _type(client))
-    made = client.post(f"{URL}/products/{product_id}/prices", json={"price": "21.40"})
+def test_gos_refusal_passes_through_with_its_code(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(refusal(409, "supplier_exists"))
+    refused = client.post(f"{URL}/suppliers", json={"name": "acme"}, headers=press())
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "supplier_exists"
+    missing = client.get(f"{URL}/suppliers/{MISSING}")
+    assert missing.status_code == 404
+
+
+def test_stats_keep_four_places_and_leave_out_the_kinds(client: TestClient, go: Go) -> None:
+    go.reads["/suppliers/stats"] = (200, answer("SupplierStatsList"))
+    [row] = client.get(f"{URL}/suppliers/stats").json()
+    assert row["spend"] == "42.5000"
+    assert "received" not in row
+    assert (row["spool_count"], row["remaining_g"], row["consumed_g"]) == (1, 800, 50)
+
+
+def test_a_write_that_takes_long_is_a_202(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(HANG)
+    accepted = client.post(f"{URL}/suppliers", json={"name": "Slow"}, headers=press())
+    assert accepted.status_code == 202, accepted.text
+    assert accepted.json()["kind"] == "inventory.SupplierCreate"
+
+
+# -- products and prices ------------------------------------------------------------------
+
+
+def test_a_supplier_lists_its_filament_offers_as_products(client: TestClient, go: Go) -> None:
+    offer = answer("Offer")
+    hardware = {**offer, "id": str(uuid4()), "type_id": None, "sku": "M3"}
+    supplier = offer["supplier_id"]
+    go.reads[f"/suppliers/{supplier}/offers"] = (200, {"offers": [offer, hardware]})
+
+    [product] = client.get(f"{URL}/suppliers/{supplier}/products").json()
+
+    assert product == {
+        "id": offer["id"],
+        "created_at": offer["created_at"],
+        "updated_at": offer["updated_at"],
+        "supplier_id": supplier,
+        "type_id": offer["type_id"],
+        "sku": "10101",
+        "product_url": offer["url"],
+        "pack_size": 2,
+        "note": None,
+        "archived_at": None,
+        "newest_price": {
+            "id": offer["latest_price"]["id"],
+            "created_at": offer["latest_price"]["created_at"],
+            "updated_at": offer["latest_price"]["created_at"],
+            "product_id": offer["id"],
+            "price": "50.0000",
+            "currency": "USD",
+            "on_date": "2026-11-20",
+            "source": "manual",
+            "invoice_line_id": None,
+            "invoice_id": None,
+            "price_per_kg": "25.0000",
+        },
+    }
+
+
+def test_a_product_is_an_offer_of_its_types_item(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(done(201, answer("Offer")))
+    supplier = str(uuid4())
+    body = {"type_id": MISSING, "sku": "S1", "product_url": "https://x.example/p", "pack_size": 2}
+
+    made = client.post(f"{URL}/suppliers/{supplier}/products", json=body, headers=press())
+
     assert made.status_code == 201, made.text
-    body = made.json()
-    assert body["currency"] == "EUR"
-    assert body["source"] == "manual"
-    assert body["on_date"] == datetime.now(UTC).date().isoformat()
+    assert made.json()["type_id"] == answer("Offer")["type_id"]
+    assert go.start.name == "inventory.OfferCreate"
+    assert go.start.arg["body"] == {
+        "supplier_id": supplier,
+        "item_id": MISSING,
+        "sku": "S1",
+        "url": "https://x.example/p",
+        "pack_size": "2",
+    }
 
 
-def test_a_price_is_a_string(client: TestClient) -> None:
-    product_id = _product(client, _supplier(client), _type(client))
+def test_a_product_patch_archives_in_the_same_write(client: TestClient, go: Go) -> None:
+    offer = answer("Offer")
+    archived = {**offer, "archived_at": offer["created_at"]}
+    go.temporal.answers += [done(200, archived), done(200, offer)]
+
+    patched = client.patch(
+        f"{URL}/products/{offer['id']}",
+        json={"product_url": None, "archived": True},
+        headers=press(),
+    )
+
+    assert patched.status_code == 200, patched.text
+    [update] = go.temporal.starts
+    assert (update.name, update.arg["body"]) == (
+        "inventory.OfferUpdate",
+        {"url": None, "archived": True},
+    )
+    restore = client.patch(f"{URL}/products/{offer['id']}", json={"archived": False})
+    assert restore.status_code in (200, 202), restore.text
+    assert go.temporal.starts[-1].name == "inventory.OfferRestore"
+    assert go.temporal.starts[-1].arg["body"] is None
+
+
+def test_a_product_edit_that_answers_202_still_archives(client: TestClient, go: Go) -> None:
+    """R-K3-16: the edit is one write, so its 202 leaves no archive step unsent."""
+    go.temporal.answers.append(HANG)
+
+    accepted = client.patch(
+        f"{URL}/products/{MISSING}", json={"sku": "S2", "archived": True}, headers=press()
+    )
+
+    assert accepted.status_code == 202, accepted.text
+    [update] = go.temporal.starts
+    assert (update.name, update.arg["body"]) == (
+        "inventory.OfferUpdate",
+        {"sku": "S2", "archived": True},
+    )
+
+
+def test_a_null_type_is_a_bad_field(client: TestClient, go: Go) -> None:
+    cleared = client.patch(f"{URL}/products/{MISSING}", json={"type_id": None})
+    assert cleared.status_code == 422, cleared.text
+    assert cleared.json().get("code") != "offer_item_fixed"
+    assert go.temporal.starts == []
+
+
+def test_a_product_keeps_its_type(client: TestClient, go: Go) -> None:
+    offer = answer("Offer")
+    go.reads[f"/offers/{offer['id']}"] = (200, offer)
+
+    moved = client.patch(f"{URL}/products/{offer['id']}", json={"type_id": MISSING})
+    same = client.patch(f"{URL}/products/{offer['id']}", json={"type_id": offer["type_id"]})
+
+    assert moved.status_code == 422, moved.text
+    assert moved.json()["code"] == "offer_item_fixed"
+    assert same.status_code == 200, same.text
+    assert same.json()["id"] == offer["id"]
+    assert go.temporal.starts == []
+
+
+def test_prices_are_four_places_and_name_their_product(client: TestClient, go: Go) -> None:
+    offer_id = answer("PriceList")["prices"][0]["offer_id"]
+    go.reads[f"/offers/{offer_id}/prices"] = (200, answer("PriceList"))
+    go.temporal.answers += [done(201, answer("PriceAdd")), done(200, answer("PriceDelete"))]
+
+    [listed] = client.get(f"{URL}/products/{offer_id}/prices").json()
     made = client.post(
-        f"{URL}/products/{product_id}/prices", json={"price": "21.40", "on_date": "2026-11-17"}
+        f"{URL}/products/{offer_id}/prices", json={"price": "21.40"}, headers=press()
+    )
+    gone = client.delete(f"{URL}/prices/{answer('PriceDelete')['id']}", headers=press())
+
+    assert (listed["product_id"], listed["price"], listed["price_per_kg"]) == (
+        offer_id,
+        "50.0000",
+        "25.0000",
     )
     assert made.status_code == 201, made.text
-    price = made.json()["price"]
-    assert isinstance(price, str)
-    assert price == "21.4000"
-    assert made.json()["price_per_kg"] == "21.4000"
-    listed = client.get(f"{URL}/products/{product_id}/prices").json()
-    assert [p["price"] for p in listed] == ["21.4000"]
-
-
-def test_a_supplier_is_added_changed_archived_and_refused_twice(client: TestClient) -> None:
-    supplier_id = _supplier(client)
-    assert client.post(f"{URL}/suppliers", json={"name": "acme"}).status_code == 409
-    patched = client.patch(f"{URL}/suppliers/{supplier_id}", json={"note": "n", "archived": True})
-    assert patched.json()["archived_at"] is not None
-    assert client.get(f"{URL}/suppliers").json() == []
-    assert len(client.get(f"{URL}/suppliers", params={"include_archived": True}).json()) == 1
-    assert client.get(f"{URL}/suppliers/{supplier_id}").json()["note"] == "n"
-
-
-def test_a_product_sheet_and_type_history(client: TestClient) -> None:
-    type_id = _type(client)
-    supplier_id = _supplier(client)
-    product_id = _product(client, supplier_id, type_id)
-    dup = client.post(
-        f"{URL}/suppliers/{supplier_id}/products", json={"type_id": type_id, "sku": "s1"}
+    assert isinstance(made.json()["price"], str)
+    add, delete = go.temporal.starts
+    assert (add.name, add.arg["params"], add.arg["body"]) == (
+        "inventory.PriceAdd",
+        {"offer_id": offer_id},
+        {"price": "21.40"},
     )
-    assert dup.status_code == 409
-    no_type = client.post(
-        f"{URL}/suppliers/{supplier_id}/products", json={"type_id": MISSING, "sku": "x"}
-    )
-    assert no_type.status_code == 422
-    for price, day in (("20.00", "2026-10-01"), ("22.00", "2026-11-01")):
-        client.post(f"{URL}/products/{product_id}/prices", json={"price": price, "on_date": day})
-    (row,) = client.get(f"{URL}/suppliers/{supplier_id}/price-sheet").json()
-    assert Decimal(row["change_pct"]) == Decimal(10)
-    assert row["product"]["newest_price"]["price"] == "22.0000"
-    (product,) = client.get(f"{URL}/suppliers/{supplier_id}/products").json()
-    assert product["newest_price"]["on_date"] == "2026-11-01"
-    history = client.get(f"{URL}/types/{type_id}/prices").json()
-    assert [(p["supplier_name"], p["sku"]) for p in history] == [("Acme", "S1")] * 2
-    price_id = history[0]["id"]
-    assert client.delete(f"{URL}/prices/{price_id}").status_code == 204
-    assert client.delete(f"{URL}/prices/{price_id}").status_code == 404
-    archived = client.patch(f"{URL}/products/{product_id}", json={"archived": True})
-    assert archived.json()["archived_at"] is not None
-    assert client.get(f"{URL}/suppliers/{supplier_id}/price-sheet").json() == []
+    assert gone.status_code == 204
+    assert delete.name == "inventory.PriceDelete"
 
 
-def test_missing_rows_are_404(client: TestClient) -> None:
-    ghost = str(uuid4())
-    for path in (
-        f"/suppliers/{ghost}",
-        f"/suppliers/{ghost}/products",
-        f"/suppliers/{ghost}/price-sheet",
-        f"/products/{ghost}/prices",
-        f"/types/{ghost}/prices",
-    ):
-        assert client.get(f"{URL}{path}").status_code == 404, path
-    assert client.patch(f"{URL}/suppliers/{ghost}", json={"note": "x"}).status_code == 404
-    assert client.patch(f"{URL}/products/{ghost}", json={"note": "x"}).status_code == 404
-    assert (
-        client.post(
-            f"{URL}/suppliers/{ghost}/products", json={"type_id": MISSING, "sku": "x"}
-        ).status_code
-        == 404
-    )
-    assert client.post(f"{URL}/products/{ghost}/prices", json={"price": "1"}).status_code == 404
-    assert client.delete(f"{URL}/prices/{ghost}").status_code == 404
+def test_a_price_from_an_invoice_is_a_409(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(refusal(409, "price_from_invoice"))
+    refused = client.delete(f"{URL}/prices/{MISSING}", headers=press())
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "price_from_invoice"
 
 
-def test_null_for_a_required_field_is_422(client: TestClient) -> None:
-    supplier_id = _supplier(client)
-    product_id = _product(client, supplier_id, _type(client))
-    assert client.patch(f"{URL}/suppliers/{supplier_id}", json={"name": None}).status_code == 422
-    for field in ("type_id", "sku", "pack_size"):
-        refused = client.patch(f"{URL}/products/{product_id}", json={field: None})
-        assert refused.status_code == 422, field
-
-
-def test_a_restore_onto_a_taken_name_or_sku_is_409(client: TestClient) -> None:
-    first = _supplier(client)
-    client.patch(f"{URL}/suppliers/{first}", json={"archived": True})
-    _supplier(client)
-    assert client.patch(f"{URL}/suppliers/{first}", json={"archived": False}).status_code == 409
-    supplier_id = _supplier(client, "Other")
+def test_the_type_history_reads_its_items_prices(client: TestClient, go: Go) -> None:
     type_id = _type(client)
-    one = _product(client, supplier_id, type_id)
-    client.patch(f"{URL}/products/{one}", json={"archived": True})
-    _product(client, supplier_id, type_id)
-    assert client.patch(f"{URL}/products/{one}", json={"archived": False}).status_code == 409
+    go.reads[f"/items/{type_id}/prices"] = (200, answer("ItemPriceList"))
+
+    [point] = client.get(f"{URL}/types/{type_id}/prices").json()
+
+    recorded = answer("ItemPriceList")["prices"][0]
+    assert point["product_id"] == recorded["offer_id"]
+    assert (point["sku"], point["supplier_name"]) == ("10101", "Bambu Lab")
+    assert (point["product_archived"], point["supplier_archived"]) == (False, False)
+    assert client.get(f"{URL}/types/{MISSING}/prices").status_code == 404
 
 
-def test_the_type_history_marks_archived_rows(client: TestClient) -> None:
-    type_id = _type(client)
-    supplier_id = _supplier(client)
-    product_id = _product(client, supplier_id, type_id)
-    client.post(f"{URL}/products/{product_id}/prices", json={"price": "5"})
-    client.patch(f"{URL}/products/{product_id}", json={"archived": True})
-    client.patch(f"{URL}/suppliers/{supplier_id}", json={"archived": True})
-    (point,) = client.get(f"{URL}/types/{type_id}/prices").json()
-    assert (point["product_archived"], point["supplier_archived"]) == (True, True)
+def test_the_price_sheet_keeps_the_filament_rows(client: TestClient, go: Go) -> None:
+    sheet = answer("PriceSheet")
+    hardware = {**sheet["rows"][0], "type_code": None, "type_label": "M3 bolt"}
+    supplier = str(uuid4())
+    go.reads[f"/suppliers/{supplier}/price-sheet"] = (200, {"rows": [*sheet["rows"], hardware]})
+
+    rows = client.get(f"{URL}/suppliers/{supplier}/price-sheet").json()
+
+    assert [r["type_code"] for r in rows] == [r["type_code"] for r in sheet["rows"]]
+    assert rows[1]["change_pct"] == "-10.0"
+    assert rows[1]["newest"]["price"] == "18.0000"
 
 
-# -- invoices ---------------------------------------------------------------------------
+# -- invoices -----------------------------------------------------------------------------
 
 
 def _invoice_body(supplier_id: str, **over: object) -> dict[str, object]:
@@ -201,141 +344,462 @@ def _invoice_body(supplier_id: str, **over: object) -> dict[str, object]:
     }
 
 
-def test_an_invoice_is_made_with_string_money(client: TestClient) -> None:
-    made = client.post(f"{URL}/invoices", json=_invoice_body(_supplier(client)))
-    assert made.status_code == 201, made.text
-    body = made.json()
-    assert body["reconciles"] is True
-    assert body["minor_exponent"] == 2
-    assert [line["allocated_cost"] for line in body["lines"]] == ["46.8000", "70.2000"]
-    assert body["lines"][0]["tax_basis"] == "receipt-wide 7.0%"
-    assert body["file"] is None
-    assert client.get(f"{URL}/invoices/{body['id']}").json() == body
-    assert [i["id"] for i in client.get(f"{URL}/invoices").json()] == [body["id"]]
-
-
-def test_an_import_run_is_set_and_claimed_only_from_the_value_read(client: TestClient) -> None:
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(_supplier(client))).json()
-    assert draft["import_run_id"] is None
-    url = f"{URL}/invoices/{draft['id']}"
-    first = client.patch(url, json={"import_run_id": "s-1", "if_import_run_id": None})
-    assert first.status_code == 200, first.text
-    assert first.json()["import_run_id"] == "s-1"
-    # A second writer that read `null` loses: the value is not what it read (#6267).
-    lost = client.patch(url, json={"import_run_id": "s-2", "if_import_run_id": None})
-    assert lost.status_code == 409, lost.text
-    assert client.get(url).json()["import_run_id"] == "s-1"
-    # Replacing a dead run: the writer names the value it read.
-    won = client.patch(url, json={"import_run_id": "s-3", "if_import_run_id": "s-1"})
-    assert won.status_code == 200, won.text
-    assert won.json()["import_run_id"] == "s-3"
-    # With no condition the field is a plain write, and the condition alone changes nothing.
-    assert client.patch(url, json={"import_run_id": None}).json()["import_run_id"] is None
-    assert client.patch(url, json={"if_import_run_id": "x"}).status_code == 409
-
-
-def test_an_import_run_already_on_another_invoice_is_a_409(client: TestClient) -> None:
-    supplier = _supplier(client)
-    one = client.post(f"{URL}/invoices", json=_invoice_body(supplier)).json()
-    two = client.post(f"{URL}/invoices", json=_invoice_body(supplier)).json()
-    assert (
-        client.patch(f"{URL}/invoices/{one['id']}", json={"import_run_id": "s-1"}).status_code
-        == 200
-    )
-    refused = client.patch(f"{URL}/invoices/{two['id']}", json={"import_run_id": "s-1"})
-    assert refused.status_code == 409, refused.text
-    assert client.get(f"{URL}/invoices/{two['id']}").json()["import_run_id"] is None
-
-
-def test_mixed_line_tax_is_a_422(client: TestClient) -> None:
+def test_an_invoice_line_is_sent_as_the_one_line_model(client: TestClient, go: Go) -> None:
+    type_id, spool = _type(client), str(uuid4())
+    go.temporal.answers.append(done(201, answer("InvoiceCreate")))
+    proposed = {
+        "code": "PLA-RED",
+        "material_name": "PLA",
+        "rgba": "#FF0000",
+        "label_weight_g": 1000,
+    }
     lines = [
-        {"description": "a", "quantity": 1, "unit_price": "40", "line_tax": "3"},
-        {"description": "b", "quantity": 1, "unit_price": "60"},
+        {
+            "description": "PLA white",
+            "quantity": 2,
+            "unit_price": "20.00",
+            "type_id": type_id,
+            "supplier_product_id": MISSING,
+            "update_spool_ids": [spool],
+        },
+        {"description": "PLA red", "quantity": 1, "unit_price": "60", "proposed_type": proposed},
     ]
-    refused = client.post(f"{URL}/invoices", json=_invoice_body(_supplier(client), lines=lines))
-    assert refused.status_code == 422, refused.text
-    assert client.get(f"{URL}/invoices").json() == []
+    body = _invoice_body(MISSING, lines=lines, number="A-1")
+
+    made = client.post(f"{URL}/invoices", json=body, headers=press())
+
+    assert made.status_code == 201, made.text
+    sent = go.start.arg["body"]
+    assert go.start.name == "inventory.InvoiceCreate"
+    assert sent["number"] == "A-1"
+    first, second = sent["lines"]
+    assert first == {
+        "description": "PLA white",
+        "quantity": 2,
+        "unit_price": "20.00",
+        "item_id": type_id,
+        "offer_id": MISSING,
+        "adopt_ids": [spool],
+    }
+    assert second["proposed_item"]["kind"] == "filament"
+    assert second["proposed_item"]["spool_type"]["code"] == "PLA-RED"
 
 
-def test_the_same_number_twice_is_a_409_with_the_first_id(client: TestClient) -> None:
-    supplier = _supplier(client)
-    first = client.post(f"{URL}/invoices", json=_invoice_body(supplier, number="INV-1"))
-    assert first.status_code == 201
-    second = client.post(f"{URL}/invoices", json=_invoice_body(supplier, number="inv-1"))
-    assert second.status_code == 409, second.text
-    assert second.json()["existing_invoice_id"] == first.json()["id"]
-    assert len(client.get(f"{URL}/invoices").json()) == 1
+def test_an_invoice_reads_as_the_filament_invoice(client: TestClient, go: Go) -> None:
+    """A line's item is its spool type, its adopted units their spools, and what it made
+    the spools of its units."""
+    type_id = _type(client)
+    adopted = _spool(client, type_id)
+    made = answer("InvoiceMade")
+    [line] = made["lines"]
+    line = {**line, "item_id": type_id, "adopt_ids": [_unit_of(client, adopted["id"])]}
+    line["proposed_item"] = {
+        "kind": "filament",
+        "spool_type": {
+            "code": "PLA-X",
+            "rgba": "#000000FF",
+            "label_weight_g": 1000,
+            "material_name": "PLA",
+        },
+    }
+    go.reads[f"/invoices/{made['id']}"] = (200, {**made, "lines": [line]})
+
+    shown = client.get(f"{URL}/invoices/{made['id']}")
+
+    assert shown.status_code == 200, shown.text
+    [got] = shown.json()["lines"]
+    assert got["type_id"] == type_id
+    assert got["supplier_product_id"] is None
+    assert got["update_spool_ids"] == [adopted["id"]]
+    assert got["spool_ids"] == [m["spool_id"] for m in line["made"] if m["spool_id"]]
+    assert got["proposed_type"]["code"] == "PLA-X"
+    assert (got["unit_cost"], got["allocated_cost"]) == ("10.0000", "30.0000")
+    assert shown.json()["spool_count"] == 3
 
 
-def test_a_number_edit_onto_a_taken_number_is_a_409(client: TestClient) -> None:
-    supplier = _supplier(client)
-    first = client.post(f"{URL}/invoices", json=_invoice_body(supplier, number="INV-1")).json()
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(supplier)).json()
-    refused = client.patch(f"{URL}/invoices/{draft['id']}", json={"number": "INV-1"})
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["existing_invoice_id"] == first["id"]
+def test_a_hardware_line_has_no_type(client: TestClient, go: Go) -> None:
+    made = answer("InvoiceMade")
+    [line] = made["lines"]
+    go.reads[f"/invoices/{made['id']}"] = (200, {**made, "lines": [{**line, "made": []}]})
+    [got] = client.get(f"{URL}/invoices/{made['id']}").json()["lines"]
+    assert (got["type_id"], got["spool_ids"], got["update_spool_ids"]) == (None, [], [])
 
 
-def test_a_second_import_run_id_is_a_200_with_the_first(client: TestClient) -> None:
-    supplier = _supplier(client)
-    first = client.post(f"{URL}/invoices", json=_invoice_body(supplier, import_run_id="r1"))
-    assert first.status_code == 201
+def test_the_invoice_list_and_its_filters(client: TestClient, go: Go) -> None:
+    go.reads["/invoices"] = (200, answer("InvoiceList"))
+    listed = client.get(f"{URL}/invoices", params={"supplier_id": MISSING, "status": "draft"})
+    assert listed.json() == answer("InvoiceList")["invoices"]
+    assert dict(go.seen[0].url.params) == {"supplier_id": MISSING, "status": "draft"}
+    assert client.get(f"{URL}/invoices", params={"status": "bogus"}).status_code == 422
+
+
+def test_a_repeated_import_run_keeps_gos_200(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(done(200, answer("Invoice")))
     again = client.post(
-        f"{URL}/invoices", json=_invoice_body(supplier, import_run_id="r1", lines=[])
+        f"{URL}/invoices", json=_invoice_body(MISSING, import_run_id="run-1"), headers=press()
     )
     assert again.status_code == 200, again.text
-    assert again.json()["id"] == first.json()["id"]
-    assert len(again.json()["lines"]) == 2
 
 
-def test_lines_are_replaced_and_a_missing_invoice_is_404(client: TestClient) -> None:
-    made = client.post(f"{URL}/invoices", json=_invoice_body(_supplier(client))).json()
-    put = client.put(
-        f"{URL}/invoices/{made['id']}/lines",
-        json=[{"description": "one", "quantity": 2, "unit_price": "50"}],
-    )
-    assert put.status_code == 200, put.text
-    assert put.json()["lines"][0]["allocated_cost"] == "117.0000"
-    assert put.json()["lines"][0]["unit_cost"] == "58.5000"
-    assert client.put(f"{URL}/invoices/{MISSING}/lines", json=[]).status_code == 404
-    assert client.get(f"{URL}/invoices/{MISSING}").status_code == 404
-    assert client.delete(f"{URL}/invoices/{MISSING}").status_code == 404
+def test_a_number_taken_is_a_409_with_the_first_id(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(refusal(409, "invoice_exists", existing_invoice_id=MISSING))
+    refused = client.post(f"{URL}/invoices", json=_invoice_body(MISSING), headers=press())
+    assert refused.status_code == 409
+    assert refused.json()["existing_invoice_id"] == MISSING
 
 
-def test_a_draft_deletes_and_a_confirmed_one_is_a_409(client: TestClient, pg_conninfo: str) -> None:
-    supplier = _supplier(client)
-    gone = client.post(f"{URL}/invoices", json=_invoice_body(supplier, number="G")).json()
-    assert client.delete(f"{URL}/invoices/{gone['id']}").status_code == 204
-    assert client.get(f"{URL}/invoices/{gone['id']}").status_code == 404
-    kept = client.post(f"{URL}/invoices", json=_invoice_body(supplier, number="K")).json()
-    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
-        conn.execute(
-            "UPDATE filament_invoices SET status = 'confirmed' WHERE id = %s", (kept["id"],)
-        )
-    url = f"{URL}/invoices/{kept['id']}"
-    assert client.delete(url).status_code == 409
-    assert client.put(f"{url}/lines", json=[]).status_code == 409
-    assert client.patch(url, json={"shipping": "1"}).status_code == 409
-    assert client.patch(url, json={"note": "paid"}).status_code == 200
-
-
-def test_the_invoice_list_filters_by_supplier_and_status(
-    client: TestClient, pg_conninfo: str
-) -> None:
-    one, two = _supplier(client, "One"), _supplier(client, "Two")
-    first = client.post(f"{URL}/invoices", json=_invoice_body(one, number="A")).json()
-    second = client.post(f"{URL}/invoices", json=_invoice_body(two, number="B")).json()
-    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
-        conn.execute(
-            "UPDATE filament_invoices SET status = 'confirmed' WHERE id = %s", (second["id"],)
-        )
-    assert [i["id"] for i in client.get(f"{URL}/invoices", params={"supplier_id": one}).json()] == [
-        first["id"]
+def test_a_patch_lines_and_a_delete_forward(client: TestClient, go: Go) -> None:
+    invoice = answer("Invoice")
+    go.temporal.answers += [
+        done(200, answer("InvoiceUpdate")),
+        done(200, answer("InvoiceLinesReplace")),
+        done(200, answer("InvoiceDelete")),
     ]
-    assert [
-        i["id"] for i in client.get(f"{URL}/invoices", params={"status": "confirmed"}).json()
-    ] == [second["id"]]
-    assert client.get(f"{URL}/invoices", params={"status": "bogus"}).status_code == 422
+    patched = client.patch(
+        f"{URL}/invoices/{invoice['id']}",
+        json={"note": None, "if_import_run_id": None},
+        headers=press(),
+    )
+    lines = client.put(
+        f"{URL}/invoices/{invoice['id']}/lines",
+        json=[{"description": "PLA", "quantity": 1, "unit_price": "40"}],
+        headers=press(),
+    )
+    gone = client.delete(f"{URL}/invoices/{invoice['id']}", headers=press())
+
+    assert (patched.status_code, lines.status_code, gone.status_code) == (200, 200, 204)
+    update, replace, delete = go.temporal.starts
+    assert update.arg["body"] == {"note": None, "if_import_run_id": None}
+    assert replace.name == "inventory.InvoiceLinesReplace"
+    assert replace.arg["body"] == {
+        "lines": [{"description": "PLA", "quantity": 1, "unit_price": "40"}]
+    }
+    assert (delete.name, delete.arg["params"]) == (
+        "inventory.InvoiceDelete",
+        {"invoice_id": invoice["id"]},
+    )
+
+
+def test_a_line_with_more_spools_than_its_quantity_is_a_422(client: TestClient, go: Go) -> None:
+    line = {
+        "description": "PLA",
+        "quantity": 1,
+        "unit_price": "40",
+        "update_spool_ids": [str(uuid4()), str(uuid4())],
+    }
+    refused = client.post(f"{URL}/invoices", json=_invoice_body(MISSING, lines=[line]))
+    assert refused.status_code == 422
+    assert go.temporal.starts == []
+
+
+def test_candidates_are_the_spools_go_finds(client: TestClient, go: Go) -> None:
+    type_id = _type(client)
+    new, costed = _spool(client, type_id), _spool(client, type_id)
+    found = answer("Candidates")
+    first, _, third = found["candidates"][0]["adopt"]
+    adopt = [
+        {**first, "spool_id": new["id"]},
+        {**third, "spool_id": costed["id"]},
+        {**first, "spool_id": None, "lot_id": str(uuid4()), "unit_id": None},
+    ]
+    go.reads[f"/invoices/{MISSING}/candidates"] = (
+        200,
+        {"candidates": [{**found["candidates"][0], "adopt": adopt}]},
+    )
+
+    [row] = client.get(f"{URL}/invoices/{MISSING}/candidates").json()
+
+    assert row["position"] == 1
+    assert [s["id"] for s in row["uncosted"]] == [new["id"]]
+    assert [s["id"] for s in row["costed"]] == [costed["id"]]
+    assert row["uncosted"][0]["number"] == new["number"]
+    assert row["uncosted"][0]["rgba"] == "#FFFFFFFF"
+
+
+# -- confirming an invoice ----------------------------------------------------------------
+
+
+def _fetches(monkeypatch: pytest.MonkeyPatch) -> list[list[Any]]:
+    """The profile fetches the confirm starts, by their type ids."""
+    started: list[list[Any]] = []
+
+    async def start(state: Any, type_ids: Any, *, actor: str) -> None:
+        started.append(list(type_ids))
+
+    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_profile_fetches", start)
+    return started
+
+
+def test_a_confirm_is_gos_and_starts_the_new_types_fetches(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    new_type = str(uuid4())
+    go.temporal.answers.append(done(200, made | {"new_type_ids": [new_type]}))
+
+    confirmed = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=press())
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert (go.start.name, go.start.arg["params"]) == (
+        "inventory.InvoiceConfirm",
+        {"invoice_id": made["id"]},
+    )
+    [line] = confirmed.json()["lines"]
+    assert line["spool_ids"] == [m["spool_id"] for m in made["lines"][0]["made"]]
+    assert line["supplier_product_id"] == made["lines"][0]["offer_id"]
+    assert confirmed.json()["status"] == "confirmed"
+    assert "new_type_ids" not in confirmed.json()
+    assert started == [[UUID(new_type)]]
+
+
+def test_a_repeat_confirm_starts_no_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    go.temporal.answers.append(done(200, answer("InvoiceConfirm")))
+    again = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+    assert again.status_code == 200, again.text
+    assert started == [[]]
+
+
+def test_a_repeated_confirm_starts_no_second_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Go answers a repeat of the key with the stored confirm; the fetch the first answer
+    started is not started again."""
+    started: list[list[Any]] = []
+    pool = _state(client).refs.pool
+
+    async def start(state: Any, type_ids: Any, *, actor: str) -> None:
+        started.append(list(type_ids))
+        with pool.connection() as conn:
+            for type_id in type_ids:
+                conn.execute(
+                    "INSERT INTO filament_profile_fetches (type_id, tdfp_id, started_by)"
+                    " VALUES (%s, 1, %s)",
+                    (type_id, actor),
+                )
+
+    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_profile_fetches", start)
+    new_type = _type(client)
+    made = answer("InvoiceConfirm") | {"new_type_ids": [new_type]}
+    go.temporal.answers += [done(200, made), done(200, made)]
+    key = press()
+
+    first = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=key)
+    assert first.status_code == 200, first.text
+    with pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO inventory_operations (id, kind, subject, status, created_at)"
+            " VALUES (%s, 'inventory.InvoiceConfirm', 'invoice:x', 'succeeded',"
+            " now() - interval '1 minute')",
+            (go.start.arg["key"],),
+        )
+    again = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=key)
+
+    assert again.status_code == 200, again.text
+    assert started == [[UUID(new_type)], []]
+
+
+def _fetches_from_operations(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> list[list[UUID]]:
+    """The fetches `confirm_fetches.after_operation` starts. Each start opens a run row,
+    as `start_fetch` does, so a later notice finds it."""
+    started: list[list[UUID]] = []
+    pool = _state(client).refs.pool
+
+    async def start(state: Any, type_ids: Any, *, actor: str) -> None:
+        started.append(list(type_ids))
+        with pool.connection() as conn:
+            for type_id in type_ids:
+                conn.execute(
+                    "INSERT INTO filament_profile_fetches (type_id, tdfp_id, started_by)"
+                    " VALUES (%s, 1, %s)",
+                    (type_id, actor),
+                )
+
+    monkeypatch.setattr("scadbuddy.inventory.confirm_fetches.start_profile_fetches", start)
+    return started
+
+
+def _confirm_ended(client: TestClient, go: Go, operation_id: str, new_type: str) -> None:
+    """Go ended the confirm `operation_id`: its row, its answer, and the notice."""
+    from scadbuddy.core.events import InventoryOperationEvent
+
+    with _state(client).refs.pool.connection() as conn:
+        conn.execute(
+            "INSERT INTO inventory_operations (id, kind, subject, status, actor, finished_at)"
+            " VALUES (%s, 'inventory.InvoiceConfirm', 'invoice:x', 'succeeded',"
+            ' \'{"kind": "browser", "principal": "p1"}\', now())'
+            " ON CONFLICT (id) DO NOTHING",
+            (operation_id,),
+        )
+    go.reads["/operations/one"] = (
+        200,
+        {
+            "id": operation_id,
+            "kind": "inventory.InvoiceConfirm",
+            "subject": "invoice:x",
+            "status": "succeeded",
+            "result": answer("InvoiceConfirm") | {"new_type_ids": [new_type]},
+            "created_at": "2026-11-29T00:00:00Z",
+        },
+    )
+    _state(client).events.publish(InventoryOperationEvent(operation_id=operation_id))
+
+
+def _until(check: Any) -> None:
+    for _ in range(200):
+        if check():
+            return
+        time.sleep(0.02)
+    raise AssertionError("never happened")
+
+
+def test_a_confirm_that_answers_202_starts_its_fetches_when_it_ends(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_answer = _fetches(monkeypatch)
+    started = _fetches_from_operations(client, monkeypatch)
+    new_type = _type(client)
+    go.temporal.answers.append(HANG)
+
+    accepted = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+
+    assert accepted.status_code == 202, accepted.text
+    assert on_answer == []
+    _confirm_ended(client, go, accepted.json()["id"], new_type)
+    _until(lambda: started)
+    assert started == [[UUID(new_type)]]
+
+
+def test_a_repeated_notice_of_a_confirm_starts_no_second_fetch(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches_from_operations(client, monkeypatch)
+    new_type = _type(client)
+
+    _confirm_ended(client, go, "browser:p1:confirm-again", new_type)
+    _until(lambda: started)
+    reads = len(go.seen)
+    _confirm_ended(client, go, "browser:p1:confirm-again", new_type)
+    _until(lambda: len(go.seen) > reads)
+    time.sleep(0.2)
+
+    assert started == [[UUID(new_type)]]
+
+
+@pytest.mark.parametrize(
+    ("code", "detail"),
+    [
+        ("invoice_no_lines", "an invoice with no lines cannot be confirmed"),
+        ("invoice_supplier_archived", "the supplier is archived: restore it"),
+        ("invoice_currency", "the invoice is in EUR but the shop's currency is USD"),
+        ("invoice_not_reconciled", "the total is 0.20 away from the lines plus shipping"),
+        ("invoice_line_refused", "line 1: a spool type with code PLA-WHT exists"),
+    ],
+)
+def test_a_confirm_refusal_is_a_409_with_its_message(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch, code: str, detail: str
+) -> None:
+    started = _fetches(monkeypatch)
+    sent = refusal(409, code) | {"body": refusal(409, code)["body"] | {"detail": detail}}
+    go.temporal.answers.append(sent)
+    refused = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["detail"]) == (code, detail)
+    assert started == []
+
+
+def test_a_lines_step_refused_as_a_422_is_a_409(client: TestClient, go: Go) -> None:
+    """Go keeps a line step's own status (`atLine`); the confirm's contract is a 409 for
+    every refusal, so the API answers it as one, with Go's code and the line."""
+    body = refusal(422, "bad_proposed_item")["body"] | {
+        "detail": "line 2: no material",
+        "position": 2,
+    }
+    go.temporal.answers.append(done(422, body))
+    refused = client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["position"]) == ("bad_proposed_item", 2)
+    assert "line 2" in refused.json()["detail"]
+
+
+def test_a_missing_invoice_is_a_404(client: TestClient, go: Go) -> None:
+    go.temporal.answers.append(refusal(404, "invoice_not_found"))
+    assert client.post(f"{URL}/invoices/{MISSING}/confirm", headers=press()).status_code == 404
+
+
+def test_the_generic_confirm_answers_the_new_types(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
+    made = answer("InvoiceConfirm")
+    new_type = str(uuid4())
+    go.temporal.answers.append(done(200, made | {"new_type_ids": [new_type]}))
+
+    confirmed = client.post(f"/api/v1/inventory/invoices/{made['id']}/confirm", headers=press())
+
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json() == made | {"new_type_ids": [new_type]}
+    assert started == [[UUID(new_type)]]
+
+
+# -- the generic /inventory purchasing routes ---------------------------------------------
+
+INVENTORY = "/api/v1/inventory"
+
+
+def test_the_generic_reads_answer_gos_json(client: TestClient, go: Go) -> None:
+    supplier, invoice = answer("Supplier"), answer("Invoice")
+    for path, name in (
+        ("/suppliers", "SupplierList"),
+        ("/suppliers/stats", "SupplierStatsList"),
+        (f"/suppliers/{supplier['id']}", "Supplier"),
+        (f"/suppliers/{supplier['id']}/price-sheet", "PriceSheet"),
+        (f"/items/{MISSING}/prices", "ItemPriceList"),
+        ("/invoices", "InvoiceList"),
+        (f"/invoices/{invoice['id']}", "Invoice"),
+        (f"/invoices/{invoice['id']}/candidates", "Candidates"),
+    ):
+        go.reads[path] = (200, answer(name))
+        got = client.get(INVENTORY + path)
+        assert (got.status_code, got.json()) == (200, answer(name)), path
+    assert go.temporal.starts == []
+
+
+def test_the_generic_writes_send_the_one_line_model(client: TestClient, go: Go) -> None:
+    go.temporal.answers += [
+        done(201, answer("SupplierCreate")),
+        done(201, answer("InvoiceCreate")),
+        done(200, answer("InvoiceLinesReplace")),
+        done(200, answer("InvoiceDelete")),
+        done(200, answer("PriceDelete")),
+    ]
+    line = {"description": "M3 bolt", "quantity": 1, "unit_price": "40", "kind": "expense"}
+    body = _invoice_body(MISSING, lines=[line])
+    invoice = answer("Invoice")["id"]
+
+    made = client.post(f"{INVENTORY}/suppliers", json={"name": "Bolt Depot"}, headers=press())
+    drafted = client.post(f"{INVENTORY}/invoices", json=body, headers=press())
+    lines = client.put(
+        f"{INVENTORY}/invoices/{invoice}/lines", json={"lines": [line]}, headers=press()
+    )
+    gone = client.delete(f"{INVENTORY}/invoices/{invoice}", headers=press())
+    price = client.delete(f"{INVENTORY}/prices/{MISSING}", headers=press())
+
+    assert [r.status_code for r in (made, drafted, lines, gone, price)] == [201, 201, 200, 204, 204]
+    names = [s.name.removeprefix("inventory.") for s in go.temporal.starts]
+    assert names == [
+        "SupplierCreate",
+        "InvoiceCreate",
+        "InvoiceLinesReplace",
+        "InvoiceDelete",
+        "PriceDelete",
+    ]
+    assert go.temporal.starts[1].arg["body"]["lines"] == [line]
 
 
 # -- an invoice's file ------------------------------------------------------------------
@@ -344,44 +808,54 @@ PDF = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 
-def _draft(client: TestClient, number: str = "F1") -> str:
-    made = client.post(f"{URL}/invoices", json=_invoice_body(_supplier(client), number=number))
-    assert made.status_code == 201, made.text
-    return str(made.json()["id"])
-
-
 def _send(client: TestClient, invoice_id: str, data: bytes, name: str) -> Response:
-    sent: Response = client.post(f"{URL}/invoices/{invoice_id}/file", files={"file": (name, data)})
+    sent: Response = client.post(
+        f"{URL}/invoices/{invoice_id}/file", files={"file": (name, data)}, headers=press()
+    )
     return sent
 
 
-def _holds(pg_conninfo: str, invoice_id: str) -> list[str]:
-    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
-        rows = conn.execute(
-            "SELECT key FROM blob_refs WHERE holder_kind = 'filament_invoice' AND holder_id = %s",
-            (invoice_id,),
-        ).fetchall()
-    return [r[0] for r in rows]
+def _with_invoice(go: Go) -> str:
+    invoice = answer("Invoice")
+    go.reads[f"/invoices/{invoice['id']}"] = (200, invoice)
+    return str(invoice["id"])
 
 
-def test_a_pdf_is_kept_and_listed(client: TestClient, pg_conninfo: str) -> None:
-    invoice_id = _draft(client)
+def test_a_pdf_is_kept_and_go_records_its_key(client: TestClient, go: Go) -> None:
+    invoice_id = _with_invoice(go)
+    go.temporal.answers.append(
+        done(200, {"name": "inv.pdf", "media_type": "application/pdf", "size": len(PDF)})
+    )
+
     sent = _send(client, invoice_id, PDF, "inv.pdf")
-    pointer = {"name": "inv.pdf", "media_type": "application/pdf", "size": len(PDF)}
+
     assert sent.status_code == 200, sent.text
-    assert sent.json() == pointer
+    assert sent.json() == {"name": "inv.pdf", "media_type": "application/pdf", "size": len(PDF)}
+    assert go.start.name == "inventory.InvoiceSetFile"
+    key = go.start.arg["body"]["key"]
+    assert go.start.arg["body"] == {
+        "key": key,
+        "name": "inv.pdf",
+        "media_type": "application/pdf",
+        "size": len(PDF),
+    }
+    go.reads[f"/invoices/{invoice_id}/file"] = (200, go.start.arg["body"])
     got = client.get(f"{URL}/invoices/{invoice_id}/file")
     assert got.content == PDF
     assert got.headers["content-type"] == "application/pdf"
     assert got.headers["content-disposition"].startswith("inline")
-    assert client.get(f"{URL}/invoices/{invoice_id}").json()["file"] == pointer
-    assert len(_holds(pg_conninfo, invoice_id)) == 1
+    assert got.headers["cache-control"] == "private, no-cache"
+    assert got.headers["x-content-type-options"] == "nosniff"
 
 
-def test_a_photo_is_kept(client: TestClient) -> None:
-    invoice_id = _draft(client)
-    sent = _send(client, invoice_id, PNG, "scan.png")
-    assert sent.json()["media_type"] == "image/png"
+def test_a_photo_is_served_sandboxed(client: TestClient, go: Go) -> None:
+    invoice_id = _with_invoice(go)
+    go.temporal.answers.append(
+        done(200, {"name": "scan.png", "media_type": "image/png", "size": len(PNG)})
+    )
+    _send(client, invoice_id, PNG, "scan.png")
+    assert go.start.arg["body"]["media_type"] == "image/png"
+    go.reads[f"/invoices/{invoice_id}/file"] = (200, go.start.arg["body"])
     got = client.get(f"{URL}/invoices/{invoice_id}/file")
     assert got.content == PNG
     assert "sandbox" in got.headers["content-security-policy"]
@@ -397,11 +871,7 @@ def test_a_photo_is_kept(client: TestClient) -> None:
     ids=["html", "svg", "empty"],
 )
 def test_a_file_that_is_no_pdf_or_photo_is_refused(
-    client: TestClient,
-    pg_conninfo: str,
-    monkeypatch: pytest.MonkeyPatch,
-    data: bytes,
-    name: str,
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch, data: bytes, name: str
 ) -> None:
     kept: list[object] = []
 
@@ -410,342 +880,350 @@ def test_a_file_that_is_no_pdf_or_photo_is_refused(
         return "never"
 
     monkeypatch.setattr("scadbuddy.orders.attachments.keep_file", spy)
-    invoice_id = _draft(client)
-    assert _send(client, invoice_id, data, name).status_code == 422
+    assert _send(client, _with_invoice(go), data, name).status_code == 422
     assert kept == []
-    assert _holds(pg_conninfo, invoice_id) == []
-    assert client.get(f"{URL}/invoices/{invoice_id}").json()["file"] is None
-    assert client.get(f"{URL}/invoices/{invoice_id}/file").status_code == 404
+    assert go.temporal.starts == []
 
 
-def test_a_second_file_replaces_the_first(client: TestClient, pg_conninfo: str) -> None:
-    invoice_id = _draft(client)
-    _send(client, invoice_id, PDF, "a.pdf")
-    first = _holds(pg_conninfo, invoice_id)
-    _send(client, invoice_id, PNG, "b.png")
-    second = _holds(pg_conninfo, invoice_id)
-    assert len(second) == 1
-    assert second != first
-    assert client.get(f"{URL}/invoices/{invoice_id}/file").content == PNG
-
-
-def test_the_file_is_served_uncached(client: TestClient) -> None:
-    invoice_id = _draft(client)
-    _send(client, invoice_id, PDF, "inv.pdf")
-    got = client.get(f"{URL}/invoices/{invoice_id}/file")
-    assert got.headers["cache-control"] == "private, no-cache"
-    assert "immutable" not in got.headers["cache-control"]
-    assert got.headers["x-content-type-options"] == "nosniff"
-
-
-def test_a_confirmed_invoice_takes_a_file(client: TestClient, pg_conninfo: str) -> None:
-    invoice_id = _draft(client)
-    with psycopg.connect(pg_conninfo, autocommit=True) as conn:
-        conn.execute(
-            "UPDATE filament_invoices SET status = 'confirmed' WHERE id = %s", (invoice_id,)
-        )
-    assert _send(client, invoice_id, PDF, "inv.pdf").status_code == 200
-
-
-def test_deleting_a_draft_releases_its_blob(client: TestClient, pg_conninfo: str) -> None:
-    invoice_id = _draft(client)
-    _send(client, invoice_id, PDF, "inv.pdf")
-    assert len(_holds(pg_conninfo, invoice_id)) == 1
-    assert client.delete(f"{URL}/invoices/{invoice_id}").status_code == 204
-    assert _holds(pg_conninfo, invoice_id) == []
-
-
-def test_the_pointer_has_no_bytes(client: TestClient) -> None:
-    invoice_id = _draft(client)
-    _send(client, invoice_id, PDF, "inv.pdf")
-    shown = client.get(f"{URL}/invoices/{invoice_id}")
-    assert "file_key" not in shown.text
-    assert "base64" not in shown.text
-
-
-def test_a_missing_invoice_is_404_before_the_body_is_read(client: TestClient) -> None:
+def test_a_missing_invoice_or_file_is_404(client: TestClient, go: Go) -> None:
     assert _send(client, MISSING, PDF, "inv.pdf").status_code == 404
+    assert go.temporal.starts == []
     assert client.get(f"{URL}/invoices/{MISSING}/file").status_code == 404
+    invoice_id = _with_invoice(go)
+    go.reads[f"/invoices/{invoice_id}/file"] = (
+        200,
+        {
+            "key": "attachment-" + "0" * 64,
+            "name": "a.pdf",
+            "media_type": "application/pdf",
+            "size": 1,
+        },
+    )
+    gone = client.get(f"{URL}/invoices/{invoice_id}/file")
+    assert gone.status_code == 404
+    assert "gone" in gone.json()["detail"]
 
 
 def test_a_file_past_the_media_upload_limit_is_413(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    invoice_id = _draft(client)
+    invoice_id = _with_invoice(go)
     state = _state(client)
     monkeypatch.setattr(
         state, "settings", state.settings.model_copy(update={"media_upload_max_bytes": 10})
     )
-    answer = _send(client, invoice_id, PDF, "inv.pdf")
-    assert answer.status_code == 413, answer.text
-    assert "an invoice's file is at most" in answer.json()["detail"]
+    answer_ = _send(client, invoice_id, PDF, "inv.pdf")
+    assert answer_.status_code == 413, answer_.text
+    assert "an invoice's file is at most" in answer_.json()["detail"]
 
 
-def test_an_upload_with_no_file_part_is_422(client: TestClient) -> None:
-    invoice_id = _draft(client)
-    answer = client.post(f"{URL}/invoices/{invoice_id}/file", files={"note": (None, "not a file")})
-    assert answer.status_code == 422, answer.text
+def test_an_upload_with_no_file_part_is_422(client: TestClient, go: Go) -> None:
+    invoice_id = _with_invoice(go)
+    refused = client.post(f"{URL}/invoices/{invoice_id}/file", files={"note": (None, "not a file")})
+    assert refused.status_code == 422, refused.text
 
 
-# -- confirming an invoice --------------------------------------------------------------
+# -- the shopping list (Go's, K3 layer 7) --------------------------------------------------
 
 
-def _confirmable(client: TestClient, **over: object) -> str:
-    tag = uuid4().hex[:6]
-    type_id = _type(client, f"T-{tag}")
-    line = {"description": "A00-B01", "quantity": 2, "unit_price": "20.00", "type_id": type_id}
-    fields: dict[str, object] = {
-        "subtotal": "40.00",
-        "shipping": "0",
-        "tax": "2.80",
-        "total": "42.80",
-        "lines": [line],
-    }
-    body = _invoice_body(_supplier(client, f"S-{tag}"), **(fields | over))
-    made = client.post(f"{URL}/invoices", json=body)
-    assert made.status_code == 201, made.text
-    return str(made.json()["id"])
-
-
-def test_confirming_makes_spools_and_a_repeat_is_200(client: TestClient) -> None:
-    invoice_id = _confirmable(client)
-    done = client.post(f"{URL}/invoices/{invoice_id}/confirm")
-    assert done.status_code == 200, done.text
-    body = done.json()
-    assert body["status"] == "confirmed"
-    assert len(body["lines"][0]["spool_ids"]) == 2
-    spool = client.get(f"{URL}/spools/{body['lines'][0]['spool_ids'][0]}").json()
-    assert spool["cost_per_kg"] == "21.4000"
-    again = client.post(f"{URL}/invoices/{invoice_id}/confirm")
-    assert again.status_code == 200
-    assert again.json()["lines"][0]["spool_ids"] == body["lines"][0]["spool_ids"]
-
-
-def test_supplier_stats_list_confirmed_suppliers_and_the_path_is_not_an_id(
-    client: TestClient,
-) -> None:
-    assert client.get(f"{URL}/suppliers/stats").json() == []
-    _confirmable(client)
-    done = _confirmable(client)
-    assert client.post(f"{URL}/invoices/{done}/confirm").status_code == 200
-    [row] = client.get(f"{URL}/suppliers/stats").json()
-    assert row["spool_count"] == 2
-    assert row["spend"] == "42.8000"
-    assert row["consumed_g"] == 0
-    assert row["remaining_g"] == 2000
-
-
-def test_confirming_a_missing_invoice_is_404(client: TestClient) -> None:
-    assert client.post(f"{URL}/invoices/{MISSING}/confirm").status_code == 404
-
-
-def test_confirming_an_empty_or_unreconciled_or_foreign_invoice_is_409(client: TestClient) -> None:
-    supplier = _supplier(client)
-    empty = client.post(
-        f"{URL}/invoices",
-        json=_invoice_body(supplier, number="E", lines=[], subtotal="0", total="0", tax="0"),
-    ).json()
-    assert client.post(f"{URL}/invoices/{empty['id']}/confirm").status_code == 409
-    off = _confirmable(client, total="43.00")
-    refused = client.post(f"{URL}/invoices/{off}/confirm")
-    assert refused.status_code == 409
-    assert "0.20" in refused.text
-    foreign = _confirmable(client, currency="EUR")
-    assert client.post(f"{URL}/invoices/{foreign}/confirm").status_code == 409
-    assert client.get(f"{URL}/invoices/{foreign}").json()["status"] == "draft"
-
-
-def test_a_duplicate_proposed_type_is_a_409_naming_the_line(client: TestClient) -> None:
-    _type(client, "PLA-WHT")
-    material = next(
-        m["id"] for m in client.get(f"{URL}/catalog/materials").json() if m["name"] == "PLA"
-    )
-    proposed = {
-        "code": "PLA-WHT",
-        "material_id": material,
-        "rgba": "#FFFFFF",
-        "label_weight_g": 1000,
-    }
-    body = _invoice_body(
-        _supplier(client),
-        subtotal="40.00",
-        shipping="0",
-        tax="0",
-        total="40.00",
-        lines=[
-            {"description": "x", "quantity": 1, "unit_price": "40.00", "proposed_type": proposed}
-        ],
-    )
-    made = client.post(f"{URL}/invoices", json=body).json()
-    refused = client.post(f"{URL}/invoices/{made['id']}/confirm")
-    assert refused.status_code == 409, refused.text
-    assert "line 1" in refused.text
-    assert client.get(f"{URL}/invoices/{made['id']}").json()["status"] == "draft"
-
-
-def test_a_zero_quantity_is_a_422(client: TestClient) -> None:
+def test_a_bad_quantity_or_no_material_is_refused_before_go(client: TestClient, go: Go) -> None:
     refused = client.post(f"{URL}/shopping-list", json={"material": "PLA", "quantity_spools": 0})
-    assert refused.status_code == 422
-    item = client.post(f"{URL}/shopping-list", json={"material": "PLA"}).json()
-    zero = client.patch(f"{URL}/shopping-list/{item['id']}", json={"quantity_spools": 0})
-    assert zero.status_code == 422
-    null = client.patch(f"{URL}/shopping-list/{item['id']}", json={"status": None})
-    assert null.status_code == 422
+    zero = client.patch(f"{URL}/shopping-list/{MISSING}", json={"quantity_spools": 0})
+    null = client.patch(f"{URL}/shopping-list/{MISSING}", json={"status": None})
+    neither = client.post(f"{URL}/shopping-list", json={"note": "x"})
+    malformed = client.patch(f"{URL}/shopping-list/nope", json={"note": "x"})
+    assert [r.status_code for r in (refused, zero, null, neither, malformed)] == [422] * 5
+    assert go.temporal.starts == []
 
 
-def test_an_item_with_neither_type_nor_material_is_a_422(client: TestClient) -> None:
-    assert client.post(f"{URL}/shopping-list", json={"note": "x"}).status_code == 422
-    assert client.post(f"{URL}/shopping-list", json={"type_id": MISSING}).status_code == 422
+def test_the_filament_list_shows_free_text_and_filament_rows(client: TestClient, go: Go) -> None:
+    listed = answer("ShoppingList")
+    bolt = {**listed["items"][0], "id": str(uuid4()), "item_id": str(uuid4()), "type_id": None}
+    go.reads["/shopping-list"] = (200, {"items": [*listed["items"], bolt]})
 
+    rows = client.get(f"{URL}/shopping-list", params={"status": "pending"}).json()
 
-def test_the_shopping_list_is_added_changed_filtered_and_cleared(client: TestClient) -> None:
-    type_id = _type(client)
-    from_type = client.post(f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3})
-    assert from_type.status_code == 201, from_type.text
-    assert from_type.json()["material"] == "PLA"
-    assert from_type.json()["quantity_spools"] == 3
-    other = client.post(f"{URL}/shopping-list", json={"material": "PETG"}).json()
-    bought = client.patch(f"{URL}/shopping-list/{other['id']}", json={"status": "purchased"})
-    assert bought.status_code == 200
-    assert bought.json()["purchased_at"] is not None
-    assert [i["status"] for i in client.get(f"{URL}/shopping-list").json()] == [
-        "pending",
-        "purchased",
-    ]
-    only = client.get(f"{URL}/shopping-list", params={"status": "purchased"}).json()
-    assert [i["id"] for i in only] == [other["id"]]
-    assert client.get(f"{URL}/shopping-list", params={"status": "bogus"}).status_code == 422
-    cleared = client.delete(f"{URL}/shopping-list", params={"purchased_only": "true"})
-    assert (cleared.status_code, cleared.json()) == (200, {"removed": 1})
-    pending_id = from_type.json()["id"]
-    assert client.delete(f"{URL}/shopping-list/{pending_id}").status_code == 204
-    assert client.delete(f"{URL}/shopping-list/{pending_id}").status_code == 404
-    assert client.patch(f"{URL}/shopping-list/{pending_id}", json={"note": "x"}).status_code == 404
-    client.post(f"{URL}/shopping-list", json={"material": "ABS"})
-    assert client.delete(f"{URL}/shopping-list").json() == {"removed": 1}
-
-
-def test_a_malformed_shopping_item_id_is_a_422(client: TestClient) -> None:
-    assert client.patch(f"{URL}/shopping-list/nope", json={"note": "x"}).status_code == 422
-
-
-def test_a_draft_changes_supplier_and_a_confirmed_one_is_a_409(client: TestClient) -> None:
-    one, two = _supplier(client, "One"), _supplier(client, "Two")
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(one, number="M-1")).json()
-    moved = client.patch(f"{URL}/invoices/{draft['id']}", json={"supplier_id": two})
-    assert moved.status_code == 200, moved.text
-    assert moved.json()["supplier_id"] == two
-    assert (
-        client.patch(f"{URL}/invoices/{draft['id']}", json={"supplier_id": None}).status_code == 422
-    )
-    missing = client.patch(f"{URL}/invoices/{draft['id']}", json={"supplier_id": str(uuid4())})
-    assert missing.status_code == 422, missing.text
-    client.patch(f"{URL}/suppliers/{one}", json={"archived": True})
-    archived = client.patch(f"{URL}/invoices/{draft['id']}", json={"supplier_id": one})
-    assert archived.status_code == 422, archived.text
-    frozen = _confirmable(client)
-    client.post(f"{URL}/invoices/{frozen}/confirm")
-    refused = client.patch(f"{URL}/invoices/{frozen}", json={"supplier_id": two})
-    assert refused.status_code == 409, refused.text
-
-
-def test_a_move_onto_a_taken_number_is_a_409_with_the_first_id(client: TestClient) -> None:
-    one, two = _supplier(client, "One"), _supplier(client, "Two")
-    first = client.post(f"{URL}/invoices", json=_invoice_body(two, number="X-1")).json()
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(one, number="X-1")).json()
-    refused = client.patch(f"{URL}/invoices/{draft['id']}", json={"supplier_id": two})
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["existing_invoice_id"] == first["id"]
-
-
-def test_the_invoice_list_carries_the_spool_count(client: TestClient) -> None:
-    invoice_id = _confirmable(client)
-    waiting = _confirmable(client)
-    client.post(f"{URL}/invoices/{invoice_id}/confirm")
-    rows = {row["id"]: row["spool_count"] for row in client.get(f"{URL}/invoices").json()}
-    assert rows[invoice_id] == 2
-    assert rows[waiting] == 0
-
-
-def test_a_line_with_more_spools_than_its_quantity_is_a_422(client: TestClient) -> None:
-    supplier = _supplier(client)
-    ids = [str(uuid4()), str(uuid4())]
-    line = {"description": "x", "quantity": 1, "unit_price": "5", "update_spool_ids": ids}
-    made = client.post(f"{URL}/invoices", json=_invoice_body(supplier, lines=[line]))
-    assert made.status_code == 422, made.text
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(supplier)).json()
-    put = client.put(f"{URL}/invoices/{draft['id']}/lines", json=[line])
-    assert put.status_code == 422, put.text
-
-
-def test_a_line_total_or_invoice_total_out_of_range_is_a_422(client: TestClient) -> None:
-    supplier = _supplier(client)
-    huge = {"description": "x", "quantity": 1_000, "unit_price": "99999999.9999"}
-    made = client.post(f"{URL}/invoices", json=_invoice_body(supplier, lines=[huge]))
-    assert made.status_code == 422, made.text
-    # Each subtotal is in range, their sum with the tax is not: the database refuses it.
-    near = {"description": "y", "quantity": 1, "unit_price": "99999999.9999"}
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(supplier)).json()
-    put = client.put(
-        f"{URL}/invoices/{draft['id']}/lines",
-        json=[{**near, "line_tax": "99999999.9999"}],
-    )
-    assert put.status_code == 422, put.text
-
-
-def test_a_patched_tax_or_shipping_past_the_line_range_is_a_422(client: TestClient) -> None:
-    supplier = _supplier(client)
-    line = {"description": "x", "quantity": 1, "unit_price": "60000000"}
-    draft = client.post(f"{URL}/invoices", json=_invoice_body(supplier, lines=[line])).json()
-    for field in ("tax", "shipping"):
-        patched = client.patch(f"{URL}/invoices/{draft['id']}", json={field: "60000000"})
-        assert patched.status_code == 422, patched.text
-    assert client.get(f"{URL}/invoices/{draft['id']}").json()["tax"] != "60000000.0000"
-
-
-def test_a_price_point_past_its_range_is_a_409_naming_the_line(client: TestClient) -> None:
-    supplier = _supplier(client)
-    type_id = _type(client)
-    product = client.post(
-        f"{URL}/suppliers/{supplier}/products",
-        json={"type_id": type_id, "sku": "BIG", "pack_size": 1000},
-    )
-    assert product.status_code == 201, product.text
-    line = {
-        "description": "x",
-        "quantity": 1,
-        "unit_price": "200000",
-        "type_id": type_id,
-        "supplier_product_id": product.json()["id"],
+    assert dict(go.seen[0].url.params) == {"status": "pending"}
+    assert [r["id"] for r in rows] == [r["id"] for r in listed["items"]]
+    first = listed["items"][0]
+    assert rows[0] == {
+        "id": first["id"],
+        "created_at": first["created_at"],
+        "updated_at": first["updated_at"],
+        "type_id": first["type_id"],
+        "material": first["text"],
+        "subtype": first["subtype"],
+        "brand": first["brand"],
+        "colour_name": first["colour_name"],
+        "quantity_spools": first["quantity_packs"],
+        "note": first["note"],
+        "status": first["status"],
+        "purchased_at": first["purchased_at"],
+        "empty_spool_id": first["empty_spool_id"],
     }
-    body = _invoice_body(
-        supplier, subtotal="200000", shipping="0", tax="0", total="200000", lines=[line]
+
+
+def test_shopping_writes_forward_to_go(client: TestClient, go: Go) -> None:
+    added = answer("ShoppingAdd")
+    go.temporal.answers += [
+        done(201, added),
+        done(200, answer("ShoppingUpdate")),
+        done(200, answer("ShoppingRemove")),
+        done(200, {"removed": 2}),
+    ]
+    type_id = added["type_id"]
+    go.reads["/shopping-list"] = (200, {"items": [added]})
+
+    made = client.post(
+        f"{URL}/shopping-list", json={"type_id": type_id, "quantity_spools": 3}, headers=press()
     )
-    made = client.post(f"{URL}/invoices", json=body)
+    changed = client.patch(
+        f"{URL}/shopping-list/{added['id']}",
+        json={"quantity_spools": 2, "status": "purchased"},
+        headers=press(),
+    )
+    removed = client.delete(f"{URL}/shopping-list/{added['id']}", headers=press())
+    cleared = client.delete(
+        f"{URL}/shopping-list", params={"purchased_only": "true"}, headers=press()
+    )
+
     assert made.status_code == 201, made.text
-    refused = client.post(f"{URL}/invoices/{made.json()['id']}/confirm")
-    assert refused.status_code == 409, refused.text
-    assert "price point" in refused.text
-    assert client.get(f"{URL}/invoices/{made.json()['id']}").json()["status"] == "draft"
+    assert (made.json()["material"], made.json()["type_id"]) == (added["text"], type_id)
+    assert changed.status_code == 200, changed.text
+    assert removed.status_code == 204, removed.text
+    assert (cleared.status_code, cleared.json()) == (200, {"removed": 2})
+    add, update, remove, clear = go.temporal.starts
+    assert (add.name, add.arg["body"]) == (
+        "inventory.ShoppingAdd",
+        {"item_id": type_id, "quantity_packs": 3},
+    )
+    assert (update.arg["params"], update.arg["body"]) == (
+        {"shopping_id": added["id"]},
+        {"quantity_packs": 2, "status": "purchased"},
+    )
+    assert (remove.name, remove.arg["params"]) == (
+        "inventory.ShoppingRemove",
+        {"shopping_id": added["id"]},
+    )
+    assert clear.arg["body"] == {"purchased_only": True, "spool_types_only": True}
 
 
-def test_an_invoice_for_an_archived_supplier_is_a_422(client: TestClient) -> None:
-    supplier = _supplier(client)
-    assert client.patch(f"{URL}/suppliers/{supplier}", json={"archived": True}).status_code == 200
-    made = client.post(f"{URL}/invoices", json=_invoice_body(supplier))
-    assert made.status_code == 422, made.text
-    assert "archived" in made.text
+def test_a_missing_shopping_row_or_type_passes_gos_code(client: TestClient, go: Go) -> None:
+    listed = answer("ShoppingAdd")
+    go.reads["/shopping-list"] = (200, {"items": [listed]})
+    go.temporal.answers += [
+        refusal(404, "shopping_item_not_found"),
+        refusal(422, "bad_shopping_ref"),
+    ]
+    missing = client.patch(
+        f"{URL}/shopping-list/{listed['id']}", json={"note": "x"}, headers=press()
+    )
+    no_type = client.post(f"{URL}/shopping-list", json={"type_id": MISSING}, headers=press())
+    assert (missing.status_code, missing.json()["code"]) == (404, "shopping_item_not_found")
+    assert (no_type.status_code, no_type.json()["code"]) == (422, "bad_shopping_ref")
 
 
-def test_confirming_an_invoice_of_an_archived_supplier_is_a_409(client: TestClient) -> None:
-    invoice_id = _confirmable(client)
-    supplier = client.get(f"{URL}/invoices/{invoice_id}").json()["supplier_id"]
-    assert client.patch(f"{URL}/suppliers/{supplier}", json={"archived": True}).status_code == 200
-    refused = client.post(f"{URL}/invoices/{invoice_id}/confirm")
-    assert refused.status_code == 409, refused.text
-    assert "archived" in refused.text
-    assert client.get(f"{URL}/invoices/{invoice_id}").json()["status"] == "draft"
+def test_the_inventory_list_is_every_items(client: TestClient, go: Go) -> None:
+    go.reads["/shopping-list"] = (200, answer("ShoppingList"))
+    go.temporal.answers += [done(201, answer("ShoppingAdd")), done(200, {"removed": 0})]
 
+    listed = client.get("/api/v1/inventory/shopping-list")
+    made = client.post("/api/v1/inventory/shopping-list", json={"text": "M3 bolt"}, headers=press())
+    cleared = client.delete("/api/v1/inventory/shopping-list", headers=press())
+
+    assert listed.json() == answer("ShoppingList")
+    assert (made.status_code, made.json()) == (201, answer("ShoppingAdd"))
+    assert cleared.json() == {"removed": 0}
+    add, clear = go.temporal.starts
+    assert add.arg["body"] == {"text": "M3 bolt"}
+    assert clear.arg["body"] == {"purchased_only": False}
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_the_filament_list_changes_only_the_rows_it_shows(
+    client: TestClient, go: Go, method: str
+) -> None:
+    listed = answer("ShoppingList")
+    bolt = {**listed["items"][0], "id": str(uuid4()), "item_id": str(uuid4()), "type_id": None}
+    go.reads["/shopping-list"] = (200, {"items": [*listed["items"], bolt]})
+
+    for row_id in (bolt["id"], str(uuid4())):
+        refused = client.request(
+            method, f"{URL}/shopping-list/{row_id}", json={"note": "x"}, headers=press()
+        )
+        assert refused.status_code == 404, refused.text
+        assert refused.json()["code"] == "shopping_item_not_found"
+    assert go.temporal.starts == []
+
+
+# -- purchasing metrics and the cost per kg (Go's, K3 layer 7) -----------------------------
+
+
+def _series(type_id: str | None, uom: str, *points: tuple[str, str, str | None]) -> dict[str, Any]:
+    return {
+        "item_id": type_id or str(uuid4()),
+        "item_name": "PLA-WHT" if type_id else "M3 bolt",
+        "kind_id": "filament" if type_id else "hardware",
+        "type_id": type_id,
+        "type_label": "PLA-WHT" if type_id else None,
+        "supplier_id": MISSING,
+        "supplier_name": "Acme",
+        "currency": "USD",
+        "pack_uom": uom,
+        "points": [
+            {"on_date": on, "created_at": at, "price_per_unit": "1.0000", "price_per_kg": kg}
+            for on, at, kg in points
+        ],
+    }
+
+
+def test_the_filament_metrics_keep_their_contract(client: TestClient, go: Go) -> None:
+    type_id = str(uuid4())
+    spend = answer("PurchasingMetrics")["spend"]
+    go.reads["/metrics/purchasing"] = (
+        200,
+        {
+            "prices": [
+                _series(None, "each", ("2026-11-01", "2026-11-01T09:00:00Z", None)),
+                _series(
+                    type_id,
+                    "each",
+                    ("2026-11-02", "2026-11-02T10:00:00Z", "22.0000"),
+                    ("2026-11-03", "2026-11-03T09:00:00Z", "21.0000"),
+                ),
+                _series(type_id, "spool", ("2026-11-02", "2026-11-02T09:00:00Z", "20.0000")),
+            ],
+            "spend": spend,
+            "spend_by_kind": [],
+        },
+    )
+
+    found = client.get(f"{URL}/metrics/purchasing", params={"since": "2026-11-01"})
+
+    assert found.status_code == 200, found.text
+    assert dict(go.seen[0].url.params) == {
+        "since": "2026-11-01",
+        "until": datetime.now(UTC).date().isoformat(),
+    }
+    # The hardware series is not a filament one; the type's two units are one series, its
+    # points on one day in the order they were written.
+    assert found.json() == {
+        "prices": [
+            {
+                "type_id": type_id,
+                "type_label": "PLA-WHT",
+                "supplier_id": MISSING,
+                "supplier_name": "Acme",
+                "currency": "USD",
+                "points": [
+                    {"on_date": "2026-11-02", "price_per_kg": "20.0000"},
+                    {"on_date": "2026-11-02", "price_per_kg": "22.0000"},
+                    {"on_date": "2026-11-03", "price_per_kg": "21.0000"},
+                ],
+            }
+        ],
+        "spend": spend,
+    }
+
+
+def test_the_inventory_metrics_are_gos(client: TestClient, go: Go) -> None:
+    go.reads["/metrics/purchasing"] = (200, answer("PurchasingMetrics"))
+    found = client.get(
+        "/api/v1/inventory/metrics/purchasing",
+        params={"since": "2026-01-01", "until": "2026-12-31"},
+    )
+    assert (found.status_code, found.json()) == (200, answer("PurchasingMetrics"))
+    reversed_ = client.get(
+        "/api/v1/inventory/metrics/purchasing",
+        params={"since": "2026-11-02", "until": "2026-11-01"},
+    )
+    assert reversed_.status_code == 422, reversed_.text
+    assert len(go.seen) == 1
+
+
+def test_cost_per_kg_is_gos_cost_per_gram_pack(client: TestClient, go: Go) -> None:
+    go.reads["/cost-per-unit"] = (200, answer("CostPerUnit"))
+    found = client.get(
+        f"{URL}/cost-per-kg",
+        params={"price": "40", "tax": "3.20", "shipping": "5", "quantity": 2, "net_weight_g": 750},
+    )
+    assert found.status_code == 200, found.text
+    assert found.json() == {
+        "currency": "USD",
+        "price": "40",
+        "tax": "3.20",
+        "shipping": "5",
+        "quantity": 2,
+        "net_weight_g": 750,
+        "total": "48.20",
+        "cost_per_kg": "32.1333",
+        "price_per_kg": "28.8000",
+    }
+    assert dict(go.seen[0].url.params) == {
+        "price": "40",
+        "tax": "3.20",
+        "shipping": "5",
+        "quantity": "2",
+        "pack_size": "750",
+        "uom": "g",
+        "currency": "USD",
+    }
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"price": "1"},
+        {"price": "-1", "net_weight_g": 1000},
+        {"price": "1", "net_weight_g": 1000, "currency": "EUR"},
+    ],
+)
+def test_a_bad_cost_query_is_refused_before_go(
+    client: TestClient, go: Go, params: dict[str, object]
+) -> None:
+    found = client.get(f"{URL}/cost-per-kg", params=params)
+    assert found.status_code == 422, found.text
+    assert go.seen == []
+
+
+def test_a_cost_in_exponent_form_reaches_go_as_a_plain_decimal(client: TestClient, go: Go) -> None:
+    go.reads["/cost-per-unit"] = (200, answer("CostPerUnit"))
+    found = client.get(f"{URL}/cost-per-kg", params={"price": "1e2", "net_weight_g": 1000})
+    generic = client.get(
+        "/api/v1/inventory/cost-per-unit", params={"price": "1e2", "pack_size": "1e3"}
+    )
+    assert found.status_code == 200, found.text
+    assert generic.status_code == 200, generic.text
+    assert (go.seen[0].url.params["price"], go.seen[1].url.params["price"]) == ("100", "100")
+    assert go.seen[1].url.params["pack_size"] == "1000"
+
+
+def test_a_cost_too_high_is_gos_refusal(client: TestClient, go: Go) -> None:
+    go.reads["/cost-per-unit"] = (422, refusal(422, "cost_too_high")["body"])
+    found = client.get(f"{URL}/cost-per-kg", params={"price": "99999999.9999", "net_weight_g": 1})
+    assert (found.status_code, found.json()["code"]) == (422, "cost_too_high")
+
+
+def test_the_cost_is_in_the_shops_currency(client: TestClient, go: Go) -> None:
+    assert client.put("/api/v1/settings", json={"orders_currency": "EUR"}).status_code == 200
+    go.reads["/cost-per-unit"] = (200, answer("CostPerUnit") | {"currency": "EUR"})
+    found = client.get(
+        "/api/v1/inventory/cost-per-unit", params={"price": "12", "pack_size": "100"}
+    )
+    assert found.status_code == 200, found.text
+    assert found.json()["currency"] == "EUR"
+    assert dict(go.seen[0].url.params) == {
+        "price": "12",
+        "tax": "0",
+        "shipping": "0",
+        "quantity": "1",
+        "pack_size": "100",
+        "uom": "each",
+        "currency": "EUR",
+    }
+
+
+# -- Bambu's colour codes -------------------------------------------------------------------
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 
@@ -799,22 +1277,140 @@ def test_a_missing_table_is_503(
     assert "nowhere" in refused.text
 
 
-def test_candidates_over_http_and_a_missing_invoice_is_404(client: TestClient) -> None:
+# -- the amend and the back-fill's review (#9006 K3, plan Task 10) ------------------------
+
+_AMEND = {"subtotal": "4159.92", "tax": "291.20", "shipping": "25", "total": "4476.12"}
+
+
+def _respread(made: dict[str, Any]) -> dict[str, Any]:
+    """Go's recorded amend, as a re-spread that changed one spool's cost."""
+    change = {
+        "kind": "spool",
+        "id": MISSING,
+        "line_id": made["lines"][0]["id"],
+        "old_unit_cost": "79.9600",
+        "new_unit_cost": "81.8730",
+    }
+    return made | {"changed": [change]}
+
+
+def test_an_amend_forwards_its_lines_and_keeps_the_filament_contract(
+    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = _fetches(monkeypatch)
     type_id = _type(client)
-    spool = client.post(f"{URL}/spools", json={"type_id": type_id})
-    assert spool.status_code == 201, spool.text
-    line = {"description": "PLA white", "quantity": 1, "unit_price": "40.00", "type_id": type_id}
-    made = client.post(
-        f"{URL}/invoices",
-        json=_invoice_body(
-            _supplier(client), subtotal="40", shipping="0", tax="0", total="40", lines=[line]
-        ),
+    made = _respread(answer("InvoiceAmend"))
+    go.temporal.answers.append(done(200, made))
+    line = {"description": "PLA black", "quantity": 1, "unit_price": "4000", "type_id": type_id}
+
+    amended = client.post(
+        f"{URL}/invoices/{made['id']}/amend",
+        json=_AMEND | {"lines": [line], "respread": True},
+        headers=press(),
     )
-    assert made.status_code == 201, made.text
-    found = client.get(f"{URL}/invoices/{made.json()['id']}/candidates")
-    assert found.status_code == 200, found.text
-    (row,) = found.json()
-    assert row["position"] == 1
-    assert [s["id"] for s in row["uncosted"]] == [spool.json()["id"]]
-    assert row["costed"] == []
-    assert client.get(f"{URL}/invoices/{MISSING}/candidates").status_code == 404
+
+    assert amended.status_code == 200, amended.text
+    assert (go.start.name, go.start.arg["params"]) == (
+        "inventory.InvoiceAmend",
+        {"invoice_id": made["id"]},
+    )
+    sent = go.start.arg["body"]
+    assert (sent["respread"], sent["total"]) == (True, "4476.12")
+    assert sent["lines"] == [
+        {"description": "PLA black", "quantity": 1, "unit_price": "4000", "item_id": type_id}
+    ]
+    shown = amended.json()
+    assert shown["changed"] == made["changed"]
+    assert shown["allocations"] == made["allocations"]
+    assert shown["lines"][0]["spool_ids"] == [m["spool_id"] for m in made["lines"][0]["made"]]
+    assert "new_type_ids" not in shown
+    assert started == [[]]
+
+
+def test_the_generic_amend_answers_gos_body(client: TestClient, go: Go) -> None:
+    made = answer("InvoiceAmend")
+    go.temporal.answers.append(done(200, made))
+    line = {"description": "Bambu H2C", "quantity": 1, "unit_price": "4000", "item_id": MISSING}
+
+    amended = client.post(
+        f"{INVENTORY}/invoices/{made['id']}/amend", json=_AMEND | {"lines": [line]}, headers=press()
+    )
+
+    assert amended.status_code == 200, amended.text
+    assert amended.json() == made
+    sent = go.start.arg["body"]
+    assert {key: sent[key] for key in _AMEND} == _AMEND
+    assert sent["respread"] is False
+    assert [{key: one[key] for key in line} for one in sent["lines"]] == [line]
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_refusal_is_a_409_with_gos_code(client: TestClient, go: Go, prefix: str) -> None:
+    go.temporal.answers.append(refusal(409, "invoice_not_reconciled", difference="1.0000"))
+    refused = client.post(f"{prefix}/invoices/{MISSING}/amend", json=_AMEND, headers=press())
+    assert refused.status_code == 409, refused.text
+    assert (refused.json()["code"], refused.json()["difference"]) == (
+        "invoice_not_reconciled",
+        "1.0000",
+    )
+
+
+def test_the_review_is_gos_on_both_contracts(client: TestClient, go: Go) -> None:
+    listed = answer("InvoiceList")
+    go.reads["/invoices/review"] = (200, listed)
+
+    generic = client.get(f"{INVENTORY}/invoices/review")
+    filament = client.get(f"{URL}/invoices/review")
+
+    assert (generic.status_code, generic.json()) == (200, listed)
+    assert filament.status_code == 200, filament.text
+    assert [i["id"] for i in filament.json()] == [i["id"] for i in listed["invoices"]]
+    assert go.temporal.starts == []
+
+
+def test_a_line_links_put_forwards_its_links_and_answers_gos(client: TestClient, go: Go) -> None:
+    linked = answer("LineLinkSet")
+    go.temporal.answers.append(done(200, linked))
+    links = [{"entity": "printer:a", "share": "2"}, {"entity": "order:o1", "share": "1"}]
+
+    put = client.put(
+        f"{INVENTORY}/invoice-lines/{MISSING}/links", json={"links": links}, headers=press()
+    )
+
+    assert put.status_code == 200, put.text
+    assert put.json() == linked
+    assert go.start.arg["params"] == {"line_id": MISSING}
+    assert go.start.arg["body"] == {"links": links}
+
+
+def test_the_link_reads_are_gos(client: TestClient, go: Go) -> None:
+    linked = answer("LineLinkSet")
+    go.reads[f"/invoice-lines/{MISSING}/links"] = (200, linked)
+    # httpx gives the decoded path; Go reads the escaped one as one segment.
+    go.reads["/entities/printer:p/1/invoice-lines"] = (200, {"lines": []})
+
+    links = client.get(f"{INVENTORY}/invoice-lines/{MISSING}/links")
+    lines = client.get(f"{INVENTORY}/entities/printer:p%2F1/invoice-lines")
+
+    assert (links.status_code, links.json()) == (200, linked)
+    assert (lines.status_code, lines.json()) == (200, {"lines": []})
+    assert go.temporal.starts == []
+
+
+@pytest.mark.parametrize("prefix", [URL, INVENTORY])
+def test_an_amend_without_tax_or_shipping_sends_their_defaults(
+    client: TestClient, go: Go, prefix: str
+) -> None:
+    made = answer("InvoiceAmend")
+    go.temporal.answers.append(done(200, made))
+
+    amended = client.post(
+        f"{prefix}/invoices/{made['id']}/amend",
+        json={"subtotal": "10", "lines": []},
+        headers=press(),
+    )
+
+    assert amended.status_code == 200, amended.text
+    sent = go.start.arg["body"]
+    assert (sent["tax"], sent["shipping"]) == ("0", "0")
+    assert "total" not in sent

@@ -1,16 +1,22 @@
 import { HttpResponse, http } from 'msw'
-import type { FleetHost, FleetMachine, FleetRotation, FleetSession } from '../../api/fleet'
+import type { ContinueTold, FleetHost, FleetMachine, FleetRotation, FleetSession } from '../../api/fleet'
 
 /**
- * #7994 — the fleet server's `GET /api/sessions` and `GET /api/rotations`
- * (`tools/go/fleetchat` `registry.go`, `rotations.go`), as the LAN host serves them under
- * `/fleet/api/`. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
+ * #7994 — the fleet server's `GET /api/sessions`, `GET /api/rotations` and
+ * `POST /api/continue` (`tools/go/fleetchat` `registry.go`, `rotations.go`, `continue.go`),
+ * as the LAN host serves them under `/fleet/api/`. A continue tells the target's sessions
+ * that have a host that is not stale, and refuses the same target again within
+ * `CONTINUE_EVERY_MS` with a 429. Machines `LAPTOP` and `BUILDER`, sessions on one or both of them (one stale),
  * and rotations newest first. `setFleetAbsent()` answers as a host that does not route the path (a plain
  * 404), and `setRotationsAbsent()` as a fleet server that has no rotations route yet.
  */
 
 const SESSIONS = '/fleet/api/sessions'
 const ROTATIONS = '/fleet/api/rotations'
+const CONTINUE = '/fleet/api/continue'
+
+/** The fleet server takes one continue per target in this window. */
+export const CONTINUE_EVERY_MS = 60_000
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString()
 
@@ -128,6 +134,9 @@ let sessions: FleetSession[] = FLEET_SESSIONS
 let rotations: FleetRotation[] = FLEET_ROTATIONS
 let absent = false
 let rotationsAbsent = false
+/** When each target (`all`, `machine:<id>`, `session:<id>`) was last continued. */
+const continuedAt = new Map<string, number>()
+let seq = 0
 
 export function setFleetSessions(next: FleetSession[]): void {
   sessions = next
@@ -147,6 +156,8 @@ export function reset(): void {
   rotations = FLEET_ROTATIONS
   absent = false
   rotationsAbsent = false
+  continuedAt.clear()
+  seq = 0
 }
 
 const problem = (status: number, detail: string) => HttpResponse.json({ status, detail }, { status, headers: { 'Content-Type': 'application/problem+json' } })
@@ -158,6 +169,32 @@ function limitOf(url: URL): number | Response {
   if (text === null) return 50
   const n = Number(text)
   return Number.isInteger(n) && n >= 1 && n <= 200 ? n : problem(400, 'limit must be a whole number from 1 to 200')
+}
+
+const BAD_TARGET = 'the target must be exactly one of all, machine_id or session_id'
+
+/** The continue's target as `continue.go` `readTarget` checks it, or its refusal. */
+async function targetOf(request: Request): Promise<{ key: string; told: (session: FleetSession) => boolean } | Response> {
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return problem(400, 'the body must be one JSON object')
+  }
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return problem(400, 'the body must be one JSON object')
+  const entries = Object.entries(body)
+  if (entries.length !== 1) return problem(422, BAD_TARGET)
+  const [name, value] = entries[0]!
+  if (name === 'all' && value === true) return { key: 'all', told: () => true }
+  if (name === 'machine_id' && typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)) {
+    if (!sessions.some((session) => session.hosts.some((h) => h.machine.id === value))) return problem(404, 'no machine or session has that id')
+    return { key: `machine:${value}`, told: (session) => session.hosts.some((h) => h.machine.id === value && !h.stale) }
+  }
+  if (name === 'session_id' && typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)) {
+    if (!sessions.some((session) => session.session_id === value)) return problem(404, 'no machine or session has that id')
+    return { key: `session:${value}`, told: (session) => session.session_id === value }
+  }
+  return problem(422, BAD_TARGET)
 }
 
 export const handlers = [
@@ -184,5 +221,23 @@ export const handlers = [
     }
     const page = rotations.slice(start, start + limit)
     return HttpResponse.json({ rotations: page, more: rotations.length > start + limit }, { headers: { 'Cache-Control': 'no-store' } })
+  }),
+
+  http.post(CONTINUE, async ({ request }) => {
+    if (absent) return notFound()
+    if (new URL(request.url).search) return problem(400, 'the continue takes no query parameters')
+    const target = await targetOf(request)
+    if (target instanceof Response) return target
+    const last = continuedAt.get(target.key)
+    if (last !== undefined && Date.now() - last < CONTINUE_EVERY_MS) {
+      const retryAt = last + CONTINUE_EVERY_MS
+      return HttpResponse.json(
+        { status: 429, detail: 'this target was continued less than a minute ago', reason: 'continue-too-soon', retry_at: new Date(retryAt).toISOString() },
+        { status: 429, headers: { 'Content-Type': 'application/problem+json', 'Retry-After': String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) } },
+      )
+    }
+    continuedAt.set(target.key, Date.now())
+    const told: ContinueTold[] = sessions.filter((session) => session.hosts.some((h) => !h.stale) && target.told(session)).map((session) => ({ session_id: session.session_id, seq: ++seq }))
+    return HttpResponse.json({ told }, { headers: { 'Cache-Control': 'no-store' } })
   }),
 ]

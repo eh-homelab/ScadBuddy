@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/discover"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/registry"
+	"github.com/eh-homelab/ScadBuddy/tools/go/fleetd/internal/rotator"
 )
 
 func TestParse(t *testing.T) {
@@ -162,5 +168,218 @@ func TestLoopScansOnChange(t *testing.T) {
 	<-done
 	if n.Load() != 2 {
 		t.Fatalf("%d scans", n.Load())
+	}
+}
+
+// The settings read never holds up the start: readSettings returns while core has not answered,
+// so run starts the rotator and the registry scans at once. The rotator's capture stays off until
+// the read ends, and the uploads wait for it.
+func TestTheSettingsReadDoesNotHoldUpTheStart(t *testing.T) {
+	release := make(chan struct{})
+	read := func(ctx context.Context) (registry.Settings, error) {
+		select {
+		case <-release:
+			return registry.Settings{CaptureLogins: true, SessionFilesUpload: true}, nil
+		case <-ctx.Done():
+			return registry.Settings{}, ctx.Err()
+		}
+	}
+	rot, err := rotator.New(rotator.Options{StateDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	captured := make(chan bool, 1)
+	returned := make(chan *settingsRead, 1)
+	go func() {
+		returned <- readSettings(context.Background(), read, func(on bool) {
+			rot.SetCaptureLogins(on)
+			captured <- on
+		})
+	}()
+	var r *settingsRead
+	select {
+	case r = <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("readSettings waited for core's answer")
+	}
+	select {
+	case on := <-captured:
+		t.Fatalf("capture was set to %v before core answered", on)
+	default:
+	}
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.wait(short); err == nil {
+		t.Fatal("wait answered before core did")
+	}
+	close(release)
+	select {
+	case on := <-captured:
+		if !on {
+			t.Fatal("capture is off after core answered on")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("capture was never set")
+	}
+	if s, err := r.wait(context.Background()); err != nil || !s.SessionFilesUpload {
+		t.Fatalf("wait: %+v %v", s, err)
+	}
+}
+
+// captureCore is core's rotator routes for a config dir whose login is not in the pool: each
+// adoption answers 409 not-held, and each capture stores the login. It counts both calls. Every
+// other route answers errOtherRoute and records its name, so the test fails, not the binary.
+type captureCore struct {
+	adopts, captures atomic.Int32
+	mu               sync.Mutex
+	other            []string // every other route called, in order
+}
+
+var errOtherRoute = errors.New("captureCore: a route the test does not expect")
+
+func (c *captureCore) otherRoute(name string) error {
+	c.mu.Lock()
+	c.other = append(c.other, name)
+	c.mu.Unlock()
+	return errOtherRoute
+}
+
+func (c *captureCore) Lease(context.Context, string, *rotator.Held) (rotator.LeaseAnswer, error) {
+	return rotator.LeaseAnswer{}, c.otherRoute("Lease")
+}
+
+func (c *captureCore) WriteBack(context.Context, rotator.Held, json.RawMessage, string) (int, error) {
+	return 0, c.otherRoute("WriteBack")
+}
+
+func (c *captureCore) Renew(context.Context, rotator.Held) (int, error) {
+	return 0, c.otherRoute("Renew")
+}
+
+func (c *captureCore) Release(context.Context, rotator.Held) error { return c.otherRoute("Release") }
+
+func (c *captureCore) Event(context.Context, rotator.EventBody) (bool, error) {
+	return false, c.otherRoute("Event")
+}
+
+func (c *captureCore) Rotation(context.Context, rotator.RotationBody) (string, error) {
+	return "", c.otherRoute("Rotation")
+}
+
+func (c *captureCore) PutRotation(context.Context, string, []rotator.Told, *time.Time) error {
+	return c.otherRoute("PutRotation")
+}
+
+func (c *captureCore) Continue(context.Context, string) (rotator.ContinueAnswer, error) {
+	return rotator.ContinueAnswer{}, c.otherRoute("Continue")
+}
+
+func (c *captureCore) Adopt(context.Context, string, string) (rotator.LeaseAnswer, error) {
+	c.adopts.Add(1)
+	return rotator.LeaseAnswer{}, &registry.ProblemError{Status: 409, Reason: "not-held"}
+}
+
+func (c *captureCore) Capture(context.Context, rotator.CaptureBody) (string, string, error) {
+	c.captures.Add(1)
+	return "captured", "created", nil
+}
+
+// run starts the rotator through startRotator, which starts its loop while core has not answered
+// the settings read. The loop takes rows before the read ends, so a read that holds up the
+// rotator fails this test. The config dir's login is not in the pool and is due for capture at
+// each step, but capture stays off until the read ends, and core's setting then turns it on.
+func TestStartRotatorRunsTheRotatorBeforeTheSettingsRead(t *testing.T) {
+	release := make(chan struct{})
+	read := func(ctx context.Context) (registry.Settings, error) {
+		select {
+		case <-release:
+			return registry.Settings{CaptureLogins: true}, nil
+		case <-ctx.Done():
+			return registry.Settings{}, ctx.Err()
+		}
+	}
+	root := t.TempDir()
+	cfgDir := filepath.Join(root, "claude")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	creds := `{"claudeAiOauth":{"accessToken":"a","refreshToken":"r","accountUuid":"acct-z"}}`
+	if err := os.WriteFile(filepath.Join(cfgDir, ".credentials.json"), []byte(creds), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	now := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	later := func() { mu.Lock(); defer mu.Unlock(); now = now.Add(rotator.NoRecoveryWait) }
+	core := &captureCore{}
+	opts := rotator.Options{Core: core, ConfigDirs: []string{cfgDir}, StateDir: filepath.Join(root, "state"),
+		Home: root, Now: clock}
+	ctx, cancel := context.WithCancel(context.Background())
+	rows := make(chan []discover.Row)
+	var rotating sync.WaitGroup
+	defer rotating.Wait()
+	defer cancel()
+	returned := make(chan *settingsRead, 1)
+	go func() {
+		rot, settings := startRotator(ctx, opts, read, rows, time.Hour, &rotating)
+		if rot == nil {
+			t.Error("no rotator")
+		}
+		returned <- settings
+	}()
+	var settings *settingsRead
+	select {
+	case settings = <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("startRotator waited for core's answer")
+	}
+	// send gives the loop rows. The loop takes them only after its last step ends.
+	send := func() {
+		t.Helper()
+		select {
+		case rows <- nil:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the rotator's loop did not take rows")
+		}
+	}
+	for range 2 {
+		later()
+		send()
+	}
+	send()
+	select {
+	case <-settings.done:
+		t.Fatal("the settings read ended before core answered")
+	default:
+	}
+	// One adoption for each `later(); send()` step; the last send only waits for step 2 to end.
+	if n := core.adopts.Load(); n < 2 {
+		t.Fatalf("%d adoptions before core answered, want one at each due step", n)
+	}
+	if n := core.captures.Load(); n != 0 {
+		t.Fatalf("%d captures before the settings read ended, want 0", n)
+	}
+	close(release)
+	select {
+	case <-settings.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the settings read did not end after core answered")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for core.captures.Load() == 0 && time.Now().Before(deadline) {
+		later()
+		send()
+		send()
+	}
+	if core.captures.Load() == 0 {
+		t.Fatal("no capture after core's setting turned capture on")
+	}
+	// Stop the loop first, so every call it made is recorded before the check.
+	cancel()
+	rotating.Wait()
+	core.mu.Lock()
+	defer core.mu.Unlock()
+	if len(core.other) > 0 {
+		t.Fatalf("the rotator called core routes this test does not expect: %v", core.other)
 	}
 }

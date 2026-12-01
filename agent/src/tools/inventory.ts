@@ -604,7 +604,10 @@ export const inventoryTools = [
       item_id: itemId,
       starts_at: z.string().datetime({ offset: true }),
       cost_minor: decimal.optional(),
-      covers: z.array(entityRef).max(100).optional(),
+      covers: z
+        .array(entityRef.describe('What the term covers: `unit:<id>` or `item:<id>`'))
+        .max(100)
+        .optional(),
       name: text(200).optional(),
     }),
     risk: 'write',

@@ -34,7 +34,7 @@ def _customer(pool: PgPool) -> str:
 
 
 def _supplier(pool: PgPool) -> str:
-    return _insert(pool, "INSERT INTO filament_suppliers (name) VALUES ('S') RETURNING id")
+    return _insert(pool, "INSERT INTO suppliers (name) VALUES ('S') RETURNING id")
 
 
 def _entity_rows(pool: PgPool) -> int:
@@ -97,9 +97,39 @@ def test_orphans_lists_an_entity_whose_owner_row_is_gone(
         store.ensure(conn, kept)
         gone_id = store.ensure(conn, gone)
         assert store.orphans(conn, 10) == []
-        conn.execute("DELETE FROM filament_suppliers WHERE id = %s", (gone.ref,))
+        conn.execute("DELETE FROM suppliers WHERE id = %s", (gone.ref,))
         assert store.orphans(conn, 10) == [(gone_id, gone)]
         assert store.orphans(conn, 0) == []
+
+
+def test_an_entity_an_invoice_line_links_to_is_no_orphan(
+    store: EntityStore, pg_pool: PgPool
+) -> None:
+    """An entity whose owner's row is gone but that an invoice line's link names (#9006 K3)
+    stays: the link's foreign key would refuse its delete."""
+    gone = EntityRef("customer", _customer(pg_pool))
+    supplier = _supplier(pg_pool)
+    with pg_pool.connection() as conn:
+        gone_id = store.ensure(conn, gone)
+        invoice = conn.execute(
+            "INSERT INTO invoices (supplier_id, invoice_date, currency, subtotal, total)"
+            " VALUES (%s, '2026-11-01', 'USD', 1, 1) RETURNING id",
+            (supplier,),
+        ).fetchone()
+        assert invoice is not None
+        line = conn.execute(
+            "INSERT INTO invoice_lines (invoice_id, position, description, quantity, unit_price,"
+            " line_subtotal, line_tax, line_total, allocated_cost) VALUES (%s, 1, 'Repair', 1,"
+            " 1, 1, 0, 1, 1) RETURNING id",
+            (invoice["id"],),
+        ).fetchone()
+        assert line is not None
+        conn.execute(
+            "INSERT INTO invoice_line_links (line_id, entity_id, created_by) VALUES (%s, %s, '{}')",
+            (line["id"], gone_id),
+        )
+        conn.execute("DELETE FROM customers WHERE id = %s", (gone.ref,))
+        assert store.orphans(conn, 10) == []
 
 
 @pytest.mark.pg_empty
