@@ -546,7 +546,7 @@ func (r *Rotator) writeBack(ctx context.Context, d *dir, login json.RawMessage, 
 
 // anotherLogin releases the dir's lease or shared use when the dir holds a login of another
 // account or organization: a person logged the dir in to it, and that login is theirs. The dir
-// keeps it; the next step finds it not held and captures it as its own row.
+// keeps it; the next step adopts it, or, with captures on, captures it as its own row.
 func (r *Rotator) anotherLogin(ctx context.Context, d *dir) {
 	slog.Warn("fleetd: the config dir now holds a login of another account or organization; fleetd releases its lease and leaves the login as it is",
 		"config_dir", d.path, "credential", d.st.Lease.CredentialID)
