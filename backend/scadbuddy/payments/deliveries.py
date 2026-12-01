@@ -138,16 +138,51 @@ def masked_headers(headers: Sequence[tuple[str, str]]) -> list[tuple[str, str]]:
     return [(name, MASK if SECRET_NAME.search(name) else value) for name, value in headers]
 
 
-def masked_json(value: JsonValue) -> JsonValue:
-    """A JSON document with every value under a secret-named key masked, at any depth."""
+#: The deepest nesting of objects and arrays that a payload is shown with. An object or
+#: array deeper than this is shown as `TOO_DEEP`, so the walk and the answer's encoding
+#: stay well inside Python's recursion limit, and no part of it is shown unmasked.
+JSON_DEPTH_MAX = 64
+TOO_DEEP = f"(nested deeper than {JSON_DEPTH_MAX} levels)"
+
+
+def masked_json(value: JsonValue, *, depth: int = 1) -> JsonValue:
+    """A JSON document with every value under a secret-named key masked. An object or
+    array deeper than `JSON_DEPTH_MAX` becomes `TOO_DEEP`. ``depth`` is the nesting of
+    ``value`` itself."""
+    if isinstance(value, dict | list) and depth > JSON_DEPTH_MAX:
+        return TOO_DEEP
     if isinstance(value, dict):
         return {
-            key: MASK if SECRET_NAME.search(key) else masked_json(item)
+            key: MASK if SECRET_NAME.search(key) else masked_json(item, depth=depth + 1)
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [masked_json(item) for item in value]
+        return [masked_json(item, depth=depth + 1) for item in value]
     return value
+
+
+#: A quoted key and its value, as a body that does not parse as JSON may still hold them. A
+#: quoted value that the text cuts off before its closing quote runs to the end of the text.
+_QUOTED_PAIR = re.compile(r'"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]*)')
+#: A form or query pair: ``name=value``.
+_FORM_PAIR = re.compile(r'(^|[&;?\s"])([^=&;?\s"]+)=([^&;\s",}]*)')
+
+
+def masked_text(text: str) -> str:
+    """A body that is not JSON, with the value of every secret-named pair masked: a quoted
+    ``"name": value`` (JSON that does not parse) and a form ``name=value``."""
+
+    def quoted(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[1]):
+            return match[0]
+        return f'"{match[1]}"{match[2]}"{MASK}"'
+
+    def form(match: re.Match[str]) -> str:
+        if not SECRET_NAME.search(match[2]):
+            return match[0]
+        return f"{match[1]}{match[2]}={MASK}"
+
+    return _FORM_PAIR.sub(form, _QUOTED_PAIR.sub(quoted, text))
 
 
 class DeliveryAnswer(BaseModel):
