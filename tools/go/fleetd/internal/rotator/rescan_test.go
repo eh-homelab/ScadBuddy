@@ -215,3 +215,24 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A final refusal of a login with no account is logged once a run. A rescan forgets that, so a
+// person who asks for one sees again why the dir's login is not captured.
+func TestARescanLogsTheNoAccountWarningAgain(t *testing.T) {
+	e := newEnv(t, false)
+	p := e.anonDir()
+	p.errs["anon-access-tok"] = []error{&ProfileError{Status: 401}}
+	r := e.rotator()
+	r.Step(context.Background(), e.rows())
+	e.clock.add(NoRecoveryWait)
+	r.Step(context.Background(), e.rows())
+	const warning = "names no account, and Anthropic's OAuth profile endpoint"
+	if n := strings.Count(e.logs.String(), warning); n != 1 {
+		t.Fatalf("logged %d times before the rescan:\n%s", n, e.logs.String())
+	}
+	e.run(r)
+	e.rescan(r)
+	if n := strings.Count(e.logs.String(), warning); n != 2 {
+		t.Fatalf("logged %d times after the rescan, want 2:\n%s", n, e.logs.String())
+	}
+}
