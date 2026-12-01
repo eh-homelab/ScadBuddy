@@ -12,9 +12,23 @@ test.use({ viewport: { width: 1280, height: 400 } })
 for (const path of PAGES) {
   test(`${path} can be scrolled to its end`, async ({ page }) => {
     await page.goto(path)
+    const main = page.locator('#main')
     await expect(page).toHaveTitle(/^\S.* · ScadBuddy$/)
-    await page.waitForLoadState('networkidle')
-    const unreachable = await page.locator('#main').evaluate((main) => {
+    // A page that polls never lets the network go quiet, so wait for the page instead: nothing
+    // in <main> is busy, and its element count holds across two reads.
+    let last = -1
+    await expect
+      .poll(
+        async () => {
+          const now = await main.evaluate((el) => (el.querySelector('[aria-busy="true"]') ? -1 : el.querySelectorAll('*').length))
+          const steady = now >= 0 && now === last
+          last = now
+          return steady
+        },
+        { intervals: [250] },
+      )
+      .toBe(true)
+    const unreachable = await main.evaluate((main) => {
       const view = main.ownerDocument.defaultView!
       const styleOf = (node: typeof main) => view.getComputedStyle(node)
       const end = main.getBoundingClientRect().bottom + 1
