@@ -71,7 +71,7 @@ export const PAGES = [
   '/filament/metrics',
   '/filament/shopping-list',
   '/filament/ledger',
-  // Spool labels (#6264): with no spools chosen; the route check below reads paths, not queries.
+  // Spool labels (#6264): with no spools chosen; page-titles.spec.ts "covers every route App.tsx declares" reads paths, not queries.
   '/filament/labels',
   // The swap wizard (#7168): without Web NFC it keeps the QR code and the pick by hand.
   '/filament/swap',
@@ -98,6 +98,6 @@ export const PAGES = [
   `/inventory/invoices/${INVOICE.CONFIRMED_A}`,
   '/inventory/shopping-list',
   '/inventory/metrics/purchasing',
-  // The component gallery (#3653): in the mocked build only, which this spec runs on.
+  // The component gallery (#3653): in the mocked build only, which the specs that import this list run on.
   '/ui-gallery',
 ]
