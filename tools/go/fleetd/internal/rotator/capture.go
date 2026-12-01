@@ -159,7 +159,7 @@ func (r *Rotator) noAccount(d *dir, what string, login json.RawMessage, err erro
 // refuses, 422 expires-too-late or 409 login-disabled) also ends its captures until the next rescan; a
 // transient failure, and a 401 or 403 that refuses fleetd's own token, is sent again at the
 // next due adoption. A refusal of the token is a warning once per dir, then a debug line at each
-// repeat. Every other answer but a transient failure ends the dir's captures for the run, so no second warning follows.
+// repeat. Every other answer but a transient failure ends the dir's captures until the next rescan, so no second warning follows.
 func (r *Rotator) capture(ctx context.Context, d *dir, login json.RawMessage) bool {
 	if !r.captureOn.Load() || r.captureOff || d.captured {
 		return false

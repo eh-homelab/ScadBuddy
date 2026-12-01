@@ -127,6 +127,7 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 		}
 		missing, failing = false, false
 		if st.Seq <= st.DoneSeq {
+			ran = 0
 			continue
 		}
 		if st.Seq != ran {
@@ -142,8 +143,12 @@ func (r *Rotator) WatchRescans(ctx context.Context, core RescanCore, capture fun
 			ran = st.Seq
 			slog.Info("fleetd: ran the rescan a person asked for", "seq", st.Seq, "capture_logins", on)
 		}
-		if err := core.RescanRan(ctx, st.Seq); err != nil && ctx.Err() == nil {
-			slog.Warn("fleetd: telling core the rescan ran failed; fleetd tells it again", "seq", st.Seq, "err", err)
+		if err := core.RescanRan(ctx, st.Seq); err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("fleetd: telling core the rescan ran failed; fleetd tells it again", "seq", st.Seq, "err", err)
+			}
+		} else {
+			ran = 0
 		}
 	}
 }
