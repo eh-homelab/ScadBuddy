@@ -155,6 +155,28 @@ describe('ItemStock: "Bought on" (#9222)', () => {
     expect(single).toBe(0)
   })
 
+  it('reads the "Bought on" invoices again after a change on the page', async () => {
+    const [lot] = inventoryMock.lots.filter((one) => one.item_id === INVENTORY.HOOK)
+    lot!.invoice_line_id = 'line-a'
+    let reads = 0
+    server.use(
+      http.get('*/api/v1/inventory/invoice-lines/invoices', ({ request }) => {
+        reads += 1
+        const ids = new URL(request.url).searchParams.getAll('ids')
+        const invoice = { id: 'inv-a', number: 'A-1', invoice_date: '2026-11-20', currency: 'USD', minor_exponent: 2, lines: [{ id: 'line-a', position: 1, unit_cost: '0.0599' }] }
+        return HttpResponse.json({ lines: ids.map((id) => ({ line_id: id, invoice })) })
+      }),
+    )
+    const { user } = render(INVENTORY.HOOK)
+    expect(await screen.findByRole('link', { name: 'A-1, line 1' })).toBeInTheDocument()
+    const before = reads
+    // The new lot holds no invoice line, so only the page's change reads the invoices again.
+    const form = await receive(user)
+    await user.click(within(form).getByRole('button', { name: 'Receive lot' }))
+    await waitFor(() => expect(lotRows()).toHaveLength(3))
+    await waitFor(() => expect(reads).toBeGreaterThan(before))
+  })
+
   it('says "an invoice line" for a line that no invoice holds', async () => {
     const [lot] = inventoryMock.lots.filter((one) => one.item_id === INVENTORY.HOOK)
     lot!.invoice_line_id = 'line-gone'
