@@ -15,6 +15,8 @@ type PrintRunResult struct {
 	bambuddy_url PrintRunResult_PrintRunResult_bambuddy_urlable
 	// The copies property
 	copies *int32
+	// The filament_settings property
+	filament_settings i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	// The folder_id property
 	folder_id PrintRunResult_PrintRunResult_folder_idable
 	// The lan property
@@ -680,6 +682,16 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 		}
 		return nil
 	}
+	res["filament_settings"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.CreateUntypedNodeFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetFilamentSettings(val.(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable))
+		}
+		return nil
+	}
 	res["folder_id"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreatePrintRunResult_PrintRunResult_folder_idFromDiscriminatorValue)
 		if err != nil {
@@ -909,6 +921,12 @@ func (m *PrintRunResult) GetFieldDeserializers() map[string]func(i878a80d2330e89
 	return res
 }
 
+// GetFilamentSettings gets the filament_settings property value. The filament_settings property
+// returns a UntypedNodeable when successful
+func (m *PrintRunResult) GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable {
+	return m.filament_settings
+}
+
 // GetFolderId gets the folder_id property value. The folder_id property
 // returns a PrintRunResult_PrintRunResult_folder_idable when successful
 func (m *PrintRunResult) GetFolderId() PrintRunResult_PrintRunResult_folder_idable {
@@ -1033,6 +1051,12 @@ func (m *PrintRunResult) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a
 	}
 	{
 		err := writer.WriteInt32Value("copies", m.GetCopies())
+		if err != nil {
+			return err
+		}
+	}
+	{
+		err := writer.WriteObjectValue("filament_settings", m.GetFilamentSettings())
 		if err != nil {
 			return err
 		}
@@ -1200,6 +1224,11 @@ func (m *PrintRunResult) SetCopies(value *int32) {
 	m.copies = value
 }
 
+// SetFilamentSettings sets the filament_settings property value. The filament_settings property
+func (m *PrintRunResult) SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable) {
+	m.filament_settings = value
+}
+
 // SetFolderId sets the folder_id property value. The folder_id property
 func (m *PrintRunResult) SetFolderId(value PrintRunResult_PrintRunResult_folder_idable) {
 	m.folder_id = value
@@ -1300,6 +1329,7 @@ type PrintRunResultable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetBambuddyUrl() PrintRunResult_PrintRunResult_bambuddy_urlable
 	GetCopies() *int32
+	GetFilamentSettings() i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable
 	GetFolderId() PrintRunResult_PrintRunResult_folder_idable
 	GetLan() []LanStartedable
 	GetLanAwaitingClear() *bool
@@ -1321,6 +1351,7 @@ type PrintRunResultable interface {
 	GetWarnings() []FilamentWarningable
 	SetBambuddyUrl(value PrintRunResult_PrintRunResult_bambuddy_urlable)
 	SetCopies(value *int32)
+	SetFilamentSettings(value i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.UntypedNodeable)
 	SetFolderId(value PrintRunResult_PrintRunResult_folder_idable)
 	SetLan(value []LanStartedable)
 	SetLanAwaitingClear(value *bool)
