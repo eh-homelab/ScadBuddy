@@ -164,16 +164,17 @@ A new migration:
 - `internal/pricebook`, a copy of `internal/history`'s cursor loop under the
   `event_subscribers` name `price_book`. `main.go` starts it on every replica beside
   `history.Run`.
-- It reads `spool.changed`, `spool_type.changed`, and `settings.changed` events that
-  name `price_book_spool_cost`, `price_book_auto_update` or
-  `filament_default_cost_per_kg`, after its cursor.
-- When a batch holds any of them, and `price_book_auto_update` is on, it starts the
-  import through `LibraryRun` as the Python activity `price_book_import`, then moves its
-  cursor. The workflow id is `price-book-import`, with conflict policy "use existing"
-  and reuse "allow duplicate". While a run is open, the subscriber does not move its
-  cursor past the events that arrived after that run started; it starts the next run
-  when the open one ends. So a burst of events gives at most one run at a time, and no
-  event is missed.
+- It reads `spool.changed`, `spool_type.changed` and `settings.changed` events after
+  its cursor. `settings.changed` names only a section, not the settings, so every one
+  counts; settings change rarely.
+- When a batch holds any of them, and `price_book_auto_update` is on, it runs the
+  import through `LibraryRun` (`libraryrun.Starter.Run`, which waits for the result) as
+  the Python activity `price_book_import`, with the workflow id
+  `price-book-import:<the batch's last seq>`. It moves its cursor in the same
+  transaction that holds the cursor's row lock, only after the run succeeded. The row
+  lock lets one replica apply at a time, so runs follow one another, and each run reads
+  the spools after every event of its batch committed. A failed run moves no cursor:
+  the next poll runs the batch again (the import is idempotent).
 - **First start:** the migration inserts the `price_book` row with its cursor at the
   current `max(seq)`, so it replays nothing, and publishes one `spool_type.changed`
   with no `type_id` after it. That event starts one import, so every row moves to
