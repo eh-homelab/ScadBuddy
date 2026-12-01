@@ -388,6 +388,11 @@ export async function respondFromTask(
   } catch (err) {
     if (!(err instanceof RespondError)) throw err
     if (err.status === 503) return 'retry'
+    // A durable entry in `resolving` (the panel's answer is being written,
+    // temporal/session/gate.ts `SessionGate` `#resolve`) is a 409 that is not `ended`, so it is
+    // `refused`: a resolve that fails puts the entry back to `pending`, and its task must open
+    // again. The cost is a short window: a pass that reads the entries before the resolve's row
+    // write lands opens the task again, and the phone is notified once more.
     return err.status === 409 && err.ended ? 'ended' : 'refused'
   }
 }
