@@ -1,8 +1,8 @@
 """Purchases, the handling fee and the `purchase_pending` gate (#6133, spec 2026-11-13
 §10): the shop records what it bought for a customer as one cost entry and one
-`purchase` charge, written together under the order's lock; the `handling` charge follows
-the recorded purchases; and a purchase still `pending` stops the accepts and the balance
-request."""
+`purchase` charge, written together under the order's lock (with `invoice_line_id`, only
+the charge, beside the line link's entry); the `handling` charge follows the recorded
+purchases; and a purchase still `pending` stops the accepts and the balance request."""
 
 from __future__ import annotations
 

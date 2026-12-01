@@ -1453,7 +1453,8 @@ export const orderTools: Tool[] = [
     label: 'Change a recorded purchase',
     description:
       'Change a recorded purchase: its cost entry and its charge change together (each field given replaces its ' +
-      'value; the amount is both). The handling fee and the auto tax are recomputed. 409 purchase_not_recorded ' +
+      'value; the amount is both). A purchase recorded from an invoice line changes only its charge: the cost ' +
+      "entry is the line link's. The handling fee and the auto tax are recomputed. 409 purchase_not_recorded " +
       'for a link not recorded; 409 purchase_locked once the order is accepted (then change the charges with ' +
       'order_charges_update_after_acceptance).',
     input: z.object({
@@ -1481,7 +1482,8 @@ export const orderTools: Tool[] = [
     name: 'order_purchase_decline',
     label: 'Mark a thing to buy not needed',
     description:
-      'Mark a purchase link not needed: a recorded one loses its cost entry and its charge, and the link keeps ' +
+      'Mark a purchase link not needed: a recorded one loses its charge, and its cost entry unless it was ' +
+      "recorded from an invoice line (that entry is the line link's and stays), and the link keeps " +
       '`shop_note`, which the customer reads. The handling fee and the auto tax are recomputed. A link already ' +
       'not needed is returned as it is. 409 purchase_locked once the order is accepted.',
     input: z.object({
