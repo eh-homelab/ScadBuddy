@@ -738,17 +738,17 @@ describe("a tag read's photo and place (#8271)", () => {
     height: Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoHeight'),
   }
   const FIX = { lat: 43.65, lon: -79.38, accuracy_m: 9 }
-  /** The phone's place: a fix now, a refusal, or no answer at all. */
-  const giveFix = (answer: 'fix' | 'refused' | 'silent') =>
-    Object.defineProperty(navigator, 'geolocation', {
-      configurable: true,
-      value: {
-        getCurrentPosition: (ok: PositionCallback, fail: PositionErrorCallback) => {
-          if (answer === 'fix') ok({ coords: { latitude: FIX.lat, longitude: FIX.lon, accuracy: FIX.accuracy_m }, timestamp: Date.now() } as GeolocationPosition)
-          else if (answer === 'refused') fail({ code: 1, message: 'User denied Geolocation' } as GeolocationPositionError)
-        },
-      },
+  /** The phone's place: a fix now, a refusal, or no answer at all. Answers the spy on `getCurrentPosition`. */
+  const giveFix = (answer: 'fix' | 'refused' | 'silent') => {
+    const getCurrentPosition = vi.fn((ok: PositionCallback, fail: PositionErrorCallback) => {
+      if (answer === 'fix') ok({ coords: { latitude: FIX.lat, longitude: FIX.lon, accuracy: FIX.accuracy_m }, timestamp: Date.now() } as GeolocationPosition)
+      else if (answer === 'refused') fail({ code: 1, message: 'User denied Geolocation' } as GeolocationPositionError)
     })
+    Object.defineProperty(navigator, 'geolocation', { configurable: true, value: { getCurrentPosition } })
+    return getCurrentPosition
+  }
+  const problem = (status: number, fields: { detail: string; code?: string }) =>
+    HttpResponse.json({ type: 'about:blank', title: 'Refused', status, ...fields }, { status, headers: { 'Content-Type': 'application/problem+json' } })
   const tagReads = (log: ReturnType<typeof sent>) => log.requests.filter((one) => one.line === 'POST /api/v1/filament/tags/reads').map((one) => one.body as Record<string, unknown>)
 
   async function scanning(camera: boolean) {
@@ -785,11 +785,12 @@ describe("a tag read's photo and place (#8271)", () => {
     if (video.height) Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', video.height)
   })
 
-  it("sends the camera's photo and the phone's place with a tap, and shows the photo in the read's row", async () => {
-    giveFix('fix')
+  it("sends the camera's photo and the phone's place with a tap, from one GPS fix, and shows the photo in the read's row", async () => {
+    const fixes = giveFix('fix')
     const log = sent()
     try {
       await scanning(true)
+      fixes.mockClear()
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
       await screen.findByRole('region', { name: 'Spool #3' })
       await waitFor(() => expect(tagReads(log)).toHaveLength(1))
@@ -802,6 +803,9 @@ describe("a tag read's photo and place (#8271)", () => {
       const codes = log.requests.find((one) => one.line === 'POST /api/v1/scan/codes')!.body as { key: string; source: string }
       expect(codes.source).toBe('nfc')
       expect((tagReads(log)[0]!.image as { key: string }).key).toBe(codes.key)
+      // The photo's scan and the read share the tap's one fix.
+      expect(fixes).toHaveBeenCalledTimes(1)
+      expect(codes).toMatchObject({ location: tagReads(log)[0]!.location })
       const row = within(screen.getByRole('list', { name: "This session's reads" })).getAllByRole('listitem')[0]!
       expect(row.querySelector('img')?.getAttribute('src')).toMatch(/^\/api\/v1\/scan\/scans\/[^/]+\/image$/)
     } finally {
@@ -809,8 +813,8 @@ describe("a tag read's photo and place (#8271)", () => {
     }
   })
 
-  it('sends the read with neither when the camera is off and the place is refused', async () => {
-    giveFix('refused')
+  it('asks for no place and takes no photo when the camera is off', async () => {
+    const fixes = giveFix('fix')
     const log = sent()
     try {
       await scanning(false)
@@ -819,6 +823,22 @@ describe("a tag read's photo and place (#8271)", () => {
       await waitFor(() => expect(tagReads(log)).toHaveLength(1))
       expect(tagReads(log)[0]).toEqual({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] })
       expect(log.requests.some((one) => one.line.startsWith('POST /api/v1/scan/'))).toBe(false)
+      expect(fixes).not.toHaveBeenCalled()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('sends the photo without a place when the place is refused', async () => {
+    giveFix('refused')
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(tagReads(log)[0]).toMatchObject({ image: { media_type: 'image/jpeg' } })
+      expect(tagReads(log)[0]).not.toHaveProperty('location')
     } finally {
       log.off()
     }
@@ -870,11 +890,70 @@ describe("a tag read's photo and place (#8271)", () => {
     }
   })
 
+  it("posts the read again without them after core's 500 from its photo check, and not after another 500", async () => {
+    giveFix('fix')
+    let other = false
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { image?: unknown }
+        if (other) return problem(500, { detail: 'the tag read failed' })
+        if (body.image) return problem(500, { detail: 'the photo could not be checked' })
+        // Falls through to the filament mock's own answer.
+      }),
+    )
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      await waitFor(() => expect(tagReads(log)).toHaveLength(2))
+      expect(tagReads(log).map((one) => ['image' in one, 'location' in one])).toEqual([
+        [true, true],
+        [false, false],
+      ])
+      // Core may have recorded a read before any other 500: the page does not post it twice.
+      other = true
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      expect(await screen.findByText(/could not look up the tag: the tag read failed/)).toBeInTheDocument()
+      expect(tagReads(log)).toHaveLength(3)
+    } finally {
+      log.off()
+    }
+  })
+
+  it('posts a MIFARE read again without its photo, then as a plain read after mifare_invalid', async () => {
+    giveFix('fix')
+    server.use(
+      http.post('/api/v1/filament/tags/reads', async ({ request }) => {
+        const body = (await request.clone().json()) as { image?: unknown }
+        if (body.image) return problem(422, { detail: 'no scan_image blob has this key; upload the photo first', code: 'image_not_found' })
+        // Falls through to the filament mock, which refuses these blocks as mifare_invalid.
+      }),
+    )
+    window.ScadBuddyNfc = { native: true, lastMifare: { uid: '04A1B2C3D4E5F6', blocks: [{ index: 1, dataHex: '4131372d503100004746413137000000' }] } }
+    const log = sent()
+    try {
+      await scanning(true)
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await screen.findByRole('region', { name: 'Spool #3' })
+      expect(screen.queryByText(/could not look up the tag/)).toBeNull()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(3))
+      expect(tagReads(log).map((one) => ['mifare_blocks' in one, 'image' in one, 'location' in one])).toEqual([
+        [true, true, true],
+        [true, false, false],
+        [false, false, false],
+      ])
+    } finally {
+      log.off()
+      delete window.ScadBuddyNfc
+    }
+  })
+
   it(`waits at most LOCATION_WAIT_MS (${LOCATION_WAIT_MS} ms) for a place, then sends the read without one`, async () => {
     giveFix('silent')
     const log = sent()
     try {
-      await scanning(false)
+      await scanning(true)
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
       // `act` lets React draw the tap's waiting state while the clock is held.
@@ -885,7 +964,47 @@ describe("a tag read's photo and place (#8271)", () => {
       vi.useRealTimers()
       await screen.findByRole('region', { name: 'Spool #3' })
       await waitFor(() => expect(tagReads(log)).toHaveLength(1))
-      expect(tagReads(log)[0]).toEqual({ uid: '04:a1:b2:c3:d4:e5:f6', tag_type: null, records: [] })
+      expect(tagReads(log)[0]).toMatchObject({ image: { media_type: 'image/jpeg' } })
+      expect(tagReads(log)[0]).not.toHaveProperty('location')
+      expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('posts a tap whose photo and place come after the page is gone, with no error', async () => {
+    giveFix('silent')
+    const log = sent()
+    try {
+      const page = await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      act(() => stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] }))
+      await act(() => vi.advanceTimersByTimeAsync(1))
+      const errors = vi.spyOn(console, 'error')
+      page.unmount()
+      await vi.advanceTimersByTimeAsync(READ_PHOTO_WAIT_MS)
+      vi.useRealTimers()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(1))
+      expect(errors).not.toHaveBeenCalled()
+    } finally {
+      log.off()
+    }
+  })
+
+  it('keeps both reads of two quick taps whose waits overlap', async () => {
+    giveFix('silent')
+    const log = sent()
+    try {
+      await scanning(true)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      stub.tap({ serialNumber: '04:a1:b2:c3:d4:e5:f6', records: [] })
+      await act(() => vi.advanceTimersByTimeAsync(LOCATION_WAIT_MS / 2))
+      stub.tap({ serialNumber: '04:11:22:33:44:55:66', records: [] })
+      await act(() => vi.advanceTimersByTimeAsync(LOCATION_WAIT_MS))
+      vi.useRealTimers()
+      await waitFor(() => expect(tagReads(log)).toHaveLength(2))
+      await waitFor(() => expect(within(screen.getByRole('list', { name: "This session's reads" })).getAllByRole('listitem')).toHaveLength(2))
+      expect(tagReads(log).map((one) => one.uid)).toEqual(['04:a1:b2:c3:d4:e5:f6', '04:11:22:33:44:55:66'])
       expect(screen.queryByRole('status', { name: 'Reading the tag' })).toBeNull()
     } finally {
       log.off()

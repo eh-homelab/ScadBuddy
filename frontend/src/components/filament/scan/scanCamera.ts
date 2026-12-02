@@ -25,8 +25,11 @@ export interface ScanCamera {
   stop: () => void
   /** The live preview's element: the stills are taken from it. */
   bindVideo: (video: HTMLVideoElement | null) => void
-  /** A still of the preview, scanned; null while the camera is off. A failure rejects. */
-  capture: (source?: ScanSource) => Promise<CapturedScan | null>
+  /**
+   * A still of the preview, scanned; null while the camera is off. A failure rejects. `place`
+   * is a GPS fix the caller already asked for; without it, the scan asks for its own.
+   */
+  capture: (source?: ScanSource, place?: Promise<Fix | null>) => Promise<CapturedScan | null>
   /** A photo the person chose, drawn again as a JPEG (so a HEIC the browser can show is read too), scanned. */
   scanFile: (file: File) => Promise<CapturedScan>
   /** This page's scans, newest first. */
@@ -129,14 +132,19 @@ function atMost<T>(promise: Promise<T>, wait: number): Promise<T | null> {
 }
 
 /**
- * The photo and the place of a tag read (#8271): a still of the live preview when the camera
- * is on (`capture('nfc')`), and one GPS fix. Both are asked for at once. The fix waits at most
- * `LOCATION_WAIT_MS` and the photo at most `READ_PHOTO_WAIT_MS`; a refused, failed or slow one
- * is left out, so the read always goes.
+ * The photo and the place of a tag read (#8271). Both come only while the camera is on
+ * (`camera.state === 'on'`): with the camera off, or with no camera, the page asks for no fix
+ * and takes no photo. While it is on, the page asks for one GPS fix and takes a still of the
+ * live preview (`capture('nfc')`), which uses that same fix. The fix waits at most
+ * `LOCATION_WAIT_MS`, and the tap waits at most `READ_PHOTO_WAIT_MS` for the photo. A refused,
+ * failed or slow one is left out, so the read always goes. A photo that comes after
+ * `READ_PHOTO_WAIT_MS` is not on the read, but it is still stored and listed under "Codes
+ * scanned".
  */
 export async function scanOfRead(camera: ScanCamera | null): Promise<ReadScan> {
+  if (camera?.state !== 'on') return {}
   const place = whereNow()
-  const photo = camera ? atMost(camera.capture('nfc'), READ_PHOTO_WAIT_MS) : Promise.resolve(null)
+  const photo = atMost(camera.capture('nfc', place), READ_PHOTO_WAIT_MS)
   const [taken, location] = await Promise.all([photo, place])
   return {
     ...(taken ? { image: { key: taken.key, media_type: taken.mediaType }, scanId: taken.scan.id } : {}),

@@ -891,17 +891,22 @@ opens `/x/<code>`, which shows the task first; this does not need the switch (#8
 `frontend/src/lib/waitingTask.ts`). When no task waits, or the read of the tasks fails, the page
 acts as it did before.
 
-Each tap also takes a photo and the phone's place (#8271, `frontend/src/components/filament/scan/scanCamera.ts`
-`scanOfRead`). When the "Scan code" camera is on, the page takes a still of the preview
-(`capture('nfc')`). It stores the photo, reads any code in it and lists it under "Codes scanned".
-The page asks for one GPS fix at the same time. Then it posts the read with `image` (the stored
-photo's `{key, media_type}`, never its bytes) and `location`. The page waits at most
-`LOCATION_WAIT_MS` for the fix and at most `READ_PHOTO_WAIT_MS` for the photo. A photo or a fix
-that is refused, fails or comes late is left out, and the read goes without it. The camera stays
-as the person set it: with the camera off, a tap takes no photo. Core checks the photo and the
-place before it records anything, so when it refuses either (422 `image_not_found`, or a shape
-error on `image` or `location`), the page posts the read again without them. While a tap waits,
-"This session's reads" says "Reading the tag…". Each read's row shows its photo, or the NFC mark
+While the "Scan code" camera is on, each tap also takes a photo and the phone's place (#8271,
+`frontend/src/components/filament/scan/scanCamera.ts` `scanOfRead`). Both depend on the camera:
+with the camera off, or with no camera, the page asks for no place and takes no photo, and the
+read goes with neither. The camera stays as the person set it. With the camera on, the page asks
+for one GPS fix and takes a still of the preview (`capture('nfc')`), which uses that same fix. It
+stores the photo, reads any code in it and lists it under "Codes scanned". Then it posts the read
+with `image` (the stored photo's `{key, media_type}`, never its bytes) and `location`. The fix
+waits at most `LOCATION_WAIT_MS`. `READ_PHOTO_WAIT_MS` bounds how long a tap waits for its photo.
+A photo or a fix that is refused, fails or comes late is left out, and the read goes without it.
+A photo that comes after that wait is not on the read, but it is still stored and listed under
+"Codes scanned". Core checks the photo and the place before it records anything
+(`tools/go/core/internal/tagreads/tagreads.go` `serve`). So when it refuses either (422
+`image_not_found`, a shape error on `image` or `location`, or the 500 "the photo could not be
+checked"), the page posts the read again without them, and the tap's later reads (a MIFARE read's
+plain read) go without them too. Any other 5xx can come after core recorded the read, so the page
+does not post again. While a tap waits, "This session's reads" says "Reading the tag…". Each read's row shows its photo, or the NFC mark
 when it has none. Core keeps the photo and the place on the read's `filament_tag_reads` row. The
 read history shows them only to the person who made the read
 (`tools/go/core/internal/tagreads/history.go` `mayView`). The mock route checks both as core does

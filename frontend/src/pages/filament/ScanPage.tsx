@@ -51,21 +51,37 @@ const announcementOf = (uid: string, result: TagReadResult) =>
   uid ? `Read ${uid}: ${outcomeOf(result).replace(/^\w/, (first) => first.toLowerCase())}` : 'Read a tag with no serial number'
 const UNREADABLE = 'This tag could not be read. Hold it to the phone again.'
 
-/** Whether the server refused a read's photo or place: core checks both before it records anything. */
+/** Core's 500 when it could not look up the photo's key (`tools/go/core/internal/tagreads/image.go` `imageOf`). */
+const PHOTO_CHECK_FAILED = 'the photo could not be checked'
+
+/**
+ * Whether the server refused a read's photo or place. Core checks both before it records
+ * anything (`tagreads.go` `serve`), so these answers recorded nothing: a 422 of either, and
+ * the 500 of its photo check. Any other 5xx can come after core recorded the read.
+ */
 function refusesScan(cause: unknown): boolean {
-  if (!(cause instanceof ApiError) || cause.status !== 422) return false
+  if (!(cause instanceof ApiError)) return false
+  if (cause.status === 500) return cause.problem.detail === PHOTO_CHECK_FAILED
+  if (cause.status !== 422) return false
   if (cause.problem.code === 'image_not_found') return true
   const errors = cause.problem.errors
   return Array.isArray(errors) && errors.some((one: { loc?: unknown[] }) => one.loc?.[1] === 'image' || one.loc?.[1] === 'location')
 }
 
-/** A read posted with its photo and place (#8271); after a refusal of either, posted again without them. */
-function postWithScan(body: TagReadIn, scan: Pick<ReadScan, 'image' | 'location'>): Promise<TagReadResult> {
-  if (!scan.image && !scan.location) return postTagRead(body)
-  return postTagRead({ ...body, ...scan }).catch((cause: unknown) => {
-    if (refusesScan(cause)) return postTagRead(body)
-    throw cause
-  })
+/**
+ * Posts a tap's reads with its photo and place (#8271). When the server refuses either, it
+ * posts that read once more without them, and the tap's later reads go without them too.
+ */
+function scanPoster(scan: Pick<ReadScan, 'image' | 'location'>): (body: TagReadIn) => Promise<TagReadResult> {
+  let extra = scan.image || scan.location ? scan : null
+  return (body) => {
+    if (!extra) return postTagRead(body)
+    return postTagRead({ ...body, ...extra }).catch((cause: unknown) => {
+      if (!refusesScan(cause)) throw cause
+      extra = null
+      return postTagRead(body)
+    })
+  }
 }
 
 /** "Open what I scan at once", remembered on this phone: `"1"` when on; off when unset or storage is blocked. */
@@ -219,18 +235,19 @@ function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
       // say, both before it records anything),
       // still finds the tag by its UID and records, as before. Any other refusal is the answer:
       // core may have recorded the read, so a second post would record the tap twice.
-      // #8271: the read goes with the camera's photo and the phone's place (`scanOfRead`), each
-      // only when the page got it in time.
+      // #8271: while the camera is on, the read goes with its photo and the phone's place
+      // (`scanOfRead`), each only when the page got it in time.
       const mifare = takeMifare(reading.uid)
       const plain = { uid: reading.uid || null, tag_type: null, records: reading.records, ...chipFields(reading.tag) }
       setPending((now) => now + 1)
       const read = scanOfRead(cameraRef.current).then(({ scanId, ...scan }) => {
+        const post = scanPoster(scan)
         const answer = mifare
-          ? postWithScan({ ...mifare, records: [] }, scan).catch((cause: unknown) => {
-              if (cause instanceof ApiError && ((cause.status === 422 && (cause.problem.code === 'mifare_unreadable' || cause.problem.code === 'mifare_invalid')) || (cause.status === 503 && cause.problem.code === 'mifare_needs_core'))) return postWithScan(plain, scan)
+          ? post({ ...mifare, records: [] }).catch((cause: unknown) => {
+              if (cause instanceof ApiError && ((cause.status === 422 && (cause.problem.code === 'mifare_unreadable' || cause.problem.code === 'mifare_invalid')) || (cause.status === 503 && cause.problem.code === 'mifare_needs_core'))) return post(plain)
               throw cause
             })
-          : postWithScan(plain, scan)
+          : post(plain)
         return answer.then((result) => ({ result, scanId }))
       })
       const done = () => {
