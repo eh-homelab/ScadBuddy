@@ -507,7 +507,8 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 	/// #9566: what the user memory of a tag whose records read as blank holds (<see cref="TagMemory"/>):
 	/// an NFC-V tag's blocks, or an NTAG or Ultralight tag's pages. Null for any other tag, and when
 	/// the memory does not read. <paramref name="version"/> is the GET_VERSION result when the check
-	/// sent GET_VERSION, so that <see cref="InfoOf"/> does not send it again; else null.
+	/// sent GET_VERSION and it named the chip, so that <see cref="InfoOf"/> does not send it again;
+	/// else null, and <see cref="InfoOf"/> sends GET_VERSION itself.
 	/// </summary>
 	static RawMemory? RawCheck(Tag tag, bool isNfcV, out (string? Chip, int? UserBytes)? version)
 	{
@@ -518,8 +519,10 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 			if (tag.GetTechList()?.Contains("android.nfc.tech.MifareUltralight") != true) return null;
 			// GET_VERSION first, never to an Ultralight C, which does not answer it: ChipOf closes its NfcA connection before ReadUltralight connects.
 			if (MifareUltralight.Get(tag)?.Type == MifareUltralightType.UltralightC) return ReadUltralight(tag, null);
-			version = ChipOf(tag);
-			if (version.Value.UserBytes is { } chipBytes) return ReadUltralight(tag, chipBytes);
+			var answer = ChipOf(tag);
+			// A GET_VERSION that did not name the chip is not passed on: InfoOf sends its own.
+			if (answer.Chip is not null) version = answer;
+			if (answer.UserBytes is { } chipBytes) return ReadUltralight(tag, chipBytes);
 			// #9640: no answer to GET_VERSION. An original Ultralight (MF0ICU1) does not answer it, and
 			// Android types it as an Ultralight, as it types an NTAG. The command can leave it halted, so
 			// the read can fail. Then the read runs once more, without a chip size, on a fresh connect.
