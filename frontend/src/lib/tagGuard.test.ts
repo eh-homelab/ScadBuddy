@@ -12,6 +12,10 @@ const sent: WireRecord[] = [{ record_type: 'mime', media_type: 'application/json
 const opt: WireRecord = { record_type: 'mime', media_type: 'Application/Vnd.OpenPrintTag ', data_hex: 'a100' }
 const empty: WireRecord = { record_type: 'empty', data_hex: '' }
 const url: WireRecord = { record_type: 'url', media_type: null, data_hex: '68747470733a2f2f6578616d706c652e636f6d' }
+const hexOf = (value: string) => Array.from(new TextEncoder().encode(value), (b) => b.toString(16).padStart(2, '0')).join('')
+const text = (value: string): WireRecord => ({ record_type: 'text', encoding: 'utf-8', lang: 'en', data_hex: hexOf(value) })
+const url3: WireRecord = { record_type: 'url', data_hex: hexOf('https://sb.example/x/S-3?from=label') }
+const url5: WireRecord = { record_type: 'url', data_hex: hexOf('https://sb.example/x/s5') }
 
 /** A read's answer with only the fields the guard reads. */
 const read = (fields: Partial<TagReadResult>): TagReadResult =>
@@ -53,7 +57,7 @@ describe('tagHolds (#8068)', () => {
   })
 
   it('counts a spool record that no spool holds as another spool’s', () => {
-    expect(tagHolds([json], sent, read({ decoded }), { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_spool', spool: null })
+    expect(tagHolds([json], sent, read({ decoded }), { kind: 'spool', id: SPOOL })).toEqual({ kind: 'unbound_spool' })
   })
 
   it('guards every spool record for a write with no target, as an agent’s', () => {
@@ -67,6 +71,20 @@ describe('tagHolds (#8068)', () => {
     const spool = read({ next: 'open_code', resolved: { kind: 'spool', id: OTHER, code: 'S-5', name: null, archived: false } })
     expect(tagHolds([url], sent, spool, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_spool', spool: 'spool S-5' })
     expect(tagHolds([url], sent, spool, { kind: 'spool', id: OTHER })).toBeNull()
+  })
+
+  it('reads the code in the records of a tag a spool holds, where the server resolves none', () => {
+    // The server resolves a code only on a tag no spool holds (`tags.py`): here spool #3 holds it.
+    const bound = read({ spool: holder(SPOOL, 3), next: 'open_spool' })
+    expect(tagHolds([text(`scadbuddy:spool:${OTHER}`)], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_spool', spool: null })
+    expect(tagHolds([url5], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_spool', spool: 'spool S-5' })
+    expect(tagHolds([text('L-4')], sent, bound, { kind: 'spool', id: SPOOL })).toEqual({ kind: 'other_format', names: 'Place L-4' })
+    // The spool's own record on its own tag needs no question.
+    expect(tagHolds([text(`scadbuddy:spool:${SPOOL}`)], sent, bound, { kind: 'spool', id: SPOOL })).toBeNull()
+    expect(tagHolds([url3], sent, bound, { kind: 'spool', id: SPOOL })).toBeNull()
+    // Another spool's tag that names its own spool is that spool's record.
+    expect(tagHolds([url3], sent, bound, { kind: 'spool', id: OTHER })).toEqual({ kind: 'other_spool', spool: 'spool #3' })
+    expect(tagHolds([text(`scadbuddy:spool:${SPOOL}`)], sent, bound, { kind: 'spool', id: OTHER })).toEqual({ kind: 'other_spool', spool: 'spool #3' })
   })
 
   it('counts any other record as another format, the tag’s own spool included', () => {
@@ -98,7 +116,8 @@ describe('holdsText (#8068)', () => {
   it('says what the tag holds in one sentence', () => {
     expect(holdsText({ kind: 'openprinttag' })).toBe('This tag holds OpenPrintTag data.')
     expect(holdsText({ kind: 'other_spool', spool: 'spool #5' })).toBe('This tag holds the record of spool #5.')
-    expect(holdsText({ kind: 'other_spool', spool: null })).toBe('This tag holds a spool record that no ScadBuddy spool holds.')
+    expect(holdsText({ kind: 'other_spool', spool: null })).toBe('This tag holds the record of another spool.')
+    expect(holdsText({ kind: 'unbound_spool' })).toBe('This tag holds a spool record that no ScadBuddy spool holds.')
     expect(holdsText({ kind: 'other_format', names: 'Place L-4' })).toBe('This tag holds other data: it opens Place L-4.')
     expect(holdsText({ kind: 'other_format', names: null })).toBe('This tag holds data in another format.')
   })
