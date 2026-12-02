@@ -342,11 +342,11 @@ git commit -m "feat(agent): a message carries tag scan refs to its turn (#7905)"
 - Modify: `agent/src/temporal/session/workflow.ts` (`queuedView`)
 - Modify: `agent/src/temporal/session/finishActivity.ts` (`headClaim`)
 - Modify: `agent/src/tools/sessions.ts` (`sessions_start`, `sessions_send`)
-- Test: `agent/test/agentSession.temporal.test.ts` (CI), `agent/test/sessionFinish.pg.test.ts` (CI), `agent/test/mcpSessions.test.ts`
+- Test: `agent/test/agentSession.temporal.test.ts` (CI), `agent/test/sessionFinish.pg.test.ts` (CI), `agent/test/sessionTools.test.ts`
 
 **Interfaces:**
 - Consumes: Task 4 `TagScanRef`, `uniqueScans`, `TAG_SCANS_MAX`.
-- Produces: `QueuedMessage.scans?: TagScanRef[]`; `queuedView` adds `tagScans` from `scans`; `headClaim`'s `user.turn` adds `tagScans`. Tool input on both sessions tools: `tag_scans: z.array(z.uuid()).min(1).max(TAG_SCANS_MAX).optional().describe('Read ids (tag_read_id) of tag scans to attach; the turn reads them with filament_tag_reads')`, mapped to `tagScans: uniqueScans(ids.map((id) => ({ kind: 'tag_read', id })))`. `summarize` names the count of scans as it does images.
+- Produces: `QueuedMessage.tag_scans?: TagScanRef[]` (Task 4 adds it, T4-1); `queuedView` adds `tagScans` from `tag_scans`; `headClaim`'s `user.turn` adds `tagScans`. Tool input on both sessions tools: `tag_scans: z.array(z.uuid()).min(1).max(TAG_SCANS_MAX).optional().describe('Read ids (tag_read_id) of tag scans to attach; the turn reads them with filament_tag_reads')`, mapped to `tagScans: uniqueScans(ids.map((id) => ({ kind: 'tag_read', id })))`. `summarize` names the count of scans as it does images.
 - No workflow command changes: the field rides in data the workflow already carries, so no `patched()`; the replay over `test/fixtures/agent_session_histories/` must still pass.
 
 - [ ] **Step 1: Write the failing tests**
@@ -355,18 +355,18 @@ git commit -m "feat(agent): a message carries tag scan refs to its turn (#7905)"
 
 `sessionFinish.pg.test.ts`: `headClaim` writes `tagScans` on the started `user.turn`.
 
-`mcpSessions.test.ts`: `sessions_send` with `tag_scans: [A, A]` sends one `TagScanRef`; with nine ids it is refused by the schema.
+`sessionTools.test.ts`: `sessions_send` with `tag_scans: [A, A]` sends one `TagScanRef`; with nine ids it is refused by the schema.
 
 - [ ] **Step 2: Run the unit test to see it fail**
 
-Run: `cd agent && pnpm exec vitest run test/mcpSessions.test.ts`
+Run: `cd agent && pnpm exec vitest run test/sessionTools.test.ts`
 Expected: FAIL on `tag_scans`. The Temporal and Postgres tests run in CI.
 
-- [ ] **Step 3: Implement** (`#queue` sets `...(turn.tagScans?.length ? { scans: [...turn.tagScans] } : {})`; `turn.text` already holds the note through `context`).
+- [ ] **Step 3: Implement** (`#queue` sets `...(turn.tagScans?.length ? { tag_scans: [...turn.tagScans] } : {})`; `turn.text` already holds the note through `context`).
 
 - [ ] **Step 4: Run to pass and typecheck**
 
-Run: `cd agent && pnpm exec vitest run test/mcpSessions.test.ts && pnpm exec tsc --noEmit -p . && pnpm lint`
+Run: `cd agent && pnpm exec vitest run test/sessionTools.test.ts && pnpm exec tsc --noEmit -p . && pnpm lint`
 Expected: PASS.
 
 - [ ] **Step 5: Update `agent/CLAUDE.md`**: under the chat route, a sentence on `tagScans` (refs only, `tagScans.ts`, the note through `context`, the model reads them with `filament_tag_reads` `read_ids`); under Devices, link the composer's use.
@@ -374,7 +374,7 @@ Expected: PASS.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add agent/src/temporal/session/models.ts agent/src/sessions/durable.ts agent/src/temporal/session/workflow.ts agent/src/temporal/session/finishActivity.ts agent/src/tools/sessions.ts agent/test/agentSession.temporal.test.ts agent/test/sessionFinish.pg.test.ts agent/test/mcpSessions.test.ts agent/CLAUDE.md
+git add agent/src/temporal/session/models.ts agent/src/sessions/durable.ts agent/src/temporal/session/workflow.ts agent/src/temporal/session/finishActivity.ts agent/src/tools/sessions.ts agent/test/agentSession.temporal.test.ts agent/test/sessionFinish.pg.test.ts agent/test/sessionTools.test.ts agent/CLAUDE.md
 git commit -m "feat(agent): queued messages and the sessions tools keep tag scans (#7905)"
 ```
 
@@ -538,6 +538,16 @@ Each ruling is a decision this plan makes. "Cost if wrong" says what changes whe
 - **T7-1.** A sent message's scan chips sit under `SentImages`, with the images and above the text, as the composer shows them. Cost if wrong: one block move in `FeedItemView.tsx`.
 - **T7-2.** The chip's swatch stays `aria-hidden`; the title names the material. Cost if wrong: an `sr-only` colour line.
 - **T8-1.** The composer keeps one scan per tag: it drops a later scan of a tag already attached (by tag id, and by read id as before) and says "This tag is already attached." Why: each scan records a new read row, so a read-id check alone never fires, and the Review Focus asks for the same tag once. Cost if wrong: a person who wants one tag from two sources gets one chip.
+- **T1-F1, T2-3.** Every task review's Minors go into that task's fix round. Why: the owner's rule is to fix every finding. Cost if wrong: none.
+- **T3-1.** `filament_tag_reads` `read_ids` dedupes case-insensitively, and a refusal other than not-found fails the call (tested). Its input's description names the not-found entry, so no other text changes. Cost if wrong: one sentence in the description.
+- **T4-1.** Task 4 keeps the queue part: the queued field is `QueuedMessage.tag_scans`, not `scans`. Task 5 keeps the sessions tools, their tests (`sessionTools.test.ts`) and the Temporal and pg tests. Why: a chat message sent during a turn must keep its scans in the commit that adds them. Cost if wrong: a rename.
+- **T4-2, T5-2.** `uniqueScans` runs in the chat route, the send route, the sessions tools and `SessionManager.send`. Why: every caller gets it, at little cost. Cost if wrong: none.
+- **T4-3.** The scans go on `sessions_start`, `sessions_send` and the REST send and start routes. Why: every tool works in every mode. Cost if wrong: none.
+- **T5-1.** The `agent/CLAUDE.md` Devices pointer to the composer waits for Task 8. Why: a doc must not describe code that does not exist yet. Cost if wrong: none.
+- **T6-1.** Task 6 runs `mocks/features.test.ts` once, since the new mock routes could collide with another feature's. Cost if wrong: none.
+- **T7-3.** The composer never adds the same read id twice (case-insensitive). Why: the feed keys chips by `scan.id`, and the optimistic item copies the refs. Cost if wrong: none.
+- **T8-2.** Task 8's fix round runs `AssistantImages.test.tsx` and `AssistantComposer.test.tsx` once, since they render `AssistantChat`. Cost if wrong: none.
+- **F-1.** The final review's findings are all fixed in one round: a queued message shows its scans, the envelope's `source` names the AMS report, the start route takes scans, a slot whose tag ScadBuddy does not know says what to do, a failed devices read says so, and a scan dropped at the cap says so. Why: the owner's rule is to fix every finding. Cost if wrong: none.
 - **P-5.** R2 stands: scan content reaches the model only through `filament_tag_reads`, inside the untrusted-data envelope. The extra tool step per message is accepted. Why: secure by default. Cost if wrong: R2's cost line.
 
 ## Open questions for the owner
