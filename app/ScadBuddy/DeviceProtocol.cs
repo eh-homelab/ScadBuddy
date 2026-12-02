@@ -383,13 +383,42 @@ public static partial class DeviceProtocol
 	public static string? UnsentRead(bool classic, string? lostError) =>
 		lostError is null || classic ? null : "tag_lost: the tag moved before its records were read";
 
-	/// <summary>The last tap an nfc.write saw before its deadline.</summary>
-	public enum WriteTap { None, Classic, Lost, Written }
+	/// <summary>The last tap an nfc.write saw before its deadline. <c>Guarded</c>: a tag that holds data, not tapped again (#8068).</summary>
+	public enum WriteTap { None, Classic, Lost, Written, Guarded }
+
+	/// <summary>What an nfc.write would replace on a tag (#8068).</summary>
+	public enum WriteHolds { None, OpenPrintTag, OtherData }
+
+	/// <summary>The OpenPrintTag record's media type (tools/go/core/internal/openprinttag <c>MediaType</c>).</summary>
+	public const string OpenPrintTagMedia = "application/vnd.openprinttag";
+
+	/// <summary>
+	/// #8068: what a tag holds that an nfc.write would replace. <paramref name="records"/> are the
+	/// tag's records as NfcBridge reads them (<c>NdefWire.Parse</c>), and <paramref name="wanted"/> is
+	/// the records to write, read the same way, as JSON. A blank tag (no record, or only empty ones)
+	/// and a tag that already holds the records to write are <c>None</c>. Core sends records only, so
+	/// the app cannot know which spool a record is of: any other record is data the write replaces.
+	/// </summary>
+	public static WriteHolds WriteGuard(JsonArray records, string wanted)
+	{
+		if (records.ToJsonString() == wanted) return WriteHolds.None;
+		static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+		var held = records.Where(r => r is not JsonObject o || Str(o["recordType"]) != "empty").ToList();
+		if (held.Count == 0) return WriteHolds.None;
+		var openPrintTag = held.Any(r => r is JsonObject o && string.Equals(Str(o["mediaType"])?.Trim(), OpenPrintTagMedia, StringComparison.OrdinalIgnoreCase));
+		return openPrintTag ? WriteHolds.OpenPrintTag : WriteHolds.OtherData;
+	}
+
+	/// <summary>What the phone's screen says when a tag holds data: the person taps the same tag again to write over it.</summary>
+	public static string OverwriteAsk(WriteHolds holds) =>
+		(holds == WriteHolds.OpenPrintTag ? "This tag holds OpenPrintTag data." : "This tag holds data that the write would replace.") +
+		" Its backup is kept. To write over it, lift the tag and tap it again. To keep it, press Cancel.";
 
 	/// <summary>The error of an nfc.write whose deadline came: what its last tap was says why.</summary>
 	public static string WriteTimedOut(WriteTap last) => last switch
 	{
 		WriteTap.Written => "no_read_back: the tag was written, but not read back before the deadline",
+		WriteTap.Guarded => "overwrite_not_confirmed: the tag holds data, and the person did not tap it again to write over it; nothing was written",
 		WriteTap.Classic => "bambu_tag: the last tag tapped was MIFARE Classic, such as a Bambu spool's; ScadBuddy never writes one",
 		WriteTap.Lost => "tag_lost: the tag moved before it was written",
 		_ => "no_tag: no tag was tapped before the deadline",

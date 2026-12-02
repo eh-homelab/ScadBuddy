@@ -215,8 +215,50 @@ public class DeviceProtocolTests
 	[InlineData(DeviceProtocol.WriteTap.Classic, "bambu_tag")]
 	[InlineData(DeviceProtocol.WriteTap.Lost, "tag_lost")]
 	[InlineData(DeviceProtocol.WriteTap.Written, "no_read_back")]
+	[InlineData(DeviceProtocol.WriteTap.Guarded, "overwrite_not_confirmed")]
 	public void AWriteAtItsDeadlineSaysWhatItsLastTapDid(DeviceProtocol.WriteTap last, string code) =>
 		Assert.Equal(code, DeviceProtocol.CodeOf(DeviceProtocol.WriteTimedOut(last)));
+
+	/// <summary>A record as NfcBridge reads it (NdefWire.Parse).</summary>
+	static JsonObject Read(string type, string? media = null, string? hex = null) => new()
+	{
+		["id"] = null,
+		["mediaType"] = media,
+		["encoding"] = null,
+		["lang"] = null,
+		["recordType"] = type,
+		["dataHex"] = hex,
+	};
+
+	static JsonArray Records(params JsonObject[] records) => new(records.Select(r => (JsonNode)r).ToArray());
+
+	[Fact]
+	public void AWriteGuardsNothingOnABlankTagOrOneThatHoldsTheRecordsToWrite()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(), wanted));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(Read("empty"), Read("empty")), wanted));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(Read("text", hex: "6869")), wanted));
+	}
+
+	[Fact]
+	public void AWriteGuardsATagThatHoldsData()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("url", hex: "68747470733a2f2f612e6578")), wanted));
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("empty"), Read("mime", "application/json", "7b7d")), wanted));
+		// OpenPrintTag is named apart, whatever the case of its media type.
+		Assert.Equal(DeviceProtocol.WriteHolds.OpenPrintTag, DeviceProtocol.WriteGuard(Records(Read("url", hex: "00"), Read("mime", "Application/Vnd.OpenPrintTag", "a100")), wanted));
+	}
+
+	[Fact]
+	public void TheWriteGuardAsksForASecondTapOfTheSameTag()
+	{
+		Assert.Equal(
+			"This tag holds OpenPrintTag data. Its backup is kept. To write over it, lift the tag and tap it again. To keep it, press Cancel.",
+			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.OpenPrintTag));
+		Assert.StartsWith("This tag holds data that the write would replace.", DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.OtherData));
+	}
 
 	[Theory]
 	[InlineData(true, true, "cancelled")]

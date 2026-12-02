@@ -79,6 +79,9 @@ static class DeviceMethods
 		try
 		{
 			string? written = null;
+			// #8068: the UID of the tag whose data the screen asked about. A second tap of it is the
+			// person's word to write over that data.
+			string? overwriteAsked = null;
 			// What the last tap did, for the error at the deadline. A MIFARE Classic tap is refused
 			// on the screen, and the call waits for another tag.
 			var lastTap = DeviceProtocol.WriteTap.None;
@@ -118,6 +121,15 @@ static class DeviceMethods
 						return DeviceProtocol.Failed(DeviceProtocol.WriteStopped(call.CancelledByPerson, call.Ended));
 					}
 					call.Event(DeviceProtocol.TagFound(uid, tech, 0, 0, backup));
+					// #8068: a tag that holds data is written only after the person taps it again.
+					var holds = DeviceProtocol.WriteGuard(before["records"] as JsonArray ?? new JsonArray(), wanted);
+					if (holds != DeviceProtocol.WriteHolds.None && uid != overwriteAsked)
+					{
+						overwriteAsked = uid;
+						lastTap = DeviceProtocol.WriteTap.Guarded;
+						screen.Say(DeviceProtocol.OverwriteAsk(holds));
+						continue;
+					}
 					// A write needs time for its read-back: it does not start when too little is left.
 					if (call.Request.Deadline - DateTimeOffset.UtcNow < WriteNeeds)
 						return DeviceProtocol.Failed("timeout: too little time was left to write the tag and read it back");
