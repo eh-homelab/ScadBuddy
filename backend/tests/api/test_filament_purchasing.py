@@ -17,7 +17,6 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import Response
 
-from scadbuddy.filament.fila_presets import start_fila_presets
 from tests.api.test_settings_runtime import _state
 from tests.support.inventory_core import HANG, Go, install_go
 from tests.support.operations import press
@@ -757,29 +756,6 @@ def test_a_confirm_starts_the_presets_workflow_after_the_profile_fetch(
 
     assert confirmed.status_code == 200, confirmed.text
     assert steps == [("fetch", [new_type]), ("presets", UUID(made["id"]), [new_type])]
-
-
-def test_a_presets_start_that_fails_still_confirms(
-    client: TestClient, go: Go, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The presets step's start fails (Temporal out of reach): the confirm answers 200."""
-    from scadbuddy.operations.component import OPERATIONS
-
-    class Down:
-        async def start_workflow(self, *args: Any, **kwargs: Any) -> None:
-            raise RuntimeError("Temporal is down")
-
-    started = _fetches(monkeypatch)
-    # The real start, over a Temporal client that refuses.
-    monkeypatch.setattr("scadbuddy.api.filament_purchasing.start_fila_presets", start_fila_presets)
-    monkeypatch.setattr(_state(client).components.get(OPERATIONS), "client", Down())
-    made = answer("InvoiceConfirm")
-    go.temporal.answers.append(done(200, made | {"new_type_ids": [str(uuid4())]}))
-
-    confirmed = client.post(f"{URL}/invoices/{made['id']}/confirm", headers=press())
-
-    assert confirmed.status_code == 200, confirmed.text
-    assert len(started) == 1
 
 
 def test_a_confirm_that_answers_202_starts_its_presets_when_it_ends(

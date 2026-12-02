@@ -405,10 +405,34 @@ class SpoolTypeStore:
         """The type's presets, replaced by ``rows``; ``None`` for no such type. A change
         writes one ``edited`` event (``changes.presets``), as ``actor``, on each
         unarchived spool of the type that does not set every changed key itself."""
+        if self._replace_presets(type_id, rows, actor=actor, only_if_none=False) is None:
+            return None
+        return self.presets(type_id)
+
+    def set_presets_if_none(self, type_id: UUID, rows: _Presets, *, actor: str) -> bool | None:
+        """`set_presets` only while the type has no presets, checked under the type's row
+        lock in the write's own transaction, so presets that a person or a profile fetch
+        saves first stay. ``True`` when it wrote, ``False`` when the type has presets,
+        ``None`` for no such type."""
+        return self._replace_presets(type_id, rows, actor=actor, only_if_none=True)
+
+    def _replace_presets(
+        self, type_id: UUID, rows: _Presets, *, actor: str, only_if_none: bool
+    ) -> bool | None:
+        """The presets write of `set_presets` and `set_presets_if_none`: one transaction
+        under the type's row lock. ``None`` for no such type; ``False`` when
+        ``only_if_none`` and the type has presets; else ``True``."""
         try:
             with self._orders.transaction() as conn:
                 if self._row(conn, type_id, lock=True) is None:
                     return None
+                if only_if_none:
+                    has = conn.execute(
+                        "SELECT 1 FROM filament_spool_type_presets WHERE type_id = %s LIMIT 1",
+                        (type_id,),
+                    ).fetchone()
+                    if has is not None:
+                        return False
                 with list_edit(conn, type_id, "presets", actor):
                     conn.execute(
                         "DELETE FROM filament_spool_type_presets WHERE type_id = %s", (type_id,)
@@ -432,7 +456,7 @@ class SpoolTypeStore:
             if not names_preset(error):
                 raise
             raise PresetUnknownError() from None
-        return self.presets(type_id)
+        return True
 
     def set_k_values(self, type_id: UUID, rows: _KValues, *, actor: str) -> _KValues | None:
         """The type's pressure-advance values, replaced by ``rows``; ``None`` for no such

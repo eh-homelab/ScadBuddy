@@ -341,7 +341,7 @@ func TestAnInvoiceLineReadCarriesItsVariantID(t *testing.T)       // in internal
 - Consumes: `bambuddy/resolver.py` `by_filament_id` over the image catalogue (`slicing/catalogue.py`), with no Bambuddy read; `filament/profile_fetch.py` `ProfileFetches._targets` (it answers `profile_fetch/wire.py` `ExportTarget`); `filament/types.py` `set_presets`; the `fill_quietly` that `put_type_presets` calls.
 - Produces:
   - `presets_for(fila_id: str, targets: Sequence[ExportTarget], catalogue: Catalogue) -> list[TypePresetCreate]`.
-  - The activity `invoice_fila_presets` on the `library` queue. Input `{invoice_id, new_type_ids, actor}` as a JSON object, checked in the body as `filament/preset_writes.py` `_parsed` checks its inputs. It runs in a one-activity workflow with id `fila-presets:<invoice_id>`.
+  - The activity `invoice_fila_presets` on the `library` queue. Input `{invoice_id, new_type_ids, actor}` as a JSON object, checked in the body as `filament/preset_writes.py` `_parsed` checks its inputs. It runs in a one-activity workflow with id `fila-presets:<invoice_id>:<h>`, `<h>` the first 8 hex characters of sha256 over the sorted `new_type_ids` joined by `,` (Ruling T5-1).
   - `async start_fila_presets(state: AppState, invoice_id: UUID, new_type_ids: Sequence[UUID], *, actor: str) -> None`, which only starts that workflow.
 
 - [ ] **Step 1: Write the failing tests.**
@@ -374,7 +374,7 @@ async def test_a_type_that_has_presets_keeps_them(...) -> None: ...   # the acti
 async def test_a_failed_lookup_is_logged_and_the_rest_go_on(...) -> None:  # the activity body: catalogue raises for one type
 
 async def test_a_confirm_starts_the_presets_workflow_after_the_profile_fetch(app) -> None:
-    # confirm_with_go and after_operation: start_fila_presets once, id fila-presets:<invoice_id>; a failed start: 200, logged
+    # confirm_with_go and after_operation: start_fila_presets once, id fila-presets:<invoice_id>:<h> (Ruling T5-1); a failed start: 200, logged
 ```
 
 - [ ] **Step 2: Run them and see them fail.** Run: `cd tools/go/core && go test ./internal/inventory/store/ -run FilaID -v` and `cd backend && uv run --frozen pytest tests/filament/test_fila_presets.py -v`. Expected: FAIL.
@@ -597,6 +597,7 @@ These override the rulings above where they differ.
 - Ruling C2: Test fixtures are synthetic. The `testdata` texts keep only the layout of the owner's invoices. Every name, address, email, phone number, invoice and order number, tracking id, card digit and amount is a made-up value, and the made-up amounts still add up. The owner's PDFs and their raw text never enter the repo, a log, a PR or an issue. — The repo is public. — Cost if wrong: a fixture misses a layout detail; a real invoice then goes to the assistant (R12) until a fixture covers it.
 - Ruling C3: Task 3 Step 1 (capture the text) is the controller's step, not the implementer's. The controller reads the files read-only and hands the implementer the synthetic texts of C2. — The implementer has no owner access, and C2 needs one careful pass. — Cost if wrong: none.
 - Ruling C4: The blocker below is clear. On 2026-12-02, `kubectl -n bambuddy get deploy` listed `scadbuddy-intake` and `scadbuddy-intake-sandbox`, and prod's store is S3 (bucket `eh-scadbuddy-store`, #3818). — Cost if wrong: every import falls back to the assistant (R12).
+- T5-1: The FilaPresets workflow id is fila-presets:<invoice_id>:<first 8 hex of sha256 over the sorted new_type_ids joined by ','>, with USE_EXISTING. An amend that adds Bambu types while an earlier run still runs gets its own run; the route and the operation notice pass the same set, so they still share one. Cost if wrong: one more workflow per amend.
 
 ## Rulings from the pre-flight scan (2026-12-02)
 

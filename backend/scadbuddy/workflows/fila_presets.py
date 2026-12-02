@@ -1,7 +1,7 @@
 """The slicer presets of an invoice's new Bambu spool types (#8774, Ruling C1).
 
 ``FilaPresets`` runs on the ``library`` queue (the API's worker), one execution per
-invoice, id ``fila-presets:<invoice id>``. An invoice confirm or amend starts it after
+invoice and set of new types (`workflow_id`). An invoice confirm or amend starts it after
 the profile fetches (`filament/fila_presets.py` `start_fila_presets`). Its one activity,
 ``invoice_fila_presets`` (`filament/fila_presets.py` `set_fila_presets`), sets the presets
 of each new type whose proposed type carries a ``bambu_fila_id``. A failure of the run
@@ -13,6 +13,8 @@ to the commands ``run`` issues goes behind ``workflow.patched``.
 
 from __future__ import annotations
 
+import hashlib
+from collections.abc import Sequence
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
@@ -22,7 +24,7 @@ from temporalio.common import RetryPolicy, VersioningBehavior
 
 FILA_PRESETS_WORKFLOW = "FilaPresets"
 FILA_PRESETS_ACTIVITY = "invoice_fila_presets"
-#: The workflow id's prefix: one run per invoice.
+#: The workflow id's prefix (`workflow_id`).
 WORKFLOW_PREFIX = "fila-presets:"
 #: The activity reads the invoice, the image's catalogue and the printers, and writes
 #: each type's presets.
@@ -38,8 +40,12 @@ STEP_RETRY = RetryPolicy(
 EXECUTION_TIMEOUT = timedelta(minutes=30)
 
 
-def workflow_id(invoice_id: UUID | str) -> str:
-    return f"{WORKFLOW_PREFIX}{invoice_id}"
+def workflow_id(invoice_id: UUID | str, new_type_ids: Sequence[UUID | str]) -> str:
+    """``fila-presets:<invoice id>:<h>``, ``<h>`` the first 8 hex characters of sha256 over
+    the sorted ``new_type_ids`` joined by ``,`` (Ruling T5-1). The route and the operation
+    notice send the same set, so they share one run; an amend's other set gets its own."""
+    joined = ",".join(sorted(str(type_id) for type_id in new_type_ids))
+    return f"{WORKFLOW_PREFIX}{invoice_id}:{hashlib.sha256(joined.encode()).hexdigest()[:8]}"
 
 
 @workflow.defn(name=FILA_PRESETS_WORKFLOW)

@@ -111,13 +111,11 @@ class FilaPresetsDone(BaseModel):
 
 
 class TypePresets(Protocol):
-    """What the activity reads and writes of the type store (`types.py` `SpoolTypeStore`)."""
+    """What the activity writes of the type store (`types.py` `SpoolTypeStore`)."""
 
-    def presets(self, type_id: UUID) -> Sequence[m.TypePreset]: ...
-
-    def set_presets(
+    def set_presets_if_none(
         self, type_id: UUID, rows: list[m.TypePreset], *, actor: str
-    ) -> Sequence[m.TypePreset] | None: ...
+    ) -> bool | None: ...
 
 
 @dataclass
@@ -176,7 +174,9 @@ def _fila_ids(detail: Mapping[str, Any], new: Sequence[UUID]) -> dict[UUID, str]
 
 async def set_fila_presets(deps: FilaPresetDeps, raw: Any) -> FilaPresetsDone:
     """The activity's body (the module's docstring). A failed read of the invoice raises,
-    so Temporal tries again; a type that cannot be set is logged and the rest go on."""
+    so Temporal tries again; a type that cannot be set is logged and the rest go on. A
+    type that has presets when the write takes its row lock keeps them
+    (`SpoolTypeStore.set_presets_if_none`)."""
     body = _parsed(raw)
     if not body.new_type_ids:
         return FilaPresetsDone()
@@ -186,8 +186,6 @@ async def set_fila_presets(deps: FilaPresetDeps, raw: Any) -> FilaPresetsDone:
     catalogue: Catalogue | None = None
     for type_id, fila in _fila_ids(detail, body.new_type_ids).items():
         try:
-            if await asyncio.to_thread(deps.types.presets, type_id):
-                continue
             if targets is None:
                 targets = await asyncio.to_thread(deps.targets)
             if catalogue is None:
@@ -199,8 +197,13 @@ async def set_fila_presets(deps: FilaPresetDeps, raw: Any) -> FilaPresetsDone:
             if not rows:
                 logger.info("no image preset has filament id %s for spool type %s", fila, type_id)
                 continue
-            await asyncio.to_thread(deps.types.set_presets, type_id, rows, actor=body.actor)
-            done.set.append(type_id)
+            wrote = await asyncio.to_thread(
+                deps.types.set_presets_if_none, type_id, rows, actor=body.actor
+            )
+            if wrote is None:
+                raise LookupError(f"no spool type {type_id}")
+            if wrote:
+                done.set.append(type_id)
         except Exception:
             logger.warning(
                 "could not set the presets of spool type %s from filament id %s",
@@ -267,8 +270,9 @@ def fila_presets_activity(deps: Callable[[], FilaPresetDeps]) -> Callable[..., A
 async def start_fila_presets(
     state: AppState, invoice_id: UUID, new_type_ids: Sequence[UUID], *, actor: str
 ) -> None:
-    """Start the invoice's ``FilaPresets`` on the ``library`` queue, one per invoice: a run
-    still going is joined, and a run that ended is started again. No new type starts
+    """Start the invoice's ``FilaPresets`` on the ``library`` queue, one per invoice and set
+    of new types (`workflow_id`): a run of the same set still going is joined, and a run
+    that ended is started again. No new type starts
     nothing. A failure, or a start slower than `START_TIMEOUT`, is logged, never raised."""
     if not new_type_ids:
         return
@@ -281,7 +285,7 @@ async def start_fila_presets(
             client.start_workflow(
                 FILA_PRESETS_WORKFLOW,
                 start.model_dump(mode="json"),
-                id=workflow_id(invoice_id),
+                id=workflow_id(invoice_id, new_type_ids),
                 task_queue=state.settings.temporal_task_queue_library,
                 execution_timeout=EXECUTION_TIMEOUT,
                 id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,

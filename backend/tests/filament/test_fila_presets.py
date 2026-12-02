@@ -4,6 +4,7 @@ body `set_fila_presets` over fakes of its reads and writes, and `start_fila_pres
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
@@ -92,28 +93,56 @@ def test_a_type_create_stores_nothing_from_its_bambu_fila_id(pg_pool: PgPool) ->
     assert made.model_dump(exclude=same) == plain.model_dump(exclude=same)
 
 
+@pytest.mark.requires_postgres
+def test_set_presets_if_none_writes_only_a_type_with_no_presets(pg_pool: PgPool) -> None:
+    """The check and the write are one transaction under the type's row lock: a type that
+    has presets keeps them, and one with none takes the rows."""
+    store = SpoolTypeStore(pg_pool)
+    bare = store.create(SpoolTypeCreate.model_validate(_type_body(code="PLA-BARE")))
+    held = store.create(SpoolTypeCreate.model_validate(_type_body(code="PLA-HELD")))
+
+    def rows(type_id: UUID, name: str) -> list[TypePreset]:
+        return [
+            TypePreset(
+                type_id=type_id,
+                printer_model=H2C,
+                nozzle_diameter="0.4",
+                slicer_filament=name,
+                slicer_filament_name=name,
+            )
+        ]
+
+    assert store.set_presets(held.id, rows(held.id, "Mine"), actor="ann") is not None
+
+    assert store.set_presets_if_none(bare.id, rows(bare.id, PLA_H2C), actor="bot") is True
+    assert store.set_presets_if_none(held.id, rows(held.id, PLA_H2C), actor="bot") is False
+    assert store.set_presets_if_none(uuid4(), [], actor="bot") is None
+    assert [p.slicer_filament for p in store.presets(bare.id)] == [PLA_H2C]
+    assert [p.slicer_filament for p in store.presets(held.id)] == ["Mine"]
+
+
 # -- the activity body --------------------------------------------------------------------
 
 
 class FakeTypes:
-    """The type store's presets, in memory; ``refuse`` names types whose write raises."""
+    """The type store's presets, in memory; ``refuse`` names types whose write raises. Its
+    check and write are one step, as `SpoolTypeStore.set_presets_if_none` makes them."""
 
     def __init__(self, held: Mapping[UUID, list[TypePreset]] | None = None) -> None:
         self.rows: dict[UUID, list[TypePreset]] = dict(held or {})
         self.refuse: set[UUID] = set()
         self.actors: list[str] = []
 
-    def presets(self, type_id: UUID) -> list[TypePreset]:
-        return list(self.rows.get(type_id, []))
-
-    def set_presets(
-        self, type_id: UUID, rows: Sequence[TypePreset], *, actor: str
-    ) -> list[TypePreset] | None:
+    def set_presets_if_none(
+        self, type_id: UUID, rows: list[TypePreset], *, actor: str
+    ) -> bool | None:
         if type_id in self.refuse:
             raise RuntimeError("refused")
+        if self.rows.get(type_id):
+            return False
         self.rows[type_id] = list(rows)
         self.actors.append(actor)
-        return list(rows)
+        return True
 
 
 def _line(item_id: UUID | None, fila: str | None, kind: str = "filament") -> dict[str, Any]:
@@ -189,7 +218,7 @@ async def test_a_type_that_has_presets_keeps_them(catalogue: Catalogue) -> None:
 
     assert types.rows[new] == [own]
     assert filled == []
-    assert done.set == []
+    assert done.set == [] and done.failed == []
 
 
 async def test_a_line_with_no_fila_id_or_not_filament_is_left(catalogue: Catalogue) -> None:
@@ -276,7 +305,19 @@ def _state(client: FakeClient) -> Any:
     )
 
 
-async def test_a_start_is_one_workflow_per_invoice_on_the_library_queue() -> None:
+def test_the_workflow_id_names_the_invoice_and_its_set_of_new_types() -> None:
+    """Ruling T5-1: ``fila-presets:<invoice>:<h>``, ``<h>`` the first 8 hex characters of
+    sha256 over the sorted type ids joined by ``,``. The order does not count; the set does."""
+    invoice, a, b, c = uuid4(), uuid4(), uuid4(), uuid4()
+    digest = hashlib.sha256(",".join(sorted([str(a), str(b)])).encode()).hexdigest()[:8]
+
+    assert workflow_id(invoice, [a, b]) == f"fila-presets:{invoice}:{digest}"
+    assert workflow_id(invoice, [b, a]) == workflow_id(invoice, [a, b])
+    assert workflow_id(invoice, [a, c]) != workflow_id(invoice, [a, b])
+    assert workflow_id(invoice, [a]) != workflow_id(invoice, [a, b])
+
+
+async def test_a_start_is_one_workflow_per_invoice_and_types_on_the_library_queue() -> None:
     client, invoice, new = FakeClient(), uuid4(), uuid4()
 
     await start_fila_presets(_state(client), invoice, [new], actor="ann")
@@ -284,7 +325,7 @@ async def test_a_start_is_one_workflow_per_invoice_on_the_library_queue() -> Non
     [(name, arg, options)] = client.starts
     assert name == FILA_PRESETS_WORKFLOW
     assert arg == {"invoice_id": str(invoice), "new_type_ids": [str(new)], "actor": "ann"}
-    assert options["id"] == workflow_id(invoice) == f"fila-presets:{invoice}"
+    assert options["id"] == workflow_id(invoice, [new])
     assert options["task_queue"] == "library-q"
     assert options["id_conflict_policy"] == WorkflowIDConflictPolicy.USE_EXISTING
     assert options["id_reuse_policy"] == WorkflowIDReusePolicy.ALLOW_DUPLICATE

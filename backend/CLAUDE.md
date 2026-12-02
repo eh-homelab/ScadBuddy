@@ -1169,10 +1169,11 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
   that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), then
-  the workflow `FilaPresets` (`workflows/fila_presets.py`, id `fila-presets:<invoice id>`, on
-  the `library` queue), whose activity `invoice_fila_presets` (`filament/fila_presets.py`
-  `set_fila_presets`) sets the image's presets of each new type whose proposed type has a
-  `bambu_fila_id` and no presets (#8774); a failure of that step never fails the confirm. Every
+  the workflow `FilaPresets` (`workflows/fila_presets.py`, one per invoice and set of new
+  types, `workflow_id`, on the `library` queue), whose activity `invoice_fila_presets`
+  (`filament/fila_presets.py` `set_fila_presets`) sets the image's presets of each new type
+  whose proposed type has a `bambu_fila_id` and no presets, checked under the type's row lock
+  (`types.py` `set_presets_if_none`, #8774); a failure of that step never fails the confirm. Every
   refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
   only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
