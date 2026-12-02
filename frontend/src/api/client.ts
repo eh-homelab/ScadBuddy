@@ -2247,6 +2247,8 @@ export const api = {
     file: File,
     caption: string,
     onProgress?: (fraction: number) => void,
+    /** #9558 — the print's run it shows; left out, the backend takes the newest. */
+    runId?: number,
   ): Promise<PrintAttachment> =>
     uploadForm<PrintAttachment>(
       `/prints/${archiveId}/attachments`,
@@ -2254,6 +2256,7 @@ export const api = {
         const body = new FormData()
         body.append('file', file)
         if (caption) body.append('caption', caption)
+        if (runId !== undefined) body.append('run_id', String(runId))
         return body
       },
       onProgress,
@@ -2264,6 +2267,13 @@ export const api = {
     command<PrintAttachment>(`/prints/${archiveId}/attachments/${id}`, {
       method: 'PATCH',
       body: JSON.stringify({ caption }),
+    }),
+
+  /** #9558 — moves the attachment to another of the print's runs; null for none. */
+  movePrintAttachment: (archiveId: number, id: number, runId: number | null) =>
+    command<PrintAttachment>(`/prints/${archiveId}/attachments/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ run_id: runId }),
     }),
 
   deletePrintAttachment: (archiveId: number, id: number) =>

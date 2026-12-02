@@ -22,6 +22,7 @@ from scadbuddy.api import media as media_api
 from scadbuddy.api.models import require_model_exists
 from scadbuddy.attachments.component import PRINT_ATTACHMENTS
 from scadbuddy.bambuddy import attachments
+from scadbuddy.bambuddy.archive_cache import ArchiveCache
 from scadbuddy.bambuddy.attachments import (
     MAX_ATTACHMENTS,
     AlreadyPromotedError,
@@ -30,8 +31,9 @@ from scadbuddy.bambuddy.attachments import (
     PromoteInProgressError,
     TooManyAttachmentsError,
     file_path,
+    newest_run,
 )
-from scadbuddy.bambuddy.client import client_for
+from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.component import ARCHIVE_CACHE
 from scadbuddy.bambuddy.models import ArchiveDetail
 from scadbuddy.core.events import ModelEvent, emit
@@ -93,6 +95,9 @@ def attachment_kinds(state: AppState, components: Components) -> list[OperationK
         await _archive_of_print(archive_id)
         if len(await store.for_archive(archive_id)) >= MAX_ATTACHMENTS:
             raise _too_many_attachments()
+        settings = await asyncio.to_thread(state.settings_store.load)
+        async with waiting_on_bambuddy(), client_for(settings) as client:
+            await run_of(cache, client, archive_id, request.get("run_id"))
         return {}
 
     async def add_run(request: dict[str, Any], checked: dict[str, Any]) -> dict[str, Any]:
@@ -115,6 +120,8 @@ def attachment_kinds(state: AppState, components: Components) -> list[OperationK
                     raise ApiError(
                         status.HTTP_409_CONFLICT, f"archive {archive_id} was deleted in Bambuddy"
                     )
+                # Resolved before the upload, so a refused run posts nothing.
+                run_id = await run_of(cache, client, archive_id, request.get("run_id"))
                 with staged.open("rb") as file:
                     photo, copy = await attachments.upload(
                         client,
@@ -140,6 +147,7 @@ def attachment_kinds(state: AppState, components: Components) -> list[OperationK
                     size_bytes=request["size"],
                     # Stripped as a PATCH strips it: a blank caption is none (#3402).
                     caption=(request["caption"] or "").strip() or None,
+                    run_id=run_id,
                 )
             )
         except TooManyAttachmentsError:
@@ -351,6 +359,23 @@ def attachment_kinds(state: AppState, components: Components) -> list[OperationK
             where=PROMOTE_WHERE,
         ),
     ]
+
+
+async def run_of(
+    cache: ArchiveCache, client: BambuddyClient, archive_id: int, run_id: int | None
+) -> int | None:
+    """#9558: the run an attachment goes to. ``run_id`` when it is one of the archive's
+    runs, else a 422; with none given, the newest run, or None for an archive with none."""
+    runs = (await cache.runs(client, archive_id)).items
+    if run_id is None:
+        newest = newest_run(runs)
+        return newest.id if newest is not None else None
+    if all(run.id != run_id for run in runs):
+        raise ApiError(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            f"print {archive_id} has no run {run_id}",
+        )
+    return run_id
 
 
 def _too_many_attachments() -> ApiError:

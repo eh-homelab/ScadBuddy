@@ -54,7 +54,8 @@ describe('a print’s own photos and videos (#309, #311)', () => {
       [35, 'desk.png'],
       [35, 'spin.mp4'],
     ])
-    const added = await within(section).findByRole('list', { name: 'Added photos and videos' })
+    // Print 35 printed twice: what is added goes to its newest run, the second (#9558).
+    const added = await within(section).findByRole('list', { name: 'Photos and videos of run 2' })
     await waitFor(() => expect(within(added).getAllByRole('listitem')).toHaveLength(2))
     // The two uploads run at once, so either can be given the first id.
     expect(within(added).getByRole('img', { name: 'desk.png' })).toHaveAttribute(
@@ -279,5 +280,84 @@ describe('a print’s own photos and videos (#309, #311)', () => {
     await waitFor(() => expect(within(section).getByRole('alert')).toHaveTextContent('third.mp4'))
     expect(within(section).getByRole('alert')).not.toHaveTextContent('first.mp4')
     sent.mockRestore()
+  })
+})
+
+describe('a print printed more than once: each run with its own photos (#9558)', () => {
+  const done = prints.find((print) => print.archive_id === 35)!
+  const shot = (id: number, filename: string, run_id: number | null) => ({
+    id,
+    kind: 'photo' as const,
+    caption: null,
+    url: `/api/v1/prints/35/attachments/${id}/file`,
+    filename,
+    size_bytes: 10,
+    promoted_to: [],
+    created_at: null,
+    run_id,
+  })
+  const withAttachments = (shots: ReturnType<typeof shot>[], runs = done.outcome.runs) =>
+    server.use(
+      http.get('/api/v1/prints/35', () =>
+        HttpResponse.json({
+          ...done,
+          attachment_count: shots.length,
+          media: { ...done.media, attachments: shots },
+          outcome: { ...done.outcome, runs },
+        }),
+      ),
+    )
+
+  it('shows each run, newest first, with its facts and only its own photos, then those with no run', async () => {
+    // Run 72 started after run 71: it is run 2.
+    withAttachments([shot(1, 'second.png', 72), shot(2, 'first.png', 71), shot(3, 'loose.png', null), shot(4, 'gone.png', 99)])
+    render()
+    const section = await attachments()
+    const runs = await within(section).findByRole('list', { name: 'Runs and their photos' })
+    const [second, first] = within(runs).getAllByRole('listitem', { name: /^Run \d$/ })
+    expect(second).toHaveAccessibleName('Run 2')
+    expect(first).toHaveAccessibleName('Run 1')
+    expect(second).toHaveTextContent('Succeeded')
+    expect(second).toHaveTextContent('16.36 g')
+    expect(first).toHaveTextContent('Cancelled')
+    expect(first).toHaveTextContent('12m')
+    expect(within(second!).getByRole('img', { name: 'second.png' })).toBeInTheDocument()
+    expect(within(second!).queryByRole('img', { name: 'first.png' })).toBeNull()
+    expect(within(first!).getByRole('img', { name: 'first.png' })).toBeInTheDocument()
+    const loose = within(section).getByRole('list', { name: 'Photos and videos not assigned to a run' })
+    expect(within(loose).getByRole('img', { name: 'loose.png' })).toBeInTheDocument()
+    // A run the print no longer lists counts as none.
+    expect(within(loose).getByRole('img', { name: 'gone.png' })).toBeInTheDocument()
+  })
+
+  it('says when a run has no photos yet', async () => {
+    withAttachments([shot(1, 'second.png', 72)])
+    render()
+    const runs = await within(await attachments()).findByRole('list', { name: 'Runs and their photos' })
+    const first = within(runs).getByRole('listitem', { name: 'Run 1' })
+    expect(first).toHaveTextContent('No photos or videos of this run yet.')
+  })
+
+  it('adds to the newest run unless another is picked', async () => {
+    const sent = vi.spyOn(api, 'addPrintAttachment')
+    const { user } = render()
+    const section = await attachments()
+    expect(within(section).getByRole('combobox', { name: 'Add to run' })).toHaveTextContent('Run 2')
+    await user.upload(within(section).getByLabelText('Choose files'), photo())
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1))
+    expect(sent.mock.calls[0]![4]).toBe(72)
+    expect(await within(section).findByRole('list', { name: 'Photos and videos of run 2' })).toBeInTheDocument()
+    sent.mockRestore()
+  })
+
+  it('looks as before for a print with one run: one list and no run picker', async () => {
+    const only = done.outcome.runs.at(-1)!
+    withAttachments([shot(1, 'second.png', only.id)], [only])
+    render()
+    const section = await attachments()
+    expect(await within(section).findByRole('list', { name: 'Added photos and videos' })).toBeInTheDocument()
+    expect(within(section).queryByRole('list', { name: 'Runs and their photos' })).toBeNull()
+    expect(within(section).queryByRole('combobox', { name: 'Add to run' })).toBeNull()
+    expect(within(section).queryByRole('combobox', { name: /^Run of/ })).toBeNull()
   })
 })

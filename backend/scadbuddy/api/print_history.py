@@ -55,7 +55,7 @@ from scadbuddy.api.prints import PHOTO_NAME, ArchiveIdPath
 from scadbuddy.attachments.component import PrintAttachmentsDep
 from scadbuddy.bambuddy import linking
 from scadbuddy.bambuddy.archive_cache import ArchiveCache
-from scadbuddy.bambuddy.attachments import Attachment, AttachmentStore
+from scadbuddy.bambuddy.attachments import Attachment, AttachmentStore, backfill_runs
 from scadbuddy.bambuddy.client import BambuddyClient, client_for
 from scadbuddy.bambuddy.component import ArchiveCacheDep
 from scadbuddy.bambuddy.costs import archive_cost, run_cost
@@ -286,6 +286,9 @@ class PrintAttachment(_Response):
     #: The templates whose gallery already has a copy (``promote``).
     promoted_to: list[str] = []
     created_at: datetime | None = None
+    #: The run of the print it belongs to (one of ``outcome.runs``), or None when it is
+    #: not assigned to a run (#9558).
+    run_id: int | None = None
 
 
 def attachment_view(attachment: Attachment) -> PrintAttachment:
@@ -298,6 +301,7 @@ def attachment_view(attachment: Attachment) -> PrintAttachment:
         size_bytes=attachment.size_bytes,
         promoted_to=attachment.promoted_to,
         created_at=attachment.created_at,
+        run_id=attachment.run_id,
     )
 
 
@@ -1530,6 +1534,23 @@ async def _plate_names(
     return {plate.index: plate.name for plate in plates.plates if plate.name}
 
 
+async def _with_runs(
+    store: AttachmentStore, archive_id: int, added: list[Attachment], runs: list[ArchiveRun]
+) -> list[Attachment]:
+    """#9558: the attachments, each one made before runs given the run whose window holds
+    its ``created_at`` when exactly one does (`backfill_runs`), and that run kept."""
+    found = backfill_runs(added, runs)
+    if not found:
+        return added
+    await store.assign_runs(archive_id, found)
+    return [
+        each.model_copy(update={"run_id": found[each.id], "run_settled": True})
+        if each.id in found
+        else each
+        for each in added
+    ]
+
+
 def _run(run: ArchiveRun, archive_grams: float | None) -> PrintedRun:
     cost, suspect = run_cost(run, archive_grams)
     if not suspect:
@@ -1617,8 +1638,9 @@ async def get_print(
         added = await attachments.for_archive(archive_id)
         summary = summary.model_copy(update={"attachment_count": len(added)})
         if archive is not None:
-            media = _media(link, archive, added)
             runs = (await cache.runs(client, archive_id)).items
+            added = await _with_runs(attachments, archive_id, added, runs)
+            media = _media(link, archive, added)
             if media.plate_thumbnails:
                 names = await _plate_names(link, outputs, client, native)
                 media.plate_thumbnails = [
