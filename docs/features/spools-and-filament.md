@@ -934,7 +934,7 @@ Every tag write is read back; a write of new data is also guarded (#8068; plan
 "Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
 blank tag (no record, or only empty records), and a tag that holds exactly the records to
 write, are written at once. Otherwise the page reads the tag as it is (`POST
-/filament/tags/reads` with `tap: false`, so no scan history row) and asks the person when the
+/filament/tags/reads` with `tap: false`, so no scan history row; a tag with an OpenPrintTag record is not read) and asks the person when the
 tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
 no spool), or data in another format (a code of another thing, or any other record). On a tag
 that a spool holds, the server resolves no code, so the page reads the code from the records

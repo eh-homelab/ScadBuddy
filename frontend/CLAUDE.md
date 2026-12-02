@@ -582,7 +582,7 @@ same way, `vite.config.ts`).
   larger than the reading's `tag.max_ndef_bytes` stops before the write), and an agent's NFC job shows
   in `NfcJobBanner` (`components/filament/scan/`); tests stub Web NFC with `src/test/ndefStub.ts`.
   The write guard (#8068, `lib/tagGuard.ts`): a `spool_write`, `place_write` or `agent_write` over a
-  tag that holds data (not blank, not the records to write) reads it with `tap: false` and asks
+  tag that holds data (not blank, not the records to write) reads it with `tap: false` (not when it holds an OpenPrintTag record) and asks
   through `confirmOverwrite` (`WriteFlow`'s `RunHooks`, and `NfcJobBanner`, both with
   `scan/OverwriteQuestion.tsx`); with no `confirmOverwrite` it refuses. After a yes it writes only
   when the same tag answers again with the same records (steps `checking_tag`, `tap_to_write`).
