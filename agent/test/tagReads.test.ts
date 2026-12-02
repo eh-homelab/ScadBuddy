@@ -99,6 +99,28 @@ describe('filament_tag_reads', () => {
     expect(out.reads).toEqual([{ id: GONE, error: 'tag_read_not_found' }, one])
   })
 
+  it('fails the call when one read_id answers 500, or a 404 with no code', async () => {
+    const BAD = '8d6f3c1e-0000-4000-8000-0000000061c4'
+    server.use(http.get(`${BACKEND}/api/v1/filament/tag-reads/${READ}`, () => HttpResponse.json(ROW)))
+    server.use(http.get(`${BACKEND}/api/v1/filament/tag-reads/${BAD}`, () => HttpResponse.json({ detail: 'boom' }, { status: 500 })))
+    await expect(tool().execute({ read_ids: [READ, BAD] }, ctx())).rejects.toThrow()
+    server.use(http.get(`${BACKEND}/api/v1/filament/tag-reads/${BAD}`, () => HttpResponse.json({ detail: 'Not Found' }, { status: 404 })))
+    await expect(tool().execute({ read_ids: [READ, BAD] }, ctx())).rejects.toThrow('core area filament-tag-reads')
+  })
+
+  it('reads a read_id once when it is repeated in another case', async () => {
+    let hits = 0
+    server.use(
+      http.get(`${BACKEND}/api/v1/filament/tag-reads/:id`, () => {
+        hits += 1
+        return HttpResponse.json(ROW)
+      }),
+    )
+    const out = firstText(await tool().execute({ read_ids: [READ, READ.toUpperCase()] }, ctx())) as { reads: unknown[] }
+    expect(hits).toBe(1)
+    expect(out.reads).toEqual([ROW])
+  })
+
   it('refuses more than TAG_SCANS_MAX read ids, and none', () => {
     const ids = Array.from({ length: TAG_SCANS_MAX + 1 }, (_, i) => `8d6f3c1e-0000-4000-8000-00000000${String(i).padStart(4, '0')}`)
     expect(() => tool().parse({ read_ids: ids })).toThrow()

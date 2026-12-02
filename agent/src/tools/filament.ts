@@ -1539,7 +1539,7 @@ const tools: Tool[] = [
       const client = tagReadClient(backend)
       if (read_ids !== undefined) {
         const reads = await Promise.all(
-          read_ids.map(async (id) => {
+          read_ids.filter((id, i) => read_ids.findIndex((o) => o.toLowerCase() === id.toLowerCase()) === i).map(async (id) => {
             try {
               return await tagReadOk(client.GET('/api/v1/filament/tag-reads/{id}', { params: { path: { id } } }), `read tag read ${id}`)
             } catch (e) {
