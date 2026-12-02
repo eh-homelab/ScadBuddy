@@ -31,9 +31,13 @@ public class NfcVMemoryTests
 	}
 
 	[Theory]
-	[InlineData("E1402701", 316)] // vector 01: 39 × 8 bytes after the 4-byte container
+	// Byte 2 (or MLEN) × 8 is the whole memory, the container included: OpenPrintTag's
+	// utils/nfc_initialize.py writes byte 2 as the tag's size / 8, and vector 01 is 312 bytes.
+	[InlineData("E1402701", 312)] // vector 01: 39 × 8 bytes
+	[InlineData("E1402801", 320)] // an ICODE SLIX2: 80 blocks of 4, blocks 0 to 79
 	[InlineData("E2400000", null)] // the 8-byte form cut short
-	[InlineData("E240000000000002", 24)] // 8-byte form: 2 × 8 after 8 bytes
+	[InlineData("E240000000000004", 32)] // 8-byte form: MLEN 4 × 8
+	[InlineData("E240000000000000", 8)] // 8-byte form with MLEN 0: the container's own length
 	[InlineData("03000000", null)] // no container
 	public void TheMemorySizeComesFromTheCapabilityContainer(string cc, int? size) =>
 		Assert.Equal(size, NfcVMemory.MemorySize(Convert.FromHexString(cc)));
@@ -60,39 +64,82 @@ public class NfcVMemoryTests
 	public void MemoryWithNoWholeNDEFTLVHasNoMessage(string hex) =>
 		Assert.Null(NfcVMemory.NdefMessageOf(Convert.FromHexString(hex)));
 
-	static JsonNode PlanJson(params (int Block, string Old, string New)[] writes) => new JsonObject
+	// Vector 01's layout, 312 bytes: the container, the NDEF TLV, a URI record, the OpenPrintTag
+	// record's header (its payload at byte 66, in block 16), its 245-byte payload, the terminator.
+	static readonly byte[] Memory =
+	[
+		.. Convert.FromHexString("E140270103FF012F910117550433647461672E6F72672F732F33333463353466303838521CF56170706C69636174696F6E2F766E642E6F70656E7072696E74746167"),
+		.. new byte[245],
+		0xFE,
+	];
+
+	const string TagUid = "BC6F2F66080104E0";
+
+	static string? Refusal(JsonNode plan, string uid = TagUid) => NfcVMemory.Refusal(NfcVMemory.ParsePlan(plan), uid, Memory, 4);
+
+	static JsonNode PlanJson(params (int Block, string Old, string New)[] writes) => PlanJsonFrom(69, writes);
+
+	static JsonNode PlanJsonFrom(int auxFirst, params (int Block, string Old, string New)[] writes) => new JsonObject
 	{
 		["uid"] = "bc:6f:2f:66:08:01:04:e0",
 		["blockSize"] = 4,
-		["auxFirstBlock"] = 69,
+		["auxFirstBlock"] = auxFirst,
 		["auxLastBlock"] = 77,
 		["writes"] = new JsonArray([.. writes.Select(w => (JsonNode)new JsonObject { ["block"] = w.Block, ["oldHex"] = w.Old, ["newHex"] = w.New })]),
 	};
 
 	[Fact]
+	public void TheOpenPrintTagPayloadStartsAfterTheRecordsBeforeIt()
+	{
+		Assert.Equal(312, Memory.Length);
+		Assert.Equal((int?)66, NfcVMemory.PayloadStart(Memory));
+		// A message with only a well-known record has no OpenPrintTag payload.
+		Assert.Null(NfcVMemory.PayloadStart(Convert.FromHexString("E1400401" + "0304D1010100" + "FE")));
+	}
+
+	[Fact]
 	public void APlanInsideTheAuxRegionForThisTagIsTaken()
 	{
 		var plan = NfcVMemory.ParsePlan(PlanJson((69, "a0000000", "a10018fa")));
-		Assert.Null(NfcVMemory.Refusal(plan, "BC6F2F66080104E0"));
+		Assert.Null(NfcVMemory.Refusal(plan, TagUid, Memory, 4));
 		Assert.Equal("A10018FA", Convert.ToHexString(plan.Writes[0].New));
 	}
 
 	[Fact]
 	public void APlanForAnotherTagIsRefused() =>
-		Assert.NotNull(NfcVMemory.Refusal(NfcVMemory.ParsePlan(PlanJson((69, "a0000000", "a10018fa"))), "0102030405060708"));
+		Assert.NotNull(Refusal(PlanJson((69, "a0000000", "a10018fa")), "0102030405060708"));
+
+	[Fact]
+	public void APlanForAnotherBlockSizeOrATagWithNoRecordIsRefused()
+	{
+		var plan = NfcVMemory.ParsePlan(PlanJson((69, "a0000000", "a10018fa")));
+		Assert.NotNull(NfcVMemory.Refusal(plan, TagUid, Memory, 8));
+		Assert.NotNull(NfcVMemory.Refusal(plan, TagUid, [.. Memory.Take(8), .. new byte[304]], 4));
+	}
+
+	[Theory]
+	[InlineData(0)] // the capability container
+	[InlineData(8)] // the URI record
+	[InlineData(15)] // the OpenPrintTag record's header
+	public void ABlockBeforeThePayloadIsRefusedWhateverTheAuxRangeSays(int block) =>
+		Assert.NotNull(Refusal(PlanJsonFrom(0, (block, "00000000", "01000000"))));
+
+	[Fact]
+	public void TheBlockThatHoldsThePayloadStartIsTakenInsideTheAuxRange() =>
+		Assert.Null(Refusal(PlanJsonFrom(16, (16, "00000000", "01000000"))));
 
 	[Theory]
 	[InlineData(68, "a0000000", "a10018fa")] // before the aux region
 	[InlineData(78, "a0000000", "a10018fa")] // after it
 	[InlineData(69, "a000", "a10018fa")] // old bytes not one block
 	public void ABlockOutsideTheAuxRegionOrNotOneBlockIsRefused(int block, string old, string next) =>
-		Assert.NotNull(NfcVMemory.Refusal(NfcVMemory.ParsePlan(PlanJson((block, old, next))), "BC6F2F66080104E0"));
+		Assert.NotNull(Refusal(PlanJson((block, old, next))));
 
 	[Fact]
 	public void APlanThatWritesNothingOrABlockTwiceIsRefused()
 	{
-		Assert.NotNull(NfcVMemory.Refusal(NfcVMemory.ParsePlan(PlanJson()), "BC6F2F66080104E0"));
-		Assert.NotNull(NfcVMemory.Refusal(NfcVMemory.ParsePlan(PlanJson((69, "a0000000", "a1000000"), (69, "a1000000", "a10018fa"))), "BC6F2F66080104E0"));
+		Assert.NotNull(Refusal(PlanJson()));
+		Assert.NotNull(Refusal(PlanJson((69, "a0000000", "a1000000"), (69, "a1000000", "a10018fa"))));
 	}
 
 	static readonly IReadOnlyList<BlockWrite> Journal =

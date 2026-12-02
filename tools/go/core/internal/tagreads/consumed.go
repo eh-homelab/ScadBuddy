@@ -81,10 +81,18 @@ func parseConsumed(raw []byte) (consumedIn, *httpx.Problem) {
 	return out, nil
 }
 
+// fullWeightMax bounds the full net weight a write plan takes, in grams. A larger value, or one
+// that is not finite, is no spool's weight, and its rounded grams would not fit an int64.
+const fullWeightMax = 1e6
+
 // consumedOf is the consumed weight in whole grams: the full net weight less what is left, from
-// 0 to the full weight (main_fields.yaml: remaining = netto full weight - consumed).
-func consumedOf(full, left float64) int64 {
-	return int64(math.Round(min(max(full-left, 0), full)))
+// 0 to the full weight (main_fields.yaml: remaining = netto full weight - consumed). ok is false
+// when full is not a full weight: not finite, at most 0, or above fullWeightMax.
+func consumedOf(full, left float64) (grams int64, ok bool) {
+	if math.IsNaN(full) || full <= 0 || full > fullWeightMax {
+		return 0, false
+	}
+	return int64(math.Round(min(max(full-left, 0), full))), true
 }
 
 func (s *Reads) consumed(w http.ResponseWriter, r *http.Request) {
@@ -133,11 +141,15 @@ func (s *Reads) consumed(w http.ResponseWriter, r *http.Request) {
 	if full == nil {
 		full = label
 	}
-	if full == nil || *full <= 0 {
+	var grams int64
+	ok := false
+	if full != nil {
+		grams, ok = consumedOf(*full, *left)
+	}
+	if !ok {
 		httpx.WriteProblem(w, r, problem(http.StatusConflict, "no_full_weight", "neither the tag nor the spool gives the full net weight"))
 		return
 	}
-	grams := consumedOf(*full, *left)
 	plan, err := openprinttag.SetConsumed(in.memory, in.blockSize, grams)
 	switch {
 	case errors.Is(err, openprinttag.ErrNoAux):

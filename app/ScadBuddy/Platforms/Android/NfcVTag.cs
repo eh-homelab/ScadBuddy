@@ -98,19 +98,21 @@ public static class NfcVTag
 	}
 
 	/// <summary>
-	/// Writes a plan: refuses one <see cref="NfcVMemory.Refusal"/> refuses, a locked block, or a
-	/// block that no longer holds its old bytes, before any block is written; keeps a journal when
-	/// more than one block changes; writes each block; reads every written block back; drops the
-	/// journal only when each holds its new bytes. Answers the blocks written.
+	/// Writes a plan: reads the tag's memory, then refuses one <see cref="NfcVMemory.Refusal"/>
+	/// refuses for that memory, a locked block, or a block that no longer holds its old bytes,
+	/// before any block is written; keeps a journal when more than one block changes; writes each
+	/// block; reads every written block back; drops the journal only when each holds its new
+	/// bytes. Answers the blocks written.
 	/// </summary>
 	public static int Write(Tag tag, WritePlan plan)
 	{
 		var uid = tag.GetId() ?? [];
 		var hex = Convert.ToHexString(uid);
-		if (NfcVMemory.Refusal(plan, hex) is { } refusal) throw new NfcVError("NotAllowedError", refusal);
 		var v = Connect(tag);
 		try
 		{
+			var (memory, blockSize) = ReadMemory(v, uid);
+			if (NfcVMemory.Refusal(plan, hex, memory, blockSize) is { } refusal) throw new NfcVError("NotAllowedError", refusal);
 			var first = plan.Writes.Min(w => w.Block);
 			var last = plan.Writes.Max(w => w.Block);
 			// GET MULTIPLE BLOCK SECURITY STATUS: bit 0 of each block's byte is its lock. A tag that
@@ -127,7 +129,7 @@ public static class NfcVTag
 				if (Send(v, NfcVMemory.Write(uid, w.Block, w.New)) is null)
 					throw new NfcVError("NetworkError", plan.Writes.Count > 1
 						? "The write stopped part way. Tap the tag again: the app puts its old weight back."
-						: "The write failed. Nothing changed on the tag.");
+						: "The tag did not answer the write. The write may not have finished: read the tag again.");
 			foreach (var w in plan.Writes)
 				if (!Block(v, uid, w.Block).AsSpan().SequenceEqual(w.New))
 					throw new NfcVError("NetworkError", "The tag did not read back what was written. Tap it again: the app puts its old weight back.");

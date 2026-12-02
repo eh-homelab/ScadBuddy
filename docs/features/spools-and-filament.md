@@ -906,11 +906,14 @@ and, for a tag no spool holds, makes the draft from the tag's fields
 in an "On the OpenPrintTag tag" card, as it shows a Bambu read, with the filament left by the
 tag (its full weight less its `consumed_weight`). The ScadBuddy app reads an NFC-V tag's NDEF
 message from Android's cache, else from the raw blocks (READ MULTIPLE BLOCKS, else READ SINGLE
-BLOCK, each tried again). In the app, the card of a spool that holds an OpenPrintTag tag has
+BLOCK, each tried again); after it puts a stopped write's old bytes back, it reads the tag
+again and does not take the cache. In the app, the card of a spool that holds an OpenPrintTag tag has
 "Write the used weight to the tag". The app reads the tag's memory, core plans the aux blocks
 that change (`POST /filament/tags/openprinttag/consumed-weight`, from the spool's
-`grams_left`), and the app writes only those blocks. Before the write, the app checks that
-each block is in the aux region, is not locked, and holds the old bytes core planned from.
+`grams_left`), and the app writes only those blocks. Before the write, the app reads the tag
+again and checks that each block comes after the tag's headers (the capability container and
+the NDEF headers before the OpenPrintTag payload), is in the aux region, is not locked, and
+holds the old bytes core planned from.
 After the write, it reads every block back. A write of more than one block keeps an undo
 journal on the phone; when it stops part way, the next tap of that tag puts the old bytes back.
 The write is not in the tag's history.

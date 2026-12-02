@@ -396,16 +396,24 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 		var records = new JsonArray();
 		JsonObject? mifare = null;
 		Ndef? ndef = null;
+		// True when the tag can hold other bytes than Android read when it found the tag: Settle
+		// wrote blocks back, or stopped before it knew.
+		var cacheStale = false;
 		if (isNfcV)
 		{
 			// A write to this tag that stopped part way goes back first (#8067), so the read
 			// below sees the tag as it was before it.
 			try
 			{
-				if (NfcVTag.Settle(tag) == JournalOutcome.Torn && progress is null)
+				cacheStale = NfcVTag.Settle(tag) == JournalOutcome.Torn;
+				if (cacheStale && progress is null)
 					Toast("The tag's last weight write stopped part way. Its old weight is back.");
 			}
-			catch (Exception error) { Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}"); }
+			catch (Exception error)
+			{
+				cacheStale = true;
+				Android.Util.Log.Info("ScadBuddyNfc", $"nfcv journal not settled: {error.GetType().Name}");
+			}
 		}
 		try
 		{
@@ -415,12 +423,14 @@ public sealed class NfcBridge : Java.Lang.Object, NfcAdapter.IReaderCallback, We
 				maxSize = ndef.MaxSize;
 				writable = ndef.IsWritable;
 				// An NFC-V tag's message as Android read it when it found the tag: no second read
-				// (#8067). Any other tag, or an NFC-V tag with none cached, is read now.
-				var message = isNfcV ? ndef.CachedNdefMessage : null;
+				// (#8067). Any other tag, an NFC-V tag with none cached, or one whose cached
+				// message is stale (cacheStale), is read now; a stale cache is never used, and
+				// with no message the raw read below reads the memory again.
+				var message = isNfcV && !cacheStale ? ndef.CachedNdefMessage : null;
 				if (message is null)
 				{
 					ndef.Connect();
-					message = ndef.NdefMessage ?? ndef.CachedNdefMessage;
+					message = ndef.NdefMessage ?? (cacheStale ? null : ndef.CachedNdefMessage);
 				}
 				foreach (var record in message?.GetRecords() ?? []) records.Add(NdefWire.Parse(record));
 			}

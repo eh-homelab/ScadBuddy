@@ -74,23 +74,80 @@ public static class NfcVMemory
 	public static byte[]? Data(byte[]? reply) => reply is { Length: > 0 } && (reply[0] & 0x01) == 0 ? reply[1..] : null;
 
 	/// <summary>
-	/// The bytes of the tag's memory that the NFC Forum Type 5 capability container names: a
-	/// 4-byte container (magic E1 or E2) and its byte 2 × 8 bytes, or the 8-byte container (byte 2
-	/// zero) and its bytes 6 and 7 × 8. Null when the memory starts with no container.
+	/// The bytes of the tag's memory that the NFC Forum Type 5 capability container names, the
+	/// container included: a 4-byte container (magic E1 or E2) and its byte 2 × 8, or the 8-byte
+	/// container (byte 2 zero) and its bytes 6 and 7 (MLEN) × 8; at least the container's own
+	/// length. Null when the memory starts with no container. OpenPrintTag's
+	/// <see href="https://github.com/OpenPrintTag/openprinttag-specification/blob/979482192cd38f98066d4e64377c224d47810b14/utils/nfc_initialize.py">nfc_initialize.py</see>
+	/// writes byte 2 as the whole tag's size / 8: its test vectors hold E1 40 27 and are 312 = 39 × 8 bytes.
 	/// </summary>
 	public static int? MemorySize(byte[] cc)
 	{
 		if (cc.Length < 4 || (cc[0] != 0xE1 && cc[0] != 0xE2)) return null;
-		if (cc[2] != 0) return 4 + cc[2] * 8;
+		if (cc[2] != 0) return Math.Max(4, cc[2] * 8);
 		if (cc.Length < 8) return null;
-		return 8 + ((cc[6] << 8) | cc[7]) * 8;
+		return Math.Max(8, ((cc[6] << 8) | cc[7]) * 8);
 	}
 
 	/// <summary>
 	/// The NDEF message in the tag's memory: the value of its NDEF TLV (type 03), after the
 	/// capability container and any TLVs before it. Null when there is none.
 	/// </summary>
-	public static byte[]? NdefMessageOf(byte[] memory)
+	public static byte[]? NdefMessageOf(byte[] memory) =>
+		NdefTlv(memory) is { } tlv ? memory[tlv.Start..(tlv.Start + tlv.Length)] : null;
+
+	/// <summary>The NDEF record type of an OpenPrintTag payload.</summary>
+	static ReadOnlySpan<byte> OpenPrintTagType => "application/vnd.openprinttag"u8;
+
+	/// <summary>
+	/// The offset in the tag's memory of the OpenPrintTag record's payload: the first NDEF record
+	/// of media type (TNF 2) <c>application/vnd.openprinttag</c> in the NDEF message. Null when
+	/// there is none. <see cref="Refusal"/> refuses each block before the block that holds it:
+	/// those hold the capability container, the TLV header, the records before it and the
+	/// record's own header.
+	/// </summary>
+	public static int? PayloadStart(byte[] memory)
+	{
+		if (NdefTlv(memory) is not { } tlv) return null;
+		ReadOnlySpan<byte> message = memory.AsSpan(tlv.Start, tlv.Length);
+		var at = 0;
+		while (at < message.Length)
+		{
+			// The header byte: MB, ME, CF, SR, IL and the TNF.
+			var header = message[at++];
+			if (at >= message.Length) return null;
+			int typeLength = message[at++];
+			int payloadLength;
+			if ((header & 0x10) != 0)
+			{
+				if (at >= message.Length) return null;
+				payloadLength = message[at++];
+			}
+			else
+			{
+				if (at + 4 > message.Length) return null;
+				var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(message.Slice(at, 4));
+				if (length > (uint)message.Length) return null;
+				payloadLength = (int)length;
+				at += 4;
+			}
+			var idLength = 0;
+			if ((header & 0x08) != 0)
+			{
+				if (at >= message.Length) return null;
+				idLength = message[at++];
+			}
+			if (at + typeLength + idLength + payloadLength > message.Length) return null;
+			var payload = at + typeLength + idLength;
+			if ((header & 0x07) == 2 && message.Slice(at, typeLength).SequenceEqual(OpenPrintTagType)) return tlv.Start + payload;
+			if ((header & 0x40) != 0) return null;
+			at = payload + payloadLength;
+		}
+		return null;
+	}
+
+	/// <summary>Where the NDEF TLV's value lies in the tag's memory; null when there is none.</summary>
+	static (int Start, int Length)? NdefTlv(byte[] memory)
 	{
 		if (MemorySize(memory) is null) return null;
 		var at = memory[2] == 0 ? 8 : 4;
@@ -109,7 +166,7 @@ public static class NfcVMemory
 			}
 			var start = at + header;
 			if (start + length > memory.Length) return null;
-			if (type == 0x03) return memory[start..(start + length)];
+			if (type == 0x03) return (start, length);
 			at = start + length;
 		}
 		return null;
@@ -135,17 +192,23 @@ public static class NfcVMemory
 
 	/// <summary>
 	/// Why the app refuses a plan for the tag of <paramref name="uidHex"/> (Android's order, hex),
-	/// or null when it takes it: another tag's plan, a block outside the aux region, a write whose
-	/// old or new bytes are not one block, a block written twice, or nothing to write.
+	/// whose <paramref name="memory"/> and <paramref name="blockSize"/> the app read just before,
+	/// or null when it takes it: another tag's plan, another block size, a tag with no
+	/// OpenPrintTag record, a block before the block that holds the record's payload start (the
+	/// capability container and the NDEF headers, <see cref="PayloadStart"/>), a block outside
+	/// the plan's aux range, a write whose old or new bytes are not one block, a block written
+	/// twice, or nothing to write.
 	/// </summary>
-	public static string? Refusal(WritePlan plan, string uidHex)
+	public static string? Refusal(WritePlan plan, string uidHex, byte[] memory, int blockSize)
 	{
 		if (!string.Equals(Hex(plan.Uid), Hex(uidHex), StringComparison.OrdinalIgnoreCase)) return "The plan is for another tag.";
-		if (plan.BlockSize is < 1 or > 32) return "The plan's block size is not a tag's.";
+		if (plan.BlockSize is < 1 or > 32 || plan.BlockSize != blockSize) return "The plan's block size is not the tag's.";
+		if (PayloadStart(memory) is not { } payloadStart) return "The tag holds no OpenPrintTag record.";
 		if (plan.Writes.Count == 0) return "The plan writes nothing.";
 		if (plan.Writes.Select(w => w.Block).Distinct().Count() != plan.Writes.Count) return "The plan writes a block twice.";
 		foreach (var w in plan.Writes)
 		{
+			if (w.Block < payloadStart / blockSize) return $"Block {w.Block} holds the tag's headers, which are never written.";
 			if (w.Block < plan.AuxFirst || w.Block > plan.AuxLast) return $"Block {w.Block} is outside the aux region.";
 			if (w.Old.Length != plan.BlockSize || w.New.Length != plan.BlockSize) return $"Block {w.Block}'s bytes are not one block.";
 		}

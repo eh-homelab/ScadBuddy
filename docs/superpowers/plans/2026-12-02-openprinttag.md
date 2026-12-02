@@ -94,8 +94,10 @@ rendered from that repository's `docs_src/`.
   `filament-tag-reads`, body `{uid, spool_id, memory_hex, block_size}`.
 - Ruling: the app rule "core never sends a raw block" is about MIFARE Classic (Bambu) tags, which
   stay never written. For an OpenPrintTag tag, core sends only blocks inside the aux region,
-  each with its old and new bytes; the app refuses a plan with a block outside the aux block
-  range core names, or whose old bytes are not what the tag holds when it writes.
+  each with its old and new bytes; the app refuses a plan with a block before the block that
+  holds the OpenPrintTag payload's start (the CC and the NDEF headers are never written), a
+  block outside the aux block range core names, or old bytes that are not what the tag holds
+  when it writes.
 - Ruling: "only the matched spool": the route refuses unless the UID's tag has an open binding
   to `spool_id` (409 `tag_not_on_spool`; 404 `tag_not_found` for an unknown UID).
 - Ruling: the consumed weight is the tag's full net weight (`actual_netto_full_weight`, else
@@ -117,8 +119,10 @@ rendered from that repository's `docs_src/`.
   not answer the command is written, and a refused write then fails on its block.
 - Ruling: the raw read is READ MULTIPLE BLOCKS in chunks, each chunk tried 3 times, then READ
   SINGLE BLOCK per block, each tried 3 times. Block 0's reply length gives the block size; the
-  CC gives the memory size (`CC[2] × 8` bytes after a 4-byte CC; the 8-byte CC's bytes 6-7 when
-  `CC[2]` is 0).
+  CC gives the whole memory's size, the CC included (`CC[2] × 8` bytes; the 8-byte CC's bytes
+  6-7 × 8 when `CC[2]` is 0): OpenPrintTag's
+  [`utils/nfc_initialize.py`](https://github.com/OpenPrintTag/openprinttag-specification/blob/979482192cd38f98066d4e64377c224d47810b14/utils/nfc_initialize.py)
+  writes `CC[2]` as the tag's size / 8, and each test vector has CC `E1 40 27` and is 312 bytes.
 - Ruling: the write is not yet recorded in the scan history. The page shows the result, and the
   next tap's read records the new value.
 

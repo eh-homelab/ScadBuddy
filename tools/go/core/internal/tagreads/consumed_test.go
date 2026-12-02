@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,8 +25,16 @@ func TestConsumedIsTheFullWeightLessWhatIsLeftInWholeGrams(t *testing.T) {
 		{1000, -5, 1000}, // a scale's drift below zero: all of it
 		{999.6, 0, 1000},
 	} {
-		if got := consumedOf(c.full, c.left); got != c.want {
-			t.Errorf("consumedOf(%v, %v) = %d, want %d", c.full, c.left, got, c.want)
+		if got, ok := consumedOf(c.full, c.left); !ok || got != c.want {
+			t.Errorf("consumedOf(%v, %v) = %d, %v, want %d, true", c.full, c.left, got, ok, c.want)
+		}
+	}
+}
+
+func TestAFullWeightThatIsNoSpoolsHasNoConsumedWeight(t *testing.T) {
+	for _, full := range []float64{1e300, fullWeightMax + 1, math.Inf(1), math.NaN(), 0, -5} {
+		if got, ok := consumedOf(full, 100); ok {
+			t.Errorf("consumedOf(%v, 100) = %d, true, want false", full, got)
 		}
 	}
 }
