@@ -33,6 +33,10 @@ async function smallTargets(page: Page): Promise<string[]> {
 
 /** Readies the page at `path` once it shows: waits for what loads late, and opens what only a click shows. */
 async function prepare(page: Page, path: string): Promise<void> {
+  // The page before stays shown until this one has rendered: wait for this one alone.
+  const shown = page.locator(`main [data-page="${path}"]`)
+  await expect(shown).toBeVisible()
+  await expect(page.locator('main [data-page]:visible')).toHaveCount(1)
   if (path === 'system/about') await expect(page.getByRole('table', { name: 'Deployment values' })).toBeAttached()
   if (path === 'tools/builtin') {
     await expect(page.getByRole('region', { name: 'Source ScadBuddy skills and subagents' })).toBeAttached({ timeout: 20_000 })
@@ -57,15 +61,15 @@ async function prepare(page: Page, path: string): Promise<void> {
   }
   // A page whose sections all hid themselves says why, in place of a region.
   await expect(page.locator('main').getByRole('region').or(page.locator('main [role="status"]')).locator('visible=true').first()).toBeVisible()
-  // The shell keeps other pages mounted but hidden, so only the visible folds open.
-  // Open every fold, a plugin package's files (#1029) included, so what is inside one is
-  // measured too: each in document order, once, so a fold that opens more (nested ones
-  // follow it) is counted again, and one that closes another (a credential's Replace
-  // key, one at a time) does not loop.
-  const folds = page.locator('main [data-slot="collapsible-trigger"]:visible')
-  for (let i = 0; i < (await folds.count()); i++) {
-    const fold = folds.nth(i)
-    if ((await fold.getAttribute('aria-expanded')) === 'false') await fold.click()
+  // Open every fold of this page, a plugin package's files (#1029) included, so what is inside
+  // one is measured too. Each closed fold is opened once: it is marked, then clicked by its
+  // mark. So one that opens more (nested ones) leads on to those, one that closes another (a
+  // credential's Replace key, one at a time) does not loop, and a section that re-renders
+  // during the loop does not move the click onto another fold.
+  const closed = shown.locator('[data-slot="collapsible-trigger"][aria-expanded="false"]:visible:not([data-tap-opened])')
+  for (let n = 0; n < 200 && (await closed.count()) > 0; n++) {
+    await closed.first().evaluate((fold, mark) => fold.setAttribute('data-tap-opened', mark), String(n))
+    await shown.locator(`[data-tap-opened="${n}"]`).click()
   }
   if (path === 'tools/packages') {
     await expect(page.getByRole('list', { name: 'Files to read in greeter' })).toBeVisible()
