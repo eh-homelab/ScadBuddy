@@ -39,6 +39,17 @@ print dialog's remembered choices starts none.
 - **Each spool's cost:** its own cost per kg when it is above 0. Else its type's default
   price. Else the setting `filament_default_cost_per_kg`. So a free spool (cost 0) does not
   make a colour free.
+- **A spool's value left uses the same cost** (#9301). The inventory summary, the spool's
+  history (cost used and value left), the hover card, the Metrics tab's stock and material
+  numbers, and the `scadbuddy_filament_stock_value` gauge ask Go's costing
+  (`InventoryCore.costs`, a use query of each spool's grams left) once per read
+  (`backend/scadbuddy/filament/values.py`). Python sums Go's answers and rounds each
+  total it shows once. The summary and the metrics value an empty spool at 0 without
+  asking Go. A spool's hover card asks Go for its cost per kg even when it is empty, and
+  shows no value when the spool has no cost. When Go does
+  not answer within `COST_READ_SCHEDULE_TO_CLOSE` (`backend/scadbuddy/inventory/core_client.py`),
+  the read still answers: every value is null and the response says
+  `value_unknown: true`, and the gauge has no series rather than a wrong 0.
 - **One filament's cost** comes from all its unarchived spools. The setting
   `price_book_spool_cost` selects the rule:
   - `average` (the default): the average of the spool costs, weighted by the grams left on
@@ -131,6 +142,13 @@ digits matches a spool's open tag that holds it, with `:` and `-` left out, so `
 finds tag `04A1B2…`. The agent's `filament_spool_list` `q` does the same. Its bulk tools are
 `filament_spools_bulk_update` and `filament_spools_bulk_archive`.
 
+A tag's History on the Tags tab has "Show raw dump" when a complete read of the tag was stored
+(its `raw_blob`, #8271; `components/filament/TagDumpView.tsx`). It shows the dump as hex, block
+by block in the tag's 16 sectors, with each data block as text beside it. A sector's key block
+is never stored, and the view says so. The dump comes from core's
+`GET /filament/tags/{id}/dump` (`tools/go/core/internal/tagreads/dump.go`), which reads the
+`tag_dump` blob the tag's `raw_blob` names from the blob store.
+
 Tray changes and print ends are recorded when a printer report is written
 (`backend/scadbuddy/filament/capture.py`). They are not a workflow of their own.
 
@@ -145,7 +163,7 @@ the result in the type's cost field, and Save writes it. The Metrics tab's "By m
 number" section reads `GET /filament/metrics/material-numbers`
 (`MetricsStore.material_numbers`). A material number is a type's code, case folded, which
 Bambuddy calls `material_number`; archived types of the same code count under it. Each row
-gives the types, the spools in stock, their grams and value at cost, and the grams the
+gives the types, the spools in stock, their grams and value at cost (Go's, as above), and the grams the
 range's prints used, counted as the Consumption chart counts them. The agent reads them
 with `cost_per_unit` (`filament_cost_per_kg` is its alias for one release, #9011) and
 `filament_material_number_stats`.
@@ -848,7 +866,11 @@ colour lists only the spools from its history. Each candidate's `in_tray` names 
 and slot of the AMS tray that is its place, else null. The "New tag" card says "No spool holds
 this tag." and lists the candidates first, each with a "This is spool #N" button that binds the
 tag (`bind_spool_id`); the tag's fields, "Create a spool from this tag" and "Bind to a spool"
-come below them. An OpenSpool write holds the published keys of
+come below them. A Bambu tag's draft also holds its Bambu colour code (#8271): core asks the
+API for the one code of Bambu Studio's colour table whose material ID is the tag's and
+whose colours begin with the tag's colours (alpha left out), and puts it in the spool property `colour_code`, with the table's name
+of the colour as `colour_name`. With no such code, or more than one, the draft has neither. The
+spool made from the draft keeps both. An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
 [SnapmakerU1-Extended-Firmware `docs/design/openspool.md` @ 8cb0b4e1](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/8cb0b4e1b1d8f235ca067c0e8a5cabc0197aa11f/docs/design/openspool.md)
 the spool has a value for (`subtype`, `bed_min_temp`, `bed_max_temp`, `alpha`,
@@ -1065,6 +1087,48 @@ matches `[a-z][a-z0-9_]{0,63}`. Limits: 200 keys per entity, 2000 characters per
   `filament_type_upsert` and `filament_spool_upsert` (`agent/src/tools/filament.ts`). An
   upsert that changes only properties skips the row PATCH, so `updated_at` and the
   Bambuddy sync do not change.
+
+### Sources and confidence (#8070)
+
+Plan: [2026-12-01-catalog-source-confidence.md](../superpowers/plans/2026-12-01-catalog-source-confidence.md).
+
+A catalog value and a catalog colour say where they come from and how exact they are.
+
+- A material's values are number properties of the `material` entity. The migration adds the
+  usual datasheet keys to the `material` schema: `tensile_strength`, `elongation_at_break`,
+  `flexural_strength`, `flexural_modulus`, `heat_deflection_temp` and `impact_strength`. Each
+  key's description gives the usual unit and test (ISO 527, ISO 178, ISO 75, ISO 179). A key
+  that the schema has already keeps its own definition
+  (`backend/scadbuddy/migrations/20261202T0412Z_catalog_value_basis.sql`).
+- Any property can have a detail: `unit`, test `method` and `basis` (`datasheet`, `measured`
+  or `approximate`). `null` is not known. `PATCH /entities/{ref}/properties` writes it in
+  `detail`, beside `set` or alone. A detail needs a value after the patch, else 422
+  `bad_property_value`. `GET` returns the detail on each property
+  (`backend/scadbuddy/entities/properties.py` `PropertyDetail`).
+- A new value clears its old detail when the same write gives no new detail. The trigger
+  `entity_properties_clear_detail` does this, so Go's item writes and the row routes'
+  `properties` follow the rule too. The same value again keeps the detail. A detail-only
+  write adds no history event; the history keeps values only.
+- A catalog colour has `rgba_basis`: `official` (the maker's own table), `measured` (read
+  with an instrument), `corrected` (a person fixed the maker's wrong hex) or `approximate`.
+  The first three are exact. A sync writes its source's basis (`colour_catalog.py`
+  `BASIS_OF_SOURCE`): Bambu Studio's colour codes are `official`; filamentcolors.xyz is
+  `measured`, because it reads each printed swatch with a colorimeter
+  ([its About page](https://filamentcolors.xyz/about/)); Bambuddy's catalog is `approximate`.
+- `vendor_rgba` keeps the maker's wrong hex beside a corrected `rgba`. A save that sets
+  `rgba_basis` to `corrected` with a new `rgba`, and sends no `vendor_rgba`, keeps the old
+  `rgba` as `vendor_rgba` when the row has none. A person's new `rgba` with no basis is
+  `approximate`. A change of `rgba_basis` makes the row the person's, so no sync writes it
+  again (`backend/scadbuddy/filament/catalog.py` `_SYNCED_VALUES`, `CatalogStore.update`).
+- UI: an exact colour has a solid swatch and an approximate one a dashed ring
+  (`frontend/src/components/filament/RgbaSwatch.tsx` `approximate`). The Colours catalog says
+  how each hex is known and shows the maker's wrong hex. Its form has "How the colour is
+  known" and "The maker's wrong hex"; a new hex sets the basis to Approximate until the person
+  picks another. The catalog colour picker marks an approximate colour. A material's edit area
+  has "Values and sources": each number value with its unit, test method and source, edited
+  in place. A datasheet or measured value has a solid badge, an approximate one a dashed badge
+  (`frontend/src/components/entities/ValueSources.tsx`).
+- Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
 
 ## Code
 

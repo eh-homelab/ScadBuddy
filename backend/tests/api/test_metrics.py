@@ -20,6 +20,7 @@ from scadbuddy.filament.metrics_models import Snapshot
 from scadbuddy.library.assets import AssetStore
 from tests.api.conftest import wait_for_job
 from tests.conftest import PgPool
+from tests.support.costing import install_go_rule
 from tests.support.operations import press
 
 
@@ -163,7 +164,7 @@ class _Snapshots:
         self.calls = 0
         self.fail = False
 
-    def __call__(self) -> Snapshot:
+    def __call__(self, prices: object = None) -> Snapshot:
         self.calls += 1
         if self.fail:
             raise psycopg.OperationalError("down")
@@ -226,6 +227,44 @@ def test_snapshot_is_cached_for_a_minute(
     clock.at += 2
     client.get("/metrics")
     assert snapshots.calls == 2
+
+
+def _stock_value(text: str) -> list[str]:
+    return [line for line in text.splitlines() if line.startswith("scadbuddy_filament_stock_value")]
+
+
+def test_the_stock_value_is_gos_and_never_a_wrong_0(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#9301: the snapshot's stock values are Go's, from one call. With Go out of reach
+    the gauge has no series, while the grams still update."""
+    go = install_go_rule(client)
+    rows = client.get("/api/v1/filament/catalog/materials").json()
+    pla = next(row["id"] for row in rows if row["name"] == "PLA")
+    made = client.post(
+        "/api/v1/filament/spools",
+        json={"material_id": pla, "grams_left": 500, "cost_per_kg": "20"},
+    )
+    assert made.status_code == 201, made.text
+    empty = client.post("/api/v1/filament/spools", json={"material_id": pla, "grams_left": 0})
+    assert empty.status_code == 201, empty.text
+    clock = _Clock()
+    defaults = api_metrics.refresh_filament_metrics.__kwdefaults__
+    assert defaults is not None
+    monkeypatch.setitem(defaults, "now", clock)
+
+    up = client.get("/metrics").text
+
+    assert _stock_value(up) == [
+        'scadbuddy_filament_stock_value{currency="USD",material="PLA"} 10.0'
+    ]
+    assert len(go.calls) == 1
+    go.down = True
+    clock.at += 61
+    down = client.get("/metrics").text
+    assert _stock_value(down) == []
+    assert "scadbuddy_filament_metrics_up 1.0" in down
+    assert "scadbuddy_filament_stock_spools" in down
 
 
 @pytest.mark.requires_postgres

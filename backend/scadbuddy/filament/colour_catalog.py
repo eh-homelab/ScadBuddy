@@ -26,6 +26,8 @@ Every source writes through `upsert_colours`, one transaction under one advisory
 - A source's material is resolved to the materials catalog by key (`catalog.lookup_key`):
   the whole name, else its first word ("PLA Basic" is PLA); an effect only by the whole
   name. Neither adds a catalog row.
+- Each source's write sets the row's ``rgba_basis``, how its hex is known
+  (`BASIS_OF_SOURCE`, #8070).
 
 filamentcolors.xyz's API is public (https://filamentcolors.xyz/api/; its README, "The API",
 at https://github.com/itsthejoker/filamentcolors.xyz/tree/c660d80a5ebb5902c2ecc1cebd2b47a5960e9b88):
@@ -59,7 +61,7 @@ from scadbuddy.bambuddy.models import BbColour
 from scadbuddy.filament.catalog import Conn, lookup_key
 from scadbuddy.filament.colour import canonical_colours, canonical_rgba
 from scadbuddy.filament.colour_codes import ColourTableMissingError, colour_codes
-from scadbuddy.filament.models import ColourSource
+from scadbuddy.filament.models import ColourBasis, ColourSource
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +188,18 @@ def _effect_id(conn: Conn, name: str | None, cache: dict[str, UUID | None]) -> U
     return cache[name]
 
 
-_COLUMNS = "id, name, manufacturer, rgba, material_name, material_id, extra_colours, effect_id"
+_COLUMNS = (
+    "id, name, manufacturer, rgba, rgba_basis, material_name, material_id, extra_colours, effect_id"
+)
+
+#: How each source's hex is known (#8070), which its writes set as ``rgba_basis``: Bambu
+#: Studio's table is Bambu's own; filamentcolors.xyz measures each printed swatch with a
+#: colorimeter (https://filamentcolors.xyz/about/); Bambuddy's catalog does not say.
+BASIS_OF_SOURCE: dict[ColourSource, ColourBasis] = {
+    "bambu": "official",
+    "filamentcolors": "measured",
+    "bambuddy": "approximate",
+}
 
 
 def upsert_colours(conn: Conn, rows: Iterable[ColourIn], source: ColourSource) -> ColourCounts:
@@ -256,6 +269,7 @@ def _one(
         "material_id": _material_id(conn, row.material_name, materials),
         "extra_colours": row.extra_colours,
         "effect_id": _effect_id(conn, row.effect_name, effects),
+        "rgba_basis": BASIS_OF_SOURCE[source],
     }
     if found is None:
         names = list(values)

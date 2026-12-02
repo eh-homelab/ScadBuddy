@@ -79,7 +79,7 @@ def test_a_catalog_row_takes_a_link_and_properties(
     listed = client.get(f"/api/v1/entities/{entity}/links").json()["links"]
     assert [x["id"] for x in listed] == [added.json()["id"]]
     assert client.get(f"/api/v1/entities/{entity}/attachments").json() == {"attachments": []}
-    # A kind with no seeded schema takes any key, and its schema reads empty.
+    # A key the kind's schema does not name is taken, and the schema does not gain it.
     set_ = client.patch(
         f"/api/v1/entities/{entity}/properties",
         json={"set": {"part_number": "SB-250"}},
@@ -92,7 +92,7 @@ def test_a_catalog_row_takes_a_link_and_properties(
     found = client.get(f"/api/v1/entity-kinds/{kind}/properties").json()["properties"]
     assert found[made.json()["id"]] == {"part_number": "SB-250"}
     schema = client.get(f"/api/v1/entity-kinds/{kind}/property-schema").json()
-    assert schema["schema"].get("properties", {}) == {}
+    assert "part_number" not in schema["schema"].get("properties", {})
 
 
 def test_a_url_that_is_not_a_web_page_is_refused(client: TestClient) -> None:

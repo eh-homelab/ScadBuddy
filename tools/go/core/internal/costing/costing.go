@@ -18,8 +18,8 @@
 //
 // A use query (Grams set) prices what one spool gave to a print: it names exactly one
 // spool and no Keep, and an archived spool counts, since a spool that printed may be empty
-// since. Its Answer's Cost is the grams at the answer's CostPerKg, per 1000 g, rounded once
-// to 4 places, half to even, in its Currency.
+// since. Its Answer's Cost is the grams at the spool's cost per kg before CostPerKg's
+// rounding, per 1000 g, rounded once to 4 places, half to even, in its Currency.
 package costing
 
 import (
@@ -102,8 +102,8 @@ type Query struct {
 // Answer is one Query's cost. CostPerKg is a decimal string with 4 places, nil when no
 // spool gives a value. Priced counts the spools that gave one. Source follows Priced: 0 is
 // SourceNone, 1 is that spool's own source (SourceSpool, SourceType or SourceDefault), more
-// is SourceSpools. Cost answers a use query: Grams at CostPerKg, with 4 places; nil for any
-// other query, and when CostPerKg is nil.
+// is SourceSpools. Cost answers a use query: Grams at the cost per kg before CostPerKg's
+// rounding, with 4 places; nil for any other query, and when CostPerKg is nil.
 type Answer struct {
 	CostPerKg *string `json:"cost_per_kg"`
 	Currency  string  `json:"currency"`
@@ -219,10 +219,11 @@ func Costs(ctx context.Context, db Querier, d Defaults, qs []Query) ([]Answer, e
 		if m == "" {
 			m = method
 		}
-		answers[i] = answer(named[i], m, currency, spools, uses[i] != nil)
-		if uses[i] != nil && answers[i].CostPerKg != nil {
-			perKg, _ := new(big.Rat).SetString(*answers[i].CostPerKg)
-			cost := round4(perKg.Mul(perKg, uses[i]).Quo(perKg, big.NewRat(1000, 1)))
+		var perKg *big.Rat
+		answers[i], perKg = answer(named[i], m, currency, spools, uses[i] != nil)
+		if uses[i] != nil && perKg != nil {
+			exact := new(big.Rat).Mul(perKg, uses[i])
+			cost := round4(exact.Quo(exact, big.NewRat(1000, 1)))
 			answers[i].Cost = &cost
 		}
 		if keeps[i] != nil && answers[i].CostPerKg != nil {
@@ -430,8 +431,9 @@ func positive(text *string) *big.Rat {
 	return r
 }
 
-// answer is the cost of the spools ids name; an archived spool counts only for a use.
-func answer(ids []string, m Method, shop string, spools map[string]spool, use bool) Answer {
+// answer is the cost of the spools ids name, and that cost per kg unrounded (nil with no
+// value); an archived spool counts only for a use.
+func answer(ids []string, m Method, shop string, spools map[string]spool, use bool) (Answer, *big.Rat) {
 	a := Answer{Currency: shop, Method: m}
 	var priced []spool
 	named := map[string]bool{}
@@ -448,7 +450,7 @@ func answer(ids []string, m Method, shop string, spools map[string]spool, use bo
 	switch len(priced) {
 	case 0:
 		a.Source = SourceNone
-		return a
+		return a, nil
 	case 1:
 		a.Source = priced[0].source
 	default:
@@ -469,7 +471,7 @@ func answer(ids []string, m Method, shop string, spools map[string]spool, use bo
 	}
 	text := round4(cost)
 	a.CostPerKg = &text
-	return a
+	return a, cost
 }
 
 // average is the mean of the costs weighted by each spool's weight, or the plain mean when

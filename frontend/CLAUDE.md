@@ -333,8 +333,8 @@ same way, `vite.config.ts`).
   (`setFleetAbsent`, `setRotationsAbsent`; a continue refuses the same target again within
   `CONTINUE_EVERY_MS`; `OTHERS_SESSIONS` answers the summary write 404).
   Each session's handle links to the session page (#9414), `pages/FleetSessionPage.tsx` at
-  `/fleet/sessions/:id`: the tabs Messages, Touched and Files (`TABS`; part 4's Context goes
-  there), in `components/fleet/session/`. It reads core's routes, not the fleet server's
+  `/fleet/sessions/:id`: the tabs Messages, Touched, Files and Context (`TABS`), in
+  `components/fleet/session/`. It reads core's routes, not the fleet server's
   (`api/fleetSession.ts`, types by hand from `tools/go/core/internal/fleet/session.go`): the
   transcript's events by cursor (`useTranscript.ts`, read on from the last cursor on each signal
   of the realtime topic `fleet:session:<id>`, which `lib/realtime.ts` resubscribes in the capped
@@ -347,9 +347,12 @@ same way, `vite.config.ts`).
   with the other reads, and `components/fleet/TmuxControls.tsx` adds "New session" under a machine
   (a known folder only, no free path) while `spawn` is on, "Type" on a live session in a tmux pane
   while `send` is on (both `USER_ONLY`), each command's state, and the rotation's Remote Control
-  chips; the page reads the commands again every `TMUX_POLL_MS` while one waits for fleetd. Mocks
-  `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`; `ranTmuxCommand`,
-  `refuseTmux`).
+  chips; `components/fleet/useFleetTmux.ts` reads the commands again every `TMUX_POLL_MS` while
+  one waits for fleetd. The session page's Context tab uses the same hook and controls, plus
+  "Start Remote Control" (`RemoteControlControl`, a send of `/remote-control`), only where core
+  would take the send (`SessionContext.tsx` `controlsBlocked`, from the read's `send` and
+  `commandable`). Mocks `src/mocks/features/fleetTmux.ts` (settings off until `setFleetTmux`;
+  `ranTmuxCommand`, `refuseTmux`, `putInTmux`, `notAPerson`).
 - A native run's spools (#8683): `FilamentPicker` offers this printer's trays, then the SB
   spools in another printer, then the shelf (`lib/filaments.ts` `tileGroups`; only a
   `tray_only` row is drawn as a tray), with the filters. `PrintPicker` shows
@@ -550,7 +553,9 @@ same way, `vite.config.ts`).
   `#inventory` land on it. Colour is `#RRGGBBAA` (`lib/rgba.ts`). Mocks:
   `src/mocks/features/filament/` (`seed.ts` has 12 spools that cover the cases; `rfid.ts` owns
   `/filament/rfid/*`; `tags.ts` owns the phone page's routes, `/filament/tags/reads` (a code in
-  the records resolves through `index.ts` `resolveCodeText`, which `GET /codes/{code}` shares), the backups,
+  the records resolves through `index.ts` `resolveCodeText`, which `GET /codes/{code}` shares; a
+  read with `mifare_blocks` gets core's 422 `mifare_invalid` and `mifare_unreadable`, `mifareRefusal`,
+  #8271), core's `GET /filament/tags/{id}/dump` (the seed's Bambu tag has one, `BLACK_DUMP_KEY`), the backups,
   `tag-records`, `tag-written` and the restore, and the agents' `/filament/nfc-jobs`, with
   `seedNfcJob`; its test `tags.test.ts` holds it to the real routes' order and answers).
   `/scan` (`pages/filament/ScanPage.tsx`, #7273, spec

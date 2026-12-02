@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,15 +81,33 @@ func (f *fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// python stands in for the Python API: it keeps each body and answers a TagReadResult.
+// python stands in for the Python API: it keeps each body and answers a TagReadResult. A
+// colour code lookup (colourCodesPath) is kept in colourQueries instead, and answers colour,
+// or a 404 when colour is "".
 type python struct {
-	mu     sync.Mutex
-	bodies []map[string]any
-	status int
-	answer string
+	mu            sync.Mutex
+	bodies        []map[string]any
+	status        int
+	answer        string
+	colour        string
+	colourQueries []string
 }
 
 func (p *python) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == colourCodesPath {
+		p.mu.Lock()
+		p.colourQueries = append(p.colourQueries, r.URL.RawQuery)
+		colour := p.colour
+		p.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if colour == "" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"detail":"no Bambu colour code"}`)
+			return
+		}
+		_, _ = io.WriteString(w, colour)
+		return
+	}
 	body, _ := io.ReadAll(r.Body)
 	var got map[string]any
 	_ = json.Unmarshal(body, &got)
@@ -164,6 +183,19 @@ func (h *harness) post(body any) (int, map[string]any) {
 	h.t.Helper()
 	raw, _ := json.Marshal(body)
 	res, err := http.Post(h.url, "application/json", bytes.NewReader(raw))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out
+}
+
+// get is GET url's status and its JSON object.
+func (h *harness) get(url string) (int, map[string]any) {
+	h.t.Helper()
+	res, err := http.Get(url)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -817,6 +849,87 @@ func TestADraftComesFromTheCatalog(t *testing.T) {
 		d["drying_temp_c"] != float64(55) || d["drying_hours"] != float64(8) {
 		t.Errorf("draft = %v", d)
 	}
+	// Python's table has no code for the tag (the fake's 404): the draft stands without one.
+	if _, ok := d["properties"]; ok {
+		t.Errorf("properties = %v", d["properties"])
+	}
+	if _, ok := d["colour_name"]; ok {
+		t.Errorf("colour_name = %v", d["colour_name"])
+	}
+	if want := []string{"fila_id=GFA17&rgba=%23B8ACD680"}; !slices.Equal(h.py.colourQueries, want) {
+		t.Errorf("colour lookups %v, want %v", h.py.colourQueries, want)
+	}
+}
+
+// #8271: the draft carries the tag's Bambu colour code from Python's table, and its name.
+func TestADraftCarriesTheBambuColourCode(t *testing.T) {
+	h := newHarness(t)
+	h.exec(`INSERT INTO filament_materials (name) SELECT 'PLA'
+ WHERE NOT EXISTS (SELECT 1 FROM filament_material_names WHERE key = 'PLA')`)
+	h.py.colour = `{"code":"13612","name":"Lavender","rgba":["#B8ACD680"],"fila_type":"PLA Translucent","fila_id":"GFA17"}`
+	status, answer := h.post(mifareRead(uidA, block0A+" "+shared))
+	if status != http.StatusOK {
+		t.Fatalf("%d %v", status, answer)
+	}
+	d, _ := answer["draft"].(map[string]any)
+	props, _ := d["properties"].(map[string]any)
+	if props["colour_code"] != "13612" || d["colour_name"] != "Lavender" || d["rgba"] != "#B8ACD680" {
+		t.Errorf("draft = %v", d)
+	}
+}
+
+// #8271: a tag's raw dump is the blob its raw_blob names, as stored.
+func TestATagsDumpIsItsRawBlob(t *testing.T) {
+	h := newHarness(t)
+	status, answer := h.post(mifareRead(uidA, complete()))
+	if status != http.StatusOK {
+		t.Fatalf("%d %v", status, answer)
+	}
+	tag := h.tagOf(uidA + "00000100")
+	code, got := h.get(dumpURL(h, tag))
+	if code != http.StatusOK {
+		t.Fatalf("%d %v", code, got)
+	}
+	blocks, _ := got["blocks"].([]any)
+	if got["format"] != dumpFormat || got["uid"] != uidA || len(blocks) != 48 {
+		t.Errorf("dump = %v", got)
+	}
+	first, _ := blocks[0].(map[string]any)
+	if first["index"] != float64(0) || first["data_hex"] != strings.ToUpper(strings.Split(block0A, ":")[1]) {
+		t.Errorf("block 0 = %v", first)
+	}
+}
+
+// #8271: the route opens only a tag_dump blob that a tag's raw_blob names.
+func TestATagsDumpRefusals(t *testing.T) {
+	h := newHarness(t)
+	if code, got := h.get(dumpURL(h, "not-a-uuid")); code != http.StatusNotFound || got["code"] != "tag_not_found" {
+		t.Errorf("no uuid: %d %v", code, got)
+	}
+	if code, got := h.get(dumpURL(h, "00000000-0000-0000-0000-000000000001")); code != http.StatusNotFound || got["code"] != "tag_not_found" {
+		t.Errorf("no tag: %d %v", code, got)
+	}
+	// A partial read writes no raw_blob.
+	if status, answer := h.post(mifareRead(uidA, block0A+" "+shared)); status != http.StatusOK {
+		t.Fatalf("%d %v", status, answer)
+	}
+	tag := h.tagOf(uidA + "00000100")
+	if code, got := h.get(dumpURL(h, tag)); code != http.StatusNotFound || got["code"] != "no_dump" {
+		t.Errorf("no dump: %d %v", code, got)
+	}
+	// A raw_blob that names a blob of another kind is no dump.
+	put, err := h.reads.Blobs.Put(context.Background(), "scan_image", "image/jpeg", []byte("not a dump"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE filament_tags SET raw_blob = $2 WHERE id = $1::uuid`, tag, put.Key)
+	if code, got := h.get(dumpURL(h, tag)); code != http.StatusNotFound || got["code"] != "no_dump" {
+		t.Errorf("another kind: %d %v", code, got)
+	}
+}
+
+func dumpURL(h *harness, tag string) string {
+	return strings.TrimSuffix(h.url, Path) + strings.Replace(DumpPath, "{id}", tag, 1)
 }
 
 func TestCleanUIDIsPythons(t *testing.T) {

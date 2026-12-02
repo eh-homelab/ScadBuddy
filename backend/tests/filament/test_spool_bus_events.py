@@ -154,7 +154,11 @@ def test_the_migration_seeds_the_price_book_cursor(pg_conninfo: str) -> None:
         cursor = conn.execute(
             "SELECT seq FROM event_subscribers WHERE name = 'price_book'"
         ).fetchone()
-        newest = conn.execute("SELECT seq, kind, payload FROM events ORDER BY seq DESC").fetchone()
+        # A later migration may publish its own events after this one's.
+        newest = conn.execute(
+            "SELECT seq, kind, payload FROM events WHERE kind = 'spool_type.changed'"
+            " ORDER BY seq DESC"
+        ).fetchone()
     assert cursor is not None
     assert cursor["seq"] == last["seq"]
     assert newest is not None

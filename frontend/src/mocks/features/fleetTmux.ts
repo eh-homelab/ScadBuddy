@@ -7,7 +7,10 @@ import { BUILDER, FLEET_ROTATIONS, FLEET_SESSIONS, LAPTOP } from './fleet'
  * off, as core's do: `setFleetTmux({ spawn: true, send: true })` turns them on. Session
  * `3c9bebac` runs in a tmux pane on the laptop. The mock's fleetd never runs a command: a test
  * calls `ranTmuxCommand` for that. `refuseTmux()` answers 403 `tmux-not-allowed`, as core does for
- * another person's machine while `fleet_tmux_any_person` is off.
+ * another person's machine while `fleet_tmux_any_person` is off, and lists no machine in
+ * `commandable`. `putInTmux(sessionId)` puts another session in a pane on the laptop.
+ * `notAPerson()` answers every route 403 `not_a_person`, as core does for a caller that is not a
+ * person signed in themselves (an anonymous caller, a token, a delegated session).
  */
 
 const PANE_SESSION = FLEET_SESSIONS[0]!.session_id
@@ -27,6 +30,8 @@ const dirsOf = (machineId: string) => {
 let spawn = false
 let send = false
 let refuse = false
+let anonymous = false
+let paneSessions = new Set([PANE_SESSION])
 let commands: TmuxCommand[] = []
 let seq = 0
 
@@ -34,6 +39,8 @@ export function reset() {
   spawn = false
   send = false
   refuse = false
+  anonymous = false
+  paneSessions = new Set([PANE_SESSION])
   commands = []
   seq = 0
 }
@@ -45,6 +52,14 @@ export function setFleetTmux(on: { spawn?: boolean; send?: boolean }) {
 
 export function refuseTmux() {
   refuse = true
+}
+
+export function putInTmux(sessionId: string) {
+  paneSessions.add(sessionId)
+}
+
+export function notAPerson() {
+  anonymous = true
 }
 
 /** fleetd ran a command: `done`, or `failed` with fleetd's reason code. */
@@ -91,13 +106,17 @@ function queued(over: Partial<TmuxCommand> & Pick<TmuxCommand, 'machine_id' | 'k
   return command
 }
 
+const notPerson = () => problem(403, 'only a person signed in themselves may do this', 'not_a_person')
+
 export const handlers = [
   http.get('/api/v1/fleet/tmux', () => {
+    if (anonymous) return notPerson()
     const answer: FleetTmux = {
       spawn,
       send,
+      commandable: refuse ? [] : [...machineIds],
       machines: [...machineIds].map((id) => ({ machine_id: id, dirs: dirsOf(id) })),
-      panes: [{ machine_id: LAPTOP.id, session_id: PANE_SESSION, pane: '%4' }],
+      panes: [...paneSessions].map((sessionId, index) => ({ machine_id: LAPTOP.id, session_id: sessionId, pane: `%${index + 4}` })),
       commands,
       remote_control: [
         {
@@ -113,6 +132,7 @@ export const handlers = [
   }),
 
   http.post('/api/v1/fleet/machines/:machineId/tmux-sessions', async ({ params, request }) => {
+    if (anonymous) return notPerson()
     const machineId = String(params.machineId)
     const no = refused(machineId, 'fleet_tmux_spawn', spawn)
     if (no) return no
@@ -123,6 +143,7 @@ export const handlers = [
   }),
 
   http.post('/api/v1/fleet/sessions/:sessionId/tmux-send', async ({ params, request }) => {
+    if (anonymous) return notPerson()
     const sessionId = String(params.sessionId)
     const { machine_id: machineId, text } = (await request.json()) as { machine_id?: unknown; text?: unknown }
     if (typeof machineId !== 'string' || typeof text !== 'string' || text.trim() === '') return problem(422, 'the body needs machine_id and a text', 'invalid')
@@ -130,7 +151,7 @@ export const handlers = [
     if (no) return no
     const session = FLEET_SESSIONS.find((known) => known.session_id === sessionId)
     if (!session?.hosts.some((host) => host.machine.id === machineId)) return problem(404, 'that session has no row on that machine', 'unknown-session')
-    if (sessionId !== PANE_SESSION || machineId !== LAPTOP.id)
+    if (!paneSessions.has(sessionId) || machineId !== LAPTOP.id)
       return problem(422, 'that session is not a live session in a tmux pane on that machine', 'not-in-tmux')
     return HttpResponse.json(queued({ machine_id: machineId, kind: 'send', session_id: sessionId, text_length: [...text].length }))
   }),
