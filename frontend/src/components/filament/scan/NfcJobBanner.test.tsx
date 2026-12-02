@@ -155,6 +155,19 @@ describe('NfcJobBanner (#7273)', () => {
     expect(onAnnounce).toHaveBeenLastCalledWith('Agent job done: Written and checked.')
   })
 
+  it('says it could not check a blank tag for other data, beside the outcome (#9566)', async () => {
+    seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user } = render()
+    await user.click(await armButton())
+    expect(await screen.findByText('Hold a tag to the phone')).toBeInTheDocument()
+    stub.tap({ serialNumber: UID, records: [] })
+    await waitFor(() => expect(stub.writes).toHaveLength(1))
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+    stub.tap(tapOf(UID, RECORDS))
+    expect(await screen.findByText('Written and checked.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Not checked for other data' })).toBeInTheDocument()
+  })
+
   it('declines a job', async () => {
     const job = seedNfcJob({ kind: 'write', records: RECORDS })
     const { user } = render()

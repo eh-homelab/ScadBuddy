@@ -28,6 +28,7 @@ export function writePlaceTag(session: NfcSession, place: LocationDetail, base: 
     signal: hooks.signal,
     target: { kind: 'location', id: place.id },
     confirmOverwrite: hooks.confirmOverwrite,
+    onUnchecked: hooks.onUnchecked,
     // The reads of a write are lookups, not taps: no scan history row (#8148). The write guard
     // uses this read, so a tag that holds data is read once.
     precheck: async (now) => {

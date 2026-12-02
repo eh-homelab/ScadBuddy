@@ -76,6 +76,21 @@ that holds other records:
 3. In a new call, tap the tag, press "Write over it", then tap another tag. The screen says
    "That is another tag", and nothing is written.
 
+The raw memory read of a tag that reads as blank (#9566, `NfcBridge.RawCheck`, `NfcVTag.ReadRaw`)
+is Android-only. Check it by hand with an NTAG that holds other data outside an NDEF message (for
+example, write raw pages 4 to 7 with NXP's NFC TagInfo or a Proxmark3, and leave the capability
+container as it is or clear it), and with a fresh NTAG:
+
+1. Tap the fresh NTAG on the scan page. `adb -P 5039 logcat -d -s ScadBuddyNfc` shows its read
+   line with `raw=blank`. A page "Write tag" writes it with no question.
+2. Tap the NTAG with other data. The read line shows `raw=data`. A page "Write tag" asks
+   "Write over the tag?" and says the backup does not keep the data; "Keep the tag" writes
+   nothing.
+3. Start an `nfc.write` call and tap the same tag. The call screen asks "Keep the tag" or
+   "Write over it", and says the backup does not keep that data. "Keep the tag" ends the call
+   `overwrite_not_confirmed`, and the tag keeps its pages.
+4. Do steps 1 and 2 again with an NFC-V tag (an ICODE SLIX), blank and with raw blocks.
+
 The settle of an NFC-V tag's kept journal at a tap that a device call turns away (#9589) is
 Android-only. Check it by hand with an OpenPrintTag tag that has a kept journal (lift the tag
 during a page `nfcvWrite`, so the write stops part way):
@@ -207,7 +222,8 @@ That stays until a release key signs every build (the #8376 follow-up).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view. An `nfc.write` backs the
   tag up (once per tag and records: a later tap of the same tag with the same records uses that
-  backup again, `WriteBackup`), then, when the tag holds data (`DeviceProtocol.WriteGuard`, #8068), asks on the call
+  backup again, `WriteBackup`), then, when the tag holds data (`DeviceProtocol.WriteGuard`, #8068), or
+  reads as blank but its raw memory holds other data (`WriteHolds.RawData`, #9566), asks on the call
   screen (`CallScreen.Ask`: "Keep the tag", "Write over it"). Only after "Write over it" does a
   later tap of the same tag, with the same records, write (`OverwriteConsent`); every other tag
   is refused. "Keep the tag", or the deadline with the question open, fails the call
@@ -238,7 +254,14 @@ That stays until a release key signs every build (the #8376 follow-up).
   when it finds it, and a new connection just after the write failed on prod, #8362); with no
   read-back the page asks for a second tap. A failed NDEF read is a `readingerror`, never a
   reading with no records. Each NDEF reading carries `tag`: the NTAG chip from GET_VERSION, its
-  user memory, `Ndef.getMaxSize()` and `isWritable()`.
+  user memory, `Ndef.getMaxSize()` and `isWritable()`. When its records read as blank (none, or
+  only empty ones), `ReadTagFor` also reads the tag's raw memory (NFC-V blocks through
+  `NfcVTag.ReadRaw`, NTAG and Ultralight pages through `MifareUltralight`) and puts what it
+  holds in `tag.raw_memory` (#9566): `blank`, `ndef`, or `data` outside an NDEF message; null
+  for another chip or a read that failed. The rule is `TagMemory.cs` (pure, tested): a TLV area
+  of NULL, lock control, memory control and NDEF TLVs up to the terminator is valid, and the
+  bytes after the terminator are not read; with no capability container, only all-zero memory
+  is blank. The logcat read line names it (`raw=`).
 - `NfcVMemory.cs` (pure, tested) and `Platforms/Android/NfcVTag.cs`: ISO 15693 (NFC-V) tags
   (#8067). `NfcVMemory` builds the addressed request frames (flags `0x22`, the UID in
   `Tag.getId()` order), reads a reply's data, finds the NDEF message after the capability
@@ -279,7 +302,9 @@ That stays until a release key signs every build (the #8376 follow-up).
 - An `nfc.write` replaces a tag's data only after the person presses "Write over it" on the
   call screen and then taps that same tag again (#8068, `DeviceProtocolTests` holds `WriteGuard`
   and `OverwriteConsent` to it): a tag that holds any record but an empty one, other than the
-  records to write. A second tap alone is never consent. Core's
+  records to write, or a tag with no such record whose raw memory holds other data (#9566,
+  `TagMemoryTests`; the backup holds records only, so the question says it does not keep that
+  data). A second tap alone is never consent. Core's
   approval does not show what the tag holds, so it is not that confirmation. The page's own
   writes go through `frontend/src/lib/tagWrite.ts` `writeWithBackup`, which asks on screen.
 - An OpenPrintTag consumed weight (#8067) is written as raw blocks, through the page's

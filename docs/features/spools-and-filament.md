@@ -949,8 +949,13 @@ the page can write back.
 Every tag write is read back; a write of new data is also guarded (#8068; plan
 `docs/superpowers/plans/2026-12-02-tag-write-guard.md`). Before a write of new data (a spool's
 "Write tag", a place's tag, an agent's write), the write guard looks at what the tag holds. A
-blank tag (no record, or only empty records), and a tag that holds exactly the records to
-write, are written at once. Otherwise the page reads the tag as it is (`POST
+tag that holds exactly the records to write is written at once. A tag that reads as blank (no
+record, or only empty records) can still hold another app's data outside an NDEF message, and
+the write erases it (#9566). The ScadBuddy app reads the raw memory of such a tag (NTAG and
+Ultralight pages, NFC-V blocks; `app/ScadBuddy/TagMemory.cs`): when it holds other data, the
+page and the app's call screen ask first, and say that the backup, which holds records only,
+does not keep it. A browser's Web NFC cannot read raw memory, so there the page writes the tag
+and says that it could not check it for other data ("Not checked for other data"). Otherwise the page reads the tag as it is (`POST
 /filament/tags/reads` with `tap: false`, so no scan history row; a tag with an OpenPrintTag record is not read) and asks the person when the
 tag holds OpenPrintTag data, another spool's record (a spool record of another spool, or of
 no spool), or data in another format (a code of another thing, or any other record). On a tag

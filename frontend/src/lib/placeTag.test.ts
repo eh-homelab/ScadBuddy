@@ -65,6 +65,7 @@ describe('writePlaceTag (#7168 R6)', () => {
         asked.push(holds)
         return answer
       },
+      onUnchecked: () => {},
       signal: new AbortController().signal,
     })
   const backups = () => {

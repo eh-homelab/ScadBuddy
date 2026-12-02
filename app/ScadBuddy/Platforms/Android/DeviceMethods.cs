@@ -138,8 +138,9 @@ static class DeviceMethods
 					}
 					call.Event(DeviceProtocol.TagFound(uid, tech, 0, 0, backup));
 					// #8068: a tag that holds data is written only after "Write over it" on this screen,
-					// and then only at a later tap of that tag that still holds the same records.
-					var holds = DeviceProtocol.WriteGuard(held, wanted);
+					// and then only at a later tap of that tag that still holds the same records. A tag that
+					// reads as blank but holds other data outside an NDEF message is asked about too (#9566).
+					var holds = DeviceProtocol.WriteGuard(held, wanted, TagMemory.HoldsRawData(before));
 					var step = consent.Tap(uid, heldJson, holds);
 					if (step == DeviceProtocol.OverwriteStep.Kept) return DeviceProtocol.Failed(DeviceProtocol.OverwriteKept);
 					if (step == DeviceProtocol.OverwriteStep.OtherTag)

@@ -253,6 +253,24 @@ public class DeviceProtocolTests
 	}
 
 	[Fact]
+	public void AWriteGuardsABlankTagWhoseMemoryHoldsOtherData()
+	{
+		var wanted = Records(Read("text", hex: "6869")).ToJsonString();
+		// #9566: no record but empty ones, and other data outside an NDEF message.
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.RawData, DeviceProtocol.WriteGuard(Records(Read("empty")), wanted, rawData: true));
+		// The records decide when the tag holds any.
+		Assert.Equal(DeviceProtocol.WriteHolds.OtherData, DeviceProtocol.WriteGuard(Records(Read("url", hex: "00")), wanted, rawData: true));
+		Assert.Equal(DeviceProtocol.WriteHolds.None, DeviceProtocol.WriteGuard(Records(), wanted, rawData: false));
+	}
+
+	[Fact]
+	public void TheQuestionAboutOtherDataSaysTheBackupDoesNotKeepIt() =>
+		Assert.Equal(
+			"This tag holds data outside an NDEF message, maybe another app's. Its backup does not keep that data. Write over it, or keep the tag as it is?",
+			DeviceProtocol.OverwriteAsk(DeviceProtocol.WriteHolds.RawData));
+
+	[Fact]
 	public void TheWriteGuardAsksOnThePhonesScreen()
 	{
 		Assert.Equal(

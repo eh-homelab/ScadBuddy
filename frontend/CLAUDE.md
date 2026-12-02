@@ -595,7 +595,13 @@ same way, `vite.config.ts`).
   when the same tag answers again with the same records (steps `checking_tag`, `tap_to_write`).
   `NfcJobBanner`'s `asking` phase is outside `WRITE_BEGUN`, and it hides the job's records while it
   asks. `target` is the spool or place written, whose own record needs no question. A restore and
-  a clear are not guarded.
+  a clear are not guarded. A tag that reads as blank (#9566, `tagGuard.ts` `blankCheck`) is asked
+  about as `raw_data` when the ScadBuddy app found other data in its raw memory
+  (`TagInfo.raw_memory` `data`); the question then says the backup does not keep it
+  (`backupKeeps`). When the reader did not read the raw memory (Web NFC never can),
+  `writeWithBackup` calls `onUnchecked` and writes: `WriteFlow` and `NfcJobBanner` show
+  `UncheckedNote` ("Not checked for other data", in `scan/OverwriteQuestion.tsx`) beside the run
+  and its outcome.
   A read posts the app's chip, `max_ndef_bytes` and `writable` (`webNfc.ts` `chipFields`, #8366), and
   the Tags tab's Chip column shows the tag's last known ones; with none, "Read chip" queues an NFC `read`
   job (`POST /nfc-jobs`, as the agent's `nfc_probe` does), reads it every `PROBE_POLL_MS` and cancels it on

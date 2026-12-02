@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { TagReadResult } from '../api/filament'
-import { askOverwrite, holdsData, holdsText, tagHolds, type OverwriteAsk } from './tagGuard'
-import type { WireRecord } from './webNfc'
+import { askOverwrite, backupKeeps, blankCheck, holdsData, holdsText, tagHolds, type OverwriteAsk } from './tagGuard'
+import type { Reading, WireRecord } from './webNfc'
 
 const SPOOL = '00000000-0000-4000-8000-000000000003'
 const OTHER = '00000000-0000-4000-8000-000000000005'
@@ -131,5 +131,35 @@ describe('holdsText (#8068)', () => {
     expect(holdsText({ kind: 'unbound_spool' })).toBe('This tag holds a spool record that no ScadBuddy spool holds.')
     expect(holdsText({ kind: 'other_format', names: 'Place L-4' })).toBe('This tag holds other data: it opens Place L-4.')
     expect(holdsText({ kind: 'other_format', names: null })).toBe('This tag holds data in another format.')
+  })
+})
+
+describe('blankCheck (#9566)', () => {
+  const reading = (records: WireRecord[], tag?: Reading['tag']): Reading => ({ uid: '04:a1', records, ...(tag ? { tag } : {}) })
+
+  it('cannot check a tag that reads as blank in a browser, which cannot read raw memory', () => {
+    expect(blankCheck(reading([]), sent)).toBe('unchecked')
+    expect(blankCheck(reading([empty]), sent)).toBe('unchecked')
+    // The app could not read the tag's raw memory (another chip, or the read failed).
+    expect(blankCheck(reading([], { tech: 'ndef_formatable', raw_memory: null }), sent)).toBe('unchecked')
+  })
+
+  it('names data the app found outside an NDEF message', () => {
+    expect(blankCheck(reading([], { tech: 'ndef_formatable', raw_memory: 'data' }), sent)).toBe('raw_data')
+  })
+
+  it('has nothing to say when the app found the memory blank, or the tag holds records', () => {
+    expect(blankCheck(reading([], { raw_memory: 'blank' }), sent)).toBeNull()
+    expect(blankCheck(reading([empty], { raw_memory: 'ndef' }), sent)).toBeNull()
+    // Records are the write guard's (tagHolds), whatever the raw memory holds.
+    expect(blankCheck(reading([json]), sent)).toBeNull()
+    expect(blankCheck(reading([json], { raw_memory: 'data' }), sent)).toBeNull()
+    expect(blankCheck(reading([empty]), [empty])).toBeNull()
+  })
+
+  it('says the backup does not keep data outside an NDEF message', () => {
+    expect(holdsText({ kind: 'raw_data' })).toBe("This tag holds data outside an NDEF message, maybe another app's.")
+    expect(backupKeeps({ kind: 'raw_data' })).toBe(false)
+    expect(backupKeeps({ kind: 'openprinttag' })).toBe(true)
   })
 })

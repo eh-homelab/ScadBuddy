@@ -42,6 +42,12 @@ export interface TagInfo {
   user_bytes?: number | null
   max_ndef_bytes?: number | null
   writable?: boolean | null
+  /**
+   * #9566: what the tag's raw memory holds when its records read as blank (app
+   * `TagMemory.cs`): `blank`, `ndef`, or `data` outside an NDEF message. Null or absent when
+   * the app did not read it (records on the tag, a chip it does not read, a failed read).
+   */
+  raw_memory?: 'blank' | 'ndef' | 'data' | null
 }
 
 /**
