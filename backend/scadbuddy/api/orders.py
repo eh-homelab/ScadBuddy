@@ -809,7 +809,7 @@ async def list_orders(
     ``created_at`` (#7722); ``from`` and ``to`` bound that time too. ``status``
     may be repeated, for orders of any of them (#5276). Each row carries its margin
     (``margin_minor``, ``margin_percent``, ``margin_state``, ``margin_estimated``): the
-    figures ``GET /orders/{id}/costs`` gives the order, read from Postgres, with one Go call
+    figures ``GET /orders/{id}/costs`` gives the order, read from Postgres, with at most one Go call
     a page for the spools that printed its attempts (job cost spec §6.2, §8).
     ``margin_state`` may be repeated, for orders in any of those states
     (``margin_state=loss&margin_state=thin`` is the list's "Loss or thin"). An order with

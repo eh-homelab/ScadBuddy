@@ -14,9 +14,16 @@ from uuid import UUID
 import pytest
 from psycopg.types.json import Jsonb
 
+from scadbuddy.api import orders as orders_api
 from scadbuddy.filament import prints
 from scadbuddy.filament.print_uses import SlotUse, record_uses, settle_uses
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery, unavailable
+from scadbuddy.inventory.core_client import (
+    COST_READ_SCHEDULE_TO_CLOSE,
+    CostAnswer,
+    CostQuery,
+    CostRefusedError,
+    unavailable,
+)
 from scadbuddy.orders.costs import (
     CostRates,
     Margin,
@@ -42,6 +49,7 @@ from scadbuddy.orders.models import (
     Fulfilment,
     MachineRateBreakdown,
     Order,
+    OrderFilter,
     OrderItem,
     PricingPolicy,
     ShipmentItem,
@@ -1176,17 +1184,35 @@ def test_the_profit_report_carries_parts(shop: Shop) -> None:
 class Spools:
     """Go's ``inventory.Cost`` over spools of a cost per kg each: a use's cost is its grams
     at its spool's cost, to 4 places. A spool not in ``per_kg`` has no cost. With ``down``,
-    Go is out of reach."""
+    Go is out of reach; with ``error``, each call raises it; a call that names a spool in
+    ``refuse`` is refused as ``invalid_input``."""
 
-    def __init__(self, per_kg: dict[UUID, str], *, down: bool = False) -> None:
+    def __init__(
+        self,
+        per_kg: dict[UUID, str],
+        *,
+        down: bool = False,
+        error: Exception | None = None,
+        refuse: frozenset[UUID] = frozenset(),
+    ) -> None:
         self.per_kg = per_kg
         self.down = down
+        self.error = error
+        self.refuse = refuse
         self.calls: list[list[CostQuery]] = []
+        self.deadlines: list[timedelta | None] = []
 
-    async def costs(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
+    async def costs(
+        self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[CostAnswer]:
         self.calls.append(list(queries))
+        self.deadlines.append(schedule_to_close)
         if self.down:
             raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+        if self.error is not None:
+            raise self.error
+        if any(q.spool_ids[0] in self.refuse for q in queries):
+            raise CostRefusedError(500, "the inventory activity failed: bad grams")
         answers = []
         for q in queries:
             per_kg = self.per_kg.get(q.spool_ids[0])
@@ -1350,9 +1376,156 @@ async def test_go_out_of_reach_falls_back_without_failing(
     attempts = costs.items[0].attempts
     assert [(a.filament_minor, a.filament_basis) for a in attempts] == [(20, "quote")] * 2
     assert all("filament" in a.estimated for a in attempts)
-    # One call for the whole read, and one line for it.
+    # One call for the whole read, at a read's deadline; `InventoryCore.costs` logs it.
+    assert len(go.calls) == 1
+    assert go.deadlines == [COST_READ_SCHEDULE_TO_CLOSE]
+    assert [r for r in caplog.records if r.name == "scadbuddy.orders.costs"] == []
+
+
+async def test_a_wrong_answer_falls_back_logged_once(
+    shop: Shop, pool: PgPool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Any failure of the call, not only a problem, falls back: the read never fails."""
+    order, item = sliced_order(shop)
+    one = sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(one, 10.0)])
+    go = Spools({one: "20"}, error=ValueError("not an answer"))
+
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.orders.costs"):
+        costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    assert (attempt.filament_minor, attempt.filament_basis) == (20, "quote")
+    assert "filament" in attempt.estimated
+    [line] = [r for r in caplog.records if r.name == "scadbuddy.orders.costs"]
+    assert "ValueError" in line.getMessage()
+
+
+def two_printed_orders(shop: Shop, pool: PgPool) -> list[Order]:
+    """Two accepted orders, each with one attempt its LAN run's spool printed."""
+    orders = []
+    for _ in range(2):
+        order, item = sliced_order(shop)
+        lan_attempt(shop, pool, order, item, [(sb_spool(pool), 10.0)])
+        orders.append(shop.get(order))
+    return orders
+
+
+async def test_go_down_is_waited_on_once_a_report(
+    shop: Shop, pool: PgPool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A report of two batches with Go out of reach waits on one call: the pricer then
+    answers unavailable at once, and logs nothing more."""
+    first, second = two_printed_orders(shop, pool)
+    assert first.accepted_at is not None and second.accepted_at is not None
+    since, until = first.accepted_at - timedelta(days=1), second.accepted_at + timedelta(days=1)
+    go = Spools({}, error=ValueError("not an answer"))
+    prices = spool_pricer(go)
+
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.orders.costs"):
+        report = await asyncio.to_thread(
+            lambda: profit_report(shop.rows, USD, since=since, until=until, batch=1, prices=prices)
+        )
+
+    assert report.rows
     assert len(go.calls) == 1
     assert len([r for r in caplog.records if r.name == "scadbuddy.orders.costs"]) == 1
+
+
+async def test_go_down_is_waited_on_once_a_margin_scan(
+    shop: Shop, pool: PgPool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    two_printed_orders(shop, pool)
+    monkeypatch.setattr(orders_api, "SCAN_PAGE_SIZE", 1)
+    go = Spools({}, down=True)
+    prices = spool_pricer(go)
+
+    page = await asyncio.to_thread(
+        orders_api._order_page,
+        shop.rows,
+        OrderFilter(),
+        ["ok", "thin", "loss", "unknown"],
+        None,
+        10,
+        USD,
+        prices,
+    )
+
+    assert len(page.items) == 2
+    assert len(go.calls) == 1
+
+
+async def test_uses_of_no_grams_are_not_sent_and_cost_nothing(shop: Shop, pool: PgPool) -> None:
+    """A use whose end booked 0 g costs 0 and is not asked of Go; a tiny one is sent as a
+    plain decimal (`test_core_client_costs.py`)."""
+    order, item = sliced_order(shop)
+    one, none, tiny = sb_spool(pool), sb_spool(pool), sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(one, 10.0), (none, 0.0), (tiny, 1e-07)])
+    go = Spools({one: "20", none: "20", tiny: "20"})
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    assert (attempt.filament_minor, attempt.filament_basis) == (20, "spools")
+    [queries] = go.calls
+    assert sorted(str(q.spool_ids[0]) for q in queries) == sorted([str(one), str(tiny)])
+
+
+async def test_a_refused_attempt_does_not_unprice_the_others(shop: Shop, pool: PgPool) -> None:
+    """Go refuses the batch as ``invalid_input``: each attempt is asked alone, so only the
+    refused one falls back."""
+    order, item = sliced_order(shop)
+    bad, good = sb_spool(pool), sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(bad, 10.0)], outcome="failed")
+    lan_attempt(shop, pool, order, item, [(good, 6.0)])
+    go = Spools({bad: "20", good: "20"}, refuse=frozenset({bad}))
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    failed, printed = costs.items[0].attempts
+    assert failed.filament_basis == "quote" and "filament" in failed.estimated
+    assert (printed.filament_minor, printed.filament_basis) == (12, "spools")
+    assert len(go.calls) == 3
+
+
+async def test_an_order_outside_the_shops_currency_asks_go_nothing(
+    shop: Shop, pool: PgPool
+) -> None:
+    """Go prices in the shop's currency: an order in another one keeps its quote, and is
+    not marked unpriced for it."""
+    order, item = sliced_order(shop)
+    one = sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(one, 10.0)])
+    go = Spools({one: "20"})
+    eur_shop = CostRates(shop_currency="EUR", machine_rate_per_hour="0", labour_per_item="0")
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, eur_shop, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    assert (attempt.filament_minor, attempt.filament_basis) == (20, "quote")
+    assert "filament" not in attempt.estimated
+    assert go.calls == []
+
+
+def test_the_store_reads_the_uses_of_every_run_at_once(shop: Shop, pool: PgPool) -> None:
+    order, item = sliced_order(shop)
+    one, two, three = sb_spool(pool), sb_spool(pool), sb_spool(pool)
+    _, first = lan_attempt(shop, pool, order, item, [(one, 6.0), (two, 4.0)], outcome="failed")
+    _, second = lan_attempt(shop, pool, order, item, [(three, 5.0)], settled=False)
+
+    uses = shop.rows.run_uses([second, first, first])
+
+    assert {run: sorted(u.spool_id for u in found) for run, found in uses.items()} == {
+        first: sorted([str(one), str(two)]),
+        second: [str(three)],
+    }
+    assert [u.grams for u in uses[second]] == [None]
+    with pool.connection() as conn:
+        assert uses[first] == prints.run_uses(conn, first)
 
 
 async def test_an_attempt_with_no_run_takes_the_quote(shop: Shop) -> None:

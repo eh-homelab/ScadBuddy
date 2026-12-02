@@ -15,6 +15,7 @@ report finds it without the run id (`filament_spool_events_job`).
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -121,34 +122,45 @@ def run_uses(conn: Conn, run_id: str) -> list[RunUse]:
     its ``print_ended`` when it has one: what an order attempt reads as ScadBuddy's own
     record of the run's grams and plate ends (`orders/archives.py` `lan_facts`). Found by
     `filament_spool_events_print_ref`, as `open_for_run` finds them."""
+    return runs_uses(conn, [run_id])[run_id]
+
+
+def runs_uses(conn: Conn, run_ids: Collection[str]) -> dict[str, list[RunUse]]:
+    """`run_uses` of each of ``run_ids``, by run id, in one query."""
+    runs = sorted(set(run_ids))
     rows = conn.execute(
-        "SELECT s.ref_id, s.spool_id::text AS spool_id, d.delta_g, d.at,"
+        "SELECT r.run_id, s.ref_id, s.spool_id::text AS spool_id, d.delta_g, d.at,"
         " d.data ->> 'basis' AS basis,"
         " d.data ->> 'ended' AS ended"
-        " FROM filament_spool_events s LEFT JOIN LATERAL (SELECT e.delta_g, e.at, e.data"
+        " FROM unnest(%(runs)s::text[], %(prefixes)s::text[]) AS r(run_id, prefix)"
+        " JOIN filament_spool_events s ON s.kind = %(started)s AND s.ref_kind = %(kind)s"
+        "  AND s.ref_id LIKE r.prefix"
+        " LEFT JOIN LATERAL (SELECT e.delta_g, e.at, e.data"
         "  FROM filament_spool_events e WHERE e.spool_id = s.spool_id AND e.kind = %(ended)s"
         "  AND e.ref_kind = s.ref_kind AND e.ref_id = s.ref_id ORDER BY e.at LIMIT 1) d ON true"
-        " WHERE s.kind = %(started)s AND s.ref_kind = %(kind)s AND s.ref_id LIKE %(prefix)s"
-        " ORDER BY s.ref_id",
+        " ORDER BY r.run_id, s.ref_id",
         {
             "started": ledger.PRINT_STARTED,
             "ended": ledger.PRINT_ENDED,
             "kind": ledger.PRINT_RUN,
-            "prefix": _run_prefix(run_id),
+            "runs": runs,
+            "prefixes": [_run_prefix(run_id) for run_id in runs],
         },
     ).fetchall()
-    skip = len(run_id) + 1
-    return [
-        RunUse(
-            subtask=row["ref_id"][skip:].rsplit("/", 1)[0],
-            spool_id=row["spool_id"],
-            grams=None if row["at"] is None else -(row["delta_g"] or 0.0),
-            applied=row["basis"] == "sliced",
-            ended_at=row["at"],
-            timed=row["ended"] == "report",
+    uses: dict[str, list[RunUse]] = {run_id: [] for run_id in runs}
+    for row in rows:
+        run_id = row["run_id"]
+        uses[run_id].append(
+            RunUse(
+                subtask=row["ref_id"][len(run_id) + 1 :].rsplit("/", 1)[0],
+                spool_id=row["spool_id"],
+                grams=None if row["at"] is None else -(row["delta_g"] or 0.0),
+                applied=row["basis"] == "sliced",
+                ended_at=row["at"],
+                timed=row["ended"] == "report",
+            )
         )
-        for row in rows
-    ]
+    return uses
 
 
 def open_for_job(conn: Conn, printer_id: str, job: str) -> list[OpenUse]:

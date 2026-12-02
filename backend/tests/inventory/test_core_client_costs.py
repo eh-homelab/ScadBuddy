@@ -9,10 +9,12 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
+from temporalio.client import ActivityFailureError
 from temporalio.common import ActivityIDReusePolicy
+from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.problems import ApiError
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery
+from scadbuddy.inventory.core_client import CostAnswer, CostQuery, CostRefusedError
 from tests.support.inventory_core import FakeTemporal, core
 
 A = UUID("00000000-0000-4000-8000-00000000000a")
@@ -93,3 +95,45 @@ async def test_costs_out_of_reach_is_503() -> None:
 
     assert refused.value.status == 503
     assert refused.value.extensions["code"] == "inventory_unavailable"
+
+
+async def test_grams_and_keep_are_sent_as_plain_decimals() -> None:
+    """Go reads a plain decimal only: never an exponent or a sign."""
+    temporal = FakeTemporal(answers=[{"answers": [_answer("20.0000", "spool", 1)] * 3}])
+
+    await core(temporal).costs(
+        [
+            CostQuery(spool_ids=[A], grams=Decimal(str(1e-07))),
+            CostQuery(spool_ids=[A], grams=Decimal("1.5E+1")),
+            CostQuery(spool_ids=[A, B], keep=Decimal("-0")),
+        ]
+    )
+
+    assert temporal.starts[0].arg == {
+        "queries": [
+            {"spool_ids": [str(A)], "grams": "0.0000001"},
+            {"spool_ids": [str(A)], "grams": "15"},
+            {"spool_ids": [str(A), str(B)], "keep": "0"},
+        ]
+    }
+
+
+async def test_a_read_passes_its_own_deadline() -> None:
+    temporal = FakeTemporal(answers=[{"answers": [_answer("20.0000", "spool", 1)]}])
+
+    await core(temporal).costs([CostQuery(spool_ids=[A])], schedule_to_close=timedelta(seconds=5))
+
+    options = temporal.starts[0].options
+    assert options["schedule_to_close_timeout"] == timedelta(seconds=5)
+    assert options["start_to_close_timeout"] == timedelta(seconds=5)
+
+
+async def test_a_query_go_refuses_is_a_cost_refused_error() -> None:
+    refused = ApplicationError("bad grams", type="invalid_input", non_retryable=True)
+    temporal = FakeTemporal(answers=[ActivityFailureError(cause=refused)])
+
+    with pytest.raises(CostRefusedError) as failed:
+        await core(temporal).costs([CostQuery(spool_ids=[A], grams=Decimal("1"))])
+
+    assert failed.value.status == 500
+    assert failed.value.extensions["code"] == "inventory_activity_failed"

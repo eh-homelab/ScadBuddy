@@ -214,7 +214,8 @@ def unit_cost_history(
     jobs = store.fulfilled_items(slug, currency, now - timedelta(days=HISTORY_DAYS), HISTORY_JOBS)
     if not jobs:
         return answer
-    history = _history(_Rows(store, [order for order, _ in jobs], prices), jobs, rates)
+    rows = _Rows(store, [order for order, _ in jobs], prices, rates.shop_currency)
+    history = _history(rows, jobs, rates)
     units = sum(item.quantity for item, _ in history)
     cost = Decimal(sum(item.cost_minor for item, _ in history))
     over: dict[CostReason, Decimal] = dict.fromkeys(REASONS, Decimal(0))
