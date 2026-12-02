@@ -5645,6 +5645,37 @@ describe('PrintPicker · the hot path without Bambuddy', () => {
     expect(within(question).getByText(new RegExp(`spool #${SHELF_NUMBER}`))).toBeInTheDocument()
   })
 
+  it('asks no Bambuddy tray question while the registry read is out (#9102)', async () => {
+    setHotPath(true)
+    let release = () => {}
+    const held = new Promise<void>((resolve) => (release = resolve))
+    server.use(
+      http.get('/api/v1/printers', async () => {
+        await held
+        return HttpResponse.json([HOT_PRINTER])
+      }),
+      http.get('/api/v1/print/outputs/:id/choices', () =>
+        HttpResponse.json({
+          ...choicesView,
+          printer_id: HOT_PRINTER.bambuddy_printer_id,
+          filaments: hotFilaments(),
+          model_choices: { printer_id: null, filament_plan: [] },
+          lan_printers: [HOT_PRINTER.id],
+        }),
+      ),
+    )
+    renderPicker()
+    await loaded()
+    // The choices are in, the registry is not: the path is not known, so no question.
+    await expect(
+      waitFor(() => expect(screen.getByTestId('tray-question-0-1')).toBeInTheDocument(), { timeout: 500 }),
+    ).rejects.toThrow()
+    release()
+    // Once the registry lands the row prints natively: its own question, on the shelf.
+    const question = await screen.findByTestId('tray-question-0-1')
+    expect(within(question).getByText(new RegExp(`spool #${SHELF_NUMBER}`))).toBeInTheDocument()
+  })
+
   it('offers a shelf row one tray claimed to no other tray, until the re-read lands', async () => {
     setHotPath(true)
     const answer = hotFilaments()

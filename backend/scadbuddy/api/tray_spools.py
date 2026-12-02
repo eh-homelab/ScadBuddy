@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, Path, Response, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
-from scadbuddy.api.filament import actor, nudge_after_write
+from scadbuddy.api.filament import actor, nudge_after_write, tray_on_span
 from scadbuddy.auth.component import CallerDep
 from scadbuddy.bambuddy.trays import EXTERNAL, occupied_trays, seen_trays, tray_label
 from scadbuddy.core.problems import ApiError
@@ -134,6 +134,7 @@ def _written[T](printer_id: str, write: Callable[[], T]) -> T:
 
 @router.put(
     TRAY_PATH,
+    dependencies=[Depends(tray_on_span)],
     response_model=m.Spool,
     summary="Say which spool is in a tray",
     description=(
@@ -175,6 +176,7 @@ async def put_tray_spool(
 
 @router.delete(
     TRAY_PATH,
+    dependencies=[Depends(tray_on_span)],
     status_code=status.HTTP_204_NO_CONTENT,
     response_class=Response,
     summary="Forget which spool is in a tray",
@@ -201,6 +203,7 @@ async def delete_tray_spool(
 
 @router.post(
     NEW_SPOOL_PATH,
+    dependencies=[Depends(tray_on_span)],
     response_model=m.Spool,
     status_code=status.HTTP_201_CREATED,
     summary="Make a spool from what a tray reports",
