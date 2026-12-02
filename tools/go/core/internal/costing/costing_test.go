@@ -657,3 +657,99 @@ func TestBadGramsAreAnError(t *testing.T) {
 		}
 	}
 }
+
+func TestATypeQueryIsItsTypesCost(t *testing.T) {
+	f := newFixture(t)
+	want(t, f.cost(Query{TypeIDs: []string{f.spoolType("16.99")}}), "16.9900", SourceType, 1)
+}
+
+func TestATypeQueryAveragesItsTypesPlainly(t *testing.T) {
+	f := newFixture(t)
+	a := f.cost(Query{TypeIDs: []string{f.spoolType("20"), f.spoolType("10"), f.spoolType(nil)}, Method: Average})
+	want(t, a, "15.0000", SourceType, 2)
+}
+
+func TestATypeQueryNewestIsTheHighestNumberedType(t *testing.T) {
+	f := newFixture(t)
+	older, newer := f.spoolType("20"), f.spoolType("10")
+	a := f.cost(Query{TypeIDs: []string{newer, older}, Method: Newest})
+	want(t, a, "10.0000", SourceType, 2)
+}
+
+func TestATypeCostOfZeroFallsToTheDefault(t *testing.T) {
+	f := newFixture(t)
+	f.setting(SettingDefaultCost, `"18"`)
+	want(t, f.cost(Query{TypeIDs: []string{f.spoolType("0"), f.spoolType(nil)}}), "18.0000", SourceDefault, 0)
+}
+
+func TestATypeQueryWithNoCostAndNoDefaultIsNil(t *testing.T) {
+	f := newFixture(t)
+	wantNil(t, f.cost(Query{TypeIDs: []string{f.spoolType(nil)}}))
+}
+
+func TestAnArchivedTypeIsLeftOut(t *testing.T) {
+	f := newFixture(t)
+	gone := f.spoolType("30")
+	if _, err := f.pool.Exec(context.Background(),
+		`UPDATE filament_spool_types SET archived_at = now() WHERE id = $1`, gone); err != nil {
+		t.Fatal(err)
+	}
+	want(t, f.cost(Query{TypeIDs: []string{gone, f.spoolType("10")}}), "10.0000", SourceType, 1)
+}
+
+func TestATypeQueryKeepsWithinTheTolerance(t *testing.T) {
+	f := newFixture(t)
+	id := f.spoolType("20")
+	k := "20.0049"
+	want(t, f.cost(Query{TypeIDs: []string{id}, Keep: &k}), "20.0049", SourceType, 1)
+	far := "19"
+	want(t, f.cost(Query{TypeIDs: []string{id}, Keep: &far}), "20.0000", SourceType, 1)
+}
+
+func TestATypeQueryRoundsOnceHalfEven(t *testing.T) {
+	f := newFixture(t)
+	a := f.cost(Query{TypeIDs: []string{f.spoolType("10.00005"), f.spoolType("10.0000")}, Method: Average})
+	want(t, a, "10.0000", SourceType, 2)
+}
+
+func TestATypeQueryRefusesSpoolsAndGrams(t *testing.T) {
+	f := newFixture(t)
+	typ := f.spoolType("20")
+	cases := map[string]Query{
+		"spools and types": {SpoolIDs: []string{f.spool(typ, "20", 800)}, TypeIDs: []string{typ}},
+		"grams":            {TypeIDs: []string{typ}, Grams: grams("1")},
+	}
+	for name, q := range cases {
+		if _, err := Costs(context.Background(), f.pool, usd, []Query{q}); !errors.Is(err, ErrTypeQuery) {
+			t.Errorf("%s: err = %v, want ErrTypeQuery", name, err)
+		}
+	}
+}
+
+func TestABadTypeIDFailsBeforeAnyRead(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Costs(context.Background(), f.pool, usd, []Query{{TypeIDs: []string{"nope"}}}); !errors.Is(err, ErrBadTypeID) {
+		t.Fatalf("err = %v, want ErrBadTypeID", err)
+	}
+}
+
+func TestAQueryNamingNeitherSpoolsNorTypesIsErrNoSpools(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Costs(context.Background(), f.pool, usd, []Query{{TypeIDs: []string{}}}); !errors.Is(err, ErrNoSpools) {
+		t.Fatalf("err = %v, want ErrNoSpools", err)
+	}
+}
+
+func TestSpoolAndTypeQueriesAnswerInOneCall(t *testing.T) {
+	f := newFixture(t)
+	typ := f.spoolType("12")
+	answers, err := Costs(context.Background(), f.pool, usd, []Query{
+		{SpoolIDs: []string{f.spool(typ, "20", 800)}},
+		{TypeIDs: []string{typ}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, answers[0], "20.0000", SourceSpool, 1)
+	want(t, answers[1], "12.0000", SourceType, 1)
+}
