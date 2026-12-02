@@ -284,13 +284,14 @@ describe('the write guard (#8068)', () => {
   const openPrintTag: WireRecord = { record_type: 'mime', media_type: 'application/vnd.openprinttag', data_hex: 'a100' }
 
   /** A spool write, as "Write tag" runs it, of spool `id`, asking `confirmOverwrite` when given. */
-  const writeSpool = (id: string, confirmOverwrite?: (holds: TagHolds) => Promise<boolean>) => {
+  const writeSpool = (id: string, confirmOverwrite?: (holds: TagHolds) => Promise<boolean>, signal?: AbortSignal) => {
     const steps: WriteStep[] = []
     const outcome = writeWithBackup({
       session,
       reason: 'spool_write',
       target: { kind: 'spool', id },
       confirmOverwrite,
+      signal,
       prepare: (now, backupId) => spoolTagRecords(id, { uid: now.uid, records: now.records, backup_id: backupId }).then((answer) => answer.records),
       confirm: (now, backupId, records, back) => spoolTagWritten(id, { uid: now.uid, backup_id: backupId, sent: records, read_back: back.records }),
       onStep: (step) => steps.push(step),
@@ -347,6 +348,20 @@ describe('the write guard (#8068)', () => {
     stub.tap(tapOf(UID, [openSpool]))
     const done = await outcome
     expect(done).toEqual({ status: 'failed', message: 'The tag changed after the question. Nothing was written. Write the tag again.', backupId: expect.any(String) })
+    expect(stub.writes).toEqual([])
+  })
+
+  it('writes nothing when the run stops as the confirming tap lands (#9585)', async () => {
+    const controller = new AbortController()
+    const { outcome, steps } = writeSpool(SPOOL, async () => true, controller.signal)
+    stub.tap(tapOf(UID, [openPrintTag]))
+    await waitFor(() => expect(steps).toContain('checking_tag'))
+    // The tap's reading comes first, then the stop, before the run goes on.
+    stub.tap(tapOf(UID, [openPrintTag]))
+    controller.abort('expired')
+    const done = await outcome
+    expect(done).toEqual({ status: 'failed', message: 'Stopped. Nothing was written.', backupId: expect.any(String) })
+    expect(steps).not.toContain('writing')
     expect(stub.writes).toEqual([])
   })
 

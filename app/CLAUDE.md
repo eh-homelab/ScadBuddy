@@ -182,7 +182,8 @@ That stays until a release key signs every build (the #8376 follow-up).
     `TaskForm.PhotoRefusal`).
 - `Platforms/Android/DeviceMethods.cs`: the four methods (`nfc.read`, `nfc.write`,
   `code.scan`, `camera.capture`), and the full-screen "Tap the tag" view. An `nfc.write` backs the
-  tag up, then, when the tag holds data (`DeviceProtocol.WriteGuard`, #8068), asks on the call
+  tag up (once per tag and records: a later tap of the same tag with the same records uses that
+  backup again, `WriteBackup`), then, when the tag holds data (`DeviceProtocol.WriteGuard`, #8068), asks on the call
   screen (`CallScreen.Ask`: "Keep the tag", "Write over it"). Only after "Write over it" does a
   later tap of the same tag, with the same records, write (`OverwriteConsent`); every other tag
   is refused. "Keep the tag", or the deadline with the question open, fails the call

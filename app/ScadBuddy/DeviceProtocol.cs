@@ -651,6 +651,23 @@ public sealed class OverwriteConsent
 	}
 }
 
+/// <summary>
+/// #9585: the backup an nfc.write took, a <c>tag_dump</c> upload. A tap of the same UID whose records
+/// did not change uses that backup again, so the taps while the screen asks, and the tap that writes
+/// after "Write over it", upload no more dumps. A tap of another UID, or a tag whose records changed,
+/// needs a backup of its own. Only the call's loop uses it.
+/// </summary>
+public sealed class WriteBackup
+{
+	string? uid, records, key;
+
+	/// <summary>The key of the backup of <paramref name="uid"/> that holds <paramref name="records"/> (as JSON), or null when the tap needs a new backup.</summary>
+	public string? KeyFor(string uid, string records) => uid == this.uid && records == this.records ? key : null;
+
+	/// <summary>Keeps <paramref name="key"/> as the backup of <paramref name="uid"/> that holds <paramref name="records"/>.</summary>
+	public void Took(string uid, string records, string key) => (this.uid, this.records, this.key) = (uid, records, key);
+}
+
 /// <summary>A pairing: the origin it belongs to, the device's id, its token and its hard cap.</summary>
 public sealed record Pairing(string Origin, string DeviceId, string Token, DateTimeOffset HardCapAt);
 

@@ -318,6 +318,44 @@ public class DeviceProtocolTests
 		Assert.False(consent.Refuses("04B2"));
 	}
 
+	[Fact]
+	public void AWriteBacksUpTheTagAskedAboutOnceWhateverTheTaps()
+	{
+		var consent = new OverwriteConsent();
+		var backup = new WriteBackup();
+		var uploads = 0;
+		// One tap as DeviceMethods.NfcWrite runs it: a backup only when none holds these records, then the consent's step.
+		DeviceProtocol.OverwriteStep Tap(string uid, string records, DeviceProtocol.WriteHolds holds)
+		{
+			if (backup.KeyFor(uid, records) is null) backup.Took(uid, records, $"dump-{++uploads}");
+			return consent.Tap(uid, records, holds);
+		}
+		Assert.Equal(DeviceProtocol.OverwriteStep.Ask, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		// Taps while the question is open, then the tap after "Write over it", reuse the first backup.
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal(DeviceProtocol.OverwriteStep.WaitForAnswer, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		consent.Answer(true);
+		Assert.Equal(DeviceProtocol.OverwriteStep.Write, Tap("04A1", Held, DeviceProtocol.WriteHolds.OtherData));
+		Assert.Equal(1, uploads);
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+	}
+
+	[Fact]
+	public void AWriteBacksUpATagAgainOnlyWhenItsRecordsOrItsUidChanged()
+	{
+		var backup = new WriteBackup();
+		Assert.Null(backup.KeyFor("04A1", Held));
+		backup.Took("04A1", Held, "dump-1");
+		Assert.Equal("dump-1", backup.KeyFor("04A1", Held));
+		// Other records on the same tag: the backup no longer holds what the tag holds.
+		Assert.Null(backup.KeyFor("04A1", Changed));
+		// Another tag needs a backup of its own.
+		Assert.Null(backup.KeyFor("04B2", Held));
+		backup.Took("04A1", Changed, "dump-2");
+		Assert.Equal("dump-2", backup.KeyFor("04A1", Changed));
+		Assert.Null(backup.KeyFor("04A1", Held));
+	}
+
 	[Theory]
 	[InlineData(false, false, false, DeviceProtocol.WriteTap.Lost, DeviceProtocol.WriteTap.Lost)]
 	[InlineData(false, true, false, DeviceProtocol.WriteTap.Classic, DeviceProtocol.WriteTap.Guarded)]

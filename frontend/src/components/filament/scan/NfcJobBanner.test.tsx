@@ -676,6 +676,38 @@ describe('NfcJobBanner (#7273)', () => {
     expect(stub.writes).toHaveLength(0)
   }, 10_000)
 
+  it('ends the job as unwritten, never armed, when it expires as the confirming tap lands (#9585)', async () => {
+    const job = seedNfcJob({ kind: 'write', records: RECORDS })
+    const { user, onAnnounce } = render()
+    await user.click(await armButton())
+    await screen.findByText('Hold a tag to the phone')
+    stub.tap({ serialNumber: UID, records: [OLD] })
+    const question = await screen.findByRole('region', { name: 'Write over the tag?' })
+    await user.click(within(question).getByRole('button', { name: 'Write over it' }))
+    await screen.findByText('Keep the tag on the phone: ScadBuddy checks that it is the same tag.')
+    // The confirming tap lands as the page stops the run at 0:00: its reading comes just before the stop.
+    const abort = AbortController.prototype.abort
+    let landed = false
+    const stopAt = vi.spyOn(AbortController.prototype, 'abort').mockImplementation(function (this: AbortController, reason?: unknown) {
+      if (reason === 'expired' && !landed) {
+        landed = true
+        stub.tap({ serialNumber: UID, records: [OLD] })
+      }
+      abort.call(this, reason)
+    })
+    try {
+      job.expires_at = new Date(Date.now() - 1000).toISOString()
+      await waitFor(() => expect(onAnnounce).toHaveBeenLastCalledWith('Expired before the write. Nothing was written.'), { timeout: 3500 })
+    } finally {
+      stopAt.mockRestore()
+    }
+    expect(landed).toBe(true)
+    await waitFor(() => expect(log.bodyOf(`POST ${JOBS}/${job.id}/result`)).toEqual({ error: 'the job expired before the write; nothing was written' }))
+    expect(stub.writes).toHaveLength(0)
+    const after = (await (await fetch(new URL(`${JOBS}/${job.id}`, window.location.origin))).json()) as { state: string }
+    expect(after.state).not.toBe('armed')
+  }, 10_000)
+
   it('says nothing was written when the server ends the job no_read_back while the question is open (#8068)', async () => {
     const job = seedNfcJob({ kind: 'write', records: RECORDS })
     const { user, onAnnounce } = render()
