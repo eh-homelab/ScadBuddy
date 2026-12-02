@@ -1,0 +1,157 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  DEFAULT_RANGE,
+  QUICK_RANGES,
+  rangeLabel,
+  readRecent,
+  rememberRange,
+  resolveRange,
+  resolveTime,
+  shiftRange,
+  zoomOut,
+} from './timeRange'
+
+// Local constructors keep every expectation independent of the machine's zone.
+const now = new Date(2026, 11, 1, 12, 0, 0)
+const at = (h: number, m = 0, d = 1) => new Date(2026, 11, d, h, m, 0)
+
+describe('resolveTime', () => {
+  it('resolves now and offsets', () => {
+    expect(resolveTime('now', now, 'from')).toEqual(now)
+    expect(resolveTime('now-6h', now, 'from')).toEqual(at(6))
+    expect(resolveTime('now+30m', now, 'to')).toEqual(at(12, 30))
+    expect(resolveTime('now-90s', now, 'from')).toEqual(new Date(2026, 11, 1, 11, 58, 30))
+    expect(resolveTime('now-2d', now, 'from')).toEqual(new Date(2026, 10, 29, 12))
+    expect(resolveTime('now-1M', now, 'from')).toEqual(new Date(2026, 10, 1, 12))
+    expect(resolveTime('now-1y', now, 'from')).toEqual(new Date(2025, 11, 1, 12))
+  })
+
+  it('rounds to the start for from and the end for to', () => {
+    expect(resolveTime('now/d', now, 'from')).toEqual(at(0))
+    expect(resolveTime('now/d', now, 'to')).toEqual(new Date(2026, 11, 1, 23, 59, 59, 999))
+    expect(resolveTime('now-1d/d', now, 'from')).toEqual(new Date(2026, 10, 30))
+    expect(resolveTime('now/M', now, 'from')).toEqual(new Date(2026, 11, 1))
+    expect(resolveTime('now/y', now, 'to')).toEqual(new Date(2026, 11, 31, 23, 59, 59, 999))
+  })
+
+  it('starts weeks on Monday', () => {
+    // 2026-12-01 is a Tuesday.
+    expect(resolveTime('now/w', now, 'from')).toEqual(new Date(2026, 10, 30))
+    expect(resolveTime('now/w', now, 'to')).toEqual(new Date(2026, 11, 6, 23, 59, 59, 999))
+    const sunday = new Date(2026, 11, 6, 10)
+    expect(resolveTime('now/w', sunday, 'from')).toEqual(new Date(2026, 10, 30))
+  })
+
+  it('reads absolute times', () => {
+    expect(resolveTime('2026-12-01 09:00', now, 'from')).toEqual(at(9))
+    expect(resolveTime('2026-12-01T09:00', now, 'from')).toEqual(at(9))
+    expect(resolveTime('2026-12-01T09:00:00Z', now, 'from')).toEqual(new Date('2026-12-01T09:00:00Z'))
+    expect(resolveTime('2026-12-01', now, 'from')).toEqual(at(0))
+  })
+
+  it('returns null for garbage', () => {
+    expect(resolveTime('garbage', now, 'from')).toBeNull()
+    expect(resolveTime('', now, 'from')).toBeNull()
+    expect(resolveTime('now-6x', now, 'from')).toBeNull()
+    expect(resolveTime('now/h', now, 'from')).toBeNull()
+    expect(resolveTime('2026-13-45', now, 'from')).toBeNull()
+  })
+})
+
+describe('resolveRange', () => {
+  it('returns ISO strings', () => {
+    expect(resolveRange({ from: 'now-1h', to: 'now' }, now)).toEqual({
+      since: at(11).toISOString(),
+      until: at(12).toISOString(),
+    })
+  })
+
+  it('is null when a side fails or the range is empty', () => {
+    expect(resolveRange({ from: 'now', to: 'now-1h' }, now)).toBeNull()
+    expect(resolveRange({ from: 'now', to: 'now' }, now)).toBeNull()
+    expect(resolveRange({ from: 'x', to: 'now' }, now)).toBeNull()
+    expect(resolveRange({ from: 'now-1h', to: 'x' }, now)).toBeNull()
+  })
+
+  it('has a default of the last 7 days', () => {
+    expect(DEFAULT_RANGE).toEqual({ from: 'now-7d', to: 'now' })
+  })
+})
+
+describe('shiftRange and zoomOut', () => {
+  it('shifts back and forward by the width', () => {
+    const back = shiftRange({ from: 'now-1h', to: 'now' }, -1, now)
+    expect(back).toEqual({ from: at(10).toISOString(), to: at(11).toISOString() })
+    const fwd = shiftRange({ from: 'now-2h', to: 'now-1h' }, 1, now)
+    expect(fwd).toEqual({ from: at(11).toISOString(), to: at(12).toISOString() })
+  })
+
+  it('leaves an unresolved range alone', () => {
+    const bad = { from: 'x', to: 'now' }
+    expect(shiftRange(bad, -1, now)).toEqual(bad)
+    expect(zoomOut(bad, now)).toEqual(bad)
+  })
+
+  it('doubles the width about the centre and caps to at now', () => {
+    expect(zoomOut({ from: 'now-1h', to: 'now' }, now)).toEqual({
+      from: at(10, 30).toISOString(),
+      to: 'now',
+    })
+  })
+
+  it('keeps an absolute end that is in the past', () => {
+    const r = { from: at(8).toISOString(), to: at(10).toISOString() }
+    expect(zoomOut(r, now)).toEqual({ from: at(7).toISOString(), to: at(11).toISOString() })
+  })
+})
+
+describe('rangeLabel', () => {
+  it('names a quick range', () => {
+    expect(rangeLabel({ from: 'now-24h', to: 'now' })).toBe('Last 24 hours')
+    expect(rangeLabel({ from: 'now/d', to: 'now/d' })).toBe('Today')
+  })
+
+  it('joins two sides otherwise', () => {
+    expect(rangeLabel({ from: 'now-2h', to: 'now-1h' })).toBe('now-2h to now-1h')
+  })
+
+  it('formats an absolute side locally', () => {
+    expect(rangeLabel({ from: at(9).toISOString(), to: 'now' })).toBe('Dec 1, 09:00 to now')
+  })
+
+  it('lists the quick ranges', () => {
+    expect(QUICK_RANGES.map((q) => q.label)).toEqual([
+      'Last 5 minutes',
+      'Last 15 minutes',
+      'Last 30 minutes',
+      'Last 1 hour',
+      'Last 3 hours',
+      'Last 6 hours',
+      'Last 12 hours',
+      'Last 24 hours',
+      'Last 2 days',
+      'Last 7 days',
+      'Last 30 days',
+      'Last 90 days',
+      'Today',
+      'Yesterday',
+      'This week',
+    ])
+  })
+})
+
+describe('recent ranges', () => {
+  beforeEach(() => localStorage.clear())
+
+  it('keeps newest first, unique, at most 5', () => {
+    expect(readRecent()).toEqual([])
+    for (let i = 1; i <= 6; i++) rememberRange({ from: `now-${i}h`, to: 'now' })
+    rememberRange({ from: 'now-4h', to: 'now' })
+    expect(readRecent().map((r) => r.from)).toEqual(['now-4h', 'now-6h', 'now-5h', 'now-3h', 'now-2h'])
+  })
+
+  it('survives bad storage', () => {
+    localStorage.setItem('scadbuddy.activity.recentRanges', '{nope')
+    expect(readRecent()).toEqual([])
+  })
+})
