@@ -2604,6 +2604,11 @@ class TagReadResult(BaseModel):
     #: decoded fields: `tools/go/core/internal/bambutag` `Tag`, with `decoder_version`,
     #: `complete` and `missing_blocks`; a field whose block was not read is absent.
     bambu: dict[str, Any] | None = None
+    #: Set by core's area `filament-tag-reads` (#8067), never by Python. An NDEF read's
+    #: OpenPrintTag record (`application/vnd.openprinttag`), decoded:
+    #: `tools/go/core/internal/openprinttag` `Tag`, with `format`, `decoder_version`,
+    #: `regions`, `main`, `aux`, `uuids`, `unknown_keys` and `invalid_fields`.
+    openprinttag: dict[str, Any] | None = None
     #: The read's row in the scan history (`filament_tag_reads`).
     tag_read_id: UUID | None = None
     #: A MIFARE read's raw dump: the content index key of its `tag_dump` blob.
