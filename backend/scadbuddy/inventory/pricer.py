@@ -1,7 +1,9 @@
 """A request's door to Go's costing (#9301): `Pricer` asks ``inventory.Cost`` through
 `InventoryCore` from the thread a read runs on, for use queries (`Pricer.__call__`, the
-order costs and the spool values) and for offers' newest price points (`Pricer.newest`, the
-spool page and the Bambuddy sync). A request waits on Go out of reach once, and every
+order costs and the spool values), for offers' newest price points (`Pricer.newest`, the
+spool page and the Bambuddy sync), for invoice lines' unit costs (`Pricer.line_costs`, the
+spool page), for order items' parts from their moves (`Pricer.moved`, job cost) and for
+what parts would cost now (`Pricer.parts_unit_costs`, the unit cost history). A request waits on Go out of reach once, and every
 `Pricer` of the process stops asking for ``GO_DOWN_MEMO`` after it."""
 
 from __future__ import annotations
@@ -22,7 +24,11 @@ from scadbuddy.inventory.core_client import (
     CostQuery,
     CostRefusedError,
     GoUnreachableError,
+    LineCost,
+    Moved,
     NewestPrice,
+    PartsAnswer,
+    PartsQuery,
     unavailable,
 )
 
@@ -70,10 +76,12 @@ def forget_go_down() -> None:
 
 #: Offers' newest price points, in their order: called from the thread a read runs on.
 NewestPrices = Callable[[Sequence[UUID]], Sequence[NewestPrice | None]]
+#: Invoice lines' unit costs, in their order: called from the thread a read runs on.
+LineCosts = Callable[[Sequence[UUID]], Sequence[LineCost | None]]
 
 
 class SpoolCosts(Protocol):
-    """What a `Pricer` asks of Go (`InventoryCore.costs` and `InventoryCore.newest_prices`)."""
+    """What a `Pricer` asks of Go (`InventoryCore`'s calls of ``inventory.Cost``)."""
 
     async def costs(
         self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
@@ -82,6 +90,18 @@ class SpoolCosts(Protocol):
     async def newest_prices(
         self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
     ) -> list[NewestPrice | None]: ...
+
+    async def line_costs(
+        self, line_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[LineCost | None]: ...
+
+    async def moved(
+        self, order_item_ids: Sequence[str], *, schedule_to_close: timedelta | None = None
+    ) -> list[Moved]: ...
+
+    async def parts_unit_costs(
+        self, queries: Sequence[PartsQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[PartsAnswer]: ...
 
 
 class Pricer:
@@ -138,6 +158,40 @@ class Pricer:
                 raise
             self._newest.update(zip(missing, answers, strict=True))
         return [self._newest[i] for i in offer_ids]
+
+    def line_costs(self, line_ids: Sequence[UUID]) -> list[LineCost | None]:
+        """Each invoice line's unit cost (`InventoryCore.line_costs`), in the order of
+        ``line_ids``, at ``COST_READ_SCHEDULE_TO_CLOSE``. No ids ask nothing."""
+        if not line_ids:
+            return []
+        asked = list(line_ids)
+        return self._ask(
+            lambda: self._core.line_costs(asked, schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE)
+        )
+
+    def moved(self, order_item_ids: Sequence[str]) -> list[Moved]:
+        """Each order item's parts from its stock moves (`InventoryCore.moved`), in the order
+        of ``order_item_ids``, at ``COST_READ_SCHEDULE_TO_CLOSE``. No ids ask nothing."""
+        if not order_item_ids:
+            return []
+        asked = list(order_item_ids)
+        return self._ask(
+            lambda: self._core.moved(asked, schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE)
+        )
+
+    def parts_unit_costs(self, queries: Sequence[PartsQuery]) -> list[PartsAnswer]:
+        """What one unit of each query's parts would cost now
+        (`InventoryCore.parts_unit_costs`), in their order, at
+        ``COST_READ_SCHEDULE_TO_CLOSE``. No queries ask nothing. Go refusing a take
+        (`CostBadQuantityError`) does not stop the request's later calls."""
+        if not queries:
+            return []
+        asked = list(queries)
+        return self._ask(
+            lambda: self._core.parts_unit_costs(
+                asked, schedule_to_close=COST_READ_SCHEDULE_TO_CLOSE
+            )
+        )
 
     def _ask[T](self, call: Callable[[], Coroutine[Any, Any, T]]) -> T:
         if self._down or _go_down.down():

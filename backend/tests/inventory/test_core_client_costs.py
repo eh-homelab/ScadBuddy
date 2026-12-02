@@ -20,10 +20,16 @@ from temporalio.exceptions import TimeoutError as ActivityTimeout
 from scadbuddy.core.problems import ApiError
 from scadbuddy.inventory.core_client import (
     CostAnswer,
+    CostBadQuantityError,
     CostQuery,
     CostRefusedError,
     GoUnreachableError,
+    LineCost,
+    Moved,
     NewestPrice,
+    PartsAnswer,
+    PartsQuery,
+    PartUse,
 )
 from tests.support.inventory_core import FakeHandle, FakeTemporal, core
 
@@ -260,3 +266,94 @@ async def test_newest_prices_out_of_reach_is_503_and_a_refusal_is_cost_refused()
     refused = ApplicationError("no queries", type="invalid_input", non_retryable=True)
     with pytest.raises(CostRefusedError):
         await core(FakeTemporal(answers=[ActivityFailureError(cause=refused)])).newest_prices([A])
+
+
+async def test_line_costs_send_lines_with_a_fresh_id_and_read_them_in_order() -> None:
+    line = {"line_id": str(A), "unit_cost": "8.3333", "unit_cost_minor": "833.333333", "currency": "USD"}
+    temporal = FakeTemporal(answers=[{"answers": None, "line_costs": [None, line]}])
+
+    got = await core(temporal).line_costs([B, A], schedule_to_close=timedelta(seconds=5))
+
+    [start] = temporal.starts
+    assert start.options["id"].startswith("inventory.Cost:")
+    assert start.arg == {"queries": [], "lines": [str(B), str(A)]}
+    assert start.options["schedule_to_close_timeout"] == timedelta(seconds=5)
+    assert got == [
+        None,
+        LineCost(
+            line_id=A,
+            unit_cost=Decimal("8.3333"),
+            unit_cost_minor=Decimal("833.333333"),
+            currency="USD",
+        ),
+    ]
+
+
+async def test_moved_sends_order_items_and_reads_them_in_order() -> None:
+    moved = {
+        "order_item_id": "oi-b",
+        "cost_minor": "4.5",
+        "whole": "5",
+        "unknown": False,
+        "open": True,
+        "currency": "USD",
+    }
+    temporal = FakeTemporal(answers=[{"answers": None, "moved": [moved]}])
+
+    [got] = await core(temporal).moved(["oi-b"])
+
+    assert temporal.starts[0].arg == {"queries": [], "order_items": ["oi-b"]}
+    assert got == Moved(
+        order_item_id="oi-b",
+        cost_minor=Decimal("4.5"),
+        whole=5,
+        unknown=False,
+        open=True,
+        currency="USD",
+    )
+
+
+async def test_parts_unit_costs_send_each_query_and_read_its_answer() -> None:
+    temporal = FakeTemporal(
+        answers=[{"answers": None, "parts": [{"unit_cost_minor": "3", "unknown": True}]}]
+    )
+    query = PartsQuery(parts=[PartUse(item_id=A, per_unit=2)], quantity=3, currency="USD")
+
+    [got] = await core(temporal).parts_unit_costs([query])
+
+    assert temporal.starts[0].arg == {
+        "queries": [],
+        "parts": [{"parts": [{"item_id": str(A), "per_unit": 2}], "quantity": 3, "currency": "USD"}],
+    }
+    assert got == PartsAnswer(unit_cost_minor=Decimal(3), unknown=True)
+
+
+async def test_no_lines_order_items_or_parts_ask_nothing() -> None:
+    temporal = FakeTemporal()
+    inventory = core(temporal)
+
+    assert await inventory.line_costs([]) == []
+    assert await inventory.moved([]) == []
+    assert await inventory.parts_unit_costs([]) == []
+    assert temporal.starts == []
+
+
+async def test_a_parts_bad_quantity_is_its_own_error_and_a_refusal() -> None:
+    bad = ApplicationError("bad_quantity: too much", type="bad_quantity", non_retryable=True)
+    temporal = FakeTemporal(answers=[ActivityFailureError(cause=bad)])
+    query = PartsQuery(parts=[PartUse(item_id=A, per_unit=1)], quantity=1, currency="USD")
+
+    with pytest.raises(CostBadQuantityError) as failed:
+        await core(temporal).parts_unit_costs([query])
+
+    assert isinstance(failed.value, CostRefusedError)
+
+
+async def test_an_answer_of_another_length_or_out_of_reach_fails_as_costs_does() -> None:
+    temporal = FakeTemporal(answers=[{"answers": None, "moved": []}])
+    with pytest.raises(ApiError) as failed:
+        await core(temporal).moved(["oi-a"])
+    assert failed.value.extensions["code"] == "inventory_activity_failed"
+
+    with pytest.raises(GoUnreachableError):
+        await core(FakeTemporal(refuse=True)).line_costs([A])

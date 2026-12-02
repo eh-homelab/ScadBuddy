@@ -25,7 +25,11 @@ and do not use `InventoryCore.write`.
 with an id of its own per call, so it never attaches to another call's run, and waits for
 its answers. The price-book import reads each group's cost per kg through it.
 `InventoryCore.newest_prices` asks the same activity for offers' newest price points
-(Go's ``costing.NewestPrices``): the spool page and the Bambuddy sync read them through it."""
+(Go's ``costing.NewestPrices``): the spool page and the Bambuddy sync read them through it.
+`InventoryCore.line_costs` (an invoice line's unit cost, the spool page), `moved` (an order
+item's parts from its stock moves, job cost) and `parts_unit_costs` (what an order item's
+parts would cost now, the unit cost history) ask it for Go's stock rule
+(``costing/stock.go``)."""
 
 from __future__ import annotations
 
@@ -128,6 +132,11 @@ class CostRefusedError(ApiError):
     """Go refused the queries as the caller's fault (``invalid_input``, not retried)."""
 
 
+class CostBadQuantityError(CostRefusedError):
+    """Go refused a parts query: a take of a part is past what a stock move's amount holds,
+    or names no quantity (``bad_quantity``, not retried)."""
+
+
 class CostAnswer(BaseModel):
     """Go's ``costing.Answer``: ``cost_per_kg`` is ``None`` when no spool, type or default
     gives a cost. ``cost`` answers a use query (``CostQuery.grams``), in ``currency``;
@@ -154,6 +163,56 @@ class NewestPrice(BaseModel):
     source: str
     price_per_unit: Decimal
     price_per_kg: Decimal | None
+
+
+class LineCost(BaseModel):
+    """Go's ``costing.LineCost``: what one unit of an invoice line cost, its allocated cost
+    over the units it received, in ``currency`` (the invoice's): ``unit_cost`` in major units
+    to 4 places, half to even, and ``unit_cost_minor`` in minor units to 6 places."""
+
+    line_id: UUID
+    unit_cost: Decimal
+    unit_cost_minor: Decimal
+    currency: str
+
+
+class Moved(BaseModel):
+    """Go's ``costing.MovedParts``: an order item's parts from its ``use`` and ``return``
+    moves, in ``currency`` (the shop's). ``cost_minor`` is exact, ``whole`` the same rounded
+    to whole minor units; ``unknown`` is a use of unknown cost not given back, and ``open``
+    any use not given back."""
+
+    order_item_id: str
+    cost_minor: Decimal
+    whole: int
+    unknown: bool
+    open: bool
+    currency: str
+
+
+class PartUse(BaseModel):
+    """``per_unit`` of the inventory item ``item_id`` in each unit an order item makes."""
+
+    item_id: UUID
+    per_unit: int
+
+
+class PartsQuery(BaseModel):
+    """An order item's parts (Go's ``costing.PartsQuery``), the units it makes and the
+    currency it is sold in."""
+
+    parts: list[PartUse]
+    quantity: int
+    currency: str
+
+
+class PartsAnswer(BaseModel):
+    """Go's ``costing.PartsAnswer``: one unit's parts at what a take of them would charge now,
+    in minor units, and whether some of it is of unknown cost (the known share is kept).
+    In a currency other than the shop's it is 0, and unknown when there are parts."""
+
+    unit_cost_minor: Decimal
+    unknown: bool
 
 
 @dataclass(frozen=True)
@@ -367,6 +426,52 @@ class InventoryCore:
         _same_length(prices, offer_ids, "offers")
         return prices
 
+    async def line_costs(
+        self, line_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[LineCost | None]:
+        """Each invoice line's unit cost, in the order of ``line_ids``: ``None`` for no such
+        line. No ids ask nothing. Go or Temporal out of reach and Go's refusal are as
+        `costs`'s."""
+        if not line_ids:
+            return []
+        arg = {"queries": [], "lines": [str(i) for i in line_ids]}
+        answer = await self._cost(arg, f"unit cost of {len(line_ids)} lines", schedule_to_close)
+        costs = [
+            None if c is None else LineCost.model_validate(c)
+            for c in answer.get("line_costs") or []
+        ]
+        _same_length(costs, line_ids, "lines")
+        return costs
+
+    async def moved(
+        self, order_item_ids: Sequence[str], *, schedule_to_close: timedelta | None = None
+    ) -> list[Moved]:
+        """Each order item's parts from its stock moves, in the order of
+        ``order_item_ids``. No ids ask nothing. Go or Temporal out of reach and Go's refusal
+        are as `costs`'s."""
+        if not order_item_ids:
+            return []
+        arg = {"queries": [], "order_items": list(order_item_ids)}
+        summary = f"parts of {len(order_item_ids)} order items"
+        answer = await self._cost(arg, summary, schedule_to_close)
+        moved = [Moved.model_validate(m) for m in answer.get("moved") or []]
+        _same_length(moved, order_item_ids, "order items")
+        return moved
+
+    async def parts_unit_costs(
+        self, queries: Sequence[PartsQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[PartsAnswer]:
+        """What one unit of each query's parts would cost now, in their order. No queries
+        ask nothing. A take Go refuses is `CostBadQuantityError`; Go or Temporal out of reach
+        and Go's other refusals are as `costs`'s."""
+        if not queries:
+            return []
+        arg = {"queries": [], "parts": [q.model_dump(mode="json") for q in queries]}
+        answer = await self._cost(arg, f"parts of {len(queries)} items", schedule_to_close)
+        parts = [PartsAnswer.model_validate(p) for p in answer.get("parts") or []]
+        _same_length(parts, queries, "parts queries")
+        return parts
+
     async def _cost(self, arg: Any, summary: str, schedule_to_close: timedelta | None) -> Any:
         """``inventory.Cost``'s answer to ``arg``, from a run with an id of its own."""
         deadline = schedule_to_close or COST_SCHEDULE_TO_CLOSE
@@ -399,8 +504,9 @@ class InventoryCore:
                     "ScadBuddy's costing service did not answer. Try again."
                 ) from None
             cause = failed.__cause__
-            refused = isinstance(cause, ApplicationError) and cause.type == "invalid_input"
-            raise (CostRefusedError if refused else ApiError)(
+            kind = cause.type if isinstance(cause, ApplicationError) else None
+            error = {"invalid_input": CostRefusedError, "bad_quantity": CostBadQuantityError}
+            raise error.get(kind or "", ApiError)(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 f"the inventory activity failed: {cause or failed}",
                 type_=PROBLEMS + "inventory_activity_failed",

@@ -15,9 +15,15 @@ from scadbuddy.core.problems import ApiError
 from scadbuddy.inventory.core_client import (
     COST_READ_SCHEDULE_TO_CLOSE,
     CostAnswer,
+    CostBadQuantityError,
     CostQuery,
     CostRefusedError,
+    LineCost,
+    Moved,
     NewestPrice,
+    PartsAnswer,
+    PartsQuery,
+    PartUse,
     unavailable,
 )
 from scadbuddy.inventory.pricer import forget_go_down, spool_pricer
@@ -77,6 +83,41 @@ class Offers:
                 "ScadBuddy's costing service did not answer. Try again.", unreachable=True
             )
         return [_point(i) if i in self.priced else None for i in offer_ids]
+
+    async def line_costs(
+        self, line_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[LineCost | None]:
+        self.deadlines.append(schedule_to_close)
+        if self.down:
+            raise unavailable("down", unreachable=True)
+        return [
+            LineCost(line_id=i, unit_cost=Decimal(1), unit_cost_minor=Decimal(100), currency="USD")
+            for i in line_ids
+        ]
+
+    async def moved(
+        self, order_item_ids: Sequence[str], *, schedule_to_close: timedelta | None = None
+    ) -> list[Moved]:
+        self.deadlines.append(schedule_to_close)
+        return [
+            Moved(
+                order_item_id=i,
+                cost_minor=Decimal(0),
+                whole=0,
+                unknown=False,
+                open=False,
+                currency="USD",
+            )
+            for i in order_item_ids
+        ]
+
+    async def parts_unit_costs(
+        self, queries: Sequence[PartsQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[PartsAnswer]:
+        self.deadlines.append(schedule_to_close)
+        if self.refuses:
+            raise CostBadQuantityError(500, "the inventory activity failed: bad_quantity")
+        return [PartsAnswer(unit_cost_minor=Decimal(3), unknown=False) for _ in queries]
 
 
 async def test_newest_answers_in_order_at_the_reads_deadline() -> None:
@@ -157,3 +198,51 @@ async def test_go_unreachable_is_remembered_by_other_pricers() -> None:
 
     assert raised.value.status == 503
     assert go.calls == []
+
+
+async def test_stock_calls_answer_in_order_and_ask_nothing_for_none() -> None:
+    line = uuid4()
+    go = Offers([])
+    prices = spool_pricer(go)
+    query = PartsQuery(parts=[PartUse(item_id=uuid4(), per_unit=1)], quantity=1, currency="USD")
+
+    [cost] = await asyncio.to_thread(prices.line_costs, [line])
+    [moved] = await asyncio.to_thread(prices.moved, ["oi-1"])
+    [parts] = await asyncio.to_thread(prices.parts_unit_costs, [query])
+    nothing = [
+        await asyncio.to_thread(prices.line_costs, []),
+        await asyncio.to_thread(prices.moved, []),
+        await asyncio.to_thread(prices.parts_unit_costs, []),
+    ]
+
+    assert cost is not None and cost.line_id == line
+    assert moved.order_item_id == "oi-1"
+    assert parts.unit_cost_minor == 3
+    assert nothing == [[], [], []]
+    assert go.deadlines == [COST_READ_SCHEDULE_TO_CLOSE] * 3
+
+
+async def test_a_parts_bad_quantity_does_not_stop_the_requests_other_calls() -> None:
+    go = Offers([], refuses=True)
+    prices = spool_pricer(go)
+    query = PartsQuery(parts=[PartUse(item_id=uuid4(), per_unit=1)], quantity=1, currency="USD")
+
+    with pytest.raises(CostBadQuantityError):
+        await asyncio.to_thread(prices.parts_unit_costs, [query])
+
+    assert len(await asyncio.to_thread(prices.moved, ["oi-1"])) == 1
+
+
+async def test_go_out_of_reach_for_a_line_stops_the_requests_other_calls() -> None:
+    forget_go_down()
+    go = Offers([], down=True)
+    prices = spool_pricer(go)
+
+    with pytest.raises(ApiError):
+        await asyncio.to_thread(prices.line_costs, [uuid4()])
+    with pytest.raises(ApiError) as again:
+        await asyncio.to_thread(prices.moved, ["oi-1"])
+
+    assert again.value.status == 503
+    assert len(go.deadlines) == 1
+    forget_go_down()
