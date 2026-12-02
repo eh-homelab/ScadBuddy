@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionEvent } from '../../../api/fleetSession'
-import { groupTouches, isTextFile, lineDiff, threadOf } from './sessionView'
+import { githubRepo, groupTouches, isTextFile, lineDiff, threadOf } from './sessionView'
+
+describe('githubRepo', () => {
+  it('reads owner/repo from each form of a GitHub remote', () => {
+    expect(githubRepo('https://github.com/eh-homelab/ScadBuddy')).toBe('eh-homelab/ScadBuddy')
+    expect(githubRepo('https://github.com/eh-homelab/ScadBuddy.git')).toBe('eh-homelab/ScadBuddy')
+    expect(githubRepo('git@github.com:eh-homelab/clusters.git')).toBe('eh-homelab/clusters')
+    expect(githubRepo('ssh://git@github.com/eh-homelab/ScadBuddy.git')).toBe('eh-homelab/ScadBuddy')
+  })
+
+  it('has no repo for another host or no remote', () => {
+    expect(githubRepo('https://gitlab.com/a/b.git')).toBeNull()
+    expect(githubRepo('https://github.com.evil.example/a/b')).toBeNull()
+    expect(githubRepo(null)).toBeNull()
+  })
+})
 
 const ev = (over: Partial<SessionEvent>): SessionEvent => ({ cursor: '0:1', kind: 'person', at: null, ...over })
 

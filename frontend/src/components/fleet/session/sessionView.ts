@@ -2,6 +2,16 @@ import type { SessionEvent, SessionFile, SessionTouch } from '../../../api/fleet
 
 /** #9414 — the fleet session page's rules, apart from the page so they test alone. */
 
+/**
+ * The GitHub `owner/repo` a git remote names (https, ssh or `git@github.com:` form), or null for
+ * a remote on another host or none.
+ */
+export function githubRepo(remote: string | null): string | null {
+  if (!remote) return null
+  const m = /^(?:https?:\/\/(?:[^@/]+@)?github\.com\/|ssh:\/\/git@github\.com(?::\d+)?\/|git@github\.com:)([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(remote)
+  return m ? `${m[1]}/${m[2]}` : null
+}
+
 /** One row of the messages: an event, and for a tool call the result that answered it. */
 export interface ThreadItem {
   event: SessionEvent
