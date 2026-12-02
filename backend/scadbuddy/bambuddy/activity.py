@@ -22,12 +22,20 @@ _STATUS: dict[str, ActivityStatus] = {
 PREPARE = "Prepare and slice"
 QUEUE = "Queue in Bambuddy"
 SEND = "Send to the printer"
+#: The second phase while the run has no result, which alone records its path.
+QUEUE_OR_SEND = "Queue or start the print"
+
+
+def _last_phase(run: PrintRun) -> str:
+    if run.result is None:
+        return QUEUE_OR_SEND
+    return SEND if run.result.path == "native" else QUEUE
 
 
 def _stages(run: PrintRun) -> list[dict[str, Any]]:
     """A failed run that had tried to queue (``may_have_queued``) failed at its second
     phase; any other failed run failed before it."""
-    last = SEND if run.result is not None and run.result.path == "native" else QUEUE
+    last = _last_phase(run)
     if run.status == "succeeded":
         # A LAN run queued on a busy printer, or waiting for a spool, started nothing yet.
         result = run.result

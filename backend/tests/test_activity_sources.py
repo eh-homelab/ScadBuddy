@@ -12,6 +12,7 @@ from starlette.datastructures import Headers
 from scadbuddy.activity.index import ActivityIndex
 from scadbuddy.api.operations import _author
 from scadbuddy.bambuddy.activity import row_of as run_row_of
+from scadbuddy.bambuddy.print_run import PrintRunResult
 from scadbuddy.bambuddy.runs import PrintRun, PrintRunError, PrintRunStore
 from scadbuddy.bambuddy.subject import PrintSubject
 from scadbuddy.core.authorship import AgentAuthor, author_from, authored_as
@@ -178,7 +179,7 @@ async def test_print_run_insert_and_finish_write_activity(
     assert got.detail == {
         "stages": [
             {"name": "Prepare and slice", "status": "running"},
-            {"name": "Queue in Bambuddy", "status": "queued"},
+            {"name": "Queue or start the print", "status": "queued"},
         ]
     }
     await store.fail(run.id, "demo", PrintRunError(title="t", detail="d", status=502))
@@ -187,7 +188,7 @@ async def test_print_run_insert_and_finish_write_activity(
     assert got.detail == {
         "stages": [
             {"name": "Prepare and slice", "status": "failed"},
-            {"name": "Queue in Bambuddy", "status": "cancelled"},
+            {"name": "Queue or start the print", "status": "cancelled"},
         ],
         "summary": "d",
     }
@@ -200,9 +201,24 @@ def test_a_print_run_that_may_have_queued_failed_at_the_queue() -> None:
     assert run_row_of(run).detail == {
         "stages": [
             {"name": "Prepare and slice", "status": "succeeded"},
-            {"name": "Queue in Bambuddy", "status": "failed"},
+            {"name": "Queue or start the print", "status": "failed"},
         ],
         "summary": "Bambuddy timed out.",
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "name"), [("bambuddy", "Queue in Bambuddy"), ("native", "Send to the printer")]
+)
+def test_a_succeeded_print_run_names_its_path(path: str, name: str) -> None:
+    """Only the result records the path: a running or failed run names neither."""
+    result = PrintRunResult(library_file_id=1, copies=1, path=path)  # type: ignore[arg-type]
+    run = make_run(status="succeeded").model_copy(update={"result": result})
+    assert run_row_of(run).detail == {
+        "stages": [
+            {"name": "Prepare and slice", "status": "succeeded"},
+            {"name": name, "status": "succeeded"},
+        ]
     }
 
 
