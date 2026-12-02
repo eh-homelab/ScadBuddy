@@ -527,6 +527,14 @@ Each ruling is a decision this plan makes. "Cost if wrong" says what changes whe
 - **R12. The issue's "Optional" (make a spool from an unbound scan) is out of scope.** Why: the composer flow offers it with no new code only through the agent's existing tools (`filament_spool_upsert`, `filament_spool_bind_tag`), which work already once the model has read the scan; the Scan page's New tag card is not in the panel. Cost if wrong: a "New spool" action on the chip that reuses `scan/useSpoolFromTag.ts`.
 - **R13. #8072 formats (Creality, Spool Scanner NTAG) are not decoded.** Why: the issue split them out. Such a read attaches as "Tag {uid}" with its stored fields only.
 
+### Controller rulings (2026-12-02, before Task 1)
+
+- **P-1.** Task 4 does not touch `agent/test/sessions.protocol.test.ts`; Task 6 adds its panel assertions and runs it. Why: a commit must not carry a test known to fail. Cost if wrong: none.
+- **P-2.** Task 1's test makes its spool with the package's spool helper, or with an insert that meets the table's constraints. Cost if wrong: none.
+- **P-3.** The agent and the panel both use `z.uuid()` (zod 4). Cost if wrong: none.
+- **P-4.** A named test that needs Postgres or Temporal runs in CI only (`ci.yml` dispatched on the branch). Cost if wrong: a later CI fix.
+- **P-5.** R2 stands: scan content reaches the model only through `filament_tag_reads`, inside the untrusted-data envelope. The extra tool step per message is accepted. Why: secure by default. Cost if wrong: R2's cost line.
+
 ## Open questions for the owner
 
 - None block the plan. R2 trades one model step per message for the tool-result boundary; if the owner wants the decode in the turn itself, R2's cost line names the change.
