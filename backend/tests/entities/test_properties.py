@@ -512,6 +512,23 @@ def _details(props: EntityPropertyStore, ref: EntityRef) -> dict[str, tuple[Any,
     return {p.key: (p.value, p.unit, p.method, p.basis) for p in props.list(ref)}
 
 
+def test_of_kind_detailed_leaves_out_a_value_with_no_detail(
+    pg_pool: PgPool, props: EntityPropertyStore
+) -> None:
+    """#8071: one read gives the values and, for each value that has one, its detail."""
+    pla = _material(pg_pool)
+    iso = PropertyDetail(unit="MPa", method="ISO 527", basis="datasheet")
+    patch = PropertyPatch(
+        set={"tensile_strength": 48, "food_contact": True}, detail={"tensile_strength": iso}
+    )
+    props.apply(pla, patch, BY)
+
+    values, details = props.of_kind_detailed("material")
+    assert values[pla.ref] == {"food_contact": True, "tensile_strength": 48}
+    assert details[pla.ref] == {"tensile_strength": iso}
+    assert values == props.of_kind("material")
+
+
 def test_a_detail_stays_with_its_value_and_a_new_value_clears_it(
     pg_pool: PgPool, props: EntityPropertyStore
 ) -> None:

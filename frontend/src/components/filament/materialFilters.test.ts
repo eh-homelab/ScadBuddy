@@ -43,6 +43,11 @@ describe('filterMaterials (#8071)', () => {
     // PLA is known to be too low; PA-CF has no UV value and TPU has neither value.
     expect(ids({ ...EMPTY_FILTERS, flags: ['uv_resistant'], minimums: { heat_deflection_temp: 60 } })).toEqual({ matches: [ASA], unknown: 2 })
   })
+
+  it('counts no material that a known value fails, even when an earlier filter has no value', () => {
+    // PLA has no UV value but fails the heat minimum, so it is left out and not counted.
+    expect(ids({ ...EMPTY_FILTERS, flags: ['uv_resistant'], minimums: { heat_deflection_temp: 100 } })).toEqual({ matches: [], unknown: 2 })
+  })
 })
 
 describe('filterMaterials and units (#8071)', () => {
