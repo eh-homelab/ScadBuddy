@@ -9,6 +9,7 @@ a FastAPI app, and so the route stays a thin adapter. The send bar only uploads
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import io
 import json
@@ -70,6 +71,7 @@ from scadbuddy.render.plate import (
     Rect,
     TowerFootprint,
     TowerSettings,
+    in_rod_band,
     plate_for,
     tower_beside,
     tower_footprint,
@@ -642,7 +644,8 @@ def _tower_value(value: float) -> str:
 def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect) -> bool:
     """Whether ``tower`` (:func:`tower_footprint`, brim included) at ``wipe_tower_x``/``_y``
     ``corner`` overlaps ``objects`` (#3770), or stands closer to them than its "No sparse
-    layers" keep-out (#6735): the two the slicer refuses.
+    layers" keep-out (#6735) or inside their rod band (:func:`in_rod_band`): what the
+    slicer refuses.
 
     The test uses ``keep_out``, not ``TowerFootprint.clearance``, on purpose (#6757). An
     author's tower moves only when the slicer refuses it, so a tower 0 to
@@ -651,9 +654,10 @@ def _tower_on(corner: tuple[float, float], tower: TowerFootprint, objects: Rect)
     picks."""
     x, y = corner[0] - tower.brim, corner[1] - tower.brim
     gap = tower.keep_out
-    return Rect(x, y, x + tower.size[0], y + tower.size[1]).overlaps(
+    footprint = Rect(x, y, x + tower.size[0], y + tower.size[1])
+    return footprint.overlaps(
         Rect(objects.min_x - gap, objects.min_y - gap, objects.max_x + gap, objects.max_y + gap)
-    )
+    ) or in_rod_band(footprint, objects, tower.rod_gap)
 
 
 def file_tower(settings: dict[str, object]) -> TowerSettings:
@@ -806,7 +810,9 @@ def towers_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
     whose square, brim included, overlaps its plate's objects' box makes the slicer
     report "Object conflicts were detected" (#3770, Knitted Cat). Only such a tower
     moves; a plate whose objects cannot be read, or that leaves no room, keeps its own,
-    and the slicer says why. A tower is judged even where the file seems to print none
+    and the slicer says why. When no spot keeps the file's "No sparse layers" keep-out, a
+    tower that the slicer refuses whatever that option says still moves clear of the
+    objects. A tower is judged even where the file seems to print none
     (``enable_prime_tower`` ``"0"``, or one filament; claude-review on #6691): the print
     dialog's choice (#3628) can turn the tower on at slice time, and a smooth timelapse
     makes one for a single filament (``h2c-plate-layout`` skill), and the send knows
@@ -852,11 +858,24 @@ def towers_within_reach(payload: bytes, plate: PlateGeometry) -> bytes:
         objects = Rect(
             float(low[0] - ox), float(low[1] - oy), float(high[0] - ox), float(high[1] - oy)
         )
-        if tower_reaches(tower, plate, height, asked) and not _tower_on(
-            tower, tower_footprint(plate, height, asked), objects
-        ):
+        reaches = tower_reaches(tower, plate, height, asked)
+        footprint = tower_footprint(plate, height, asked)
+        if reaches and not _tower_on(tower, footprint, objects):
             continue
         corner = tower_beside(objects, plate, height, asked)
+        bare = dataclasses.replace(footprint, keep_out=0.0, rod_gap=0.0)
+        if (
+            corner is None
+            and asked.no_sparse_layers
+            and (not reaches or _tower_on(tower, bare, objects))
+        ):
+            # No spot keeps the "No sparse layers" keep-out, and this tower fails
+            # whatever that option says. The process preset the slice loads states it
+            # off unless the print asks for it (preview slices 539 and 576, 2026-12-02),
+            # so a spot clear of the objects can slice; the print check says when the
+            # print asks for the option.
+            unasked = dataclasses.replace(asked, no_sparse_layers=False)
+            corner = tower_beside(objects, plate, height, unasked)
         if corner is not None:
             moved[index - 1] = corner
     if moved == towers:

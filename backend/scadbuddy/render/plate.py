@@ -20,7 +20,8 @@ Every number here comes from Bambu Studio's own profiles:
   ``prime_tower_width`` wide (:data:`PRIME_TOWER_SIDE`, the largest in the BBL
   process profiles) and its depth grows with them;
 * with ``wipe_tower_no_sparse_layers`` the objects keep the slicer's keep-out from the
-  tower (:func:`tower_footprint`, ``TowerFootprint.keep_out``);
+  tower (:func:`tower_footprint`, ``TowerFootprint.keep_out``), and objects taller than
+  the gantry rod's clearance stay out of the tower's Y band (``TowerFootprint.rod_gap``);
 * the brim reserved round the tower is :func:`tower_brim`: the larger of
   ``prime_tower_brim_width``'s 3 mm default (:data:`PRIME_TOWER_BRIM`) and the brim
   Bambu Studio draws when that option is ``-1`` ("Auto"), which grows with the
@@ -75,8 +76,10 @@ import numpy as np
 from scadbuddy.render.plate_profiles import (
     BED_TYPE_LABELS,
     BED_TYPES,
+    CLEARANCES,
     EXTRA_ALIASES,
     PLATE_PROFILES,
+    ROD_DISTANCES,
     TOWER_KEEP_OUTS,
 )
 
@@ -197,6 +200,11 @@ class TowerFootprint:
     #: The least gap, mm, the slicer accepts between the tower with its brim and an
     #: object: 0 (no overlap) unless "No sparse layers" sets a keep-out.
     keep_out: float
+    #: The least gap on Y, mm, the slicer accepts between the tower with its brim and
+    #: objects taller than the gantry rod's clearance, however far apart they are on X
+    #: (:func:`rod_gap`): 0 unless "No sparse layers" is on and the objects are that
+    #: tall, ``math.inf`` when they are taller than the lid's clearance.
+    rod_gap: float = 0.0
 
     @property
     def size(self) -> tuple[float, float]:
@@ -238,10 +246,54 @@ def _keep_out(plate: PlateGeometry, height: float | None) -> float:
     if spec is None:
         return 0.0
     radius, nozzle_height, z_hop = spec
-    reach = 2 * z_hop / (2 * math.pi * math.atan(_SLOPE_THRESHOLD))
     short = height is not None and height <= nozzle_height
     clearance = NOZZLE_CONE_RADIUS if short else radius
-    return (clearance - 0.2) + reach + 2 * WIDEST_NOZZLE
+    return (clearance - 0.2) + _spiral_reach(z_hop) + 2 * WIDEST_NOZZLE
+
+
+def _spiral_reach(z_hop: float) -> float:
+    """How far the spiral lift round the tower reaches past it, mm
+    (``compacted_wipe_tower_zone``, ``Print.cpp`` L3358-3405)."""
+    return 2 * z_hop / (2 * math.pi * math.atan(_SLOPE_THRESHOLD))
+
+
+def rod_gap(plate: PlateGeometry, height: float | None) -> float:
+    """The least gap on Y, mm, that the "No sparse layers" check needs between the tower
+    with its brim and objects as tall as ``height`` (``None``: the plate's printable
+    height, short of the lid), however far apart they are on X; 0 for a printer with no
+    profile or objects no taller than ``extruder_clearance_height_to_rod``.
+
+    The gantry rod spans the whole X axis. ``Print::compacted_wipe_tower_clearance``
+    (``Print.cpp`` at v02.08.02.61) grows the tower's hull (the tower padded by its brim
+    and 2 x the nozzle, then by the spiral lift) and the object's box by half
+    ``extruder_clearance_dist_to_rod`` each on Y; when the two overlap, the object may
+    rise only to ``extruder_clearance_height_to_rod``, else to
+    ``extruder_clearance_height_to_lid``. So an object taller than the lid's clearance
+    is refused wherever the tower stands: ``math.inf``. Preview slice job 578 (prod,
+    2026-12-02) refused a tower 140 mm on X from 50.4 mm objects in its Y band."""
+    model = plate.model
+    if model is None:
+        return 0.0
+    distance = ROD_DISTANCES.get(model)
+    clearances = CLEARANCES.get(model)
+    spec = TOWER_KEEP_OUTS.get(model)
+    if distance is None or clearances is None or spec is None:
+        return 0.0
+    _radius, rod, lid = clearances
+    tall = plate.height if height is None else height
+    if tall <= rod:
+        return 0.0
+    if height is not None and height > lid:
+        return math.inf
+    return distance + _spiral_reach(spec[2]) + 2 * WIDEST_NOZZLE
+
+
+def in_rod_band(tower: Rect, objects: Rect, gap: float) -> bool:
+    """Whether ``objects`` stand within ``gap`` (:attr:`TowerFootprint.rod_gap`) of
+    ``tower`` (with its brim) on Y, whatever their X. A ``gap`` of 0 is no band."""
+    if gap <= 0:
+        return False
+    return tower.min_y - gap < objects.max_y and objects.min_y < tower.max_y + gap
 
 
 def tower_footprint(
@@ -293,7 +345,8 @@ def tower_footprint(
         )
         depth = max(least, volume / (LAYER_HEIGHT * width) * PRIME_TOWER_INFILL_GAP)
     keep_out = _keep_out(plate, height) if settings.no_sparse_layers else 0.0
-    return TowerFootprint(width, depth, tower_brim(height), keep_out)
+    band = rod_gap(plate, height) if settings.no_sparse_layers else 0.0
+    return TowerFootprint(width, depth, tower_brim(height), keep_out, band)
 
 
 @dataclass(frozen=True)
@@ -511,20 +564,22 @@ def _tower_sides(inset: Rect, area: Rect, tower: TowerFootprint) -> list[tuple[s
     while a valid placement existed — object at (175, 195.5), tower at (145, 5).
 
     Only the axis the tower eats into is narrowed, and by the tower's size on that
-    axis plus the clearance the object has to keep from it (``TowerFootprint.clearance``).
+    axis plus the clearance the object has to keep from it (``TowerFootprint.clearance``;
+    on Y also ``TowerFootprint.rod_gap``).
     """
     tx, ty = tower.size
     gap = tower.clearance
+    gap_y = max(gap, tower.rod_gap)
     return [
         (
             "front",
             Rect(inset.min_x, inset.min_y, inset.max_x, inset.min_y + ty),
-            Rect(area.min_x, inset.min_y + ty + gap, area.max_x, area.max_y),
+            Rect(area.min_x, inset.min_y + ty + gap_y, area.max_x, area.max_y),
         ),
         (
             "back",
             Rect(inset.min_x, inset.max_y - ty, inset.max_x, inset.max_y),
-            Rect(area.min_x, area.min_y, area.max_x, inset.max_y - ty - gap),
+            Rect(area.min_x, area.min_y, area.max_x, inset.max_y - ty - gap_y),
         ),
         (
             "left",
@@ -548,7 +603,8 @@ def _tower_corner(
     "No sparse layers" keep-out) before the overlap test, so the gap holds on this path
     too and not only where a strip was reserved. Without that a tower could end up
     flush against the object — 2 mm away for a 280x180 model on an H2C — while every
-    assertion still passed.
+    assertion still passed. A tower in the objects' rod band (:func:`in_rod_band`) is
+    refused too.
     """
     tx, ty = tower.size
     if side in ("front", "back"):
@@ -567,7 +623,7 @@ def _tower_corner(
         object_rect.max_x + gap,
         object_rect.max_y + gap,
     )
-    if footprint.overlaps(keep_clear):
+    if footprint.overlaps(keep_clear) or in_rod_band(footprint, object_rect, tower.rod_gap):
         return None
     if any(footprint.overlaps(cutout) for cutout in plate.exclusions):
         return None

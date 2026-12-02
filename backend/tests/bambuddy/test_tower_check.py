@@ -102,6 +102,27 @@ def test_a_free_spot_sent_back_is_never_judged_unreachable(tmp_path: Path) -> No
     assert fixed is not None and fixed.conflicts == [] and fixed.fix is None
 
 
+def test_the_files_own_no_sparse_layers_is_not_what_the_slice_uses(tmp_path: Path) -> None:
+    """The slice loads a process preset, whose ``wipe_tower_no_sparse_layers`` replaces
+    the file's, and every BBL process preset states "0" (``fdm_process_common.json``).
+    Library file 1000001853 states "1"; preview slice job 576 (prod, 2026-12-02) put its
+    tower 140 mm from its 50.4 mm objects on X but in their Y band, which "No sparse
+    layers" refuses (job 578), and it sliced. So the check judges the option only as the
+    print, the template or the overrides set it."""
+    payload = _author_file(tmp_path, ("200", "150"))
+    with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+        settings = json.loads(archive.read(PROJECT_SETTINGS_NAME))
+    settings["wipe_tower_no_sparse_layers"] = "1"
+    stated = rezipped(payload, {PROJECT_SETTINGS_NAME: json.dumps(settings).encode()})
+    near = {"wipe_tower_x": "200", "wipe_tower_y": "150"}
+
+    check = tower_check(stated, H2C, choice=None, overrides=near, template={}, plates=None)
+    assert check is not None and check.conflicts == []
+
+    asked = tower_check(stated, H2C, choice=NO_SPARSE, overrides=near, template={}, plates=None)
+    assert asked is not None and [c.reason for c in asked.conflicts] == ["keep-out"]
+
+
 def test_a_tower_on_the_objects_is_said_to_stand_on_them(tmp_path: Path) -> None:
     payload = _author_file(tmp_path, ("200", "150"))
     on = {"wipe_tower_x": "165", "wipe_tower_y": "150"}

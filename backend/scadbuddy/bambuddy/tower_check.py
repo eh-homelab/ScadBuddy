@@ -167,8 +167,13 @@ def chosen_tower(
 ) -> TowerSettings:
     """The tower the slice builds: ``stated`` (the file's, ``send.file_tower``) with the
     template's ``print_settings`` over it, then the print's ``choice``, then its process
-    overrides, as the slice lays them over each other (#2998: an explicit override wins)."""
-    no_sparse = stated.no_sparse_layers
+    overrides, as the slice lays them over each other (#2998: an explicit override wins).
+
+    "No sparse layers" starts off, not at the file's value: the process preset the slice
+    loads replaces it, and every BBL process preset states ``"0"``
+    (``fdm_process_common.json``). A file stating ``"1"`` sliced a tower that the option
+    refuses (preview slices 576 and 578 of library file 1000001853, prod, 2026-12-02)."""
+    no_sparse = False
     rib_wall = stated.rib_wall
     width = stated.width
     for layer in (template, overrides):
@@ -213,13 +218,21 @@ def _places(
     return places
 
 
-def _message(plate_id: int, reason: ConflictReason, keep_out: float, move: object) -> str:
+def _message(
+    plate_id: int, reason: ConflictReason, keep_out: float, move: object, *, in_band: bool
+) -> str:
+    """The conflict said for a person. ``in_band``: a keep-out conflict only because tall
+    objects share the tower's rod band (``TowerFootprint.rod_gap``)."""
+    keep_out_text = (
+        "the prime tower is level on Y with objects too tall to pass under the gantry rod with"
+        ' "No sparse layers"'
+        if in_band
+        else f'the prime tower is closer to the objects than the {keep_out:.0f} mm "No sparse'
+        ' layers" needs'
+    )
     what = {
         "on-objects": "the prime tower stands on the objects",
-        "keep-out": (
-            f'the prime tower is closer to the objects than the {keep_out:.0f} mm "No sparse'
-            ' layers" needs'
-        ),
+        "keep-out": keep_out_text,
         "unreachable": "the prime tower is where not every extruder reaches",
     }[reason]
     fix = (
@@ -299,14 +312,16 @@ def judge_towers(
         )
         footprint = tower_footprint(plate, height, tower)
         reason: ConflictReason
+        no_band = dataclasses.replace(footprint, rod_gap=0.0)
         if not tower_reaches(place, plate, height, tower):
             reason = "unreachable"
-        elif _tower_on(place, dataclasses.replace(footprint, keep_out=0.0), objects):
+        elif _tower_on(place, dataclasses.replace(no_band, keep_out=0.0), objects):
             reason = "on-objects"
         elif _tower_on(place, footprint, objects):
             reason = "keep-out"
         else:
             continue
+        in_band = reason == "keep-out" and not _tower_on(place, no_band, objects)
         spot = _free_spot(objects, plate, height, tower, footprint)
         if spot is not None:
             moved[index - 1] = spot
@@ -318,7 +333,7 @@ def judge_towers(
                 y=place[1],
                 move_x=spot[0] if spot is not None else None,
                 move_y=spot[1] if spot is not None else None,
-                message=_message(index, reason, footprint.keep_out, spot),
+                message=_message(index, reason, footprint.keep_out, spot, in_band=in_band),
             )
         )
     fix = (

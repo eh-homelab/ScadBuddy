@@ -367,6 +367,43 @@ def test_a_tower_inside_the_no_sparse_keep_out_is_moved_out_of_it(tmp_path: Path
     assert _clear_of_its_objects(no_sparse, moved, 20.0, asked)
 
 
+def test_a_tower_on_tall_objects_moves_clear_of_them_when_no_spot_keeps_the_keep_out(
+    tmp_path: Path,
+) -> None:
+    """A file that states "No sparse layers" with its tower on its objects (library file
+    1000001853, 2026-12-02). When no spot keeps the option's keep-out, the tower still
+    moves clear of the objects: the slicer refuses a tower on them whatever the option
+    says, and the process preset the slice loads turns the option off unless the print
+    asks for it (preview slices 576 and 539)."""
+    deep = trimesh.creation.box(extents=(180, 300, 50.4))
+    eye = trimesh.creation.box(extents=(4, 4, 4))
+    out = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [
+            PlateParts(
+                (ColourPart(1, "Body", "#D3CFB5", deep), ColourPart(2, "Eye", "#27272C", eye)),
+                (1, 2),
+            )
+        ],
+        ["#D3CFB5", "#27272C"],
+        out,
+        thumbnails=None,
+        plate=H2C,
+    )
+    payload = _stated(
+        out.read_bytes(),
+        wipe_tower_x=["160"],
+        wipe_tower_y=["140"],
+        wipe_tower_no_sparse_layers="1",
+    )
+
+    moved = _towers(towers_within_reach(payload, H2C))[0]
+
+    assert moved != (160.0, 140.0)
+    assert tower_reaches(moved, H2C, 50.4)
+    assert _clear_of_its_objects(payload, moved, 50.4)
+
+
 def test_a_tower_with_its_rib_wall_off_is_judged_at_the_files_width(tmp_path: Path) -> None:
     """#6735: without the rib wall the tower is ``prime_tower_width`` wide and its depth
     grows with the prime volume; at (262, 150) a 60 mm wide one passes the right

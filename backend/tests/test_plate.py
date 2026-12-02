@@ -5,6 +5,7 @@ import dataclasses
 import numpy as np
 import pytest
 
+from scadbuddy.bambuddy.send import _tower_on
 from scadbuddy.render.plate import (
     BRIM_OVERRUN,
     DEFAULT_PLATE,
@@ -623,3 +624,49 @@ class TestTowerReach:
         written = (round(spot[0], 3), round(spot[1], 3))
         for nudge in (-0.0005, 0.0, 0.0005):
             assert tower_reaches((written[0] + nudge, written[1] + nudge), plate, height)
+
+
+class TestRodBand:
+    """With "No sparse layers" the slicer also refuses an object taller than the gantry
+    rod's clearance (``extruder_clearance_height_to_rod``, 47.4 mm on the H2C) that
+    shares the tower's Y band, however far apart the two are on X
+    (``compacted_wipe_tower_clearance`` in Bambu Studio's ``Print.cpp``). Library file
+    1000001853 on prod, 2026-12-02: its two objects box x 223.28..314.14,
+    y 11.62..263.72, 50.41 mm tall, four filaments. Preview slice job 578 put the tower
+    at (31.032, 113.729) with "No sparse layers", 140 mm from the objects on X, and the
+    slicer refused it ("relative position of the model and the prime tower"); job 576,
+    the same spot without the option, sliced."""
+
+    ELF = Rect(223.2790386, 11.6193797, 314.1352074, 263.7206977)
+    HEIGHT = 50.4055634
+    NO_SPARSE = TowerSettings(filaments=4, no_sparse_layers=True)
+
+    def test_a_tower_in_the_band_of_tall_objects_is_refused(self) -> None:
+        h2c = plate_for("H2C")
+        tower = tower_footprint(h2c, self.HEIGHT, self.NO_SPARSE)
+        assert _tower_on((31.032, 113.729), tower, self.ELF)
+        # Below the rod's clearance the band does not matter.
+        short = tower_footprint(h2c, 40.0, self.NO_SPARSE)
+        assert not _tower_on((31.032, 113.729), short, self.ELF)
+        # Without "No sparse layers" neither does the band.
+        sparse = tower_footprint(h2c, self.HEIGHT, TowerSettings(filaments=4))
+        assert not _tower_on((31.032, 113.729), sparse, self.ELF)
+
+    def test_no_spot_is_offered_when_the_objects_fill_every_band(self) -> None:
+        assert tower_beside(self.ELF, plate_for("H2C"), self.HEIGHT, self.NO_SPARSE) is None
+
+    def test_a_spot_beside_keeps_out_of_the_band(self) -> None:
+        h2c = plate_for("H2C")
+        objects = Rect(30.0, 11.6, 120.0, 150.0)
+        spot = tower_beside(objects, h2c, self.HEIGHT, self.NO_SPARSE)
+        assert spot is not None
+        tower = tower_footprint(h2c, self.HEIGHT, self.NO_SPARSE)
+        assert not _tower_on(spot, tower, objects)
+        assert spot[1] - tower.brim >= objects.max_y + tower.rod_gap
+
+    def test_an_object_taller_than_the_lid_leaves_no_spot(self) -> None:
+        h2c = plate_for("H2C")
+        objects = Rect(30.0, 10.0, 60.0, 40.0)
+        under_the_lid = tower_beside(objects, h2c, 200.0, self.NO_SPARSE)
+        assert under_the_lid is not None
+        assert tower_beside(objects, h2c, 205.0, self.NO_SPARSE) is None
