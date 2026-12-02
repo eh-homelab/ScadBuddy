@@ -17,7 +17,7 @@ export type AgentFormField = (typeof SETTINGS_FIELDS)[number]
 /** The section that owns each field the agent's settings tools reach, and its input's id. */
 export const AGENT_FIELD_HOME: Record<AgentFormField, { section: string; domId: string }> = {
   bambuddy_url: { section: 'connection', domId: 'bambuddy-url' },
-  public_url: { section: 'connection', domId: 'public-url' },
+  public_url: { section: 'server-address', domId: 'public-url' },
   library_folder_id: { section: 'projects', domId: 'library-folder' },
   default_printer: { section: 'printing', domId: 'printer' },
   default_plate: { section: 'preview', domId: 'default-plate' },

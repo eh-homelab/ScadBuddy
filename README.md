@@ -2348,7 +2348,7 @@ spools into ScadBuddy's own (the print worker reads Bambuddy for it and the API 
 rows, #6772; the `scadbuddy-spool-providers-<queue>` Schedule,
 `spool_overlay_refresh_seconds` (restart), 300 s by default; it is also the timer of the
 sync's full pass to Bambuddy, which takes a change after its next pass, not at a restart, and
-0 leaves that pass to filament changes and Sync now; Settings › Filament, where
+0 leaves that pass to filament changes and Sync now; Settings › Bambuddy › Filament sync, where
 a `filament_sync` with no data type set to `bb_to_sb` or `two_way` turns the pull off, #6265), on their own traces, and
 any run whose printer's path is `bambuddy`. The
 dialog's filament step reads the loaded trays from the LAN report, each with the
@@ -2356,7 +2356,7 @@ ScadBuddy spool it holds (found by its RFID tag or a person's tray link, #6262).
 The dialog offers, and the native slicer slices, Bambu Studio's presets and ScadBuddy's
 own filament presets (`sb-<id>`); it reads no Bambuddy local preset (#7244). Bambuddy's
 presets come into ScadBuddy's own through the same refresh while `filament_sync.presets`
-pulls, or once with "Import presets from Bambuddy now" (Settings › Filament).
+pulls, or once with "Import presets from Bambuddy now" (Settings › Bambuddy › Imports).
 Bambu Cloud user presets are not offered on a native run.
 To go back, set `preferred_path` to `bambuddy` (or `slicer_backend`/`library_backend`
 back); a Bambuddy print is unchanged.

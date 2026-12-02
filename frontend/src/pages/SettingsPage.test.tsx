@@ -149,15 +149,15 @@ describe('SettingsPage, live (#269)', () => {
   const OTHER = 'https://scadbuddy.elsewhere.test'
 
   it('follows settings saved elsewhere while the form is untouched', async () => {
-    renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
+    renderPage(<SettingsPage />, { route: '/settings/system/server-address' })
     const field = await screen.findByLabelText(/ScadBuddy.s own URL/)
     await api.putSettings({ public_url: OTHER })
-    emitRealtime('settings.changed', ['settings'], { section: 'connection' })
+    emitRealtime('settings.changed', ['settings'], { section: 'server-address' })
     await waitFor(() => expect(field).toHaveValue(OTHER))
   })
 
   it('keeps an edited form and says the settings changed elsewhere', async () => {
-    const { user } = renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
+    const { user } = renderPage(<SettingsPage />, { route: '/settings/system/server-address' })
     const field = await screen.findByLabelText(/ScadBuddy.s own URL/)
     // Seeded from the stored settings first; editing before that would be overwritten.
     await waitFor(() => expect(field).not.toHaveValue(''))
@@ -165,9 +165,9 @@ describe('SettingsPage, live (#269)', () => {
     await enter(user, field, 'https://mine.test')
 
     await api.putSettings({ public_url: OTHER })
-    emitRealtime('settings.changed', ['settings'], { section: 'connection' })
+    emitRealtime('settings.changed', ['settings'], { section: 'server-address' })
     expect(await screen.findByText(/Settings were changed elsewhere/)).toHaveTextContent(
-      'Settings were changed elsewhere. Your unsaved changes in Connection are kept; Load the latest discards them.',
+      'Settings were changed elsewhere. Your unsaved changes in Server address are kept; Load the latest discards them.',
     )
     expect(field).toHaveValue('https://mine.test')
 
@@ -177,9 +177,8 @@ describe('SettingsPage, live (#269)', () => {
 
   it("does not call this tab's own Test connection a change made elsewhere", async () => {
     const { user } = renderPage(<SettingsPage />, { route: '/settings/bambuddy/connection' })
-    const field = await screen.findByLabelText(/ScadBuddy.s own URL/)
-    await waitFor(() => expect(field).not.toHaveValue(''))
-    await user.clear(field)
+    const field = await screen.findByLabelText('Bambuddy web URLs')
+    await waitFor(() => expect(screen.getByLabelText('Bambuddy URL')).not.toHaveValue(''))
     await enter(user, field, 'https://tested.test')
     await user.click(bambuddyTest())
     await findStatus('3DP-31B-598')
@@ -265,8 +264,7 @@ describe('SettingsPage, live (#269)', () => {
 
 // #1307 — a link to a section (`/settings#libraries`, the assistant's Touched list) opens
 // Settings scrolled to it, once the page has loaded. #2345 — only the pane scrolls, never
-// the window, and the section stays in view while the sections above it load; #2346 — a
-// section link puts its section in the address, focuses it, and marks it current.
+// the window, and the section stays in view while the sections above it load.
 describe('SettingsPage section links (#1307, #2345, #2346)', () => {
   /**
    * jsdom lays nothing out: each section is given a top (its id's entry in `tops`, read at
@@ -439,7 +437,7 @@ describe('SettingsPage section links (#1307, #2345, #2346)', () => {
         ),
       )
       // Measured while it was folded, the section had no box; laid out, it has one, and
-      // the section nav's resize follow-up scrolls the pane there.
+      // useSectionNav's resize follow-up scrolls the pane there.
       tops['mcp-auth-mode'] = 7000
       // The waits above may together move the fake clock past SETTLE_MS; say so here
       // rather than as a scroll of 0 below (#6415).

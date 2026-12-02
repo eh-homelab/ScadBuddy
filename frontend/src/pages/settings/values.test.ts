@@ -23,8 +23,8 @@ describe('settings values', () => {
       'bambuddy_web_urls',
       'bambuddy_api_key',
       'bambuddy_render_api_key',
-      'public_url',
     ])
+    expect(fieldsOf('server-address', settings)).toEqual(['public_url'])
     expect(fieldsOf('fonts', settings)).toEqual(['google_fonts_api_key', 'fonts_catalogue_ttl'])
   })
   it('puts an env-seeded field with no control in Diagnostics (#322)', () => {
