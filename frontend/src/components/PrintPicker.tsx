@@ -2825,6 +2825,9 @@ export function PrintPicker({
                       request={analysisRequest}
                       allPlates={single === null}
                       onAcceptedFixes={setAcceptedFixes}
+                      // #9476 — only the run sends `accepted_fixes`. Queue all applies
+                      // none (#9479); a quote's and an item print's routes refuse them.
+                      fixesApply={!batch && !handing}
                     >
                       {verdict}
                     </AnalyzerPanel>
