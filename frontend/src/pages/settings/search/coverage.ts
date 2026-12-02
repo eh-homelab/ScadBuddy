@@ -1,4 +1,4 @@
-// Every documented setting (`settingDocs`) is found in the Settings search in one of four
+// Every documented setting (`settingDocs`) is found in the Settings search in one of these
 // ways: a section claims it (`SettingsSection.keys`, `HAND_LAID`, `RUNTIME_FIELDS`), or it is
 // in exactly one of the lists below, each with its reason. `coverage.test.ts` checks this.
 
@@ -99,7 +99,7 @@ export const EDITED_ELSEWHERE: Readonly<Record<string, { href: string; where: st
   },
 }
 
-/** Keys with no control in the app: the API and the agent set them. */
+/** Keys with no control of their own in Settings; each entry's reason says how it is set. */
 export const NO_CONTROL: Readonly<Record<string, string>> = {
   event_log_retention_kinds: 'No control; set through the settings API.',
   store_max_total_bytes: 'No control; set through the settings API.',

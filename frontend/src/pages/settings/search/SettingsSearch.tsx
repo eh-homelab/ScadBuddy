@@ -103,9 +103,21 @@ export function SettingsSearch({
     setQuery('')
     setActive(0)
     onOpen?.()
+    const hashBefore = window.location.hash
     void navigate(entry.href)
     const section = sections.find((s) => s.id === entry.sectionId)
     if (entry.kind === 'setting' && section && entry.key) stop.current = highlightWhenThere(controlId(section, entry.key), section.id, reveal)
+    // A folded section keeps its address, so no hash change unfolds or scrolls to it: do both here.
+    if (entry.kind !== 'setting' && entry.sectionId) {
+      reveal(entry.sectionId)
+      const at = entry.href.indexOf('#')
+      const target = document.getElementById(entry.sectionId)
+      if (at >= 0 && entry.href.slice(at) === hashBefore && target) {
+        const pane = target.closest<HTMLElement>('.sb-settings')
+        const nav = pane?.querySelector<HTMLElement>('nav[aria-label="Settings sections"]') ?? null
+        if (pane) scrollPaneTo(pane, nav, target)
+      }
+    }
   }
 
   // cmdk moves the highlight with the arrow keys and calls `onSelect` on Enter; Escape is ours.
