@@ -37,6 +37,9 @@ type rescan struct {
 	RequestedAt *crud.Time `json:"requested_at"`
 	RanAt       *crud.Time `json:"ran_at"`
 	Pending     bool       `json:"pending"`
+	// Commands is how many of a person's tmux commands wait for the machine's fleetd (#9413,
+	// tmux.go): only fleetd's read sets it, so its one poll also says when to list them.
+	Commands int64 `json:"commands"`
 }
 
 const rescanColumns = `m.id, m.hostname, m.rescan_seq, m.rescan_done_seq, m.rescan_requested_at, m.rescan_ran_at`
@@ -107,7 +110,7 @@ func ownsUnlocked(ctx context.Context, pool *pgxpool.Pool, r *http.Request, id s
 }
 
 // read answers fleetd its machine's rescan: {machine_id, hostname, seq, done_seq, requested_at,
-// ran_at, pending}. It writes nothing.
+// ran_at, pending, commands}. It writes nothing.
 func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	id, err := p.Match("machine_id", machinePattern)
 	if err != nil {
@@ -116,7 +119,13 @@ func (s *rescans) read(r *http.Request, p crud.Params) (any, error) {
 	if err := ownsUnlocked(r.Context(), s.Pool, r, id); err != nil {
 		return nil, err
 	}
-	return scanRescan(s.Pool.QueryRow(r.Context(), `SELECT `+rescanColumns+` FROM fleet_machines m WHERE m.id = $1`, id))
+	out, err := scanRescan(s.Pool.QueryRow(r.Context(), `SELECT `+rescanColumns+` FROM fleet_machines m WHERE m.id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	err = s.Pool.QueryRow(r.Context(), `SELECT count(*) FROM fleet_machine_commands
+		WHERE machine_id = $1 AND state = 'pending' AND requested_at >= now() - $2::interval`, id, commandAge).Scan(&out.Commands)
+	return out, err
 }
 
 // ran records that fleetd ran the rescan {seq}. It is idempotent: a seq already recorded changes

@@ -343,6 +343,27 @@ func (c *HTTPCore) PutRotation(ctx context.Context, id string, sessions []Told, 
 	return c.Client.Call(ctx, http.MethodPut, rotationPath(id), body, nil)
 }
 
+// RemoteControlResult is what fleetd typed into one live session of a rotated dir (#9413):
+// Result is sent, not-in-tmux or failed.
+type RemoteControlResult struct {
+	SessionID string  `json:"session_id"`
+	Result    string  `json:"result"`
+	At        *string `json:"at"`
+}
+
+// RemoteControlCore is core's route for a rotation's Remote Control results.
+type RemoteControlCore interface {
+	PutRemoteControl(ctx context.Context, id string, results []RemoteControlResult) error
+}
+
+// PutRemoteControl records the rotation's Remote Control results.
+func (c *HTTPCore) PutRemoteControl(ctx context.Context, id string, results []RemoteControlResult) error {
+	body := struct {
+		Sessions []RemoteControlResult `json:"sessions"`
+	}{results}
+	return c.Client.Call(ctx, http.MethodPut, rotationPath(id)+"/remote-control", body, nil)
+}
+
 // Continue asks core to tell the rotation's pending sessions to continue.
 func (c *HTTPCore) Continue(ctx context.Context, id string) (ContinueAnswer, error) {
 	var out struct {

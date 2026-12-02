@@ -812,9 +812,14 @@ func newRouter(pool *pgxpool.Pool, next http.Handler, keys *seal.Keys, areas, au
 			router.Add(fleet.Caller, secrets.RotationReads(pool)...)
 			// fleetd reads and acknowledges its machine's rescan (#9297).
 			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.RescanRoutes(pool)...)
+			// fleetd lists, claims and reports a person's tmux commands, and records the Remote
+			// Control it typed after a rotation (#9413).
+			router.AddForToken(fleet.RotatorCaller, auth.FleetScope, fleet.TmuxRoutes(pool)...)
 			// A person forgets a machine (#8450): its row, its lease and its bound logins. A
-			// person asks a machine for a rescan, and the Fleet page reads them (#9297).
+			// person asks a machine for a rescan, and the Fleet page reads them (#9297). A person
+			// spawns or sends to a machine's tmux session (#9413).
 			personRoutes := append(secrets.FleetLoginRoutes(pool, keys), secrets.ForgetMachineRoutes(pool)...)
+			personRoutes = append(personRoutes, fleet.TmuxPublic(pool)...)
 			for _, p := range append(personRoutes, fleet.RescanPublic(pool)...) {
 				public.Handle(p.Pattern, gate.Wrap(p.Route, p.Handler))
 				served = true
