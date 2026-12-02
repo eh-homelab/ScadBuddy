@@ -1528,6 +1528,37 @@ def test_the_store_reads_the_uses_of_every_run_at_once(shop: Shop, pool: PgPool)
         assert uses[first] == prints.run_uses(conn, first)
 
 
+def test_a_run_id_with_like_characters_matches_only_itself(pool: PgPool) -> None:
+    spool = sb_spool(pool)
+    t0 = datetime(2026, 11, 30, 9, tzinfo=UTC)
+    for run_id in ("r%", "r_", "rXY", "rX", "r%x"):
+        record_uses(
+            pool, run_id, "p1", [SlotUse(slot_id=1, spool_id=spool, grams=1.0, plate_started_at=t0)]
+        )
+
+    with pool.connection() as conn:
+        uses = prints.runs_uses(conn, ["r%", "r_"])
+
+    assert {run: [u.subtask for u in found] for run, found in uses.items()} == {
+        "r%": ["p1"],
+        "r_": ["p1"],
+    }
+
+
+async def test_a_single_refused_attempt_is_not_asked_again(shop: Shop, pool: PgPool) -> None:
+    order, item = sliced_order(shop)
+    bad = sb_spool(pool)
+    lan_attempt(shop, pool, order, item, [(bad, 10.0)])
+    go = Spools({bad: "20"}, refuse=frozenset({bad}))
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
+
+    assert costs is not None
+    [attempt] = costs.items[0].attempts
+    assert attempt.filament_basis == "quote" and "filament" in attempt.estimated
+    assert len(go.calls) == 1
+
+
 async def test_an_attempt_with_no_run_takes_the_quote(shop: Shop) -> None:
     order, item = sliced_order(shop)
     attempt(shop, order, item, "succeeded", 2, 21.0, 82)

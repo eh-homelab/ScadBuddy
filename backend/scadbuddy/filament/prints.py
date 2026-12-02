@@ -126,15 +126,18 @@ def run_uses(conn: Conn, run_id: str) -> list[RunUse]:
 
 
 def runs_uses(conn: Conn, run_ids: Collection[str]) -> dict[str, list[RunUse]]:
-    """`run_uses` of each of ``run_ids``, by run id, in one query."""
+    """`run_uses` of each of ``run_ids``, by run id, in one query. A run's ``ref_id``s are
+    the byte range from ``run/`` up to ``run0`` (``0`` follows ``/``), which
+    `filament_spool_events_print_ref`'s ``text_pattern_ops`` bounds; a ``%`` or ``_`` in a
+    run id matches itself."""
     runs = sorted(set(run_ids))
     rows = conn.execute(
         "SELECT r.run_id, s.ref_id, s.spool_id::text AS spool_id, d.delta_g, d.at,"
         " d.data ->> 'basis' AS basis,"
         " d.data ->> 'ended' AS ended"
-        " FROM unnest(%(runs)s::text[], %(prefixes)s::text[]) AS r(run_id, prefix)"
+        " FROM unnest(%(runs)s::text[]) AS r(run_id)"
         " JOIN filament_spool_events s ON s.kind = %(started)s AND s.ref_kind = %(kind)s"
-        "  AND s.ref_id LIKE r.prefix"
+        "  AND s.ref_id ~>=~ (r.run_id || '/') AND s.ref_id ~<~ (r.run_id || '0')"
         " LEFT JOIN LATERAL (SELECT e.delta_g, e.at, e.data"
         "  FROM filament_spool_events e WHERE e.spool_id = s.spool_id AND e.kind = %(ended)s"
         "  AND e.ref_kind = s.ref_kind AND e.ref_id = s.ref_id ORDER BY e.at LIMIT 1) d ON true"
@@ -144,7 +147,6 @@ def runs_uses(conn: Conn, run_ids: Collection[str]) -> dict[str, list[RunUse]]:
             "ended": ledger.PRINT_ENDED,
             "kind": ledger.PRINT_RUN,
             "runs": runs,
-            "prefixes": [_run_prefix(run_id) for run_id in runs],
         },
     ).fetchall()
     uses: dict[str, list[RunUse]] = {run_id: [] for run_id in runs}

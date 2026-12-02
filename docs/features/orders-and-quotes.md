@@ -79,8 +79,9 @@ page, the orders list's margins, the profit report and the unit-cost history ask
 (`inventory.Cost`, one use query per spool and grams of each attempt's LAN run, at the
 short deadline `COST_READ_SCHEDULE_TO_CLOSE` in `backend/scadbuddy/inventory/core_client.py`).
 The order page and the history make one call. The profit report makes one call a batch,
-and the list's `margin_state` scan one call a page, but after a call fails the read makes
-no more: a read waits on Go out of reach at most once. Only orders in the shop's currency
+and the list's `margin_state` scan one call a page. After Go is out of reach the read makes
+no more calls: it waits on Go at most once. After Go refuses a call's queries, it asks each
+attempt alone. Only orders in the shop's currency
 are asked for. An attempt qualifies when every ledger use of its run has ended and the
 uses' grams are its `actual_grams`; a use of 0 g costs nothing and is not asked for. Its
 `filament_basis` is then `spools`. Else the quote's price per gram prices its grams

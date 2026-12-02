@@ -63,7 +63,7 @@ beside the sums and never added to them (``bambuddy/costs.py``).
 
 The orders list's margins (§6.2, #5327) are ``order_margins``: the same ``_order_costs`` as
 the order's own read, over rows read once for every order of the page, one Go call for
-the page's spools, and no Bambuddy call.
+the page's spools (one per attempt more when Go refuses it), and no Bambuddy call.
 """
 
 from __future__ import annotations
@@ -460,9 +460,13 @@ class _Rows:
             try:
                 answers = list(prices(queries))
             except CostRefusedError:
-                # Ask each attempt alone: one that Go refuses leaves the others priced.
-                for _, _, start, end in spans:
-                    answers.extend(_ask(prices, queries[start:end]))
+                if len(spans) == 1:
+                    # The same queries would be refused again.
+                    answers = [None] * len(queries)
+                else:
+                    # Ask each attempt alone: one that Go refuses leaves the others priced.
+                    for _, _, start, end in spans:
+                        answers.extend(_ask(prices, queries[start:end]))
             except Exception:
                 # The pricer logged it; the read falls back and does not fail.
                 answers = [None] * len(queries)
@@ -890,7 +894,8 @@ def order_margins(
     store: OrderStore, orders: Sequence[Order], rates: CostRates, prices: Pricer | None = None
 ) -> dict[str, OrderMargin]:
     """Each order's margin by id, from one read of every order's rows (§8: Postgres,
-    with ``prices`` one Go call for the page's spools, and no Bambuddy call). Blocking: run
+    with ``prices`` one Go call for the page's spools, one per attempt more when Go
+    refuses it, and no Bambuddy call). Blocking: run
     it off the event loop."""
     rows = _Rows(store, orders, prices, rates.shop_currency)
     margins: dict[str, OrderMargin] = {}

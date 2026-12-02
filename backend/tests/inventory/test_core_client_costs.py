@@ -4,8 +4,10 @@ the order of the queries. Temporal is a fake (`tests/support/inventory_core.py`)
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -15,7 +17,7 @@ from temporalio.exceptions import ApplicationError
 
 from scadbuddy.core.problems import ApiError
 from scadbuddy.inventory.core_client import CostAnswer, CostQuery, CostRefusedError
-from tests.support.inventory_core import FakeTemporal, core
+from tests.support.inventory_core import FakeHandle, FakeTemporal, core
 
 A = UUID("00000000-0000-4000-8000-00000000000a")
 B = UUID("00000000-0000-4000-8000-00000000000b")
@@ -137,3 +139,18 @@ async def test_a_query_go_refuses_is_a_cost_refused_error() -> None:
 
     assert failed.value.status == 500
     assert failed.value.extensions["code"] == "inventory_activity_failed"
+
+
+async def test_a_start_that_hangs_is_bounded_by_the_deadline() -> None:
+    class Hangs(FakeTemporal):
+        async def start_activity(self, activity: str, arg: Any, **options: Any) -> FakeHandle:
+            await asyncio.sleep(3600)
+            raise AssertionError("unreachable")
+
+    with pytest.raises(ApiError) as refused:
+        await core(Hangs()).costs(
+            [CostQuery(spool_ids=[A])], schedule_to_close=timedelta(milliseconds=50)
+        )
+
+    assert refused.value.status == 503
+    assert refused.value.extensions["code"] == "inventory_unavailable"

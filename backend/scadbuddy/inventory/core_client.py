@@ -301,11 +301,13 @@ class InventoryCore:
         self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
     ) -> list[CostAnswer]:
         """Go's answer for each of ``queries``, in their order. Go or Temporal out of reach,
-        or no answer within ``schedule_to_close`` (``COST_SCHEDULE_TO_CLOSE`` by default), is
-        503 ``inventory_unavailable``. Go's refusal of the queries is `CostRefusedError`."""
+        or no start and answer within ``schedule_to_close`` (``COST_SCHEDULE_TO_CLOSE`` by
+        default), is 503 ``inventory_unavailable``. Go's refusal of the queries is
+        `CostRefusedError`."""
         deadline = schedule_to_close or COST_SCHEDULE_TO_CLOSE
         arg = {"queries": [q.model_dump(mode="json", exclude_none=True) for q in queries]}
-        try:
+
+        async def run() -> Any:
             handle = await self._temporal.start_activity(
                 COST_ACTIVITY,
                 arg,
@@ -316,7 +318,10 @@ class InventoryCore:
                 id_reuse_policy=ActivityIDReusePolicy.ALLOW_DUPLICATE,
                 summary=f"cost {len(queries)} groups",
             )
-            answer = await asyncio.wait_for(handle.result(), deadline.total_seconds())
+            return await handle.result()
+
+        try:
+            answer = await asyncio.wait_for(run(), deadline.total_seconds())
         except (RPCError, RuntimeError, OSError, TimeoutError) as error:
             logger.warning("%s did not answer: %s", COST_ACTIVITY, error)
             raise unavailable("ScadBuddy's costing service did not answer. Try again.") from None

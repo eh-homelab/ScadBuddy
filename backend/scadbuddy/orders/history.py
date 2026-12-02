@@ -201,8 +201,8 @@ def unit_cost_history(
 ) -> UnitCostHistory:
     """The model's history in ``currency`` (the shop's by default), and the warning for
     ``unit_price_minor`` when one is given. Blocking: run it off the event loop. Postgres
-    (§8), with ``prices`` one Go call for the spools that printed the jobs, and no Bambuddy
-    call."""
+    (§8), with ``prices`` one Go call for the spools that printed the jobs (one per attempt more
+    when Go refuses it), and no Bambuddy call."""
     currency = currency or rates.shop_currency
     answer = UnitCostHistory(
         slug=slug,
