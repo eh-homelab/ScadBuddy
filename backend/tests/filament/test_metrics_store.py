@@ -17,6 +17,7 @@ from scadbuddy.filament.models import LocationKind, Material, SpoolCreate, Spool
 from scadbuddy.filament.spools import FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from tests.conftest import PgPool
+from tests.support.costing import GoRule
 from tests.support.purchasing import Shop
 
 pytestmark = pytest.mark.requires_postgres
@@ -486,21 +487,127 @@ def test_material_number_used_is_the_metrics_consumption(pg_pool: PgPool) -> Non
 
 
 def test_material_number_value_on_hand(pg_pool: PgPool) -> None:
-    """R-7152-7: each spool's cost per kg, else the default's; ``None`` with no cost."""
+    """R-7152-7, #9301: Go's value of each spool's grams left (its cost per kg above 0, else
+    its type's, else the default's); ``None`` with no cost."""
     priced = _type(pg_pool, "PLA-WHT", cost_per_kg="20")
     _spool(pg_pool, type_id=priced, grams_left=500)
     _spool(pg_pool, type_id=priced, grams_left=250, cost_per_kg="40")
     plain = _type(pg_pool, "PETG-BLK")
     _spool(pg_pool, type_id=plain, grams_left=400)
-    rows = {r.key: r for r in _store(pg_pool).material_numbers(*WINDOW).rows}
+    rows = {r.key: r for r in _store(pg_pool).material_numbers(*WINDOW, GoRule(pg_pool)).rows}
     assert rows["PLA-WHT"].value == Decimal("20.00")
     assert rows["PETG-BLK"].value is None
     fallback = {
         r.key: r
-        for r in _store(pg_pool, default_cost_per_kg=Decimal("10")).material_numbers(*WINDOW).rows
+        for r in _store(pg_pool).material_numbers(*WINDOW, GoRule(pg_pool, Decimal("10"))).rows
     }
     assert fallback["PETG-BLK"].value == Decimal("4.00")
     assert _store(pg_pool, currency="EUR").material_numbers(*WINDOW).currency == "EUR"
+
+
+# -- values from Go (#9301) -------------------------------------------------------------
+
+
+def _three(pool: PgPool) -> dict[str, UUID]:
+    """A spool priced at 40 (250 g: 10), one priced 0 of a type at 20 (500.5 g: 10.01),
+    and one with no cost of a type with none (400 g: 4 at the default of 10); an empty
+    spool and an archived one."""
+    kind = _type(pool, "PLA-WHT", cost_per_kg="20")
+    bare = _type(pool, "PETG-BLK", cost_per_kg="0")
+    found = {
+        "own": _spool(pool, type_id=kind, grams_left=250, cost_per_kg="40"),
+        "type": _spool(pool, type_id=kind, grams_left=500.5, cost_per_kg="0"),
+        "default": _spool(pool, type_id=bare, grams_left=400),
+        "empty": _spool(pool, type_id=kind, grams_left=0),
+        "archived": _spool(pool, type_id=kind, grams_left=900),
+    }
+    FilamentSpoolStore(pool).archive(found["archived"], True, actor="ann")
+    return found
+
+
+def test_values_are_gos_one_call_per_read(pg_pool: PgPool) -> None:
+    spools = _three(pg_pool)
+    go = GoRule(pg_pool, Decimal("10"))
+    store = _store(pg_pool)
+
+    summary = FilamentSpoolStore(pg_pool).summary(go)
+    by_type = {r.label: r.value for r in store.inventory("type", "month", *WINDOW, go).stock}
+    numbers = {r.key: r.value for r in store.material_numbers(*WINDOW, go).rows}
+    snapshot = store.snapshot(go)
+
+    assert summary.value_left == Decimal("24.01")
+    assert not summary.value_unknown
+    assert by_type == {"PLA-WHT": Decimal("20.01"), "PETG-BLK": Decimal("4.00")}
+    assert numbers == by_type
+    assert sum(row[5] or 0 for row in snapshot.stock) == Decimal("24.01")
+    assert len(go.calls) == 4
+    for call in go.calls:
+        asked = {q.spool_ids[0]: q.grams for q in call}
+        assert asked == {
+            spools["own"]: Decimal("250.0"),
+            spools["type"]: Decimal("500.5"),
+            spools["default"]: Decimal("400.0"),
+        }
+
+
+def test_the_summary_rounds_its_total_once(pg_pool: PgPool) -> None:
+    """Three spools worth 0.0040 each sum to 0.0120, a cent; rounded each, they would be 0."""
+    for _ in range(3):
+        _spool(pg_pool, grams_left=0.4, cost_per_kg="10")
+
+    assert FilamentSpoolStore(pg_pool).summary(GoRule(pg_pool)).value_left == Decimal("0.01")
+
+
+def test_go_out_of_reach_leaves_every_value_unknown(pg_pool: PgPool) -> None:
+    _three(pg_pool)
+    go = GoRule(pg_pool, Decimal("10"), down=True)
+    store = _store(pg_pool)
+
+    summary = FilamentSpoolStore(pg_pool).summary(go)
+    metrics = store.inventory("type", "month", *WINDOW, go)
+    numbers = store.material_numbers(*WINDOW, go)
+    snapshot = store.snapshot(go)
+
+    assert (summary.spools, summary.value_left, summary.value_unknown) == (3 + 1, None, True)
+    assert metrics.value_unknown and [r.value for r in metrics.stock] == [None, None]
+    assert numbers.value_unknown and {r.value for r in numbers.rows} == {None}
+    assert [row[5] for row in snapshot.stock] == [None] * len(snapshot.stock)
+    assert len(go.calls) == 4
+
+
+def test_history_cost_used_and_value_left_are_gos(pg_pool: PgPool) -> None:
+    spools = _three(pg_pool)
+    spool = spools["type"]
+    _sb_end(pg_pool, spool, NOW - timedelta(days=1), 100, "a")
+    go = GoRule(pg_pool)
+
+    found = _store(pg_pool).history(spool, go)
+
+    assert found is not None
+    assert (found.metrics.cost_used, found.metrics.value_left) == (
+        Decimal("2.00"),
+        Decimal("8.01"),
+    )
+    [call] = go.calls
+    assert [q.grams for q in call] == [Decimal("100.0"), Decimal("400.5")]
+    down = _store(pg_pool).history(spool, GoRule(pg_pool, down=True))
+    assert down is not None
+    assert (down.metrics.cost_used, down.metrics.value_left, down.value_unknown) == (
+        None,
+        None,
+        True,
+    )
+
+
+def test_an_empty_spool_is_worth_0_and_not_asked(pg_pool: PgPool) -> None:
+    spool = _spool(pg_pool, grams_left=0, cost_per_kg="20")
+    go = GoRule(pg_pool)
+
+    found = _store(pg_pool).history(spool, go)
+
+    assert found is not None
+    assert (found.metrics.cost_used, found.metrics.value_left) == (Decimal(0), Decimal(0))
+    assert go.calls == []
 
 
 def test_material_numbers_untyped_row_is_last(pg_pool: PgPool) -> None:

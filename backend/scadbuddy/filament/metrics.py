@@ -238,19 +238,25 @@ def _every(items: list[int], budget: int) -> list[int]:
     return items[:: ceil(len(items) / budget)]
 
 
-def _money(grams: float, cost_per_kg: Decimal) -> Decimal:
-    return (Decimal(str(grams)) / 1000 * cost_per_kg).quantize(_CENT)
+def _cents(money: Decimal | None) -> Decimal | None:
+    return None if money is None else money.quantize(_CENT)
 
 
 def _days(since: datetime | None, now: datetime) -> float | None:
     return None if since is None else (now - since).total_seconds() / _DAY
 
 
+def used_grams(events: Sequence[SpoolEvent]) -> float:
+    """The grams of the spool's plates, over its whole life."""
+    return sum(p.grams for p in plates(events))
+
+
 def spool_metrics(
     events: Sequence[SpoolEvent],
     *,
     grams_left: float | None,
-    cost_per_kg: Decimal | None,
+    cost_used: Decimal | None,
+    value_left: Decimal | None,
     created_at: datetime,
     last_used_at: datetime | None,
     hours_outside_dry: float,
@@ -261,13 +267,14 @@ def spool_metrics(
     density_g_cm3: float | None = None,
 ) -> SpoolMetrics:
     """One spool's metrics. "Opened" is its first ``loaded`` event, else its first plate
-    (Decision 15). Money is quantized to the cent. The consumed counter counts the plates
+    (Decision 15). ``cost_used`` (Go's cost of the grams of its plates) and ``value_left``
+    (of its grams left) are quantized to the cent. The consumed counter counts the plates
     after the newest ``consumed_reset`` (#7149 R-7149-4); the other figures are lifetime.
     The metres and the implied density (#7685) are over the plates that carry a length
     over 0 m (a failed plate's 0 m counts for nothing), at ``diameter_mm``, against
     ``density_g_cm3``, the spool's effective type density."""
     found = plates(events)
-    used = sum(p.grams for p in found)
+    used = used_grams(events)
     lengthed = [p for p in found if p.length_m is not None and p.length_m > 0]
     metres = sum(p.length_m or 0.0 for p in lengthed) if lengthed else None
     implied = (
@@ -297,10 +304,8 @@ def spool_metrics(
         non_print_waste_g=sum(
             ledger.waste_grams(e) for e in events if e.kind == ledger.NON_PRINT_WASTE
         ),
-        cost_used=None if cost_per_kg is None else _money(used, cost_per_kg),
-        value_left=(
-            None if cost_per_kg is None or grams_left is None else _money(grams_left, cost_per_kg)
-        ),
+        cost_used=_cents(cost_used),
+        value_left=_cents(value_left),
         burn_g_per_day=rate,
         empty_on=empty_on(grams_left, rate, now),
         opened_at=opened,

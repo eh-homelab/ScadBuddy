@@ -89,7 +89,6 @@ def _build(core: Core, components: Components) -> Filament:
         read = core.settings_store.read(
             {
                 "filament_low_stock_pct",
-                "filament_default_cost_per_kg",
                 "filament_drying_temp_c",
                 "filament_drying_hours",
                 "filament_weighing_drift_notice_g",
@@ -98,7 +97,6 @@ def _build(core: Core, components: Components) -> Filament:
         )
         return FilamentDefaults(
             low_stock_pct=int(read["filament_low_stock_pct"]),
-            cost_per_kg=read["filament_default_cost_per_kg"],
             drying_temp_c=read["filament_drying_temp_c"],
             drying_hours=read["filament_drying_hours"],
             drift_notice_g=int(read["filament_weighing_drift_notice_g"]),
@@ -112,7 +110,6 @@ def _build(core: Core, components: Components) -> Filament:
                 "filament_burn_window_days",
                 "filament_lead_time_days",
                 "filament_safety_margin_days",
-                "filament_default_cost_per_kg",
                 "orders_currency",
             }
         )
@@ -121,7 +118,6 @@ def _build(core: Core, components: Components) -> Filament:
             lead_time_days=int(read["filament_lead_time_days"]),
             safety_margin_days=int(read["filament_safety_margin_days"]),
             currency=read["orders_currency"],
-            default_cost_per_kg=read["filament_default_cost_per_kg"],
         )
 
     # What a native print used is settled on its SB spools as the follow reads it settled

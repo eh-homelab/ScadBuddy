@@ -25,6 +25,7 @@ from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.types import SpoolTypeStore
 from scadbuddy.spools.models import SeenTray
 from tests.conftest import PgPool, open_pg_pool
+from tests.support.costing import GoRule
 from tests.support.purchasing import Shop
 
 pytestmark = pytest.mark.requires_postgres
@@ -198,7 +199,7 @@ def test_low_stock_uses_the_spool_then_the_default(pg_pool: PgPool) -> None:
 
 def test_low_stock_reads_the_setting(pg_pool: PgPool) -> None:
     percent = 20
-    store = FilamentSpoolStore(pg_pool, lambda: FilamentDefaults(percent, None))
+    store = FilamentSpoolStore(pg_pool, lambda: FilamentDefaults(percent))
     made = store.create(
         SpoolCreate(material_id=_material(pg_pool), label_weight_g=1000, grams_left=150),
         actor="ann",
@@ -211,18 +212,6 @@ def test_low_stock_reads_the_setting(pg_pool: PgPool) -> None:
     assert store.summary().low_stock == 0
 
 
-def test_the_summary_values_a_spool_with_no_cost_at_the_default_cost(pg_pool: PgPool) -> None:
-    cost: Decimal | None = Decimal("24.50")
-    store = FilamentSpoolStore(pg_pool, lambda: FilamentDefaults(20, cost))
-    store.create(
-        SpoolCreate(material_id=_material(pg_pool), label_weight_g=1000, grams_left=500),
-        actor="ann",
-    )
-    assert store.summary().value_left == Decimal("12.25")
-    cost = None
-    assert store.summary().value_left is None
-
-
 def test_no_read_of_the_settings_holds_a_pool_connection(pg_conninfo: str, pg_pool: PgPool) -> None:
     """A reader that takes a second connection from the one pool would deadlock a busy
     pool, so the store reads before it takes its own."""
@@ -232,7 +221,7 @@ def test_no_read_of_the_settings_holds_a_pool_connection(pg_conninfo: str, pg_po
 
         def defaults() -> FilamentDefaults:
             with small.connection(timeout=3):
-                return FilamentDefaults(20, None)
+                return FilamentDefaults(20)
 
         store = FilamentSpoolStore(small, defaults)
         made = store.create(SpoolCreate(material_id=material, grams_left=100), actor="ann")
@@ -295,11 +284,10 @@ def test_summary_counts(pg_pool: PgPool) -> None:
     _spool(pg_pool, label_weight_g=1000, grams_left=100, cost_per_kg=20)
     store = FilamentSpoolStore(pg_pool)
     store.create(SpoolCreate(material_id=_material(pg_pool), label_weight_g=1000), actor="ann")
-    summary = store.summary()
+    summary = store.summary(GoRule(pg_pool))
     assert summary.spools == 2
     assert summary.grams_left == 100
-    assert summary.value_left is not None
-    assert float(summary.value_left) == 2.0
+    assert summary.value_left == Decimal("2.00")
     assert summary.low_stock == 1
     assert summary.needs_type == 2
     assert summary.loaded == 0

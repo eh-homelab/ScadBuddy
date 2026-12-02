@@ -40,7 +40,7 @@ from tests.conftest import PgPool, open_pg_pool
 
 pytestmark = pytest.mark.requires_postgres
 
-DEFAULTS = FilamentDefaults(20, None)
+DEFAULTS = FilamentDefaults(20)
 _TRAY = "0123456789ABCDEF0123456789ABCDEF"
 
 

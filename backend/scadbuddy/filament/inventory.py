@@ -28,6 +28,7 @@ import logging
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Final, Literal, Protocol
 from uuid import UUID
 
@@ -60,6 +61,7 @@ from scadbuddy.filament.models import (
 from scadbuddy.filament.presets import PoolSpoolPresets, effective_presets_of
 from scadbuddy.filament.spools import FilamentDefaults, FilamentSpoolStore
 from scadbuddy.filament.unknown_tray_rows import clear_on
+from scadbuddy.filament.values import SpoolPrices, ask, use_query
 from scadbuddy.printers.models import PrinterRow
 from scadbuddy.printers.reports import PrinterReportStore, report_status
 from scadbuddy.printers.status import is_fresh
@@ -693,11 +695,15 @@ class FilamentInventory:
         spool_id: UUID,
         grams: float | None = None,
         bb_assignments: Sequence[SpoolAssignment] = (),
+        prices: SpoolPrices | None = None,
     ) -> m.FilamentSpoolSummary | None:
         """One SB spool's stock, tray and price, and its filament's stock: the
         unarchived spools of its effective material, subtype, brand and ``#RRGGBBAA``
         (its colour's name for one with none), placed as :meth:`rows` places them. An
-        archived spool is still summarised. ``None`` for no such spool."""
+        archived spool is still summarised. ``None`` for no such spool. Its cost per kg,
+        value left and ``grams``' cost are Go's, from one call through ``prices``
+        (`filament/values.py`): a use query for its grams left (0 g when none are left or
+        they are not known, for the cost per kg alone) and one for ``grams``."""
         rows = self.rows(include_archived=True, bb_assignments=bb_assignments)
         row = next((r for r in rows if r.spool.id == spool_id), None)
         if row is None:
@@ -705,17 +711,27 @@ class FilamentInventory:
         key = _filament_key(row.spool)
         same = [r for r in rows if r.spool.archived_at is None and _filament_key(r.spool) == key]
         same.sort(key=lambda r: r.spool.number)
-        cost = row.spool.effective.cost_per_kg
-        per_g = None if cost is None else round(float(cost) / 1000, 6)
         left = row.spool.grams_left
+        if left is not None and not isfinite(left):
+            left = None
+        held = use_query(spool_id, max(left or 0.0, 0.0))
+        plate = None if grams is None else use_query(spool_id, grams)
+        queries = [q for q in (held, plate) if q is not None]
+        answers = ask(prices, queries)
+        mine = None if not answers else answers[0]
+        cost = None if mine is None else mine.cost_per_kg
+        plate_cost = None if answers is None or plate is None else answers[-1].cost
         effective, names = row.spool.effective, row.spool.names
         return m.FilamentSpoolSummary(
             spool=row,
             cost_per_kg=cost,
-            price_per_g=per_g,
-            value_left=None if per_g is None or left is None else round(left * per_g, 4),
+            price_per_g=None if cost is None else round(float(cost) / 1000, 6),
+            value_left=None
+            if left is None or mine is None or mine.cost is None
+            else float(mine.cost),
             grams=grams,
-            grams_cost=None if per_g is None or grams is None else round(grams * per_g, 4),
+            grams_cost=None if plate_cost is None else float(plate_cost),
+            value_unknown=answers is None,
             filament=m.SameFilamentStock(
                 material=names.material,
                 subtype=names.subtype,
