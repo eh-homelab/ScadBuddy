@@ -41,6 +41,7 @@ from scadbuddy.orders.lifecycle import (
     QUOTE_HOLDER,
     FirmLine,
     FulfilmentInput,
+    LabourRate,
     OrderEdit,
     ShipmentInput,
 )
@@ -485,10 +486,34 @@ async def test_labour_is_the_entries_else_a_default(shop: Shop) -> None:
     line = costs.items[0]
     # One real entry replaces the default: 20 minutes at 30.00 an hour.
     assert (line.labour_minor, line.labour_default, line.estimated) == (1000, False, [])
-    assert [e.minutes for e in line.time_entries] == [20]
+    # Each entry carries the cost the labour sums, so the page shows it as it is.
+    assert [(e.minutes, e.cost_minor) for e in line.time_entries] == [(20, 1000)]
     # The order's own 10 minutes count on the order, not the item.
-    assert [e.minutes for e in costs.time_entries] == [10]
+    assert [(e.minutes, e.cost_minor) for e in costs.time_entries] == [(10, 500)]
     assert costs.labour_minor == 1500
+
+
+async def test_an_entry_with_no_rate_has_no_cost(shop: Shop) -> None:
+    order, _ = priced_order(shop, PricingPolicy(labour_per_item="2.50"))
+    # A rate in another currency is copied as none.
+    shop.lifecycle.add_time_entry(
+        order.id,
+        TimeEntryInput(kind="packing", minutes=7),
+        BY,
+        labour_rate=LabourRate(Decimal("10"), "EUR"),
+    )
+    shop.lifecycle.add_time_entry(
+        order.id, TimeEntryInput(kind="setup", minutes=7), BY, labour_rate=usd_rate("10")
+    )
+
+    costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD)
+    assert costs is not None
+    # 7 minutes at 10.00 an hour is 116.67 cents, rounded once, half up.
+    assert sorted((e.kind, e.cost_minor) for e in costs.time_entries) == [
+        ("packing", None),
+        ("setup", 117),
+    ]
+    assert "labour" in costs.unknown
 
 
 async def test_a_manual_quote_defaults_labour_to_todays_setting(shop: Shop) -> None:

@@ -1,6 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
-import type { AttemptCost, CostEntry, ItemCost, OrderCosts as Costs, TimeEntry } from '../../api/types'
+import type { AttemptCost, CostEntry, ItemCost, OrderCosts as Costs, CostedTimeEntry } from '../../api/types'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -121,7 +121,7 @@ function Entries({
   onChanged,
 }: {
   orderId: string
-  time: TimeEntry[]
+  time: CostedTimeEntry[]
   other: CostEntry[]
   money: (minor: number) => string
   onChanged: () => void
@@ -150,7 +150,7 @@ function Entries({
         <li key={e.id} className="flex items-center justify-between gap-2">
           <span>
             {TIME_KINDS[e.kind]}, {e.minutes} min
-            {e.rate_minor_per_hour != null ? ` · ${money(Math.round((e.minutes * e.rate_minor_per_hour) / 60))}` : ' · no rate'}
+            {e.cost_minor != null ? ` · ${money(e.cost_minor)}` : ' · no rate'}
             {e.note ? ` · ${e.note}` : ''}
           </span>
           <Button size="sm" variant="ghost" aria-label={`Remove ${TIME_KINDS[e.kind]} time, ${e.minutes} min`} disabled={removing !== null} onClick={() => remove(e.id, () => api.removeTimeEntry(orderId, e.id))}>

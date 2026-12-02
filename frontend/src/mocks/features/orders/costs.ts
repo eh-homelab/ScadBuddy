@@ -10,6 +10,7 @@ import type {
   OrderItem,
   OrderRow,
   Quote,
+  CostedTimeEntry,
   TimeEntry,
   TimeEntryCreate,
 } from '../../../api/types'
@@ -104,17 +105,22 @@ function margin<T extends { revenue_minor?: number | null; cost_minor?: number; 
   return { ...view, margin_minor: minor, margin_percent: percent, margin_state: state }
 }
 
-function entriesLabour(entries: TimeEntry[]): [number, boolean] {
+/** Each entry with its cost, rounded once (Python's `orders/costs.py` `_costed`); null with no rate. */
+function costed(entries: TimeEntry[]): CostedTimeEntry[] {
+  return entries.map((e) => ({ ...e, cost_minor: e.rate_minor_per_hour == null ? null : Math.round((e.minutes * e.rate_minor_per_hour) / 60) }))
+}
+
+function entriesLabour(entries: CostedTimeEntry[]): [number, boolean] {
   let total = 0
   let unknown = false
   for (const e of entries) {
-    if (e.rate_minor_per_hour == null) unknown = true
-    else total += Math.round((e.minutes * e.rate_minor_per_hour) / 60)
+    if (e.cost_minor == null) unknown = true
+    else total += e.cost_minor
   }
   return [total, unknown]
 }
 
-function itemCost(order: Order, item: OrderItem, time: TimeEntry[], other: CostEntry[], thin: number): ItemCost {
+function itemCost(order: Order, item: OrderItem, time: CostedTimeEntry[], other: CostEntry[], thin: number): ItemCost {
   const settings = mockSettings()
   const today = order.currency === settings.orders_currency
   const exp = 10 ** minorExponent(order.currency)
@@ -268,7 +274,7 @@ export function costsOf(orderId: string): OrderCosts | null {
   if (!order) return null
   const thinText = mockSettings().orders_thin_margin_percent ?? '15'
   const thin = Number(thinText)
-  const time = state.timeEntries.filter((e) => e.order_id === order.id)
+  const time = costed(state.timeEntries.filter((e) => e.order_id === order.id))
   const other = state.costEntries.filter((e) => e.order_id === order.id)
   const items = state.items
     .filter((i) => i.order_id === order.id)

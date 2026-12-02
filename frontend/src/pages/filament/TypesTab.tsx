@@ -269,7 +269,7 @@ export function TypesTab() {
                         const point = newest.get(type.id)
                         if (!point?.price_per_kg) {
                           return pricesFailed ? (
-                            <span className="text-muted-foreground" title="A supplier's prices could not be loaded">Not loaded</span>
+                            <span className="text-muted-foreground" title="The supplier prices could not be loaded">Not loaded</span>
                           ) : (
                             <span className="text-muted-foreground" aria-label="No supplier price">—</span>
                           )

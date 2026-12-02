@@ -237,6 +237,14 @@ class Margin(BaseModel):
     unknown: list[CostPart] = []
 
 
+class CostedTimeEntry(TimeEntry):
+    """A time entry and its cost, as the labour sums it."""
+
+    #: ``minutes`` at ``rate_minor_per_hour``, rounded once to the minor unit (half up);
+    #: None with no rate.
+    cost_minor: Money | None
+
+
 class ItemCost(Margin):
     item_id: str
     title: str
@@ -266,7 +274,7 @@ class ItemCost(Margin):
     #: The labour is the default (no time entry yet), not entries.
     labour_default: bool = False
     attempts: list[AttemptCost]
-    time_entries: list[TimeEntry] = []
+    time_entries: list[CostedTimeEntry] = []
     cost_entries: list[CostEntry] = []
 
 
@@ -288,7 +296,7 @@ class OrderCosts(Margin):
     #: Every charge but tax, signed (a discount is negative), in ``revenue_minor``.
     charges_minor: Money = 0
     #: The order's own entries, on no item.
-    time_entries: list[TimeEntry] = []
+    time_entries: list[CostedTimeEntry] = []
     cost_entries: list[CostEntry] = []
     #: ``orders_thin_margin_percent`` as read.
     thin_margin_percent: str = "15"
@@ -636,14 +644,27 @@ class _Item:
         return None if per_item is None else _minor(per_item * self.item.quantity)
 
 
-def _entries_labour(entries: Sequence[TimeEntry]) -> tuple[Money, bool]:
-    """The entries' labour, each rounded once, and whether one had no rate."""
+def _costed(entries: Sequence[TimeEntry]) -> list[CostedTimeEntry]:
+    """Each entry with its cost, rounded once; None with no rate."""
+    return [
+        CostedTimeEntry(
+            **entry.model_dump(),
+            cost_minor=None
+            if entry.rate_minor_per_hour is None
+            else _minor(Decimal(entry.minutes * entry.rate_minor_per_hour) / 60),
+        )
+        for entry in entries
+    ]
+
+
+def _entries_labour(entries: Sequence[CostedTimeEntry]) -> tuple[Money, bool]:
+    """The entries' labour, and whether one had no rate."""
     total, unknown = 0, False
     for entry in entries:
-        if entry.rate_minor_per_hour is None:
+        if entry.cost_minor is None:
             unknown = True
             continue
-        total += _minor(Decimal(entry.minutes * entry.rate_minor_per_hour) / 60) or 0
+        total += entry.cost_minor
     return total, unknown
 
 
@@ -668,7 +689,7 @@ def _margin(view: Margin, thin: Decimal) -> None:
 
 
 def _item_cost(
-    reader: _Item, time: Sequence[TimeEntry], other: Sequence[CostEntry], thin: Decimal
+    reader: _Item, time: Sequence[CostedTimeEntry], other: Sequence[CostEntry], thin: Decimal
 ) -> ItemCost:
     """One item's cost and margin. An item of a cancelled order is charged nothing, as a
     cancelled item is, even one fulfilled before the cancel (§5)."""
@@ -759,7 +780,7 @@ def _order_costs(rows: _Rows, order: Order, rates: CostRates) -> OrderCosts:
     """One order's costs from rows read for it (and maybe others): the order page's read
     and the list's margins are this one computation (§8)."""
     thin = Decimal(rates.thin_margin_percent)
-    time = rows.of.time_entries.get(order.id, [])
+    time = _costed(rows.of.time_entries.get(order.id, []))
     other = rows.of.cost_entries.get(order.id, [])
     items = [
         _item_cost(

@@ -82,6 +82,20 @@ describe('OrderCosts', () => {
     expect(parts.nextElementSibling).toHaveTextContent('$12.50')
   })
 
+  it('shows each time entry at the cost the API gives (#9301)', async () => {
+    const costs = await api.orderCosts(ORDER_ACCEPTED)
+    const entry = { id: 't1', order_id: ORDER_ACCEPTED, order_item_id: null, kind: 'packing' as const, minutes: 7, note: '', started_at: null, source: null, created_by: BROWSER, created_at: '2026-12-01T00:00:00Z' }
+    // 7 minutes at 1000 an hour is 116.67; the page shows the API's figure as it is.
+    const time = [
+      { ...entry, rate_minor_per_hour: 1000, cost_minor: 123 },
+      { ...entry, id: 't2', kind: 'setup' as const, rate_minor_per_hour: null, cost_minor: null },
+    ]
+    renderPage(<OrderCosts costs={{ ...costs, time_entries: time }} onChanged={() => {}} />)
+
+    expect(await screen.findByText(/Packing, 7 min · \$1\.23/)).toBeInTheDocument()
+    expect(screen.getByText(/Setup, 7 min · no rate/)).toBeInTheDocument()
+  })
+
   it('tints a loss and logs time at the labour rate', async () => {
     await api.putSettings({ pricing_labour_rate_per_hour: '600' })
     const { user } = renderPage(<Card />)
