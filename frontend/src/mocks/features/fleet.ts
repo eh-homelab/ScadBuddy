@@ -1,5 +1,5 @@
 import { HttpResponse, http } from 'msw'
-import { SUMMARY_MAX, type ContinueTold, type FleetHost, type FleetMachine, type FleetRotation, type FleetSession } from '../../api/fleet'
+import { SUMMARY_MAX, trimSummary, type ContinueTold, type FleetHost, type FleetMachine, type FleetRotation, type FleetSession } from '../../api/fleet'
 
 /**
  * #7994 — the fleet server's `GET /api/sessions`, `GET /api/rotations` and
@@ -11,7 +11,7 @@ import { SUMMARY_MAX, type ContinueTold, type FleetHost, type FleetMachine, type
  * 404), and `setRotationsAbsent()` as a fleet server that has no rotations route yet.
  *
  * Core's `PUT /api/v1/fleet/sessions/{id}/summary` (#8613, `tools/go/core/internal/fleet/summary.go`)
- * edits a session's summary as core does: trimmed, an empty text clears it, a control character
+ * edits a session's summary as core does: trimmed of Go's space (`trimSummary`), an empty text clears it, a control character
  * other than a newline or more than `SUMMARY_MAX` characters is a 422, and a session in
  * `OTHERS_SESSIONS` (another person's) or unknown is a 404.
  */
@@ -247,7 +247,7 @@ export const handlers = [
     const body: unknown = await request.json().catch(() => null)
     const raw = typeof body === 'object' && body !== null && 'text' in body ? body.text : undefined
     if (typeof raw !== 'string') return HttpResponse.json({ detail: 'the request did not match the expected shape', errors: [] }, { status: 422 })
-    const text = raw.trim()
+    const text = trimSummary(raw)
     // eslint-disable-next-line no-control-regex
     if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/.test(text) || [...text].length > SUMMARY_MAX) {
       return HttpResponse.json({ detail: `a summary is plain text of at most ${SUMMARY_MAX} characters`, errors: [] }, { status: 422 })

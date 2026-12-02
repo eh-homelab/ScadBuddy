@@ -472,6 +472,16 @@ function RotationRow({ rotation, handles }: { rotation: FleetRotation; handles: 
 
 type Fleet = ReturnType<typeof useFleet>
 
+/** The page with one session's summary as saved. */
+function withSummary(page: SessionsPage, saved: SavedSummary): SessionsPage {
+  return {
+    ...page,
+    sessions: page.sessions.map((session) =>
+      session.session_id === saved.session_id ? { ...session, summary: saved.summary, summary_updated_at: saved.summary_updated_at } : session,
+    ),
+  }
+}
+
 /** What one read did: gave the page its data, failed, or was replaced by a newer read. */
 type ReadOutcome = 'read' | 'failed' | 'superseded'
 
@@ -499,12 +509,21 @@ function useFleet() {
   const readLimitRef = useRef(SESSIONS_PAGE)
   const sessionsSeq = useRef(0)
   const rotationsSeq = useRef(0)
+  // Summaries saved on this page, each with its number in `savesSeq`: a sessions read that began
+  // before a save keeps its rows and limit, and takes the saved summary over its own.
+  const savesSeq = useRef(0)
+  const saves = useRef<{ seq: number; saved: SavedSummary }[]>([])
 
   const loadSessions = useCallback(async (want: number): Promise<ReadOutcome> => {
     const mine = ++sessionsSeq.current
+    const savedBefore = savesSeq.current
     try {
-      const page = await readSessions(want)
+      const read = await readSessions(want)
       if (mine !== sessionsSeq.current) return 'superseded'
+      // A read that began before this one is superseded and never lands, so no read that lands
+      // later needs a save this one already saw.
+      saves.current = saves.current.filter((save) => save.seq > savedBefore)
+      const page = saves.current.reduce((shown, save) => withSummary(shown, save.saved), read)
       limitRef.current = want
       readLimitRef.current = want
       setLimit(want)
@@ -593,17 +612,10 @@ function useFleet() {
       .finally(() => setRotationsBusy(false))
   }, [rotations])
 
-  // A saved summary shows at once; the next read brings the same.
+  // A saved summary shows at once; a read that began after the save brings the same.
   const patchSummary = useCallback((saved: SavedSummary) => {
-    sessionsSeq.current += 1
-    setSessions((page) =>
-      page && {
-        ...page,
-        sessions: page.sessions.map((session) =>
-          session.session_id === saved.session_id ? { ...session, summary: saved.summary, summary_updated_at: saved.summary_updated_at } : session,
-        ),
-      },
-    )
+    saves.current.push({ seq: ++savesSeq.current, saved })
+    setSessions((page) => page && withSummary(page, saved))
   }, [])
 
   return {

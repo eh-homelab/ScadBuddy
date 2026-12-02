@@ -104,6 +104,28 @@ func TestASummaryIsBoundedPlainText(t *testing.T) {
 	expect(t, got.body["reason"], "unknown-session")
 }
 
+// The trim is Go's unicode.IsSpace: U+0085 at an edge is trimmed, not refused as a C1 control,
+// and U+FEFF is no space, so it is kept and counted. The frontend's trimSummary
+// (frontend/src/api/fleet.ts) trims the same set.
+func TestASummaryTrimsGoSpaceOnly(t *testing.T) {
+	s := newSummaryAPI(t)
+	a500 := strings.Repeat("a", 500)
+	got := s.byPerson(s.cookie, s.session, "\u0085"+a500+"\u0085")
+	expect(t, got.status, 200)
+	expect(t, got.body["summary"], a500)
+
+	kept := "\ufeff" + strings.Repeat("a", 499)
+	got = s.byPerson(s.cookie, s.session, kept+"\u0085")
+	expect(t, got.status, 200)
+	expect(t, got.body["summary"], kept)
+	expect(t, s.summaryOf(), kept)
+
+	if got = s.byPerson(s.cookie, s.session, "\ufeff"+a500); got.status != 422 {
+		t.Errorf("U+FEFF and 500 characters: %d %s", got.status, got.raw)
+	}
+	expect(t, s.summaryOf(), kept)
+}
+
 func TestThePersonWhoOwnsTheSessionEditsItsSummary(t *testing.T) {
 	s := newSummaryAPI(t)
 	got := s.byPerson(s.cookie, s.session, "Reviewing #8613.")

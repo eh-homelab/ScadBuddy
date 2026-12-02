@@ -1,7 +1,7 @@
 import { useId, useState, type FormEvent } from 'react'
 import { PencilIcon, PlusIcon } from 'lucide-react'
 import { ApiError } from '../../api/client'
-import { SUMMARY_MAX, setSessionSummary, type FleetSession, type SessionSummary as Saved } from '../../api/fleet'
+import { SUMMARY_MAX, setSessionSummary, trimSummary, type FleetSession, type SessionSummary as Saved } from '../../api/fleet'
 import { formatFullTime, timeAgo } from '../../lib/format'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -81,11 +81,12 @@ export function SessionSummary({ session, onSaved }: { session: FleetSession; on
     )
   }
 
-  const count = [...draft.trim()].length
+  const text = trimSummary(draft)
+  const count = [...text].length
   const over = count > SUMMARY_MAX
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    if (!over && !saving) save(draft)
+    if (!over && !saving) save(text)
   }
 
   return (
@@ -133,7 +134,7 @@ export function SessionSummary({ session, onSaved }: { session: FleetSession; on
 }
 
 function refusal(cause: unknown): string {
-  if (cause instanceof ApiError && cause.status === 404) return 'Only the person whose machine runs this session can change its summary.'
+  if (cause instanceof ApiError && cause.status === 404) return 'Only the session’s owner can change its summary, or the session no longer exists.'
   if (cause instanceof ApiError && cause.status === 422) return `The summary was not saved: ${cause.detail || 'it must be plain text.'}`
   return `Could not save the summary: ${cause instanceof Error ? cause.message : String(cause)}`
 }

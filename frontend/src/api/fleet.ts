@@ -223,6 +223,18 @@ export async function continueFleet(target: ContinueTarget, signal?: AbortSignal
 /** The most characters a session's summary holds, after it is trimmed (core's `SummaryMax`). */
 export const SUMMARY_MAX = 500
 
+/**
+ * Every character Go's `unicode.IsSpace` takes as space, which core's `strings.TrimSpace` trims.
+ * JavaScript's `trim()` differs: it also takes U+FEFF, which core keeps, and not U+0085.
+ */
+const GO_SPACE = '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]'
+const GO_TRIM = new RegExp(`^${GO_SPACE}+|${GO_SPACE}+$`, 'g')
+
+/** The summary text as core keeps it: trimmed of Go's space (`summary.go` `readSummary`). */
+export function trimSummary(text: string): string {
+  return text.replace(GO_TRIM, '')
+}
+
 /** A session's summary as core answers a write of it. */
 export interface SessionSummary {
   session_id: string
