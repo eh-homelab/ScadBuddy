@@ -161,8 +161,14 @@ def activity_id(name: str, key: str) -> str:
     return f"inventory.{name}:{key}"
 
 
-def unavailable(detail: str) -> ApiError:
-    return ApiError(
+class GoUnreachableError(ApiError):
+    """503 ``inventory_unavailable`` where Go or Temporal could not be reached (the start or
+    the wait failed to connect), not where a started run did not answer in time. The
+    `Pricer` remembers only this for every request of the process."""
+
+
+def unavailable(detail: str, *, unreachable: bool = False) -> ApiError:
+    return (GoUnreachableError if unreachable else ApiError)(
         status.HTTP_503_SERVICE_UNAVAILABLE,
         detail,
         type_=PROBLEMS + "inventory_unavailable",
@@ -319,7 +325,8 @@ class InventoryCore:
     ) -> list[CostAnswer]:
         """Go's answer for each of ``queries``, in their order. Go or Temporal out of reach,
         or no start and answer within ``schedule_to_close`` (``COST_SCHEDULE_TO_CLOSE`` by
-        default), is 503 ``inventory_unavailable``. Go's refusal of the queries is
+        default), is 503 ``inventory_unavailable``; `GoUnreachableError` when it could not
+        be reached, a plain `ApiError` when a started run timed out. Go's refusal of the queries is
         `CostRefusedError`."""
         arg = {"queries": [q.model_dump(mode="json", exclude_none=True) for q in queries]}
         answer = await self._cost(arg, f"cost {len(queries)} groups", schedule_to_close)
@@ -365,7 +372,10 @@ class InventoryCore:
             return await asyncio.wait_for(run(), deadline.total_seconds())
         except (RPCError, RuntimeError, OSError, TimeoutError) as error:
             logger.warning("%s did not answer: %s", COST_ACTIVITY, error)
-            raise unavailable("ScadBuddy's costing service did not answer. Try again.") from None
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.",
+                unreachable=not isinstance(error, TimeoutError),
+            ) from None
         except ActivityFailureError as failed:
             if isinstance(failed.__cause__, ActivityTimeout):
                 logger.warning("%s timed out: %s", COST_ACTIVITY, failed.__cause__)

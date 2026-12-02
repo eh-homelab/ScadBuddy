@@ -21,6 +21,7 @@ from scadbuddy.inventory.core_client import (
     CostAnswer,
     CostQuery,
     CostRefusedError,
+    GoUnreachableError,
     NewestPrice,
     unavailable,
 )
@@ -89,8 +90,10 @@ class Pricer:
     runs on: each call runs on the loop this is made on, and the thread waits for it. Made
     on that loop, once per request. After a call fails for any reason but Go refusing its
     queries (`CostRefusedError`), each later call raises 503 ``inventory_unavailable`` at
-    once, so a request waits on Go out of reach once. After Go out of reach (503), every
-    `Pricer` of the process does the same for ``GO_DOWN_MEMO``, or until a call Go answers.
+    once, so a request waits on Go out of reach once. After Go is unreachable
+    (`GoUnreachableError`), every `Pricer` of the process does the same for ``GO_DOWN_MEMO``,
+    or until a call Go answers; a call that timed out after it started (a plain 503) does not
+    set that memo.
     The first failure `InventoryCore` does not log itself (it logs Go out of reach) is
     logged here, by its type, once, after ``unpriced``, what the failure leaves unpriced."""
 
@@ -153,7 +156,7 @@ class Pricer:
             raise
         except Exception as error:
             self._down = True
-            if isinstance(error, ApiError) and error.status == 503:
+            if isinstance(error, GoUnreachableError):
                 _go_down.mark()
             else:
                 self._log(error)

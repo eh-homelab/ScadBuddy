@@ -85,7 +85,9 @@ class GoRule:
     def newest(self, offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
         self.offer_calls.append(list(offer_ids))
         if self.down:
-            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.", unreachable=True
+            )
         return self.points(offer_ids)
 
     def points(self, offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
@@ -121,7 +123,9 @@ class GoRule:
     def __call__(self, queries: Sequence[CostQuery]) -> list[CostAnswer]:
         self.calls.append(list(queries))
         if self.down:
-            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.", unreachable=True
+            )
         return self.answers(queries, self.default)
 
     def answers(self, queries: Sequence[CostQuery], default: Decimal | None) -> list[CostAnswer]:

@@ -1211,7 +1211,9 @@ class Spools:
         self.calls.append(list(queries))
         self.deadlines.append(schedule_to_close)
         if self.down:
-            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.", unreachable=True
+            )
         if self.error is not None:
             raise self.error
         if any(q.spool_ids[0] in self.refuse for q in queries):
