@@ -167,7 +167,7 @@ from scadbuddy.workflows.pipeline_activities import PipelineActivities
 from scadbuddy.workflows.pipelines import TRANSFER
 from scadbuddy.workflows.print_activities import PrintActivities, PrintDeps
 from scadbuddy.workflows.projects_worker import projects_worker, warm_sandbox
-from scadbuddy.workflows.sdk_metrics import SDK_READ_TIMEOUT, sdk_exposition, sdk_runtime
+from scadbuddy.workflows.sdk_metrics import sdk_runtime
 
 if TYPE_CHECKING:
     from scadbuddy.api.deps import AppState
@@ -870,11 +870,9 @@ def _health_app(
     metrics: Metrics,
     store: StoreBundle | None,
     task_queue: str,
-    sdk_port: int | None = None,
     ready: asyncio.Event | None = None,
 ) -> Starlette:
-    """``store`` is the render worker's; the print worker holds none (#1060). With
-    ``sdk_port``, ``/metrics`` carries the Temporal SDK's own series too (#3788).
+    """``store`` is the render worker's; the print worker holds none (#1060).
 
     ``/readyz`` (#4146) answers 503 until ``ready`` is set: for a rolling update's
     readiness probe, so the old pod is stopped only once the queue routes to this build.
@@ -906,29 +904,14 @@ def _health_app(
             except Exception:
                 # Like the API's: keep the last values, never fail the scrape.
                 logger.exception("could not read the store's gauges")
-        body = generate_latest(metrics.registry)
-        if sdk_port is not None and sdk_reader is not None:
-            body += await sdk_exposition(sdk_port, sdk_reader)
-        return Response(body, media_type=CONTENT_TYPE_LATEST)
+        return Response(generate_latest(metrics.registry), media_type=CONTENT_TYPE_LATEST)
 
-    @contextlib.asynccontextmanager
-    async def lifespan(_: Starlette) -> AsyncIterator[None]:
-        if sdk_reader is None:
-            yield
-            return
-        async with sdk_reader:
-            yield
-
-    # One connection to the SDK's exporter for every scrape, closed with the server;
-    # none when the worker serves no SDK series.
-    sdk_reader = httpx.AsyncClient(timeout=SDK_READ_TIMEOUT) if sdk_port is not None else None
     return Starlette(
         routes=[
             Route("/healthz", healthz),
             Route("/readyz", readyz),
             Route("/metrics", exposition),
-        ],
-        lifespan=lifespan,
+        ]
     )
 
 
@@ -938,33 +921,28 @@ def _health_app(
 HealthListen = int | socket.socket
 
 
-def _sdk_runtime(settings: Settings) -> tuple[Runtime | None, int | None]:
-    """The Runtime a worker connects with when it connects for itself, and the port
-    its /metrics reads the SDK's series from (#3788); neither when the port is 0, or
-    when the exporter cannot bind it: the series are optional, the worker is not."""
-    port = settings.temporal_sdk_metrics_port
-    if not port:
-        return None, None
+def _sdk_runtime(service_name: str) -> Runtime | None:
+    """The Runtime a worker connects with when it connects for itself, exporting the
+    SDK's metrics over OTLP (#9385), or none when the ``OTEL_*`` variables export
+    nothing or cannot be used: the series are optional, the worker is not."""
     try:
-        return sdk_runtime(port), port
+        return sdk_runtime(service_name)
     except ValueError as err:
-        # The SDK raises ValueError when its exporter's port is taken (two workers in
-        # one network namespace, as in a compose or dev run), and nothing narrower:
-        # temporalio 1.34 maps the core's bind error to a plain ValueError.
-        logger.warning("serving no Temporal SDK metrics on port %d: %s", port, err)
-        return None, None
+        # A malformed endpoint URL or export interval: temporalio 1.37 raises a plain
+        # ValueError for the first, int() for the second.
+        logger.warning("exporting no Temporal SDK metrics: %s", err)
+        return None
 
 
-async def _own_client(settings: Settings, client: Client | None) -> tuple[Client, int | None]:
-    """``client``, or one this worker connects for itself on the SDK metrics Runtime,
-    and the port its /metrics reads them from: none for a client it was handed, whose
-    Runtime it did not choose."""
+async def _own_client(settings: Settings, client: Client | None, service_name: str) -> Client:
+    """``client``, or one this worker connects for itself on the SDK metrics Runtime.
+    A client it was handed keeps the Runtime its maker chose."""
     if client is not None:
-        return client, None
-    runtime, sdk_port = _sdk_runtime(settings)
-    return (
-        await connect(settings.temporal_address, settings.temporal_namespace, runtime=runtime),
-        sdk_port,
+        return client
+    return await connect(
+        settings.temporal_address,
+        settings.temporal_namespace,
+        runtime=_sdk_runtime(service_name),
     )
 
 
@@ -974,10 +952,9 @@ def _health_server(
     store: StoreBundle | None,
     listen: HealthListen,
     task_queue: str,
-    sdk_port: int | None = None,
     ready: asyncio.Event | None = None,
 ) -> _HealthServer:
-    app = _health_app(settings, metrics, store, task_queue, sdk_port, ready)
+    app = _health_app(settings, metrics, store, task_queue, ready)
     if isinstance(listen, socket.socket):
         config = uvicorn.Config(app, log_config=None, access_log=False)
         return _HealthServer(config, listen)
@@ -1201,7 +1178,7 @@ async def _serve_render(
     assert deps.metrics is not None and deps.thumbnail_executor is not None
     evicting = _start_housekeeping(deps, deps.config.asset_sweep_interval)
     try:
-        client, sdk_port = await _own_client(settings, client)
+        client = await _own_client(settings, client, SERVICE_NAMES["render"])
         async with contextlib.AsyncExitStack() as uploading:
             if uploads is not None:
                 # Before the render worker polls and after it stops: its activities wait
@@ -1213,9 +1190,7 @@ async def _serve_render(
                         process=upload_process_id(),
                     )
                 )
-            await _serve_polling(
-                settings, deps, store, client, sdk_port, stop, stop_now, health_port
-            )
+            await _serve_polling(settings, deps, store, client, stop, stop_now, health_port)
     finally:
         if evicting is not None:
             evicting.cancel()
@@ -1230,7 +1205,6 @@ async def _serve_polling(
     deps: WorkerDeps,
     store: StoreBundle,
     client: Client,
-    sdk_port: int | None,
     stop: asyncio.Event,
     stop_now: asyncio.Event | None,
     health_port: HealthListen | None,
@@ -1244,7 +1218,6 @@ async def _serve_polling(
             store,
             health_port,
             settings.temporal_task_queue_render,
-            sdk_port,
             routed,
         )
         if health_port is not None
@@ -1625,7 +1598,7 @@ async def run_print_worker(
             slices_native(deps.settings_store),
         )
         await deps.events.start()
-        client, sdk_port = await _own_client(settings, client)
+        client = await _own_client(settings, client, SERVICE_NAMES["bambuddy"])
         queue = settings.temporal_task_queue_bambuddy
         build_id = settings.revision
         workers = [
@@ -1640,7 +1613,7 @@ async def run_print_worker(
         ]
         routed = asyncio.Event()
         server = (
-            _health_server(settings, deps.metrics, None, health_port, queue, sdk_port, routed)
+            _health_server(settings, deps.metrics, None, health_port, queue, routed)
             if health_port is not None
             else None
         )
@@ -1718,7 +1691,7 @@ async def run_projects_worker(
     crud: CrudClient | None = None
     routes: FlowRoutes | None = None
     try:
-        runtime, sdk_port = _sdk_runtime(settings)
+        runtime = _sdk_runtime(SERVICE_NAMES["projects"])
         # #5298: flow runs, decisions, grants, operations, tasks and payload keys through the
         # API's CRUD routes. A key comes sealed and is opened here with the KEK (plan D10).
         crud = CrudClient(settings.api_internal_url, "projects", credential, metrics=metrics)
@@ -1760,7 +1733,7 @@ async def run_projects_worker(
         )
         routed = asyncio.Event()
         server = (
-            _health_server(settings, metrics, None, health_port, queue, sdk_port, routed)
+            _health_server(settings, metrics, None, health_port, queue, routed)
             if health_port is not None
             else None
         )

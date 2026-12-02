@@ -1012,11 +1012,6 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
             "The nozzle diameters that Fetch from 3DFP exports for each printer model: any"
             " of 0.2, 0.4, 0.6 and 0.8. At least one.",
         ),
-        "temporal_sdk_metrics_port": SettingDoc(
-            "Temporal SDK metrics port",
-            "The loopback port where a worker's Temporal SDK exports its metrics, which the"
-            " worker's /metrics adds. 0 turns it off.",
-        ),
         "temporal_search_attributes": SettingDoc(
             "Write Temporal search attributes",
             "On, workflows set ScadBuddy's search attributes. Turn it on only once the"
