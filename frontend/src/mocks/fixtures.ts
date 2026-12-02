@@ -1297,6 +1297,12 @@ export const settings: Settings = {
   fleet_forget_any_machine: false,
   // #9297 — who may ask a fleet machine for a rescan; stored only, off by default.
   fleet_rescan_any_machine: false,
+  // #9444 — Pomerium's signed identity; stored only, off and unset by default.
+  front_door_identity: false,
+  front_door_issuer: null,
+  front_door_audience: null,
+  front_door_jwks_url: null,
+  front_door_people: [],
   has_google_fonts_api_key: false,
   has_store_s3_secret_access_key: false,
   has_git_remote_token: false,

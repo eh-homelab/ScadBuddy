@@ -263,6 +263,12 @@ class SettingsView(BaseModel):
     fleet_forget_any_machine: bool = False
     #: #9297: whether every person may ask any fleet machine for a rescan; off by default.
     fleet_rescan_any_machine: bool = False
+    #: #9444: Pomerium's signed identity as a person signed in; off by default.
+    front_door_identity: bool = False
+    front_door_issuer: str | None = None
+    front_door_audience: str | None = None
+    front_door_jwks_url: str | None = None
+    front_door_people: list[str] = Field(default_factory=list)
     #: The principals whose activity the assistant follows; ``None``: ``["browser"]``.
     activity_follow: list[str] | None = None
     last_project_id: int | None = None
@@ -582,6 +588,11 @@ def _view(snapshot: SettingsSnapshot, state: AppState) -> SettingsView:
         fleet_capture_logins=stored.fleet_capture_logins,
         fleet_forget_any_machine=stored.fleet_forget_any_machine,
         fleet_rescan_any_machine=stored.fleet_rescan_any_machine,
+        front_door_identity=stored.front_door_identity,
+        front_door_issuer=stored.front_door_issuer,
+        front_door_audience=stored.front_door_audience,
+        front_door_jwks_url=stored.front_door_jwks_url,
+        front_door_people=stored.front_door_people or [],
         activity_repair_window_seconds=stored.activity_repair_window_seconds,
         activity_follow=stored.activity_follow,
         last_project_id=stored.last_project_id,
@@ -696,6 +707,7 @@ async def put_settings(
     _mail_connection_by_a_person(patch)
     _print_watch_by_a_person(patch)
     _flow_access_by_a_person(patch)
+    _front_door_by_a_person(patch)
     _label_printer_by_a_person(patch)
     patch = await asyncio.to_thread(_default_printer, patch, registry)
     if patch.storefront_slice_profile is not None:
@@ -843,6 +855,31 @@ def _print_watch_by_a_person(patch: SettingsPatch) -> None:
 #: Who may answer a flow's question (#7471). A person's to change, so that no agent widens
 #: its own access.
 FLOW_ACCESS = frozenset({"flow_answerers", "device_task_answers"})
+
+
+#: Pomerium's signed identity (#9444). A person's to change, so that no agent, token or
+#: service lets a caller in as a person.
+FRONT_DOOR = frozenset(
+    {
+        "front_door_identity",
+        "front_door_issuer",
+        "front_door_audience",
+        "front_door_jwks_url",
+        "front_door_people",
+    }
+)
+
+
+def _front_door_by_a_person(patch: SettingsPatch) -> None:
+    """403 ``person_only`` for a change (or reset) of the front door's settings by anyone
+    but a person (`core.authorship.by_a_person`)."""
+    touched = (patch.model_fields_set | set(patch.reset)) & FRONT_DOOR
+    if touched and not by_a_person():
+        raise ApiError(
+            status.HTTP_403_FORBIDDEN,
+            "Only a person changes who the front door signs in: " + ", ".join(sorted(touched)),
+            type_=PERSON_ONLY,
+        )
 
 
 def _flow_access_by_a_person(patch: SettingsPatch) -> None:

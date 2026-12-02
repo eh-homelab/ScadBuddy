@@ -17,7 +17,14 @@ from typing import Literal
 
 from fastapi.routing import APIRoute, APIWebSocketRoute
 
-from scadbuddy.auth.models import Anonymous, Caller, Person, PersonalToken, Service
+from scadbuddy.auth.models import (
+    Anonymous,
+    Caller,
+    Person,
+    PersonalToken,
+    Service,
+    signed_in_themselves,
+)
 from scadbuddy.auth.personal_tokens import PERSON_SCOPES
 
 RouteClass = Literal[
@@ -339,9 +346,7 @@ def would_refuse(
         if caller.scope != "write" and method.upper() not in SAFE_METHODS:
             return "out_of_scope"
         return None
-    if route_cls == "person" and not (
-        isinstance(caller, Person) and caller.session.kind in ("login", "break_glass")
-    ):
+    if route_cls == "person" and not signed_in_themselves(caller):
         return "not_a_person"
     if isinstance(caller, Person) and header_needed and not request_header:
         return "no_request_header"

@@ -121,7 +121,7 @@ func WouldRefuse(class string, c Caller, requestHeader, headerNeeded bool, metho
 		}
 		return ""
 	}
-	if class == "person" && !(c.Kind == KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass")) {
+	if class == "person" && !c.SignedIn() {
 		return NotAPerson
 	}
 	if c.Kind == KindPerson && headerNeeded && !requestHeader {
@@ -239,7 +239,7 @@ func (g *Gate) Wrap(route Route, next http.Handler) http.Handler {
 		if route.Template != "" {
 			telemetry.SetRoute(r.Context(), route.Template)
 		}
-		c := g.Resolver.Caller(r.Context(), r.Header)
+		c := g.Resolver.Caller(withSource(r.Context(), r.RemoteAddr), r.Header)
 		r = r.WithContext(WithCaller(r.Context(), c))
 		if c.IsFleetToken() {
 			// Refused in every mode where enforce would refuse it (auth/check.py auth_check,

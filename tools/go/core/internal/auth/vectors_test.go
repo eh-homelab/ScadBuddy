@@ -210,7 +210,7 @@ func TestCallerVectors(t *testing.T) {
 	v := loadVectors(t)
 	pool := testdb.New(t)
 	seed(t, pool, v)
-	r := &Resolver{Pool: pool}
+	r := &Resolver{Pool: pool, FrontDoor: vectorFrontDoor(t)}
 	for _, c := range v.Callers {
 		before := rowTimes(t, pool, v)
 		got := r.Caller(context.Background(), header(c.Headers))
@@ -451,7 +451,7 @@ func TestNothingSecretIsLogged(t *testing.T) {
 	var logs bytes.Buffer
 	restore := captureLogs(&logs)
 	defer restore()
-	r := &Resolver{Pool: pool}
+	r := &Resolver{Pool: pool, FrontDoor: vectorFrontDoor(t)}
 	for _, h := range []map[string]string{
 		{"cookie": SessionCookie + "=" + v.Sessions[0].Token},
 		{"authorization": "Bearer " + v.Tokens[0].Token},
@@ -479,10 +479,11 @@ func TestAPersonsCallerNamesItsSession(t *testing.T) {
 	v := loadVectors(t)
 	pool := testdb.New(t)
 	seed(t, pool, v)
-	r := &Resolver{Pool: pool}
+	r := &Resolver{Pool: pool, FrontDoor: vectorFrontDoor(t)}
 	for _, c := range v.Callers {
 		got := r.Caller(context.Background(), header(c.Headers))
-		if got.Kind != KindPerson {
+		// A front-door caller (#9444) has no session row, so it names none.
+		if got.Kind != KindPerson || got.SessionKind == SessionFrontDoor {
 			if got.SessionID != "" {
 				t.Errorf("%s: a %s caller names session %q", c.Name, got.Kind, got.SessionID)
 			}

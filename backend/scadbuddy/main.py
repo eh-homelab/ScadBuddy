@@ -90,6 +90,7 @@ from scadbuddy.auth.authorship_rule import AuthorshipRule
 from scadbuddy.auth.check import auth_check
 from scadbuddy.auth.component import AUTH
 from scadbuddy.auth.exchange import PER_MACHINE_CALLERS, BootstrapVerifier
+from scadbuddy.auth.front_door import FrontDoor
 from scadbuddy.auth.gate import AuthGate
 from scadbuddy.auth.revoke import RetiredState, retired_state, revoke_retired
 from scadbuddy.auth.start_check import check_enforce
@@ -155,6 +156,7 @@ from scadbuddy.library.settings_store import (
     PUBLIC_URL,
     RECOVER_BAMBUDDY_LIBRARY_SQL,
     StoreNotReadyError,
+    front_door_settings,
     load_render_store_settings,
 )
 from scadbuddy.library.template_copy import TemplateCopyResult, copy_templates
@@ -3118,6 +3120,8 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
             crud_agent_packages.MIRROR_ROUTE_LIMIT,
         ],
     )
+    # Pomerium's signed identity (#9444), read from the stored settings at each request.
+    front_door = FrontDoor(lambda: front_door_settings(state.settings_store))
     # Who the request is from (#4975), inside the cross-site gate (spec 2026-11-01 §8.1).
     # In SCADBUDDY_AUTH_MODE=off it refuses nothing.
     app.add_middleware(
@@ -3125,6 +3129,7 @@ def create_app(settings_override: Settings | None = None) -> FastAPI:
         sessions=lambda: state.components.get(AUTH).sessions,
         credentials=lambda: state.components.get(AUTH).credentials,
         tokens=lambda: state.components.get(AUTH).tokens,
+        front_door=lambda: front_door,
     )
     # A write from a page on another origin is refused before its body is read (#962).
     app.add_middleware(

@@ -751,7 +751,7 @@ func (f *Files) commitFile(ctx context.Context, g target, upload string) (any, e
 func (f *Files) readers(ctx context.Context) ([]string, error) {
 	c := auth.CallerOf(ctx)
 	switch {
-	case c.Kind == auth.KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass") && c.Principal != "":
+	case c.SignedIn() && c.Principal != "":
 		return []string{c.Principal}, nil
 	case c.Kind == auth.KindToken && c.TokenScope == auth.TranscriptsScope && c.Principal != "":
 		return []string{c.Principal}, nil
@@ -1112,7 +1112,7 @@ func (f *Files) content(w http.ResponseWriter, r *http.Request) {
 // in any SCADBUDDY_AUTH_MODE: no token or service sets the archive mark or a grant.
 func person(ctx context.Context) (string, error) {
 	c := auth.CallerOf(ctx)
-	if c.Kind != auth.KindPerson || (c.SessionKind != "login" && c.SessionKind != "break_glass") || c.Principal == "" {
+	if !c.SignedIn() || c.Principal == "" {
 		return "", httpx.WithReason(http.StatusForbidden, "only a person signed in themselves may do this", "not_a_person")
 	}
 	return c.Principal, nil

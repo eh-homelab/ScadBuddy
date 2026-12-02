@@ -151,13 +151,18 @@ func (s *Socket) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // open serves a handshake the gate let through.
 func (s *Socket) open(w http.ResponseWriter, r *http.Request) {
-	c := auth.CallerOf(r.Context())
+	s.accepted(w, r, callerFor(auth.CallerOf(r.Context())))
+}
+
+// callerFor is the socket's caller for c. Only a session's socket closes on its revocation
+// (realtime.py _serve); a front-door caller (#9444) has no session row, so its SessionID is
+// empty and no revocation or read of auth_sessions ends its socket.
+func callerFor(c auth.Caller) caller {
 	who := caller{viewer: c.Principal}
 	if c.Kind == auth.KindPerson {
-		// Only a session's socket closes on its revocation (realtime.py _serve).
 		who.session, who.principal = c.SessionID, c.Principal
 	}
-	s.accepted(w, r, who)
+	return who
 }
 
 // accepted serves a handshake whose caller is who: the origin check, the socket cap, the
