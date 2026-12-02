@@ -250,7 +250,7 @@ Each step keeps the merged rules listed under Constraints and builds on `lib/sca
 ## Left to the builder
 
 - The handler catalog's exact names and parameter schemas, following the inventory catalog's shape.
-- How a use site names a seeded definition, and the later table's shape.
+- How a use site names a definition, and the definitions table's shape.
 - The wasm barcode decoder for browsers without `BarcodeDetector`.
 - Paging and limits of the reply.
 - The visual design, from the mockups shown to the owner on 2026-11-29 (the web reader, grouped hits, phone reader, phone hits, phone picker).
@@ -260,9 +260,9 @@ Each step keeps the merged rules listed under Constraints and builds on `lib/sca
 The owner approved this design on 2026-12-02 (merged #9506). The questions the builder check raised were settled as follows:
 
 - The phone decodes with ML Kit's bundled barcode model (`com.google.mlkit:barcode-scanning`), which ships the model in the app and needs no Google Play services (https://developers.google.com/ml-kit/vision/barcode-scanning/android), with CameraX for the preview.
-- The first build seeds its finder definitions at start; a table edited through core comes later, behind the same definition shape.
-- A load task's spool hits default to oldest first (FIFO), a remembered choice with a toggle like every other sort.
-- The generic web package and the native library stay in this repo until a second consumer exists, with a lint that keeps ScadBuddy imports out of them.
+- Definitions are editable from the first build (owner, 2026-12-02: "editing defs: yes"): a table written through core's routes, with history, and the seeded definitions as each id's default.
+- A load task's spool hits default to oldest first (FIFO), a remembered choice with a toggle like every other sort (owner, 2026-12-02: "load tasks, yes").
+- The generic web package and the native library stay in this repo, isolated, until a second consumer exists, with a lint that keeps ScadBuddy imports out of them (owner, 2026-12-02: "same repo but isolated for now").
 
 ## Calls I made (not decided by the owner)
 
