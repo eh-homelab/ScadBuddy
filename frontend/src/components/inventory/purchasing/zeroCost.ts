@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { calculateCostPerKg, getType } from '../../../api/filament'
 import type { InvoiceLine, ZeroCostValue } from '../../../api/purchasing'
 import { cmpDecimals, parseDecimal, roundDecimal, toScaled } from '../../../lib/decimal'
@@ -153,6 +153,10 @@ const ASK_AFTER_MS = 300
  */
 export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostText>, facts: Record<string, TypeFacts>): OfferPerKg {
   const [found, setFound] = useState<OfferPerKg>({})
+  const foundRef = useRef(found)
+  useEffect(() => {
+    foundRef.current = found
+  }, [found])
   const asks = [...new Set(lines.map((line) => perKgAsk(line, texts[line.position], line.typeId ? facts[line.typeId] : undefined)).filter((ask): ask is string => ask !== null))]
     .sort()
     .join(',')
@@ -160,7 +164,12 @@ export function useOfferPerKg(lines: ZeroLine[], texts: Record<number, ZeroCostT
     if (!asks) return
     let live = true
     const timer = setTimeout(() => {
-      const sending = asks.split(',')
+      const kept = foundRef.current
+      const sending = asks.split(',').filter((ask) => {
+        const answer = kept[ask]
+        return !answer || 'failed' in answer
+      })
+      if (sending.length === 0) return
       setFound((was) => Object.fromEntries(Object.entries(was).filter(([ask]) => !sending.includes(ask))))
       for (const ask of sending) {
         const [price, quantity, net] = ask.split('|')

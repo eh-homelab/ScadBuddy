@@ -144,4 +144,28 @@ describe("asking Go for a $0 line's prices (#9301)", () => {
     release()
     await waitFor(() => expect(result.current['9|1|1000']).toEqual({ perKg: '9.0000' }))
   })
+
+  it("keeps another line's answer and asks only the line whose value changed", async () => {
+    const asked: string[] = []
+    server.use(
+      http.get('/api/v1/filament/cost-per-kg', ({ request }) => {
+        const price = new URL(request.url).searchParams.get('price')!
+        asked.push(price)
+        return HttpResponse.json({ price_per_kg: `${price}.0000` })
+      }),
+    )
+    const lines = [free(), free({ position: 3 })]
+    const { result, rerender } = renderHook(({ b }: { b: string }) => useOfferPerKg(lines, { 2: { offer: '5' }, 3: { offer: b } }, {}), { initialProps: { b: '7' } })
+    await waitFor(() => expect(result.current['7|1|1000']).toEqual({ perKg: '7.0000' }))
+    expect(result.current['5|1|1000']).toEqual({ perKg: '5.0000' })
+    asked.length = 0
+    const seen: boolean[] = []
+    rerender({ b: '8' })
+    await waitFor(() => {
+      seen.push('5|1|1000' in result.current)
+      expect(result.current['8|1|1000']).toEqual({ perKg: '8.0000' })
+    })
+    expect(asked).toEqual(['8'])
+    expect(seen.every(Boolean)).toBe(true)
+  })
 })
