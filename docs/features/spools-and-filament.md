@@ -856,8 +856,8 @@ and slot of the AMS tray that is its place, else null. The "New tag" card says "
 this tag." and lists the candidates first, each with a "This is spool #N" button that binds the
 tag (`bind_spool_id`); the tag's fields, "Create a spool from this tag" and "Bind to a spool"
 come below them. A Bambu tag's draft also holds its Bambu colour code (#8271): core asks the
-API for the one code of Bambu Studio's colour table whose material ID and colours are the
-tag's (alpha left out), and puts it in the spool property `colour_code`, with the table's name
+API for the one code of Bambu Studio's colour table whose material ID is the tag's and
+whose colours begin with the tag's colours (alpha left out), and puts it in the spool property `colour_code`, with the table's name
 of the colour as `colour_name`. With no such code, or more than one, the draft has neither. The
 spool made from the draft keeps both. An OpenSpool write holds the published keys of
 [openspool.io/rfid.html](https://openspool.io/rfid.html) and every extended key of
