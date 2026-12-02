@@ -18,11 +18,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
-from scadbuddy.bambuddy.print_run import RunRefusalError, run_route
+from scadbuddy.bambuddy.print_run import RunRefusalError, registry_printer, run_route
 from scadbuddy.library.settings_store import StoredSettings
 from scadbuddy.printers.lan import ca_context
 from scadbuddy.printers.models import BambuddyView, PrinterRow
 from scadbuddy.printers.virtual_dispatch import (
+    NEEDS_NATIVE_REFUSAL,
     NO_TARGET_REFUSAL,
     PROXY_REFUSAL,
     unprintable,
@@ -112,7 +113,7 @@ def test_the_address_is_the_remote_interface_else_a_bound_one() -> None:
 
 def test_prods_virtual_printer_can_take_a_print() -> None:
     assert unprintable(virtual(), target()) is None
-    [listed] = virtual_targets([target(), virtual()])
+    [listed] = virtual_targets([target(), virtual()], native=True)
     assert listed.printer == VIRTUAL and listed.target == TARGET
     # Listed by its own name, as any printer is; the mode is only a detail.
     assert listed.name == "Bambuddy" and listed.mode == "queue"
@@ -120,8 +121,8 @@ def test_prods_virtual_printer_can_take_a_print() -> None:
 
 
 def test_a_virtual_printer_turned_off_or_stopped_is_not_listed() -> None:
-    assert virtual_targets([target(), virtual(enabled=False)]) == []
-    assert virtual_targets([target(), virtual(running=False)]) == []
+    assert virtual_targets([target(), virtual(enabled=False)], native=True) == []
+    assert virtual_targets([target(), virtual(running=False)], native=True) == []
 
 
 def test_a_listed_virtual_printer_says_why_it_cannot_take_a_print() -> None:
@@ -131,8 +132,37 @@ def test_a_listed_virtual_printer_says_why_it_cannot_take_a_print() -> None:
     assert no_code is not None and "no LAN access code" in no_code
     nowhere = unprintable(virtual(remote_interface_ip=None, bind_ip="0.0.0.0"), target())
     assert nowhere is not None and "no address" in nowhere
-    [listed] = virtual_targets([virtual("proxy"), target()])
+    [listed] = virtual_targets([virtual("proxy"), target()], native=True)
     assert listed.reason == PROXY_REFUSAL
+
+
+def test_off_the_hot_paths_backends_a_virtual_printer_is_listed_with_why_not() -> None:
+    """#9494 review: on Bambuddy's backends a run on one is always refused, so the dialog
+    must not offer it as printable. Its own reason still comes first."""
+    [listed] = virtual_targets([target(), virtual()], native=False)
+    assert listed.reason == NEEDS_NATIVE_REFUSAL
+    [proxy] = virtual_targets([target(), virtual("proxy")], native=False)
+    assert proxy.reason == PROXY_REFUSAL
+
+
+async def test_off_the_hot_paths_backends_a_read_refuses_a_virtual_printer() -> None:
+    """#9494 review: Arrange, a quote and the dialog's check on Bambuddy's backends must
+    refuse it as the run does, not judge its target over Bambuddy's path."""
+    with pytest.raises(RunRefusalError) as refused:
+        await registry_printer(
+            VIRTUAL,
+            None,
+            StoredSettings.model_validate({}),
+            Rows(target(), virtual()),  # type: ignore[arg-type]
+        )
+    assert "its own slicer" in refused.value.detail
+    row, bambuddy_id = await registry_printer(
+        VIRTUAL,
+        None,
+        StoredSettings.model_validate(HOT_PATH),
+        Rows(target(), virtual()),  # type: ignore[arg-type]
+    )
+    assert row is not None and row.id == TARGET and bambuddy_id == 1
 
 
 async def test_a_run_on_a_virtual_printer_is_planned_on_its_target() -> None:

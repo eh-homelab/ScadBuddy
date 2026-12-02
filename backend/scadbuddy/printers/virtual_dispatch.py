@@ -58,6 +58,10 @@ NO_ADDRESS_REFUSAL = (
 )
 NOT_SYNCED_REFUSAL = "Bambuddy has not reported it yet: sync the printers in Settings"
 NOT_LISTED_REFUSAL = "Bambuddy no longer lists it"
+NEEDS_NATIVE_REFUSAL = (
+    "ScadBuddy hands a print to one only with its own slicer, library and store: choose"
+    " those in Settings, or print on its target"
+)
 
 
 def vp_address(remote_interface_ip: str | None, bind_ip: str | None) -> str | None:
@@ -129,9 +133,11 @@ class VirtualTarget(BaseModel):
     reason: str | None = None
 
 
-def virtual_targets(rows: list[PrinterRow]) -> list[VirtualTarget]:
+def virtual_targets(rows: list[PrinterRow], *, native: bool) -> list[VirtualTarget]:
     """Each virtual printer of ``rows`` the dialog lists (`offered`), with why a run
-    cannot be handed to it when it cannot."""
+    cannot be handed to it when it cannot. ``native`` is whether the stored backends are
+    the hot path's (`hot_path.native_backends`): off them no run can be handed to one,
+    so each is listed with `NEEDS_NATIVE_REFUSAL`."""
     by_id = {row.id: row for row in rows}
     targets: list[VirtualTarget] = []
     for row in rows:
@@ -146,7 +152,7 @@ def virtual_targets(rows: list[PrinterRow]) -> list[VirtualTarget]:
                 mode=mode,
                 target=target.id if target else None,
                 model=target.model if target else row.model,
-                reason=unprintable(row, target),
+                reason=unprintable(row, target) or (None if native else NEEDS_NATIVE_REFUSAL),
             )
         )
     return targets

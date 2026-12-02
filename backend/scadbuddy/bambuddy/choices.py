@@ -554,14 +554,17 @@ async def with_lan_printers(
     """``view`` with the registry printers a run would reach over the LAN (#3818), and
     why each other one is not reached (#3823). The registry is read on every backend:
     on Bambuddy's no row is native, and the backends are among the reasons. While
-    Bambuddy is set up, also Bambuddy's virtual printers a print can be handed to
-    (#9494)."""
+    Bambuddy is set up, also Bambuddy's virtual printers, each with why a print cannot
+    be handed to it when it cannot (#9494), the backends among the reasons."""
     if printers is None:
         return view
     try:
         rows, blocked = await lan_reach(settings, printers.store, printers.reports)
         virtual = (
-            virtual_targets(await asyncio.to_thread(printers.store.list))
+            virtual_targets(
+                await asyncio.to_thread(printers.store.list),
+                native=native_backends(settings),
+            )
             if settings.bambuddy_url
             else []
         )

@@ -36,8 +36,11 @@ mode beside it (#9494, the owner's decision of 2026-12-01, which reverses #4972)
 server lists the enabled, running ones (`ChoicesView.virtual_printers`,
 `printers/virtual_dispatch.py` `virtual_targets`) and gives a `reason` for one that cannot
 take a print: a proxy virtual printer, one with no target, one whose target has no LAN
-access code, or one with no address. The dialog shows that one but does not let it be
-chosen. The strip and the hot path's health still count no virtual printer as hardware.
+access code, one with no address, or any one while the backends are not the native ones
+(`NEEDS_NATIVE_REFUSAL`). The dialog shows that one but does not let it be chosen. Off
+the native backends every read that names one (the dialog's check, Arrange, a quote) is
+refused as a run is (`print_run._named`, `VIRTUAL_NEEDS_NATIVE`), never judged as its
+target over Bambuddy's path. The strip and the hot path's health still count no virtual printer as hardware.
 
 A run on a virtual printer needs the native backends. `print_run.run_route` plans it on
 its target's registry row and fresh LAN report (`RunRoute.via` is the virtual printer),

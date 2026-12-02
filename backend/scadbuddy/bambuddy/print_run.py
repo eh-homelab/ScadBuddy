@@ -3429,9 +3429,9 @@ async def registry_printer(
 ) -> tuple[PrinterRow | None, int | None]:
     """The registry row a dialog body names as ``printer`` beside ``printer_id``, and the
     Bambuddy printer it is, judged as a run judges them (`_named_printer`): for the reads
-    that are not a run (Arrange, a quote, #4551). A disagreeing pair, or a virtual
-    printer with no target, is the run's refusal (`RunRefusalError`, a 422); a virtual printer
-    with a target is judged as its target."""
+    that are not a run (Arrange, a quote, #4551). A disagreeing pair, a virtual printer
+    with no target, or a virtual printer off the hot path's backends is the run's refusal
+    (`RunRefusalError`, a 422); any other virtual printer is judged as its target."""
     return await _named_printer(printer, printer_id, settings, printers)
 
 
@@ -3478,7 +3478,10 @@ async def _named(
     via: PrinterRow | None = None
     if named is not None and named.kind != "physical":
         # #9494: a Bambuddy virtual printer is planned on its target, the printer it
-        # forwards to, and the run is handed to it (`_virtual_route`).
+        # forwards to, and the run is handed to it (`_virtual_route`). Off the hot path's
+        # backends no run can be, so no reader judges it as its target over Bambuddy.
+        if not native_backends(settings):
+            raise RunRefusalError(VIRTUAL_NEEDS_NATIVE)
         via = named
         target = (
             None
