@@ -1,6 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import { addDecimals, cmpDecimals, divDecimal, mulDecimals, roundDecimal, subDecimals } from '../../lib/decimal'
-import { newestFirst, perKg, perUnit } from './costing'
+import { newestFirst, perKg, perUnit, round4 } from './costing'
 import type { components } from '../../api/schema'
 import { mockSettings } from '../handlers'
 import { itemKeysInUse, marksOf, rowPropertiesRefusal, saveRowProperties, schemaProblem } from './entities'
@@ -1274,12 +1274,13 @@ export const handlers = [
             item_id,
             offer_id: point.offer_id,
             id: point.id,
-            price: point.price,
+            // Go writes each figure as `numeric::text`, at 4 places ("5.9900").
+            price: round4(point.price),
             currency: point.currency,
             on_date: point.on_date,
             source: point.source,
-            price_per_unit: point.price_per_unit,
-            price_per_kg: point.price_per_kg ?? null,
+            price_per_unit: round4(point.price_per_unit),
+            price_per_kg: point.price_per_kg == null ? null : round4(point.price_per_kg),
           })),
       }
     }),

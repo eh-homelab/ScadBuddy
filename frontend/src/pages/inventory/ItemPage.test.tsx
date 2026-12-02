@@ -86,22 +86,30 @@ describe('ItemPage (#7067)', () => {
     await user.click(screen.getByRole('button', { name: 'Receive' }))
     const form = screen.getByRole('form', { name: 'Receive a lot' })
     await waitFor(() => expect(within(form).getByLabelText(/Unit cost/)).toHaveValue('0.0599'))
-    expect(form).toHaveTextContent("Starts at Amazon's newest price per unit (5.99 for 100 each). Change it to what you paid.")
+    expect(form).toHaveTextContent("Starts at Amazon's newest price per unit ($5.99 for 100 each). Change it to what you paid.")
 
     await user.click(within(form).getByRole('radio', { name: 'For the whole lot' }))
-    // The quantity is one pack of 100: the newest point's price is the lot's.
-    expect(within(form).getByLabelText(/Total cost/)).toHaveValue('5.99')
+    // The quantity is one pack of 100: the newest point's price is the lot's, as Go writes it (4 places).
+    expect(within(form).getByLabelText(/Total cost/)).toHaveValue('5.9900')
     expect(form).toHaveTextContent("Starts at Amazon's newest price for 100 each. Change it to what you paid.")
-    const qty = within(form).getByLabelText('Quantity')
+    await user.click(within(form).getByRole('button', { name: 'Receive lot' }))
+    await waitFor(() => expect(bodyOf('receiveLot')).toHaveLength(1))
+    expect(bodyOf('receiveLot')).toEqual([{ qty: '100', total_cost_minor: '599.00', note: '' }])
+
+    await user.click(await screen.findByRole('button', { name: 'Receive' }))
+    const again = screen.getByRole('form', { name: 'Receive a lot' })
+    await user.click(within(again).getByRole('radio', { name: 'For the whole lot' }))
+    const qty = within(again).getByLabelText('Quantity')
     await user.clear(qty)
     await user.type(qty, '300')
     // Not one pack: no prefill, and the browser works out no total.
-    const total = within(form).getByLabelText(/Total cost/)
+    const total = within(again).getByLabelText(/Total cost/)
     expect(total).toHaveValue('')
+    expect(again).toHaveTextContent("Type what the whole lot cost. Amazon's newest price is $5.99 for 100 each.")
     await user.type(total, '15.50')
-    await user.click(within(form).getByRole('button', { name: 'Receive lot' }))
-    await waitFor(() => expect(bodyOf('receiveLot')).toHaveLength(1))
-    expect(bodyOf('receiveLot')).toEqual([{ qty: '300', total_cost_minor: '1550', note: '' }])
+    await user.click(within(again).getByRole('button', { name: 'Receive lot' }))
+    await waitFor(() => expect(bodyOf('receiveLot')).toHaveLength(2))
+    expect(bodyOf('receiveLot')[1]).toEqual({ qty: '300', total_cost_minor: '1550', note: '' })
   })
 
   it("prefills the unit cost from the offer price Go chose, in the shop's currency", async () => {

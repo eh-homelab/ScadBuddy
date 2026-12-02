@@ -400,8 +400,9 @@ function ReceiveLotForm({ item, offer, point, money, places, onDone }: { item: I
         minor = majorToMinor(shown, money.exponent, money.exponent + UNIT_COST_PLACES)
         if (minor === null) return write.fail(`Enter the cost of one unit, such as 0.25, with up to ${money.exponent + UNIT_COST_PLACES} decimals, or leave it empty.`)
       } else {
-        minor = majorToMinor(shown, money.exponent)
-        if (minor === null) return write.fail(`Enter what the whole lot cost, such as 12.50, with up to ${money.exponent} decimals, or leave it empty.`)
+        // Go's pack price has 4 places ("5.9900"), and Go keeps up to 6 minor places (`store/decimal.go` `six`).
+        minor = majorToMinor(shown, money.exponent, money.exponent + UNIT_COST_PLACES)
+        if (minor === null) return write.fail(`Enter what the whole lot cost, such as 12.50, with up to ${money.exponent + UNIT_COST_PLACES} decimals, or leave it empty.`)
       }
     }
     const costField = minor === null ? {} : basis === 'unit' ? { unit_cost_minor: minor } : { total_cost_minor: minor }
@@ -410,6 +411,9 @@ function ReceiveLotForm({ item, offer, point, money, places, onDone }: { item: I
   }
 
   const currency = money.currency ?? 'shop currency'
+  // Go's pack price in the shop currency, as the money formatter writes it ("$5.99"); Go's own text when it has more places than a cost keeps.
+  const packMinor = point ? majorToMinor(point.price, money.exponent, money.exponent + UNIT_COST_PLACES) : null
+  const packPrice = point ? (packMinor === null ? point.price : minorText(packMinor, money)) : ''
   return (
     <ActionForm name="Receive a lot" onSubmit={submit} error={write.error} running={write.running}>
       <Field label="Quantity" id={`${id}-qty`}>
@@ -437,10 +441,10 @@ function ReceiveLotForm({ item, offer, point, money, places, onDone }: { item: I
       {offer && point && (
         <p className="w-full text-muted-foreground">
           {basis === 'unit'
-            ? `Starts at ${offer.supplier_name}'s newest price per unit (${point.price} for ${offer.pack_size} ${offer.pack_uom}). Change it to what you paid.`
+            ? `Starts at ${offer.supplier_name}'s newest price per unit (${packPrice} for ${offer.pack_size} ${offer.pack_uom}). Change it to what you paid.`
             : onePack
               ? `Starts at ${offer.supplier_name}'s newest price for ${offer.pack_size} ${offer.pack_uom}. Change it to what you paid.`
-              : `Type what the whole lot cost. ${offer.supplier_name}'s newest price is ${point.price} for ${offer.pack_size} ${offer.pack_uom}.`}
+              : `Type what the whole lot cost. ${offer.supplier_name}'s newest price is ${packPrice} for ${offer.pack_size} ${offer.pack_uom}.`}
         </p>
       )}
     </ActionForm>
