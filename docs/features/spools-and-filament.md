@@ -1130,6 +1130,42 @@ A catalog value and a catalog colour say where they come from and how exact they
   (`frontend/src/components/entities/ValueSources.tsx`).
 - Agent: `entity_property_set` takes `detail` (`agent/src/tools/entities.ts`).
 
+### Material filters, compare and my collection (#8071)
+
+Plan: [2026-12-02-material-filters.md](../superpowers/plans/2026-12-02-material-filters.md).
+No route was added: each view reads routes that exist (the plan's "Interfaces").
+
+- The use flags are boolean keys of the `material` schema: `fibre_reinforced`,
+  `flame_retardant`, `esd_safe`, `soluble`, `food_contact` and `uv_resistant`. The migration
+  merges them as #8070 merged its keys; a key that the schema has already keeps its own
+  definition (`backend/scadbuddy/migrations/20261202T0832Z_material_use_keys.sql`). Set them
+  in a material's properties.
+- **Find a material** (Filament → Catalog → Materials, above the list): a use preset sets
+  the filters, and the person can change them after (outdoor: UV resistant and heat
+  deflection at least 60 °C; car interior: heat deflection at least 90 °C; strong: tensile
+  strength at least 60 MPa; flexible; food contact). These numbers are ScadBuddy's own
+  starting points, not a standard. The filters are the use flags, the catalog column
+  `flexible`, and a lowest heat deflection and tensile strength. A missing value never
+  passes a filter; the view says how many materials were left out only for a missing value.
+  Archived materials are not listed (`frontend/src/components/filament/materialFilters.ts`,
+  `MaterialFinder.tsx`).
+- **Compare**: each match has a Compare toggle; two picks show a table, and a third pick drops
+  the oldest. Each row shows both values with the unit and the source of each (#8070). The
+  better value has a check mark: the higher number for strength, stiffness, elongation, heat
+  deflection, impact and the hours outside dry storage; `true` for flame retardant, ESD safe,
+  UV resistant and food contact; `false` for needs an enclosure, abrasive, hygroscopic and
+  needs a hardened nozzle. Density, the temperatures, drying, fibre-reinforced, soluble and
+  flexible get no mark. Equal values, a missing value and two units that differ get no mark;
+  a value with no unit is read in the key's usual unit (`materialCompare.ts` `COMPARED`).
+- **My collection** (Filament → Catalog → Colours, above the list): a line is a brand, a
+  material and a subtype of the unarchived spools; the view opens on the line with the most
+  spools. A catalog colour is in the line when its maker matches the brand's name or an
+  alias, and its material name matches "material subtype" (or, with no material name, its
+  material is the line's), all by `catalog_key`. A colour is owned when a spool of the line
+  has the same colour name, or the same hex with alpha ignored. The view lists the owned
+  colours with their spool numbers, the missing colours as dashed slots, and the line's
+  spools whose colour the catalog lacks (`colourCollection.ts`, `ColourCollection.tsx`).
+
 ## Code
 
 - Routes:
