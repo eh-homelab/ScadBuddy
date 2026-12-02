@@ -47,8 +47,7 @@ The page leaves room for a "Context" tab (`FleetSessionPage.tsx` `TABS`), which 
 
 ## Tests
 
-- Core: `tools/go/core/internal/fleet/sessionlog_test.go`, `fleet_session_test.go` and
-  `internal/realtime/fleet_test.go` (they need `SCADBUDDY_TEST_DATABASE_URL`).
+- Core: `tools/go/core/internal/fleet/sessionlog_test.go`, `tools/go/core/internal/realtime/fleet_test.go` and `tools/go/core/fleet_session_test.go` (the last needs `SCADBUDDY_TEST_DATABASE_URL`).
 - Frontend: `frontend/src/pages/FleetSessionPage.test.tsx`,
   `frontend/src/components/fleet/session/sessionView.test.ts`; mocks
   `frontend/src/mocks/features/fleetSession.ts`.
