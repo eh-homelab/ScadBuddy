@@ -7,7 +7,6 @@ import uuid
 import zipfile
 from collections.abc import Callable, Container, Coroutine, Iterator
 from dataclasses import dataclass
-from datetime import timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -29,8 +28,8 @@ from scadbuddy.bambuddy.filaments3mf import UnreadableFilamentsError
 from scadbuddy.core.settings import Settings
 from scadbuddy.filament.bb_sync_nudge import FilamentSyncNudger
 from scadbuddy.flows.agent_tools import AgentTools, AgentToolsUnavailableError
+from scadbuddy.inventory.component import INVENTORY
 from scadbuddy.main import create_app
-from scadbuddy.orders import costs as order_costs
 from scadbuddy.render import submit as submit_module
 from scadbuddy.render.bambu3mf import PLATE_THUMBNAIL
 from scadbuddy.workflows.client import DEPLOYMENT_NAME, LIBRARY_DEPLOYMENT_NAME
@@ -46,6 +45,7 @@ from tests.support.deployment import (
     BUILD_SERVES_TIMEOUT,
     wait_until_build_serves,
 )
+from tests.support.inventory_core import CostUnavailable
 from tests.support.sb_rows import seed_app_sb_spools
 from tests.support.store import content, pool, s3  # noqa: F401
 from tests.support.temporal import (
@@ -319,15 +319,6 @@ def filament_nudges(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
 
 
 @pytest.fixture(autouse=True)
-def _short_cost_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    """#9301: no Go worker serves the inventory queue here, so a read that asks Go's
-    costing through a `Pricer` (a value read, a job cost) waits out its deadline; it is
-    short here. A test that checks the values installs a stand-in
-    (`tests/support/costing.py` `install_go_rule`), which answers at once."""
-    monkeypatch.setattr(order_costs, "COST_READ_SCHEDULE_TO_CLOSE", timedelta(seconds=0.2))
-
-
-@pytest.fixture(autouse=True)
 def filament_signals(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
     """R-T10-3: the signal-only nudges a save sends when nothing pushes now, recorded (each
     one's ``url``, ``None`` for the configured Bambuddy) and never sent, as
@@ -355,6 +346,12 @@ def _clients_wait_for_the_render_build(
     def entered(self: TestClient) -> TestClient:
         test_client = enter(self)
         state = getattr(getattr(self.app, "state", None), STATE_ATTR, None)
+        # #9301: no Go worker serves the costing here, so a read that asks it is unpriced
+        # at once; a test that checks values installs `install_go_rule`, which replaces
+        # the core.
+        if isinstance(state, AppState):
+            inventory_core = state.components.get(INVENTORY).core
+            inventory_core._temporal = CostUnavailable(inventory_core._temporal)
         settings = state.settings if isinstance(state, AppState) else None
         if settings is None or not settings.temporal_worker_inprocess:
             return test_client

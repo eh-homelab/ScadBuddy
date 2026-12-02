@@ -246,6 +246,11 @@ def _days(since: datetime | None, now: datetime) -> float | None:
     return None if since is None else (now - since).total_seconds() / _DAY
 
 
+def used_grams(events: Sequence[SpoolEvent]) -> float:
+    """The grams of the spool's plates, over its whole life."""
+    return sum(p.grams for p in plates(events))
+
+
 def spool_metrics(
     events: Sequence[SpoolEvent],
     *,
@@ -269,7 +274,7 @@ def spool_metrics(
     over 0 m (a failed plate's 0 m counts for nothing), at ``diameter_mm``, against
     ``density_g_cm3``, the spool's effective type density."""
     found = plates(events)
-    used = sum(p.grams for p in found)
+    used = used_grams(events)
     lengthed = [p for p in found if p.length_m is not None and p.length_m > 0]
     metres = sum(p.length_m or 0.0 for p in lengthed) if lengthed else None
     implied = (

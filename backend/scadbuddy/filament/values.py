@@ -12,14 +12,18 @@ the read is unknown, and the read says so (``value_unknown``) rather than failin
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from math import isfinite
 from uuid import UUID
 
+from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import models as m
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery
+from scadbuddy.inventory.core_client import CostAnswer, CostQuery, CostRefusedError
+
+logger = logging.getLogger(__name__)
 
 #: Go's answers to use queries, in their order: called from the thread a read runs on.
 SpoolPrices = Callable[[Sequence[CostQuery]], Sequence[CostAnswer]]
@@ -35,7 +39,10 @@ def ask(prices: SpoolPrices | None, queries: Sequence[CostQuery]) -> list[CostAn
         return None
     try:
         answers = list(prices(queries))
+    except (ApiError, CostRefusedError):
+        return None
     except Exception:
+        logger.exception("a spool's value could not be priced")
         return None
     return answers if len(answers) == len(queries) else None
 

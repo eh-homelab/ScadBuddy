@@ -154,7 +154,7 @@ class MetricsStore:
             events = ledger.events(conn, spool_id)
             orders = _orders(conn, events)
             type_error = None if spool.type_id is None else _type_ams_error(conn, spool.type_id)
-        used = sum(p.grams for p in metrics.plates(events))
+        used = metrics.used_grams(events)
         cost_used, value_left, unknown = _history_costs(prices, spool, used)
         label = spool.effective.label_weight_g
         return mm.SpoolHistory(

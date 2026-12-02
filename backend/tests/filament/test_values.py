@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 from uuid import UUID, uuid4
+
+import pytest
 
 from scadbuddy.filament import models as m
 from scadbuddy.filament.values import spool_values
@@ -89,3 +92,21 @@ def test_a_failed_call_makes_every_value_unknown() -> None:
 
 def test_no_prices_is_unknown() -> None:
     assert spool_values(None, [_spool(5.0)]).unknown
+
+
+def test_a_pricer_that_raises_leaves_the_values_unknown_and_logs_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(queries: Sequence[CostQuery]) -> list[CostAnswer]:
+        raise RuntimeError("the pricer broke")
+
+    spool = _spool(500.0)
+
+    with caplog.at_level(logging.ERROR, logger="scadbuddy.filament.values"):
+        values = spool_values(broken, [spool])
+
+    assert values.unknown
+    assert values.of(spool) is None
+    [record] = caplog.records
+    assert record.exc_info is not None
+    assert isinstance(record.exc_info[1], RuntimeError)

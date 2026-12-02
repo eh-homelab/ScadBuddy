@@ -1636,7 +1636,8 @@ class FilamentSpoolSummary(BaseModel):
     cost_per_kg: Decimal | None = None
     #: ``cost_per_kg`` / 1000, to six places.
     price_per_g: float | None = None
-    #: What the grams left on this spool are worth, to four places (0 with none left).
+    #: What the grams left on this spool are worth, to four places (0 with none left, when
+    #: the spool has a cost per kg).
     value_left: float | None = None
     #: What ``grams`` cost, when the caller asked about ``grams`` (a plate's use).
     grams: float | None = None
