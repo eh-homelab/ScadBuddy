@@ -7,6 +7,10 @@ export const id = 'memory'
 export const area: AreaId = 'assistant'
 export const title = 'Memory'
 export const order = 100
+export const entries = [
+  { title: 'Hindsight memory', help: 'Recall settings for the assistant.' },
+  { title: 'Recall query limit (characters)' },
+] as const
 export const hideWhenEmpty = true
 
 /** Saves on its own, read at each turn; shown only where the assistant is available. */

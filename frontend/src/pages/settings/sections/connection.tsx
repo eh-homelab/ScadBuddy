@@ -27,6 +27,13 @@ export const id = 'connection'
 export const area: AreaId = 'general'
 export const title = 'Connection'
 export const order = 10
+export const fieldIds = {
+  bambuddy_url: 'bambuddy-url',
+  bambuddy_web_urls: 'bambuddy-web-urls',
+  bambuddy_api_key: 'bambuddy-key',
+  bambuddy_render_api_key: 'bambuddy-render-key',
+  public_url: 'public-url',
+} as const
 
 /** How ScadBuddy reaches Bambuddy and Bambuddy reaches ScadBuddy, its test and the sidebar entry. */
 export function Component() {

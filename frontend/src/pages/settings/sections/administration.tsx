@@ -32,6 +32,15 @@ export const id = 'administration'
 export const area: AreaId = 'system'
 export const title = 'Administration'
 export const order = 20
+/** Shown here read-only; the form does not save it. */
+export const keys = ['person_routes_anonymous_as'] as const
+
+export const fieldIds = {
+  activity_follow: 'activity-follow',
+  activity_ttl_seconds: 'activity-ttl',
+  activity_repair_window_seconds: 'activity-repair',
+  service_credential_retention_days: 'credential-retention',
+} as const
 
 /**
  * Who the activity bell follows, how long activity and ended service credentials are kept
@@ -184,7 +193,7 @@ export function Component() {
         {...docOf(form.settings, 'person_routes_also_allow')}
         error={errors.person_routes_also_allow}
       >
-        <div className="grid gap-2">
+        <div id="setting-person_routes_also_allow" className="grid gap-2">
           {PERSON_ALSO.map(({ entry, label }) => (
             <SwitchField
               key={entry}
