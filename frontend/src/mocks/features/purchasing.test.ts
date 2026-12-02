@@ -87,7 +87,8 @@ describe('the purchasing mocks (#9006 K3)', () => {
       ['3.2957', '43.2757', 'receipt-wide 8.2%'],
       ['3.9543', '51.9243', 'receipt-wide 8.2%'],
     ])
-    expect(draft.lines[0]).toMatchObject({ billed_units: '2', free_units: '0', short_units: '0', unit_cost: '21.6379', kind: 'stock' })
+    // 43.2757 over 2 is 21.63785: Go's `LineUnitCost` rounds it half to even.
+    expect(draft.lines[0]).toMatchObject({ billed_units: '2', free_units: '0', short_units: '0', unit_cost: '21.6378', kind: 'stock' })
   })
 
   it('refuses a mixed line tax, a fifth decimal and a quantity over 1,000 with 422', async () => {

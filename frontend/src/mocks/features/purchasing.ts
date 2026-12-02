@@ -27,7 +27,7 @@ import {
   seedPrice,
   stockOf,
 } from './inventory'
-import { newestFirst, perKg } from './costing'
+import { newestFirst, perKg, perUnit, unitCost } from './costing'
 import { isSessionLive, startImportSession } from './assistantSessions'
 import { seedInput, SHOP_CURRENCY, type SeedInvoice } from './purchasingSeed'
 
@@ -237,11 +237,12 @@ const difference = (invoice: Stored) =>
 
 const billedOf = (line: Line) => plain(mulDecimal(line.pack_size, line.quantity))
 const receivedOf = (line: Line) => line.received_units ?? billedOf(line)
-const unitCost = (line: Line) => (cmpDecimals(receivedOf(line), '0') > 0 ? money(divDecimal(line.allocated_cost, receivedOf(line), UNIT)) : null)
+/** Go's `LineUnitCost`: the allocated cost over the units received (`costing.ts` `perUnit`). */
+const lineUnitCost = (line: Line) => (cmpDecimals(receivedOf(line), '0') > 0 ? money(perUnit(line.allocated_cost, receivedOf(line))) : null)
 /** `money.PricePerPack`: the line total over the units billed, times the offer's pack. */
 const pricePerPack = (line: Line, offerPack: string) => money(divDecimal(mulDecimals(line.line_total, offerPack), billedOf(line), UNIT))
-/** The line's unit cost in minor units of `currency`, to the millionth (Go's `six`). */
-const unitCostMinor = (line: Line, currency: string) => roundDecimal(divDecimal(mulDecimal(line.allocated_cost, 10 ** minorExponent(currency)), receivedOf(line), 6), 6)
+/** Go's `LineUnitCostMinor`: the line's unit cost in minor units of `currency` (`costing.ts` `unitCost`). */
+const unitCostMinor = (line: Line, currency: string) => unitCost(mulDecimal(line.allocated_cost, 10 ** minorExponent(currency)), receivedOf(line))
 /** A spool's cost per kg from its line: Go's `handlers.UnitCostPerKg`, the unit cost in major units over `label` grams (`costing.ts` `perKg`). */
 function spoolPerKg(line: Line, currency: string, label: number): string {
   const minor = unitCostMinor(line, currency)
@@ -276,7 +277,7 @@ function lineView(line: Line): S['InventoryInvoiceLine'] {
     billed_units: billed,
     free_units: plain(max0(subDecimals(received, billed))),
     short_units: plain(max0(subDecimals(billed, received))),
-    unit_cost: unitCost(line),
+    unit_cost: lineUnitCost(line),
     made,
   }
 }
@@ -309,7 +310,7 @@ export function invoiceRefOf(spoolId: string, lineId?: string): S['SpoolInvoiceR
       supplier_name: supplierOf(invoice.supplier_id)?.name ?? '',
       line_id: line.id,
       line_position: line.position,
-      unit_cost: unitCost(line) ?? money('0'),
+      unit_cost: lineUnitCost(line) ?? money('0'),
     }
   }
   return null
