@@ -3,8 +3,10 @@
 //
 // It answers POST /api/v1/filament/tags/reads, the one input path of every tag read (spec
 // 2026-11-26-bambu-tag-scan-design.md G2). A body with no mifare_blocks (an NDEF read) goes to
-// Python as it is, without its photo and position; core adds the read's history row (ndef) and,
-// when the answer is bind_or_create, the ranked candidates (#8472) to Python's answer. A body
+// Python as it is, without its photo and position; core adds the read's history row (ndef), an
+// OpenPrintTag record's decoded openprinttag and its payload as the row's dump (openprinttag.go,
+// #8067), and, when the answer is bind_or_create, the ranked candidates (#8472) and, for an
+// OpenPrintTag tag, a draft to Python's answer. A body
 // with read_id (#8244) names a paired device's
 // read in place of the read's own fields: core puts the read's dump in the body first
 // (fromDevice), then goes on as for an inline read. For a MIFARE read it:
@@ -29,7 +31,8 @@
 // is never written.
 //
 // It also answers GET /api/v1/filament/tags/{id}/dump, the tag's raw dump (raw_blob) from the
-// blob store (dump.go, #8271).
+// blob store (dump.go, #8271), and POST /api/v1/filament/tags/openprinttag/consumed-weight, the
+// plan of an OpenPrintTag tag's consumed-weight write (consumed.go, #8067).
 package tagreads
 
 import (
