@@ -248,6 +248,83 @@ def test_plate_cleared_signals_how_many_prints_had_started(
     assert signal.input.payloads[0].data == b"1"
 
 
+def test_plate_cleared_records_the_clear_at_once(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#9155: the run records the clear before its sequence reads the printer or starts
+    the print, so a read after a refresh says the next print starts, offers no second
+    clear, and a second click is the 409 with no second signal."""
+    printer = _printer(client)
+    run_id = _run(
+        client,
+        workflow_reaper,
+        WAITING.model_copy(update={"lan_awaiting_clear": True}),
+        printer=printer,
+    )
+    handle = _sequence(workflow_reaper, run_id, sequences)
+
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+
+    assert response.status_code == 202, response.text
+    for result in (
+        response.json()["result"],
+        client.get(f"/api/v1/print/runs/{run_id}").json()["result"],
+    ):
+        assert result["lan_awaiting_clear"] is False
+        assert result["lan_clear_said"] is True
+    (card,) = client.get("/api/v1/print/printers/now").json()["printers"]
+    assert card["lan_run"]["awaiting_clear"] is False
+    assert card["lan_run"]["clear_said"] is True
+    assert card["awaiting_plate_clear"] is False
+
+    again = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert again.status_code == 409, again.text
+    signals = [
+        event
+        for event in _events(workflow_reaper, handle)
+        if event.event_type == EventType.EVENT_TYPE_WORKFLOW_EXECUTION_SIGNALED
+    ]
+    assert len(signals) == 1
+
+
+def test_the_sequences_next_record_ends_the_said_clear(
+    client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
+) -> None:
+    """#9155: the clear is recorded only while the run still waits for it, and the
+    sequence's next record (the start) ends it."""
+    store = _state(client).print_runs.store
+    run_id = _run(client, workflow_reaper, WAITING.model_copy(update={"lan_awaiting_clear": True}))
+    # A clear for an earlier wait than the run's own changes nothing.
+    stale = workflow_reaper.run(store.record_clear_said(run_id, starts=0))
+    assert stale is not None and stale.result is not None
+    assert stale.result.lan_awaiting_clear and not stale.result.lan_clear_said
+    said = workflow_reaper.run(store.record_clear_said(run_id, starts=1))
+    assert said is not None and said.result is not None and said.result.lan_clear_said
+    started = WAITING.model_copy(update={"lan": [STARTED, STARTED], "lan_waiting": [1]})
+    row = workflow_reaper.run(store.update_result(run_id, "demo", started))
+    assert row.result is not None and not row.result.lan_clear_said
+    assert workflow_reaper.run(store.record_clear_said(uuid.uuid4().hex, starts=1)) is None
+
+
+def test_plate_cleared_asks_the_sequence_nothing_before_it_signals(
+    client: TestClient,
+    workflow_reaper: WorkflowReaper,
+    sequences: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#9155: the click's answer waits on the signal alone, not on a describe first: a
+    signal to a closed sequence says it is gone (the 409 test above)."""
+    run_id = _run(client, workflow_reaper, WAITING.model_copy(update={"lan_awaiting_clear": True}))
+    _sequence(workflow_reaper, run_id, sequences)
+
+    async def never(self: Any, *args: Any, **kwargs: Any) -> None:
+        raise AssertionError("plate-cleared described the sequence")
+
+    monkeypatch.setattr(WorkflowHandle, "describe", never)
+    response = client.post(f"/api/v1/print/runs/{run_id}/plate-cleared")
+    assert response.status_code == 202, response.text
+
+
 def test_plate_cleared_while_not_waiting_for_one_is_a_409(
     client: TestClient, workflow_reaper: WorkflowReaper, sequences: list[Any]
 ) -> None:
@@ -289,6 +366,7 @@ def test_the_printers_card_names_the_runs_controls(
         "awaiting_spools": [],
         "waiting_for_trays": False,
         "queue_place": None,
+        "clear_said": False,
     }
     assert card["awaiting_plate_clear"] is True
 

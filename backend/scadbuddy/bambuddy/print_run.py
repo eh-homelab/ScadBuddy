@@ -705,6 +705,11 @@ class PrintRunResult(BaseModel):
     #: waits for someone to say its plate is clear before it starts it (#4939,
     #: ``lan_require_plate_clear``): ``POST /print/runs/{id}/plate-cleared``.
     lan_awaiting_clear: bool = False
+    #: Someone said the plate is clear (#9155, ``POST /print/runs/{id}/plate-cleared``),
+    #: and the run starts its next print: recorded by the route at once, so a read before
+    #: the sequence's next record offers no second clear. The sequence's next record
+    #: (the start, or another wait) drops it.
+    lan_clear_said: bool = False
     #: The printer was busy when the run read it, so it sent nothing and waits to start
     #: its first print (#6871, ``lan_queue_when_busy``); ``None`` once that print starts,
     #: or for a run that never waited. The waiting prints are ``lan_waiting``.

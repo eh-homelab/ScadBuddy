@@ -3593,6 +3593,7 @@ export const handlers = [
           ? []
           : mockRackPicks(body.rack_position ?? null, [body.plate_id ?? 1]),
       lan_awaiting_clear: false,
+      lan_clear_said: false,
       // #5627 — the settings per slot the copy was laid out with, for the print record.
       part_settings: body.part_settings ?? null,
     } satisfies PrintRunResult
@@ -3621,7 +3622,8 @@ export const handlers = [
   }),
 
   // #4942, #4939 — a native run's prints still to start, as `api/printing.py` answers:
-  // 202 with the run as read, and the change recorded as its sequence would record it.
+  // 202, and the change recorded as its sequence would record it. A plate-cleared answers
+  // the run with the clear recorded (#9155, `lan_clear_said`); a stop, the run as read.
   http.post(`${base}/print/runs/:id/:action`, ({ params }) => {
     const action = String(params['action'])
     if (action !== 'stop' && action !== 'plate-cleared') return undefined
@@ -3637,9 +3639,10 @@ export const handlers = [
     const next =
       action === 'stop'
         ? { ...result, lan_awaiting_clear: false, lan_stopped: { stage: 'cancelled' as const, message: 'The run was stopped, so the plates still to print were not started.' } }
-        : { ...result, lan_awaiting_clear: false }
-    state.printRuns.set(run.id, { ...run, result: next })
-    return HttpResponse.json(run, { status: 202 })
+        : { ...result, lan_awaiting_clear: false, lan_clear_said: true }
+    const recorded = { ...run, result: next }
+    state.printRuns.set(run.id, recorded)
+    return HttpResponse.json(action === 'stop' ? run : recorded, { status: 202 })
   }),
 
   /**

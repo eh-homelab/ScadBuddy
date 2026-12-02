@@ -98,6 +98,9 @@ class LanRunControl(BaseModel):
     #: when the progress is read (#8908, `printers.progress.live_place`). ``None`` for a
     #: run that is not queued, or when the place could not be read.
     queue_place: int | None = None
+    #: The plate was said clear and the run starts its next print (#9155,
+    #: ``PrintRunResult.lan_clear_said``): no clear is offered again.
+    clear_said: bool = False
 
 
 class PrintProgress(BaseModel):
