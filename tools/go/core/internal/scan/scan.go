@@ -2,7 +2,8 @@
 // sends the photo's bytes (POST /api/v1/scan/images), core keeps them as a scan_image blob,
 // and POST /api/v1/scan/codes decodes every QR code, Data Matrix, EAN, UPC and Code 128 in
 // it and resolves each text: a spool label's payload names its spool, a place label's
-// address or a typed code what GET /api/v1/codes/{code} names. Each scan is a code_scans
+// address or a typed code what GET /api/v1/codes/{code} names, and any other text the one
+// thing whose property value equals it (#8470, codes.Resolve). Each scan is a code_scans
 // row that holds its photo in blob_refs (holder code_scan) until the scan is deleted, so the
 // photo is shown again and a failed decode can be decoded again.
 //
