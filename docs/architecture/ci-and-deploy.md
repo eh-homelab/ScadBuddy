@@ -180,5 +180,6 @@ Outside `ci.yml`:
 - Traces: the API, the Python workers, the agent and the slicer export OTLP when the
   standard `OTEL_*` variables are set; browser spans are relayed through the API.
   scadbuddy-core, scadbuddy-fleet, bambuddy-fs and the slicer also export metrics and logs over OTLP
-  (`tools/go/telemetry`, `workers/rust/crates/sb-temporal`).
+  (`tools/go/telemetry`, `workers/rust/crates/sb-temporal`); the agent exports metrics, the
+  Temporal SDK's among them (`agent/src/telemetry/signals.ts`).
   See [README "Tracing"](../../README.md#tracing-988).
