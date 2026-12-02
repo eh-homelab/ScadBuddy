@@ -110,7 +110,8 @@ sequenceDiagram
      falls back to the split mesh for a colour that fails (`:146-151`);
    - `finish_piece`: plate covers in numpy, then `write_plates_3mf`
      (`scadbuddy/render/bambu3mf.py:862`), which writes one assembly object per declared
-     object with a component per colour, `model_settings.config` and
+     object (or, with none declared, per group of shells that `render/jobs.py`
+     `template_objects` finds, #6245) with a component per colour, `model_settings.config` and
      `project_settings.config` (`scadbuddy/render/bambu3mf.py:586-642`).
 5. Back in the pipeline, `pack` lays parts out on plates (`scadbuddy/workflows/arrange.py:223`)
    and `write_output` writes the output under `output-<job>-<i>`
