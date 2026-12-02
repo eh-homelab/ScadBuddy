@@ -155,12 +155,18 @@ export function syncValue(sync: Partial<FilamentSync> | null | undefined): strin
 
 export const SPECS: Record<string, FieldSpec> = Object.fromEntries(RUNTIME_FIELDS.map((spec) => [spec.name, spec]))
 
+/** #9591 — env-seeded fields a component saves on its own, outside the section forms. */
+const OWN_EDITOR: readonly string[] = [
+  // Shop → Pricing, `components/settings/StorefrontMaterials.tsx` (#6258).
+  'storefront_materials',
+]
+
 /**
  * An env-seeded field this page has no control for yet is still shown and editable, in
  * Diagnostics, so no setting the server takes is out of reach (#322).
  */
 export function extraSpecs(settings: Settings | undefined): FieldSpec[] {
-  const known = new Set<string>([...Object.values(HAND_LAID).flat(), ...Object.keys(SPECS)])
+  const known = new Set<string>([...Object.values(HAND_LAID).flat(), ...Object.keys(SPECS), ...OWN_EDITOR])
   return Object.keys(settings?.sources ?? {})
     .filter((name) => !known.has(name))
     .map((name) => {
@@ -291,6 +297,7 @@ export function baseline(settings: Settings, name: FieldName): string {
     const domains = settings.asset_fetch_domains ?? []
     return domains.length === 0 ? FETCH_NOWHERE : domains.join('\n')
   }
+  if (name === 'event_log_retention_kinds') return JSON.stringify(settings.event_log_retention_kinds ?? {})
   if (RETENTIONS.includes(name)) {
     const seconds = settings[name as 'print_run_retention_seconds' | 'operation_retention_seconds']
     return seconds == null ? '' : String(seconds / DAY_SECONDS)
@@ -303,6 +310,8 @@ export type Problem = { problem: string }
 /** The form value for `name`, as `PUT /settings` takes it, or a problem to show. */
 export function toPatchValue(name: FieldName, raw: string, settings: Settings): unknown {
   if (ID_FIELDS.includes(name)) return raw === '' ? null : Number(raw)
+  // #9591 — a JSON object of kind prefix to seconds; empty keeps no kind apart.
+  if (name === 'event_log_retention_kinds') return retentionKinds(raw)
   if (
     name === 'display_unit' ||
     name === 'destination_sort' ||
@@ -425,6 +434,32 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   }
   // Text: empty clears it, which beats the deployment's value until it is reset.
   return raw === '' ? null : raw
+}
+
+/** `event_log_retention_kinds` from the form: `{"job": 3600}`, each value 0 or more seconds. */
+/** The backend's `core/settings.py` `KIND_PREFIX`: dotted lowercase segments. */
+const KIND_PREFIX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
+
+function retentionKinds(raw: string): Record<string, number> | Problem {
+  if (raw.trim() === '') return {}
+  const problem = { problem: 'Enter a JSON object of kind prefix to seconds, such as {"job.progress": 3600}.' }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return problem
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return problem
+  const entries = Object.entries(parsed)
+  if (
+    entries.some(
+      ([prefix, seconds]) =>
+        !KIND_PREFIX.test(prefix) || typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0,
+    )
+  ) {
+    return problem
+  }
+  return Object.fromEntries(entries) as Record<string, number>
 }
 
 export function isProblem(value: unknown): value is Problem {
