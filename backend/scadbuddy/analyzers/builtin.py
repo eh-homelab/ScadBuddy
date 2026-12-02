@@ -165,7 +165,7 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
     bucket = next(
         (row for row in geometry.overhangs if row.min_angle_deg == _OVERHANG_BUCKET), None
     )
-    if bucket is None or bucket.faces == 0:
+    if bucket is None or bucket.faces == 0 or context.request.supports_asked():
         return []
     fix = Fix(
         id=ENABLE_SUPPORT_FIX,
@@ -197,9 +197,9 @@ def _overhangs(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
             why=(
                 "Bambu's process presets generate support below a 30\u00b0 slope and leave "
                 "supports off. The area is an upper bound: the geometry analysis cannot "
-                "tell a bridge between two pillars from an unsupported ceiling, and "
-                "this check does not read whether the resolved process preset turns "
-                "supports on."
+                "tell a bridge between two pillars from an unsupported ceiling. This "
+                "check reads the print's own supports choice and process settings, not "
+                "the resolved process preset or the template's print settings."
             ),
             location=DiagnosticLocation(kind="mesh", bbox=bucket.bbox),
             evidence=[

@@ -25,6 +25,7 @@ from scadbuddy.analyzers.runner import run_checks
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
+from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.render.bambu3mf import PlateParts, layout_of, single_plate, write_plates_3mf
 from scadbuddy.render.plate import plate_for
 from scadbuddy.render.split import ColourPart
@@ -101,6 +102,31 @@ def test_a_flat_ceiling_is_past_the_default_support_threshold_with_a_fix() -> No
     )
     assert line.base_known is False and line.verified and line.to_verify is None
     assert {s.quote for s in found.sources} >= {'"support_threshold_angle": "30",'}
+
+
+@pytest.mark.parametrize(
+    ("request_", "fires"),
+    [
+        (AnalysisRequest(supports=SupportsChoice(enabled=True)), False),
+        (AnalysisRequest(process_overrides={"enable_support": True}), False),
+        (AnalysisRequest(process_overrides={"enable_support": "1"}), False),
+        # The override wins over the choice, as the run sends them.
+        (
+            AnalysisRequest(
+                supports=SupportsChoice(enabled=True),
+                process_overrides={"enable_support": "0"},
+            ),
+            True,
+        ),
+        (AnalysisRequest(supports=SupportsChoice(enabled=False)), True),
+        (AnalysisRequest(process_overrides={"wall_loops": 3}), True),
+    ],
+)
+def test_supports_the_print_turns_on_end_the_overhang_finding(
+    request_: AnalysisRequest, fires: bool
+) -> None:
+    found = _run(OVERHANGS, geometry=geometry_of(tee()), request=request_)
+    assert bool(found) is fires
 
 
 def test_a_cube_has_no_overhang() -> None:

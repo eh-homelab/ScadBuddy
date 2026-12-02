@@ -1434,6 +1434,9 @@ export function PrintPicker({
           copies: effectiveCopies,
           options: sentOptions,
           ...(analysisPrimeTower === null ? {} : { prime_tower: analysisPrimeTower }),
+          // The overhang check (SB1003) reads whether these turn supports on.
+          ...(supports === null ? {} : { supports }),
+          ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         }
       : null
 
