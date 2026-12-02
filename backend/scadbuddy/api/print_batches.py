@@ -317,7 +317,7 @@ class QueueDeps:
 async def plan_queue(deps: QueueDeps, batch_id: str) -> list[int]:
     """The positions Queue all sends, in order: every kept file with no started run. A
     run that failed after its 202 is read first (``_read_runs``), so its file is sent
-    again as a new run. None for a batch that is gone."""
+    again as a new run. Empty for a batch that is gone."""
     batch = await deps.batches.get(batch_id)
     if batch is None:
         return []
