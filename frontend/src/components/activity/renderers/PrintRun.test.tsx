@@ -1,11 +1,15 @@
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { HttpResponse, http } from 'msw'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Activity, ActivityFacets, PrintRun } from '../../../api/types'
 import { printedRun } from '../../../mocks/fixtures'
 import { seedActivity, setActivityFacets } from '../../../mocks/features/activity'
 import { recordMockPrintRun, resetMockState } from '../../../mocks/handlers'
+import { server } from '../../../mocks/server'
 import { renderPage } from '../../../test/utils'
+import { api } from '../../../api/client'
+import { PrinterName } from './PrintFacts'
 import { ActivityDrawer } from '../ActivityDrawer'
 import { rendererFor } from '.'
 
@@ -71,6 +75,7 @@ describe('the print renderer', () => {
     expect(within(settings).getByText('0.16')).toBeInTheDocument()
     expect(within(settings).getByText('nozzle_temperature')).toBeInTheDocument()
     expect(within(settings).getByText('wall_loops')).toBeInTheDocument()
+    expect(within(settings).getByText('Parts, slot 1')).toBeInTheDocument()
 
     const lineage = screen.getByRole('list', { name: 'How it was made' })
     expect(within(lineage).getByRole('link', { name: /^Output/ })).toHaveAttribute('href', `/edit/${OUTPUT}`)
@@ -105,6 +110,37 @@ describe('the print renderer', () => {
     expect(within(lineage).queryByText('Slice')).toBeNull()
     expect(within(lineage).queryByRole('link', { name: /^Sliced file/ })).toBeNull()
     expect(within(lineage).getByText('Print').closest('[aria-current]')).toHaveAttribute('aria-current', 'step')
+  })
+
+  it('shows the sliced file and why when its plates cannot be read', async () => {
+    server.use(
+      http.get('/api/v1/print/library/142/plates', () =>
+        HttpResponse.json({ type: 'about:blank', title: 'Bad Gateway', status: 502, detail: 'Bambuddy did not answer' }, { status: 502 }),
+      ),
+    )
+    seedActivity([runRow(printedRun)])
+    renderPage(<ActivityDrawer id={`print_run:${printedRun.id}`} onClose={() => {}} />)
+    const hero = await screen.findByRole('img', { name: 'The sliced file' })
+    expect(hero).toHaveAttribute('src', '/api/v1/print/library/142/thumbnail')
+    expect(screen.getByText(/^Could not load the plates: /)).toBeInTheDocument()
+  })
+
+  it('reads the facets once for every printer name shown at the same time', async () => {
+    setActivityFacets(withPrinterNamed('Garage H2C'))
+    const read = vi.spyOn(api, 'activityFacets')
+    renderPage(
+      <>
+        <p>
+          <PrinterName id={PRINTER} />
+        </p>
+        <p>
+          <PrinterName id={PRINTER} />
+        </p>
+      </>,
+    )
+    expect(await screen.findAllByText('Garage H2C')).toHaveLength(2)
+    expect(read).toHaveBeenCalledTimes(1)
+    read.mockRestore()
   })
 
   it('folds a long list of settings behind "Show all"', async () => {

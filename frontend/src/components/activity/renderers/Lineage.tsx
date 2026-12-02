@@ -1,6 +1,7 @@
 import { useId, useState } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
 import { Link } from 'react-router'
+import { safeHttpUrl } from '../../../lib/safeUrl'
 
 export interface LineageStep {
   label: string
@@ -25,7 +26,7 @@ function To({ to, className, children, ...rest }: { to?: string; className?: str
       </span>
     )
   }
-  if (to.startsWith('/api/') || /^https?:\/\//.test(to)) {
+  if (to.startsWith('/api/') || safeHttpUrl(to)) {
     return (
       <a href={to} target="_blank" rel="noreferrer" className={className} {...rest}>
         {children}

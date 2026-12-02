@@ -1,6 +1,7 @@
 import { api } from '../../../api/client'
 import type { Activity, PrintRun } from '../../../api/types'
 import { bambuddyLink } from '../../../lib/bambuddyLinks'
+import { safeHttpUrl } from '../../../lib/safeUrl'
 import { Skeleton } from '@/components/ui/skeleton'
 import { AssetThumb, Lineage, type LineageStep } from './Lineage'
 import { Fact, PrinterName } from './PrintFacts'
@@ -18,7 +19,6 @@ function facetText(row: Activity, name: string): string | null {
 function Pictures({ run }: { run: PrintRun }) {
   const result = run.result ?? null
   const sliced = result?.sliced_library_file_id ?? null
-  // A failed read of the plates shows the sliced file's own thumbnail.
   const plates = useRowAsset(sliced === null ? null : String(sliced), (id) => api.getLibraryPlates(Number(id)))
   if (sliced !== null) {
     if (plates.data === undefined && !plates.error) {
@@ -26,7 +26,13 @@ function Pictures({ run }: { run: PrintRun }) {
     }
     const shown = (plates.data ?? []).filter((p) => p.has_thumbnail)
     if (shown.length === 0) {
-      return <AssetThumb src={api.libraryThumbnailUrl(sliced)} alt="The sliced file" to={libraryFilePath(sliced)} size="lg" />
+      // A failed read of the plates shows the sliced file's own thumbnail, and says why.
+      return (
+        <div className="flex flex-col gap-1">
+          <AssetThumb src={api.libraryThumbnailUrl(sliced)} alt="The sliced file" to={libraryFilePath(sliced)} size="lg" />
+          {plates.error && <p className="text-xs text-muted-foreground">Could not load the plates: {plates.error.message}</p>}
+        </div>
+      )
     }
     return (
       <div className={shown.length > 1 ? 'grid grid-cols-2 gap-2' : ''}>
@@ -54,7 +60,8 @@ function steps(run: PrintRun): LineageStep[] {
   const result = run.result ?? null
   const source = subjectStep(run.subject)
   const sliced = result?.sliced_library_file_id ?? null
-  const queue = result?.bambuddy_url && /^https?:\/\//.test(result.bambuddy_url) ? bambuddyLink(result.bambuddy_url) : undefined
+  const url = safeHttpUrl(result?.bambuddy_url)
+  const queue = url ? bambuddyLink(url) : undefined
   return [
     ...(source ? [source] : []),
     ...(result?.slice_job_id != null ? [{ label: 'Slice', caption: `#${result.slice_job_id}`, thumb: null }] : []),

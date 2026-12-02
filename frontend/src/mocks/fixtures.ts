@@ -1102,7 +1102,7 @@ export const printedRun: PrintRun = {
     lan_awaiting_clear: false,
     process_overrides: { layer_height: '0.16', sparse_infill_density: '20%', enable_support: '0' },
     filament_settings: { '1': { nozzle_temperature: ['220'] } },
-    part_settings: { Base: { wall_loops: 3 } },
+    part_settings: { '1': { wall_loops: 3 } },
   },
 }
 

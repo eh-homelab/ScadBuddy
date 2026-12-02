@@ -1,5 +1,6 @@
 import { api } from '../../../api/client'
-import type { Activity } from '../../../api/types'
+import { useEffect } from 'react'
+import type { Activity, ActivityFacets } from '../../../api/types'
 import { editPath, modelPath } from '../../../lib/deeplink'
 import { shortId } from '../../../lib/format'
 import type { LineageStep } from './Lineage'
@@ -52,13 +53,33 @@ export function subjectStep(key: string): LineageStep | null {
   return { label: 'Model', caption: subject.id, thumb, to: modelPath(subject.id) }
 }
 
+/** The facets read the mounted printer names share; dropped once none is mounted, or when it fails. */
+let sharedFacets: Promise<ActivityFacets> | null = null
+let printerNames = 0
+
+function readFacets(): Promise<ActivityFacets> {
+  sharedFacets ??= api.activityFacets().catch((error: unknown) => {
+    sharedFacets = null
+    throw error
+  })
+  return sharedFacets
+}
+
 /**
  * A registry printer's name, from the facets' `printer` options (the server lists the
  * registry's printers there, `options="printers"`); null until it is read, or when no
- * option names the id. The facets are read only when there is an id to name.
+ * option names the id. The facets are read only when there is an id to name, once for
+ * every name mounted at the same time.
  */
 export function usePrinterName(id: string | null): string | null {
-  const facets = useRowAsset(id, () => api.activityFacets())
+  useEffect(() => {
+    printerNames += 1
+    return () => {
+      printerNames -= 1
+      if (printerNames === 0) sharedFacets = null
+    }
+  }, [])
+  const facets = useRowAsset(id, readFacets)
   if (!id || !facets.data) return null
   for (const kind of facets.data.kinds) {
     for (const facet of kind.facets) {

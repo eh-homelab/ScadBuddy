@@ -11,16 +11,19 @@ function text(value: unknown): string {
   return Array.isArray(value) ? value.join(', ') : String(value)
 }
 
-/** Every setting a run sliced with: the process overrides, then each slot's, then each part's. */
+/**
+ * Every setting a run sliced with: the process overrides, then each filament slot's, then
+ * each slot's part settings (`backend/scadbuddy/bambuddy/part_settings.py` `PartSettingsMap`).
+ */
 function settingsOf(result: Pick<PrintRunResult, 'process_overrides' | 'filament_settings' | 'part_settings'>): Setting[] {
   const rows: Setting[] = []
   for (const [key, value] of Object.entries(result.process_overrides ?? {})) rows.push({ group: null, key, value: text(value) })
   for (const [slot, settings] of Object.entries(result.filament_settings ?? {})) {
     for (const [key, value] of Object.entries(settings)) rows.push({ group: `Filament ${slot}`, key, value: text(value) })
   }
-  for (const [part, settings] of Object.entries(result.part_settings ?? {})) {
+  for (const [slot, settings] of Object.entries(result.part_settings ?? {})) {
     for (const [key, value] of Object.entries(settings)) {
-      if (value !== null && value !== undefined) rows.push({ group: part, key, value: text(value) })
+      if (value !== null && value !== undefined) rows.push({ group: `Parts, slot ${slot}`, key, value: text(value) })
     }
   }
   return rows
