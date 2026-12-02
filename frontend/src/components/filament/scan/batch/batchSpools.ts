@@ -11,6 +11,9 @@ export const canMake = (row: BatchRow) => rowKind(row) === 'new_tag' && !!row.re
 /** A new tag whose draft names no spool type: the person picks the type on its New tag card. */
 export const needsType = (row: BatchRow) => rowKind(row) === 'new_tag' && !canMake(row)
 
+/** Whether the selection holds a new tag, which an action that needs spools makes first. */
+export const hasNewTags = (batch: Batch, keys: string[]) => batch.rows.some((row) => keys.includes(row.key) && rowKind(row) === 'new_tag')
+
 const now = () => new Date().toISOString()
 
 /**
