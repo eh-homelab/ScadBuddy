@@ -157,6 +157,13 @@ func (r *Resolver) Caller(ctx context.Context, h http.Header) Caller {
 	return *c
 }
 
+// SignedIn says whether c is a person signed in themselves: a login or break-glass session.
+// Every check of "a person signed in themselves" uses it; passesPerson adds the setting's
+// entries to it.
+func (c Caller) SignedIn() bool {
+	return c.Kind == KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass")
+}
+
 func (r *Resolver) now() time.Time {
 	if r.Now != nil {
 		return r.Now().UTC()

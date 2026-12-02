@@ -40,12 +40,6 @@ func PersonEntry(c Caller) string {
 	return ""
 }
 
-// SignedIn says whether c is a person signed in themselves: a login or break_glass session.
-// It is the "person" class's own caller; passesPerson adds the setting's entries to it.
-func (c Caller) SignedIn() bool {
-	return c.Kind == KindPerson && (c.SessionKind == "login" || c.SessionKind == "break_glass")
-}
-
 // passesPerson says whether c passes the "person" class when the setting holds also.
 func passesPerson(c Caller, also []string) bool {
 	if c.SignedIn() {
