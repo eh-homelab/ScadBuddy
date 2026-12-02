@@ -1164,8 +1164,8 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   …/inventory/invoices/{id}/file`). Confirm is Go's `inventory.InvoiceConfirm`; after it the
   API starts a profile fetch for each of its `new_type_ids` (`confirm_with_go`; for a confirm
   that answered 202, `inventory/confirm_fetches.py` on its `inventory_operation.changed`), and every
-  refusal is a 409 with Go's code and message. `invoice_money.py` (tax, shipping and cost per kg,
-  largest-remainder at four places) is read by the spool page and the metrics, and
+  refusal is a 409 with Go's code and message. `invoice_money.py` keeps `unit_cost`
+  only, for the spool page (#9301; the tax, shipping and per-kg arithmetic is Go's), and
   `shopping.py` keeps the shopping list's one Python write (R-K3-7; Go owns the list,
   `store/shopping.go`, and `/filament/shopping-list` forwards to it): #6868, an empty spool adds
   its type, `add_for_empty_on`, called by `ledger.record` in the emptying write's transaction,

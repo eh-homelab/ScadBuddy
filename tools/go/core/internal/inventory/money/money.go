@@ -21,7 +21,7 @@ var (
 )
 
 // Tolerance is the largest difference between an invoice's total and its lines plus
-// shipping that a confirm accepts (Python's RECONCILE_TOLERANCE).
+// shipping that a confirm accepts.
 var Tolerance = big.NewRat(5, 100)
 
 var (

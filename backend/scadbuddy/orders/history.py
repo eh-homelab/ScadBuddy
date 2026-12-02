@@ -39,11 +39,11 @@ from typing import Literal
 
 from pydantic import BaseModel, computed_field
 
+from scadbuddy.inventory.pricer import Pricer
 from scadbuddy.orders.costs import (
     PERCENT,
     CostRates,
     ItemCost,
-    Pricer,
     _order_costs,
     _Rows,
 )

@@ -46,6 +46,7 @@ from scadbuddy.filament.component import Filament
 from tests.conftest import PgPool
 from tests.filament import bb_sync_scale as scale
 from tests.filament.test_bb_sync_plan import INSTANCE, _filament
+from tests.support.costing import GoRule
 
 pytestmark = pytest.mark.requires_postgres
 
@@ -53,7 +54,8 @@ _AT = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
 
 
 def _round(f: Filament, made: scale.Scale) -> tuple[list[BbWrite], list[BbWriteResult]]:
-    planned = plan(f, made.snap, scale.TWO_WAY, interval_s=300.0, limit=200)
+    go = GoRule(f.spools.pool).newest
+    planned = plan(f, made.snap, scale.TWO_WAY, interval_s=300.0, limit=200, prices=go)
     return planned.writes, scale.ok_results(made.snap, planned.writes, _AT)
 
 
@@ -64,7 +66,14 @@ def _apply(
     cancel: CancelToken | None = None,
 ) -> Any:
     return apply_results(
-        f, writes, results, instance=INSTANCE, now=_AT, pass_id="p1", cancel=cancel
+        f,
+        writes,
+        results,
+        instance=INSTANCE,
+        now=_AT,
+        pass_id="p1",
+        cancel=cancel,
+        prices=GoRule(f.spools.pool).newest,
     )
 
 
@@ -161,9 +170,11 @@ def test_the_read_once_values_are_each_spools_own(pg_pool: PgPool) -> None:
     made = scale.build(pg_pool, f, spools=30, archived=5, events=40)
     with pg_pool.connection() as conn:
         refs = BbRefs.read(conn)
-        facts = SpoolFacts.read(conn, made.spools, scale.TWO_WAY)
+        go = GoRule(pg_pool).newest
+        facts = SpoolFacts.read(conn, made.spools, scale.TWO_WAY, prices=go)
+        assert not facts.prices_unknown
         for spool in made.spools:
-            alone = desired_and_unmapped(conn, spool, refs, scale.TWO_WAY)
+            alone = desired_and_unmapped(conn, spool, refs, scale.TWO_WAY, prices=go)
             assert desired_and_unmapped(conn, spool, refs, scale.TWO_WAY, facts) == alone
 
 

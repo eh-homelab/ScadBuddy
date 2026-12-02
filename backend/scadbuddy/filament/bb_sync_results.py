@@ -84,6 +84,7 @@ from scadbuddy.filament.bb_sync_plan import (
 )
 from scadbuddy.filament.component import Filament
 from scadbuddy.filament.rfid_push import enqueue_tag
+from scadbuddy.inventory.pricer import NewestPrices, SpoolCosts, spool_pricer
 
 if TYPE_CHECKING:
     from scadbuddy.library.settings_store import SettingsStore
@@ -150,10 +151,13 @@ class _Reads:
     #: The round's spools, whose SB data is read once (#6902), and that data.
     spool_ids: Sequence[UUID] = ()
     facts: SpoolFacts | None = None
+    #: The products' newest prices (`SpoolFacts.read`); without them a spool's compare
+    #: values hold no ``suppliers``.
+    prices: NewestPrices | None = None
 
     def spool_facts(self, conn: Conn) -> SpoolFacts:
         if self.facts is None:
-            self.facts = SpoolFacts.read(conn, self.spool_ids, _EVERY)
+            self.facts = SpoolFacts.read(conn, self.spool_ids, _EVERY, prices=self.prices)
         return self.facts
 
     def echoed(self, conn: Conn, spool_id: UUID) -> None:
@@ -202,6 +206,7 @@ def apply_results(
     pass_id: str | None = None,
     unconfirmed: Sequence[tuple[str, UUID]] = (),
     cancel: CancelToken | None = None,
+    prices: NewestPrices | None = None,
 ) -> ResultsReport:
     """Record what Bambuddy answered to ``plan_writes``, as the module says, all of them
     in one transaction, each result in a savepoint of its own, so an ignored result rolls
@@ -233,13 +238,16 @@ def apply_results(
     round probes, as the plan made them. The state row's instance
     is set by the first result that links anything (Decision 12; the pull sets it too,
     `bambuddy_pull.record_instance`), and results for another instance are all ignored.
-    A result whose link another SB row holds by now is ignored (review I1)."""
+    A result whose link another SB row holds by now is ignored (review I1). ``prices``
+    reads the products' newest prices from Go for a spool's compare values; without them
+    a supplier list's answer goes into the seen copy only when the write sent it."""
     report = ResultsReport()
     # The round's own probes too: a worker from before R-6688-11 sends no `unconfirmed`.
     probed = {(w.kind, w.sb_id) for w in plan_writes if w.op == "probe" and w.kind != "spool"}
     reads = _Reads(
         unconfirmed=frozenset(probed | set(unconfirmed)),
         spool_ids=[w.sb_id for w in plan_writes if w.kind == "spool"],
+        prices=prices,
     )
     writes = {write.key: write for write in plan_writes}
     outcomes: list[Outcome] = []
@@ -1011,11 +1019,23 @@ class LocalFilamentSync:
     A plan or results call for another instance than the configured Bambuddy's plans
     nothing (``instance_changed``) and records nothing: after a reset of the links
     (#6773) the state row names no instance, so a pass of the old Bambuddy's workflow
-    still running must not create rows there or link them again."""
+    still running must not create rows there or link them again.
+    Each `plan` and `results` call reads the products' newest prices from Go through one
+    `Pricer` over ``core`` (`inventory/pricer.py`); with no ``core``, or Go out of reach,
+    no supplier list is pushed in that call, and the pass goes on."""
 
-    def __init__(self, filament: Filament, settings_store: SettingsStore) -> None:
+    def __init__(
+        self, filament: Filament, settings_store: SettingsStore, core: SpoolCosts | None = None
+    ) -> None:
         self._filament = filament
         self._settings = settings_store
+        self._core = core
+
+    def _prices(self) -> NewestPrices | None:
+        """One call's Go prices, made on the event loop."""
+        if self._core is None:
+            return None
+        return spool_pricer(self._core, "the Bambuddy supplier links are not pushed").newest
 
     async def directions(self) -> FilamentSync:
         read = await asyncio.to_thread(self._settings.read, {"filament_sync"})
@@ -1029,6 +1049,7 @@ class LocalFilamentSync:
         goes away; the plan then writes nothing unless it had already passed its last
         check (`plan`). Another plan or results call of the
         instance still running is `SyncBusyError`."""
+        prices = self._prices()
 
         def run() -> SyncPlan:
             read = self._settings.read(
@@ -1050,6 +1071,7 @@ class LocalFilamentSync:
                 interval_s=interval_s,
                 limit=limit,
                 cancel=cancel,
+                prices=prices,
             )
 
         planned = await asyncio.to_thread(run)
@@ -1088,6 +1110,7 @@ class LocalFilamentSync:
             pass_id=pass_id,
             unconfirmed=unconfirmed,
             cancel=cancel,
+            prices=self._prices(),
         )
 
     async def record_pass(self, result: SyncPassResult) -> None:
@@ -1110,10 +1133,11 @@ class InProcessFilamentSync(LocalFilamentSync):
         filament: Filament,
         settings_store: SettingsStore,
         *,
+        core: SpoolCosts | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
-        super().__init__(filament, settings_store)
+        super().__init__(filament, settings_store, core)
         self._clock = clock
         self._sleep = sleep
 

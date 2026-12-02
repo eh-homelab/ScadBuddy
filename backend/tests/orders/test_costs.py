@@ -18,23 +18,23 @@ from scadbuddy.api import orders as orders_api
 from scadbuddy.core.problems import ApiError
 from scadbuddy.filament import prints
 from scadbuddy.filament.print_uses import SlotUse, record_uses, settle_uses
+from scadbuddy.inventory import pricer as pricer_module
 from scadbuddy.inventory.core_client import (
     COST_READ_SCHEDULE_TO_CLOSE,
     CostAnswer,
     CostQuery,
     CostRefusedError,
+    NewestPrice,
     unavailable,
 )
-from scadbuddy.orders import costs as costs_module
+from scadbuddy.inventory.pricer import GO_DOWN_MEMO, spool_pricer
 from scadbuddy.orders.costs import (
-    GO_DOWN_MEMO,
     CostRates,
     Margin,
     OrderMargin,
     _margin,
     order_costs,
     order_margins,
-    spool_pricer,
 )
 from scadbuddy.orders.integrations import NOT_LINKED, NotLinkedError
 from scadbuddy.orders.lifecycle import (
@@ -1234,6 +1234,11 @@ class Spools:
             )
         return answers
 
+    async def newest_prices(
+        self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[NewestPrice | None]:
+        raise AssertionError("an order's cost asks no price point")
+
 
 def lan_attempt(
     shop: Shop,
@@ -1372,7 +1377,7 @@ async def test_go_out_of_reach_falls_back_without_failing(
     lan_attempt(shop, pool, order, item, [(two, 10.0)])
     go = Spools({one: "20", two: "20"}, down=True)
 
-    with caplog.at_level(logging.WARNING, logger="scadbuddy.orders.costs"):
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.inventory.pricer"):
         costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
 
     assert costs is not None
@@ -1382,7 +1387,7 @@ async def test_go_out_of_reach_falls_back_without_failing(
     # One call for the whole read, at a read's deadline; `InventoryCore.costs` logs it.
     assert len(go.calls) == 1
     assert go.deadlines == [COST_READ_SCHEDULE_TO_CLOSE]
-    assert [r for r in caplog.records if r.name == "scadbuddy.orders.costs"] == []
+    assert [r for r in caplog.records if r.name == "scadbuddy.inventory.pricer"] == []
 
 
 async def test_a_wrong_answer_falls_back_logged_once(
@@ -1394,14 +1399,14 @@ async def test_a_wrong_answer_falls_back_logged_once(
     lan_attempt(shop, pool, order, item, [(one, 10.0)])
     go = Spools({one: "20"}, error=ValueError("not an answer"))
 
-    with caplog.at_level(logging.WARNING, logger="scadbuddy.orders.costs"):
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.inventory.pricer"):
         costs = await order_costs(shop.rows, NOT_LINKED, order.id, USD, spool_pricer(go))
 
     assert costs is not None
     [attempt] = costs.items[0].attempts
     assert (attempt.filament_minor, attempt.filament_basis) == (20, "quote")
     assert "filament" in attempt.estimated
-    [line] = [r for r in caplog.records if r.name == "scadbuddy.orders.costs"]
+    [line] = [r for r in caplog.records if r.name == "scadbuddy.inventory.pricer"]
     assert "ValueError" in line.getMessage()
 
 
@@ -1426,14 +1431,14 @@ async def test_go_down_is_waited_on_once_a_report(
     go = Spools({}, error=ValueError("not an answer"))
     prices = spool_pricer(go)
 
-    with caplog.at_level(logging.WARNING, logger="scadbuddy.orders.costs"):
+    with caplog.at_level(logging.WARNING, logger="scadbuddy.inventory.pricer"):
         report = await asyncio.to_thread(
             lambda: profit_report(shop.rows, USD, since=since, until=until, batch=1, prices=prices)
         )
 
     assert report.rows
     assert len(go.calls) == 1
-    assert len([r for r in caplog.records if r.name == "scadbuddy.orders.costs"]) == 1
+    assert len([r for r in caplog.records if r.name == "scadbuddy.inventory.pricer"]) == 1
 
 
 async def test_go_down_is_waited_on_once_a_margin_scan(
@@ -1518,9 +1523,9 @@ class SlowSpools(Spools):
 
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """The costs module's clock, in seconds, set by the test."""
+    """The pricer module's clock, in seconds, set by the test."""
     now = [0.0]
-    monkeypatch.setattr(costs_module, "_clock", lambda: now[0])
+    monkeypatch.setattr(pricer_module, "clock", lambda: now[0])
     return now
 
 
