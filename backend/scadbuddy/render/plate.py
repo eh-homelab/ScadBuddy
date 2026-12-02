@@ -133,6 +133,13 @@ TOWER_PADDING = 2 * WIDEST_NOZZLE
 #: ``WipeTower::Width_To_Nozzle_Ratio`` (``src/libslic3r/GCode/WipeTower.hpp`` at
 #: v02.08.02.61): the tower's line width over the nozzle's diameter.
 WIPE_TOWER_LINE_RATIO = 1.25
+#: ``prime_tower_side_scrape_wall_gap`` and ``prime_tower_side_scrape_length``'s defaults,
+#: mm (``PrintConfig.cpp`` at v02.09.02.62): with ``prime_tower_side_scrape`` on, the
+#: nozzle reaches their sum outside the tower (``prime_tower_side_scrape_margin``,
+#: ``src/libslic3r/GCode/WipeTower.cpp`` at v02.09.02.62). No H2C process preset turns
+#: the scrape on (``fdm_process_common.json``, ``fdm_process_dual_common.json``, #8327).
+SIDE_SCRAPE_WALL_GAP = 0.2
+SIDE_SCRAPE_LENGTH = 2.0
 #: ``prime_tower_brim_width``'s default (``PrintConfig.cpp``, and BBL's
 #: ``fdm_process_common.json``), extending outside the tower footprint: the least
 #: brim reserved, for a preset that states a width.
@@ -198,6 +205,11 @@ class TowerSettings:
     rib_wall: bool = True
     #: ``prime_tower_width``, which sets the width only with the rib wall off.
     width: float = PRIME_TOWER_SIDE
+    #: How far the side scrape takes the nozzle outside the tower, mm (#8327): 0 with
+    #: ``prime_tower_side_scrape`` off, else ``prime_tower_side_scrape_wall_gap`` +
+    #: ``prime_tower_side_scrape_length`` (:data:`SIDE_SCRAPE_WALL_GAP`,
+    #: :data:`SIDE_SCRAPE_LENGTH` when unstated).
+    side_scrape: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -217,6 +229,11 @@ class TowerFootprint:
     #: (:func:`rod_gap`): 0 unless "No sparse layers" is on and the objects are that
     #: tall, ``math.inf`` when they are taller than the lid's clearance.
     rod_gap: float = 0.0
+    #: :attr:`TowerSettings.side_scrape`. Bambu Studio grows the tower's hull by it before
+    #: it tests the tower against the objects, the keep-out and the rod band
+    #: (``Print.cpp`` at v02.09.02.62, ``layered_print_cleareance_valid`` and
+    #: ``compacted_tower_footprint_padding``): :meth:`hull`.
+    side_scrape: float = 0.0
 
     @property
     def size(self) -> tuple[float, float]:
@@ -226,7 +243,15 @@ class TowerFootprint:
     @property
     def clearance(self) -> float:
         """The gap ScadBuddy keeps between the tower with its brim and the objects."""
-        return max(TOWER_CLEARANCE, self.keep_out)
+        return max(TOWER_CLEARANCE, self.keep_out + self.side_scrape)
+
+    def hull(self, corner: tuple[float, float]) -> Rect:
+        """The tower at ``wipe_tower_x``/``_y`` ``corner`` as the slicer tests it against
+        the objects: with its brim, grown by :attr:`side_scrape`. Clipper's miter join
+        keeps a grown box's corners square."""
+        x, y = corner[0] - self.brim - self.side_scrape, corner[1] - self.brim - self.side_scrape
+        grow = 2 * self.side_scrape
+        return Rect(x, y, x + self.size[0] + grow, y + self.size[1] + grow)
 
 
 def min_tower_depth(height: float) -> float:
@@ -376,7 +401,8 @@ def tower_footprint(
         depth = max(least, volume / (LAYER_HEIGHT * width) * PRIME_TOWER_INFILL_GAP)
     keep_out = _keep_out(plate, height) if settings.no_sparse_layers else 0.0
     band = rod_gap(plate, height) if settings.no_sparse_layers else 0.0
-    return TowerFootprint(width, depth, tower_brim(height), keep_out, band)
+    scrape = settings.side_scrape if math.isfinite(settings.side_scrape) else 0.0
+    return TowerFootprint(width, depth, tower_brim(height), keep_out, band, max(scrape, 0.0))
 
 
 @dataclass(frozen=True)
@@ -595,11 +621,11 @@ def _tower_sides(inset: Rect, area: Rect, tower: TowerFootprint) -> list[tuple[s
 
     Only the axis the tower eats into is narrowed, and by the tower's size on that
     axis plus the clearance the object has to keep from it (``TowerFootprint.clearance``;
-    on Y also ``TowerFootprint.rod_gap``).
+    on Y also ``TowerFootprint.rod_gap`` past the side scrape).
     """
     tx, ty = tower.size
     gap = tower.clearance
-    gap_y = max(gap, tower.rod_gap)
+    gap_y = max(gap, tower.rod_gap + tower.side_scrape)
     return [
         (
             "front",
@@ -653,11 +679,12 @@ def _tower_corner(
         object_rect.max_x + gap,
         object_rect.max_y + gap,
     )
-    if footprint.overlaps(keep_clear) or in_rod_band(footprint, object_rect, tower.rod_gap):
+    scraped = tower.hull((x + tower.brim, y + tower.brim))
+    if footprint.overlaps(keep_clear) or in_rod_band(scraped, object_rect, tower.rod_gap):
         return None
-    if any(footprint.overlaps(cutout) for cutout in plate.exclusions):
+    if any(scraped.overlaps(cutout) for cutout in plate.exclusions):
         return None
-    if any(footprint.overlaps(zone) for zone in plate.wrapping_exclusions):
+    if any(scraped.overlaps(zone) for zone in plate.wrapping_exclusions):
         return None
     # ``wipe_tower_x``/``_y`` name the tower itself; the brim sits outside it.
     return (x + tower.brim, y + tower.brim)
@@ -771,8 +798,8 @@ def tower_reaches(
 ) -> bool:
     """Whether the tower :func:`tower_footprint` gives for ``height`` and ``settings``,
     at ``wipe_tower_x``/``_y`` ``corner``, lies, brim included, where every extruder
-    reaches, clear of the plate's cutouts. An A1 mini's own two-filament tower at
-    (15, 145) fits the A1 mini.
+    reaches, clear of the plate's cutouts (its :meth:`TowerFootprint.hull`, side scrape
+    included). An A1 mini's own two-filament tower at (15, 145) fits the A1 mini.
 
     The test is the slicer's: the tower with its brim and :data:`BRIM_OVERRUN` inside
     the reachable area. It is looser than where :func:`tower_beside` puts a tower
@@ -791,7 +818,8 @@ def tower_reaches(
     ):
         return False
     return not any(
-        footprint.overlaps(zone) for zone in (*plate.exclusions, *plate.wrapping_exclusions)
+        tower.hull(corner).overlaps(zone)
+        for zone in (*plate.exclusions, *plate.wrapping_exclusions)
     )
 
 
