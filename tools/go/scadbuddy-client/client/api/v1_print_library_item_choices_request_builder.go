@@ -80,7 +80,7 @@ func (m *V1PrintLibraryItemChoicesRequestBuilder) Get(ctx context.Context, reque
 	return res.(i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ChoicesViewable), nil
 }
 
-// Put replaces this file's entry whole; an empty body forgets it. Needs no Bambuddy.
+// Put replaces the entry of the file whose choices this file reads (`choices_file`) whole; an empty body forgets it. Needs no Bambuddy.
 // returns a ModelPrintChoicesable when successful
 // returns a HTTPValidationError error when the service returns a 422 status code
 func (m *V1PrintLibraryItemChoicesRequestBuilder) Put(ctx context.Context, body i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable, requestConfiguration *V1PrintLibraryItemChoicesRequestBuilderPutRequestConfiguration) (i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable, error) {
@@ -116,7 +116,7 @@ func (m *V1PrintLibraryItemChoicesRequestBuilder) ToGetRequestInformation(ctx co
 	return requestInfo, nil
 }
 
-// ToPutRequestInformation replaces this file's entry whole; an empty body forgets it. Needs no Bambuddy.
+// ToPutRequestInformation replaces the entry of the file whose choices this file reads (`choices_file`) whole; an empty body forgets it. Needs no Bambuddy.
 // returns a *RequestInformation when successful
 func (m *V1PrintLibraryItemChoicesRequestBuilder) ToPutRequestInformation(ctx context.Context, body i8d9add18fd21ba71f257fafce3c8847e2e76951093179452374b66086efe5942.ModelPrintChoicesable, requestConfiguration *V1PrintLibraryItemChoicesRequestBuilderPutRequestConfiguration) (*i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.RequestInformation, error) {
 	requestInfo := i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.NewRequestInformationWithMethodAndUrlTemplateAndPathParameters(i2ae4187f7daee263371cb1c977df639813ab50ffa529013b7437480d1ec0158f.PUT, m.BaseRequestBuilder.UrlTemplate, m.BaseRequestBuilder.PathParameters)

@@ -50,6 +50,8 @@ type SpoolOption struct {
 	side SpoolOption_SpoolOption_sideable
 	// The slicer_filament property
 	slicer_filament SpoolOption_SpoolOption_slicer_filamentable
+	// The slicer_filament_from property
+	slicer_filament_from SpoolOption_SpoolOption_slicer_filament_fromable
 	// The slicer_filament_name property
 	slicer_filament_name SpoolOption_SpoolOption_slicer_filament_nameable
 	// The spool_id property
@@ -1524,6 +1526,92 @@ func (m *SpoolOption_SpoolOption_slicer_filament) SetString(value *string) {
 	m.string = value
 }
 
+// SpoolOption_SpoolOption_slicer_filament_from composed type wrapper for classes SpoolOption_slicer_filament_fromMember1able, string
+type SpoolOption_SpoolOption_slicer_filament_from struct {
+	// Composed type representation for type SpoolOption_slicer_filament_fromMember1able
+	spoolOption_slicer_filament_fromMember1 SpoolOption_slicer_filament_fromMember1able
+	// Composed type representation for type string
+	string *string
+}
+
+// NewSpoolOption_SpoolOption_slicer_filament_from instantiates a new SpoolOption_SpoolOption_slicer_filament_from and sets the default values.
+func NewSpoolOption_SpoolOption_slicer_filament_from() *SpoolOption_SpoolOption_slicer_filament_from {
+	m := &SpoolOption_SpoolOption_slicer_filament_from{}
+	return m
+}
+
+// CreateSpoolOption_SpoolOption_slicer_filament_fromFromDiscriminatorValue creates a new instance of the appropriate class based on discriminator value
+// returns a Parsable when successful
+func CreateSpoolOption_SpoolOption_slicer_filament_fromFromDiscriminatorValue(parseNode i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) (i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable, error) {
+	result := NewSpoolOption_SpoolOption_slicer_filament_from()
+	if parseNode != nil {
+		if val, err := parseNode.GetStringValue(); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			result.SetString(val)
+		} else if val, err := parseNode.GetObjectValue(CreateSpoolOption_slicer_filament_fromMember1FromDiscriminatorValue); val != nil {
+			if err != nil {
+				return nil, err
+			}
+			if cast, ok := val.(SpoolOption_slicer_filament_fromMember1able); ok {
+				result.SetSpoolOptionSlicerFilamentFromMember1(cast)
+			}
+		}
+	}
+	return result, nil
+}
+
+// GetFieldDeserializers the deserialization information for the current model
+// returns a map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error when successful
+func (m *SpoolOption_SpoolOption_slicer_filament_from) GetFieldDeserializers() map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+	return make(map[string]func(i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error)
+}
+
+// GetIsComposedType determines if the current object is a wrapper around a composed type
+// returns a bool when successful
+func (m *SpoolOption_SpoolOption_slicer_filament_from) GetIsComposedType() bool {
+	return true
+}
+
+// GetSpoolOptionSlicerFilamentFromMember1 gets the SpoolOption_slicer_filament_fromMember1 property value. Composed type representation for type SpoolOption_slicer_filament_fromMember1able
+// returns a SpoolOption_slicer_filament_fromMember1able when successful
+func (m *SpoolOption_SpoolOption_slicer_filament_from) GetSpoolOptionSlicerFilamentFromMember1() SpoolOption_slicer_filament_fromMember1able {
+	return m.spoolOption_slicer_filament_fromMember1
+}
+
+// GetString gets the string property value. Composed type representation for type string
+// returns a *string when successful
+func (m *SpoolOption_SpoolOption_slicer_filament_from) GetString() *string {
+	return m.string
+}
+
+// Serialize serializes information the current object
+func (m *SpoolOption_SpoolOption_slicer_filament_from) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.SerializationWriter) error {
+	if m.GetString() != nil {
+		err := writer.WriteStringValue("", m.GetString())
+		if err != nil {
+			return err
+		}
+	} else if m.GetSpoolOptionSlicerFilamentFromMember1() != nil {
+		err := writer.WriteObjectValue("", m.GetSpoolOptionSlicerFilamentFromMember1())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetSpoolOptionSlicerFilamentFromMember1 sets the SpoolOption_slicer_filament_fromMember1 property value. Composed type representation for type SpoolOption_slicer_filament_fromMember1able
+func (m *SpoolOption_SpoolOption_slicer_filament_from) SetSpoolOptionSlicerFilamentFromMember1(value SpoolOption_slicer_filament_fromMember1able) {
+	m.spoolOption_slicer_filament_fromMember1 = value
+}
+
+// SetString sets the string property value. Composed type representation for type string
+func (m *SpoolOption_SpoolOption_slicer_filament_from) SetString(value *string) {
+	m.string = value
+}
+
 // SpoolOption_SpoolOption_slicer_filament_name composed type wrapper for classes SpoolOption_slicer_filament_nameMember1able, string
 type SpoolOption_SpoolOption_slicer_filament_name struct {
 	// Composed type representation for type SpoolOption_slicer_filament_nameMember1able
@@ -1996,6 +2084,14 @@ type SpoolOption_SpoolOption_sideable interface {
 	SetString(value *string)
 }
 
+type SpoolOption_SpoolOption_slicer_filament_fromable interface {
+	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
+	GetSpoolOptionSlicerFilamentFromMember1() SpoolOption_slicer_filament_fromMember1able
+	GetString() *string
+	SetSpoolOptionSlicerFilamentFromMember1(value SpoolOption_slicer_filament_fromMember1able)
+	SetString(value *string)
+}
+
 type SpoolOption_SpoolOption_slicer_filament_nameable interface {
 	i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.Parsable
 	GetSpoolOptionSlicerFilamentNameMember1() SpoolOption_slicer_filament_nameMember1able
@@ -2279,6 +2375,16 @@ func (m *SpoolOption) GetFieldDeserializers() map[string]func(i878a80d2330e89d26
 		}
 		return nil
 	}
+	res["slicer_filament_from"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
+		val, err := n.GetObjectValue(CreateSpoolOption_SpoolOption_slicer_filament_fromFromDiscriminatorValue)
+		if err != nil {
+			return err
+		}
+		if val != nil {
+			m.SetSlicerFilamentFrom(val.(SpoolOption_SpoolOption_slicer_filament_fromable))
+		}
+		return nil
+	}
 	res["slicer_filament_name"] = func(n i878a80d2330e89d26896388a3f487eef27b0a0e6c010c493bf80be1452208f91.ParseNode) error {
 		val, err := n.GetObjectValue(CreateSpoolOption_SpoolOption_slicer_filament_nameFromDiscriminatorValue)
 		if err != nil {
@@ -2414,6 +2520,12 @@ func (m *SpoolOption) GetSide() SpoolOption_SpoolOption_sideable {
 // returns a SpoolOption_SpoolOption_slicer_filamentable when successful
 func (m *SpoolOption) GetSlicerFilament() SpoolOption_SpoolOption_slicer_filamentable {
 	return m.slicer_filament
+}
+
+// GetSlicerFilamentFrom gets the slicer_filament_from property value. The slicer_filament_from property
+// returns a SpoolOption_SpoolOption_slicer_filament_fromable when successful
+func (m *SpoolOption) GetSlicerFilamentFrom() SpoolOption_SpoolOption_slicer_filament_fromable {
+	return m.slicer_filament_from
 }
 
 // GetSlicerFilamentName gets the slicer_filament_name property value. The slicer_filament_name property
@@ -2563,6 +2675,12 @@ func (m *SpoolOption) Serialize(writer i878a80d2330e89d26896388a3f487eef27b0a0e6
 		}
 	}
 	{
+		err := writer.WriteObjectValue("slicer_filament_from", m.GetSlicerFilamentFrom())
+		if err != nil {
+			return err
+		}
+	}
+	{
 		err := writer.WriteObjectValue("slicer_filament_name", m.GetSlicerFilamentName())
 		if err != nil {
 			return err
@@ -2701,6 +2819,11 @@ func (m *SpoolOption) SetSlicerFilament(value SpoolOption_SpoolOption_slicer_fil
 	m.slicer_filament = value
 }
 
+// SetSlicerFilamentFrom sets the slicer_filament_from property value. The slicer_filament_from property
+func (m *SpoolOption) SetSlicerFilamentFrom(value SpoolOption_SpoolOption_slicer_filament_fromable) {
+	m.slicer_filament_from = value
+}
+
 // SetSlicerFilamentName sets the slicer_filament_name property value. The slicer_filament_name property
 func (m *SpoolOption) SetSlicerFilamentName(value SpoolOption_SpoolOption_slicer_filament_nameable) {
 	m.slicer_filament_name = value
@@ -2748,6 +2871,7 @@ type SpoolOptionable interface {
 	GetSbSubtype() SpoolOption_SpoolOption_sb_subtypeable
 	GetSide() SpoolOption_SpoolOption_sideable
 	GetSlicerFilament() SpoolOption_SpoolOption_slicer_filamentable
+	GetSlicerFilamentFrom() SpoolOption_SpoolOption_slicer_filament_fromable
 	GetSlicerFilamentName() SpoolOption_SpoolOption_slicer_filament_nameable
 	GetSpoolId() *int32
 	GetStorageLocation() SpoolOption_SpoolOption_storage_locationable
@@ -2772,6 +2896,7 @@ type SpoolOptionable interface {
 	SetSbSubtype(value SpoolOption_SpoolOption_sb_subtypeable)
 	SetSide(value SpoolOption_SpoolOption_sideable)
 	SetSlicerFilament(value SpoolOption_SpoolOption_slicer_filamentable)
+	SetSlicerFilamentFrom(value SpoolOption_SpoolOption_slicer_filament_fromable)
 	SetSlicerFilamentName(value SpoolOption_SpoolOption_slicer_filament_nameable)
 	SetSpoolId(value *int32)
 	SetStorageLocation(value SpoolOption_SpoolOption_storage_locationable)
