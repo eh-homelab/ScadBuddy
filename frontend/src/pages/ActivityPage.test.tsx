@@ -10,7 +10,7 @@ import { seedActivity, setActivityFacets, setActivityListCursor } from "../mocks
 import { resetMockState } from "../mocks/handlers";
 import { renderPage } from "../test/utils";
 import type { Activity } from "../api/types";
-import { CHIPS_SHOWN, principalLabel, sinceTime } from "../components/activity/labels";
+import { CHIPS_SHOWN, principalLabel } from "../components/activity/labels";
 import { ActivityPage } from "./ActivityPage";
 
 function Location() {
@@ -85,18 +85,14 @@ describe("labels", () => {
     expect(principalLabel("Zo%C3%AB")).toBe("Zoë");
     expect(principalLabel("100%")).toBe("100%");
   });
-
-  it("turns a since token into a time, and an unknown one into none", () => {
-    const now = Date.parse("2026-10-09T12:00:00Z");
-    expect(sinceTime("24h", now)).toBe("2026-10-08T12:00:00.000Z");
-    expect(sinceTime("7d", now)).toBe("2026-10-02T12:00:00.000Z");
-    expect(sinceTime("bogus", now)).toBe("");
-    expect(sinceTime("", now)).toBe("");
-  });
 });
+
+/** The seeded rows are from 2026-10-09: the default seven-day range holds them at this time. */
+const NOW = new Date("2026-10-10T00:00:00Z");
 
 describe("ActivityPage", () => {
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     resetMockState();
     window.localStorage.clear();
   });
@@ -223,7 +219,7 @@ describe("ActivityPage", () => {
   });
 
   it("updates live when an activity changes", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     render();
     await screen.findAllByTestId(/^activity-row-/);
@@ -251,7 +247,7 @@ describe("ActivityPage", () => {
   });
 
   it("loads more, and a live insert loses no row", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     seedActivity(many(60));
     const { user } = render();
@@ -343,7 +339,7 @@ describe("ActivityPage", () => {
   });
 
   it("pauses live updates past the cap, and Show latest brings them back", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     seedActivity(many(260));
     const { user } = render();
@@ -376,7 +372,7 @@ describe("ActivityPage", () => {
   }, 60_000);
 
   it("reads the list once for a burst of signals", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     const list = vi.spyOn(api, "listActivity");
     render();
@@ -391,7 +387,7 @@ describe("ActivityPage", () => {
   });
 
   it("re-reads the facets at most once per throttle window", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     const realtime = fakeRealtime();
     const facets = vi.spyOn(api, "activityFacets");
     render();
@@ -468,7 +464,7 @@ describe("ActivityPage's first read and the subscription's confirmation (#1039)"
   }
 
   it("reads the list once when its first read saw the server's last event", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     fakeRealtime({ confirmation: { last: "e5" } });
     const check = vi.spyOn(getRealtime(), "check");
     const reads = countLists();
@@ -479,7 +475,7 @@ describe("ActivityPage's first read and the subscription's confirmation (#1039)"
   });
 
   it("asks the server otherwise, and reads again only when it names the topic", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     fakeRealtime({ confirmation: { last: "e9" } });
     const check = vi.spyOn(getRealtime(), "check").mockResolvedValue([]);
     const reads = countLists();
@@ -490,7 +486,7 @@ describe("ActivityPage's first read and the subscription's confirmation (#1039)"
   });
 
   it("reads again when the server names the topic", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW });
     fakeRealtime({ confirmation: { last: "e9" } });
     vi.spyOn(getRealtime(), "check").mockResolvedValue(["activity"]);
     const reads = countLists();

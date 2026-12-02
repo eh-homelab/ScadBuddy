@@ -162,7 +162,7 @@ function shape(item: Activity, advanced: boolean): Activity {
 export const handlers = [
   http.get('/api/v1/activity/facets', ({ request }) => {
     const url = new URL(request.url)
-    for (const name of url.searchParams.keys()) if (name !== 'since') return unknownParameter(request, name)
+    for (const name of url.searchParams.keys()) if (name !== 'since' && name !== 'until') return unknownParameter(request, name)
     return HttpResponse.json(facets)
   }),
   http.get('/api/v1/activity/:id', ({ request, params }) => {

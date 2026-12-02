@@ -39,17 +39,12 @@ export function subjectLabel(subject: { value: string; label?: string | null }, 
   return subject.value
 }
 
-/** The `since` choices; the URL keeps the token, the API gets the absolute time. */
+/** The quick time choices of the filter select; `value` follows `now-` in the URL's `from`. */
 export const SINCE_OPTIONS = [
-  { value: '24h', label: 'Last 24 hours', hours: 24 },
-  { value: '7d', label: 'Last 7 days', hours: 24 * 7 },
-  { value: '30d', label: 'Last 30 days', hours: 24 * 30 },
+  { value: '24h', label: 'Last 24 hours' },
+  { value: '7d', label: 'Last 7 days' },
+  { value: '30d', label: 'Last 30 days' },
 ] as const
-
-export function sinceTime(token: string, now = Date.now()): string {
-  const option = SINCE_OPTIONS.find((o) => o.value === token)
-  return option ? new Date(now - option.hours * 3600_000).toISOString() : ''
-}
 
 /**
  * #3747 — how many chips a filter group shows until its "Show more": every kind there

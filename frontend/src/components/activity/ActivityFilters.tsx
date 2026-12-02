@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ChipGroup as Group, Count, DebouncedInput, SearchField } from '../records/FilterBar'
 import { CHIP, shownChips } from '../records/filterChips'
+import { DEFAULT_RANGE } from '../../lib/timeRange'
 import { DEFAULT_ACTIVITY_QUERY, isActivityFiltered, joinList, splitList, type ActivityQuery } from '../../lib/activityQuery'
 import type { ActivityFacets } from '../../api/types'
 import { statusLabel } from '../prints/status'
@@ -19,7 +20,7 @@ interface Props {
   onChange: (next: ActivityQuery, options?: { typing?: boolean }) => void
 }
 
-/** Radix Select takes no empty value: this stands for "no `since`". */
+/** Radix Select takes no empty value: this stands for "no quick time choice". */
 const ANY_TIME = 'any'
 
 /** Radix Select takes no empty value: this stands for "any value" of a facet with options; no real value holds a NUL (the backend refuses one). */
@@ -84,7 +85,7 @@ export function ActivityFilters({ query, facets, onChange }: Props) {
   const principals = valueChips(facets?.principals ?? [], query.principal)
   const tools = valueChips(facets?.tools ?? [], query.tool)
   const subjects = valueChips(facets?.subjects ?? [], query.subject)
-  const sinceKnown = SINCE_OPTIONS.some((o) => o.value === query.since)
+  const sinceKnown = SINCE_OPTIONS.some((o) => `now-${o.value}` === query.from)
   const shownKinds = shownChips(kinds, (k) => k.key, selectedKinds, all.kind === true)
   const shownPrincipals = shownChips(principals, (p) => p.value, [query.principal], all.principal === true)
   const shownTools = shownChips(tools, (t) => t.value, [query.tool], all.tool === true)
@@ -99,8 +100,8 @@ export function ActivityFilters({ query, facets, onChange }: Props) {
           onChange={(q) => onChange({ ...latest.current, q }, { typing: true })}
         />
         <Select
-          value={sinceKnown ? query.since : ANY_TIME}
-          onValueChange={(since) => onChange({ ...query, since: since === ANY_TIME ? '' : since })}
+          value={sinceKnown ? query.from.slice('now-'.length) : ANY_TIME}
+          onValueChange={(since) => onChange({ ...query, from: since === ANY_TIME ? DEFAULT_RANGE.from : `now-${since}`, to: DEFAULT_RANGE.to })}
         >
           <SelectTrigger aria-label="Since">
             <SelectValue />

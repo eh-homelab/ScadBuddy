@@ -11,14 +11,14 @@ import { ActivityDrawer } from "../components/activity/ActivityDrawer";
 import { ActivityFilters } from "../components/activity/ActivityFilters";
 import { ActivityTable } from "../components/activity/ActivityTable";
 import { NeedsYouSection } from "../components/activity/NeedsYou";
-import { sinceTime } from "../components/activity/labels";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
   parseActivityQuery,
-  toActivityParams,
   type ActivityQuery,
+  toActivityParams,
 } from "../lib/activityQuery";
+import { resolveRange } from "../lib/timeRange";
 import { useAsync } from "../lib/useAsync";
 import { getRealtime } from "../lib/realtime";
 
@@ -30,9 +30,10 @@ const FACETS_EVERY_MS = 3000;
 const LIST_DEBOUNCE_MS = 500;
 const LIST_MAX_WAIT_MS = 2000;
 
-/** The query as the API takes it: `since` is a time, the URL keeps its token. */
-function wire(query: ActivityQuery): ActivityQuery {
-  return { ...query, since: sinceTime(query.since) };
+/** The facets' time window for a `from|to` key. */
+function factsRange(rangeKey: string): { since?: string; until?: string } {
+  const [from = "", to = ""] = rangeKey.split("|");
+  return resolveRange({ from, to }, new Date()) ?? {};
 }
 
 export function ActivityPage() {
@@ -54,15 +55,16 @@ export function ActivityPage() {
     undefined,
   );
   const gate = useRef<{
-    since: string | null;
+    range: string | null;
     loaded: boolean;
     last: number;
     pending: Promise<ActivityFacets> | null;
     timer: ReturnType<typeof setTimeout> | undefined;
-  }>({ since: null, loaded: false, last: 0, pending: null, timer: undefined });
-  const sinceRef = useRef(query.since);
+  }>({ range: null, loaded: false, last: 0, pending: null, timer: undefined });
+  const rangeKey = `${query.from}|${query.to}`;
+  const rangeRef = useRef(rangeKey);
   useEffect(() => {
-    sinceRef.current = query.since;
+    rangeRef.current = rangeKey;
   });
   // A query change drops the pages appended under the old one.
   const [seenKey, setSeenKey] = useState(key);
@@ -76,15 +78,15 @@ export function ActivityPage() {
       const g = gate.current;
       const read = () =>
         api
-          .activityFacets(sinceTime(sinceRef.current) || undefined)
+          .activityFacets(factsRange(rangeRef.current))
           .then((f) => {
             g.loaded = true;
             return f;
           });
       // Only a live re-read is throttled; a first read (until one lands: a mount's effect
-      // can run twice), or one for another `since`, is not.
-      if (g.since !== query.since || !g.loaded) {
-        g.since = query.since;
+      // can run twice), or one for another range, is not.
+      if (g.range !== rangeKey || !g.loaded) {
+        g.range = rangeKey;
         clearTimeout(g.timer);
         g.pending = null;
         g.last = Date.now();
@@ -104,7 +106,7 @@ export function ActivityPage() {
       });
       return g.pending;
     },
-    [query.since],
+    [rangeKey],
     ["activity"],
   );
   const list = useAsync(() => {
@@ -115,7 +117,7 @@ export function ActivityPage() {
     const kept = dataRef.current;
     if (olderRef.current?.key === key && kept?.key === key)
       return Promise.resolve(kept.data);
-    return api.listActivity(wire(query), { limit: want.current.count });
+    return api.listActivity(query, { limit: want.current.count });
   }, [key]);
   // The list re-reads on `activity` signals, but a burst (every render writes several) is
   // read once: signals within LIST_DEBOUNCE_MS merge, and none waits past LIST_MAX_WAIT_MS.
@@ -204,7 +206,7 @@ export function ActivityPage() {
     // Freeze before asking, so a live re-read cannot move the base past the cursor.
     const before = held;
     keepOlder({ key, items: before?.items ?? [], cursor });
-    api.listActivity(wire(query), { cursor, limit: PAGE }).then(
+    api.listActivity(query, { cursor, limit: PAGE }).then(
       (page) => {
         keepOlder({
           key,

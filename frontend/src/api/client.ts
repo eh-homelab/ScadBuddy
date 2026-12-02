@@ -2774,8 +2774,13 @@ export const api = {
     const suffix = search.size > 0 ? `?${search.toString()}` : ''
     return request<ActivityPage>(`/activity${suffix}`)
   },
-  activityFacets: (since?: string) =>
-    request<ActivityFacets>(`/activity/facets${since ? `?since=${encodeURIComponent(since)}` : ''}`),
+  activityFacets: (range: { since?: string; until?: string } = {}) => {
+    const search = new URLSearchParams()
+    if (range.since) search.set('since', range.since)
+    if (range.until) search.set('until', range.until)
+    const suffix = search.size > 0 ? `?${search.toString()}` : ''
+    return request<ActivityFacets>(`/activity/facets${suffix}`)
+  },
   getActivity: (id: string, advanced: boolean) =>
     request<ActivityDetail>(`/activity/${seg(id)}${advanced ? '?advanced=1' : ''}`),
 

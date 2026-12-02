@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, ApiError } from '../../api/client'
 import type { Activity } from '../../api/types'
 import { parseActivityQuery } from '../../lib/activityQuery'
@@ -7,6 +7,12 @@ import { seedActivity } from './activity'
 const query = (search: string) => parseActivityQuery(new URLSearchParams(search))
 
 describe('activity mock', () => {
+  // The seeded rows are from 2026-10-09: the default seven-day range holds them at this time.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-10T00:00:00Z') })
+  })
+  afterEach(() => vi.useRealTimers())
+
   it('filters on a facet of a selected kind', async () => {
     const page = await api.listActivity(query('kind=render&facet.slug=box'))
     expect(page.items.map((r) => r.id)).toEqual(['render:r1'])

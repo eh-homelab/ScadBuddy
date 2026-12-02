@@ -113,7 +113,7 @@ export function ActivityBell() {
     const pages = await Promise.all(
       principals.map((principal) =>
         api
-          .listActivity({ ...DEFAULT_ACTIVITY_QUERY, principal, status: FINISHED, since }, { limit: 50 })
+          .listActivity({ ...DEFAULT_ACTIVITY_QUERY, principal, status: FINISHED, from: since, to: 'now+1h' }, { limit: 50 })
           .then((page) => page.items)
           .catch(() => [] as Activity[]),
       ),
