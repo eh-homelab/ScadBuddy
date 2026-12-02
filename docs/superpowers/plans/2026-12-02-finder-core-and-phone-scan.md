@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-02-finder-design.md` (decisions after review: #9552).
 
-**Plan series (each its own plan, written when the one before it merges):** 1. this plan (spec migration steps 1 and 2); 2. native `FinderView` (live CameraX + ML Kit bundled model, NFC armed at once, mode toggle) and the phone's picker fields; 3. web package `useFinder`/`<Reader>`/`<FindResults>`/`<Picker>` with flow `ScanField` and `StationPage`; 4. `IdentifySpool`/`IdentifyPlace`; 5. `/scan` with the waiting-task `accept` handler; 6. "use my phone" as an input module; 7. the assistant tool.
+**Plan series (each its own plan, written when the one before it merges):** 1. this plan (spec migration steps 1 and 2); 2. native `FinderView` (live CameraX + ML Kit bundled model, NFC armed at once, mode toggle) and the phone's picker fields; 3. web package `useFinder`/`<Reader>`/`<FindResults>`/`<Picker>` (isolated in this repo), the definitions editor, and flow `ScanField` and `StationPage`; 4. `IdentifySpool`/`IdentifyPlace`; 5. `/scan` with the waiting-task `accept` handler; 6. "use my phone" as an input module; 7. the assistant tool.
 
 ## Global Constraints
 
@@ -23,7 +23,8 @@
 - The server span per step carries the definition id, the step, the handler and the hit counts, never a code's text beyond its format.
 - Device routes check the device token and are listed in eh-homelab/clusters `clusters/prod/pomerium/routes/cluster-apps.yaml` (`scadbuddy-devices`).
 - Rules that stay true: a typed code is never an answer until its lookup fills it (#8909); a refused code does not hold a matched read (#8944); `codes.Resolve` keeps the label shapes `scadbuddy:spool:<uuid>` and `/x/S-<n>`.
-- Load tasks default to oldest purchase first (FIFO), a remembered sort (decision after review, #9552).
+- Load tasks default to oldest purchase first (FIFO), a remembered sort (owner, 2026-12-02).
+- Definitions are editable from the first build (owner, 2026-12-02): a table through core's routes, with history; a seed is an id's default.
 - Docs and comments follow the repo CLAUDE.md "Writing docs and comments" rules: no counts, no line numbers.
 
 ## Review Focus
@@ -49,6 +50,8 @@
 | `tools/go/core/internal/find/shape.go` | `filter.expects`, `group.by`, `present.schema`, `accept.single_fit` |
 | `tools/go/core/internal/find/run.go` | `Run`: the pipeline with a span per step |
 | `tools/go/core/internal/find/routes.go` | area `find`, `POST /api/v1/find` |
+| `tools/go/core/internal/find/store.go` | the definitions table: load (seed as default), write with history |
+| `backend/scadbuddy/migrations/<UTC>_finder_definitions.sql` | the definitions table |
 | `tools/go/core/internal/devices/find.go` | `POST /api/v1/devices/find`; `taskScan` calls `find.Run` |
 | `app/ScadBuddy/TaskForm.cs`, `app/ScadBuddy/TaskControls.cs` | `FindReply` records; `ScanControl` hit list |
 
@@ -279,6 +282,56 @@ Expected: PASS
 - [ ] **Step 6: Commit**
 
 `git commit -m "feat(core): POST /api/v1/find runs a finder definition (#9505)"`
+
+---
+
+### Task 4b: Editable definitions
+
+**Files:**
+- Create: `backend/scadbuddy/migrations/$(date -u +%Y%m%dT%H%MZ)_finder_definitions.sql` (a NEW file, nothing else edited)
+- Create: `tools/go/core/internal/find/store.go`
+- Modify: `tools/go/core/internal/find/routes.go`, `run.go` (load definitions through the store), `tools/go/core/README.md` (the routes' rows)
+- Test: `tools/go/core/internal/find/store_test.go`
+
+**Interfaces:**
+- Consumes: `Definition`, `Seeds`, `Check`, `(Definition).With` (Task 1); the route shape (Task 4).
+- Produces:
+  - Table `finder_definitions (id text PRIMARY KEY CHECK (id ~ '^[a-z][a-z0-9_.]{0,63}$'), body jsonb NOT NULL, updated_at timestamptz NOT NULL, updated_by jsonb NOT NULL)`, and its history written the way core writes `entity_property_schema_set`'s history (find that route in core and follow it, bus event included). Name the event `finder_definition.changed`.
+  - `type Store struct { Pool ... }`; `func (s Store) Load(ctx, id string) (Definition, bool, error)`: the row when there is one, else the seed, else false.
+  - `func (s Store) List(ctx) ([]Listed, error)`: every seed id and row id, `Listed{ID string; Edited bool; Definition Definition}`.
+  - `func (s Store) Put(ctx, id string, d Definition, actor ...) error`: refuses a definition that `Check` refuses.
+  - `func (s Store) Reset(ctx, id string, actor ...) error`: deletes the row; a seed id goes back to its seed.
+  - Routes: `GET /api/v1/find/definitions`, `GET /api/v1/find/definitions/{id}`, `PUT /api/v1/find/definitions/{id}`, `DELETE /api/v1/find/definitions/{id}`. Person and service callers may call them. A PUT of an invalid definition gives 422 `definition_invalid`, with `Check`'s message.
+
+- [ ] **Step 1: Write the failing tests**
+
+```go
+func TestLoadFallsBackToTheSeed(t *testing.T) { /* no row: Load("task.load_spool") == Seeds()["task.load_spool"], true */ }
+func TestPutThenLoadGivesTheEdit(t *testing.T) { /* Put with rank.default_sort "last_used"; Load gives it; List marks Edited */ }
+func TestPutRefusesWhatCheckRefuses(t *testing.T) { /* search handler "rank.signals" -> error, no row */ }
+func TestResetGoesBackToTheSeed(t *testing.T) { /* Put, Reset, Load == seed */ }
+func TestAPutWritesHistory(t *testing.T) { /* one history row/event with old and new */ }
+func TestDefinitionRoutes(t *testing.T) { /* PUT invalid -> 422 definition_invalid; PUT valid -> 200; GET shows it; DELETE -> seed */ }
+func TestFindRunsTheEditedDefinition(t *testing.T) { /* Put "pick" with group.default "kind"; POST /api/v1/find {"definition":"pick","query":"blue"} -> group.current "kind" */ }
+```
+
+- [ ] **Step 2: Run them to see them fail**
+
+Run: `cd tools/go/core && go test ./internal/find/ -run 'Load|Put|Reset|History|DefinitionRoutes|Edited' -v`
+Expected: FAIL
+
+- [ ] **Step 3: Implement the migration, `store.go` and the routes.** `Runner` gets a `Defs interface{ Load(ctx, id string) (Definition, bool, error) }` field, and the find routes use it in place of `Seeds()`.
+
+- [ ] **Step 4: Run them to see them pass**
+
+Run: `cd tools/go/core && go test ./internal/find/ -v`
+Expected: PASS
+
+- [ ] **Step 5: Commit**
+
+`git commit -m "feat(core): finder definitions are editable through core with history (#9505)"`
+
+The web editor for definitions is part of plan 3 (the web package).
 
 ---
 
