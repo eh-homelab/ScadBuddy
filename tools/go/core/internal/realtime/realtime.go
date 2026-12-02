@@ -81,15 +81,22 @@ type Socket struct {
 	// FleetSessions is the fleet-files area, nil when SCADBUDDY_CORE_AREAS does not name it:
 	// then every fleet session topic is refused (fleet.go).
 	FleetSessions FleetSessions
-	// slots are the sockets that may be open at once (SCADBUDDY_REALTIME_SOCKETS).
-	slots chan struct{}
+	// envSockets is the cap when the settings table has no realtime_sockets row:
+	// SCADBUDDY_REALTIME_SOCKETS, else DefaultSockets.
+	envSockets int
+	// mu guards limit and held: the cap last read, and the sockets open now. A smaller cap
+	// closes no open socket; it refuses new ones until fewer are open (api/deps.py Permits).
+	mu    sync.Mutex
+	limit int
+	held  int
 	// gated is open behind Gate.
 	gated http.Handler
 }
 
-// New is the socket over hub and pool, with its settings read from env and the settings
-// table, once: realtime_sockets takes a restart in Python too. gate is the process's gate:
-// its mode, and its count of what enforce would refuse.
+// New is the socket over hub and pool, with its settings read from env. The cap,
+// realtime_sockets, is read again from the settings table at each handshake (sockets), so a
+// saved change applies at once, as in Python. gate is the process's gate: its mode, and its
+// count of what enforce would refuse.
 func New(ctx context.Context, hub *bus.Hub, pool *pgxpool.Pool, next http.Handler, env func(string) string,
 	gate *auth.Gate) (*Socket, error) {
 	s := &Socket{Hub: hub, Pool: pool, Next: next, Gate: gate, PublicURL: env("SCADBUDDY_PUBLIC_URL")}
@@ -107,16 +114,54 @@ func New(ctx context.Context, hub *bus.Hub, pool *pgxpool.Pool, next http.Handle
 		}
 		sockets = n
 	}
-	if stored, ok, err := setting(ctx, pool, "realtime_sockets"); err != nil {
+	s.envSockets, s.limit = sockets, sockets
+	if _, err := s.sockets(ctx); err != nil {
 		return nil, err
-	} else if ok {
+	}
+	return s, nil
+}
+
+// sockets is the cap: the stored realtime_sockets, else envSockets. When the read fails it
+// is the cap last read, with the error.
+func (s *Socket) sockets(ctx context.Context) (int, error) {
+	limit := s.envSockets
+	stored, ok, err := setting(ctx, s.Pool, "realtime_sockets")
+	if err != nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.limit, err
+	}
+	if ok {
 		var n int
 		if json.Unmarshal(stored, &n) == nil && n >= 0 {
-			sockets = n
+			limit = n
 		}
 	}
-	s.slots = make(chan struct{}, sockets)
-	return s, nil
+	s.mu.Lock()
+	s.limit = limit
+	s.mu.Unlock()
+	return limit, nil
+}
+
+// take holds one of the cap's sockets, false when the cap is reached.
+func (s *Socket) take(ctx context.Context) bool {
+	limit, err := s.sockets(ctx)
+	if err != nil {
+		slog.WarnContext(ctx, "realtime: could not read realtime_sockets; the last cap holds", "err", err)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held >= limit {
+		return false
+	}
+	s.held++
+	return true
+}
+
+func (s *Socket) give() {
+	s.mu.Lock()
+	s.held--
+	s.mu.Unlock()
 }
 
 // setting is a stored setting's JSON value; ok is false when it has no row.
@@ -192,13 +237,11 @@ func (s *Socket) accepted(w http.ResponseWriter, r *http.Request, who caller) {
 		refuse(w)
 		return
 	}
-	select {
-	case s.slots <- struct{}{}:
-	default:
+	if !s.take(r.Context()) {
 		refuse(w) // realtime.py closes it with 1013 before it accepts it
 		return
 	}
-	defer func() { <-s.slots }()
+	defer s.give()
 	c, err := accept(w, r)
 	if err != nil {
 		return
