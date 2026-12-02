@@ -738,7 +738,8 @@ SETTING_DOCS: Final[Mapping[str, SettingDoc]] = MappingProxyType(
         ),
         "event_log_retention_kinds": SettingDoc(
             "Keep events of a kind for",
-            "Seconds to keep each kind of event, by kind prefix, such as job: 3600. A"
+            "Seconds to keep each kind of event, by kind prefix, as a JSON object such as"
+            ' {"job": 3600}. A'
             " prefix covers its sub-kinds, and the longest matching prefix wins. 0 keeps"
             " that kind forever. An event's own retention beats this, and the first two"
             " settings apply to the kinds left over.",

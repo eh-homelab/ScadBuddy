@@ -159,6 +159,8 @@ export const SPECS: Record<string, FieldSpec> = Object.fromEntries(RUNTIME_FIELD
 const OWN_EDITOR: readonly string[] = [
   // Shop → Pricing, `components/settings/StorefrontMaterials.tsx` (#6258).
   'storefront_materials',
+  // The Storefront page's design-requests switch, `pages/StorefrontPage.tsx`.
+  'storefront_requests_enabled',
 ]
 
 /**
@@ -436,10 +438,10 @@ export function toPatchValue(name: FieldName, raw: string, settings: Settings): 
   return raw === '' ? null : raw
 }
 
-/** `event_log_retention_kinds` from the form: `{"job": 3600}`, each value 0 or more seconds. */
 /** The backend's `core/settings.py` `KIND_PREFIX`: dotted lowercase segments. */
 const KIND_PREFIX = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$/
 
+/** `event_log_retention_kinds` from the form: `{"job": 3600}`, each value 0 or more seconds. */
 function retentionKinds(raw: string): Record<string, number> | Problem {
   if (raw.trim() === '') return {}
   const problem = { problem: 'Enter a JSON object of kind prefix to seconds, such as {"job.progress": 3600}.' }
