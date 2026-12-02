@@ -76,6 +76,7 @@ from scadbuddy.api.params import require_valid_params, schema_of
 from scadbuddy.api.printing import native_filaments
 from scadbuddy.bambuddy.filaments import FilamentOptions
 from scadbuddy.bambuddy.options import library_options_scope
+from scadbuddy.bambuddy.output_reader import LocalOutputs
 from scadbuddy.bambuddy.print_run import RunRoute, run_route
 from scadbuddy.bambuddy.print_source import OutputSource, PrintSource
 from scadbuddy.bambuddy.uploads import BambuddyUploadStore
@@ -409,6 +410,13 @@ async def analysis_context(
         meta = await _newest_render(slug, params, outputs, schema)
     settings = store.load()
     remembered = _remembered(target, slug, settings)
+    # The template's slicer defaults as the print run reads them (`LocalOutputs`, the
+    # run's `OutputSource.print_settings`), so plate fit judges the tower the send lays
+    # out. A model.json that refuses them is the run's 409, which the print check says;
+    # plate fit then reads none.
+    print_settings = (
+        (await LocalOutputs(outputs, catalogue).print_settings(meta))[0] if meta is not None else {}
+    )
     # What both paths below judge, built once so they cannot drift apart (#4685).
     gather = functools.partial(
         gather_context,
@@ -425,6 +433,7 @@ async def analysis_context(
         downloads=downloads,
         native=native,
         reads=reads,
+        print_settings=print_settings,
         stack=stack,
     )
     route: RunRoute | None = None

@@ -24,9 +24,16 @@ from scadbuddy.analyzers.model import Analyzer, AnalyzerDiagnostic
 from scadbuddy.analyzers.runner import run_checks
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan, SlotNeed, SpoolOption
 from scadbuddy.bambuddy.models import SlotChoice
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
-from scadbuddy.render.bambu3mf import PlateParts, layout_of, single_plate, write_plates_3mf
-from scadbuddy.render.plate import plate_for
+from scadbuddy.render.bambu3mf import (
+    PlateParts,
+    layout_of,
+    replate_3mf,
+    single_plate,
+    write_plates_3mf,
+)
+from scadbuddy.render.plate import PlateFitError, plate_for
 from scadbuddy.render.split import ColourPart
 from tests.analyzers.conftest import (
     basic_slot,
@@ -392,6 +399,45 @@ def test_no_sparse_layers_is_read_from_the_print_not_the_file(tmp_path: Path) ->
         assert _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c) == []
         [found] = _run(PLATE_FIT, output=deep, model_3mf=path, plate=h2c, request=asked)
         assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+
+
+def test_no_sparse_layers_is_read_from_the_template_as_the_send_reads_it(tmp_path: Path) -> None:
+    """A template whose ``print_settings`` state "No sparse layers" (the bundled
+    name-keychain's) slices with it, so the send lays the copy out with the keep-out and
+    rod band and refuses a plate that leaves the tower no room. Plate fit reads the same
+    layers (`prime_tower.slice_no_sparse`): the template's, then the print's choice, then
+    its process overrides."""
+    h2c = plate_for("H2C")
+    written = tmp_path / "deep.3mf"
+    write_plates_3mf(
+        [single_plate([part(cube_of(100, 300, 50.4)), part(cube_of(2, 2, 2), "#00FF00", 2)])],
+        ["#FF0000", "#00FF00"],
+        written,
+        thumbnails=None,
+        plate=h2c,
+    )
+    deep = output(size=(100, 300, 50.4), colours=["#FF0000", "#00FF00"])
+    template = {"wipe_tower_no_sparse_layers": "1"}
+
+    def send(request: AnalysisRequest, settings: dict[str, str]) -> None:
+        replate_3mf(written.read_bytes(), h2c, no_sparse_layers=slice_no_sparse(request, settings))
+
+    [found] = _run(PLATE_FIT, output=deep, model_3mf=written, plate=h2c, print_settings=template)
+    assert "gantry rod" in str({e.label: e.value for e in found.evidence}["placement"])
+    with pytest.raises(PlateFitError, match="gantry rod"):
+        send(AnalysisRequest(), template)
+
+    # With no template setting, both pass.
+    assert _run(PLATE_FIT, output=deep, model_3mf=written, plate=h2c) == []
+    send(AnalysisRequest(), {})
+
+    # The run's own process override wins over the template's, for both.
+    off = AnalysisRequest(process_overrides={"wipe_tower_no_sparse_layers": "0"})
+    fits = _run(
+        PLATE_FIT, output=deep, model_3mf=written, plate=h2c, request=off, print_settings=template
+    )
+    assert fits == []
+    send(off, template)
 
 
 # --- the runner ---------------------------------------------------------------------

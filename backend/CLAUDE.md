@@ -258,8 +258,10 @@ only the sleeps move; a budget on the real clock fails on a slow runner (#6252).
   and `replate_3mf` keeps no room at send. A print that turns the tower on (its `prime_tower`
   or its `process_overrides`) gets room for one instead (`replate_3mf` `tower_on`), or a
   `PlateFitError` when it does not fit. Plate fit (`analyzers/builtin.py` SB4001) judges
-  the tower as the send does, by the file and `AnalysisRequest.prime_tower` (the run's
-  tower choice, `api/accepted_fixes.py` `analysis_request`). The tower is `render/plate.py`
+  the tower as the send does, by the file, the template's `print_settings` and
+  `AnalysisRequest`'s `prime_tower`, `print_sequence` and `process_overrides` (the run's,
+  `api/accepted_fixes.py` `analysis_request`), its "No sparse layers" by the send's own
+  `prime_tower.slice_no_sparse`. The tower is `render/plate.py`
   `tower_footprint` (#6735): Bambu Studio's own estimate from the plate's filaments, the prime
   volume and the height (a rib-wall square, 36 mm for two filaments on the H2C, 65 mm for
   eight), and with `wipe_tower_no_sparse_layers` the slicer's keep-out (about 100 mm on the

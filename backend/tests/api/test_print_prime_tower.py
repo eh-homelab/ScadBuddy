@@ -22,6 +22,7 @@ from scadbuddy.bambuddy.prime_tower import (
     PrimeTowerChoice,
     file_tower_overrides,
     prime_tower_overrides,
+    slice_no_sparse,
     tower_asked,
 )
 from scadbuddy.bambuddy.print_run import PrintRunRequest
@@ -363,6 +364,26 @@ def test_the_analysis_judges_the_runs_tower(
     refuses."""
     tower = analysis_request(PrintRunRequest.model_validate({**body(), **extra})).prime_tower
     assert (None if tower is None else (tower.enabled, tower.no_sparse_layers)) == wanted
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"process_overrides": {"wipe_tower_no_sparse_layers": "0"}},
+        {"print_sequence": "by object"},
+        {"prime_tower": {"enabled": True, "no_sparse_layers": False}},
+        {"process_overrides": {"enable_prime_tower": "0"}},
+    ],
+)
+def test_the_analysis_judges_no_sparse_layers_as_the_send(extra: dict[str, Any]) -> None:
+    """Plate fit (SB4001) gets the run's print sequence and process overrides, so with
+    the template's "No sparse layers" it lays the tower out as the send does."""
+    run = PrintRunRequest.model_validate({**body(), **extra})
+    template = {"wipe_tower_no_sparse_layers": "1"}
+    analysis = analysis_request(run)
+    assert slice_no_sparse(analysis, template) == slice_no_sparse(run, template)
+    assert slice_no_sparse(analysis, template) is (extra == {})
 
 
 @pytest.mark.parametrize(

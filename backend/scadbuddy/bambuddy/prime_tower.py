@@ -154,6 +154,34 @@ def no_sparse_asked(
     )
 
 
+class TowerRequest(Protocol):
+    """What a print asks of the tower: ``PrintRunRequest``, and ``AnalysisRequest``,
+    which carries the run's own (``api/accepted_fixes.py`` ``analysis_request``)."""
+
+    @property
+    def prime_tower(self) -> PrimeTowerChoice | None: ...
+
+    @property
+    def print_sequence(self) -> str | None: ...
+
+    def overrides(self) -> Mapping[str, object]: ...
+
+
+def tower_overrides(request: TowerRequest) -> dict[str, object]:
+    """The request's process overrides over its ``print_sequence`` shorthand, as the slice
+    gets them: the keys that decide the tower the slice builds (``print_run.check_tower``,
+    and the copy laid out for the run, ``send.Target.no_sparse_layers``)."""
+    shorthand = {} if request.print_sequence is None else {"print_sequence": request.print_sequence}
+    return {**shorthand, **request.overrides()}
+
+
+def slice_no_sparse(request: TowerRequest, template: Mapping[str, object]) -> bool:
+    """:func:`no_sparse_asked` for ``request`` over the template's ``print_settings``
+    (``template``): what the send lays the copy out with (``print_run.plan_run``), and
+    what plate fit (SB4001) judges, so the two cannot disagree."""
+    return no_sparse_asked(request.prime_tower, tower_overrides(request), template)
+
+
 def file_tower_overrides(
     stated_off: bool, choice: PrimeTowerChoice | None, overrides: Mapping[str, object] | None
 ) -> dict[str, str]:

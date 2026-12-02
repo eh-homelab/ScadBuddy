@@ -13,8 +13,8 @@ import trimesh
 
 from scadbuddy.bambuddy import send
 from scadbuddy.bambuddy import tower_check as tower_check_module
-from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice, no_sparse_asked
-from scadbuddy.bambuddy.print_run import PrintRunRequest, check_tower, tower_overrides
+from scadbuddy.bambuddy.prime_tower import PrimeTowerChoice, no_sparse_asked, tower_overrides
+from scadbuddy.bambuddy.print_run import PrintRunRequest, check_tower
 from scadbuddy.bambuddy.print_source import PrintSource
 from scadbuddy.bambuddy.tower_check import chosen_tower, judge_towers, tower_check
 from scadbuddy.render.bambu3mf import PROJECT_SETTINGS_NAME, PlateParts, rezipped, write_plates_3mf

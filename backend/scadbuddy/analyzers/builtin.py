@@ -25,7 +25,7 @@ from scadbuddy.analyzers.model import (
 )
 from scadbuddy.bambuddy.filaments import FilamentOptions, FilamentPlan
 from scadbuddy.bambuddy.filaments import check as check_filaments
-from scadbuddy.bambuddy.prime_tower import no_sparse_asked, tower_asked
+from scadbuddy.bambuddy.prime_tower import slice_no_sparse, tower_asked
 from scadbuddy.bambuddy.send import file_tower
 from scadbuddy.render.bambu3mf import (
     author_settings,
@@ -563,10 +563,10 @@ def _plate_fit(context: AnalysisContext, analyzer: Analyzer) -> list[AnalyzerDia
     path = context.model_3mf
     payload = path.read_bytes() if path is not None and path.is_file() else None
     stated_off, tower_on = _tower_room(context, payload)
-    # "No sparse layers" as the slice reads it: the print's choice, else off, never the
-    # file's own value, which the slice's process preset replaces
-    # (`prime_tower.no_sparse_asked`).
-    no_sparse = no_sparse_asked(context.request.prime_tower, {}, {})
+    # "No sparse layers" as the send lays the copy out (`print_run.plan_run`): the
+    # template's `print_settings`, the print's choice and its process overrides, never
+    # the file's own value, which the slice's process preset replaces.
+    no_sparse = slice_no_sparse(context.request, context.print_settings)
     checked = _multi_plate_problem(context, payload, tower_on, no_sparse)
     plates = checked[0] if checked is not None else 1
     if plates > 1:
