@@ -125,7 +125,7 @@ describe('resolveLocation', () => {
       tools: { group: 'tools', page: 'builtin' },
       mcp: { group: 'access', page: 'mcp' },
       audits: { group: 'access', page: 'audit-log' },
-      system: { group: 'system', page: 'diagnostics' },
+      system: { group: 'system', page: 'server-address' },
     })
     for (const [area, { group, page }] of Object.entries(OLD_AREA_PAGE)) {
       expect(resolveLocation(`/settings/${area}`, '', sections), area).toEqual({ group, page, hash: '' })

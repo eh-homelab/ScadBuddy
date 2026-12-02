@@ -68,6 +68,8 @@ export const PAGES: readonly SettingsPage[] = [
   page('printing', 'print-watcher', 'Print watcher', 20),
   page('printing', 'remembered', 'Remembered choices', 30),
   page('bambuddy', 'connection', 'Connection', 10),
+  page('bambuddy', 'filament-sync', 'Filament sync', 20),
+  page('bambuddy', 'imports', 'Imports', 30),
   page('filament', 'filament', 'Filament', 10),
   page('shop', 'orders', 'Orders', 10),
   page('shop', 'pricing', 'Pricing', 20),
@@ -93,9 +95,10 @@ export const PAGES: readonly SettingsPage[] = [
   page('access', 'service-credentials', 'Service credentials', 40),
   page('access', 'mcp', 'MCP access', 50, true),
   page('access', 'audit-log', 'Audit log', 60, true),
-  page('system', 'diagnostics', 'Diagnostics', 10),
-  page('system', 'administration', 'Administration', 20),
-  page('system', 'about', 'About', 30),
+  page('system', 'server-address', 'Server address', 10),
+  page('system', 'diagnostics', 'Diagnostics', 20),
+  page('system', 'administration', 'Administration', 30),
+  page('system', 'about', 'About', 40),
 ]
 
 /** How long a deep link keeps its section in view while the sections above it load (#2345). */
@@ -137,7 +140,7 @@ export const OLD_AREA_PAGE: Readonly<Record<string, PageRef>> = {
   tools: { group: 'tools', page: 'builtin' },
   mcp: { group: 'access', page: 'mcp' },
   audits: { group: 'access', page: 'audit-log' },
-  system: { group: 'system', page: 'diagnostics' },
+  system: { group: 'system', page: 'server-address' },
 }
 
 /** Where the anchors of the one long page (and the assistant's old sections) now live. */

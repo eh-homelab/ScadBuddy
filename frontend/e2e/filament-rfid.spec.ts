@@ -29,8 +29,8 @@ test('the labels page shows a #N label with a code', async ({ page }) => {
 })
 
 test('Settings turns the RFID override mode on and says what Bambuddy does', async ({ page }) => {
-  await page.goto('/settings/filament/filament')
-  const filament = page.getByRole('region', { name: 'Filament' })
+  await page.goto('/settings/bambuddy/filament-sync')
+  const filament = page.getByRole('region', { name: 'Filament sync' })
   await filament.getByRole('switch', { name: 'RFID override mode' }).click()
   await expect(filament.getByText('Bambuddy no longer adds unknown RFID spools')).toBeVisible()
   await expect(filament.getByRole('combobox', { name: 'Tags', exact: true })).toBeVisible()
@@ -45,8 +45,8 @@ test.describe('at 390 px', () => {
     expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
   })
 
-  test('Settings Filament does not scroll sideways', async ({ page }) => {
-    await page.goto('/settings/filament/filament')
+  test('Settings › Bambuddy › Filament sync does not scroll sideways', async ({ page }) => {
+    await page.goto('/settings/bambuddy/filament-sync')
     await expect(page.getByRole('switch', { name: 'RFID override mode' })).toBeVisible()
     expect(await page.evaluate('document.documentElement.scrollWidth')).toBeLessThanOrEqual(390)
   })

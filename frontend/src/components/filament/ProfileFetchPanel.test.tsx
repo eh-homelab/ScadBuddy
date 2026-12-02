@@ -153,7 +153,7 @@ describe('ProfileFetchPanel (#6625)', () => {
     show()
     await screen.findByRole('status', { name: 'Last fetch' })
     expect(fetchButton()).toHaveAccessibleDescription(
-      "Keeps a preset for each printer model and nozzle in ScadBuddy, with a copy in Bambuddy when Settings › Filament asks for one, and sets it here. It replaces this type's presets for the nozzles chosen in Settings › Filament.",
+      "Keeps a preset for each printer model and nozzle in ScadBuddy, with a copy in Bambuddy when Settings › Bambuddy › Filament sync asks for one, and sets it here. It replaces this type's presets for the nozzles chosen in Settings › Filament.",
     )
   })
 
