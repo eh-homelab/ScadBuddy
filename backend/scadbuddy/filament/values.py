@@ -32,7 +32,8 @@ SpoolPrices = Callable[[Sequence[CostQuery]], Sequence[CostAnswer]]
 def ask(prices: SpoolPrices | None, queries: Sequence[CostQuery]) -> list[CostAnswer] | None:
     """``prices(queries)`` once; ``None`` when there is no ``prices`` or the call fails (an
     answer of another length counts as a failure). No queries ask nothing and answer
-    ``[]``. The failure is logged where it happens (`InventoryCore.costs`, the `Pricer`)."""
+    ``[]``. Go out of reach or a refusal is logged where it happens (`InventoryCore.costs`,
+    the `Pricer`); any other exception is logged here."""
     if not queries:
         return []
     if prices is None:
