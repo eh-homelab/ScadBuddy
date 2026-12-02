@@ -1150,6 +1150,43 @@ second row, but the rest runs again (Python's answer and last-seen mark, the tag
 an `image` sent with it is not kept. With the area off, Python answers a `read_id` 503
 `device_read_needs_core`.
 
+`internal/openprinttag` (#8067) decodes an OpenPrintTag tag, after the
+[specification @ 9794821](https://github.com/OpenPrintTag/openprinttag-specification/tree/979482192cd38f98066d4e64377c224d47810b14)
+([data format](https://github.com/OpenPrintTag/openprinttag-specification/blob/979482192cd38f98066d4e64377c224d47810b14/docs_src/nfc_data_format.md)):
+the NDEF record of media type `application/vnd.openprinttag` in a tag's memory, or the
+record's payload alone, its meta map, and its main and aux CBOR maps. It has its own bounded
+CBOR reader (a depth limit, an item limit and the 512-byte section limit). Its `Tag` JSON uses
+the specification's field names, gives each enum as its name and `<name>_id`, gives colours as
+`#RRGGBBAA`, and lists the keys it does not know (`unknown_keys`) and the fields that do not
+decode (`invalid_fields`). A broken aux region sets `aux_corrupt` and keeps the main fields.
+`SetConsumed` plans a write of the aux `consumed_weight` (key 0). It keeps the bytes of every
+other aux item and the map's definite or indefinite form, and answers only the blocks of the
+aux region that change, each with its old and new bytes. It is pure, as `internal/bambutag`
+is. `testdata/` holds the specification's encode/decode vectors, and a change bumps
+`DecoderVersion`.
+After Python answers an NDEF read, area `filament-tag-reads` looks for that record in the
+answer's records (`openprinttag.go`). When it decodes, the answer gets `openprinttag`. A read
+that writes a history row also stores the record's payload as a `tag_dump` blob (format
+`scadbuddy.openprinttag.v1`: the UID, the tag type and `payload_hex`) that the row holds, with
+the decoded tag as the row's decoded fields. A payload that does not decode is stored too. For
+a tag no spool holds, a null `draft` from Python becomes a draft from the decoded fields (the
+catalog's material, the brand, the colour, the diameter, the nozzle range, the drying and the
+label weight), and `candidates` take the
+tag's material and colour.
+`POST /api/v1/filament/tags/openprinttag/consumed-weight` (`consumed.go`, the same area) plans
+the write of a spool's used weight to its tag. The phone app makes the write. The body is
+`uid` (16 hex digits, Android's order), `spool_id`, `memory_hex` (the tag's memory as the app
+read it, at most 8 KiB) and `block_size` (1 to 32). The spool must hold the tag by an open
+binding (404 `tag_not_found`, 409 `tag_not_on_spool`). The weight used is the tag's full net
+weight (actual, else nominal, else the spool's `label_weight_g`) less the spool's
+`grams_left`, in whole grams, from 0 to the full weight (409 `spool_weight_unknown`, 409
+`no_full_weight`). A tag that core cannot plan for is a 422: `openprinttag_unreadable`,
+`no_aux_region`, `aux_unreadable` or `aux_full`. A body of the wrong shape is a 422
+`openprinttag_invalid`. The answer holds `consumed_weight_g`, `previous_consumed_weight_g`,
+`block_size`, `aux_first_block`, `aux_last_block` and `writes` (`block`, `old_hex`,
+`new_hex`). No writes means that the tag already holds the weight. The write is not in the
+tag's history. With the area off, Python answers the route 404.
+
 A request that reaches Python carries one `X-Forwarded-For` value: its client, as the trusted
 proxies name it (`core/proxies.py`). So Python runs with `SCADBUDDY_TRUSTED_PROXIES=127.0.0.1`
 (and `SCADBUDDY_CORE_UPSTREAM` names the literal `127.0.0.1`, not `localhost`, which may connect over
