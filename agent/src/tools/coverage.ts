@@ -27,11 +27,6 @@ export const NOT_A_TOOL: readonly { operation: Operation; reason: string }[] = [
       "The Import print dialog's check, on focus, that its chosen library file still stands (#7335). The assistant imports with import_print, which gets the same refusals and the replacement from the import itself.",
   },
   {
-    operation: 'POST /api/v1/filament/labels',
-    reason:
-      "The labels file (#7157, R-7157-10, #7216): the answer is a PDF, a PNG or a ZIP of PNGs, a binary file that the assistant cannot read as text. The download tools' pattern (outputs.ts `binary`) embeds base64, which images and files never travel as (#2479), or links a GET, and this is a POST. The Labels page downloads it; the assistant reads the codes with filament_printer_labels and the sizes with filament_label_templates.",
-  },
-  {
     operation: 'POST /api/v1/filament/tags/backups',
     reason:
       "The phone page backs a tag up right before it writes, in the same tap (#7273 G7). An agent's write is backed up by the page when it runs the nfc_write job.",
