@@ -565,20 +565,21 @@ to that order. A stock line's links are references only.
 
 ### Take in a box
 
-Use the scan page's batch mode on your phone to add a box of new spools in one pass.
+Use the intake on your phone to add a box of new spools in one pass.
 
-1. Open **Scan** and tap **Batch**.
-2. Hold each tag to the phone. A Bambu spool has two tags; read both if you can. Each read
-   adds a row to the list. **Undo last** removes the last read.
-3. Tap **Stop**. Check the count, then tap **Yes**, or **Scan more**.
-4. Tick the rows, or **Select all**, and pick an action: **Make spools**, **Add to
-   invoice**, **Set location**, **Add photo**, **Print labels**, **Edit spools** or **Ask the
-   assistant**.
-5. When a row says "May be spool #N", tap **This is #N** if it is that spool, or **Not this
-   one**.
-6. Tap **Clear batch** when you are done.
+1. Open **Scan** and tap **Start intake**. If you left an intake open, tap
+   **Go on with intake**.
+2. Tap **Scan tags** and hold each tag to the phone. A Bambu spool has two tags; read both if
+   you can. Each read adds a row. **Undo last** takes the last read back.
+3. Tap **Stop**. Check the count, then tap **Yes, that is right**, or **No, scan more**.
+4. Pick an action and the items it works on, then tap **Answer**: **Make spools**, **Add to
+   invoice**, **Add location**, **Set location**, **Add photo**, **Print labels**, **Edit
+   spools** or **Ask the assistant**. After each action the menu shows what was done.
+5. When an item fails, pick **Ask the assistant to fix it**, **Skip this item** or **Cancel**.
+6. Pick **End** when you are done.
 
-The batch stays on the phone until you clear it, also when you reload the page.
+The intake waits for you. Tap **Leave it for later** to go, and come back from the scan page or
+the run's page, on any device.
 
 ### Suppliers and their prices
 

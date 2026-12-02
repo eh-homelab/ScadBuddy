@@ -2,9 +2,7 @@ import { CameraIcon, CameraOffIcon, ExternalLinkIcon, ImageUpIcon, RotateCwIcon,
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { ApiError } from '../../../api/client'
-import type { Resolved, TagReadResult } from '../../../api/filament'
 import { type CodeScan, type ScannedCode, decodeScanAgain, deleteScan, scanImageUrl } from '../../../api/scan'
-import type { BatchRead } from '../../../lib/batchScan'
 import { codeLabel } from '../../../lib/resolvedCode'
 import { scanSearchPath, searchesSpools } from '../../../lib/scanSearch'
 import { waitedCode, waitingTaskPath } from '../../../lib/waitingTask'
@@ -45,10 +43,9 @@ function httpsLink(text: string): string | null {
  * #8155 — "Scan code": the rear camera's live preview with a shutter, or a chosen photo when
  * the browser gives no camera. The server reads every QR code, Data Matrix, EAN, UPC and Code
  * 128 in the still and says what each names: a spool label opens its spool, a place label its
- * place, and any other text shows with its format. Each scan keeps its photo. With `onRead`
- * (a batch, #9484), each code goes to it, and the view opens no scan and no task.
+ * place, and any other text shows with its format. Each scan keeps its photo.
  */
-export function ScanCode({ onRead }: { onRead?: (read: BatchRead, result: TagReadResult | null, resolved: Resolved | null) => void } = {}) {
+export function ScanCode() {
   const camera = useScanCamera()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -74,12 +71,6 @@ export function ScanCode({ onRead }: { onRead?: (read: BatchRead, result: TagRea
     let taken
     try {
       taken = await take()
-      if (taken && onRead) {
-        const at = new Date().toISOString()
-        for (const code of taken.scan.codes) onRead({ uid: null, code: code.resolved?.code ?? code.text, at }, null, code.resolved ?? null)
-        if (taken.scan.codes.length === 0) setError(`${outcomeOf(taken.scan)}. Hold the code flat and in the frame, then scan again.`)
-        return
-      }
       if (taken) setOpenId(taken.scan.id)
     } catch (cause) {
       setError(failureOf(cause, 'The scan did not go through'))
@@ -168,9 +159,9 @@ export function ScanCode({ onRead }: { onRead?: (read: BatchRead, result: TagRea
           {error}
         </p>
       )}
-      {opened && !onRead && <ScanDetail key={opened.id} scan={opened} onChange={replace} onGone={(id) => (forget(id), setOpenId(null))} />}
+      {opened && <ScanDetail key={opened.id} scan={opened} onChange={replace} onGone={(id) => (forget(id), setOpenId(null))} />}
 
-      {scans.length > 0 && !onRead && (
+      {scans.length > 0 && (
         <ul aria-label="Codes scanned" className="flex flex-col divide-y divide-border rounded-lg border border-border">
           {scans.map((scan) => (
             <li key={scan.id}>

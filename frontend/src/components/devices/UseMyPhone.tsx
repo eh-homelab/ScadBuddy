@@ -3,7 +3,6 @@ import { useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { DeviceMethod } from '../../api/devices'
 import type { Resolved, TagReadResult } from '../../api/filament'
-import type { BatchRead } from '../../lib/batchScan'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { AddDevice } from './AddDevice'
@@ -19,6 +18,9 @@ const OFFERED: { method: DeviceMethod; label: string; icon: typeof NfcIcon }[] =
 ]
 const METHODS = OFFERED.map(({ method }) => method)
 
+/** One read of the phone: the tag's UID, or a code it scanned, and when (an ISO time). */
+export type PhoneRead = { uid: string | null; code: string | null; at: string }
+
 interface Run {
   key: number
   deviceId: string
@@ -32,9 +34,9 @@ interface Run {
  * (`POST /scan/codes`), and links what the read names. With no device online it offers the
  * pairing QR code (`AddDevice`). Where core does not serve the devices routes (404), it shows
  * nothing. The phone list and the decode are `phoneReads.ts`, which the spool picker shares (#8758).
- * With `onRead` (a batch, #9484), each read goes to it and the block links nothing.
+ * With `onRead` (a scan list field, #9484), each read goes to it and the block links nothing.
  */
-export function UseMyPhone({ onRead }: { onRead?: (read: BatchRead, result: TagReadResult | null, resolved: Resolved | null) => void } = {}) {
+export function UseMyPhone({ onRead }: { onRead?: (read: PhoneRead, result: TagReadResult | null, resolved: Resolved | null) => void } = {}) {
   const phones = usePhones(METHODS)
   const [run, setRun] = useState<Run | null>(null)
   const [decoded, setDecoded] = useState<Decoded | null>(null)

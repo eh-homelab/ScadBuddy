@@ -289,7 +289,7 @@ function resolveRecords(records: readonly S['NdefRecord'][]): S['Resolved'] | nu
 
 /** `read_on`: a reading's answer. A read with a UID finds or makes its tag, marked seen by `source`; with `bindSpoolId` it binds it there. */
 /**
- * #9484 — Bambu tags a scan batch reads (the mocks' stand-in for core's MIFARE decode, which a
+ * #9484 — Bambu tags an intake's scan list reads (the mocks' stand-in for core's MIFARE decode, which a
  * browser cannot read): two tags of one tray, and a tag of another tray whose read ranks a
  * spool it may belong to. Each holds its tray UUID and a draft that names a spool type.
  */
@@ -305,7 +305,7 @@ const BATCH_TAGS: Record<string, { tray: string; type: string; material: string;
   },
 }
 
-/** A batch tag's read: its Bambu fields, tray UUID, draft and candidates over the plain read. */
+/** One of those tags' read: its Bambu fields, tray UUID, draft and candidates over the plain read. */
 function batchTagRead(uid: string, found: S['TagReadResult']): S['TagReadResult'] {
   const batch = BATCH_TAGS[uid]
   if (!batch) return found

@@ -1,15 +1,12 @@
-import { CopyIcon, ListPlusIcon, NfcIcon } from 'lucide-react'
+import { CopyIcon, NfcIcon } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 import { ApiError } from '../../api/client'
-import { postTagRead, type Resolved, type TagReadResult } from '../../api/filament'
+import { postTagRead, type TagReadResult } from '../../api/filament'
 import { UseMyPhone } from '../../components/devices/UseMyPhone'
 import { BambuFields, type BambuTag } from '../../components/filament/scan/BambuFields'
-import { BatchCollect } from '../../components/filament/scan/batch/BatchCollect'
-import { BatchActions, type Acting } from '../../components/filament/scan/batch/BatchActions'
-import { BatchReview } from '../../components/filament/scan/batch/BatchReview'
-import { readFailure, useBatch, type BatchControl } from '../../components/filament/scan/batch/useBatch'
+import { IntakeButton, IntakePanel } from '../../components/filament/scan/Intake'
 import { CodeCard } from '../../components/filament/scan/CodeCard'
 import { KnownTag, TagChipLine } from '../../components/filament/scan/KnownTag'
 import { NfcJobBanner } from '../../components/filament/scan/NfcJobBanner'
@@ -17,7 +14,6 @@ import { DecodedFields, NewTag } from '../../components/filament/scan/NewTag'
 import type { HeldPhotos } from '../../components/filament/scan/PhotoButtons'
 import { ScanCameraProvider } from '../../components/filament/scan/ScanCameraProvider'
 import { ScanCode } from '../../components/filament/scan/ScanCode'
-import { undoLast, type BatchRead } from '../../lib/batchScan'
 import { filamentLinks } from '../../lib/filamentLinks'
 import { codeLabel, codeTarget } from '../../lib/resolvedCode'
 import { waitedCode, waitingTaskPath } from '../../lib/waitingTask'
@@ -77,16 +73,14 @@ function writeOpenAtOnce(on: boolean) {
  * agent's NFC job shows on top until the person arms or declines it (`NfcJobBanner`). With "Open
  * what I scan at once" on, a read that opens something navigates there, and the page starts
  * the scan by itself when it opens. A browser without Web NFC gets the page's address to open
- * elsewhere. In a batch (#9484), every read (NFC, the camera, a paired phone) goes to the batch's
- * list, and nothing opens.
+ * elsewhere. "Start intake" (#9484) starts the built-in intake flow, or opens the person's open
+ * run of it, and shows its question in place (`components/filament/scan/Intake.tsx`); while it
+ * shows, the page's own readers stand down.
  */
 export function ScanPage() {
   const [support] = useState(nfcSupport)
-  const batch = useBatch()
-  // Scanner gives the page its start, so the Batch button starts the NFC scan in the same tap.
-  const startScanRef = useRef<(() => void) | null>(null)
-  const [acting, setActing] = useState<Acting | null>(null)
-  const onRead = batch.batch ? (read: BatchRead, result: TagReadResult | null, resolved: Resolved | null) => void batch.read(read, result, resolved, null) : undefined
+  // #9484: an intake run shown in the page. Its scan list reads every tag, so the page's own readers stand down.
+  const [intake, setIntake] = useState<string | null>(null)
   // The scan toggle sits in the title row, which stays at the top, so it never covers the reads.
   const [toggleSlot, setToggleSlot] = useState<HTMLElement | null>(null)
   // The shell's <main> clips overflow, so the page scrolls itself, as every page does; the sticky
@@ -98,46 +92,24 @@ export function ScanPage() {
       <div className="sticky top-0 z-10 -mx-4 -mb-4 flex min-h-11 items-center justify-between gap-3 bg-background/95 px-4 py-1.5 backdrop-blur supports-[backdrop-filter]:bg-background/80">
         <h1 className="text-lg font-semibold tracking-tight">Scan</h1>
         <div className="flex items-center gap-2">
-          {!batch.batch && (
-            <button
-              type="button"
-              onClick={() => {
-                batch.start()
-                startScanRef.current?.()
-              }}
-              className="inline-flex h-9 items-center gap-2 rounded-full border border-border px-3.5 text-[13px] font-semibold transition-colors hover:bg-muted focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring"
-            >
-              <ListPlusIcon className="size-4" aria-hidden="true" />
-              Batch
-            </button>
-          )}
+          {!intake && <IntakeButton onOpen={setIntake} />}
           <div ref={setToggleSlot} data-testid="scan-toggle-slot" className="flex items-center" />
         </div>
       </div>
-      <div className="flex flex-col gap-1">
-        <p className="text-muted-foreground">Hold a tag or a label to the phone: a spool's tag, a place's tag, or a label with a code such as L-12 or S-142.</p>
-        <UseMyPhone onRead={onRead} />
-      </div>
-      {batch.batch?.phase === 'collect' && (
-        <BatchCollect
-          batch={batch.batch}
-          refused={batch.refused}
-          onUndo={() => batch.update(undoLast)}
-          onStop={batch.stop}
-          onArm={(key) => batch.update((now) => ({ ...now, armedSecondTag: key }))}
-          onRetry={(key) => void batch.retry(key)}
-        />
+      {intake ? (
+        <IntakePanel runId={intake} onLeave={() => setIntake(null)} />
+      ) : (
+        <>
+          <div className="flex flex-col gap-1">
+            <p className="text-muted-foreground">Hold a tag or a label to the phone: a spool's tag, a place's tag, or a label with a code such as L-12 or S-142.</p>
+            <UseMyPhone />
+          </div>
+          <ScanCameraProvider>
+            <ScanCode />
+            {support === 'ok' ? <Scanner toggleSlot={toggleSlot} /> : <Unsupported embedded={support === 'embedded'} />}
+          </ScanCameraProvider>
+        </>
       )}
-      {batch.batch?.phase === 'review' &&
-        (acting ? (
-          <BatchActions acting={acting} batch={batch.batch} onUpdate={batch.update} onDone={() => setActing(null)} />
-        ) : (
-          <BatchReview batch={batch.batch} onUpdate={batch.update} onAction={(action, keys) => setActing({ action, keys })} onClear={batch.clear} />
-        ))}
-      <ScanCameraProvider>
-        <ScanCode onRead={onRead} />
-        {support === 'ok' ? <Scanner toggleSlot={toggleSlot} batch={batch} startScanRef={startScanRef} /> : <Unsupported embedded={support === 'embedded'} />}
-      </ScanCameraProvider>
     </div>
     </div>
   )
@@ -190,7 +162,7 @@ function Unsupported({ embedded }: { embedded: boolean }) {
 const forTag = (entries: Entry[], uid: string, change: Partial<Entry>) => entries.map((one) => (one.uid === uid ? { ...one, ...change } : one))
 
 /** Screens 1 to 3. */
-function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement | null; batch: BatchControl; startScanRef: { current: (() => void) | null } }) {
+function Scanner({ toggleSlot }: { toggleSlot: HTMLElement | null }) {
   const [session] = useState(() => new NfcSession())
   // The scan may be started here, by an agent job's Arm or by a write: the button follows the session.
   const scanning = useSyncExternalStore(
@@ -209,12 +181,10 @@ function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement 
   // The reading handler is bound once (below); these refs give it the current switch and navigate.
   const openAtOnceRef = useRef(openAtOnce)
   const navigateRef = useRef(navigate)
-  const batchRef = useRef(batch)
   useEffect(() => {
     openAtOnceRef.current = openAtOnce
     navigateRef.current = navigate
-    batchRef.current = batch
-  }, [openAtOnce, navigate, batch])
+  }, [openAtOnce, navigate])
 
   useEffect(() => {
     const nfc = session
@@ -239,22 +209,6 @@ function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement 
             throw cause
           })
         : postTagRead(plain)
-      if (batchRef.current.batch) {
-        // #9484: in a batch the read goes to its list, opens nothing and navigates nowhere.
-        const tap = { uid: reading.uid || null, code: null, at: new Date().toISOString(), records: reading.records }
-        read.then(
-          (result) => {
-            if (!alive) return
-            const refused = batchRef.current.read(tap, result, null, null)
-            setError(null)
-            setAnnouncement(refused ?? `${announcementOf(reading.uid, result)} (added to the batch)`)
-          },
-          (cause: unknown) => {
-            if (alive) batchRef.current.read(tap, null, null, readFailure(cause))
-          },
-        )
-        return
-      }
       read.then(
         (result) => {
           if (!alive || navigated) return
@@ -301,13 +255,6 @@ function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement 
       setStarting(false)
     }
   }
-
-  useEffect(() => {
-    startScanRef.current = () => void start()
-    return () => {
-      startScanRef.current = null
-    }
-  })
 
   // With the switch on, the page scans as soon as it opens (coming back from a thing it opened
   // included); a refusal is worded as the button's would be, and the button stays to try again.
@@ -375,8 +322,8 @@ function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement 
         {announcement}
       </p>
       <NfcJobBanner session={session} onAnnounce={setAnnouncement} />
-      {!batch.batch && opened?.result.bambu && <BambuFields bambu={opened.result.bambu as BambuTag} />}
-      {!batch.batch && opened && (
+      {opened?.result.bambu && <BambuFields bambu={opened.result.bambu as BambuTag} />}
+      {opened && (
         <ReadView
           key={opened.key}
           entry={opened}
@@ -387,8 +334,6 @@ function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement 
           onAnnounce={setAnnouncement}
         />
       )}
-      {!batch.batch && (
-      <>
       <div className="flex items-center gap-3">
         <Switch id={openAtOnceId} checked={openAtOnce} onCheckedChange={setOpenAtOnceAndRemember} />
         <label htmlFor={openAtOnceId} className="font-medium">
@@ -420,8 +365,6 @@ function Scanner({ toggleSlot, batch, startScanRef }: { toggleSlot: HTMLElement 
           </ul>
         )}
       </section>
-      </>
-      )}
       {toggleSlot &&
         createPortal(
           <button

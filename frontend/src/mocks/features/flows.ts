@@ -120,6 +120,8 @@ function defaultDefinitions(): FlowDefinition[] {
       ...definition('def-plates-2', 'plates', 2, 'async def main():\n    await queue_print({"output_id": "o1"}, PLAN)\n', 1),
       created_by: { kind: 'browser' },
     },
+    // #9484: the built-in intake flow; `intake.ts` plays its runs.
+    { ...definition('def-intake', 'intake', 1, 'async def main():\n    return {"rows": []}\n', 2), created_by: { kind: 'builtin', name: 'intake' } },
   ]
 }
 
@@ -496,6 +498,29 @@ export function setFlowDefinitions(next: FlowDefinition[]): void {
 /** Tests: the run's next Reset finds outward calls added since its preview (409). */
 export function moveFlowRunPastPreview(id: string): void {
   moved.add(id)
+}
+
+/** #9484 — hears of each run a start makes: the intake mock (`intake.ts`) plays its flow's runs. */
+const startListeners = new Set<(run: FlowRun) => void>()
+export function onFlowRunStarted(listener: (run: FlowRun) => void): void {
+  startListeners.add(listener)
+}
+
+/** The run waits on the prompt `callId` (a task's id), as a script's `prompt` makes it. */
+export function setFlowRunWaiting(id: string, callId: string, prompt: string): void {
+  const found = runs.find((r) => r.id === id)
+  if (!found) return
+  found.status = 'waiting'
+  found.waiting_on = [...found.waiting_on, { call_id: callId, kind: 'answer', fn: 'prompt', prompt, since: new Date().toISOString(), proposed: false, hops: [] }]
+}
+
+/** The run ended with `result`, its script's return value. */
+export function endFlowRun(id: string, result: unknown): void {
+  const found = runs.find((r) => r.id === id)
+  if (!found) return
+  found.status = 'succeeded'
+  found.waiting_on = []
+  found.result = JSON.stringify(result)
 }
 
 /** Tests: the run moved on, so what its page shows is no longer waiting. */
@@ -991,6 +1016,7 @@ export const handlers = [
       }),
       ...runs,
     ]
+    for (const listener of startListeners) listener(runs[0]!)
     return HttpResponse.json({ id, status: 'starting', repeated: false }, { status: 202 })
   }),
   http.delete('/api/v1/workflow-runs/:id', async ({ request, params }) => {

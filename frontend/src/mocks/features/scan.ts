@@ -1,7 +1,6 @@
 import { HttpResponse, http } from 'msw'
 import type { CodeScan, ScanSource } from '../../api/scan'
 import { newId } from '../newId'
-import { startImportSession } from './assistantSessions'
 import { resolveCodeText, resolvedSpool, spoolRowOf } from './filament'
 
 /**
@@ -57,14 +56,6 @@ async function sha256(bytes: ArrayBuffer): Promise<string> {
 }
 
 export const handlers = [
-  // #9484 — the agent's `POST /api/v1/ai/scan/batch` (`agent/src/routes/scanBatch.ts`): one new
-  // session, named for the rows, that the page opens.
-  http.post('/api/v1/ai/scan/batch', async ({ request }) => {
-    const body = (await request.json().catch(() => null)) as { rows?: unknown[] } | null
-    const rows = Array.isArray(body?.rows) ? body.rows : []
-    if (rows.length === 0) return HttpResponse.json({ detail: 'rows: at least 1 row' }, { status: 422 })
-    return HttpResponse.json({ session_id: startImportSession(`Scan batch of ${rows.length} ${rows.length === 1 ? 'item' : 'items'}`) })
-  }),
   http.post('/api/v1/scan/images', async ({ request }) => {
     const bytes = await request.arrayBuffer()
     const type = request.headers.get('Content-Type') ?? ''

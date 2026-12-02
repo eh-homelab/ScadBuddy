@@ -36,10 +36,6 @@ export interface PhotoButtonsProps {
   /** The photos the page keeps for this read across screens, and where it hears of a change to them. */
   held?: HeldPhotos
   onHeld?: (held: HeldPhotos) => void
-  /** The roles to offer; both when unset. */
-  roles?: PhotoRole[]
-  /** Hears of each photo saved on every entity it goes on. */
-  onSaved?: (role: PhotoRole) => void
 }
 
 /**
@@ -48,7 +44,7 @@ export interface PhotoButtonsProps {
  * spool's type, `spool_type:<type_id>`, when it has one. A photo taken while one uploads
  * goes next; a photo that failed stays with the read until it is saved.
  */
-export function PhotoButtons({ spool, held, onHeld, roles, onSaved }: PhotoButtonsProps) {
+export function PhotoButtons({ spool, held, onHeld }: PhotoButtonsProps) {
   const [slots, setSlots] = useState<Partial<Record<PhotoRole, Slot>>>(() =>
     Object.fromEntries(
       Object.entries(held ?? {}).map(([role, kept]) => [role, { file: kept.file, status: kept.failed ? 'failed' : 'held', done: kept.done }]),
@@ -99,7 +95,6 @@ export function PhotoButtons({ spool, held, onHeld, roles, onSaved }: PhotoButto
       if (saved) {
         setSlot(role, { file: current.file, status: 'saved', done: current.done })
         setHeld(role, null)
-        onSaved?.(role)
       } else {
         setSlot(role, { file: current.file, status: 'failed', done: current.done })
         setHeld(role, { file: current.file, done: current.done, failed: true })
@@ -131,7 +126,7 @@ export function PhotoButtons({ spool, held, onHeld, roles, onSaved }: PhotoButto
 
   return (
     <div className="grid grid-cols-2 gap-3">
-      {ROLES.filter(({ role }) => !roles || roles.includes(role)).map(({ role, label }) => (
+      {ROLES.map(({ role, label }) => (
         <PhotoSlot
           key={role}
           label={label}

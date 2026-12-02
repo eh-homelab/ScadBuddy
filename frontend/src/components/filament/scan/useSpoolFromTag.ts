@@ -1,29 +1,11 @@
 import { useState } from 'react'
 import { ApiError } from '../../../api/client'
-import { createSpool, postTagRead, type NdefRecord, type Spool, type SpoolCreate, type TagReadResult } from '../../../api/filament'
+import { createSpool, postTagRead, type NdefRecord, type Spool, type TagReadResult } from '../../../api/filament'
 import { useAsync } from '../../../lib/useAsync'
 import { entityApi, type PropertyValue } from '../../entities/api'
 import { fieldErrorsOf, propertiesPatch, refusalText, type FieldErrors } from '../../entities/definedProperties'
 
 const reasonOf = (cause: unknown, fallback: string) => (cause instanceof ApiError ? cause.detail : fallback)
-
-/**
- * Make a spool from `draft` with `properties`, then bind the tag `uid` to it. A refused create
- * throws. A failed bind keeps the spool: `bindError` says why, and `result` is null.
- */
-export async function spoolFromTag(
-  uid: string,
-  records: NdefRecord[],
-  draft: SpoolCreate,
-  properties: Record<string, PropertyValue | null>,
-): Promise<{ spool: Spool; result: TagReadResult | null; bindError: string | null }> {
-  const spool = await createSpool(Object.keys(properties).length > 0 ? { ...draft, properties } : draft)
-  try {
-    return { spool, result: await postTagRead({ uid, tag_type: null, records, bind_spool_id: spool.id }), bindError: null }
-  } catch (cause) {
-    return { spool, result: null, bindError: reasonOf(cause, 'the bind failed') }
-  }
-}
 
 /**
  * #7273, #7167 — make a spool from a new tag's draft and bind the tag to it, as the scan page's
@@ -47,17 +29,9 @@ export function useSpoolFromTag(uid: string, records: NdefRecord[], draft: TagRe
     setError(null)
     setFieldErrors(undefined)
     let spool = made
-    let bindError: string | null = null
     try {
-      if (!spool) {
-        const out = await spoolFromTag(uid, records, draft!, propertiesPatch(schema, {}, defined))
-        if (out.result) {
-          setBusy(false)
-          return out.result
-        }
-        spool = out.spool
-        bindError = out.bindError
-      }
+      const properties = propertiesPatch(schema, {}, defined)
+      spool ??= await createSpool(Object.keys(properties).length > 0 ? { ...draft!, properties } : draft!)
     } catch (cause) {
       const refused = fieldErrorsOf(cause)
       setFieldErrors(refused ?? undefined)
@@ -65,19 +39,12 @@ export function useSpoolFromTag(uid: string, records: NdefRecord[], draft: TagRe
       setBusy(false)
       return null
     }
-    const unbound = (reason: string) => {
-      setMade(spool)
-      setError(`Spool #${spool.number} was made, but the tag was not bound to it: ${reason}. Tap "Bind to spool #${spool.number}" to try again.`)
-      return null
-    }
-    if (bindError) {
-      setBusy(false)
-      return unbound(bindError)
-    }
     try {
       return await postTagRead({ uid, tag_type: null, records, bind_spool_id: spool.id })
     } catch (cause) {
-      return unbound(reasonOf(cause, 'the bind failed'))
+      setMade(spool)
+      setError(`Spool #${spool.number} was made, but the tag was not bound to it: ${reasonOf(cause, 'the bind failed')}. Tap "Bind to spool #${spool.number}" to try again.`)
+      return null
     } finally {
       setBusy(false)
     }

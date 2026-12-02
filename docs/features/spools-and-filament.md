@@ -886,39 +886,50 @@ page's error), or, when none comes within 10 minutes of the backup, `failed` wit
 `no_read_back` (the tag may hold the new records, and its backup can restore it). The agent
 waits for either.
 
-### Batch scan (#9484)
+### Intake (#9484)
 
-The scan page's **Batch** button collects many reads on one screen, for a box of new spools
-or a shelf (spec `docs/superpowers/specs/2026-12-02-batch-scan-design.md`). Each read is a row:
-NFC taps, camera reads and phone reads all go to the list, and none opens a card or a page.
-Two tags of one Bambu spool are one row, keyed by the tray UUID (`lib/batchScan.ts`
-`rowKeyOf`); a Bambu row shows how many of its tags were read and offers "Scan second tag". A
-read that failed stays in the list with "Retry". The batch is kept in `localStorage` under
-`scadbuddy.scan.batch` on that device, so a reload keeps it. **Stop** asks "N scanned. Is that
-the count?" before the review. The review lists each row with its code and label; a new tag
-whose read names candidates (#8633) shows "May be spool #N", with "This is #N", which binds the
-tag, and "Not this one".
+The scan page's **Start intake** button starts the built-in flow `intake`
+(`backend/scadbuddy/filament/intake_flow.py`, spec
+`docs/superpowers/specs/2026-12-02-batch-scan-design.md` version 2) and shows its questions in
+the page (`frontend/src/components/filament/scan/Intake.tsx`, with `TaskPanel`). While a person
+has an intake run open, the button says **Go on with intake** and opens that run. The run is a
+flow run: its page, the station and the scan page show the same question, and it waits with no
+time limit. The start gives the run a grant for the tools it writes with
+(`frontend/src/lib/intake.ts` `INTAKE_WRITES`), for `GRANT_DAYS` days.
 
-The actions take the selected rows (`frontend/src/components/filament/scan/batch/`):
+The first question is a scan list (`x-sb-widget` `scan_list`,
+`frontend/src/components/flows/widgets/ScanListField.tsx`): NFC taps, camera reads, typed codes
+and phone reads each add a row. Two tags of one Bambu spool are one row, keyed by the tray UUID
+(`frontend/src/lib/scanList.ts` `rowKeyOf`), and **Scan second tag** reads the other tag.
+**Stop** asks the person to confirm the count. The answer keeps each row's key, tag read ids,
+code, summary and the spool type a new tag names; the tag data stays on the server.
 
-- **Make spools** makes a spool from each new tag that names a spool type, with one set of the
-  required properties for all of them, full at the label weight. It asks first when a row may
-  be a spool you have. A tag that names no type offers "Pick the type".
-- **Set location** moves each spool to a place you pick, or to the place the batch scanned,
-  one spool at a time, with `if_occupied: 'refuse'`.
-- **Add photo** walks the rows and adds a label photo to each spool.
-- **Add to invoice** picks a draft invoice and adds a stock line per spool type, which adopts
-  the spools. "Split a line" shares one line's amount over the new lines by spool count, and
-  takes that line off. A spool on another draft is offered unticked; a spool on a confirmed
-  invoice is left out.
-- **Print labels** opens the labels page for the selected spools. Past `MAX_LABELS` it says
-  so and does not open it.
-- **Edit spools** opens the bulk edit dialog for the selected spools, then reads each one again.
-- **Ask the assistant** starts an assistant session whose first message lists the rows as data
-  (the agent's `POST /api/v1/ai/scan/batch`, `agent/src/routes/scanBatch.ts`) and opens it.
+Then the run shows a menu: a table of the rows and what each action did to them, an action, and
+the rows to act on (all ticked first). Each action adds to the run's context and comes back to
+the menu:
 
-Every spool action makes the spools from new tags first. Each row keeps a mark of what was done
-to it, or why it was refused.
+- **Make spools** makes a full spool (grams left is the type's label weight) from each new
+  tag's row, and binds the tag to it.
+- **Add to invoice** makes the spools first, then picks a draft invoice and adds one stock line
+  per spool type, which adopts the spools. **Split a line** shares one line's amount, and its
+  tax when the lines carry one, over the new lines by spool count, rounded half up at four
+  places with the last share the remainder, and takes that line off.
+- **Add location** keeps a place as the default for **Set location**.
+- **Set location** asks for each spool's place in turn (a scan, the default place, or
+  **Skip this item**).
+- **Add photo** asks for a photo of each spool, saved on the spool.
+- **Print labels** reads the invoice again, finds each spool's line, lets the person tick the
+  lines and pick the printer and its options, and prints the labels (`label_print`).
+- **Edit spools** sets a note or a low-stock level on the ticked spools.
+- **Ask the assistant** hands the question and the context to an assistant session and shows
+  its answer on the menu.
+- **Collect more** opens the scan list again with the rows; **End** ends the run, whose result
+  is the context.
+
+When one row fails (a refused write, a full dry box, a line no longer on the invoice), the run
+says why and offers **Ask the assistant to fix it** (an assistant session answers the value the
+step needs, and the step goes on with it), **Skip this item** or **Cancel** (back to the menu,
+keeping what the action did). Any other failure of an action shows on the menu.
 
 ### The swap wizard (#7168)
 

@@ -560,8 +560,10 @@ same way, `vite.config.ts`).
   "Scan code" (#8155, `components/filament/scan/ScanCode.tsx`) shows the rear camera's live
   preview, or a chosen photo where the browser gives no camera (inside Bambuddy's frame too).
   An unresolved code that `searchesSpools` allows gets a "Search spools for" link (#8372).
-  Batch mode (#9484): `lib/batchScan.ts` (the batch, kept in `localStorage` `scadbuddy.scan.batch`)
-  and `components/filament/scan/batch/` (collect, review and each action).
+  Intake (#9484): `components/filament/scan/Intake.tsx` starts or opens the person's run of the
+  built-in flow `intake` (`lib/intake.ts`) and shows its questions with `TaskPanel`; the scan
+  list is `components/flows/widgets/ScanListField.tsx` (`lib/scanList.ts`). Mocks
+  `src/mocks/features/intake.ts` play the flow's questions; e2e `e2e/intake.spec.ts`.
   `ScanCameraProvider` wraps the page; `useScanCamera()` (`scanCamera.ts`) gives any read the
   camera: `capture(source)` takes a still of the preview as a JPEG (canvas `toBlob`), stores it
   (`POST /scan/images`, the bytes as the body) and decodes it on the server (`POST /scan/codes`
