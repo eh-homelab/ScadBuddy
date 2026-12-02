@@ -258,9 +258,10 @@ function useChat(readAt: number | undefined) {
   // so a StrictMode remount gives new reads a new controller and the old answers stay dropped.
   // Made on the first read that comes before the effect, never on each render.
   const life = useRef<AbortController | null>(null)
-  const lifeSignal = () => (life.current ??= new AbortController()).signal
+  const lifeSignal = useCallback(() => (life.current ??= new AbortController()).signal, [])
   useEffect(() => {
-    const controller = new AbortController()
+    // Keeps a controller a read made before this effect, so the unmount aborts that read too.
+    const controller = life.current && !life.current.signal.aborted ? life.current : new AbortController()
     life.current = controller
     return () => controller.abort()
   }, [])
@@ -292,7 +293,7 @@ function useChat(readAt: number | undefined) {
         patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) }))
       }
     },
-    [patch],
+    [patch, lifeSignal],
   )
 
   const refresh = useCallback(async () => {
@@ -315,7 +316,7 @@ function useChat(readAt: number | undefined) {
       if (cause instanceof FleetAbsentError) setAbsent(true)
       else setChannelsError(cause instanceof Error ? cause : new Error(String(cause)))
     }
-  }, [readNewest])
+  }, [readNewest, lifeSignal])
 
   useEffect(() => {
     void refresh()
@@ -349,7 +350,7 @@ function useChat(readAt: number | undefined) {
       .catch((cause: unknown) => {
         if (!signal.aborted) patch(name, (view) => ({ ...view, loading: false, error: cause instanceof Error ? cause : new Error(String(cause)) }))
       })
-  }, [patch])
+  }, [patch, lifeSignal])
 
   return { channels, channelsError, absent, selected, view: selected === null ? undefined : views.get(selected), select, older }
 }
