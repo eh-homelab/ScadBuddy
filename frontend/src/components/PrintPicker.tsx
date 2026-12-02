@@ -1484,6 +1484,8 @@ export function PrintPicker({
           ...(analysisPrimeTower === null ? {} : { prime_tower: analysisPrimeTower }),
           // Plate fit reads "No sparse layers" from these as the send does (#9463).
           ...(printSequence === null ? {} : { print_sequence: printSequence }),
+          // The overhang check (SB1003) reads whether these turn supports on.
+          ...(supports === null ? {} : { supports }),
           ...(sentProcess === null ? {} : { process_overrides: sentProcess }),
         }
       : null

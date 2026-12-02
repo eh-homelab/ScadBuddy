@@ -32,6 +32,7 @@ from scadbuddy.bambuddy.options import PrintOptions
 from scadbuddy.bambuddy.prime_tower_choice import PrimeTowerChoice
 from scadbuddy.bambuddy.process_overrides import ProcessOverrides, normalised_overrides
 from scadbuddy.bambuddy.resolver import TIERS, PrintChoices, printer_preset_name
+from scadbuddy.bambuddy.supports import SupportsChoice
 from scadbuddy.library.catalogue import PrintSequence
 from scadbuddy.library.outputs import OutputMeta
 from scadbuddy.render.geometry import GeometryAnalysis
@@ -97,7 +98,10 @@ class AnalysisRequest(BaseModel):
     #: with the next whether the slice compacts the tower ("No sparse layers",
     #: `prime_tower.slice_no_sparse`), as plate fit judges it.
     print_sequence: PrintSequence | None = None
-    #: The print's process overrides (#2998, `PrintRunRequest.process_overrides`).
+    #: The print's supports (`PrintRunRequest.supports`, #1899) and its process settings
+    #: (`PrintRunRequest.process_overrides`, #2998). SB1003 reads whether they turn
+    #: supports on (`supports_asked`).
+    supports: SupportsChoice | None = None
     process_overrides: ProcessOverrides | None = None
     #: What reading a library file's 3MF for the mesh checks may spend (#2087), each
     #: omitted budget the setting's; none past its ceiling.
@@ -106,6 +110,16 @@ class AnalysisRequest(BaseModel):
     def overrides(self) -> dict[str, ProcessValue]:
         """``process_overrides`` as the run takes them (`PrintRunRequest.overrides`)."""
         return normalised_overrides(self.process_overrides) or {}
+
+    def supports_asked(self) -> bool | None:
+        """Whether the print turns supports on or off: an ``enable_support`` process
+        override wins over the ``supports`` choice, as the run sends them
+        (``bambuddy/process_overrides.py``). ``None`` leaves it to the template and the
+        process preset."""
+        value = self.overrides().get("enable_support")
+        if isinstance(value, str):
+            return value.strip().lower() in {"1", "true"}
+        return None if self.supports is None else self.supports.enabled
 
     @model_validator(mode="after")
     def _one_plate_is_plate_id(self) -> AnalysisRequest:
