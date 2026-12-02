@@ -12,13 +12,14 @@ from collections.abc import Sequence
 from pydantic import ValidationError
 
 from scadbuddy.core.logging import configure_logging
+from scadbuddy.core.tracing import configure_tracing
 from scadbuddy.intake_worker.hardening import forbid_dumping
 from scadbuddy.profile_fetch.settings import (
     ProfileFetchRefusal,
     ProfileFetchSettings,
     check_environment,
 )
-from scadbuddy.profile_fetch.worker import install_stop, run
+from scadbuddy.profile_fetch.worker import SERVICE_NAME, install_stop, run
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             logger.error("setting %s: %s", name, error["msg"])
         return 2
     configure_logging(settings.log_level)
+    configure_tracing(
+        SERVICE_NAME,
+        version=settings.version,
+        revision=settings.revision,
+        instrument_database=False,
+    )
     asyncio.run(_main(settings))
     return 0
 
