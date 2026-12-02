@@ -824,6 +824,18 @@ def test_the_generic_reads_answer_gos_json(client: TestClient, go: Go) -> None:
     assert go.temporal.starts == []
 
 
+def test_newest_prices_are_gos_for_the_items_and_currency_asked(client: TestClient, go: Go) -> None:
+    go.reads["/newest-prices"] = (200, answer("NewestPriceList"))
+
+    every = client.get(INVENTORY + "/newest-prices")
+    asked = client.get(INVENTORY + f"/newest-prices?item_id={MISSING}&currency=USD")
+
+    assert (every.status_code, every.json()) == (200, answer("NewestPriceList"))
+    assert asked.json() == answer("NewestPriceList")
+    assert [r.url.query.decode() for r in go.seen] == ["", f"item_id={MISSING}&currency=USD"]
+    assert client.get(INVENTORY + "/newest-prices?currency=usd").status_code == 422
+
+
 def test_the_generic_writes_send_the_one_line_model(client: TestClient, go: Go) -> None:
     go.temporal.answers += [
         done(201, answer("SupplierCreate")),

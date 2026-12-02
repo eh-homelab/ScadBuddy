@@ -92,6 +92,27 @@ class ItemPriceList(BaseModel):
     prices: list[ItemPricePoint]
 
 
+class ItemNewestPrice(BaseModel):
+    """An item's newest offer price, as Go's `costing.NewestItemPrices` chooses it: of the
+    item's unarchived offers at unarchived suppliers, the newest of their newest points.
+    The prices per unit and per kg are Go's (`costing.PerUnit`, `costing.PerKg`); per kg
+    only for a filament item."""
+
+    item_id: UUID
+    offer_id: UUID
+    id: UUID
+    price: Decimal
+    currency: str
+    on_date: date
+    source: Literal["invoice", "manual"]
+    price_per_unit: Decimal
+    price_per_kg: Decimal | None
+
+
+class NewestPriceList(BaseModel):
+    prices: list[ItemNewestPrice]
+
+
 class InventoryPriceSheetRow(BaseModel):
     """One unarchived offer with its newest and previous price points. ``type_code`` is
     the spool type's code of a filament offer, else null. ``change_pct`` is the change from

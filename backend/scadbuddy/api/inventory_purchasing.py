@@ -66,6 +66,7 @@ from scadbuddy.inventory.purchasing_models import (
     LineInvoiceList,
     LineLinkList,
     LineLinksInput,
+    NewestPriceList,
     PriceSheet,
     ShoppingCleared,
     ShoppingItemChange,
@@ -222,6 +223,36 @@ async def inventory_price_sheet(supplier_id: UUID, inventory: InventoryDep) -> P
 )
 async def list_item_prices(item_id: UUID, inventory: InventoryDep) -> ItemPriceList:
     return ItemPriceList.model_validate(await inventory.core.read(f"/items/{item_id}/prices"))
+
+
+#: Go's bound on one read's ids (`routes/purchasing.go` `NewestPricesMax`).
+NEWEST_PRICES_MAX = 200
+
+
+@router.get(
+    "/newest-prices",
+    response_model=NewestPriceList,
+    summary="Each item's newest offer price",
+    description=(
+        "For each item in `item_id` (a repeated parameter, at most "
+        f"{NEWEST_PRICES_MAX}; none is every item), its newest offer price: of its "
+        "unarchived offers at unarchived suppliers, the newest of their newest price points "
+        "(by date, then when written, then id), with its prices per unit and per kg. With "
+        "`currency`, an offer whose newest point is in another currency gives none. An item "
+        "with no such point is left out. Go's `costing.NewestItemPrices` chooses it."
+    ),
+    responses=codes(_UNAVAILABLE),
+)
+async def list_newest_prices(
+    inventory: InventoryDep,
+    item_id: Annotated[list[UUID] | None, Query(max_length=NEWEST_PRICES_MAX)] = None,
+    currency: Annotated[str | None, Query(pattern="^[A-Z]{3}$")] = None,
+) -> NewestPriceList:
+    return NewestPriceList.model_validate(
+        await inventory.core.read(
+            "/newest-prices", params={"item_id": item_id, "currency": currency}
+        )
+    )
 
 
 @router.delete(
