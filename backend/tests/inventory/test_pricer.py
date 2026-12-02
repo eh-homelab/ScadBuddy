@@ -1,0 +1,97 @@
+"""`Pricer.newest` (#9301): offers' newest price points through `InventoryCore.newest_prices`,
+asked from a read's thread, sharing the request's down flag and the read's deadline."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from datetime import date, timedelta
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import pytest
+
+from scadbuddy.core.problems import ApiError
+from scadbuddy.inventory.core_client import (
+    COST_READ_SCHEDULE_TO_CLOSE,
+    CostAnswer,
+    CostQuery,
+    NewestPrice,
+    unavailable,
+)
+from scadbuddy.inventory.pricer import spool_pricer
+
+
+def _point(offer: UUID) -> NewestPrice:
+    return NewestPrice(
+        offer_id=offer,
+        id=uuid4(),
+        price=Decimal("20"),
+        currency="USD",
+        on_date=date(2026, 11, 2),
+        source="manual",
+        price_per_unit=Decimal("20.0000"),
+        price_per_kg=Decimal("20.0000"),
+    )
+
+
+class Offers:
+    """Go's newest points of ``priced``; ``None`` for any other offer."""
+
+    def __init__(self, priced: Sequence[UUID], *, down: bool = False) -> None:
+        self.priced = set(priced)
+        self.down = down
+        self.calls: list[list[UUID]] = []
+        self.deadlines: list[timedelta | None] = []
+
+    async def costs(
+        self, queries: Sequence[CostQuery], *, schedule_to_close: timedelta | None = None
+    ) -> list[CostAnswer]:
+        if self.down:
+            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+        return []
+
+    async def newest_prices(
+        self, offer_ids: Sequence[UUID], *, schedule_to_close: timedelta | None = None
+    ) -> list[NewestPrice | None]:
+        self.calls.append(list(offer_ids))
+        self.deadlines.append(schedule_to_close)
+        if self.down:
+            raise unavailable("ScadBuddy's costing service did not answer. Try again.")
+        return [_point(i) if i in self.priced else None for i in offer_ids]
+
+
+async def test_newest_answers_in_order_at_the_reads_deadline() -> None:
+    a, b = uuid4(), uuid4()
+    go = Offers([a])
+
+    got = await asyncio.to_thread(spool_pricer(go).newest, [b, a])
+
+    assert got[0] is None
+    assert got[1] is not None and got[1].offer_id == a
+    assert go.deadlines == [COST_READ_SCHEDULE_TO_CLOSE]
+
+
+async def test_newest_asks_once_for_each_offer_and_not_for_none() -> None:
+    a, b = uuid4(), uuid4()
+    go = Offers([a, b])
+    prices = spool_pricer(go)
+
+    await asyncio.to_thread(prices.newest, [a, a])
+    await asyncio.to_thread(prices.newest, [a, b])
+    assert await asyncio.to_thread(prices.newest, []) == []
+
+    assert go.calls == [[a], [b]]
+
+
+async def test_go_out_of_reach_for_newest_stops_the_requests_other_calls() -> None:
+    go = Offers([], down=True)
+    prices = spool_pricer(go)
+
+    with pytest.raises(ApiError):
+        await asyncio.to_thread(prices.newest, [uuid4()])
+    with pytest.raises(ApiError) as again:
+        await asyncio.to_thread(prices, [CostQuery(spool_ids=[uuid4()], grams=Decimal(1))])
+
+    assert again.value.status == 503
+    assert len(go.calls) == 1

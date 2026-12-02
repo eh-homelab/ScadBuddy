@@ -62,6 +62,7 @@ from scadbuddy.api.runtime import apply_runtime
 from scadbuddy.bambuddy.print_source import printable
 from scadbuddy.core.problems import DATABASE_ERRORS, ApiError
 from scadbuddy.inventory.component import InventoryDep
+from scadbuddy.inventory.pricer import Pricer, spool_pricer
 from scadbuddy.library.outputs import OutputStore, require_output
 from scadbuddy.library.settings_store import SettingsPatch, SettingsStore
 from scadbuddy.operations.component import OperationsDep
@@ -74,10 +75,8 @@ from scadbuddy.orders.costs import (
     MarginState,
     OrderCosts,
     OrderMargin,
-    Pricer,
     order_costs,
     order_margins,
-    spool_pricer,
 )
 from scadbuddy.orders.density import ProfileDensity, used_density
 from scadbuddy.orders.estimate import EstimatedPart, OrderEstimate, filament_estimate

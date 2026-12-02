@@ -50,10 +50,10 @@ from scadbuddy.core.paths import DataPaths
 from scadbuddy.core.settings import Settings
 from scadbuddy.core.trace_scrub import ScrubbingSpanExporter
 from scadbuddy.core.tracing import DEFAULT_SAMPLER, adopt_provider
+from scadbuddy.inventory.pricer import forget_go_down
 from scadbuddy.library import url_import
 from scadbuddy.library.assets import AssetStore
 from scadbuddy.library.history import GIT, git_env
-from scadbuddy.orders.costs import forget_go_down
 from scadbuddy.render import confinement
 from scadbuddy.render.job_models import Job, JobResult, now
 from scadbuddy.render.jobs import render_job
@@ -194,7 +194,7 @@ def _forget_out_of_memory_logs() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _forget_go_down() -> Iterator[None]:
     """Every `Pricer` of the process remembers Go out of reach for a while
-    (`orders/costs.py` ``GO_DOWN_MEMO``); one test's Go out of reach must not keep
+    (`inventory/pricer.py` ``GO_DOWN_MEMO``); one test's Go out of reach must not keep
     another's from asking Go."""
     forget_go_down()
     yield

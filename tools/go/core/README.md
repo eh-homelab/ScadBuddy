@@ -1644,7 +1644,7 @@ At a stop, the servers drain and the three signals flush within the 20 s shutdow
 - Inventory invoices: each refusal has a code. Python's 422 `InvoiceRefError` is
   `bad_invoice_ref` (a missing or archived supplier, a missing item or offer, an offer of
   another supplier or item) or `invoice_out_of_range` (a column check); a mixed line tax is
-  422 `mixed_line_tax`, `InvoiceMathError` 422 `invoice_math`, a bad proposed item 422
+  422 `mixed_line_tax`, `money.ErrInvoiceMath` 422 `invoice_math`, a bad proposed item 422
   `bad_proposed_item`. The 409s are `invoice_exists` (with `existing_invoice_id`),
   `invoice_confirmed` and `import_run_changed`; no invoice is 404 `invoice_not_found`.
   A line that adopts more stock rows than it received breaks the CHECK

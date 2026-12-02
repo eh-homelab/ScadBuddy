@@ -39,7 +39,7 @@ from scadbuddy.filament.catalog import CatalogRefError
 from scadbuddy.filament.dry_box import BOX, BoxFullError, is_dry_box, occupant_on
 from scadbuddy.filament.empty_weight import EmptyWeight, effective_on
 from scadbuddy.filament.insert_weights import check_on, forget_spool_on
-from scadbuddy.filament.invoice_money import price_per_kg, unit_cost
+from scadbuddy.filament.invoice_money import unit_cost
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.rfid_push import enqueue_tag, link_origin
 from scadbuddy.filament.types import (
@@ -51,6 +51,7 @@ from scadbuddy.filament.types import (
     overridden,
 )
 from scadbuddy.filament.values import SpoolPrices, add, spool_values
+from scadbuddy.inventory.pricer import NewestPrices, newest_by_offer
 from scadbuddy.orders.models import Actor
 from scadbuddy.spools.models import clean_tag_uid, clean_tray_uuid
 
@@ -782,9 +783,12 @@ class FilamentSpoolStore:
         with self._pool.connection() as conn:
             return self.read_many(conn, spool_ids)
 
-    def detail(self, spool_id: UUID) -> m.SpoolDetail | None:
+    def detail(self, spool_id: UUID, prices: NewestPrices | None = None) -> m.SpoolDetail | None:
         """The spool with its tags, effective presets and K values, the basis of its
-        grams and whether it ever printed; ``None`` for no such spool."""
+        grams and whether it ever printed; ``None`` for no such spool. Its type's suppliers'
+        newest prices are Go's (`inventory/pricer.py`, one ``prices`` call after the read's
+        transaction). When the call fails, or there is no ``prices``, the suppliers stay with
+        no price and ``prices_unknown`` is set."""
         defaults = self._defaults()
         with self._pool.connection() as conn, conn.transaction():
             # One snapshot, so the stored grams and the basis behind them agree.
@@ -822,14 +826,11 @@ class FilamentSpoolStore:
                 (spool_id,),
             ).fetchone()
             products = conn.execute(
-                "SELECT p.supplier_id, sup.name AS supplier_name, p.sku, p.url AS product_url,"
-                " p.pack_size, t.label_weight_g, n.price AS newest_price"
+                "SELECT p.id, p.supplier_id, sup.name AS supplier_name, p.sku,"
+                " p.url AS product_url"
                 " FROM supplier_offers p"
                 " JOIN suppliers sup ON sup.id = p.supplier_id"
                 " JOIN filament_spool_types t ON t.item_id = p.item_id"
-                " LEFT JOIN LATERAL (SELECT pp.price FROM offer_price_points pp"
-                "  WHERE pp.offer_id = p.id"
-                "  ORDER BY pp.on_date DESC, pp.created_at DESC, pp.id LIMIT 1) n ON true"
                 " WHERE t.id = (SELECT type_id FROM filament_spools WHERE id = %s)"
                 " AND p.archived_at IS NULL AND sup.archived_at IS NULL"
                 " ORDER BY upper(sup.name), upper(p.sku), p.id",
@@ -844,7 +845,7 @@ class FilamentSpoolStore:
                 if spool.archived_at and archives and _CLOSING_KEYS & archives[-1].data.keys()
                 else None
             )
-            return m.SpoolDetail.model_validate(
+            found = m.SpoolDetail.model_validate(
                 spool.model_dump()
                 | {
                     "drying_defaults": _drying_defaults(conn, spool_id, defaults),
@@ -855,21 +856,6 @@ class FilamentSpoolStore:
                     else m.SpoolInvoiceRef.model_validate(
                         {**line, "unit_cost": unit_cost(line["allocated_cost"], line["quantity"])}
                     ),
-                    "type_suppliers": [
-                        m.SpoolTypeSupplier(
-                            supplier_id=r["supplier_id"],
-                            supplier_name=r["supplier_name"],
-                            sku=r["sku"],
-                            product_url=r["product_url"],
-                            newest_price=r["newest_price"],
-                            price_per_kg=None
-                            if r["newest_price"] is None
-                            else price_per_kg(
-                                r["newest_price"], r["pack_size"], r["label_weight_g"]
-                            ),
-                        )
-                        for r in products
-                    ],
                     "tag": None if tag_row is None else m.Tag.model_validate(tag_row),
                     "last_tag": None
                     if last is None
@@ -889,6 +875,22 @@ class FilamentSpoolStore:
                     "in_use": any(e.kind in _USED for e in history),
                 }
             )
+        points = newest_by_offer(prices, [r["id"] for r in products])
+        found.prices_unknown = points is None
+        for r in products:
+            point = None if points is None else points.get(r["id"])
+            found.type_suppliers.append(
+                m.SpoolTypeSupplier(
+                    supplier_id=r["supplier_id"],
+                    supplier_name=r["supplier_name"],
+                    sku=r["sku"],
+                    product_url=r["product_url"],
+                    newest_price=None if point is None else point.price,
+                    price_per_kg=None if point is None else point.price_per_kg,
+                    currency=None if point is None else point.currency,
+                )
+            )
+        return found
 
     def summary(self, prices: SpoolPrices | None = None) -> m.InventorySummary:
         """The unarchived spools in total; their value left is Go's (`filament/values.py`,
