@@ -4,14 +4,17 @@
 one; a type query (the price book import's, ``type_ids``) is answered the same way over its
 types. The import tests that predate Go's costing check the import's matching, look and
 links; this keeps their costs as they were. `GoRule` answers use queries by Go's rule for
-one spool, for the value reads, and offers' newest price points by Go's price rule
-(`tools/go/core/internal/costing/prices.go`), for the spool page and the Bambuddy sync. It is
-test data that copies Go's rules; Go's own tests check the methods and the rules."""
+one spool, for the value reads, offers' newest price points by Go's price rule
+(`tools/go/core/internal/costing/prices.go`), for the spool page and the Bambuddy sync, and
+invoice lines' unit costs, order items' parts and parts estimates by Go's stock rule
+(`tools/go/core/internal/costing/stock.go`), for the spool page, job cost and the unit cost
+history. It is test data that copies Go's rules; Go's own tests check the methods and the
+rules."""
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from decimal import ROUND_HALF_EVEN, Decimal
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal
 from typing import Any
 from uuid import UUID
 
@@ -19,7 +22,14 @@ from fastapi.testclient import TestClient
 
 from scadbuddy.api.deps import STATE_ATTR, AppState
 from scadbuddy.filament.component import FILAMENT
-from scadbuddy.inventory.core_client import CostAnswer, CostQuery, NewestPrice, unavailable
+from scadbuddy.inventory.core_client import (
+    CostAnswer,
+    CostQuery,
+    LineCost,
+    NewestPrice,
+    unavailable,
+)
+from scadbuddy.orders.currency import minor_exponent
 from scadbuddy.orders.integrations import SpoolGroup
 from tests.support.inventory_core import FakeTemporal, Go, install_go
 
@@ -70,6 +80,7 @@ def install_newest_costs(client: TestClient) -> Go:
 
 
 _PLACES = Decimal("0.0001")
+_SIX = Decimal("0.000001")
 
 
 class GoRule:
@@ -92,6 +103,45 @@ class GoRule:
         self.down = down
         self.calls: list[list[CostQuery]] = []
         self.offer_calls: list[list[UUID]] = []
+        self.line_calls: list[list[UUID]] = []
+
+    def _fail_when_down(self) -> None:
+        if self.down:
+            raise unavailable(
+                "ScadBuddy's costing service did not answer. Try again.", unreachable=True
+            )
+
+    def line_costs(self, line_ids: Sequence[UUID]) -> list[LineCost | None]:
+        """Go's ``costing.LineCosts``: each line's allocated cost over the units it received
+        (``received_units``, else ``quantity * pack_size``), to 4 places half to even, and in
+        minor units to 6 places half away from zero."""
+        self.line_calls.append(list(line_ids))
+        self._fail_when_down()
+        return self.lines(line_ids)
+
+    def lines(self, line_ids: Sequence[UUID]) -> list[LineCost | None]:
+        with self.pool.connection() as conn:
+            rows = conn.execute(
+                "SELECT l.id, l.allocated_cost,"
+                " coalesce(l.received_units, l.quantity * l.pack_size) AS received, i.currency"
+                " FROM invoice_lines l JOIN invoices i ON i.id = l.invoice_id"
+                " WHERE l.id = ANY(%s)",
+                (list(line_ids),),
+            ).fetchall()
+        found = {
+            row["id"]: LineCost(
+                line_id=row["id"],
+                unit_cost=(row["allocated_cost"] / row["received"]).quantize(
+                    _PLACES, ROUND_HALF_EVEN
+                ),
+                unit_cost_minor=(
+                    row["allocated_cost"] * 10 ** minor_exponent(row["currency"]) / row["received"]
+                ).quantize(_SIX, ROUND_HALF_UP),
+                currency=row["currency"],
+            )
+            for row in rows
+        }
+        return [found.get(i) for i in line_ids]
 
     def newest(self, offer_ids: Sequence[UUID]) -> list[NewestPrice | None]:
         self.offer_calls.append(list(offer_ids))

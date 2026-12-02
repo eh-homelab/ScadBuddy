@@ -1607,15 +1607,18 @@ async def sync_ams_weights(filament: FilamentDep, caller: CallerDep) -> m.AmsSyn
         "`in_use` (it has printed, so it is archived rather than deleted). Its "
         "`type_suppliers` carry each product's newest price point, its `price_per_kg` and "
         "its `currency`, from ScadBuddy's costing service; when that service does not answer "
-        "the read still succeeds, the three are null and `prices_unknown` is true. 404 for "
-        "none."
+        "the read still succeeds, the three are null and `prices_unknown` is true. Its "
+        "`invoice`'s `unit_cost` comes from that service too, null when it does not answer. "
+        "404 for none."
     ),
 )
 async def get_spool(
     filament: FilamentDep, inventory: InventoryDep, spool_id: UUID
 ) -> m.SpoolDetail:
     prices = spool_pricer(inventory.core, "the suppliers' prices are unknown")
-    found = await asyncio.to_thread(filament.spools.detail, spool_id, prices.newest)
+    found = await asyncio.to_thread(
+        filament.spools.detail, spool_id, prices.newest, prices.line_costs
+    )
     if found is None:
         raise _no_spool(spool_id)
     return found

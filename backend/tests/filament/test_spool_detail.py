@@ -328,7 +328,8 @@ def test_a_spool_detail_names_its_invoice(pg_pool: PgPool) -> None:
         ).fetchone()
     assert row is not None
     spool = row["id"]
-    detail = shop.spools.detail(spool)
+    go = GoRule(pg_pool)
+    detail = shop.spools.detail(spool, line_costs=go.line_costs)
     assert detail is not None
     assert detail.invoice is not None
     assert detail.invoice.number == "R-1001"
@@ -337,7 +338,31 @@ def test_a_spool_detail_names_its_invoice(pg_pool: PgPool) -> None:
     assert detail.invoice.invoice_id == invoice
     assert detail.invoice.line_id == line_id
     assert detail.invoice.line_position == 1
+    # Go's costing.LineUnitCost: 42.80 over the 2 spools received.
     assert detail.invoice.unit_cost == Decimal("21.4000")
+    assert go.line_calls == [[line_id]]
+
+
+def test_a_spool_detail_names_its_invoice_when_go_is_out_of_reach(pg_pool: PgPool) -> None:
+    """Go out of reach, or no costing at all: the invoice stays and its unit cost is
+    unknown."""
+    shop = Shop(pg_pool)
+    type_id = shop.type_id()
+    line = {"description": "A00-B01", "quantity": 1, "unit_price": "20"}
+    _, [line_id] = shop.invoice([line | {"type_id": type_id}], number="R-1002", confirmed=True)
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT id FROM filament_spools WHERE invoice_line_id = %s", (line_id,)
+        ).fetchone()
+    assert row is not None
+    go = GoRule(pg_pool, down=True)
+    for line_costs in (go.line_costs, None):
+        detail = shop.spools.detail(row["id"], line_costs=line_costs)
+        assert detail is not None
+        assert detail.invoice is not None
+        assert detail.invoice.line_id == line_id
+        assert detail.invoice.unit_cost is None
+    assert len(go.line_calls) == 1
 
 
 def test_a_spool_with_no_invoice_has_none(pg_pool: PgPool) -> None:

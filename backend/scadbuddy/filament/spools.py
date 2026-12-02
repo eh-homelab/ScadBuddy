@@ -39,7 +39,6 @@ from scadbuddy.filament.catalog import CatalogRefError
 from scadbuddy.filament.dry_box import BOX, BoxFullError, is_dry_box, occupant_on
 from scadbuddy.filament.empty_weight import EmptyWeight, effective_on
 from scadbuddy.filament.insert_weights import check_on, forget_spool_on
-from scadbuddy.filament.invoice_money import unit_cost
 from scadbuddy.filament.locations import LocationStore
 from scadbuddy.filament.rfid_push import enqueue_tag, link_origin
 from scadbuddy.filament.types import (
@@ -51,7 +50,7 @@ from scadbuddy.filament.types import (
     overridden,
 )
 from scadbuddy.filament.values import SpoolPrices, add, spool_values
-from scadbuddy.inventory.pricer import NewestPrices, newest_by_offer
+from scadbuddy.inventory.pricer import LineCosts, NewestPrices, line_unit_cost, newest_by_offer
 from scadbuddy.orders.models import Actor
 from scadbuddy.spools.models import clean_tag_uid, clean_tray_uuid
 
@@ -783,12 +782,19 @@ class FilamentSpoolStore:
         with self._pool.connection() as conn:
             return self.read_many(conn, spool_ids)
 
-    def detail(self, spool_id: UUID, prices: NewestPrices | None = None) -> m.SpoolDetail | None:
+    def detail(
+        self,
+        spool_id: UUID,
+        prices: NewestPrices | None = None,
+        line_costs: LineCosts | None = None,
+    ) -> m.SpoolDetail | None:
         """The spool with its tags, effective presets and K values, the basis of its
         grams and whether it ever printed; ``None`` for no such spool. Its type's suppliers'
         newest prices are Go's (`inventory/pricer.py`, one ``prices`` call after the read's
         transaction). When the call fails, or there is no ``prices``, the suppliers stay with
-        no price and ``prices_unknown`` is set."""
+        no price and ``prices_unknown`` is set. The unit cost of the invoice line it was
+        bought on is Go's too (one ``line_costs`` call); ``None`` when that call fails or
+        there is no ``line_costs``."""
         defaults = self._defaults()
         with self._pool.connection() as conn, conn.transaction():
             # One snapshot, so the stored grams and the basis behind them agree.
@@ -816,10 +822,7 @@ class FilamentSpoolStore:
             ).fetchone()
             line = conn.execute(
                 "SELECT i.id AS invoice_id, i.number, i.invoice_date, i.supplier_id,"
-                " sup.name AS supplier_name, l.id AS line_id, l.position AS line_position,"
-                " l.allocated_cost,"
-                # K3 (ruling 4): the price paid is spread over every unit received.
-                " coalesce(l.received_units, l.quantity * l.pack_size) AS quantity"
+                " sup.name AS supplier_name, l.id AS line_id, l.position AS line_position"
                 " FROM filament_spools s JOIN invoice_lines l ON l.id = s.invoice_line_id"
                 " JOIN invoices i ON i.id = l.invoice_id"
                 " JOIN suppliers sup ON sup.id = i.supplier_id WHERE s.id = %s",
@@ -853,9 +856,7 @@ class FilamentSpoolStore:
                     "closing": closing,
                     "invoice": None
                     if line is None
-                    else m.SpoolInvoiceRef.model_validate(
-                        {**line, "unit_cost": unit_cost(line["allocated_cost"], line["quantity"])}
-                    ),
+                    else m.SpoolInvoiceRef.model_validate({**line, "unit_cost": None}),
                     "tag": None if tag_row is None else m.Tag.model_validate(tag_row),
                     "last_tag": None
                     if last is None
@@ -875,6 +876,8 @@ class FilamentSpoolStore:
                     "in_use": any(e.kind in _USED for e in history),
                 }
             )
+        if found.invoice is not None:
+            found.invoice.unit_cost = line_unit_cost(line_costs, found.invoice.line_id)
         points = newest_by_offer(prices, [r["id"] for r in products])
         found.prices_unknown = points is None
         for r in products:

@@ -14,6 +14,7 @@ import threading
 import time
 from collections.abc import Callable, Coroutine, Sequence
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -251,3 +252,19 @@ def newest_by_offer(
         logger.exception("the newest price points could not be read")
         return None
     return dict(zip(ids, answers, strict=True)) if len(answers) == len(ids) else None
+
+
+def line_unit_cost(costs: LineCosts | None, line_id: UUID) -> Decimal | None:
+    """The invoice line's unit cost from one ``costs`` call; ``None`` when there is no
+    ``costs``, no such line, or the call fails. Go out of reach or a refusal is logged where
+    it happens (`InventoryCore`, the `Pricer`); any other exception is logged here."""
+    if costs is None:
+        return None
+    try:
+        answers = list(costs([line_id]))
+    except (ApiError, CostRefusedError):
+        return None
+    except Exception:
+        logger.exception("the invoice line's unit cost could not be read")
+        return None
+    return answers[0].unit_cost if len(answers) == 1 and answers[0] is not None else None

@@ -2201,8 +2201,10 @@ class LastTag(BaseModel):
 
 
 class SpoolInvoiceRef(BaseModel):
-    """The invoice line a spool was bought on (#6266); ``unit_cost`` is the line's
-    ``allocated_cost`` per spool."""
+    """The invoice line a spool was bought on (#6266); ``unit_cost`` is what one unit of the
+    line cost (Go's ``costing.LineUnitCost``: its ``allocated_cost`` over the units it
+    received, to 4 places, half to even), ``None`` when ScadBuddy's costing service did not
+    answer."""
 
     invoice_id: UUID
     number: str | None
@@ -2211,7 +2213,7 @@ class SpoolInvoiceRef(BaseModel):
     supplier_name: str
     line_id: UUID
     line_position: int
-    unit_cost: Decimal
+    unit_cost: Decimal | None
 
 
 class SpoolTypeSupplier(BaseModel):

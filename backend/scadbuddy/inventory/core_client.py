@@ -505,8 +505,8 @@ class InventoryCore:
                 ) from None
             cause = failed.__cause__
             kind = cause.type if isinstance(cause, ApplicationError) else None
-            error = {"invalid_input": CostRefusedError, "bad_quantity": CostBadQuantityError}
-            raise error.get(kind or "", ApiError)(
+            refusal = {"invalid_input": CostRefusedError, "bad_quantity": CostBadQuantityError}
+            raise refusal.get(kind or "", ApiError)(
                 status.HTTP_500_INTERNAL_SERVER_ERROR,
                 f"the inventory activity failed: {cause or failed}",
                 type_=PROBLEMS + "inventory_activity_failed",
