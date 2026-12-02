@@ -4,6 +4,7 @@ the KEK, needs one proof, and imports no database code."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -179,6 +180,27 @@ def test_main_traces_as_the_deployment(worker_env: Path, monkeypatch: pytest.Mon
             {"version": "1.2.3", "revision": "abc123", "instrument_database": False},
         )
     ]
+
+
+def test_main_logs_no_request_url(worker_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx logs each request's whole URL at INFO, a presigned URL's signature with it: the
+    worker keeps that logger at WARNING."""
+
+    async def running(settings: IntakeSettings) -> None:
+        pass
+
+    monkeypatch.setattr(entry, "forbid_dumping", lambda: None)
+    monkeypatch.setattr(entry, "configure_tracing", lambda name, **kwargs: None)
+    monkeypatch.setattr(entry, "_main", running)
+    root, requests = logging.getLogger(), logging.getLogger("httpx")
+    levels = (root.level, list(root.handlers), requests.level)
+    try:
+        assert main([]) == 0
+        assert not requests.isEnabledFor(logging.INFO)
+    finally:
+        root.setLevel(levels[0])
+        root.handlers = levels[1]
+        requests.setLevel(levels[2])
 
 
 class ReachedTemporalError(Exception):

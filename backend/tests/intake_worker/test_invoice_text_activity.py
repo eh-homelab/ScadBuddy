@@ -7,11 +7,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import traceback
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from temporalio.api.failure.v1 import Failure
+from temporalio.converter import DataConverter
 from temporalio.exceptions import ApplicationError
 from temporalio.testing import ActivityEnvironment
 
@@ -112,6 +115,17 @@ async def read_text(
         await crud.aclose()
 
 
+def assert_names_no_url(error: BaseException) -> None:
+    """Neither the error's message, nor its traceback as a log writes it, nor the failure
+    Temporal records for it names a presigned URL (its query carries its signature)."""
+    failure = Failure()
+    DataConverter.default.failure_converter.to_failure(
+        error, DataConverter.default.payload_converter, failure
+    )
+    for text in (str(error), "".join(traceback.format_exception(error)), str(failure)):
+        assert "bucket.example" not in text and "Signature" not in text, text
+
+
 async def failure(fake: Fake, tmp_path: Path) -> ApplicationError:
     with pytest.raises(ApplicationError) as failed:
         await read_text(fake, tmp_path)
@@ -161,6 +175,47 @@ async def test_a_read_of_another_sha256_is_file_changed(tmp_path: Path) -> None:
 
     fake.crud = other  # type: ignore[method-assign]
     assert (await failure(fake, tmp_path)).type == "file_changed"
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+async def test_a_bucket_refusal_fails_the_activity_naming_no_url(
+    tmp_path: Path, status: int
+) -> None:
+    """An expired presign answers 403: the failure says the status, never the signed URL,
+    in its message, its log's traceback or the failure Temporal records."""
+    fake = Fake(pdf_with(tmp_path, ["Order"]).read_bytes())
+    fake.bucket = lambda request: httpx.Response(status)  # type: ignore[method-assign]
+    with pytest.raises(Exception, match=str(status)) as failed:
+        await read_text(fake, tmp_path)
+    assert_names_no_url(failed.value)
+
+
+async def test_a_bucket_out_of_reach_fails_the_activity_naming_no_url(tmp_path: Path) -> None:
+    fake = Fake(pdf_with(tmp_path, ["Order"]).read_bytes())
+
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout(f"no answer from {request.url}", request=request)
+
+    fake.bucket = unreachable  # type: ignore[method-assign]
+    with pytest.raises(Exception, match="ReadTimeout") as failed:
+        await read_text(fake, tmp_path)
+    assert_names_no_url(failed.value)
+
+
+async def test_a_read_answer_of_another_shape_is_unreadable_naming_no_url(tmp_path: Path) -> None:
+    """pydantic's error quotes its input: an answer with an extra field holding the URL must
+    not put that URL in the failure."""
+    fake = Fake(pdf_with(tmp_path, ["Order"]).read_bytes())
+    original = fake.crud
+
+    def extra(request: httpx.Request) -> httpx.Response:
+        body = json.loads(original(request).content)
+        return httpx.Response(200, json={**body, "signed": GET_URL}, headers=HEADER)
+
+    fake.crud = extra  # type: ignore[method-assign]
+    failed = await failure(fake, tmp_path)
+    assert failed.type == "unreadable"
+    assert_names_no_url(failed)
 
 
 async def test_a_child_crash_is_unreadable_once(

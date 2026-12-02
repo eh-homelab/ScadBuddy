@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Final
 
 import httpx
+from pydantic import BaseModel, ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
@@ -99,25 +100,65 @@ class FrozenCopyChangedError(RuntimeError):
     claim: the attempt fails, never a verdict."""
 
 
+class BucketTransferError(RuntimeError):
+    """A GET or PUT of a presigned URL failed: the bucket's status, or the type of the
+    transport error. Retryable. Its message never names the URL, whose query carries the
+    signature, so neither the activity's failure in Temporal's history nor a log of it
+    does."""
+
+
+def _bucket_failure(what: str, error: httpx.HTTPError) -> BucketTransferError:
+    """`BucketTransferError` for ``error``; raise it ``from None``, so the httpx error
+    (whose message and request name the URL) is not its cause or context."""
+    if isinstance(error, httpx.HTTPStatusError):
+        return BucketTransferError(f"the bucket answered the {what} {error.response.status_code}")
+    return BucketTransferError(f"the {what} failed ({type(error).__name__})")
+
+
+class BadAnswerError(RuntimeError):
+    """A CRUD answer is not the model it must be. Retryable. Its message names the model
+    only: pydantic's error quotes the input, which can hold a presigned URL."""
+
+
+def _parsed[M: BaseModel](model: type[M], response: httpx.Response) -> M:
+    try:
+        return model.model_validate(response.json())
+    except (ValidationError, ValueError):
+        raise BadAnswerError(f"the CRUD answer is not a {model.__name__}") from None
+
+
 async def _fetch(
     http: httpx.AsyncClient, url: str, size: int, to: Path, headers: dict[str, str]
 ) -> bytes:
     """The GET of ``url`` into ``to``, counted (`_SizeMismatchError` unless it is exactly
-    ``size`` bytes, stopped past it) and hashed; its SHA-256 digest."""
+    ``size`` bytes, stopped past it) and hashed; its SHA-256 digest. A failed GET is
+    `BucketTransferError`."""
     digest = hashlib.sha256()
     taken = 0
-    async with http.stream("GET", url, headers=headers) as response:
-        response.raise_for_status()
-        with to.open("wb") as out:
-            async for chunk in response.aiter_bytes(_CHUNK):
-                taken += len(chunk)
-                if taken > size:
-                    raise _SizeMismatchError
-                digest.update(chunk)
-                out.write(chunk)
+    try:
+        async with http.stream("GET", url, headers=headers) as response:
+            response.raise_for_status()
+            with to.open("wb") as out:
+                async for chunk in response.aiter_bytes(_CHUNK):
+                    taken += len(chunk)
+                    if taken > size:
+                        raise _SizeMismatchError
+                    digest.update(chunk)
+                    out.write(chunk)
+    except httpx.HTTPError as error:
+        raise _bucket_failure("download", error) from None
     if taken != size:
         raise _SizeMismatchError
     return digest.digest()
+
+
+async def _put(http: httpx.AsyncClient, url: str, body: bytes, headers: dict[str, str]) -> None:
+    """The PUT of ``body`` to the presigned ``url``; a failed PUT is `BucketTransferError`."""
+    try:
+        response = await http.put(url, content=body, headers=headers)
+        response.raise_for_status()
+    except httpx.HTTPError as error:
+        raise _bucket_failure("upload", error) from None
 
 
 async def _download(http: httpx.AsyncClient, read: SourceRead, to: Path) -> str:
@@ -181,7 +222,7 @@ class IntakeActivities:
                 activity.logger.info("source %s no longer waits for a check", source_id)
                 return "skipped"
             raise
-        read = SourceRead.model_validate(response.json())
+        read = _parsed(SourceRead, response)
         with tempfile.TemporaryDirectory(dir=self._work_dir, prefix="check-") as scratch:
             folder = Path(scratch)
             file = folder / "upload.bin"
@@ -208,9 +249,8 @@ class IntakeActivities:
                         f"{BASE}/{source_id}/preview",
                         json=PreviewAsk(size=len(png)).model_dump(),
                     )
-                    slot = PreviewSlot.model_validate(asked.json())
-                    put = await self._http.put(slot.url, content=png, headers=slot.headers)
-                    put.raise_for_status()
+                    slot = _parsed(PreviewSlot, asked)
+                    await _put(self._http, slot.url, png, slot.headers)
                     result = CheckResult(outcome="ready", sha256=sha256, facts=verdict.facts)
         await self._post(source_id, result)
         return result.outcome
@@ -250,7 +290,10 @@ class IntakeActivities:
             reason = refusal.problem.get("reason")
             kind = reason if reason in _READ_REFUSALS else "unreadable"
             raise _failure(kind, f"core refused the read ({refusal.status} {reason})") from None
-        read = InvoiceFileRead.model_validate(response.json())
+        try:
+            read = _parsed(InvoiceFileRead, response)
+        except BadAnswerError as error:
+            raise _failure("unreadable", str(error)) from None
         if read.sha256 != ask.sha256:
             raise _failure("file_changed", "the invoice's file is not the one asked for")
         if read.size > MAX_MODEL_FILE_BYTES:

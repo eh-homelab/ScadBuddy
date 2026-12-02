@@ -36,6 +36,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     forbid_dumping()
     settings = IntakeSettings()  # type: ignore[call-arg]  # read from the environment
     configure_logging(settings.log_level)
+    # httpx logs each request's whole URL at INFO; a presigned URL's query is its signature.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     configure_tracing(
         SERVICE_NAME,
         version=settings.version,
