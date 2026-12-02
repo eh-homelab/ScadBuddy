@@ -140,6 +140,8 @@ def _number(value: Any) -> float | None:
 def public_keys(jwks: Mapping[str, Any]) -> dict[str, ec.EllipticCurvePublicKey]:
     """The P-256 signing keys of a JWKS document, by ``kid``; any other key is left out."""
     out: dict[str, ec.EllipticCurvePublicKey] = {}
+    if not isinstance(jwks, Mapping):
+        return out
     keys = jwks.get("keys")
     if not isinstance(keys, list):
         return out
