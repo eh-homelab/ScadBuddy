@@ -433,6 +433,9 @@ export const TAG = { MOVED: tagId(1), BLACK: tagId(2), LOOSE: tagId(3) }
 /** #8271 — the Bambu tag's `raw_blob`: the key of its complete read's dump, which `tags.ts` serves. */
 export const BLACK_DUMP_KEY = 'tag_dump/8271000000000000000000000000000000000000000000000000000000000001'
 
+/** #7905 — the Bambu tag's UID and tray UUID, which `tags.ts`'s AMS slot reads report. */
+export const BLACK_KEYS = { uid: 'A1B2C3D4', trayUuid: '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B' }
+
 function tags(): S['Tag'][] {
   const tag = (n: number, kind: S['Tag']['kind'], tag_uid: string, tray_uuid: string | null): S['Tag'] => ({
     id: tagId(n),
@@ -446,7 +449,7 @@ function tags(): S['Tag'][] {
   return [
     // #8366: the app read this one's chip; the others were never read by it.
     { ...tag(1, 'ntag_openspool', '04A1B2C3D4E5F6', null), chip: 'NTAG215', max_ndef_bytes: 496, writable: true, chip_read_at: '2026-11-10T12:05:00Z' },
-    { ...tag(2, 'bambu_mifare', 'A1B2C3D4', '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B'), raw_blob: BLACK_DUMP_KEY },
+    { ...tag(2, 'bambu_mifare', BLACK_KEYS.uid, BLACK_KEYS.trayUuid), raw_blob: BLACK_DUMP_KEY },
     tag(3, 'other', '04FFEE0011223344', null),
   ]
 }

@@ -247,9 +247,18 @@ describe("the tag mocks' reads and slot reads (#7905)", () => {
       bambu: true,
       records: null,
       spool: { id: spoolId(4), number: 4 },
-      decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', tray_color: '000000FF' },
+      uid: 'A1B2C3D4',
+      tray_uuid: '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B',
+      decoded: { format: 'ams_report', decoder_version: 1, bambu: true, tray_type: 'PLA', tray_color: '000000FF', tag_uid: 'A1B2C3D4', tray_uuid: '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B' },
     })
     expect(await getTagRead(read.id)).toEqual(read)
+  })
+
+  it('finds a slot that reports only a UID by that UID, and calls it no Bambu tag', async () => {
+    setMockSlotTray(H2C, 0, 0, '', '04A1B2C3D4E5F6')
+    const read = await slot(0, 0)
+    expect(read).toMatchObject({ tag_id: TAG.MOVED, uid: '04A1B2C3D4E5F6', tray_uuid: null, bambu: false, spool: { number: 3 }, decoded: { bambu: false, tag_uid: '04A1B2C3D4E5F6' } })
+    expect(read.decoded).not.toHaveProperty('tray_uuid')
   })
 
   it('answers a seed read, and each read POST /tags/reads made by its tag_read_id', async () => {

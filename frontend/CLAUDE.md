@@ -567,7 +567,10 @@ same way, `vite.config.ts`).
   `/filament/rfid/*`; `tags.ts` owns the phone page's routes, `/filament/tags/reads` (a code in
   the records resolves through `index.ts` `resolveCodeText`, which `GET /codes/{code}` shares; a
   read with `mifare_blocks` gets core's 422 `mifare_invalid` and `mifare_unreadable`, `mifareRefusal`,
-  #8271), core's `GET /filament/tags/{id}/dump` (the seed's Bambu tag has one, `BLACK_DUMP_KEY`), the backups,
+  #8271), core's `GET /filament/tags/{id}/dump` (the seed's Bambu tag has one, `BLACK_DUMP_KEY`),
+  core's read history `GET /filament/tag-reads/{id}` (each read `POST /tags/reads` makes, and the
+  seed's `SEED_READ`) and the AMS slot read `POST /filament/tags/reads/slot` (a printer with no LAN
+  link has sent no report; `setMockSlotTray`), the backups,
   `tag-records`, `tag-written` and the restore, and the agents' `/filament/nfc-jobs`, with
   `seedNfcJob`; its test `tags.test.ts` holds it to the real routes' order and answers).
   `/scan` (`pages/filament/ScanPage.tsx`, #7273, spec
@@ -616,7 +619,8 @@ same way, `vite.config.ts`).
   scan}`; a caller that already asked for a fix passes it (`capture(source, place)`). While the
   camera is on, a tag read sends its photo and one fix with it, and with the camera off neither
   (`scanOfRead`, #8271; the mock route refuses them as core does, `tags.ts` `scanRefusal`). These
-  routes are core's (Go), so `api/scan.ts` writes their shapes by hand; mocks
+  routes are core's (Go), so `api/scan.ts` writes their shapes by hand, as `api/tagReads.ts` does
+  for one tag read and an AMS slot's read (#7905, `isAmsReport`); mocks
   `src/mocks/features/scan.ts` (`queueScanCodes`: the mock reads no image). e2e: `e2e/filament.spec.ts`, `e2e/filament-rfid.spec.ts`,
   `e2e/filament-sensors.spec.ts` (a place's sensor, its limit and history, #6268) and
   `e2e/purchasing.spec.ts` (a supplier, a price and an invoice confirmed into spools, and into a

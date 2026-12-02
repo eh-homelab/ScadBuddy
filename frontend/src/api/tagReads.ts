@@ -46,8 +46,8 @@ export interface AmsReportDecoded {
 
 /**
  * One read, as `GET /filament/tag-reads/{id}` answers it. `image` and `location` show only to
- * the read's own actor; for any other caller both are null and `withheld` is true. A Bambu
- * read's `records` is null.
+ * the read's own actor; for any other caller both are null, and `withheld` is true when the read
+ * has either. A Bambu read's `records` is null.
  */
 export interface TagReadView {
   id: string
@@ -76,6 +76,9 @@ export interface TagReadView {
   /** The spool that holds the read's tag now, or null. */
   spool: { id: string; number: number } | null
 }
+
+/** Whether a read's `decoded` is an AMS slot's report. */
+export const isAmsReport = (d: TagReadView['decoded']): d is AmsReportDecoded => d?.format === 'ams_report'
 
 /** One read. 404 `tag_read_not_found`. */
 export const getTagRead = (id: string) => request<TagReadView>(`/filament/tag-reads/${encodeURIComponent(id)}`)

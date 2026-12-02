@@ -10,7 +10,7 @@ import { MOCK_UID } from '../devices'
 import { amsFor } from '../printerAmsSlots'
 import { printersState } from '../printers'
 import { hasScanImage } from '../scan'
-import { BLACK_DUMP_KEY, TAG } from './seed'
+import { BLACK_DUMP_KEY, BLACK_KEYS, TAG } from './seed'
 import { bindOn, cleanTagUid, findByKey, holderOf, parseCode, resolveCodeText, resolvedSpool, seenTag, setOrigin, spoolRowOf, spoolViewOf, tagByKeys, tagOf, tagRowOf, type ChipRead } from './index'
 
 type S = components['schemas']
@@ -49,7 +49,7 @@ type S = components['schemas']
  * as core's `history.go` `answerOf` does, its tag's kind, Bambu flag and spool read at the request.
  * `POST /tags/reads/slot` records the tag an AMS slot of `printerAmsSlots.ts` reports (`slot.go`):
  * a printer with no LAN link has sent no report, a slot with `rfid` reports the seed's Bambu tag's
- * tray UUID unless `setMockSlotTray` names another, and the refusals come in core's order.
+ * tray UUID and UID unless `setMockSlotTray` names others, and the refusals come in core's order.
  */
 
 const BASE = '/api/v1/filament'
@@ -167,9 +167,6 @@ export const SEED_READ = {
   MOVED: '62620009-0000-4000-8000-000000000002',
 }
 
-/** The seed's Bambu tag's tray UUID (`seed.ts` `tags`). */
-const BLACK_TRAY = '7F3E1C0A9B8D4E2F8A6B5C4D3E2F1A0B'
-
 type StoredRead = Omit<TagReadView, 'tag_kind' | 'bambu' | 'spool'>
 
 const storedRead = (values: Pick<StoredRead, 'id' | 'tag_id' | 'at' | 'source'> & Partial<StoredRead>): StoredRead => ({
@@ -192,7 +189,7 @@ const storedRead = (values: Pick<StoredRead, 'id' | 'tag_id' | 'at' | 'source'> 
 
 function seedReads(): StoredRead[] {
   return [
-    storedRead({ id: SEED_READ.BLACK, tag_id: TAG.BLACK, at: '2026-11-02T09:00:00Z', source: 'phone', uid: 'A1B2C3D4', tray_uuid: BLACK_TRAY, tag_type: 'mifare_classic', dump_key: BLACK_DUMP_KEY }),
+    storedRead({ id: SEED_READ.BLACK, tag_id: TAG.BLACK, at: '2026-11-02T09:00:00Z', source: 'phone', uid: BLACK_KEYS.uid, tray_uuid: BLACK_KEYS.trayUuid, tag_type: 'mifare_classic', dump_key: BLACK_DUMP_KEY }),
     storedRead({ id: SEED_READ.MOVED, tag_id: TAG.MOVED, at: '2026-11-10T12:05:00Z', source: 'phone', uid: '04A1B2C3D4E5F6', tag_type: 'ntag215', records: [] }),
   ]
 }
@@ -200,13 +197,16 @@ function seedReads(): StoredRead[] {
 /** Every read, oldest first. */
 let reads: StoredRead[] = seedReads()
 
-/** The tray UUID an AMS slot with `rfid` reports, by `printer/ams/tray`; unset is the seed's Bambu tag's. */
-let slotTrays = new Map<string, string>()
+/** The tray UUID and UID an AMS slot with `rfid` reports, by `printer/ams/tray`; unset is the seed's Bambu tag's. */
+let slotTrays = new Map<string, { trayUuid: string; uid: string }>()
 
-/** Makes an AMS slot report `trayUuid` as its tag's tray UUID (#7905). */
-export function setMockSlotTray(printerId: string, amsId: number, trayId: number, trayUuid: string) {
-  slotTrays.set(`${printerId}/${amsId}/${trayId}`, trayUuid)
+/** Makes an AMS slot report `trayUuid` and `uid` as its tag's ("" for none) (#7905). */
+export function setMockSlotTray(printerId: string, amsId: number, trayId: number, trayUuid: string, uid = '') {
+  slotTrays.set(`${printerId}/${amsId}/${trayId}`, { trayUuid, uid })
 }
+
+/** `slot.go` `cutRunes`: a copied string cut to `slotTextMax` (64) runes. */
+const cutRunes = (text: string) => [...text].slice(0, 64).join('')
 
 export function reset() {
   backups = []
@@ -701,23 +701,26 @@ export const handlers = [
       .units.find((unit) => unit.ams_id === slot.amsId)
       ?.slots.find((one) => one.tray_id === slot.trayId)
     if (!tray) return problem(404, "the printer's report has no such AMS tray", 'slot_not_found')
-    if (!tray.filled || !tray.rfid) return conflict('no_tag', 'the AMS tray reports no tag')
-    const trayUuid = slotTrays.get(`${slot.printerId}/${slot.amsId}/${slot.trayId}`) ?? BLACK_TRAY
-    const tag = tagByKeys(trayUuid, '')
+    const { trayUuid, uid } = tray.filled && tray.rfid ? (slotTrays.get(`${slot.printerId}/${slot.amsId}/${slot.trayId}`) ?? BLACK_KEYS) : { trayUuid: '', uid: '' }
+    if (!trayUuid && !uid) return conflict('no_tag', 'the AMS tray reports no tag')
+    const tag = tagByKeys(trayUuid, uid)
     if (!tag) return problem(404, "no tag has the tray's tray UUID or UID", 'tag_not_found')
+    // The mock's AMS keeps no report time, so the report is taken as made now.
     const decoded: AmsReportDecoded = {
       format: 'ams_report',
       decoder_version: 1,
       reported_at: new Date().toISOString(),
-      bambu: true,
-      ...(tray.preset_id ? { tray_info_idx: tray.preset_id } : {}),
-      ...(tray.material ? { tray_type: tray.material } : {}),
-      ...(tray.colour ? { tray_color: tray.colour.slice(1).toUpperCase() } : {}),
-      ...(tray.nozzle_temp_min != null ? { nozzle_temp_min: String(tray.nozzle_temp_min) } : {}),
-      ...(tray.nozzle_temp_max != null ? { nozzle_temp_max: String(tray.nozzle_temp_max) } : {}),
-      tray_uuid: trayUuid,
+      // `cleanTray`: a tray UUID that is not empty or all zeros.
+      bambu: /[1-9A-F]/i.test(trayUuid),
+      ...(tray.preset_id ? { tray_info_idx: cutRunes(tray.preset_id) } : {}),
+      ...(tray.material ? { tray_type: cutRunes(tray.material) } : {}),
+      ...(tray.colour ? { tray_color: cutRunes(tray.colour.slice(1).toUpperCase()) } : {}),
+      ...(tray.nozzle_temp_min != null ? { nozzle_temp_min: cutRunes(String(tray.nozzle_temp_min)) } : {}),
+      ...(tray.nozzle_temp_max != null ? { nozzle_temp_max: cutRunes(String(tray.nozzle_temp_max)) } : {}),
+      ...(uid ? { tag_uid: cutRunes(uid) } : {}),
+      ...(trayUuid ? { tray_uuid: cutRunes(trayUuid) } : {}),
     }
-    const read = storedRead({ id: newId(), tag_id: tag.id, at: new Date().toISOString(), source: 'ams', tray_uuid: trayUuid, decoded, printer_id: slot.printerId, ams_id: slot.amsId, tray_id: slot.trayId })
+    const read = storedRead({ id: newId(), tag_id: tag.id, at: new Date().toISOString(), source: 'ams', uid: uid || null, tray_uuid: trayUuid || null, decoded, printer_id: slot.printerId, ams_id: slot.amsId, tray_id: slot.trayId })
     reads.push(read)
     return HttpResponse.json(readAnswer(read), { status: 201 })
   }),
