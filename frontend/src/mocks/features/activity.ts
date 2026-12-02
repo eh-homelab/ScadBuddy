@@ -74,6 +74,38 @@ function defaultRows(): Activity[] {
       updated_at: '2026-10-09T10:00:20Z',
       finished_at: '2026-10-09T10:00:20Z',
     }),
+    // Operations on an output, a library file and a print archive, a week older than the
+    // rest like the print rows, so the page tests' counts hold.
+    row('operation:send-1', {
+      kind: 'operation.send',
+      status: 'succeeded',
+      title: 'Send an output to Bambuddy',
+      principal: 'token:t1',
+      subject: 'a'.repeat(32),
+      created_at: '2026-10-02T07:00:00Z',
+      updated_at: '2026-10-02T07:00:05Z',
+      finished_at: '2026-10-02T07:00:05Z',
+    }),
+    row('operation:library_print-1', {
+      kind: 'operation.library_print',
+      status: 'succeeded',
+      title: 'Print a library file',
+      principal: 'token:t1',
+      subject: 'library:140',
+      created_at: '2026-10-02T06:00:00Z',
+      updated_at: '2026-10-02T06:00:05Z',
+      finished_at: '2026-10-02T06:00:05Z',
+    }),
+    row('operation:reprint-1', {
+      kind: 'operation.reprint',
+      status: 'succeeded',
+      title: 'Reprint an archive',
+      principal: 'token:t1',
+      subject: 'archive:35',
+      created_at: '2026-10-02T05:00:00Z',
+      updated_at: '2026-10-02T05:00:05Z',
+      finished_at: '2026-10-02T05:00:05Z',
+    }),
     // A finished render with its job in the job mocks, so its detail shows the preview.
     row(`render:${renderedJob.id}`, {
       kind: 'render',

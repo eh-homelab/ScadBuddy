@@ -1,5 +1,7 @@
 import { ImportedPrintHero } from './ImportedPrint'
 import { renderThumbnail } from './jobs'
+import { OperationHero } from './Operation'
+import { operationThumbnail } from './operations'
 import { printRunThumbnail } from './prints'
 import { PrintRunHero } from './PrintRun'
 import { RenderHero } from './Render'
@@ -12,6 +14,7 @@ const RENDERERS: Renderer[] = [
   { match: (kind) => kind === 'render' || kind === 'arrange', Hero: RenderHero, thumbnail: renderThumbnail },
   { match: (kind) => kind === 'print_run', Hero: PrintRunHero, thumbnail: printRunThumbnail },
   { match: (kind) => kind === 'print_auto_import', Hero: ImportedPrintHero },
+  { match: (kind) => kind.startsWith('operation.'), Hero: OperationHero, thumbnail: operationThumbnail },
 ]
 
 /** The renderer for `kind`, or null: such a row shows the generic view only. */
